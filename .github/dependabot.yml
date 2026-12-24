@@ -27,8 +27,14 @@ updates:
       npm-patch-and-minor:
         update-types: ["patch", "minor"]
   - package-ecosystem: "docker"
-    directory: "/blender_helper"
+    directories:
+      - "/blender_helper"
+      - "/scripts/ci_postgres"
     schedule:
       interval: "weekly"
     cooldown:
       default-days: 7
+    ignore:
+      # CI's test database stays on the major version live runs; its image still moves on within 17.
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]

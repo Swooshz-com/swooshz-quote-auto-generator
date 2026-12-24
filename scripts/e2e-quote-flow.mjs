@@ -796,8 +796,8 @@ const scenarios = {
   },
 };
 
-// What leg 1's CI job also runs: the alpha smoke (19 s) and the Quote Templates test (75 s).
-const OTHER_SUITES_SECONDS = 94;
+// The suites leg 1's CI job also runs, by package script, each with its slowest time over 24 green CI runs of 23 and 24 Dec 2026.
+const otherSuites = { "playwright:alpha-smoke": 21, "playwright:quote-templates": 76 };
 // parseArgs refuses any argument it does not know.
 const { values: args } = parseArgs({ options: { only: { type: "string" }, shard: { type: "string" }, of: { type: "string" }, list: { type: "boolean" } } });
 let chosen = { scenarios: Object.keys(scenarios) };
@@ -808,7 +808,9 @@ if (args.only !== undefined) {
 } else if (args.shard !== undefined || args.of !== undefined) {
   const [shard, of] = [args.shard, args.of].map((value) => (/^[1-9]\d?$/.test(value ?? "") ? Number(value) : 0));
   assert(shard && of && shard <= of, "--shard <n> --of <legs> needs a leg from 1 to the number of legs", { shard: args.shard, of: args.of });
-  chosen = planLegs(Object.fromEntries(Object.entries(scenarios).map(([name, { seconds }]) => [name, seconds])), of, OTHER_SUITES_SECONDS)[shard - 1];
+  const otherSeconds = Object.values(otherSuites).reduce((sum, seconds) => sum + seconds, 0);
+  chosen = planLegs(Object.fromEntries(Object.entries(scenarios).map(([name, { seconds }]) => [name, seconds])), of, otherSeconds)[shard - 1];
+  if (shard === 1) chosen.otherSuites = otherSuites;
 }
 if (args.list) {
   await new Promise((written) => process.stdout.write(JSON.stringify(chosen) + "\n", written));

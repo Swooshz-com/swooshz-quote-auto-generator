@@ -349,10 +349,28 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   the `Secret scan` and `Dependency audit` gates pass (`!cancelled()` with those
   two results, so they also start when `nixpacks-contract` failed), each on
   `ubuntu-24.04` with a 25-minute timeout, the same environment, the same
-  disposable PostgreSQL 17 service and the same setup (Python 3.12.13, Node 22, the runner apt source drop, the saved system packages, LibreOffice and fonts with the readiness check,
+  disposable PostgreSQL 17 database and the same setup (Python 3.12.13, Node 22, the runner apt source drop, the saved system packages, LibreOffice and fonts with the readiness check,
   `npm ci`, the Python requirements, Playwright Chromium, the PostgreSQL 17
-  assertion). Each has its own service container, so database tests stay one at
+  assertion). Each has its own database container, so database tests stay one at
   a time inside a job and never share a database server.
+  - The step `Start PostgreSQL 17` (`scripts/start_ci_postgres.py`) starts the
+    database: the official PostgreSQL 17 image, by its digest, from the first of
+    `public.ecr.aws`, `mirror.gcr.io` and Docker Hub that serves it. The log says
+    what each one answered, and each gets at most 90 seconds. When none serves
+    it, or the database does not answer, the job fails there and no test runs.
+  - Why not the job's `services:` block: it takes one image and fails before any
+    step runs, and every public registry sometimes refuses GitHub's runners, which
+    share their addresses with other people's jobs. On 24 Dec 2026 Docker Hub
+    refused twice, and Amazon's registry 1 of 11 downloads ("Data limit exceeded",
+    job 159185111370: its monthly limit without an account is per address).
+  - `scripts/ci_postgres/Dockerfile` holds the digest. The weekly Dependabot Docker
+    check reads it and opens a pull request when `postgres:17` has a newer image;
+    it leaves out other major versions. To move it by hand, put the new digest in
+    that line. The step `Assert disposable PostgreSQL service is major version 17`
+    still asks the running database for its version.
+  - `tests/test_ci_coverage_matrix.py` refuses an image, a `services:` block or a
+    docker command in any workflow, besides the secret scan and the Blender helper
+    build. `tests/test_start_ci_postgres.py` tests the step with a stand-in docker.
   - `Validate app: checks and browser smokes` (`validate-checks`): `pip-audit`,
     JavaScript and Python syntax, the three guards, the runtime privilege
     contract, then five browser smokes. When a step fails (not on cancel),
@@ -408,14 +426,17 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     skipped count once), each file ran only tests whose class it defines (a
     TestCase class one test file imports from another would run again there
     under another module name, with ids that differ only in that name), no test
-    failed, every file ran at least one test, and each file and leg stayed within
-    its time budget. The summary lists the leg times, the slowest files and every
+    failed, every file ran at least one test, each file and leg stayed within
+    its time budget, and no file took more than twice its recorded time plus 30 s.
+    The summary lists the leg times, the slowest files and every
     skipped test.
   - Time budgets: `tests/test-times.json` holds each file's slowest measured
     seconds over recent runs (Refresh the times in `docs/testing-plan.md`),
     a 900-second test-time budget per leg and a 300-second budget per file,
     raised for a named file only with a recorded reason. A test keeps every leg
-    planned at 720 seconds or less, so a slow runner stays inside the budget. `.github/ci-checkup.json`
+    planned at 720 seconds or less, so a slow runner stays inside the budget. A file
+    far over its recorded time fails the check, which names that file and the times
+    file: a stale time puts a leg near its limit unseen. `.github/ci-checkup.json`
     sets a 20-minute job budget for the CI check-up.
 - `ci.yml` has a concurrency group per pull request (each push to `main` gets
   its own). A new push to a pull request (or reopening
@@ -487,8 +508,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   - From 7 Jan 2027 the audit runs with no exception, so a Pillow that is still not fixed fails the step again.
   - The pull request that raises Pillow to a fixed version removes the skip, its test file and these notes.
 - Installs Playwright Chromium and the system packages it needs.
-- Starts an isolated disposable PostgreSQL 17 service for migration-ledger
-  integration tests. The service has no production connectivity or provider
+- Starts an isolated disposable PostgreSQL 17 database for migration-ledger
+  integration tests. It has no production connectivity or provider
   credentials. Before the main test suite CI asserts the running PostgreSQL
   major version via `scripts/assert_postgres17.py`; an unexpected major version
   fails the job. This assertion does not prove production Neon, Coolify or
@@ -586,8 +607,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - GitHub repository settings (free on a public repository): Dependabot security
   updates, secret scanning with push protection, CodeQL default setup and private
   vulnerability reporting are on.
-- Dependabot opens weekly version updates for pip, npm, GitHub Actions and the
-  `blender_helper` Docker image. pip, npm and GitHub Actions group patch and
+- Dependabot opens weekly version updates for pip, npm, GitHub Actions, the
+  `blender_helper` Docker image and CI's PostgreSQL 17 image. pip, npm and GitHub Actions group patch and
   minor updates; npm, GitHub Actions and Docker wait a short cooldown first
   (three days for npm, seven for GitHub Actions and Docker); pip has no
   cooldown. pip, npm and Docker patch and minor updates merge on their own once
