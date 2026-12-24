@@ -52,6 +52,11 @@ LINE_CASES = {
     "two lines in one": (line("a", "Include", "Include: synthetic door; Confirm: synthetic lamp"), 1),
     "words before a tag": (line("a", "Confirm", "synthetic door; Exclude: synthetic lamp"), 1),
     "the booth's size": (line("a", "Confirm", "Booth footprint 6m x 3m"), 0),
+    # A line that opens with the booth's size is the booth's own fact only while it holds no quantity (#446 row 28).
+    "a floor line with the booth's size in it": (line("a", "Confirm", "Booth floor area 6m x 6m carpet", quantity=36, unit="sqm"), 1),
+    "the same line, ticked": (line("a", "Include", "Booth floor area 6m x 6m carpet", quantity=36, unit="sqm"), 0),
+    "the same line, with no size": (line("a", "Confirm", "Booth floor area 6m x 6m carpet"), 0),
+    "the same line, marked by the draft": (line("a", "Confirm", "Booth floor area 6m x 6m carpet", quantity=36, booth_profile=True), 0),
     "the booth's size with a price": (line("a", "Confirm", "Booth footprint 6m x 3m", pricing_keyword="synthetic-floor"), 1),
     "the booth profile": (line("a", "Confirm", "Corner booth", booth_profile=True), 0),
     "a line of words only": ("Confirm: synthetic lamp", 1),
@@ -270,6 +275,30 @@ class ConfirmRoutesTest(unittest.TestCase):
         saved = backend.metadata("quote-bc-older")["draft_state"]
         self.assertIs(saved["basisConfirmed"], False)
         self.assertEqual(len(saved["outputRows"]), 3)
+
+    @on_each_storage
+    def test_a_quote_confirmed_while_the_page_hid_a_floor_line_keeps_its_output_edits(self, backend):
+        # #446 row 28: earlier releases showed the line as the booth's size, so Confirm went through without it.
+        hidden = line("floor", "Confirm", "Booth floor area 6m x 6m needle punch carpet", quantity=36, unit="sqm")
+        older = self.quote(backend, "quote-bc-floor", sections(hidden, *self.DECIDED[0]["lines"]), confirmed=True,
+                           output=("carpet", "door", "lamp"))
+        with mock.patch.object(webapp.BASIS_CONFIRMATION, "refuses_save", return_value=False):
+            version = self.accepted(self.save(backend, older, ""))
+        draft = older["draft_state"]
+        draft["outputRows"][0].update(quantity=40, unit_price_override=9.5)
+        version = self.accepted(self.save(backend, older, version))
+        del draft["outputRows"][2]
+        version = self.accepted(self.save(backend, older, version))
+        saved = backend.metadata("quote-bc-floor")["draft_state"]
+        self.assertEqual([(row["source_basis_line_id"], row["quantity"]) for row in saved["outputRows"]], [("carpet", 40), ("door", 1)])
+        self.assertIs(saved["basisConfirmed"], True)
+        # A new Confirm of it waits for staff to decide the line.
+        draft["basisConfirmed"] = False
+        version = self.accepted(self.save(backend, older, version))
+        draft["basisConfirmed"] = True
+        self.assert_refused(self.save(backend, older, version))
+        draft["quoteBasisSections"][0]["lines"][0]["tag"] = "Exclude"
+        self.accepted(self.save(backend, older, version))
 
     @on_each_storage
     def test_a_copy_of_an_older_confirmed_quote_is_its_sources_confirm(self, backend):

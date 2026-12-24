@@ -18,10 +18,12 @@ replaceOnce('const sourceRoot = fileURLToPath(new URL("..", import.meta.url));',
 replaceOnce('import { signIn } from "./internal-password-browser-test.mjs";', `import { signIn } from ${local('internal-password-browser-test.mjs')};`);
 replaceOnce('import { SyntheticBrowserBoundary, freshBrowserRun } from "./synthetic-browser-boundary.mjs";',
   `import { SyntheticBrowserBoundary, freshBrowserRun } from ${local('synthetic-browser-boundary.mjs')};`);
-// The analysis also suggests both services in its own words; neither may appear twice.
+// The analysis also suggests both services and nothing more; neither may appear twice.
 replaceOnce('const cases = [', `const cases = [
-  { id: "s-pm-suggested", kind: "unmatched", section: "Project management", text: "Project management and site supervision", quantity: 1, unit: "lot" },
-  { id: "s-waste-suggested", kind: "unmatched", section: "Site services", text: "Waste disposal after dismantling", quantity: 1, unit: "lot" },`);
+  { id: "s-pm-suggested", kind: "unmatched", section: "Project management", text: "Project management fee, lump sum", quantity: 1, unit: "lot" },
+  { id: "s-waste-suggested", kind: "unmatched", section: "Site services", text: "Waste disposal and recycling at the venue", quantity: 1, unit: "lot" },`);
+// A real item that only mentions a service stays: the carrier's own review line, priced and checked in its workbook.
+replaceOnce('text: "Custom reception desk with curved timber cladding"', 'text: "Desk for the project management team, timber"');
 replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = draftLines.length;
   {
     const PM = "standard-project-management-fee";

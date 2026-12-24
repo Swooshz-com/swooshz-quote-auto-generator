@@ -30,7 +30,7 @@ def draft(measured=True):
             items.append({"source_basis_line_id": identity, "description": text,
                           "section": "Scope", "pricing_keyword": "", **fields})
     lines.append({"id": "concept", "tag": "Confirm", "confidence_pct": 100,
-                  "text": "Booth footprint 6m x 6m; design selection for approval"})
+                  "text": "Booth footprint 6m x 6m; design selection for approval", "booth_profile": True})
     return {"quote_basis_sections": [{"id": "scope", "title": "Scope", "lines": lines}],
             "line_items": items, "project": {"booth_width": 6, "booth_depth": 6}}
 

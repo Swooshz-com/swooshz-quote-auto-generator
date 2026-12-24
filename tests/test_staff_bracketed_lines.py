@@ -6,7 +6,6 @@ quantity and unit. All data is made up.
 """
 import copy
 import json
-import subprocess
 import unittest
 
 from tests import quote_steps_support as sup
@@ -81,21 +80,25 @@ class StaffBracketedLinesTest(unittest.TestCase):
                  "takeoff": ("[ Booth carpet ] - grey, area takeoff 36 sqm", 3, "lot")}
         for tag, keyword in (("Confirm", None), ("Custom", None), ("Confirm", "no-such-row")):
             with self.subTest(tag=tag, keyword=keyword):
-                for line_id, (line, row) in self.draft(lines, tag=tag, keyword=keyword).items():
+                drafted = self.draft(lines, tag=tag, keyword=keyword)
+                self.assertEqual(set(drafted), set(lines))
+                for line_id, (line, _) in drafted.items():
                     self.assertFalse(s.is_informational_dimension_basis_line(line), (line_id, line["text"]))
-                    self.assertFalse(s.is_informational_dimension_text(row["description"]), (line_id, row["description"]))
 
-    def test_a_booth_size_stays_out_of_the_quote(self):
-        # The other way round: a name in front must not turn the booth's own size into a line to price.
+    def test_an_item_whose_detail_is_only_the_booth_s_size_keeps_its_name(self):
+        # Without its name the line read "booth size 6m x 6m", and the page showed it as the booth's own size (#446 row 28).
         lines = {"screen": ("[ Timber screen ] - booth size 6m x 6m", 1, "lot")}
-        [(line, _)] = self.draft(lines).values()
-        self.assertTrue(s.is_informational_dimension_basis_line(line), line["text"])
+        for keyword in (None, "no-such-row"):
+            with self.subTest(keyword=keyword):
+                [(line, _)] = self.draft(lines, keyword=keyword).values()
+                self.assertFalse(s.is_informational_dimension_basis_line(line), line["text"])
+                self.assertEqual(line["text"], "Timber screen - booth size 6m x 6m")
 
-    def test_the_page_takes_no_line_for_one_of_its_standard_services(self):
-        # The page leaves out a suggested line whose words name one of its two standard services.
+    def test_a_name_that_mentions_a_standard_service_is_shown(self):
+        # The page leaves out only a line that says nothing its standard row does not, so a joined name is safe (#446 row 35).
         lines = {"desk": ("[ Project management desk ] - white", 1, "nos"), "bin": ("[ Waste disposal bin ] - steel", 2, "nos")}
         self.assertEqual({line_id: line["text"] for line_id, (line, _) in self.draft(lines).items()},
-                         {"desk": "white", "bin": "steel"})
+                         {"desk": "Project management desk - white", "bin": "Waste disposal bin - steel"})
 
     def test_a_name_never_changes_whether_a_line_is_left_out_or_what_it_may_be_matched_to(self):
         lines = {"others": ("[ Counter by others ] - white", 1, "nos"), "listed": ("[ Straight timber wall ] - grey", 2, "m")}
@@ -136,19 +139,6 @@ class StaffBracketedLinesTest(unittest.TestCase):
             with self.subTest(tag=tag):
                 [(line, row)] = self.draft(lines, tag=tag).values()
                 self.assertEqual((line.get("unit") or "", row.get("unit") or "", row["description"]), ("", "", "grey"))
-
-
-class StandardServiceWordsTest(unittest.TestCase):
-    def test_the_standard_services_are_the_page_s_own(self):
-        source = (existing.ROOT / "webapp/static/app.js").read_text(encoding="utf-8")
-        names = ("function basisDisplayTitle(", "function sectionTitleKey(", "function standardServiceCoreTerms(")
-        parts = [source[source.index("const STANDARD_SERVICE_ROWS"):].split("\n]);\n")[0] + "\n]);"]
-        parts += [source[source.index(name):].split("\n}\n")[0] + "\n}" for name in names]
-        script = "\n".join(parts) + "\nconsole.log(JSON.stringify(STANDARD_SERVICE_ROWS.map(standardServiceCoreTerms)));"
-        node = existing.shutil.which("node")
-        self.assertTrue(node, "Node.js is needed for the page's own rule.")
-        done = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
-        self.assertEqual({frozenset(terms) for terms in json.loads(done.stdout)}, set(s.STANDARD_SERVICE_CORE_TERMS))
 
 
 if __name__ == "__main__":
