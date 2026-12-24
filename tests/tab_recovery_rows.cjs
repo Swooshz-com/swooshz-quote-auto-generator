@@ -5,6 +5,7 @@ const fs = require("fs");
 const assert = require("assert");
 
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const quoteSavePaceSource = source.match(/^class QuoteSavePace \{[^]*?^\}/m)[0];
 
 // One top-level declaration of app.js: a function, a class or a `const name = ...;` statement, by brace depth.
 function extract(name) {
@@ -261,7 +262,7 @@ const cases = {
         const currentGenerationContext = () => ({ session_id: state.quoteSessionId, run_id: "" });
         const validPricingLedgerReceipt = () => true, unchangedDraftLedgerMatches = () => true;
         const ensureClientQuoteSessionId = () => state.quoteSessionId;
-        const refuseQuoteSessionSave = () => null, refusedQuoteSave = { clear() {} }, quoteSavePace = { sent() {} };
+        const refuseQuoteSessionSave = () => null, refusedQuoteSave = { clear() {} }, quoteSavePace = new (${quoteSavePaceSource})();
         const quoteBasisIsTooLong = () => false, quoteSaveConflict = {};
         const currentQuoteSessionDraftState = () => ({ title: state.title, images: state.images.map((image) => image.session_file_key), logo: state.headerLogo?.session_file_key || "" });
         const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url).map((entry) => ({ ...entry }));

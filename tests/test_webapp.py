@@ -29396,8 +29396,8 @@ const takePricingReferenceTaxToGoOn = () => false;
 const stepMessagePopup = { show() {}, close() {} };
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; this keeps the plain dialog.
 const quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; }, noteSize() {} };
-// A refused save and the pace of saves (#209 row 30) are covered by the rendered saved-changes tests.
-const quoteSavePace = { sent() {}, waitMs() { return 0; } };
+const quoteSavePace = new (eval("(" + source.match(/^class QuoteSavePace \{[^]*?^\}/m)[0] + ")"))();
+// A refused save (#209 row 30) is covered by the rendered saved-changes test.
 const refusedQuoteSave = { hold() {}, joined(options) { return options; }, waitMs() { return 0; }, refused() {}, say() {}, clear() {} };
 // A quote too long to save has its own tests (tests.test_long_quotes, tests.test_long_quote_browser); the quotes here are short.
 const quoteBasisIsTooLong = () => false;
