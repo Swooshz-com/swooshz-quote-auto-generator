@@ -77,6 +77,11 @@ class ReferenceEditor {
     return this.says();
   }
 
+  async saveButton() {
+    const button = this.page.locator("#pricingReferenceSaveButton");
+    return { text: await button.innerText(), enabled: await button.isEnabled() };
+  }
+
   async says() {
     return withoutReference(await this.page.locator("#pricingReferenceManageStatus").innerText());
   }
@@ -295,12 +300,15 @@ try {
     await second.askDelete();
     await saveTax(id, 0.08);
     const refused = await second.pressDelete();
+    // The typed change can still be saved instead.
+    const save = await second.saveButton();
     const [kept, shown] = [await stored(id), await second.shown()];
     const again = await second.pressDelete();
     const after = await stored(id);
     check("deleteOnAnOlderVersion", refused.asking
       && refused.error === "Not deleted: a newer version of this pricing reference was saved after you opened it. The newest version is now loaded. Check it, then press Delete again if it should still go. Code: STATE_CONFLICT."
-      && same(kept, { tax: 0.08, rows: START }) && same(shown, { tax: 0.08, rows: { ...START, carpet: 11 } }) && !again.asking && after === null, { refused, kept, shown, again, after });
+      && same(kept, { tax: 0.08, rows: START }) && same(shown, { tax: 0.08, rows: { ...START, carpet: 11 } }) && !again.asking && after === null
+      && save.text === "Save Changes" && save.enabled, { refused, save, kept, shown, again, after });
   });
 
   // Company profiles: the same on Quote Company, field by field.
@@ -312,7 +320,7 @@ try {
     await two.openQuoteCompany();
     const BEFORE = { header: "Synthetic header", terms: ["Synthetic terms"], notes: ["Synthetic notes"], acceptance: "Synthetic acceptance", logo: "" };
     const REFUSED_PROFILE = "Not saved: a newer version of this company profile was saved after you loaded it. Quote Company now shows the newest version, with your changes put back on top.";
-    const CHECK_PROFILE = "Press Cancel to check it, then save again. Code: STATE_CONFLICT.";
+    const CHECK_PROFILE = "Check it on Quote Company, then save again. Code: STATE_CONFLICT.";
     const profileOf = async (id) => (await (await setup.request.get(`${run.server.baseUrl}${PROFILES}`)).json()).company_profiles.find((profile) => profile.id === id);
     const storedProfile = async (id) => {
       const { company, quote_text: text } = (await profileOf(id)).defaults;

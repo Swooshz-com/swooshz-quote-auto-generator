@@ -7704,7 +7704,7 @@ function companyProfileMergedNotice(both) {
   return [
     "Not saved: a newer version of this company profile was saved after you loaded it. Quote Company now shows the newest version, with your changes put back on top.",
     both.length ? `Changed in both versions, yours is shown: ${both.join(", ")}.` : "",
-    "Press Cancel to check it, then save again.",
+    "Check it on Quote Company, then save again.",
   ].filter(Boolean).join(" ");
 }
 
@@ -11507,6 +11507,8 @@ async function deleteRepoPricingReference(referenceId, source = "") {
     if (!ok && data.reason === "pricing_reference_revision_conflict") {
       const opened = openedPricingReferenceFor(reference);
       const notes = opened ? await takeNewestPricingReference(opened) : null;
+      // The delete has ended: the editor drawn here is free to save again.
+      state.pricingReferenceDeleteBusy = false;
       if (notes) {
         if (pricingReferenceHasPendingChanges() || notes.length) state.pricingReferenceEditNotice = pricingReferenceMergedNotice(notes);
         renderPricingReferencePreview(state.pendingPricingReference);
