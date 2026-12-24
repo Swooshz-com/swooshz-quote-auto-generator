@@ -1251,6 +1251,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 ("8m W x 9m d/side tape", "{} d/side tape"), ("8m W x 9m D/ramp", "{} D/ramp"), ("8m W x 9m L shaped platform", "{} L shaped platform"),
                 ("8m x 9m WxL shaped ramp", "{} WxL shaped ramp"), ("Booth #D 8m x 9m platform", "Booth #D {} platform"),
                 ("R & D 8 x 9m long pile", "R & D {} long pile"), ("Booth W x D 8m x 9m platform", "Booth W x D {} platform"),
+                ("Hall A|D 8m x 9m platform", "Hall A|D {} platform"),
+                ("8m x 9m D|E hall", "{} D|E hall"), ('Deck 8m x 9m w/"grey" carpet', 'Deck {} w/"grey" carpet'),
                 # A side that has its name goes, also where a mark or "w/" stands before it.
                 ("Platform w/ W 8m x D 9m carpet", "Platform w/ {} carpet"), ("Platform/W 8m x D 9m", "Platform/{}"),
                 ("Deck w/ W 8m x 9m D carpet", "Deck w/ {} carpet"), ("Area A / W 8m x 9m D, oak", "Area A / {}, oak"),
@@ -1311,6 +1313,32 @@ class KnownDetailsDraftTest(unittest.TestCase):
         tile = "[ sqm synthetic carpet tile ]"  # A name that starts with its unit.
         self.assertEqual(list(self.drafted_and_applied("8m x 9m D sqm synthetic carpet tile, grey loop", CARPET, staff_reply(area=96))),
                          [(f"{tile} - 8m x 9m D, grey loop", 72, "matched", 14.40), (f"{tile} - Grey loop", 96, "matched", 14.40)])
+
+    def test_a_named_size_goes_whole_before_any_closing_mark(self):
+        # PR 709 G2 M1: a side's own "D" or "deep" stayed behind before a mark that joins it to no word, and before "/100mm".
+        sides = ("8m W x 9m D", "8m x 9m W x D", "8m L x 9m W", "W 8m x 9m D", "8m wide x 9m deep", "8m x 9m D")
+        for around in ('"{}", grey', '"{}" in grey', "\u201c{}\u201d, grey", "'{}', grey", "\u2018{}\u2019 in grey", "\u00ab{}\u00bb, grey",
+                       "\uff08{}\uff09, grey", "{}\uff0c grey", "{}... grey", "{}\u2026 grey", "{}* grey", '("{}"), grey', "{}/100mm high", "{}/3 open sides", "{}+2 steps"):
+            for side in sides:
+                if side.endswith("W") and "/" in around:
+                    continue  # Below: "W/" can be "with" too.
+                for size, separator in (("96 sqm", ", "), ("8m x 12m", " x ")):
+                    with self.subTest(around=around, side=side, size=size):
+                        self.assertEqual(webapp.rescaled_footprint_text(f"Platform {around.format(side)}", 72, 96, size, separator),
+                                         f"Platform {around.format(size)}")
+        for text, written in (
+                ("8m wide x 9m deep shaped platform", "{} shaped platform"), ("Platform 8m wide x 9m deep/grey carpet", "Platform {}/grey carpet"),
+                ("Platform 8m x 9m W x D/ramp", "Platform {}/ramp"), ("Platform\uff08W 8m x 9m\uff09, grey", "Platform\uff08{}\uff09, grey"),
+                # "W/2" beside a named first side is that size's own; beside none it can only be "with".
+                ("Platform 8m L x 9m W/100mm high", "Platform {}/100mm high"), ("Platform 8m x 9m w/2 layers", "Platform {} w/2 layers")):
+            for size, separator in (("96 sqm", ", "), ("8m x 12m", " x ")):
+                with self.subTest(text=text, size=size):
+                    self.assertEqual(webapp.rescaled_footprint_text(text, 72, 96, size, separator), written.format(size))
+        self.add_needle_punch_carpet()
+        for staff, size in ((staff_reply(area=96), "96 sqm"), (staff_reply(width=8, depth=12), "8m x 12m")):
+            with self.subTest(size=size, check="a priced line keeps its words"):
+                self.assertEqual(list(self.drafted_and_applied('Full floor "8m x 9m W x D" needle punch carpet, grey loop', "npc", staff))[1],
+                                 (f'[ needle punch carpet ] - Full floor "{size}", grey loop', 96, "matched", 14.40))
 
     def test_an_area_beside_a_size_is_said_once_after_apply(self):
         # PR 695 G2 L4 (row 22): brackets went round the area although only the size said again stood before the item's name.

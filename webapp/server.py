@@ -28548,11 +28548,10 @@ def named_booth_side(text: str) -> tuple[str, str, str]:
 
 # Which letter or word beside a size is the size's own, and so goes when Apply writes another size over it. The readers above
 # take every letter that can name a side, so they find the size however it is written. Apply gives back each letter that
-# belongs to the words beside it, and one test comes first: a side's name is a token of its own. Nothing touches it but a
-# space, a bracket, the comma, colon or dash that parts it from the next words, "x" and a third measure, or the area said again
-# ("9m D/72 sqm"). Any other mark ties it to its word ("W/D", "d/s tape", "w/ underlay", "D.I.Y.", "R&D 8m x 9m", "#D"), and so
-# do "and", "&", "+" or "/" between two lone letters ("L and R", "R & D") and "shaped" ("L shaped"). A name that passes, and
-# stands apart from its number, is
+# belongs to the words beside it, and one test comes first: whether something joins the letter to a word. Only what is listed
+# below does ("W/D", "d/s tape", "w/ underlay", "D.I.Y.", "R&D 8m x 9m", "#D", "L and R", "L shaped"). Any other mark, such as
+# a closing quote, a comma or a "/" before a number ("9m D/100mm high"), leaves the name alone. A name that nothing joins to a
+# word, and that stands apart from its number, is
 # - after the size, a word's where a word follows it, unless both sides have a name. It is the size's where its phrase ends, or
 #   where a joiner, another measure, another lone letter or the row's own item name follows ("8m x 9m D, oak", "8m x 9m D
 #   L-shaped");
@@ -28565,13 +28564,20 @@ BOOTH_SIZE_PARTS_RE = re.compile(
     rf"(?P<lead>{BOOTH_SIDE_BEFORE})?{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT}|\s*m(?=[wdl]))?"
     rf"(?P<first>[\s(\[{{]*(?:[wdl](?=x)|{BOOTH_SIDE_NAME})?[\s)\]}}]*){BOOTH_SIZE_TIMES}\s*(?P<second>{BOOTH_SIDE_BEFORE})?"
     rf"{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT}|\s*m(?=[wdl]))?(?P<tail>.*)", re.IGNORECASE | re.DOTALL)
-OWN_TOKEN_END = (rf"(?=$|[\s()\[\]{{}},;:\u2012-\u2015\u2212]|[.!?](?:\s|$)|[*\u00d7]\s*\d|[/@|=]\s*{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT})"
-                 r"(?!\s+shaped?\b)")
-OWN_TOKEN_RE = re.compile(rf"[wdl](?=x\s*\d)|{BOOTH_SIDE_NAME}{OWN_TOKEN_END}", re.IGNORECASE)
-PAIRED_LETTER_RE = re.compile(rf"[wdl]\s*(?:[&+/]|and\b)\s*(?!a\s+\w)[a-z]\b{OWN_TOKEN_END}", re.IGNORECASE)
-# A letter in front of a size that is tied to its word by a mark ("R&D", "Hall-D", "#D") or to another lone letter ("R & D"), not "w/ W".
+# Quotes, brackets and commas, also full-width ones, and "...": these close or open a wording and join nothing.
+CLOSES_A_WORDING = r"\"\u00ab\u00bb\u2018\u201a-\u201f\u2026\u2039\u203a\u3001\u3002\u3008-\u3011\uff08\uff09\uff0c\uff0e\uff1a\uff1b\uff3b\uff3d\uff5b\uff5d"
+JOINS_A_WORD = rf"(?:{HYPHENATED}|\s+shaped?\b|/[^\W\d_]|#\d|=\s*(?!{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT})\d|[&+.'\u2019][a-z]\b)"
+# A side's name after a size that is joined to what follows, whatever the other side is called.
+TIED_SIDE_RE = re.compile(
+    rf"{BOOTH_SIDE_NAME}{HYPHENATED}|w/\s+(?!{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT})[\w(]|[wdl]{JOINS_A_WORD}", re.IGNORECASE)
+# The same where only this side has a name: also a whole word ("deep/low pile"), "w/2 layers", "D+ grade", "D|E hall" and "L and R".
+TIED_LONE_SIDE_RE = re.compile(
+    rf"{BOOTH_SIDE_NAME}[/&'\u2019][^\W\d_]|w/(?!{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT})\S|[wdl]\+\s"
+    rf"|[wdl][^\w\s,;:(){CLOSES_A_WORDING}][a-z]\b|[wdl]\s*(?:[&+/]|and\b)\s*(?!a\s+\w)[a-z]\b(?!{JOINS_A_WORD})", re.IGNORECASE)
+# A letter in front of a size that a mark joins to its word ("R&D", "Hall-D", "#D") or to another lone letter ("A|D", "R & D"), not "w/ W".
 TIED_BEFORE_RE = re.compile(
-    r"(?:\w[^\w\s()\[\]{},;:=*\u00d7\u2012-\u2015\u2212]+|#|(?<!\w)(?!w/\s)[a-z]\s*(?:[&+/x\u00d7]|and|by)\s*)$", re.IGNORECASE)
+    rf"(?:\w[/&\-\u2010\u2011]|(?<!\w)\w[^\w\s,;:=()\[\]{{}}*\u00d7\u2012-\u2015\u2212{CLOSES_A_WORDING}]|#"
+    r"|(?<!\w)(?!w/\s)[a-z]\s*(?:[&+/x\u00d7]|and|by)\s*)$", re.IGNORECASE)
 AFTER_A_SIDE_LETTER_RE = re.compile(
     rf"\s*(?:[^\w\s]|x?\s*\d|(?:[a-z]|height|high)\b|of\b|{JOINER_WORDS}|{SHORT_WITH}|{BOOTH_AREA_UNIT}|$)", re.IGNORECASE)
 SIDE_WORD_BEFORE_A_COUNT_RE = re.compile(rf"\s+{BOOTH_SIDE_WORD}(?=\s*(?:x\s*\d|{SHORT_WITH}))", re.IGNORECASE)
@@ -28597,11 +28603,11 @@ def booth_size_own_span(value: str, start: int, end: int) -> tuple[int, int]:
         at = end - len(tail.lstrip())
         named = (first or not tied and side(lead) or "") not in ("", side(tail))
         lone = len(tail.strip()) == 1
-        if not OWN_TOKEN_RE.match(value, at) or (lone or tied) and not named and (
-                PAIRED_LETTER_RE.match(value, at) or not AFTER_A_SIDE_LETTER_RE.match(value, end)):
+        if TIED_SIDE_RE.match(value, at) or not named and (
+                TIED_LONE_SIDE_RE.match(value, at) or (lone or tied) and not AFTER_A_SIDE_LETTER_RE.match(value, end)):
             end, tail = parts.start("tail"), ""
-    pair = re.fullmatch(rf"\s*(?:[wdl]|{BOOTH_SIDE_NAME})(\s*)[x\u00d7]\s*({BOOTH_SIDE_NAME})", tail, re.IGNORECASE)
-    if pair and not OWN_TOKEN_RE.match(value, parts.start("tail") + pair.start(2)):
+    pair = re.fullmatch(rf"\s*(?:[wdl]|{BOOTH_SIDE_NAME})(\s*)[x\u00d7]\s*[wdl]", tail, re.IGNORECASE)
+    if pair and re.compile(r"\s+shaped?\b", re.IGNORECASE).match(value, end):
         # "8m x 9m W x L shaped ramp" keeps "x L"; in "8m x 9m WxL shaped ramp" the two letters are one word.
         tail, both_after = tail[:pair.start(1)] if pair.group(1) else "", None
         end = parts.start("tail") + len(tail)
@@ -28614,7 +28620,7 @@ def booth_size_own_span(value: str, start: int, end: int) -> tuple[int, int]:
                          or INTRODUCES_A_SIZE_RE.fullmatch(before.group(1))):
             return start, end
         # "Type D 8m x 9m W x D", "R&D: 8m x 9m W x D": both sides have their names after the size, so the letter in front is no side's.
-        again = re.compile(rf"\s*[x\u00d7]\s*{'[wdl]' if tied else lead[0]}\b{OWN_TOKEN_END}", re.IGNORECASE).match(value, end) if side(tail) else None
+        again = re.compile(rf"\s*[x\u00d7]\s*{'[wdl]' if tied else lead[0]}\b(?!{HYPHENATED}|\s+shaped?\b)", re.IGNORECASE).match(value, end) if side(tail) else None
         if tied and not (first or pair or again) and re.fullmatch(r"\s+[wdl]", tail, re.IGNORECASE) and side(tail) != side(lead):
             return start, end  # "Area A / W 8m x 9m D": both sides have their names.
         end = again.end() if again else end
