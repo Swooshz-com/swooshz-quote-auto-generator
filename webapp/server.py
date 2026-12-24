@@ -6472,11 +6472,15 @@ class QuoteBasisTooLarge(ValueError):
     """A Quote Basis over one of the size limits, not a damaged one."""
 
 
-def admit_authoritative_basis_value(value: Any) -> Any:
-    """Admit the shared Python/JS JSON value domain without truncation or coercion."""
+def admit_authoritative_basis_value(value: Any, *, text_by_section: bool = False) -> Any:
+    """Admit the shared Python/JS JSON value domain without truncation or coercion.
+
+    No field may be named like a secret or like the app's own state. text_by_section: the value's quote_basis is the text
+    of the sections beside it, so its keys are section ids, made from names such as Cookie Counter, and no field names.
+    Only for a caller that then holds that text to its sections and keeps nothing of it."""
     budget = {"nodes": 0, "bytes": 0}
 
-    def admit(current: Any, depth: int) -> Any:
+    def admit(current: Any, depth: int, section_ids: bool = False) -> Any:
         if depth > AUTHORITATIVE_BASIS_MAX_DEPTH:
             raise ValueError("Quote basis exceeds the maximum depth.")
         budget["nodes"] += 1
@@ -6524,9 +6528,9 @@ def admit_authoritative_basis_value(value: Any) -> Any:
                 budget["bytes"] += key_length
                 if budget["bytes"] > AUTHORITATIVE_BASIS_MAX_TEXT_BYTES:
                     raise QuoteBasisTooLarge("Quote basis exceeds the aggregate text limit.")
-                if authoritative_basis_key_is_unsafe(key):
+                if (key in QUOTE_BASIS_UNSAFE_KEYS) if section_ids else authoritative_basis_key_is_unsafe(key):
                     raise ValueError("Quote basis contains unsafe metadata.")
-                admitted[key] = admit(item, depth + 1)
+                admitted[key] = admit(item, depth + 1, text_by_section and depth == 0 and key == "quote_basis")
             return admitted
         raise ValueError("Quote basis contains an unsupported runtime value.")
 
@@ -6575,7 +6579,7 @@ def canonical_quote_basis_sections(payload: dict[str, Any]) -> list[dict[str, An
         key: payload[key]
         for key in ("quote_basis_sections", "quote_basis")
         if key in payload
-    })
+    }, text_by_section=bool(payload.get("quote_basis_sections")))
     raw_sections = raw_payload.get("quote_basis_sections")
     sections: list[dict[str, Any]] = []
     used_ids: set[str] = set()
@@ -29612,7 +29616,8 @@ def quote_basis_is_too_large(payload: dict[str, Any]) -> bool:
             if isinstance(sections, list):
                 admitted = canonical_quote_basis_sections({"quote_basis_sections": sections})
                 admit_authoritative_basis_value({
-                    "quote_basis_sections": admitted, "quote_basis": canonical_quote_basis(quote_basis_from_sections(admitted))})
+                    "quote_basis_sections": admitted, "quote_basis": canonical_quote_basis(quote_basis_from_sections(admitted)),
+                }, text_by_section=True)
     except QuoteBasisTooLarge:
         return True
     except ValueError:

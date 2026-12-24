@@ -1,6 +1,6 @@
 # Current CI/CD Status
 
-Last updated: 2026-12-23
+Last updated: 2026-12-24
 
 Last CI check-up: 2026-12-13 (`secure-ci-cd` `ci-checkup.cjs`; see CI Check-up)
 
@@ -254,9 +254,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - Runner apt sources: the `ubuntu-24.04` runner image ships a
   `packages.microsoft.com` apt source that no CI job installs from. On 14 Dec
   2026 it answered 403 on at least nine CI runs, and `apt-get update` then failed the job
-  before any test ran. So each job that runs apt-get or
-  `playwright install --with-deps` (the four `Validate app` work jobs and the
-  click budget test) first runs `sudo "$(command -v python)"
+  before any test ran. So each job that installs system packages
+  (the four `Validate app` work jobs and the click budget test) first runs `sudo "$(command -v python)"
   scripts/ci_drop_apt_source.py --host packages.microsoft.com`. It deletes each
   file in `/etc/apt/sources.list.d` whose every active entry fetches from that
   host, refuses (deleting nothing) when the host is in `sources.list` or shares
@@ -269,20 +268,57 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   fails the job. `tests/test_ci_apt_sources.py` runs the
   script on runner-shaped apt folders and fails when any workflow job (every
   `.yml` and `.yaml` file in `.github/workflows`) runs apt-get, `apt`,
-  `add-apt-repository` (or `apt-add-repository`) or a Playwright
+  `add-apt-repository` (or `apt-add-repository`),
+  `scripts/ci_apt_packages.py` or a Playwright
   system-dependency, Chrome or Edge install without that exact step earlier in
   the job. It reads only `run:` steps: a `uses:` action
   that installs apt packages is invisible to it and needs the drop step before
   it by review (no job uses one today).
-- Slow package servers: a package server that hangs cannot use up a job's 25
-  minutes. The LibreOffice step in the four `Validate app` work jobs fetches the
-  packages with `timeout` at 180 seconds (a kill 10 seconds later) and tries once
-  more, then installs from what it fetched with `--no-download`, so nothing is cut
-  off half installed. The whole step takes 16 to 34 seconds on a normal day. Each
-  `playwright install --with-deps` step, which asks the same server, has a
-  5-minute step limit and no second try. `tests/test_ci_apt_sources.py` fails when
-  a step that runs apt has no time limit of its own, and runs the LibreOffice
-  step's commands against a stand-in `apt-get` that hangs or fails.
+- Slow package servers: the LibreOffice step (four `Validate app` work jobs) and the
+  Playwright step (those four and the click budget test) install their Ubuntu
+  packages with `scripts/ci_apt_packages.py`, which does the first of these that works:
+  1. Installs the packages saved by an earlier run, asking no server, when they were
+     fetched in the same ISO week on the same runner image for the same package names.
+  2. Fetches them: `apt-get update` and the download each run directly under their own
+     `timeout` (LibreOffice 50 and 120 seconds, Playwright 30 and 60, and a kill 10
+     seconds later). One more try asks the runner's next package server first
+     (`archive.ubuntu.com`, after the cloud mirror near the runner) and keeps what was downloaded.
+  3. Installs older saved packages, at most 14 days old, with a warning on the run.
+     That job then saves nothing, so old packages are never kept as this week's. A later
+     step of the same job can still use its own older set.
+
+  With no saved packages, two slow servers fail the LibreOffice step after at most
+  380 seconds, and the Playwright step within its 5-minute limit. A failed install
+  fails the step at once and is never tried again.
+- What is checked, and when: Ubuntu's signature is checked when packages are downloaded.
+  apt checks it on the package lists, and each file must match its SHA-256 there. When saved
+  packages are installed, the signature is not checked again: each file must match the
+  list saved beside it, which shows that it is whole, and apt, given no package server,
+  must find the set complete for this machine. This is safe because only runs on main
+  can save what other runs read. A missing, damaged, unreadable or
+  incomplete set, one for other package names, or one over 14 days old is named in the
+  log and fetched afresh. The log gives the date of the packages it installs, so they
+  are at most a week behind Ubuntu's own, or 14 days with the warning.
+- Where they are saved: `~/.cache/ci-system-packages`, by `actions/cache`, under the job
+  kind (`validate` or `click-budget`), the runner image version, the ISO week and the
+  hash of `package-lock.json`. GitHub saves only after a job that passed. A pull request reads
+  its own caches and main's, never another pull request's, and main reads only its own.
+  To drop saved packages, delete the `system-packages-` caches on the repository's
+  Actions > Caches page; the next run fetches them again.
+- Playwright's package names come from the installed Playwright itself (its
+  `install-deps --dry-run`), and `npx playwright install chromium` then downloads the
+  browser build that version pins. The browser comes from `cdn.playwright.dev`, which was not the
+  slow part in any failed run, so it is not saved.
+- Times on 23 Dec 2026 (UTC), over the jobs of two runs. With saved packages: 1 to 3 seconds to restore
+  them, 13 to 34 (middle 19) for LibreOffice and 11 to 17 for Playwright with its browser.
+  Fetched from a normal server: 24 to 43 and 14 to 22 seconds. When the first server was slow
+  in a real job, LibreOffice took 150 seconds: the 120-second limit, then 9 seconds
+  from the second server. Before this, the LibreOffice step took about 15 to 45 seconds
+  (middle 24). That day ten runs failed on a slow server, five of them on main: LibreOffice
+  after 360 seconds or Playwright at its 5 minutes. The slowest passes were 208 and 285 seconds.
+- `tests/test_ci_apt_sources.py` fails when a step asks a package server without a time
+  limit around it, and runs both steps' own commands against a stand-in `apt-get` that
+  hangs, fails, ignores the stop signal or sends a damaged file.
 - Deployed Nixpacks uses the already-pinned Nixpkgs archive and Nix package
   attributes, rather than the Ubuntu Apt names used by CI:
 
@@ -313,7 +349,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   the `Secret scan` and `Dependency audit` gates pass (`!cancelled()` with those
   two results, so they also start when `nixpacks-contract` failed), each on
   `ubuntu-24.04` with a 25-minute timeout, the same environment, the same
-  disposable PostgreSQL 17 service and the same setup (Python 3.12.13, Node 22, the runner apt source drop, LibreOffice and fonts with the readiness check,
+  disposable PostgreSQL 17 service and the same setup (Python 3.12.13, Node 22, the runner apt source drop, the saved system packages, LibreOffice and fonts with the readiness check,
   `npm ci`, the Python requirements, Playwright Chromium, the PostgreSQL 17
   assertion). Each has its own service container, so database tests stay one at
   a time inside a job and never share a database server.
@@ -410,7 +446,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   the `Secret scan` and `Dependency audit` gates pass (the default condition, so a
   failed gate skips it and a cancel stops it), on `ubuntu-24.04` with a 20-minute
   timeout and no secrets. It installs the locked Node and Python dependencies,
-  drops the runner's Microsoft apt source and installs Playwright Chromium, then runs `npm run playwright:click-budget` against the local synthetic server (probes and count checks
+  drops the runner's Microsoft apt source, restores the saved system packages and installs Playwright Chromium, then runs `npm run playwright:click-budget` against the local synthetic server (probes and count checks
   in `scripts/lib/basis-click-probe.mjs`, shared with Pass A of the live-data test). It
   fails when a Quote Basis tick or X writes the browser copy more than once,
   rewrites unchanged reference files, re-renders or rebuilds the list, saves the
@@ -449,7 +485,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   - The skip is safe here because the flaw needs a divide or modulo by -1 in Pillow's `ImageMath`, and no Python file in this repository uses that module. `tests/test_audit_python_dependencies.py` fails if a tracked Python file starts to name it.
   - From 7 Jan 2027 the audit runs with no exception, so a Pillow that is still not fixed fails the step again.
   - The pull request that raises Pillow to a fixed version removes the skip, its test file and these notes.
-- Installs Playwright Chromium.
+- Installs Playwright Chromium and the system packages it needs.
 - Starts an isolated disposable PostgreSQL 17 service for migration-ledger
   integration tests. The service has no production connectivity or provider
   credentials. Before the main test suite CI asserts the running PostgreSQL
