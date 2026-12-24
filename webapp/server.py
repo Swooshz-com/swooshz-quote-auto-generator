@@ -27518,6 +27518,10 @@ def merge_quote_line_decisions(draft_state: Any, request: dict[str, Any]) -> dic
         for key in ("custom_pricing", "custom_confirmed"):
             if key in decision:
                 matches[0][key] = decision[key]
+        # A standard row's decision is also kept by its id, as a whole-quote save writes it (standardServiceDecision).
+        services = draft.get("standardServiceRows")
+        if isinstance(services, dict) and decision["id"] in services:
+            services[decision["id"]] = decision["tag"] if decision["tag"] in ("Include", "Exclude") else "Confirm"
     for decision in request["line_items"]:
         matches = [row for row in rows if isinstance(row, dict) and row.get("source_basis_line_id") == decision["source_basis_line_id"]]
         if len(matches) != 1:

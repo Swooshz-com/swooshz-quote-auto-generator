@@ -78,7 +78,7 @@ LEG_COMMAND = ('python scripts/ci_test_shard.py --shard ${{{{ matrix.shard }}}} 
                '--report _logs/ci-shards/shard-${{{{ matrix.shard }}}}.json')
 GATE_COMMAND = 'python scripts/check_ci_test_shards.py --of {legs} --reports _logs/ci-shards'
 # The pinned copy runs the Python tests in this many legs; the mutations below start from it.
-LEGS = 7
+LEGS = 10
 MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS + 1)) + ']'
 SHORT_MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS)) + ']'
 LONG_MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS + 2)) + ']'

@@ -9,7 +9,11 @@ import { AnalysisCases, JOB_STATUS, aiFailedJob, basisArrived, card, json, line,
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("analysis-kept");
-const cases = new AnalysisCases(run, process.argv[2] || "");
+// Run one group of cases by its name, or any case by part of its name; with neither, everything runs.
+const GROUPS = { analysis: [keptAnalysis, signInDuringAnAnalysis], messages: [reMessages] };
+const group = GROUPS[process.argv[2]];
+const only = group ? "" : process.argv[2] || "";
+const cases = new AnalysisCases(run, only);
 const { result, failed } = cases;
 const testCase = cases.testCase.bind(cases);
 const quoteReady = cases.quoteReady.bind(cases);
@@ -507,11 +511,9 @@ async function reMessages() {
 try {
   // The server reads at its start that a Re message is answered from basis-chat-reply.json.
   await run.start({ ...reply(), basis_chat_reply: true });
-  await keptAnalysis();
-  await signInDuringAnAnalysis();
-  await reMessages();
+  for (const part of group || Object.values(GROUPS).flat()) await part();
   const saves = run.saves.totals();
-  if (!process.argv[2]) cases.check("savesStayUnderTheLimit", run.saves.most() <= MOST_SAVES_PER_BROWSER, saves);
+  if (!only) cases.check("savesStayUnderTheLimit", run.saves.most() <= MOST_SAVES_PER_BROWSER, saves);
 
   result.failed = failed;
   if (failed.length) throw new Error("analysis-kept checks failed: " + JSON.stringify(failed, null, 1));

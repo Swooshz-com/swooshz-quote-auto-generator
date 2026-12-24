@@ -401,9 +401,9 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     When a step fails (not on cancel), its last step uploads `_logs/browser/` as
     the artifact `browser-flow-diagnostics-N`, kept 14 days (its own name: two
     jobs of one run cannot upload the same one).
-  - `Validate app: Python tests (N/7)` (`validate-python`): a matrix of seven
+  - `Validate app: Python tests (N/10)` (`validate-python`): a matrix of ten
     legs (`fail-fast: false`). Each runs `python scripts/ci_test_shard.py --shard
-    N --of 7`, which discovers exactly as `python -m unittest discover -s tests`
+    N --of 10`, which discovers exactly as `python -m unittest discover -s tests`
     does, refuses when the discovered files differ from
     `git ls-files ':(glob)tests/test*.py'` or one fails to load, deals the files
     to legs by the measured times in `tests/test-times.json` (longest first into
@@ -419,7 +419,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     run was cancelled (see Waiting checks below). Right after checkout its wait
     step runs `node repo/scripts/run-tests.cjs --verify-jobs validate` with
     `TEST_LEGS: ${{ toJSON(needs) }}`, which fails unless all four succeeded. It
-    then runs `python scripts/check_ci_test_shards.py --of 7`, which fails unless
+    then runs `python scripts/check_ci_test_shards.py --of 10`, which fails unless
     every leg reported, all legs ran this commit with the same discovered tests
     and the same plan, each leg ran exactly its planned files, the legs together
     started every discovered test exactly once (tests a class or module set-up
@@ -433,9 +433,10 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   - Time budgets: `tests/test-times.json` holds each file's slowest measured
     seconds over recent runs (Refresh the times in `docs/testing-plan.md`),
     a 900-second test-time budget per leg and a 300-second budget per file,
-    raised for a named file only with a recorded reason. A file far over its
-    recorded time fails the check, which names that file and the times file: a
-    stale time puts a leg near its limit unseen. `.github/ci-checkup.json`
+    raised for a named file only with a recorded reason. A test keeps every leg
+    planned at 720 seconds or less, so a slow runner stays inside the budget. A file
+    far over its recorded time fails the check, which names that file and the times
+    file: a stale time puts a leg near its limit unseen. `.github/ci-checkup.json`
     sets a 20-minute job budget for the CI check-up.
 - `ci.yml` has a concurrency group per pull request (each push to `main` gets
   its own). A new push to a pull request (or reopening
@@ -530,7 +531,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - Boundary A remains repository-only. It performs no live database, provider, credential, Coolify, deployment, or activation mutation.
 - Green CI does not authorise Boundary B or #160; those scopes require their own exact-head authority and verification.
 - Runs the whole `python -m unittest discover -s tests` set without
-  validation-scope overrides, split into the seven Python test legs and proved
+  validation-scope overrides, split into the ten Python test legs and proved
   complete by the `Validate app` job, including fresh and saved
   Modify/restoration browser pricing checks.
 - Runs the actual generated-workbook -> LibreOffice -> PDF -> PDFium raster and
@@ -802,7 +803,7 @@ default-branch rulesets and in `.github/toolkit-programme.json`'s
 
 Last run 2026-12-14 on the waiting-check change (`ci-checkup.cjs --base main`, with `.github/ci-checkup.json`: 20-minute job budget, 10-minute unsharded test job limit, 20 concurrent jobs): 0 GAP, 1 CHECK. What stays open:
 
-- CHECK `speed.slots`: one CI run starts 20 jobs (18 until the seventh Python leg on 19 Dec 2026, 19 until the second quote flow leg on 23 Dec 2026), which equals the 20-job limit, but never 20 at once: 6 start first, 13 run together once the secret scan and the dependency audit pass (one of them is the Blender helper, still going from the first 6), and the two waiting checks take a runner only at the end. The same push starts up to 7 more: `personal-data`, `personal-data-push`, `plain-text`, the programme sweep gate and 3 code scanning jobs, most of them over before the 13 start. The limit is 20 jobs at once. Eleven pull request runs read on 19 Dec 2026, with six legs, peaked at 10 to 15 jobs, other workflows included, so seven Python legs and two quote flow legs should peak at 12 to 17. Two full runs side by side still share the 20 runners, and then some legs start later; the concurrency group cancels an older run of the same pull request before the new one starts.
+- CHECK `speed.slots`: one CI run starts 23 jobs (18 until the seventh Python leg on 19 Dec 2026, 19 until the second quote flow leg on 23 Dec 2026, 20 until the tenth Python leg on 24 Dec 2026), over the 20-job limit, but never all at once: 6 start first, 16 run together once the secret scan and the dependency audit pass (one of them is the Blender helper, still going from the first 6), and the two waiting checks take a runner only at the end. The same push starts up to 7 more: `personal-data`, `personal-data-push`, `plain-text`, the programme sweep gate and 3 code scanning jobs, most of them over before the 16 start. The limit is 20 jobs at once. Eleven pull request runs read on 19 Dec 2026, with six legs, peaked at 10 to 15 jobs, other workflows included, so ten Python legs and two quote flow legs should peak at 15 to 20 (worked out, not measured). Two full runs side by side still share the 20 runners, and then some legs start later; the concurrency group cancels an older run of the same pull request before the new one starts.
 
 The findings the 2026-12-13 run still showed (GAP `speed.shards` from `main`'s old single-job runs, CHECK `speed.concurrency` on the Toolkit-managed `plain-text.yml` and `personal-data-guard.yml`, CHECK `hygiene.masked` on `toolkit-programme-sweep.yml`, CHECK `scripts.untested` on three manual operator browser scripts) no longer appear.
 
