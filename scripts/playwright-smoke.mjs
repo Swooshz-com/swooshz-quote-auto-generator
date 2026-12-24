@@ -2519,13 +2519,13 @@ async function verifyServerPricingReferenceReviewDurability(page) {
     if (
       JSON.stringify(stableJson(afterPointerOpen.review)) !== JSON.stringify(stableJson(review))
       || afterPointerOpen.intent !== null
-      || afterPointerOpen.selectedValue !== "local::synthetic-exhibition-fixture-pricing"
+      || afterPointerOpen.selectedValue !== "" // nothing is chosen until staff choose (#250)
     ) {
       throw new Error(`Opening the one-reference selector changed recovery state: ${JSON.stringify(afterPointerOpen)}.`);
     }
     await page.locator("#profileSelect").press("Escape");
     await page.locator("#profileSelect").focus();
-    await page.locator("#profileSelect").press("Enter");
+    await page.locator("#profileSelect").press("ArrowDown");
     const afterKeyboardReselection = await page.evaluate(() => ({
       review: state.quoteCommercialReview,
       intent: state.pricingReferenceSelectionIntent,
