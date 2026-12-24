@@ -2186,6 +2186,11 @@ prompt rows, the draft prompt, the draft failure messages or the forensic
   before any AI call: the failed job carries the fixed staff `limit_message`
   with its support reference, and the log holds the stage, reason and counts
   only (no row text). No rows are ever left out to make it fit.
+- The message names the part that is too long: the pricing reference when its
+  rows do not fit by themselves, else the quote's own text (its lines, Known
+  details and answers), also when only the two together are too long, because
+  shortening the quote then lets it run. The log keeps the room left for the
+  rows even below zero.
 - `build_quote_draft_prompt` refuses a call with no prompt catalogue, and runs
   the same size stop itself when given one that is too large, so no caller can
   build a draft prompt that skipped it.
@@ -2297,6 +2302,8 @@ refresh, reopening or Known details restores.
   different rows. Excluded and informational lines are never flagged, and the
   words are compared plainly (no stop list, plurals or synonyms).
 - Unmatched (Custom) lines listed twice are flagged too.
+- A Quotation API caller sees both lines in `review`, prices and totals
+  unchanged: `python -m unittest tests.test_service_unsure_lines`.
 - Batched synthesis flags alike; Re-analyse with the notes echoed back shows
   each note once. The final draft carries only these server notes as findings:
   the AI's own findings stay out of the draft result as before.
@@ -2424,13 +2431,18 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
 - A caller line holds only bucket, price status and price from the outcome; the
   spec publishes both enums from `webapp/quote_outcome.py` and stays compatible.
 - Parity: on a table of drafts (an Included line with no size among them) the
-  caller's buckets, statuses and totals are the staff outcome's; on the composed service the stored outcome is the staff
+  caller's buckets (a flagged likely duplicate's aside), statuses and totals are the staff outcome's; on the composed service the stored outcome is the staff
   outcome of the rows the staff normalize route prices.
 - Straight-through: a line the reference has no row for is accepted as priced
   later, the request completes in one run with no confirm call, the brief carries
   the receipt and the real generator reads it as `deferred-pricing`.
 - Confirm-first: confirming the basis accepts the same offers, so the line is
   deferred, not dropped, and the export brief carries its receipt.
+- `tests.test_service_unsure_lines`: a line with a quantity and a unit that only
+  resembles a listed row, or writes a name in square brackets, is priced later
+  and never priced from that row; two lines that differ in name, detail or
+  quantity never pass for one; staff offers are unchanged; a price the AI states
+  is never taken; likely duplicates are in `review` with the same prices and totals.
 
 ## Pricing match measurement
 

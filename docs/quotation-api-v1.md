@@ -541,7 +541,7 @@ rule, evidence page, confidence and price-ref id stay internal (the owner's
 decision on the outcome's caller fields). The
 service price step keeps the outcome of its priced rows, and the estimate money
 is read from it (`webapp/api_projection.py::estimate_money`), so a service quote
-and the staff Quote Basis bucket and total the same lines alike. A row priced by
+and the staff Quote Basis total the same lines alike. A row priced by
 a catalogue grant, a staff price or Included shows that price; a line priced
 later (`deferred`) or with no grant (`unresolved`) is unresolved. Included is a
 verified price of nothing (`0.00`), never a placeholder; an Included line with no
@@ -550,13 +550,24 @@ tie to exactly one Output line, whose size differs from the line's, or whose
 price is in another currency or finer than a cent, is unresolved. Amounts are in
 cents (`currency_decimal_places` 2), as the generator rounds them.
 
+`bucket` says how sure the match is, never whether a line is priced; read
+`price_status` and `price` for that. A line the draft's duplicate check names
+(another line has the same words, quantity and unit) is `review`, with its price
+status, price and share of the totals unchanged: a likely duplicate is flagged,
+never merged or dropped. The caller gets no reason, line pairing or confidence.
+
 A service request has no one to accept each offer (a straight-through request
 has no confirm call; a confirm-first caller confirms the basis), so its price
 step accepts each line the server offers to price later, as the staff page's accept does: the line
 becomes an accepted custom line, its row carries the offer's receipt, and the
 export shows it "Price to be discussed", out of every total. The receipt binds
 the request in place of a staff quote session; every other check of the offer is
-the staff one.
+the staff one, with two exceptions. A line that only resembles a listed row, such
+as a curved wall beside a listed straight one, is priced later too: staff first
+pick or refuse that row, but with no one to pick it, its price is never taken or
+worked out from. And a name in square brackets is read the same way on a line and
+on its row. A line with a quantity but no unit, or worded as excluded or by
+others, gets no offer and can still be missing from the estimate.
 
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,
