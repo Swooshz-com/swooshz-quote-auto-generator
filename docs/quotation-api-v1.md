@@ -567,20 +567,25 @@ the staff one, with these exceptions, as no one is there to settle the line. A l
 that only resembles a listed row, such as a curved wall beside a listed straight
 one, is priced later too: staff first pick or refuse that row, but here its price
 is never taken or worked out from. So is a line worded as excluded or by others,
-and a line whose pricing keyword the pricing reference does not hold. And a name
+and a line whose pricing keyword the pricing reference does not hold. So is a line
+that opens with the booth's size and names a thing, such as "Booth floor area 6m x 6m
+needle punch carpet", whatever tag the analysis gave it. And a name
 in square brackets is read the same way on a line and on its row. The document
 prints `[ name ] - detail` as `name - detail`, or the detail alone when it already
 says the name, the brackets hold only a size, or the server found the line is not
 the listed item it names.
 
 Every other line of the basis with no price and no offer, such as one with no unit,
-or one that states the booth's size and then names a thing, stays in the estimate
-as `unresolved`, in its own words, with an unknown quantity or unit left null. It
+stays in the estimate as `unresolved`, in its own words, with an unknown quantity or
+unit left null. It
 counts in `unresolved_line_count`, and the export stops with `NEEDS_INPUT` instead
 of leaving it out. Only excluded lines and those the draft marked as the booth's own
-facts or as notes are no lines of the estimate. A booth fact it did not mark, such as
-"Booth size 6m x 6m per organiser hall 5 rules", is one, and stops the export. A line
-the analysis gives no id, which no row can name, can still be missing from it.
+facts or as notes are no lines of the estimate. The draft marks a line that says only the
+booth's size, such as "Booth size 6m x 6m" or "Floor area 36 sqm", where its row names nothing else, and
+any line the analysis itself gives as a booth fact. A booth remark with other words and no such mark,
+such as "Booth size 6m x 6m per organiser hall 5 rules", is a line like any other: it is
+priced later and printed "Price to be discussed". A line the analysis gives no id, which no
+row can name, can still be missing from the estimate.
 
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,

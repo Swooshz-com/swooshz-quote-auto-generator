@@ -295,6 +295,9 @@ def parity_drafts():
         draft([unmatched_line()], [row("u", sofa, 1, "nos", "manual", price=3, **offer)]),
         draft([line("b", "Booth footprint 6m x 3m", tag="Confirm"), line("p", "booth profile", booth_profile=True),
                line("k", "Booth size 6m x 3m", pricing_keyword="syn-panel")], []),
+        *(draft([line("c", words, quantity, "sqm", tag="Confirm", **mark)], [])  # the booth's own fact, or an item
+          for words in ("Booth floor area 6m x 6m needle punch carpet", "Booth size defaults to 10m x 10m; confirm")
+          for quantity in (None, "", 0, "0", -1, 36, "36.0", "1,200", "36 sqm") for mark in ({}, {"booth_profile": True})),
     ]
 
 

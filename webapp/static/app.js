@@ -10051,19 +10051,26 @@ function standardServiceDecisionsForSave() {
 }
 
 // The words a standard row's section title and line share ("project management", "waste disposal").
-// A suggested line whose own words contain all of them offers the same service. The section title is not
-// used: every unrelated line under a title such as "Project Management" would match and lose its price.
 function standardServiceCoreTerms(row) {
   const lineTerms = new Set(sectionTitleKey(row.text).split(" ").filter(Boolean));
   return sectionTitleKey(row.title).split(" ").filter((term) => term && lineTerms.has(term));
 }
 
+// A suggested line is the standard service only when it says nothing the standard row does not: it has all the words
+// above, no word the row's title and line lack, and no larger quantity. Any other word (an item, other work, who does
+// it) keeps the line for staff to decide, as a line left out here is named nowhere (#446). The line's section title is
+// not used: every unrelated line under a title such as "Project Management" would match and lose its price.
 function standardServiceDuplicate(line = {}) {
   if (basisLineIsInformationalDimension(line)) return false;
-  const terms = new Set(sectionTitleKey(line.text || "").split(" ").filter(Boolean));
+  const text = String(line.text || "");
+  // sectionTitleKey leaves these out: letters of another script, and "by", which says who does the work.
+  if (/\p{L}/u.test(text.replace(/[a-z]/gi, "")) || /\bby\b/i.test(text)) return false;
+  const terms = new Set(sectionTitleKey(text).split(" ").filter(Boolean));
   return STANDARD_SERVICE_ROWS.some((row) => {
     const core = standardServiceCoreTerms(row);
-    return core.length > 0 && core.every((term) => terms.has(term));
+    const said = new Set(sectionTitleKey(`${row.title} ${row.text}`).split(" "));
+    return core.length > 0 && core.every((term) => terms.has(term)) && [...terms].every((term) => said.has(term))
+      && !(numberOrNull(line.quantity) > row.quantity);
   });
 }
 
@@ -10084,15 +10091,16 @@ function standardServiceLineItem(row) {
 }
 
 // Puts the standard rows, with the given decisions, after an analysis result or a Reset. Suggested
-// lines offering the same service, and their pricing rows, are dropped so neither row is duplicated.
-function withStandardServiceRows(sections = [], lineItems = [], decisions = null) {
+// lines offering the same service, and their pricing rows, are dropped so neither row is duplicated. A line whose id is
+// in onScreen, as staff have it when they apply a booth size, is no suggestion: it stays whatever its words now say (#446).
+function withStandardServiceRows(sections = [], lineItems = [], decisions = null, onScreen = new Set()) {
   if (!decisions) return { sections, lineItems };
   const reservedIds = new Set(STANDARD_SERVICE_ROWS.map((row) => row.id));
   const removedIds = new Set(reservedIds);
   const keptSections = (Array.isArray(sections) ? sections : []).flatMap((section) => {
     if (reservedIds.has(section?.id)) return [];
     const lines = (section?.lines || []).filter((line) => {
-      if (!reservedIds.has(line?.id) && !standardServiceDuplicate(line)) return true;
+      if (!reservedIds.has(line?.id) && (onScreen.has(line?.id) || !standardServiceDuplicate(line))) return true;
       [line?.id, line?.source_line_item_id].filter(Boolean).forEach((id) => removedIds.add(String(id)));
       return false;
     });
@@ -10112,10 +10120,10 @@ function withStandardServiceRows(sections = [], lineItems = [], decisions = null
   };
 }
 
-function applyStandardServiceRows(decisions) {
+function applyStandardServiceRows(decisions, onScreen) {
   state.standardServiceRows = normalizeStandardServiceDecisions(decisions);
   if (!state.standardServiceRows) return;
-  const merged = withStandardServiceRows(state.quoteBasisSections, state.lineItems, state.standardServiceRows);
+  const merged = withStandardServiceRows(state.quoteBasisSections, state.lineItems, state.standardServiceRows, onScreen);
   state.quoteBasisSections = merged.sections;
   state.quoteBasis = quoteBasisFromSections(merged.sections);
   state.lineItems = merged.lineItems;
@@ -12971,12 +12979,9 @@ function isInformationalDimensionText(value = "") {
 function basisLineIsInformationalDimension(line = {}) {
   if (line.pricing_keyword || line.pricing_reference_description || line.catalog_description) return false;
   // The server marks the booth profile (#334): it shows under Detected booth and is never a quote line.
-  return line.booth_profile === true || isInformationalDimensionText(line.text || line.description || "");
-}
-
-function outputRowIsInformationalDimension(row = {}) {
-  if (row.pricing_keyword || row.pricing_reference_description || row.catalog_description) return false;
-  return isInformationalDimensionText(row.description || "");
+  // Without the mark, as on the server's own size reminders, only a line with no quantity can be one.
+  return line.booth_profile === true
+    || (!(numberOrNull(line.quantity) > 0) && isInformationalDimensionText(line.text || line.description || ""));
 }
 
 function outputRowSectionMatchesBasis(row = {}, sectionTitle = "") {
@@ -13037,7 +13042,6 @@ function basisLineAllowsOutput(line = {}) {
 }
 
 function outputRowAllowedByBasis(row = {}) {
-  if (outputRowIsInformationalDimension(row)) return false;
   const reviewedSections = normalizeQuoteBasisSections(state.quoteBasisSections);
   const hasReviewedBasis = reviewedSections.some((section) => (section.lines || []).length > 0);
   const sections = hasReviewedBasis ? reviewedSections : basisSections(state.quoteBasisSections);
@@ -15587,11 +15591,12 @@ function applyKnownDetailsSize(proposal) {
   const snapshot = isPlainObject(state.originalAnalysisSnapshot) ? state.originalAnalysisSnapshot : null;
   const applied = proposal.applied;
   const standardDecisions = currentStandardServiceDecisions();
+  const onScreen = new Set(state.quoteBasisSections.flatMap((section) => section.lines || []).map((line) => line.id).filter(Boolean));
   // The applied draft as the analysis itself would have shown it: Confirm tags and standard rows.
   const appliedSections = confirmOnlyQuoteBasisSections(applied.quote_basis_sections);
   const appliedRows = withStandardServiceRows(appliedSections, applied.line_items.map((item) => (
     typeof canonicalizePrimaryOrderFields === "function" ? canonicalizePrimaryOrderFields(item) : item
-  )).map(normalizeLineItem), standardDecisions).lineItems.map(normalizeLineItem);
+  )).map(normalizeLineItem), standardDecisions, onScreen).lineItems.map(normalizeLineItem);
   // Without an analysis snapshot there is nothing staff changed to keep.
   const baseSections = snapshot ? confirmOnlyQuoteBasisSections(snapshot.quote_basis_sections || []) : state.quoteBasisSections;
   const baseRows = snapshot && Array.isArray(snapshot.line_items) ? snapshot.line_items : state.lineItems;
@@ -15600,7 +15605,7 @@ function applyKnownDetailsSize(proposal) {
   state.quoteBasisSections = sections;
   state.quoteBasis = { ...state.quoteBasis, ...quoteBasisFromSections(sections) };
   state.lineItems = knownDetailsMergedRows(state.lineItems, baseRows, appliedRows);
-  applyStandardServiceRows(standardDecisions);
+  applyStandardServiceRows(standardDecisions, onScreen);
   state.boothDimensions = normalizeBoothDimensions(applied.project);
   state.analysisFindings = applied.analysis_findings || [];
   captureOriginalAnalysisSnapshot({
