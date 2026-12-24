@@ -44,6 +44,11 @@ PHYSICAL_TEXTS = (
     "Booth floor area 6m x 6m needle punch carpet",
     "Floor area 36 sqm cleaning before opening",
     "Floor area to be cleaned",
+    # A small item's own size with a side's letter, and a number that is no size (#446 M1).
+    "Side stand 600mmW x 400mmD",
+    "Stand size 600mmW x 600mmD x 900mmH",
+    "Floor area 3D render images",
+    "Floor area images, 2 sides",
 )
 
 

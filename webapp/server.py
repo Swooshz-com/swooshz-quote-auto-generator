@@ -6159,18 +6159,25 @@ BOOTH_PROFILE_FILLER_WORDS = frozenset((
 ).split())
 
 
+def booth_profile_words(value: Any) -> set[str]:
+    text = clean_text(value).lower().replace("\u00b2", "2")
+    if is_informational_dimension_text(value):
+        # "Booth size 9mW x 10.5mD": a size with its side. Elsewhere it may be an item's: "Side stand 600mmW x 400mmD" (#446).
+        text = re.sub(r"(?<=\d)(mm|cm|m|ft)([wdhl])\b", r"\1 \2", text)
+    # "6m" and "6x6" are sizes: only their letters are left as words.
+    return set(re.findall(r"[^\W\d_]+", text))
+
+
+def names_more_than_the_booth(value: Any) -> bool:
+    return bool(bracketed_catalog_reference_parts(value) or (
+        booth_profile_words(value) - BOOTH_PROFILE_SUBJECT_WORDS - BOOTH_PROFILE_PROPERTY_WORDS - BOOTH_PROFILE_FILLER_WORDS))
+
+
 def names_only_the_booth(value: Any) -> bool:
-    text = clean_text(value).lower()
-    if not text or bracketed_catalog_reference_parts(text):
-        return False
-    # "6m" and "6x6" are sizes: only their letters are left as words. "9mW" is a size too, with its side.
-    sizes_apart = re.sub(r"(?<=\d)(mm|cm|m|ft)([wdhl])\b", r"\1 \2", text.replace("\u00b2", "2"))
-    words = set(re.findall(r"[^\W\d_]+", sizes_apart))
-    # "Floor area 36 sqm" is the booth's too; with no number it can be any floor's.
-    names_the_booth = words & BOOTH_PROFILE_SUBJECT_WORDS or (opens_with_the_booth_size(text) and re.search(r"\d", text))
-    return bool(names_the_booth and words & BOOTH_PROFILE_PROPERTY_WORDS) and not (
-        words - BOOTH_PROFILE_SUBJECT_WORDS - BOOTH_PROFILE_PROPERTY_WORDS - BOOTH_PROFILE_FILLER_WORDS
-    )
+    words = booth_profile_words(value)
+    # "Floor area 36 sqm" is the booth's too; with no size it can be any floor's.
+    names_the_booth = words & BOOTH_PROFILE_SUBJECT_WORDS or is_informational_dimension_text(value)
+    return bool(names_the_booth and words & BOOTH_PROFILE_PROPERTY_WORDS) and not names_more_than_the_booth(value)
 
 
 def separate_booth_profile_lines(parsed: Any) -> Any:
@@ -6191,7 +6198,9 @@ def separate_booth_profile_lines(parsed: Any) -> Any:
             rows = linked.get(line_id, []) if line_id else []
             if any(clean_text(entry.get("pricing_keyword")) for entry in (line, *rows)):
                 continue
-            if not marked and not names_only_the_booth(line.get("text") or line.get("description")):
+            # The AI may name the item on the line's row only: "Floor area 36 sqm" with the row "Raised floor with vinyl".
+            if not marked and (not names_only_the_booth(line.get("text") or line.get("description"))
+                               or any(names_more_than_the_booth(row.get("description")) for row in rows)):
                 continue
             for key in ("quantity", "unit", "quantity_estimated", "quantity_estimate"):
                 line.pop(key, None)

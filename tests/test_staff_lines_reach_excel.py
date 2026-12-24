@@ -35,26 +35,36 @@ class StaffLinesReachExcelTest(unittest.TestCase):
         self.workbook = path.read_bytes()
         return done
 
-    def draft(self, lines):
-        """The staff draft of these lines (id: words, quantity, unit), as the server hands it to the page."""
-        lines = {**lines, "platform": PLATFORM}
+    def answered(self, lines, request, tag="Confirm", rows=()):
+        """The request after a canned AI reply of these lines (id: words, quantity, unit), each with a row that says the
+        same, or the words `rows` has for its id."""
+        lines, rows = {**lines, "platform": PLATFORM}, dict(rows)
         body = {
             "project": {"booth_width": 6, "booth_depth": 6}, "analysis_findings": [],
             "quote_basis_sections": [{"id": "graphics", "title": "Graphics", "lines": [
-                {"id": line_id, "tag": "Confirm", "text": text, "confidence_pct": 90, "quantity": quantity, "unit": unit,
+                {"id": line_id, "tag": tag, "text": text, "confidence_pct": 90, "quantity": quantity, "unit": unit,
                  "pricing_keyword": None} for line_id, (text, quantity, unit) in lines.items()]}],
             "line_items": [
-                {"source_basis_line_id": line_id, "section": "Graphics", "description": text, "quantity": quantity, "unit": unit,
-                 "pricing_keyword": "", "price_mode": "Priced", "display_price": None}
+                {"source_basis_line_id": line_id, "section": "Graphics", "description": rows.get(line_id, text), "quantity": quantity,
+                 "unit": unit, "pricing_keyword": "", "price_mode": "Priced", "display_price": None}
                 for line_id, (text, quantity, unit) in lines.items()],
         }
 
         def answer(request):
             return FixtureHttpResponse(responses_envelope(json.loads(request.data)["model"], json.dumps(body)))
         with sup.real_provider_path(self.world, answer):
-            quote = self.world.create(self.world.staff()).request_id
+            quote = self.world.create(request).request_id
             self.world.runner.run_once()
-        record = self.world.request(quote)
+        return self.world.request(quote)
+
+    def estimate(self, lines, **reply):
+        """The rows of an API estimate of these lines, by id."""
+        record = self.answered(lines, self.world.straight(), **reply)
+        return {row["source_basis_line_id"]: row for row in record.json("priced_json")["line_items"]}
+
+    def draft(self, lines, **reply):
+        """The staff draft of these lines, as the server hands it to the page."""
+        record = self.answered(lines, self.world.staff(), **reply)
         self.assertEqual(record.state, "awaiting_confirmation")
         basis = record.json("basis_json")
         payload = {**self.world.steps._payload(record), **quote_steps.confirmed_basis(basis),
@@ -77,10 +87,10 @@ class StaffLinesReachExcelTest(unittest.TestCase):
         self.assertEqual(process.returncode, 0, error.decode("utf-8", "replace")[-3000:])
         return json.loads(out)["steps"]
 
-    def quote(self, lines):
+    def quote(self, lines, **reply):
         """These lines drafted, then ticked by staff as the page shows them, priced and exported: the ids the page shows,
         what it still asks for once each shown line is ticked, the priced rows by id and the Excel's lines."""
-        record, payload, draft = self.draft(lines)
+        record, payload, draft = self.draft(lines, **reply)
         shown = self.page(draft)[0]["shown"]
         ticked = self.page(draft, *({"tag": {"id": line_id, "tag": "Include"}} for line_id in shown))[-1]
         payload = {**payload, **ticked["raw"]}
@@ -124,6 +134,36 @@ class StaffLinesReachExcelTest(unittest.TestCase):
         self.assertEqual(undecided, [])
         self.assertEqual(set(rows), shown)
         self.assertEqual(printed[:2], [(text, f"{quantity} {unit}", "Price to be discussed") for text, quantity, unit in lines.values()])
+
+    def test_a_small_item_with_a_size_or_an_image_of_the_floor_is_never_taken_for_the_booth(self):
+        # #446 M1: "600mmW" was read as a size and a side on every line, and the 3 of "3D" as the booth's size.
+        lines = {"exhibit": ("Exhibit stand, size 600mmW x 600mmD x 900mmH", 2, "nos"),
+                 "side": ("Side stand 600mmW x 400mmD", 3, "nos"),
+                 "small": ("Stand size 600mmW x 600mmD x 900mmH", 2, "nos"),
+                 "renders": ("Floor area 3D render images", 2, "nos"),
+                 "images": ("Floor area images, 2 sides", 2, "nos")}
+        shown, undecided, rows, printed = self.quote(lines)
+        self.assertEqual(shown, {*lines, "platform", *STANDARD_ROWS})
+        self.assertEqual(undecided, [])
+        self.assertEqual(set(rows), shown)
+        self.assertEqual(printed[:5], [(text, f"{quantity} {unit}", "Price to be discussed") for text, quantity, unit in lines.values()])
+        for tag in ("Custom", "Include", "Exclude"):
+            with self.subTest(tag=tag):
+                self.assertEqual(set(self.page(self.draft(lines, tag=tag)[2])[0]["shown"]), {*lines, "platform", *STANDARD_ROWS})
+        with self.subTest("API estimate"):
+            self.assertEqual({line_id: (row["quantity"], row["unit"]) for line_id, row in self.estimate(lines).items()},
+                             {line_id: (quantity, unit) for line_id, (_, quantity, unit) in {**lines, "platform": PLATFORM}.items()})
+
+    def test_an_item_only_its_row_names_is_not_taken_for_the_booth(self):
+        # #446 L1: the line states the booth's size, and only the row the AI wrote for it says what is quoted.
+        lines = {"floor": ("Floor area 36 sqm", 36, "sqm"), "size": ("Booth size 6m x 6m", 1, "lot")}
+        reply = {"rows": {"floor": "Raised floor with vinyl", "size": "Booth size"}}
+        with self.subTest("staff quote"):
+            shown, undecided, rows, _ = self.quote(lines, **reply)
+            self.assertEqual((shown, undecided), ({"floor", "platform", *STANDARD_ROWS}, []))
+            self.assertEqual((rows["floor"]["quantity"], rows["floor"]["unit"]), (36, "sqm"))
+        with self.subTest("API estimate"):
+            self.assertEqual(set(self.estimate(lines, **reply)), {"floor", "platform"})
 
     def test_a_floor_line_with_no_quantity_does_not_stop_the_draft(self):
         # Row 28: the draft asked the AI for no size on such a line, then refused its whole reply.
