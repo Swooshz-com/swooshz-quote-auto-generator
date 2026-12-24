@@ -381,6 +381,7 @@ class FeatureSteps:
         sections = payload.get("quote_basis_sections") or []
         project = basis.get("project") if isinstance(basis.get("project"), dict) else {}
         outcome = self._cores.outcome({"project": project, "quote_basis_sections": sections,
+                                       "lines_to_check": flagged_line_ids(basis),
                                        "line_items": pricing.line_items})
         return StepOutcome("ok", {"line_items": pricing.line_items, "quote_basis_sections": sections,
                                   "outcome": outcome, "price_list": price_list})
@@ -388,12 +389,12 @@ class FeatureSteps:
     def _accept_price_later(self, request, payload, auth_session):
         """Accept each line the server offers to price later, as the staff page's accept does.
 
-        A service request has no person to accept a line the reference has no row for (a
-        straight-through one has no confirm call, and a confirm-first caller confirms the basis, not
-        each offer), so its confirmed basis accepts the server's own offers: the line becomes an accepted custom line
-        and its row carries the offer as its receipt. The generator then shows it "Price to be
-        discussed", out of every total. The receipt binds the request in place of a staff quote
-        session (`deferral_session_id`), and every other check of the offer is the staff one.
+        A service request has no person to accept a line the reference has no row for, or to pick or
+        refuse the listed row a line only resembles (a straight-through one has no confirm call, and a
+        confirm-first caller confirms the basis, not each offer), so its confirmed basis accepts the
+        server's own offers: the line becomes an accepted custom line and its row carries the offer as
+        its receipt. The generator then shows it "Price to be discussed", out of every total. The
+        receipt binds the request in place of a staff quote session (`deferral_session_id`).
         """
         payload = {**payload, "session_id": deferral_session_id(request)}
         offered = self._cores.defer(payload, payload.get("line_items") or [], auth_session, offer=True)
@@ -649,6 +650,14 @@ PRIVATE_BINDING_FIELDS = {"profile": ("digest", "layout_digest", "layout_rules_d
 
 def private_input_binding(binding: dict[str, Any]) -> dict[str, Any]:
     return {section: {key: binding[section][key] for key in keys} for section, keys in PRIVATE_BINDING_FIELDS.items()}
+
+
+def flagged_line_ids(basis: dict[str, Any]) -> list[str]:
+    """The lines the draft's own notes flag as likely duplicates (`DuplicateRowCheck`), by id.
+
+    Staff read those notes on the page; a caller sees no findings, so its lines go to `review` instead."""
+    return [line_id for finding in basis.get("analysis_findings") or [] if isinstance(finding, dict)
+            for line_id in finding.get("line_ids") or [] if isinstance(line_id, str)]
 
 
 def deferral_session_id(request: RequestRecord) -> str:

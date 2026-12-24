@@ -871,7 +871,8 @@ SENSITIVE_LOG_QUERY_KEYS = {
 TRANSIENT_OPENAI_HTTP_CODES = {408, 500, 502, 503, 504}
 # Owner (13 Dec 2026, INT-SQAG-202612130005 Q4): the draft prompt carries every pricing reference row,
 # with no row limit. A reference whose rows cannot fit one draft request stops the draft before any AI
-# call, with a staff message (PromptCatalog.require_fits), so no row is ever left out silently.
+# call, with a staff message (PromptCatalog.require_fits), so no row is ever left out silently; so does a quote
+# whose own text is what is too long, with its own message.
 # That stop follows the draft route's own input size in tokens (webapp/draft_input_budget.py).
 MAX_PROMPT_CATALOG_DESCRIPTION_CHARS = 180
 MAX_PROMPT_CATALOG_ALIASES = 2
@@ -23222,11 +23223,12 @@ DRAFT_REQUEST_VALIDATION_STAGES = frozenset({
 })
 DRAFT_REQUEST_VALIDATION_REASONS = frozenset({
     "invalid_input", "invalid_media_format", "media_byte_limit", "media_dimension_limit", "media_decode_failed",
-    "pricing_reference_too_large", "pack_invalid",
+    "pricing_reference_too_large", "quote_text_too_large", "pack_invalid",
 })
-# Counts only, for a pricing reference too large for one draft request.
+# Counts only, for a pricing reference or a quote's own text too large for one draft request.
 PROMPT_CATALOG_DIAGNOSTIC_KEYS = frozenset({
     "catalog_rows_total", "catalog_prompt_chars", "catalog_prompt_char_limit", "draft_input_tokens",
+    "quote_text_chars",
 })
 
 SAFE_AI_FAILURE_DIAGNOSTIC_KEYS = {
@@ -23288,7 +23290,9 @@ def safe_ai_output_diagnostics(value: Any) -> dict[str, Any]:
             continue
         if key in {"pdf_total_pages", "pdf_total_bytes", "pdf_page_limit", "pdf_byte_limit",
                    "source_byte_limit", "pdf_page_count_complete"} | PROMPT_CATALOG_DIAGNOSTIC_KEYS:
-            if type(item) is int and 0 <= item <= (1 << 63) - 1:
+            # The rows' limit falls below zero when the quote's own text alone fills the input.
+            lowest = -(1 << 63) if key == "catalog_prompt_char_limit" else 0
+            if type(item) is int and lowest <= item <= (1 << 63) - 1:
                 diagnostics[key] = item
             continue
         if key in {"request_validation_stage", "request_validation_reason"}:
@@ -23592,7 +23596,11 @@ class PromptCatalog:
         """Stop the draft before any AI call when the rows cannot fit the draft route's input; never drop rows.
 
         `prompt`: the whole prompt with these rows in it. Its other text, such as the lines of a long quote that is
-        analysed again, leaves the rows less room once it passes what the reserve keeps for it."""
+        analysed again, leaves the rows less room once it passes what the reserve keeps for it.
+
+        The stop names the part to shorten. Rows that do not fit on their own are the reference's. Rows that do are
+        stopped only by a quote whose text passed its reserve, so it is the quote's, also when neither part is too
+        long alone: back within its reserve the quote always fits, and staff can shorten it without an admin."""
         if input_tokens <= DRAFT_INPUT_RESERVE_TOKENS:
             # The route cannot hold the rest of a draft request: a configuration error, not a large reference.
             raise AIConfigurationError("AI request configuration is invalid.", diagnostics={
@@ -23600,13 +23608,15 @@ class PromptCatalog:
             })
         prompt_chars = draft_prompt_chars(json.dumps(self.rows, ensure_ascii=True))
         other_chars = draft_prompt_chars(prompt) - prompt_chars + DRAFT_ADDED_TEXT_CHARS if prompt else 0
-        char_limit = ((input_tokens - DRAFT_INPUT_RESERVE_TOKENS) * DRAFT_CHARS_PER_TOKEN
-                      - max(0, other_chars - DRAFT_PROMPT_TEXT_RESERVE_CHARS))
+        rows_alone_limit = (input_tokens - DRAFT_INPUT_RESERVE_TOKENS) * DRAFT_CHARS_PER_TOKEN
+        char_limit = rows_alone_limit - max(0, other_chars - DRAFT_PROMPT_TEXT_RESERVE_CHARS)
         if prompt_chars > char_limit:
-            draft_request_invalid("pricing_catalog", "pricing_reference_too_large", diagnostics={
-                "catalog_rows_total": len(self.rows), "catalog_prompt_chars": prompt_chars,
-                "catalog_prompt_char_limit": char_limit, "draft_input_tokens": input_tokens,
-            })
+            counts = {"catalog_rows_total": len(self.rows), "catalog_prompt_chars": prompt_chars,
+                      "catalog_prompt_char_limit": char_limit, "draft_input_tokens": input_tokens}
+            if prompt_chars > rows_alone_limit:
+                draft_request_invalid("pricing_catalog", "pricing_reference_too_large", diagnostics=counts)
+            draft_request_invalid("request_envelope", "quote_text_too_large",
+                                  diagnostics={**counts, "quote_text_chars": other_chars})
 
 
 def prompt_catalog_for_payload(
@@ -24346,6 +24356,29 @@ def unbracketed_catalog_reference_text(reference: Any, detail: Any = "") -> str:
     return f"{cleaned_reference} - {cleaned_detail}" if cleaned_detail else cleaned_reference
 
 
+def basis_line_wording(value: Any) -> Any:
+    """What the draft leaves of a line that reads `[ name ] - detail`: the detail, or the name when it has none. Any
+    other text is returned as it is."""
+    bracketed = bracketed_catalog_reference_parts(value)
+    return bracketed[1] or bracketed[0] if bracketed else value
+
+
+def basis_line_wordings(value: Any) -> list[str]:
+    """A line's words as written, then as they read each time the draft takes brackets off them."""
+    texts = [clean_customer_quote_line_text(value)]
+    while bracketed_catalog_reference_parts(texts[-1]):
+        texts.append(basis_line_wording(texts[-1]))
+    return [canonical_pricing_authority_text(text) for text in texts]
+
+
+def same_basis_line_wording(first: Any, second: Any) -> bool:
+    """Whether two texts are one line's words: the same, or one is the other with brackets taken off.
+
+    Two that both keep their brackets so have to agree on the name as well as the detail."""
+    first_texts, second_texts = basis_line_wordings(first), basis_line_wordings(second)
+    return first_texts[0] in second_texts or second_texts[0] in first_texts
+
+
 def replacement_catalog_reference_parts_for_current(
     current_parts: tuple[str, str],
     replacement_text: Any,
@@ -24474,6 +24507,7 @@ def quote_basis_sections_with_catalog_exact_lines(
     reviewed_selection: bool = False,
     source_units: dict[str, str] | None = None,
     unmatched_candidates: set[str] | None = None,
+    similar_rows_are_unmatched: bool = False,
 ) -> list[dict[str, Any]]:
     invalid_pricing_keyword_flag = "_invalid_pricing_keyword"
     invalid_pricing_keyword_value_flag = "_invalid_pricing_keyword_value"
@@ -24523,10 +24557,7 @@ def quote_basis_sections_with_catalog_exact_lines(
         return True
 
     def mark_line_custom_for_manual_pricing(line: dict[str, Any]) -> None:
-        bracketed = bracketed_catalog_reference_parts(line.get("text"))
-        if bracketed:
-            reference, detail = bracketed
-            line["text"] = detail or reference
+        line["text"] = basis_line_wording(line.get("text"))
         line["tag"] = "Custom"
         line["custom_pricing"] = True
         line.pop("pricing_keyword", None)
@@ -25284,11 +25315,11 @@ def quote_basis_sections_with_catalog_exact_lines(
                     and not line_has_exclusion_scope(line.get("text"))
                     and not clean_text(line.get("pricing_keyword"))
                     and not item_has_catalog_reference(line)
-                    and not any(
+                    and (similar_rows_are_unmatched or not any(
                         score_possible_catalog_item_for_line(line, item, section)
                         or score_catalog_item_for_line(line, item, section) >= 3
                         for item in exact_catalog_items
-                    )
+                    ))
                 ):
                     unmatched_candidates.add(safe_resource_id(line.get("id"), ""))
     return [
@@ -25715,8 +25746,7 @@ def line_items_aligned_to_quote_basis(
             or ((catalog_item or {}).get("catalog_description"))
             or ((catalog_item or {}).get("description"))
         )
-        bracketed = None if catalog_reference else bracketed_catalog_reference_parts(line.get("text"))
-        text = catalog_reference or (bracketed[1] or bracketed[0] if bracketed else line.get("text"))
+        text = catalog_reference or basis_line_wording(line.get("text"))
         return clean_customer_quote_line_text(basis_line_row_text(line, text))
 
     catalog_evidence = CatalogEvidence(list(catalog_lookup.values()))
@@ -27572,7 +27602,14 @@ def project_deferred_pricing(
     """Bind an explicit pricing deferral to the current unpriced physical row and reference.
 
     copied_from (with offer) is the (scope, session id) of the quote these rows were copied from: a row is offered
-    only when it also holds the receipt this server signed for the same row of that quote."""
+    only when it also holds the receipt this server signed for the same row of that quote.
+
+    A row that only resembles a listed item is not offered to staff, who pick or refuse the match first. The quote
+    service (a pinned price list) has no one to pick, so there it is priced later too: its price would have to be
+    worked out from the listed one, and without an offer it would drop out of the quote unsaid (#446). For the same
+    reason a name in brackets is read there the same way on the line and on its row, as the draft may have taken the
+    brackets off only one of them; its receipt binds the line's words without them. Staff rows are compared as
+    written."""
     raw_rows = rows if offer else payload.get("line_items")
     # A copied row is answered with its own offer or none, never with the source's.
     dropped = {"deferred_pricing"} if copied_from is None else {"deferred_pricing", "unmatched_pricing_offer"}
@@ -27598,11 +27635,13 @@ def project_deferred_pricing(
     scope = pricing_ledger_scope_for_auth_session(auth_session) if storage_scope is None else storage_scope
     if not key or not scope:
         return rows
+    no_one_picks_a_match = False
     if reference_reader is None:
         snapshot = pricing_reference_snapshot_for_payload(payload)
+        no_one_picks_a_match = snapshot is not None and snapshot.pinned
         reference = exact_pricing_reference_authority(
             payload, auth_session=auth_session, authoritative_reload=True,
-            use_snapshot=offer or (snapshot is not None and snapshot.pinned),
+            use_snapshot=offer or no_one_picks_a_match,
         )
         detail = reference.get("detail") or {}
     else:
@@ -27663,15 +27702,21 @@ def project_deferred_pricing(
             continue
         section_title, line = linked[0]
         tag = normalize_basis_tag(line.get("tag"))
+        raw_context = pricing_authority_context(raw)
+        if no_one_picks_a_match:
+            same_words = (same_basis_line_wording(row.get("description"), line.get("text"))
+                          and same_basis_line_wording(raw.get("description"), line.get("text")))
+            context["description"] = raw_context["description"] = basis_line_wordings(line.get("text"))[-1]
+        else:
+            same_words = context["description"] == canonical_pricing_authority_text(clean_customer_quote_line_text(line.get("text")))
         if (
             quantity is None or not context["section"] or not context["description"] or not context["unit"]
             or (source_measurements is not None and source_measurements.get(row_id) != [quantity, context["unit"]])
-            or pricing_authority_context(raw) != context
+            or raw_context != context or not same_words
             or quantity != pricing_ledger_quantity(raw.get("quantity"))
             or quantity != pricing_ledger_quantity(line.get("quantity"))
             or section_title != normalize_catalog_section(row.get("section"))
             or context["unit"] != canonical_pricing_authority_unit(line.get("unit"))
-            or context["description"] != canonical_pricing_authority_text(clean_customer_quote_line_text(line.get("text")))
             or tag == "Exclude" or clean_text(line.get("pricing_keyword"))
             or (not offer and not basis_line_allows_quote_output(line))
             or not raw_authority or raw_authority["variant"] != "none"
@@ -27682,7 +27727,7 @@ def project_deferred_pricing(
             or any(raw.get(key) not in (None, "") or row.get(key) not in (None, "") for key in no_price_fields)
             or is_informational_dimension_text(context["description"])
             or line_item_needs_quantity_review(section_title, context["description"], quantity, context["unit"])
-            or infer_catalog_item_for_line_item(row, catalog) is not None
+            or (not no_one_picks_a_match and infer_catalog_item_for_line_item(row, catalog) is not None)
         ):
             continue
         section = sections.setdefault(section_title, {"title": section_title, "lines": []})
@@ -27698,6 +27743,7 @@ def project_deferred_pricing(
     quote_basis_sections_with_catalog_exact_lines(
         list(sections.values()), [candidate[0] for candidate in candidates.values()],
         list(catalog.values()), provider_result=True, unmatched_candidates=unmatched,
+        similar_rows_are_unmatched=no_one_picks_a_match,
     )
     accepted = {}
     for row_id in unmatched.intersection(candidates):
@@ -29410,6 +29456,10 @@ PRICING_REFERENCE_TOO_LARGE_MESSAGE = (
     "This pricing reference is too large for one AI analysis, so the analysis did not run and no rows were left out. "
     "Ask an admin to shorten it (fewer rows or shorter row text), then run analysis again."
 )
+QUOTE_TEXT_TOO_LARGE_MESSAGE = (
+    "This quote's own text is too long for one AI analysis, so the analysis did not run and nothing was left out. "
+    "Shorten its lines, Known details or answers, or remove lines it does not need, then run analysis again."
+)
 
 
 def draft_failure_message(diagnostics: dict[str, Any]) -> str:
@@ -29423,6 +29473,9 @@ def draft_failure_message(diagnostics: dict[str, Any]) -> str:
     if (diagnostics.get("request_validation_stage") == "pricing_catalog"
             and diagnostics.get("request_validation_reason") == "pricing_reference_too_large"):
         return PRICING_REFERENCE_TOO_LARGE_MESSAGE
+    if (diagnostics.get("request_validation_stage") == "request_envelope"
+            and diagnostics.get("request_validation_reason") == "quote_text_too_large"):
+        return QUOTE_TEXT_TOO_LARGE_MESSAGE
     return ""
 
 
@@ -30667,10 +30720,7 @@ def finalized_remote_draft_result(
                 continue
             has_catalog = bool(clean_text(line.get("pricing_reference_description")) or clean_text(line.get("catalog_description")))
             if normalize_basis_tag(line.get("tag")) == "Confirm" and not has_catalog and (line.get("quantity") not in (None, "") or clean_text(line.get("unit"))):
-                bracketed = bracketed_catalog_reference_parts(line.get("text"))
-                if bracketed:
-                    reference, detail = bracketed
-                    line["text"] = detail or reference
+                line["text"] = basis_line_wording(line.get("text"))
                 line["tag"] = "Custom"
                 line["custom_pricing"] = True
                 line.pop("pricing_keyword", None)
@@ -35881,7 +35931,7 @@ QUOTE_OUTCOME = QuoteOutcomeBuilder(QuoteOutcomeRules(
     goes_to_output=basis_line_allows_quote_output,
     canonical_text=canonical_pricing_authority_text,
     canonical_unit=canonical_pricing_authority_unit,
-    line_text=clean_customer_quote_line_text,
+    same_words=same_basis_line_wording,
     confidence=normalize_confidence_percent,
     authority_price=pricing_authority_number,
 ))
