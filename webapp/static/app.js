@@ -24739,6 +24739,15 @@ function qtClamp(value, low, high) { return Math.max(low, Math.min(high, value))
 function qtLetter(n) { return String.fromCharCode(64 + n); }
 function qtFormat(value) { return String(Math.round(value * 1000000) / 1000000); }
 function qtClone(value) { return JSON.parse(JSON.stringify(value)); }
+
+// A template definition as one text, the same for what was sent and what the server keeps of it: fields in one order,
+// texts trimmed as the reader trims them.
+function qtDefinitionText(definition) {
+  return JSON.stringify(definition, (key, part) => {
+    if (typeof part === "string") return part.normalize("NFC").trim();
+    return isPlainObject(part) ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => (a < b ? -1 : 1))) : part;
+  });
+}
 function qtRange(from, to) { const out = []; for (let i = from; i <= to; i += 1) out.push(i); return out; }
 // Python round(): halves go to the even whole number.
 function qtPyRound(value) {
@@ -25853,10 +25862,33 @@ class QuoteTemplatesSettings {
     }
   }
 
+  // The saved template a save of this definition made or changed, as the list now has it, or null when there is none.
+  // undefined: the list could not be read (#209).
+  async savedAs(editor, definition) {
+    await this.loadList();
+    if (this.list.status !== "ready") return undefined;
+    const sent = qtDefinitionText(definition);
+    return this.list.templates.find((template) => !template.builtin && qtDefinitionText(template.definition) === sent
+      && (editor.mode !== "edit" || (template.id === editor.id && template.save_number === editor.saveNumber + 1))) || null;
+  }
+
   async saveEditor() {
     const editor = this.editor;
     if (!editor || this.saveBusy) return;
     const name = this.el("qtNameInput").value.trim();
+    // A save whose answer was lost comes first: when the list has it, this press changes that template, never adds one.
+    if (editor.unsureSave) {
+      this.setSaveBusy(true);
+      const saved = await this.savedAs(editor, editor.unsureSave);
+      this.setSaveBusy(false);
+      if (this.editor !== editor) return;
+      if (saved === undefined) {
+        this.showUnsureSave(editor.unsureError);
+        return;
+      }
+      editor.unsureSave = null;
+      if (saved) Object.assign(editor, { mode: "edit", id: saved.id, saveNumber: saved.save_number });
+    }
     if (this.nameTaken(name, editor.id)) {
       // The list may be out of date: the template with this name may be renamed or deleted by now.
       this.setSaveBusy(true);
@@ -25887,26 +25919,40 @@ class QuoteTemplatesSettings {
       await this.api.post(url, editor.mode === "edit" ? { definition, save_number: editor.saveNumber } : { definition }),
       (answer) => answer.status === "saved" && Boolean(answer.template?.id) && (editor.mode !== "edit" || answer.template.id === editor.id),
     );
+    // No answer from the app, or its own failure part way: the list says whether it was saved (#209).
+    const inDoubt = !ok && !data?.page_unloading && (unread || status >= 500);
+    const stored = inDoubt ? await this.savedAs(editor, definition) : null;
     this.setSaveBusy(false);
     if (this.editor !== editor) return;
-    if (!ok) {
+    if (stored === undefined) {
+      Object.assign(editor, { unsureSave: definition, unsureError: data });
+      this.showUnsureSave(data);
+      return;
+    }
+    if (!ok && !stored) {
       this.showSaveError(this.saveFailureText(status, data));
-      // The list behind the editor is, or may be, out of date, so "All templates" shows what is saved now.
-      if (status === 409 || status === 404 || unread) this.loadList();
+      // The list behind the editor is out of date, so "All templates" shows what is saved now.
+      if (status === 409 || status === 404) this.loadList();
       return;
     }
     this.closeEditor();
     await this.loadList();
     this.setBanner(this.el("qtListStatus"), "Saved.", `"${name}" is ready to tag to a pricing reference in Pricing Reference > Manage.`);
-    this.focusRow(data?.template?.id);
+    this.focusRow(stored?.id || data.template.id);
   }
 
-  showSaveError(text) {
+  showSaveError(text, { title = "Template not saved.", note = "Not saved. Your changes are still here." } = {}) {
+    this.el("qtSaveError").querySelector("strong").textContent = title;
     this.el("qtSaveErrorText").textContent = text;
     this.el("qtSaveError").hidden = false;
-    this.flashNote("Not saved. Your changes are still here.");
+    this.flashNote(note);
     this.scrollBodyTop();
     this.el("qtSaveButton").focus();
+  }
+
+  showUnsureSave(data) {
+    this.showSaveError(this.failureWith("The list could not be read to check. Your changes are still here; press Save to check again.", data),
+      { title: "Template may have been saved.", note: "May have been saved. Your changes are still here." });
   }
 
   saveFailureText(status, data) {
