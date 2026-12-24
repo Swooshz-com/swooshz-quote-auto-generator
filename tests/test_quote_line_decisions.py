@@ -174,6 +174,12 @@ class DatabaseBackend:
 class QuoteLineDecisionsTest(unittest.TestCase):
     backends = (LocalBackend, DatabaseBackend)
 
+    def setUp(self):
+        # Requests are counted for the whole process, so other files' saves in the last minute would refuse this one's.
+        counted = mock.patch.dict(s.RATE_LIMIT_BUCKETS, {}, clear=True)
+        counted.start()
+        self.addCleanup(counted.stop)
+
     def base_payload(self, backend, session_id):
         """A quote saved as the browser saves it (currentQuoteSessionPayload): summaries plus the draft."""
         generation = existing.WebappServerTest()._run466_payload(session_id, "Synthetic output row", 3, quote_generated=False,
