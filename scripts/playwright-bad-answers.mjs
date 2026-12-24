@@ -773,7 +773,9 @@ async function settingsSaves() {
     });
     await scenarioStep("referenceAlreadyGone", async () => {
       const shown = await asked("synthetic-alreadygone", async () => {
-        await templatesRun.api(page, "DELETE", `${REFERENCES}/synthetic-alreadygone?source=company`);
+        const { body } = await templatesRun.api(page, "GET", `${REFERENCES}/synthetic-alreadygone?source=company`);
+        const removed = await templatesRun.api(page, "DELETE", `${REFERENCES}/synthetic-alreadygone?source=company&save_revision=${encodeURIComponent(body.save_revision)}`);
+        if (removed.status !== 200) throw new Error("reference not deleted: " + JSON.stringify(removed).slice(0, 300));
         await press();
       });
       check("referenceAlreadyGone", gone(shown), shown);

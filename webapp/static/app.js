@@ -417,6 +417,7 @@ const state = {
   pricingReferenceSavedNotice: "",
   pricingReferenceSaveFailure: null,
   openedPricingReference: null,
+  openedCompanyProfile: null,
   pricingReferenceDeleteConfirmId: "",
   pricingReferenceDeleteConfirmSource: "",
   pricingReferenceDeleteVersion: null,
@@ -1692,6 +1693,7 @@ const BASIS_CHAT_UNREAD_ADVICE = "It may still be running. Press Re on that line
 const BASIS_CHAT_DROPPED_MESSAGE = "The reply to your last Re message was not used, because the quote changed first or it was not read in time. Send it again if you still need it.";
 // A save or delete whose answer, and then the list that would show it, could not be read (#209).
 const PROFILE_SAVE_UNCONFIRMED_MESSAGE = "The profile may have been saved, but the profile list could not be read to check. Press Save to check again.";
+const PROFILE_NEWEST_UNREAD_MESSAGE = "Not saved: a newer version of this company profile was saved after you loaded it, and it could not be read. Your changes are still here. Press Save to try again.";
 const PROFILE_DELETE_UNCONFIRMED_MESSAGE = "The profile may have been deleted, but the profile list could not be read to check. Press Delete to check again.";
 const PRICING_REFERENCE_SAVE_UNCONFIRMED_MESSAGE = "The pricing reference may have been saved, but the list could not be read to check. Press Save to check again.";
 // A delete names the version that was open when staff asked for it (#209).
@@ -4646,6 +4648,8 @@ function applyQuoteDetails(details = {}, options = {}) {
   const signature = details.signature || {};
   const tax = details.tax || quoteText.tax || {};
   const partial = Boolean(options.partial);
+  // Another quote's details, or none: Quote Company no longer shows the profile that was loaded into it.
+  if (!partial) state.openedCompanyProfile = null;
   const hasQuoteTaxLabel = hasOwnValue(details, "tax") || hasOwnValue(quoteText, "tax") || hasOwnValue(quoteText, "tax_label");
   const hasQuoteTaxRate = hasOwnValue(details, "tax") || hasOwnValue(quoteText, "tax") || hasOwnValue(quoteText, "tax_rate");
 
@@ -7640,6 +7644,70 @@ function showProfileSaveFailure(message) {
   renderPresetStatus(message);
 }
 
+// The fields of Quote Company: where a profile keeps each one, and its name on the page.
+const COMPANY_PROFILE_FIELDS = [
+  ["headerDetails", "company", "header_details", "Header details"],
+  ["termsHeading", "quote_text", "terms_heading", "Terms heading"],
+  ["paymentTerms", "quote_text", "payment_terms", "Payment terms"],
+  ["notesHeading", "quote_text", "notes_heading", "Notes heading"],
+  ["standardNotes", "quote_text", "standard_notes", "Standard notes"],
+  ["quoteCompanyName", "company", "name", "Quotation Company"],
+  ["companySignatory", "signature", "company_signatory", "Company signatory"],
+  ["companyTitle", "signature", "company_title", "Signatory title"],
+  ["companyDateLabel", "signature", "company_date_label", "Date label (company)"],
+  ["acceptanceText", "quote_text", "acceptance_text", "Acceptance text"],
+  ["personLabel", "quote_text", "person_label", "Person label"],
+  ["stampLabel", "quote_text", "stamp_label", "Stamp label"],
+  ["dateLabel", "quote_text", "date_label", "Date label (client)"],
+];
+
+// Remembers which version of a company profile Quote Company was filled from or saved as, with the fields as they then
+// stood: a later save of it is made on that version, not on the newest one in the list (#209). null: from no profile.
+function holdOpenedCompanyProfile(profile) {
+  state.openedCompanyProfile = profile ? {
+    id: safeProfileId(profile.id, ""),
+    revision: profile.revision ?? profile._revision ?? 0,
+    fields: collectQuoteCompanyProfileDetails(),
+  } : null;
+}
+
+// Loads the newest version of the opened profile into Quote Company and puts back on top what was changed here since it
+// was opened. Returns the names of the fields that both versions changed to something else.
+function takeNewestCompanyProfile(newest) {
+  const opened = state.openedCompanyProfile.fields;
+  const before = quoteCompanyPresentationSignature();
+  const mine = collectQuoteCompanyProfileDetails();
+  const myLogo = state.headerLogo;
+  applyQuoteDetails(newest.defaults, { includeLogo: true, clearLogo: true, partial: true });
+  holdOpenedCompanyProfile(newest);
+  const saved = state.openedCompanyProfile.fields;
+  const logo = (details) => details.company.logo_content_fingerprint || details.company.logo_data_url || "";
+  const field = ([id, part, key]) => (details) => JSON.stringify([details[part][key], details.rich_text[id]]);
+  const ownChange = (value) => value(mine) !== value(opened);
+  const clash = (value) => ownChange(value) && value(saved) !== value(opened) && value(saved) !== value(mine);
+  const own = COMPANY_PROFILE_FIELDS.filter((entry) => ownChange(field(entry)));
+  const both = COMPANY_PROFILE_FIELDS.filter((entry) => clash(field(entry))).map((entry) => entry[3]);
+  if (clash(logo)) both.unshift("Header logo");
+  const changes = { company: {}, quote_text: {}, signature: {}, rich_text: {} };
+  own.forEach(([id, part, key]) => {
+    changes[part][key] = mine[part][key];
+    changes.rich_text[id] = mine.rich_text[id];
+  });
+  if (ownChange(logo)) state.headerLogo = myLogo;
+  applyQuoteDetails(changes, { partial: true });
+  invalidateGeneratedExportsIfPresentationChanged(before);
+  if (quoteSessionDraftStateCanSave()) queueQuoteSessionDraftStateSave({ quoteGenerated: quoteSessionHasFreshOutputExports() });
+  return both;
+}
+
+function companyProfileMergedNotice(both) {
+  return [
+    "Not saved: a newer version of this company profile was saved after you loaded it. Quote Company now shows the newest version, with your changes put back on top.",
+    both.length ? `Changed in both versions, yours is shown: ${both.join(", ")}.` : "",
+    "Press Cancel to check it, then save again.",
+  ].filter(Boolean).join(" ");
+}
+
 function finishProfileSave(saved, safeLabel, isImport, layoutCopy) {
   state.companyProfiles = [
     ...state.companyProfiles.filter((profile) => safeProfileId(profile.id || profile.label, "") !== saved.id),
@@ -7648,6 +7716,8 @@ function finishProfileSave(saved, safeLabel, isImport, layoutCopy) {
   state.selectedPresetValue = companyProfileOptionValue(saved.id);
   persistLastProfilePresetSelection(state.selectedPresetValue);
   if (isImport) applySavedCompanyProfileProfile(saved);
+  // An import is saved over the name as asked, never on a version opened here.
+  holdOpenedCompanyProfile(isImport ? null : saved);
   clearPendingProfilePack();
   hideProfileNameModal({ force: true });
   renderPresetOptions();
@@ -7671,6 +7741,9 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
   }
   const payload = profilePayloadForLabel(safeLabel, { ...options, existingProfile, saveKey: options.saveKey || randomQuoteSessionToken() });
   const isImport = options.mode === "import";
+  // Saved on the version that was opened, so the server refuses it when someone else saved since.
+  const opened = !isImport && existingProfile && state.openedCompanyProfile?.id === payload.id ? state.openedCompanyProfile : null;
+  if (opened) payload.revision = opened.revision;
   const layoutCopy = profilePackPayloadForSave()?.quotation_layout ? " Layout workbook included." : "";
   let resend = null;
   state.profileSaveBusy = true;
@@ -7706,7 +7779,8 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
     const inDoubt = (unread || status >= 500) && !data.page_unloading;
     if (inDoubt || status === 409) {
       if (inDoubt) state.profileSaveUnconfirmed = attempt;
-      if (!await loadCompanyProfiles() && inDoubt) {
+      const listRead = await loadCompanyProfiles();
+      if (!listRead && inDoubt) {
         showProfileSaveFailure(failureMessage(PROFILE_SAVE_UNCONFIRMED_MESSAGE, data));
         return;
       }
@@ -7714,6 +7788,11 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
       if (saved) {
         state.profileSaveUnconfirmed = null;
         finishProfileSave(saved, safeLabel, isImport, layoutCopy);
+        return;
+      }
+      if (opened && data.reason === "profile_revision_conflict") {
+        const newest = listRead ? state.companyProfiles.find((profile) => profile.id === opened.id) : null;
+        showProfileSaveFailure(failureMessage(newest ? companyProfileMergedNotice(takeNewestCompanyProfile(newest)) : PROFILE_NEWEST_UNREAD_MESSAGE, data));
         return;
       }
     }
@@ -7864,6 +7943,7 @@ function loadSelectedPreset(options = {}) {
       applyDefaultQuoteCompanyFields();
       renderHeaderLogoPreview();
     }
+    holdOpenedCompanyProfile(preset.source === "company" ? preset : null);
   }
   const shouldInvalidateGeneratedExports = options.resetGeneratedState !== false
     && !shouldPreserveExistingQuoteState
@@ -7954,6 +8034,7 @@ function clearQuoteCompanyDetails() {
   state.headerLogo = null;
   elements.headerLogoInput.value = "";
   state.selectedPresetValue = "";
+  holdOpenedCompanyProfile(null);
   clearPendingProfilePack();
   hideProfileNameModal({ force: true });
   updatePresetButtons();

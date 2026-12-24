@@ -23003,6 +23003,7 @@ function syncControlStates() {}
 function renderPresetStatus(message = "") { statusMessage = message; }
 function quoteCommercialReviewRequired() { return false; }
 
+function holdOpenedCompanyProfile() {}
 eval([
   "safeId",
   "safeProfileId",
@@ -23462,6 +23463,7 @@ async function postJson(url, payload) {
   return { ok: true, data: { status: "saved", profile: { ...payload, saved_at: "2026-06-21T00:00:00Z" } } };
 }
 
+function holdOpenedCompanyProfile() {}
 eval([
   "safeId",
   "safeProfileId",
@@ -23677,6 +23679,7 @@ async function postJson(url, payload) {
   return { ok: true, data: { status: "saved", profile: { ...payload, saved_at: "2026-06-21T00:00:00Z" } } };
 }
 
+function holdOpenedCompanyProfile() {}
 eval([
   "safeId",
   "safeProfileId",

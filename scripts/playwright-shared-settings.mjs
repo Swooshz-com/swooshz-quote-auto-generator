@@ -99,6 +99,61 @@ class ReferenceEditor {
   }
 }
 
+// One admin's browser, on the Quote Company step of a new quote.
+class ProfileEditor {
+  constructor(page) {
+    this.page = page;
+  }
+
+  async openQuoteCompany() {
+    await run.buildToBasis(this.page, { startAnalysis: false });
+    await this.page.locator("#analysisConfirmCancelButton").click();
+    await run.openPanel(this.page, "quote_company");
+  }
+
+  async readList(address) {
+    await this.page.context().setExtraHTTPHeaders({ "X-Forwarded-For": address });
+    await this.page.evaluate(() => loadProfiles());
+  }
+
+  async load(id, address) {
+    await this.readList(address);
+    await this.page.locator("#presetSelect").selectOption(`company:${id}`);
+    await this.page.locator("#loadPresetButton").click();
+    await this.page.locator("#confirmProfileLoadButton").click();
+  }
+
+  async type(fields) {
+    for (const [field, text] of Object.entries(fields)) await this.page.locator(`#${field}Editor`).fill(text);
+  }
+
+  // Saves under this name, answering yes when asked to overwrite, and returns what staff then see.
+  async save(label) {
+    if (!await this.page.locator("#profileNameModal").isVisible()) await this.page.locator("#savePresetButton").click();
+    await this.page.locator("#profileNameInput").fill(label);
+    await this.page.locator("#confirmProfileNameButton").click();
+    const asked = this.page.locator("#confirmProfileOverwriteButton");
+    await asked.click();
+    await this.page.waitForFunction(() => !state.profileSaveBusy, null, { timeout: 30000 });
+    return { open: await this.page.locator("#profileNameModal").isVisible(), error: withoutReference(await this.page.locator("#profileNameError").textContent()),
+      status: withoutReference(await this.page.locator("#presetStatus").innerText()) };
+  }
+
+  async cancel() {
+    await this.page.locator("#cancelProfileNameButton").click();
+  }
+
+  shown() {
+    return this.page.evaluate(() => {
+      const { company, quote_text: text } = collectQuoteCompanyProfileDetails();
+      return { header: company.header_details, terms: text.payment_terms, notes: text.standard_notes, acceptance: text.acceptance_text, logo: company.logo_name };
+    });
+  }
+}
+
+const LOGO = { name: "synthetic-logo.png", mimeType: "image/png",
+  buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") };
+
 try {
   await run.start({ raw: {} }, { storage: "sqlite" });
   const setup = await run.signedInPage({ address: "198.51.100.1" });
@@ -247,6 +302,109 @@ try {
       && refused.error === "Not deleted: a newer version of this pricing reference was saved after you opened it. The newest version is now loaded. Check it, then press Delete again if it should still go. Code: STATE_CONFLICT."
       && same(kept, { tax: 0.08, rows: START }) && same(shown, { tax: 0.08, rows: { ...START, carpet: 11 } }) && !again.asking && after === null, { refused, kept, shown, again, after });
   });
+
+  // Company profiles: the same on Quote Company, field by field.
+  if (!only || only.startsWith("profile")) {
+    const PROFILES = "/api/settings/profiles";
+    const [one, two] = [new ProfileEditor(await run.signedInPage({ address: "198.51.100.4" })), new ProfileEditor(await run.signedInPage({ address: "198.51.100.5" }))];
+    await one.openQuoteCompany();
+    await two.openQuoteCompany();
+    const BEFORE = { header: "Synthetic header", terms: ["Synthetic terms"], notes: ["Synthetic notes"], acceptance: "Synthetic acceptance", logo: "" };
+    const REFUSED_PROFILE = "Not saved: a newer version of this company profile was saved after you loaded it. Quote Company now shows the newest version, with your changes put back on top.";
+    const CHECK_PROFILE = "Press Cancel to check it, then save again. Code: STATE_CONFLICT.";
+    const profileOf = async (id) => (await (await setup.request.get(`${run.server.baseUrl}${PROFILES}`)).json()).company_profiles.find((profile) => profile.id === id);
+    const storedProfile = async (id) => {
+      const { company, quote_text: text } = (await profileOf(id)).defaults;
+      return { header: company.header_details, terms: text.payment_terms, notes: text.standard_notes, acceptance: text.acceptance_text, logo: company.logo_name || "" };
+    };
+    // A saved profile; both admins read the list, and `loaded` says who loads it.
+    const profileCase = async (name, loaded, body) => {
+      if (!name.includes(only)) return;
+      cases += 1;
+      const label = `Synthetic shared profile ${cases}`;
+      try {
+        await setup.context().setExtraHTTPHeaders({ "X-Forwarded-For": `198.51.101.${cases}` });
+        const made = await run.api(setup, "POST", PROFILES, { operation: "create", id: "synthetic", label, defaults: {
+          company: { name: "Synthetic company", header_details: BEFORE.header },
+          quote_text: { terms_heading: "", payment_terms: BEFORE.terms, notes_heading: "", standard_notes: BEFORE.notes, acceptance_text: BEFORE.acceptance, person_label: "", stamp_label: "", date_label: "" },
+          signature: { company_signatory: "", company_title: "", company_date_label: "" }, rich_text: {} } });
+        if (made.status !== 200) throw new Error("profile not made: " + JSON.stringify(made).slice(0, 300));
+        const { id } = (await (await setup.request.get(`${run.server.baseUrl}${PROFILES}`)).json()).company_profiles.find((profile) => profile.label === label);
+        for (const [admin, address] of [[one, `198.51.102.${cases}`], [two, `198.51.103.${cases}`]]) {
+          if (loaded.includes(admin)) await admin.load(id, address);
+          else await admin.readList(address);
+        }
+        await body(id, label);
+      } catch (error) {
+        check(name, false, String(error?.message || error).slice(0, 600));
+      } finally {
+        for (const { page } of [one, two]) await page.evaluate(() => { state.profileSaveUnconfirmed = null; hideProfileNameModal({ force: true }); });
+      }
+    };
+
+    await profileCase("profileChangedByBoth", [one, two], async (id, label) => {
+      await one.type({ paymentTerms: "First terms", headerDetails: "First header" });
+      await one.page.locator("#headerLogoInput").setInputFiles(LOGO);
+      await one.page.waitForFunction(() => state.headerLogo?.data_url, null, { timeout: 30000 });
+      const first = await one.save(label);
+      const newest = await storedProfile(id);
+      await two.type({ standardNotes: "Second notes", headerDetails: "Second header", acceptanceText: "" });
+      const refused = await two.save(label);
+      const [kept, shown] = [await storedProfile(id), await two.shown()];
+      await two.cancel();
+      const again = await two.save(label);
+      const after = await storedProfile(id);
+      const expected = { header: "Second header", terms: ["First terms"], notes: ["Second notes"], acceptance: "", logo: LOGO.name };
+      const said = `${REFUSED_PROFILE} Changed in both versions, yours is shown: Header details. ${CHECK_PROFILE}`;
+      check("profileChangedByBoth", !first.open && same(newest, { ...BEFORE, header: "First header", terms: ["First terms"], logo: LOGO.name })
+        && refused.open && refused.error === said && refused.status === said && same(kept, newest) && same(shown, expected)
+        && !again.open && again.status === `Saved "${label}".` && same(after, expected), { first, newest, refused, kept, shown, again, after });
+    });
+
+    await profileCase("profileNewestNotRead", [one, two], async (id, label) => {
+      await one.type({ paymentTerms: "First terms" });
+      await one.save(label);
+      await two.type({ standardNotes: "Second notes" });
+      const list = (route) => (route.request().method() === "GET" ? route.fulfill({ status: 502, contentType: "text/html", body: "Synthetic proxy" }) : route.fallback());
+      await two.page.route(`**${PROFILES}`, list);
+      const refused = await two.save(label);
+      await two.page.unroute(`**${PROFILES}`, list);
+      const shown = await two.shown();
+      const again = await two.save(label);
+      const saved = await two.save(label);
+      const after = await storedProfile(id);
+      check("profileNewestNotRead", refused.open && refused.error.endsWith("could not be read. Your changes are still here. Press Save to try again. Code: STATE_CONFLICT.")
+        && same(shown, { ...BEFORE, notes: ["Second notes"] }) && again.error === `${REFUSED_PROFILE} ${CHECK_PROFILE}` && !saved.open
+        && same(after, { ...BEFORE, terms: ["First terms"], notes: ["Second notes"] }), { refused, shown, again, saved, after });
+    });
+
+    // One admin saves twice, and loses the first answer: their own save is not somebody else's.
+    await profileCase("profileSavedTwiceByOneAdmin", [two], async (id, label) => {
+      let lost = 0;
+      const lose = async (route) => {
+        if (route.request().method() !== "POST" || lost) return route.fallback();
+        lost += 1;
+        await route.fetch();
+        return route.abort("connectionreset");
+      };
+      await two.page.route(`**${PROFILES}`, lose);
+      await two.type({ paymentTerms: "Second terms" });
+      const first = await two.save(label);
+      await two.type({ standardNotes: "Second notes" });
+      const second = await two.save(label);
+      await two.page.unroute(`**${PROFILES}`, lose);
+      const after = await storedProfile(id);
+      check("profileSavedTwiceByOneAdmin", lost === 1 && !first.open && !second.open && same(after, { ...BEFORE, terms: ["Second terms"], notes: ["Second notes"] }), { lost, first, second, after });
+    });
+
+    // Saved over by name, never loaded here: the page holds no opened version, so the overwrite question decides, as before.
+    await profileCase("profileOverwrittenByName", [one], async (id, label) => {
+      await two.type({ paymentTerms: "Second terms", headerDetails: "Second header", standardNotes: "Second notes", acceptanceText: "Second acceptance" });
+      const saved = await two.save(label);
+      const after = await storedProfile(id);
+      check("profileOverwrittenByName", !saved.open && same({ ...after, logo: "" }, { header: "Second header", terms: ["Second terms"], notes: ["Second notes"], acceptance: "Second acceptance", logo: "" }), { saved, after });
+    });
+  }
 
   result.failed = failed;
   if (failed.length) throw new Error("shared settings checks failed: " + JSON.stringify(failed, null, 1));

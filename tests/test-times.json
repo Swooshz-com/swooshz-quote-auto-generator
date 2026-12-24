@@ -207,6 +207,7 @@
   "tests/test_saved_file_list_leaving_browser.py": 172.3,
   "tests/test_score_quote_engine.py": 77.1,
   "tests/test_sensitive_fixture_scan.py": 0.1,
+  "tests/test_shared_settings_browser.py": 75.0,
   "tests/test_smoke_harness_lifecycle.py": 0.2,
   "tests/test_smoke_wiring.py": 0.4,
   "tests/test_staff_paths_unchanged.py": 3.9,

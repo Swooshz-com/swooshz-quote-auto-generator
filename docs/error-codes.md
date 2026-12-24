@@ -186,6 +186,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `... unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `<div class="basis-empty-state basis-empty-state-error"> <strong>AI analysis did not complete</strong> <p>...</p> </div>` | 2 | A title, step state or short label; the message beside it has the code |
 | `<p class="basis-chat-proposal-summary">This is no longer the same catalogue item, so its catalogue price will not be kept.</p>` | 1 | Information; nothing failed |
+| `A newer version of this pricing reference was saved after you opened it, and it could not be loaded. Your changes are still here. Press Save to try again.` | 1 | Its code is added where it is shown |
 | `AI analysis failed. ...` | 1 | Its code is added where it is shown |
 | `AI failed` | 1 | A title, step state or short label; the message beside it has the code |
 | `Add JPG, PNG, WebP or PDF files only.` | 1 | Its code is added where it is shown |
@@ -204,10 +205,14 @@ state beside a message that has its code, or a text whose code is added where it
 | `Local session unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `Maximum reference files added` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `Not available` | 2 | A title, step state or short label; the message beside it has the code |
+| `Not deleted: a newer version of this pricing reference was saved after you opened it, and it could not be loaded. Press Delete to try again.` | 1 | Its code is added where it is shown |
+| `Not deleted: a newer version of this pricing reference was saved after you opened it. The newest version is now loaded. Check it, then press Delete again if it should still go.` | 1 | Its code is added where it is shown |
 | `Not found in pricing reference` | 1 | A line that needs a decision, marked on its row |
-| `Not saved` | 1 | A title, step state or short label; the message beside it has the code |
 | `Not saved. Your changes are still here.` | 1 | A title, step state or short label; the message beside it has the code |
 | `Not saved: ......` | 1 | A field to correct, marked where it is |
+| `Not saved: a newer version of this company profile was saved after you loaded it, and it could not be read. Your changes are still here. Press Save to try again.` | 1 | Its code is added where it is shown |
+| `Not saved: a newer version of this company profile was saved after you loaded it. Quote Company now shows the newest version, with your changes put back on top.` | 1 | Its code is added where it is shown |
+| `Not saved` | 1 | A title, step state or short label; the message beside it has the code |
 | `PDF unavailable` | 2 | A title, step state or short label; the message beside it has the code |
 | `Pricing reference unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `Quote context could not be verified. This report will be submitted without an automatic link.` | 1 | Information; nothing failed |
@@ -231,6 +236,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `Remove one reference to add another. Maximum ... reference files.` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `Sessions could not be loaded.` | 1 | A title, step state or short label; the message beside it has the code |
 | `Some prices could not be confirmed. Reopen the saved quote and review those matches before trying again.` | 1 | Its code is added where it is shown |
+| `Template not saved.` | 1 | A title, step state or short label; the message beside it has the code |
 | `The ... column heading is too long.` | 1 | A field to correct, marked where it is |
 | `The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it.` | 1 | Its code is added where it is shown |
 | `The analysis result could not be read. It may still be running. Press Re-Analyse to check it again. This does not start a new analysis while the files and details stay the same.` | 1 | Its code is added where it is shown |
@@ -260,6 +266,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `This is no longer there, or you do not have access to it. Refresh the page to see the current list.` | 1 | Its code is added where it is shown |
 | `This is the default pricing reference, so it cannot be deleted.` | 1 | Its code is added where it is shown |
 | `This page is out of date. Refresh it, then try again.` | 1 | Its code is added where it is shown |
+| `This pricing reference could not be read, so it was not deleted. Press Delete to try again.` | 1 | Its code is added where it is shown |
 | `This pricing reference was deleted or is not available. Refresh the page to see the current list.` | 1 | Its code is added where it is shown |
 | `This quote changed in another tab or session. Reopen it to see the latest version, then try again.` | 1 | Its code is added where it is shown |
 | `This quote could not be confirmed as deleted` | 1 | Its code is added where it is shown |
