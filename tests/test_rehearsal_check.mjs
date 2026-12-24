@@ -1,5 +1,5 @@
 // Acceptance tests for scripts/rehearsal-check.mjs against a loopback synthetic server.
-// Run: node --test tests/test_rehearsal_check.mjs (CI browser job).
+// Run: node --test tests/test_rehearsal_check.mjs (CI: npm run playwright:rehearsal-check, a leg at a time).
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -10,7 +10,10 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { checkBaseUrl, parseArgs, PRICING_SAVE_TIMEOUT_MS, readOnlyRequestContext, ReadOnlyViolation, scrub, showAllSessions, UsageError } from "../scripts/rehearsal-check.mjs";
 import { signIn } from "../scripts/internal-password-browser-test.mjs";
+import { chosenWalks, walks, WALKS_AT_ONCE } from "../scripts/lib/rehearsal-legs.mjs";
 
+// Read here, not in the describe below: node passes a file whose describe throws, and a wrong name would run no walk.
+const chosen = chosenWalks(process.env.SQAG_REHEARSAL_WALKS);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const python = process.env.PYTHON || process.env.PYTHON_EXECUTABLE || (process.platform === "win32" ? "python" : "python3");
 const script = path.join(root, "scripts", "rehearsal-check.mjs");
@@ -542,15 +545,20 @@ async function runAllProfiles(t, storage) {
   }
 }
 
-// The walks run two at a time: each has its own server, folders and browser, and only the database one uses PostgreSQL.
-describe("the walks on a local synthetic server", { concurrency: 2 }, () => {
-  test("seed, verify, reopen and live-readonly pass against a local file-storage server", { timeout: 600000 }, (t) => runAllProfiles(t, "file"));
+// A CI leg runs some of the walks (scripts/lib/rehearsal-legs.mjs), and each has its time there.
+const known = [];
+describe("the walks on a local synthetic server", { concurrency: WALKS_AT_ONCE }, () => {
+  const walk = (name, ...rest) => {
+    known.push(name);
+    if (chosen.includes(name)) test(...rest);
+  };
+  walk("file", "seed, verify, reopen and live-readonly pass against a local file-storage server", { timeout: 600000 }, (t) => runAllProfiles(t, "file"));
 
   // Live runs database storage, so CI runs the same profiles in that mode on its
   // disposable PostgreSQL service. Without one (a laptop), the test is skipped,
   // except under CI, where a missing service is a failure.
   const postgresConfigured = ["SQAG_TEST_POSTGRES_HOST", "SQAG_TEST_POSTGRES_PORT", "SQAG_TEST_POSTGRES_USER"].every((name) => process.env[name]);
-  test("seed, verify, reopen and live-readonly pass against a local database-storage server", {
+  walk("database", "seed, verify, reopen and live-readonly pass against a local database-storage server", {
     timeout: 600000,
     skip: !postgresConfigured && process.env.CI !== "true" ? "no disposable PostgreSQL service (SQAG_TEST_POSTGRES_*)" : false,
   }, (t) => {
@@ -561,7 +569,7 @@ describe("the walks on a local synthetic server", { concurrency: 2 }, () => {
   // A quote another staff member made opens view only for the walk's login (#209): Pass A reads and
   // downloads it, records it as view only and probes only a quote the login can edit. SQLite keeps the
   // quotes with their owners as live does, without a PostgreSQL service.
-  test("Pass A records a quote of another login as view only and probes an editable one", { timeout: 600000 }, async () => {
+  walk("view-only", "Pass A records a quote of another login as view only and probes an editable one", { timeout: 600000 }, async () => {
     const base = await fs.mkdtemp(path.join(os.tmpdir(), "sqag-rehearsal-view-only-"));
     const dirs = Object.fromEntries(["data", "output", "tmp", "logs", "pricing", "results"].map((name) => [name, path.join(base, name)]));
     await Promise.all(Object.values(dirs).map((dir) => fs.mkdir(dir, { recursive: true })));
@@ -608,6 +616,10 @@ describe("the walks on a local synthetic server", { concurrency: 2 }, () => {
       await fs.rm(base, { recursive: true, force: true });
     }
   });
+});
+
+test("every listed walk has its test here", () => {
+  assert.deepEqual([...known].sort(), Object.keys(walks).sort());
 });
 
 test("the pricing-reference save waits up to 120 s for AI enrichment", () => {
