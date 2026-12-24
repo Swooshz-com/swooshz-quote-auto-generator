@@ -162,6 +162,15 @@ try {
   const exits = [];
   for (const [exit, selector] of [["Back to Dashboard", "#backToDashboardButton"], ["the brand", "#topbarBrandButton"], ["Logout", "#topbarLogoutLink"]]) {
     await second.locator(selector).click();
+    if (exit === "Logout") {
+      // Logout asks in its own window, so staff can always log out; Cancel gives the two ways to keep the work.
+      await second.waitForFunction(() => document.activeElement?.id === "cancelResetDraftButton", null, { timeout: 15000 });
+      const asked = await second.evaluate(() => ({ title: elements.resetDraftConfirmTitle.textContent, reason: elements.resetDraftConfirmDetail.textContent,
+        button: elements.confirmResetDraftButton.textContent, dialog: !elements.excelGeneratingModal.hidden }));
+      assert(asked.title === "Log out and lose this work?" && CONFLICT.test(asked.reason) && asked.button === "Log out anyway" && !asked.dialog,
+        "Logout did not ask about the work this page could not save", asked);
+      await second.locator("#cancelResetDraftButton").click();
+    }
     await conflictShown(second, exit);
     const stayed = await second.evaluate(() => ({ view: state.activeAppView, session: state.quoteSessionId, signedIn: state.authenticated,
       carpet: effectiveOutputUnitPrice(state.outputRows.find((row) => row.source_basis_line_id === "carpet")),

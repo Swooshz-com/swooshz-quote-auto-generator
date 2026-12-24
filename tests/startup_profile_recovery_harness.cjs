@@ -36,6 +36,7 @@ async function check(mode) {
     // This tab's own recovery id comes first; a restored quote is then checked against the server's copy (#209).
     browserTabRecovery: {
       start: async () => { calls.push(['tab-id']); return { duplicate: false }; },
+      announceSignIn() {},
       adoptLegacyRecords: () => false, removeIdleTabRecords: () => [],
       holdsOtherScope: (scope) => { calls.push(['scope-check', scope]); return false; },
     },

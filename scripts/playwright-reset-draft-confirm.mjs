@@ -160,6 +160,22 @@ try {
   result.busyDialog = { whileBusy, afterBusy: await confirmState() };
   await page.locator("#cancelResetDraftButton").click();
 
+  // Logout asks in the same dialog with its own words; Reset Draft then has its own again (#209), also greyed out as before.
+  await page.route("**/api/quote-sessions", (route) => (route.request().method() === "POST" ? route.fulfill({ status: 503, json: { status: "failed", errors: ["Synthetic outage"] } }) : route.fallback()));
+  await run.openPanel(page, "customer");
+  await page.locator("#clientNameEditor").fill("Unsaved Synthetic Customer");
+  await page.locator("#topbarLogoutLink").click();
+  await page.waitForFunction(() => document.activeElement?.id === "cancelResetDraftButton", null, { timeout: 30000 });
+  const logoutQuestion = await dialog(page);
+  assert(logoutQuestion.eyebrow === "Logout" && logoutQuestion.title === "Log out and lose this work?" && await page.locator("#confirmResetDraftButton").innerText() === "Log out anyway",
+    "Logout did not ask in the dialog", logoutQuestion);
+  await page.locator("#cancelResetDraftButton").click();
+  await page.unroute("**/api/quote-sessions");
+  await ask(page, "clearCustomerButton", "customer");
+  assert(await page.locator("#confirmResetDraftButton").innerText() === "Reset Draft", "Reset Draft kept Logout's button");
+  await page.locator("#cancelResetDraftButton").click();
+  result.afterLogoutQuestion = logoutQuestion;
+
   // Upload: the reference file.
   await checkStep(page, {
     step: "images", panel: "images", buttonId: "resetImagesButton", cancel: "Escape",

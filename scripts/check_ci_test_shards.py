@@ -13,8 +13,10 @@ module fixture) every discovered test id exactly once; each file ran only tests
 whose class it defines (a TestCase class one test file imports from another runs
 again there under the import's module name, so its ids differ and only the
 module part shows the repeat); no test failed, errored or passed unexpectedly;
-every file ran at least one test; and every leg and file
-stayed within the time budgets in `tests/test-times.json`. Writes a summary to
+every file ran at least one test; every leg and file stayed
+within the time budgets in `tests/test-times.json`; and no file took more than
+twice its recorded time there plus 30 s (a file with no recorded time: 30 s),
+because the legs are dealt by those times. Writes a summary to
 `$GITHUB_STEP_SUMMARY` when set.
 
 Standard library only.
@@ -30,7 +32,8 @@ from pathlib import Path, PurePosixPath
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_test_shard import REPORT_SCHEMA, START_DIR, ShardError, TestTimes, git_head, ids_digest  # noqa: E402
+from ci_test_shard import (  # noqa: E402
+    DEFAULT_TIMES, REPORT_SCHEMA, START_DIR, ShardError, TestTimes, git_head, ids_digest)
 
 
 def module_prefix(path):
@@ -137,6 +140,10 @@ def check(reports, of: int, times: TestTimes, head: str | None = None):
             budget = times.budget_for(path)
             if seconds > budget:
                 problems.append(f"leg {shard}: {path} took {seconds:.0f} s, over its {budget:.0f} s budget")
+            if seconds > times.stale_above(path):
+                recorded = f"{times.seconds[path]:.0f} s" if path in times.seconds else "no time"
+                problems.append(f"leg {shard}: {path} took {seconds:.0f} s, but {DEFAULT_TIMES} records {recorded}: "
+                                "record its measured time there, so the legs are dealt evenly")
         if leg_seconds > times.leg_budget:
             problems.append(f"leg {shard}: took {leg_seconds:.0f} s of tests, over the {times.leg_budget:.0f} s leg budget")
         rows.append((shard, len(files), leg_tests, leg_seconds, report.get("wall_seconds")))
@@ -172,7 +179,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--of", type=int, required=True)
     parser.add_argument("--reports", required=True)
-    parser.add_argument("--times", default="tests/test-times.json")
+    parser.add_argument("--times", default=DEFAULT_TIMES)
     parser.add_argument("--head", help="commit every leg must have run; default: this checkout's HEAD")
     args = parser.parse_args(argv)
     head = args.head or git_head(Path.cwd())

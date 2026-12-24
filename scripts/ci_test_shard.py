@@ -102,12 +102,19 @@ class TestTimes:
     def budget_for(self, path: str) -> float:
         return self.file_budgets.get(path, self.file_budget)
 
+    def stale_above(self, path: str) -> float:
+        """Seconds above which the recorded time no longer describes the file, even on a slow runner.
+
+        A file with no recorded time counts as recorded at 0 s.
+        """
+        return 2 * self.seconds.get(path, 0.0) + 30
+
 
 def plan_legs(files, times: dict, legs: int) -> list:
     """Deal files into legs: measured files longest first, each into the lightest leg.
 
     Unmeasured files follow in name order, weighted at the median measured time,
-    so new files always run and spread out. Deterministic for the same input.
+    so new files always run and spread out; the gate asks for the time of a slow one. Deterministic for the same input.
     """
     if not isinstance(legs, int) or legs < 1 or legs > MAX_LEGS:
         raise ShardError(f"number of legs must be 1 to {MAX_LEGS}")
