@@ -274,6 +274,16 @@ class ServiceUnsureLinesTest(unittest.TestCase):
                 self.assertEqual((lines["arch"]["price_status"], self.printed["arch"]["description"]),
                                  ("deferred", "Lit arch - 4 nos two sided"))
 
+    def test_a_unit_beside_the_count_goes_to_a_line_that_has_none(self):
+        # The words lose the count they state twice, so the line and its row keep the unit that stood beside it.
+        for unit in ("nos", "sqm"):
+            with self.subTest(unit=unit):
+                _, _, lines = self.quote(canned_reply(PLATFORM, ("arch", f"[ Lit arch ] - 28 {unit} two sided", 28, None),
+                                                      line_fields={"tag": "Confirm"}))
+                row = self.printed["arch"]
+                self.assertEqual((lines["arch"]["price_status"], row["description"], row["quantity"]),
+                                 ("deferred", "Lit arch - two sided", f"28 {unit}"))
+
     def test_the_name_stays_when_the_row_holds_only_the_name(self):
         # The AI may give the row the name alone. That name was then taken for a listed one, and off the line.
         for tag in ("Custom", "Confirm"):

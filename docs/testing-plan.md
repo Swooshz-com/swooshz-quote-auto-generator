@@ -2448,6 +2448,10 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
   discussed" or stops. The booth facts and notes the draft marked stay out. A name in square
   brackets is printed once with its detail, so two things with the same detail are not
   flagged as a likely repeat; a quote saved before keeps its price-later receipt.
+- `tests.test_staff_bracketed_lines`: a staff quote shows a name in square brackets only where
+  the line stays the line it was. It is not hidden as a booth size or taken for a standard service,
+  its exclusion, possible matches and "Price to be discussed" offer stay, and it keeps its quantity
+  and unit. The two standard services' words are checked against the page's own.
 
 ## Pricing match measurement
 

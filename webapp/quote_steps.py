@@ -97,7 +97,7 @@ class RenderedBatch:
 class FeatureCores:
     """The shared feature code the steps call (`webapp/server.py` in the app, fakes nowhere)."""
 
-    draft: Callable[..., Any]            # draft_quote_core(payload, auth_session, *, before_analysis, raise_provider_unavailable)
+    draft: Callable[..., Any]            # draft_quote_core(payload, auth_session, *, before_analysis, raise_provider_unavailable, for_api_quote)
     validate_designs: Callable[[dict[str, Any]], Any]  # raises design_error for unusable media
     design_error: type
     design_copies: Callable[[], ContextManager[Any]]  # one draft's AI copies (DraftImageCopies.scope)
@@ -347,7 +347,8 @@ class FeatureSteps:
         with self._cores.bind_spend(spend):
             drafted = self._cores.draft(payload, self._workspace_view(request),
                                         before_analysis=before_analysis,
-                                        raise_provider_unavailable=True)
+                                        raise_provider_unavailable=True,
+                                        for_api_quote=request.auth_mode == "service")
         if drafted.refusal:
             code = DRAFT_REFUSALS.get(drafted.refusal)
             if code is None:
