@@ -489,6 +489,23 @@ const scenarios = {
     },
   },
 
+  // A long quote of three pages: its price table runs over two, its totals are on the third, and both files hold them all.
+  "several-pages": {
+    seconds: 26,
+    draft: cannedDraft(longLines.map(({ section, words, quantity, unit, keyword }, index) => ({ id: "line-" + index, section, text: words, quantity, unit, keyword }))),
+    catalogueItems: extraFloorings,
+    async steps(flow) {
+      await flow.run.buildToBasis(flow.page, { details: DETAILS });
+      for (const section of Object.keys(LONG_QUOTE)) await flow.decideBlock("Matched", section, "Include");
+      await flow.run.tickOpenLines(flow.page);
+      await flow.confirmPricing();
+      await flow.checkQuote({
+        rows: [...longLines.map(({ section, words, quantity, unit, price, amount }) => [section, words, `${quantity} ${unit}`, price, amount]), MANAGEMENT, WASTE],
+        subtotal: "9,999.68", tax: "899.97", total: "10,899.65", details: DETAILS, pages: 3, tablePages: 2,
+      });
+    },
+  },
+
   // A tax, currency or rate changed on Customer shows on Output at once, also when staff go there by the step list: the Total
   // card, the price columns and the Excel agree, and no other currency is left beside them. Opening Output saves nothing.
   // The price staff typed stays as it is through all of it (#209).
@@ -632,23 +649,6 @@ const scenarios = {
       assert(await flow.page.evaluate(() => state.quoteViewOnly), "another user's quote is not opened for reading");
       await flow.toDashboard();
       await operator.page.context().close();
-    },
-  },
-
-  // A long quote of three pages: its price table runs over two, its totals are on the third, and both files hold them all.
-  "several-pages": {
-    seconds: 26,
-    draft: cannedDraft(longLines.map(({ section, words, quantity, unit, keyword }, index) => ({ id: "line-" + index, section, text: words, quantity, unit, keyword }))),
-    catalogueItems: extraFloorings,
-    async steps(flow) {
-      await flow.run.buildToBasis(flow.page, { details: DETAILS });
-      for (const section of Object.keys(LONG_QUOTE)) await flow.decideBlock("Matched", section, "Include");
-      await flow.run.tickOpenLines(flow.page);
-      await flow.confirmPricing();
-      await flow.checkQuote({
-        rows: [...longLines.map(({ section, words, quantity, unit, price, amount }) => [section, words, `${quantity} ${unit}`, price, amount]), MANAGEMENT, WASTE],
-        subtotal: "9,999.68", tax: "899.97", total: "10,899.65", details: DETAILS, pages: 3, tablePages: 2,
-      });
     },
   },
 
