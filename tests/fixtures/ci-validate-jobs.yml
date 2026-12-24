@@ -32,20 +32,6 @@ jobs:
       SQAG_TEST_POSTGRES_PORT: "5432"
       SQAG_TEST_POSTGRES_USER: cloud_admin
       SQAG_TEST_POSTGRES_DB: postgres
-    services:
-      postgres:
-        image: mirror.gcr.io/library/postgres:17
-        env:
-          POSTGRES_USER: cloud_admin
-          POSTGRES_DB: postgres
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U cloud_admin -d postgres"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,6 +42,9 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12.13"
+
+      - name: Start PostgreSQL 17
+        run: python scripts/start_ci_postgres.py
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -212,20 +201,6 @@ jobs:
       SQAG_TEST_POSTGRES_PORT: "5432"
       SQAG_TEST_POSTGRES_USER: cloud_admin
       SQAG_TEST_POSTGRES_DB: postgres
-    services:
-      postgres:
-        image: mirror.gcr.io/library/postgres:17
-        env:
-          POSTGRES_USER: cloud_admin
-          POSTGRES_DB: postgres
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U cloud_admin -d postgres"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -236,6 +211,9 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12.13"
+
+      - name: Start PostgreSQL 17
+        run: python scripts/start_ci_postgres.py
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -355,20 +333,6 @@ jobs:
       SQAG_TEST_POSTGRES_PORT: "5432"
       SQAG_TEST_POSTGRES_USER: cloud_admin
       SQAG_TEST_POSTGRES_DB: postgres
-    services:
-      postgres:
-        image: mirror.gcr.io/library/postgres:17
-        env:
-          POSTGRES_USER: cloud_admin
-          POSTGRES_DB: postgres
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U cloud_admin -d postgres"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -379,6 +343,9 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12.13"
+
+      - name: Start PostgreSQL 17
+        run: python scripts/start_ci_postgres.py
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -482,20 +449,6 @@ jobs:
       SQAG_TEST_POSTGRES_PORT: "5432"
       SQAG_TEST_POSTGRES_USER: cloud_admin
       SQAG_TEST_POSTGRES_DB: postgres
-    services:
-      postgres:
-        image: mirror.gcr.io/library/postgres:17
-        env:
-          POSTGRES_USER: cloud_admin
-          POSTGRES_DB: postgres
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U cloud_admin -d postgres"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -506,6 +459,9 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12.13"
+
+      - name: Start PostgreSQL 17
+        run: python scripts/start_ci_postgres.py
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

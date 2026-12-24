@@ -359,9 +359,13 @@ commit SHA of the same action, so Dependabot updates still pass).
   contract refuses a condition on that step, or another command in it, also when
   the pinned copy is changed to match: a skipped step would leave a leg with
   nothing to run and a green result.
-- A job image names its registry, and not Docker Hub (also where an image without
-  a registry comes from): the contract refuses any other `image:`, `container:` or
-  `docker://` line in every workflow. `docs/current-cicd-status.md` says why.
+- Every work job starts its test database with `scripts/start_ci_postgres.py`, which
+  tries several registries. The contract refuses a condition on that step, and an
+  image, a `services:` block or a docker command in any workflow besides the secret
+  scan and the Blender helper build. After a change to the script run
+  `python -m unittest tests.test_start_ci_postgres` (a stand-in docker: the order,
+  the digest, the next registry and the final failure).
+  `docs/current-cicd-status.md` says how the digest moves on.
 - Refresh a scenario's `seconds` from the `"seconds"` lines its runs print in the
   job log: write the slowest of about ten recent green runs. A new scenario
   is refused without one; start with the time of its first CI run.

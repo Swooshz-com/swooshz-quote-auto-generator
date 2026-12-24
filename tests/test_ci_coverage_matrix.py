@@ -94,12 +94,17 @@ FLOW_SETUP_SECONDS = 200
 PRIVILEGE_STEP = ('      - name: Validate runtime privilege contract\n'
                   '        id: runtime_prerequisites\n'
                   '        run: python scripts/validate_runtime_privilege_contract.py\n')
-# The official PostgreSQL image from Google's copy of Docker Hub's popular images.
-DATABASE_IMAGE = 'mirror.gcr.io/library/postgres:17'
-# registry/name, then a tag, a digest or both; a registry has a dot or a port, as Docker itself tells them apart.
-IMAGE = re.compile(r'((?:[\w-]+(?:\.[\w-]+)+|[\w-]+(?=:\d))(?::\d+)?)/[\w./-]+(?::[\w.-]+)?(?:@sha256:[0-9a-f]{64})?')
+# Every work job starts its database this way, with no condition: a job never goes on without it.
+DATABASE_STEP = ('      - name: Start PostgreSQL 17\n'
+                 '        run: python scripts/start_ci_postgres.py\n')
+# The only docker commands a workflow has: the secret scan, and the Blender helper image CI builds and tests.
+DOCKER_COMMANDS = (
+    'docker run --rm \\',
+    'run: docker build --build-context dist=.tmp/blender-dist -t sqag-blender-helper:ci blender_helper',
+    'docker run --rm -v "$PWD:/repo:ro" -w /repo --entrypoint /usr/local/bin/sqag-python',
+)
 COMMON_STEPS = (
-    'Check out repository', 'Set up Python', 'Set up Node.js', "Drop the runner's Microsoft apt source",
+    'Check out repository', 'Set up Python', 'Start PostgreSQL 17', 'Set up Node.js', "Drop the runner's Microsoft apt source",
     'Name the system package cache', 'Restore fetched system packages', 'Provision hosted LibreOffice and fonts',
     'Verify hosted LibreOffice and font readiness', 'Install Node dependencies',
     'Install Playwright Chromium', 'Assert disposable PostgreSQL service is major version 17',
@@ -166,28 +171,17 @@ def unpinned(text):
     return '\n'.join(lines) + '\n'
 
 
-def check_job_images(workflow):
-    """Every image a job or service starts names its registry, and not Docker Hub.
+def check_containers(workflow):
+    """No workflow names a container image or runs docker, besides the commands known here.
 
-    Docker Hub is where an image named without a registry comes from. Any image line this
-    reader does not fully understand (an expression, a block or flow value) is refused.
+    The test database's image comes from scripts/start_ci_postgres.py: a job's own image line takes
+    one registry, and the job fails before any step when that registry refuses it.
     """
-    for line in workflow.splitlines():
-        if line.lstrip().startswith('#'):
+    for line in (line.strip() for line in workflow.splitlines()):
+        if line.startswith('#') or line in DOCKER_COMMANDS:
             continue
-        found = re.search(r"""(?<![\w-])["']?(image|container)["']?\s*:(?=\s|$)(.*)""", line)
-        if found:
-            value = found.group(2)
-        elif 'docker://' in line:
-            value = line.split('docker://')[1]
-        else:
-            continue
-        value = re.sub(r'\s#.*$', '', value).strip().strip('"\'')
-        if found and found.group(1) == 'container' and not value:
-            continue  # A mapping: its own image line follows.
-        named = IMAGE.fullmatch(value)
-        if not named or re.search(r'(?:^|\.)docker\.(?:io|com)$', named.group(1), re.I):
-            raise ValueError(f'A job image must name its registry, and not Docker Hub: {line.strip()[:80]}')
+        if re.search(r"""(?<![\w-])["']?(?:image|container|services)["']?\s*:(?=\s|$)|\bdocker\b""", line):
+            raise ValueError(f'A workflow may not name a container image or run docker itself: {line[:80]}')
 
 
 def job_parts(job):
@@ -253,7 +247,7 @@ def check_scenario_legs(names, legs):
 def validate_commands(document, workflow, package, pinned=None):
     """Reject unsupported test-step syntax rather than guessing shell meaning."""
     header, jobs = split_workflow(workflow)
-    check_job_images(workflow)
+    check_containers(workflow)
     for name in FAMILY + WAITERS + (CLICK_BUDGET_TEST,):
         if name not in jobs:
             raise ValueError(f'Missing job: {name}')
@@ -270,7 +264,7 @@ def validate_commands(document, workflow, package, pinned=None):
             raise ValueError(f'always() keeps {name} running after its run is cancelled; use !cancelled()')
 
     # Each waiting check waits for exactly its jobs; the work jobs share one start condition,
-    # environment, service and setup.
+    # environment, test database and setup.
     if check_wait_command(jobs[GATE_JOB], GATE_JOB) != list(WORK_JOBS):
         raise ValueError('Validate app must wait for exactly its four work jobs')
     if check_wait_command(jobs[CLICK_BUDGET], CLICK_BUDGET) != CLICK_BUDGET_NEEDS:
@@ -292,13 +286,13 @@ def validate_commands(document, workflow, package, pinned=None):
         if len(timeout) != 1 or not 1 <= int(timeout[0]) <= 25:
             raise ValueError(f'Each Validate app work job needs a timeout of at most 25 minutes: {name}')
         environment = job_header[job_header.index('    env:\n'):] if '    env:\n' in job_header else ''
-        if 'SQAG_TEST_POSTGRES_HOST' not in environment or '    services:\n' not in environment:
-            raise ValueError(f'Missing test database environment or service: {name}')
+        if 'SQAG_TEST_POSTGRES_HOST' not in environment or blocks.get('Start PostgreSQL 17') != DATABASE_STEP:
+            raise ValueError(f'Missing test database environment or start step: {name}')
         if shared is None:
             shared = environment
         elif environment != shared:
-            raise ValueError(f'Validate app work jobs must share one environment and service: {name}')
-        if list(blocks)[:9] != list(COMMON_STEPS[:9]) or not set(COMMON_STEPS) <= set(blocks):
+            raise ValueError(f'Validate app work jobs must share one environment: {name}')
+        if list(blocks)[:10] != list(COMMON_STEPS[:10]) or not set(COMMON_STEPS) <= set(blocks):
             raise ValueError(f'Validate app work job setup differs: {name}')
         texts = [blocks[step] for step in COMMON_STEPS]
         if common is None:
@@ -571,9 +565,13 @@ class CoverageMatrixTests(unittest.TestCase):
             (PRIVILEGE_STEP, PRIVILEGE_STEP.replace('        run:', '        if: matrix.shard == 1\n        run:')),
             (PRIVILEGE_STEP, PRIVILEGE_STEP.replace('        run:', '        if: ${{ !cancelled() }}\n        run:')),
             (PRIVILEGE_STEP, PRIVILEGE_STEP.replace('scripts/validate_runtime_privilege_contract.py', '--version')),
-            # A test database from Docker Hub, named without a registry or in full.
-            (f'        image: {DATABASE_IMAGE}\n', '        image: postgres:17\n'),
-            (f'        image: {DATABASE_IMAGE}\n', '        image: docker.io/library/postgres:17\n'),
+            # A job that goes on without its test database, or takes it from one registry again.
+            ('\n' + DATABASE_STEP, ''),
+            (DATABASE_STEP, DATABASE_STEP.replace('        run:', '        if: matrix.shard == 1\n        run:')),
+            (DATABASE_STEP, DATABASE_STEP.replace('        run:', '        continue-on-error: true\n        run:')),
+            (DATABASE_STEP, DATABASE_STEP.replace('.py\n', '.py || true\n')),
+            ('      SQAG_TEST_POSTGRES_DB: postgres\n    steps:\n',
+             '      SQAG_TEST_POSTGRES_DB: postgres\n    services:\n      postgres:\n        image: postgres:17\n    steps:\n'),
             # The quote flow job's own upload: missing, under the checks job's name, or under one name for both legs.
             ('\n' + DIAGNOSTICS['validate-flows'].replace('<pinned>', 'cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2'), ''),
             ('          name: browser-flow-diagnostics-${{ matrix.shard }}\n', '          name: browser-smoke-diagnostics\n'),
@@ -588,27 +586,21 @@ class CoverageMatrixTests(unittest.TestCase):
                     pinned = header + '\njobs:\n' + '\n'.join(jobs[name] for name in FAMILY)
                     validate_commands(self.document, changed, self.package, pinned=pinned)
 
-    def test_every_job_image_names_its_registry_and_not_docker_hub(self):
-        """Docker Hub refused the test database's download twice in one morning, before any test ran."""
+    def test_no_workflow_names_a_container_image_or_runs_docker_itself(self):
+        """Docker Hub, then Amazon's registry, refused the test database's image before any test ran (24 Dec 2026)."""
         for path in sorted((ROOT / '.github/workflows').glob('*.y*ml')):
             with self.subTest(workflow=path.name):
-                check_job_images(path.read_text(encoding='utf-8'))
-        for line in ('    container: ghcr.io/owner/tool:1', '    container:', '        image: localhost:5000/tool:1',
-                     '        image: "mirror.gcr.io/library/postgres:17"  # PostgreSQL 17',
-                     f'        image: ghcr.io/owner/tool@sha256:{"0" * 64}', '        # image: postgres:17',
-                     '        uses: docker://ghcr.io/owner/tool:1', '      - name: Build helper image'):
+                check_containers(path.read_text(encoding='utf-8'))
+        for line in ('        # image: postgres:17', '      - name: Build helper image', *DOCKER_COMMANDS):
             with self.subTest(accepted=line):
-                check_job_images(line + '\n')
-        for line in ('        image: postgres:17', '        image: "postgres:17"', '        image: library/postgres:17',
-                     '        image: docker.io/library/postgres:17', '        image: index.docker.io/library/postgres:17',
-                     '        image: registry-1.docker.io/library/postgres:17', '        image: DOCKER.IO/library/postgres:17',
-                     '        image: registry.hub.docker.com/library/postgres:17',
-                     '        image: ${{ matrix.image }}', '        image: ghcr.io/${{ matrix.image }}', '        image:',
-                     '        image: >-', '        "image": postgres:17', '        image : postgres:17',
-                     '    container: node:22', '    container: {image: node:22}', '      postgres: {image: ghcr.io/owner/tool:1}',
-                     '        uses: docker://alpine:3', '      - uses: "docker://alpine:3"'):
-            with self.subTest(refused=line), self.assertRaisesRegex(ValueError, 'registry'):
-                check_job_images(line + '\n')
+                check_containers(line + '\n')
+        for line in ('        image: postgres:17', '        image: public.ecr.aws/docker/library/postgres:17', '        image:',
+                     f'        image: ghcr.io/owner/tool@sha256:{"0" * 64}', '        "image": postgres:17', '        image : postgres:17',
+                     '    services:', '    container:', '    container: node:22', '      postgres: {image: ghcr.io/owner/tool:1}',
+                     '        uses: docker://alpine:3', '        run: docker pull postgres:17', '          docker compose up',
+                     '        run: python scripts/start_ci_postgres.py || docker run postgres:17'):
+            with self.subTest(refused=line), self.assertRaisesRegex(ValueError, 'container image or run docker'):
+                check_containers(line + '\n')
 
     def test_no_validate_app_job_or_step_keeps_running_when_cancelled(self):
         """A new push cancels the older run: no Validate app job or step may use always()."""
@@ -786,7 +778,7 @@ class CoverageMatrixTests(unittest.TestCase):
     def test_work_jobs_keep_one_environment_service_and_setup(self):
         changes = (
             ('validate-python', '      SQAG_TEST_POSTGRES_HOST: 127.0.0.1\n', ''),
-            ('validate-rehearsal', '          POSTGRES_HOST_AUTH_METHOD: trust\n', '          POSTGRES_HOST_AUTH_METHOD: md5\n'),
+            ('validate-rehearsal', DATABASE_STEP, DATABASE_STEP.replace('start_ci_postgres.py', 'assert_postgres17.py')),
             ('validate-python', '    timeout-minutes: 25\n', '    timeout-minutes: 360\n'),
             ('validate-python', '    timeout-minutes: 25\n', ''),
             ('validate-checks', 'libreoffice-calc', 'libreoffice-writer'),
