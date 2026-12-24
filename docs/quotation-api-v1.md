@@ -581,8 +581,8 @@ unit left null. It
 counts in `unresolved_line_count`, and the export stops with `NEEDS_INPUT` instead
 of leaving it out. Only excluded lines and those the draft marked as the booth's own
 facts or as notes are no lines of the estimate. The draft marks a line that says only the
-booth's size, such as "Booth size 6m x 6m" or "Floor area 36 sqm", and any line the
-analysis itself gives as a booth fact. A booth remark with other words and no such mark,
+booth's size, such as "Booth size 6m x 6m" or "Floor area 36 sqm", where its row names nothing else, and
+any line the analysis itself gives as a booth fact. A booth remark with other words and no such mark,
 such as "Booth size 6m x 6m per organiser hall 5 rules", is a line like any other: it is
 priced later and printed "Price to be discussed". A line the analysis gives no id, which no
 row can name, can still be missing from the estimate.

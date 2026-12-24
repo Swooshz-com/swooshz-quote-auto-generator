@@ -855,9 +855,12 @@ try {
       assert(granted.pricing_ledger?.rows?.["u1-count"]?.grant?.catalog_item_id === byName("Bar Stool").id
         && granted.pricing_ledger.rows["u1-count"].rev > 0 && !granted.pricing_ledger.rows["u1-graphic"]?.grant,
         "the copy's selection was not persisted in the target ledger", granted.pricing_ledger);
-      // A transient reference outage must not admit saved rows against an empty
-      // catalogue and persist demoted catalogue/manual authority over recovery.
-      const profileRecoveryFaults = ["unavailable", "empty", "invalid", "missing-authority-items",
+      // A reference the page cannot read now, and may read later, must not admit saved rows against a
+      // missing catalogue and persist demoted catalogue/manual authority over recovery. "damaged" breaks
+      // this quote's stored reference itself. A deleted one opens the quote (scripts/e2e-quote-flow.mjs).
+      const cataloguePath = path.join(fixtureDir, "pricing-catalog.json");
+      const catalogueBytes = await fs.readFile(cataloguePath);
+      const profileRecoveryFaults = ["unavailable", "damaged", "invalid", "missing-authority-items",
         "malformed-authority-items", "missing-selected-item", "duplicate-selected-item",
         "invalid-item-price", "changed-item-price", "changed-item-unit", "changed-item-description", "changed-item-section"];
       // Positive control: the probe used after each outage sees a queued draft save (drained below).
@@ -880,7 +883,7 @@ try {
           } else {
             const response = await route.fetch();
             const body = await response.json();
-            const references = fault === "empty" ? [] : fault === "invalid" ? [{}]
+            const references = fault === "damaged" ? body.pricing_references : fault === "invalid" ? [{}]
               : body.pricing_references.map((reference) => {
                 const selected = reference.authority_items?.find((item) => item.id === byName("Bar Stool").id);
                 if (!selected) return reference;
@@ -904,6 +907,7 @@ try {
         };
         await page.route("**/api/profiles", rejectProfiles);
         await page.route("**/static/app.js*", exposeStartup);
+        if (fault === "damaged") await fs.writeFile(cataloguePath, '{"items": [');
         await page.reload({ waitUntil: "domcontentloaded" });
         await page.waitForFunction(() => typeof state !== "undefined" && state.authenticated !== false);
         // Waits for the page's startup to finish, then reads the save owner: nothing is queued or in flight,
@@ -933,9 +937,19 @@ try {
         assert(await fs.readFile(targetPath, "utf8") === metadataBeforeOutage,
           "reference outage overwrote the durable quote");
         await page.unroute("**/api/profiles", rejectProfiles);
+        if (fault === "damaged") await fs.writeFile(cataloguePath, catalogueBytes);
         await page.reload({ waitUntil: "domcontentloaded" });
         await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.outputRows.length > 0 && !appIsBusy());
       }
+      // A damaged reference this quote does not use never holds it.
+      const damagedDir = path.join(dirs.pricing, fixtureId + "-damaged");
+      await fs.cp(fixtureDir, damagedDir, { recursive: true });
+      await fs.writeFile(path.join(damagedDir, "pricing-catalog.json"), '{"items": [');
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.outputRows.length > 0 && !appIsBusy());
+      assert(await page.evaluate((id) => state.unavailablePricingReferences.some((reference) => reference.id === id) && !quoteCommercialReviewRequired(), fixtureId + "-damaged"),
+        "another quote's damaged reference was not named, or stopped this quote");
+      await fs.rm(damagedDir, { recursive: true });
       await page.locator('button[data-side-panel="output"]').click();
       const after = await page.evaluate(() => ({ rows: state.outputRows, reset: state.originalOutputRows, fx: collectQuoteExchangeRate() }));
       assert(after.rows.length === 2 && JSON.stringify(after.rows.map((row) => row.source_basis_line_id)) === JSON.stringify(before.rows.map((row) => row.source_basis_line_id)),

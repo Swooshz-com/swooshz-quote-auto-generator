@@ -749,6 +749,7 @@ async function lifecycleCases() {
     assert(elements.excelGeneratingModal.hidden);
     calls.length = 0;
     elements.sideViewPdfButton.getAttribute = () => "true";
+    c.pricesWaitForConfirm = () => false; // tests/test_output_button_reasons.py
     c.outputRowsValid = () => ({ valid: false, errors: ["Review required"] });
     c.renderOutputValidationMessages = () => { calls.push("blocked"); };
     await c.handleViewPdf(event);

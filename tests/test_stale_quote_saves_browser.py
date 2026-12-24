@@ -21,7 +21,7 @@ const take = (name) => {
   return source.slice(start, source.indexOf("\n}\n", start) + 3);
 };
 const names = ["confirmServerLoadedQuoteSessionDraft", "rememberConfirmedQuoteSessionDraft", "quoteSessionDraftComparisonKey",
-  "quoteSessionDraftIsConfirmed", "saveQuoteSessionDraftState"];
+  "quoteCommercialReviewRequired", "onlyPricingReviewChangedDraft", "quoteSessionDraftIsConfirmed", "saveQuoteSessionDraftState"];
 const classAt = source.indexOf("class DraftFileContents {");
 const fileOwner = source.slice(classAt, source.indexOf("\n}\n", classAt) + 3);
 const open = new Function("pageFiles", "sent", `
