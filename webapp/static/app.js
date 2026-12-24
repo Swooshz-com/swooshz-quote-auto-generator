@@ -8982,20 +8982,16 @@ function capturePricingReferenceEditSnapshot(result = state.pendingPricingRefere
   updatePricingReferenceUndoButton();
 }
 
-// What the editor shows now: the name, tax, currency and rows, as copies.
-function currentPricingReferenceContents(result = state.pendingPricingReference) {
-  return {
-    label: elements.pricingReferenceName?.value?.trim() || "",
-    tax: pricingReferenceModalTax(),
-    currency: pricingReferenceModalCurrency(),
-    items: (Array.isArray(result?.items) ? result.items : []).map((item) => ({ ...item })),
+// The version of the pricing reference in the editor, with the rows it held (#209). A save or delete names this
+// revision, so the server refuses one made on an older version. The rows tell this admin's changes from another's; the
+// name, tax and currency are set at import and cannot be changed here.
+function holdOpenedPricingReference(reference, revision) {
+  state.openedPricingReference = {
+    id: reference.id || "",
+    source: String(reference.source || "").trim(),
+    revision,
+    items: state.pendingPricingReference.items.map((item) => ({ ...item })),
   };
-}
-
-// The version of the pricing reference in the editor, and what that version held (#209). A save or delete names this
-// revision, so the server refuses one made on an older version. `contents` tells this admin's changes from another's.
-function holdOpenedPricingReference(reference, revision, contents = currentPricingReferenceContents()) {
-  state.openedPricingReference = { id: reference.id || "", source: String(reference.source || "").trim(), revision, contents };
 }
 
 function openedPricingReferenceFor(reference = {}) {
@@ -9024,10 +9020,10 @@ function pricingReferenceRowsById(items = []) {
   return rows;
 }
 
-// One admin's changes to the version they opened, put on top of a newer version (#209). Only what they changed is
-// taken from them, field by field, so nothing newer is lost without being named. `notes` names every row, tax,
-// currency or name both of them changed. A row one of them removed and the other changed stays.
-function mergePricingReferenceEdits(opened, mine, newest) {
+// One admin's rows, edited from the version they opened, put on top of a newer version (#209). Only what they changed
+// is taken from them, field by field, so nothing newer is lost without being named. `notes` names every row both of
+// them changed. A row one of them removed and the other changed stays.
+function mergePricingReferenceRows(opened, mine, newest) {
   const fields = Object.keys(PRICING_REFERENCE_ROW_LABELS);
   const visible = (item) => (item ? pricingReferenceSnapshotItem(item) : {});
   const changed = (before, after) => {
@@ -9060,7 +9056,7 @@ function mergePricingReferenceEdits(opened, mine, newest) {
     return row;
   };
 
-  const [openedRows, ownRows, newestRows] = [opened, mine, newest].map((version) => pricingReferenceRowsById(version.items));
+  const [openedRows, ownRows, newestRows] = [opened, mine, newest].map(pricingReferenceRowsById);
   const items = [];
   const addedByOthers = new Set();
   newestRows.forEach((saved, key) => {
@@ -9092,29 +9088,11 @@ function mergePricingReferenceEdits(opened, mine, newest) {
     items.push(taken ? { ...row, ...nextPricingReferencePosition(items, "item_order") } : { ...own });
   });
 
-  const pick = (before, own, saved) => (own === before ? saved : own);
-  const taxText = (tax) => `${tax.label} ${taxRatePercentText(tax.rate)}%`;
-  const merged = {
-    label: pick(opened.label, mine.label, newest.label),
-    tax: {
-      label: pick(opened.tax.label, mine.tax.label, newest.tax.label),
-      rate: pick(opened.tax.rate, mine.tax.rate, newest.tax.rate),
-    },
-    currency: pick(opened.currency, mine.currency, newest.currency),
-    items,
-  };
-  [
-    ["name", opened.label, mine.label, newest.label],
-    ["tax", taxText(opened.tax), taxText(mine.tax), taxText(newest.tax)],
-    ["currency", opened.currency, mine.currency, newest.currency],
-  ].forEach(([what, before, own, saved]) => {
-    if (own !== before && saved !== before && own !== saved) both.unshift(`${what} (saved ${shown(saved)}, yours ${shown(own)})`);
-  });
   const notes = [
     both.length ? `Changed in both versions: ${both.join(", ")}.` : "",
     kept.length ? `Still in the list: ${kept.join(", ")}.` : "",
   ].filter(Boolean);
-  return { ...merged, notes };
+  return { items, notes };
 }
 
 // Shows one saved version in the editor, and holds it as the version opened.
@@ -9134,27 +9112,15 @@ function showPricingReferenceInEditor(reference, revision) {
 }
 
 // Loads the newest version into the editor and puts what this admin typed back on top. Returns the sentences that
-// name what both of them changed, or null when the newest version could not be loaded: then nothing on screen changes.
+// name the rows both of them changed, or null when the newest version could not be loaded: then nothing on screen changes.
 async function takeNewestPricingReference(opened) {
   const summary = state.pricingReferences.find((item) => openedPricingReferenceFor(item) === opened) || opened;
   const newest = await fetchPricingReferenceDetail({ ...summary, id: opened.id, source: opened.source }).catch(() => null);
   if (!newest?.reference.items?.length || state.openedPricingReference !== opened) return null;
-  const mine = currentPricingReferenceContents();
-  const controls = [
-    [elements.pricingReferenceName, mine.label !== opened.contents.label],
-    [elements.pricingReferenceTaxLabel, mine.tax.label !== opened.contents.tax.label],
-    [elements.pricingReferenceTaxRate, mine.tax.rate !== opened.contents.tax.rate],
-    [elements.pricingReferenceCurrency, mine.currency !== opened.contents.currency],
-    [elements.pricingReferenceCurrencyCustom, mine.currency !== opened.contents.currency],
-  ].flatMap(([control, isMine]) => (control && isMine ? [[control, control.value]] : []));
+  const mine = state.pendingPricingReference.items;
   showPricingReferenceInEditor(newest.reference, newest.revision);
-  const merged = mergePricingReferenceEdits(opened.contents, mine, state.openedPricingReference.contents);
-  controls.forEach(([control, value]) => { control.value = value; });
-  syncPricingReferenceCurrencyCustomInput();
-  state.pendingPricingReference = { ...state.pendingPricingReference, items: merged.items };
-  if (state.pricingReferenceTableOpenedSnapshot) {
-    state.pricingReferenceTableOpenedSnapshot = pricingReferenceDraftUndoSnapshot(state.pendingPricingReference);
-  }
+  const merged = mergePricingReferenceRows(opened.items, mine, state.openedPricingReference.items);
+  state.pendingPricingReference.items = merged.items;
   refreshPricingReferencePreviewValidity(state.pendingPricingReference);
   return merged.notes;
 }
