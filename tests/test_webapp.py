@@ -3570,6 +3570,35 @@ class WebappServerTest(unittest.TestCase):
                     self.assertEqual(row["approved_quote_amount"], approved)
                     self.assertEqual(webapp.quote_session_commercials(payload, payload["quote_session"])["subtotal"], approved)
 
+    def test_a_quote_waiting_for_its_new_prices_has_no_total(self):
+        # Its rows still hold the prices of before: the reference's old ones, or one typed in the currency it had (#209).
+        def catalogue_changed(row, _details, basis):
+            basis["digest"] = "sha256:" + "0" * 64
+
+        def currency_changed(row, details, basis):
+            details["currency"] = basis["currency"] = "EUR"
+
+        def price_ended(row, _details, _basis):
+            row["pricing_authority"] = webapp.build_pricing_authority("historical", row)
+
+        for variant, tagged, price, basis_amount, change in (
+            ("catalog", False, 14.4, 43.2, catalogue_changed),
+            ("manual", True, 3, 9, currency_changed),
+            ("manual", False, 3, 9, currency_changed),
+            ("manual", True, 3, 9, price_ended),
+        ):
+            with self.subTest(variant=variant, tagged=tagged, change=change.__name__):
+                payload = self.owned_quote_currency_pricing_payload(
+                    variant=variant, tagged=tagged, price=price, basis=basis_amount, approved=basis_amount, currency="SGD", exchange_rate=1,
+                )
+                totals = lambda: [webapp.quote_session_commercials(payload, payload["quote_session"])[key]
+                                  for key in ("subtotal", "tax_amount", "grand_total")]
+                self.assertEqual(totals()[0], basis_amount)
+                draft = payload["quote_session"]["draft_state"]
+                details = draft["quoteDetails"]
+                change(draft["outputRows"][0], details, details["commercial_snapshot"]["pricing_basis"])
+                self.assertEqual(totals(), [None, None, None])
+
     def test_owned_quote_keeps_a_line_saved_before_half_cents_rounded_up(self):
         # Two numbers that make an exact half cent, the amount the old sum saved, and the amount saved since (#390).
         cases = (
@@ -24438,7 +24467,7 @@ eval([
   "hydrateDashboardDraftImagePayloads",
   "mergeDashboardDraftSummaryDetails",
   "applySavedQuoteSession",
-  "modifyDashboardQuote",
+  "readReferencesToOpenQuote", "modifyDashboardQuote",
 ].map(extractFunction).join("\n"));
 
 (async () => {
@@ -24571,7 +24600,7 @@ eval([
   "hydrateDashboardDraftImagePayloads",
   "mergeDashboardDraftSummaryDetails",
   "applySavedQuoteSession",
-  "modifyDashboardQuote",
+  "readReferencesToOpenQuote", "modifyDashboardQuote",
 ].map(extractFunction).join("\n"));
 
 (async () => {

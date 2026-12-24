@@ -613,9 +613,6 @@ const scenarios = {
       const NOW_8 = "This quote uses GST 9%. Its pricing reference now has GST 8%. Change it on Customer if this quote should use the new tax.";
       const finished = quote(9, "46.66", "565.06");
 
-      // The first save that changes a reference drops its pictures, which counts as another catalogue. It is done before any
-      // quote, so that the tax is all that changes later.
-      for (const taxRate of [0.1, 0.09]) await flow.changeReference({ taxRate });
       await flow.openBrowser();
       const ownId = await build(flow);
       const typedId = await build(flow, async () => {
@@ -646,7 +643,19 @@ const scenarios = {
       await flow.page.route("**/api/profiles", (route) => route.fulfill({ status: 502, contentType: "text/html", body: "Bad gateway" }));
       same(await open(flow, ownId), "", "a quote opened with the pricing references not read says something about them");
       await flow.checkOutput(finished);
+      await flow.toDashboard();
       await flow.page.unroute("**/api/profiles");
+      const unanswered = [];
+      await flow.page.route("**/api/profiles", (route) => { unanswered.push(route); });
+      same(await open(flow, ownId), "", "a quote opened while the pricing references get no answer says something about them");
+      await flow.checkOutput(finished);
+      same(unanswered.length, 1, "the pricing references were not asked for once");
+      // An answer that comes after all changes nothing on the open quote.
+      await unanswered[0].continue();
+      await flow.page.unroute("**/api/profiles");
+      await flow.page.waitForTimeout(1000);
+      same(await said(flow), "", "a late answer about the pricing references says something on the open quote");
+      await flow.checkOutput(finished);
       await flow.toDashboard();
       same(await open(flow, typedId), "", "a quote whose tax staff typed says that its reference's tax changed");
       await flow.toDashboard();

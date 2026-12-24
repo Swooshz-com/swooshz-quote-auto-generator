@@ -20347,6 +20347,18 @@ async function resumeDashboardOperation(operation = restoredDashboardOperation()
   return modifyDashboardQuote(normalized.sourceSessionId, { resume: true, operation: normalized });
 }
 
+// The pricing references as the server has them now, for a quote being opened: false when they were not read. A read that
+// gets no answer is waited for 8 seconds and counts for nothing after that (#209).
+async function readReferencesToOpenQuote() {
+  let timer = 0;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => { invalidateAuthorityProfileRequests(); resolve(false); }, 8000);
+  });
+  const read = await Promise.race([loadProfiles().catch(() => false), late]);
+  clearTimeout(timer);
+  return read;
+}
+
 async function modifyDashboardQuote(sessionId, options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   const safeSessionId = safeQuoteSessionId(sessionId || "");
@@ -20362,7 +20374,7 @@ async function modifyDashboardQuote(sessionId, options = {}) {
   try {
     // A browser left open may hold the pricing references as they were. Once the quote is on the page their answer no longer
     // counts, so it is waited for; unread, the quote opens with those the page has.
-    const [detailedSession, referencesRead] = await Promise.all([loadQuoteSessionDetail(safeSessionId), loadProfiles().catch(() => false)]);
+    const [detailedSession, referencesRead] = await Promise.all([loadQuoteSessionDetail(safeSessionId), readReferencesToOpenQuote()]);
     if (!detailedSession) {
       finishDashboardOperation();
       return false;

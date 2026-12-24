@@ -359,6 +359,9 @@ MAX_XLSX_SHARED_STRING_CHARS = 2000
 MAX_PRICING_REFERENCE_VISUALS = 80
 MAX_PRICING_REFERENCE_VISUAL_BYTES = 512 * 1024
 MAX_PRICING_REFERENCE_VISUALS_PER_ITEM = 3
+# A picture a pricing reference holds in artifact storage, as _prepare_pricing_visual_artifacts names it.
+PRICING_VISUAL_ARTIFACT_PATH_RE = re.compile(
+    r"artifact://pricing-reference/(?P<reference_id>[A-Za-z0-9_-]+)/(?P<kind>visual_[1-9][0-9]*_[1-9][0-9]*)/[A-Za-z0-9._-]+")
 MAX_DRAFT_RESPONSES_BYTES = MAX_JOB_REQUEST_BYTES + 4 * (
     (MAX_RENDERED_PDF_PAGES * MAX_RENDERED_PDF_PAGE_BYTES
      + MAX_PROMPT_CATALOG_VISUAL_IMAGES * MAX_PRICING_REFERENCE_VISUAL_BYTES + 2) // 3
@@ -7442,7 +7445,15 @@ def sanitize_visual_reference_path(value: Any) -> str:
     return normalized
 
 
-def sanitize_visual_references(value: Any) -> list[dict[str, Any]]:
+def stored_pricing_visual_kind(path: Any, reference_id: str) -> str:
+    """The artifact kind of a picture this pricing reference already holds in artifact storage, or "" for any other path."""
+    match = PRICING_VISUAL_ARTIFACT_PATH_RE.fullmatch(clean_text(path))
+    return match["kind"] if match and reference_id and match["reference_id"] == reference_id else ""
+
+
+def sanitize_visual_references(value: Any, *, stored_for: str = "") -> list[dict[str, Any]]:
+    """The pictures of one row. stored_for, given only when a pricing reference is saved, is that reference: the pictures
+    it already holds in artifact storage stay on its rows (#209)."""
     if isinstance(value, str):
         text = clean_text(value)
         if not text:
@@ -7463,7 +7474,7 @@ def sanitize_visual_references(value: Any) -> list[dict[str, Any]]:
         if source and not re.fullmatch(r"xl/media/[A-Za-z0-9._-]+\.(?:png|jpe?g|webp)", source, flags=re.IGNORECASE):
             continue
         raw_path = clean_text(raw.get("path"))
-        path = sanitize_visual_reference_path(raw_path)
+        path = raw_path if stored_pricing_visual_kind(raw_path, stored_for) else sanitize_visual_reference_path(raw_path)
         if raw_path and not path:
             continue
         data_url = clean_text(raw.get("data_url"))
@@ -7570,7 +7581,12 @@ def persist_pricing_reference_visuals_to_directory(reference: dict[str, Any], as
         return reference
     stored = copy.deepcopy(reference)
     items = stored.get("items") if isinstance(stored.get("items"), list) else []
-    used_names: set[str] = set()
+    # A new picture never takes the file of one that stays.
+    used_names = {
+        posixpath.basename(clean_text(ref.get("path"))).lower()
+        for item in items if isinstance(item, dict)
+        for ref in sanitize_visual_references(item.get("visual_references")) if ref.get("path") and not ref.get("data_url")
+    }
     for item_index, item in enumerate(items, start=1):
         if not isinstance(item, dict):
             continue
@@ -7618,9 +7634,11 @@ def sanitize_pricing_reference_item(
     apply_import_text_fixes: bool = False,
     *,
     allow_unpriced: bool = False,
+    stored_for: str = "",
 ) -> dict[str, Any] | None:
     """A catalogue row, or None when it cannot be one. allow_unpriced keeps a row without a usable cost or
-    markup, with the missing number empty, for an import preview only: it is never a saved price."""
+    markup, with the missing number empty, for an import preview only: it is never a saved price. stored_for: see
+    sanitize_visual_references."""
     raw_description = sanitize_formula_text(raw.get("description"))
     description = apply_pricing_workbook_text_fixes(raw_description) if apply_import_text_fixes else clean_text(raw_description)
     raw_reference_section = sanitize_formula_text(raw.get("reference_section") or raw.get("section"))
@@ -7697,7 +7715,7 @@ def sanitize_pricing_reference_item(
     item_order = pricing_reference_order_from_raw(raw, PRICING_REFERENCE_ITEM_ORDER_KEYS)
     if item_order is not None:
         item["item_order"] = item_order
-    visual_references = sanitize_visual_references(raw.get("visual_references"))
+    visual_references = sanitize_visual_references(raw.get("visual_references"), stored_for=stored_for)
     if visual_references:
         item["visual_references"] = visual_references
     pricing_reference_enrichment.enrich_pricing_reference_item(item)
@@ -9595,7 +9613,7 @@ def normalize_pricing_reference_payload(payload: dict[str, Any]) -> dict[str, An
     for index, raw in enumerate(raw_items[:MAX_PRICING_REFERENCE_ROWS]):
         if not isinstance(raw, dict):
             continue
-        sanitized = sanitize_pricing_reference_item({**raw, "description": sanitize_formula_text(raw.get("description"))}, index)
+        sanitized = sanitize_pricing_reference_item({**raw, "description": sanitize_formula_text(raw.get("description"))}, index, stored_for=reference_id)
         if sanitized:
             sanitized["item_order"] = catalogue_order_number(sanitized.get("item_order")) or index + 1
             for field in ("category_order", "item_order"):
@@ -15958,13 +15976,20 @@ class DatabaseSqagStorage:
         stored = copy.deepcopy(reference)
         items = stored.get("items") if isinstance(stored.get("items"), list) else []
         used_names: set[str] = set()
-        retained_kinds: set[str] = set()
+        # The pictures already stored that stay. A kind names the row a picture was first saved on, and rows move: a new
+        # picture never takes the kind of one that stays.
+        retained_kinds = {
+            kind
+            for item in items if isinstance(item, dict)
+            for ref in sanitize_visual_references(item.get("visual_references"), stored_for=reference_id)
+            if not ref.get("data_url") and (kind := stored_pricing_visual_kind(ref.get("path"), reference_id))
+        }
         pending_artifacts: list[ArtifactBatchItem] = []
         for item_index, item in enumerate(items, start=1):
             if not isinstance(item, dict):
                 continue
             next_refs: list[dict[str, Any]] = []
-            for ref_index, ref in enumerate(sanitize_visual_references(item.get("visual_references")), start=1):
+            for ref_index, ref in enumerate(sanitize_visual_references(item.get("visual_references"), stored_for=reference_id), start=1):
                 next_ref = {key: value for key, value in ref.items() if key != "data_url"}
                 data_url = clean_text(ref.get("data_url"))
                 if data_url:
@@ -15979,7 +16004,10 @@ class DatabaseSqagStorage:
                         continue
                     fallback = f"{safe_section_id(item.get('id'), f'item-{item_index}')}-{ref_index}"
                     filename = unique_visual_asset_filename(ref.get("source"), fallback, inline.get("mime_type", "image/png"), used_names)
-                    artifact_kind = f"visual_{item_index}_{ref_index}"
+                    slot = ref_index
+                    while (artifact_kind := f"visual_{item_index}_{slot}") in retained_kinds:
+                        slot += 1
+                    retained_kinds.add(artifact_kind)
                     next_ref["path"] = f"artifact://pricing-reference/{reference_id}/{artifact_kind}/{filename}"
                     pending_artifacts.append(ArtifactBatchItem(
                         artifact_kind=artifact_kind,
@@ -15987,19 +16015,6 @@ class DatabaseSqagStorage:
                         content_type=inline.get("mime_type", "image/png"),
                         content=image_bytes,
                     ))
-                artifact_path = clean_text(next_ref.get("path"))
-                artifact_prefix = f"artifact://pricing-reference/{reference_id}/"
-                if artifact_path.startswith(artifact_prefix):
-                    relative_path = artifact_path[len(artifact_prefix):]
-                    retained_kind, separator, retained_filename = relative_path.partition("/")
-                    if (
-                        separator
-                        and "/" not in retained_filename
-                        and clean_text(retained_filename)
-                        and re.fullmatch(r"visual_[1-9][0-9]*_[1-9][0-9]*", retained_kind)
-                        and safe_segment(retained_filename, "") == retained_filename
-                    ):
-                        retained_kinds.add(retained_kind)
                 if next_ref.get("path") or next_ref.get("source"):
                     next_refs.append(next_ref)
             if next_refs:
@@ -32547,6 +32562,20 @@ def normalized_quote_session_generation_snapshot(value: Any) -> dict[str, Any]:
     return snapshot
 
 
+def quote_row_price_counts(row: dict[str, Any], *, pricing_basis: Any, quote_currency: str) -> bool:
+    """Whether a saved row's price is one the quote has now, as Output shows it: a typed price in the quote's currency, or
+    the price of the pricing reference as the quote last took it. A quote waiting for its new prices still holds the old
+    ones, which are no amount under its new currency or tax (#209). A row with no recorded price source counts as saved."""
+    raw = row.get("pricing_authority")
+    if not isinstance(raw, dict):
+        return True
+    basis = pricing_basis if isinstance(pricing_basis, dict) else {}
+    if raw.get("variant") == "catalog":
+        return pricing_authority_context_matches(raw, row) and raw.get("catalog_digest") == basis.get("digest")
+    normalized = normalize_pricing_authority(raw, row, reference_authority={"detail": basis}, quote_currency=quote_currency)
+    return pricing_authority_price(normalized) is not None
+
+
 def quote_session_commercials(
     payload: dict[str, Any],
     patch: dict[str, Any],
@@ -32614,6 +32643,9 @@ def quote_session_commercials(
                 has_resolved_row = True
                 continue
             if row.get("_commercial_invalid_unit_price_override") is True:
+                has_invalid_row = True
+                continue
+            if not quote_row_price_counts(row, pricing_basis=commercial_state["snapshot"]["pricing_basis"], quote_currency=currency):
                 has_invalid_row = True
                 continue
             quantity = parse_float_or_none(row.get("quantity"))
