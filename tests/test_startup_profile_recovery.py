@@ -1,4 +1,4 @@
-"""Unavailable pricing references must never overwrite saved quote recovery."""
+"""A pricing reference list the page cannot trust never overwrites saved quote recovery; a deleted reference opens the quote."""
 import json
 import subprocess
 import unittest
@@ -13,4 +13,4 @@ class StartupProfileRecoveryTest(unittest.TestCase):
             cwd=ROOT, text=True, capture_output=True, timeout=15,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(json.loads(completed.stdout), {"status": "PASS", "cases": 5, "referenceCases": 13, "contentCases": 49, "completionCases": 9, "baseCompletionRed": True, "headCompletionGreen": True})
+        self.assertEqual(json.loads(completed.stdout), {"status": "PASS", "cases": 5, "referenceCases": 19, "contentCases": 49, "completionCases": 9, "baseCompletionRed": True, "headCompletionGreen": True})

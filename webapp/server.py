@@ -51,7 +51,7 @@ import zipfile
 from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Container, Iterable, Mapping
 from urllib.parse import parse_qs, parse_qsl, urlencode, unquote, urlparse
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape as xml_escape
@@ -12926,8 +12926,8 @@ class LocalSqagStorage:
         CompanyConfigStore.require_profile_actor()
         return company_profile_export_payload(profile_id, self.company_id())
 
-    def list_pricing_references(self) -> list[dict[str, Any]]:
-        return list_pricing_references(self.company_id())
+    def list_pricing_references(self, *, left_out: list[dict[str, str]] | None = None) -> list[dict[str, Any]]:
+        return list_pricing_references(self.company_id(), left_out)
 
     def pricing_reference_save_snapshot(self, reference_id: str, source: str) -> PricingReferenceSaveSnapshot:
         try:
@@ -14378,8 +14378,11 @@ class DatabaseSqagStorage:
             }}
         return payload
 
-    def list_pricing_references(self, *, with_quote_template: bool = False) -> list[dict[str, Any]]:
-        """Company packs for a list; `with_quote_template` adds each pack's tag (admin Settings only)."""
+    def list_pricing_references(
+        self, *, with_quote_template: bool = False, left_out: list[dict[str, str]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Company packs for a list; `with_quote_template` adds each pack's tag (admin Settings only), `left_out` takes
+        the id and source of each pack that cannot be read."""
         with self.connection() as connection:
             rows = connection.execute(
                 "select reference_id, payload_json from sqag_pricing_references where workspace_id = ?",
@@ -14391,6 +14394,8 @@ class DatabaseSqagStorage:
                 stored = read_stored_pricing_reference(row["payload_json"], row["reference_id"])
             except SqagStorageAccessError as exc:
                 log_unavailable_listed_pricing_reference(row["reference_id"], "company", exc)
+                if left_out is not None:
+                    left_out.append({"id": row["reference_id"], "source": "company"})
                 continue
             summary = public_company_pricing_reference({**stored, "id": row["reference_id"]})
             company_references.append(
@@ -20707,7 +20712,9 @@ def list_profiles() -> list[dict[str, Any]]:
     return profiles
 
 
-def list_local_pricing_references() -> list[dict[str, Any]]:
+def list_local_pricing_references(left_out: list[dict[str, str]] | None = None) -> list[dict[str, Any]]:
+    """The local packs that can be read; `left_out` takes the id and source of each one that cannot."""
+    left_out = [] if left_out is None else left_out
     try:
         root = pricing_references_root().resolve()
         candidates = {
@@ -20730,9 +20737,10 @@ def list_local_pricing_references() -> list[dict[str, Any]]:
                 if pack is not None:
                     references.append(pack.public_summary())
         except PricingReferencePathError:
-            continue
+            left_out.append({"id": reference_id, "source": "local"})
         except (OSError, SqagStorageAccessError) as exc:
             log_unavailable_listed_pricing_reference(reference_id, "local", exc)
+            left_out.append({"id": reference_id, "source": "local"})
     return sorted(references, key=lambda item: (item["label"].casefold(), item["id"].casefold()))
 
 
@@ -20750,7 +20758,8 @@ def log_unavailable_listed_pricing_reference(reference_id: str, source: str, exc
     return error_reference
 
 
-def list_bundled_pricing_references() -> list[dict[str, Any]]:
+def list_bundled_pricing_references(left_out: list[dict[str, str]] | None = None) -> list[dict[str, Any]]:
+    left_out = [] if left_out is None else left_out
     root = bundled_pricing_references_root()
     references: list[dict[str, Any]] = []
     if root.exists():
@@ -20764,7 +20773,7 @@ def list_bundled_pricing_references() -> list[dict[str, Any]]:
                 if reference.config:
                     references.append(reference.public_summary())
             except PricingReferencePathError:
-                continue
+                left_out.append({"id": path.name, "source": "bundled"})
     if references:
         return sorted(
             references,
@@ -20802,14 +20811,16 @@ def saved_company_pricing_reference(stored: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def list_pricing_references(company_id: str = DEFAULT_COMPANY_ID) -> list[dict[str, Any]]:
+def list_pricing_references(
+    company_id: str = DEFAULT_COMPANY_ID, left_out: list[dict[str, str]] | None = None,
+) -> list[dict[str, Any]]:
     safe_company = safe_company_id(company_id, DEFAULT_COMPANY_ID)
     company_references = [
         public_company_pricing_reference(reference)
         for reference in company_config_store().list_pricing_references(safe_company)
     ]
     references_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-    for reference in company_references + list_local_pricing_references() + list_bundled_pricing_references():
+    for reference in company_references + list_local_pricing_references(left_out) + list_bundled_pricing_references(left_out):
         key = (clean_text(reference.get("source")) or "bundled", safe_resource_id(reference.get("id"), ""))
         if key[1]:
             references_by_key[key] = reference
@@ -26023,6 +26034,7 @@ def line_items_aligned_to_quote_basis(
                 if clean_text(evidence)
             ):
                 rejected_row = existing or {
+                    "source_basis_line_id": next(iter(basis_line_ids(line)), ""),
                     "section": section_title,
                     "description": clean_customer_quote_line_text(line.get("text")),
                     "quantity": parse_float_or_none(line.get("quantity")),
@@ -28811,14 +28823,15 @@ JOINS_A_WORD = rf"(?:{HYPHENATED}|\s+shaped?\b|/[^\W\d_]|#\d|=\s*(?!{BOOTH_SIZE_
 # A side's name after a size that is joined to what follows, whatever the other side is called.
 TIED_SIDE_RE = re.compile(
     rf"{BOOTH_SIDE_NAME}{HYPHENATED}|w/\s+(?!{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT})[\w(]|[wdl]{JOINS_A_WORD}", re.IGNORECASE)
-# The same where only this side has a name: also a whole word ("deep/low pile"), "w/2 layers", "D+ grade", "D|E hall" and "L and R".
+# The same where only this side has a name: also a whole word ("deep/low pile"), "w/2 layers", "D+ grade", "D|E hall", "L and R" and "L to R".
 TIED_LONE_SIDE_RE = re.compile(
     rf"{BOOTH_SIDE_NAME}[/&'\u2019][^\W\d_]|w/(?!{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT})\S|[wdl]\+\s"
-    rf"|[wdl][^\w\s,;:(){CLOSES_A_WORDING}][a-z]\b|[wdl]\s*(?:[&+/]|and\b)\s*(?!a\s+\w)[a-z]\b(?!{JOINS_A_WORD})", re.IGNORECASE)
-# A letter in front of a size that a mark joins to its word ("R&D", "Hall-D", "#D") or to another lone letter ("A|D", "R & D"), not "w/ W".
+    rf"|[wdl][^\w\s,;:(){CLOSES_A_WORDING}][a-z]\b|[wdl]\s*(?:[&+/]|(?:and|or|to)\b)\s*(?!a\s+\w)[a-z]\b(?!{JOINS_A_WORD})", re.IGNORECASE)
+# A letter in front of a size that a mark joins to its word ("R&D", "Food & D", "#D", "Hall-D", also with a longer dash) or to
+# another lone letter ("A|D", "Zones W and D", "Halls A to D"), not "w/ W" or "for W".
 TIED_BEFORE_RE = re.compile(
-    rf"(?:\w[/&\-\u2010\u2011]|(?<!\w)\w[^\w\s,;:=()\[\]{{}}*\u00d7\u2012-\u2015\u2212{CLOSES_A_WORDING}]|#"
-    r"|(?<!\w)(?!w/\s)[a-z]\s*(?:[&+/x\u00d7]|and|by)\s*)$", re.IGNORECASE)
+    rf"(?:\w[/\-\u2010-\u2015\u2212]|\w\s*&\s*|(?<!\w)\w[^\w\s,;:=()\[\]{{}}*\u00d7{CLOSES_A_WORDING}]|#"
+    r"|(?<!\w)(?!w/\s)[a-z](?:\s*[+/x\u00d7]\s*|\s+(?:and|by|or|to)\s+))$", re.IGNORECASE)
 AFTER_A_SIDE_LETTER_RE = re.compile(
     rf"\s*(?:[^\w\s]|x?\s*\d|(?:[a-z]|height|high)\b|of\b|{JOINER_WORDS}|{SHORT_WITH}|{BOOTH_AREA_UNIT}|$)", re.IGNORECASE)
 SIDE_WORD_BEFORE_A_COUNT_RE = re.compile(rf"\s+{BOOTH_SIDE_WORD}(?=\s*(?:x\s*\d|{SHORT_WITH}))", re.IGNORECASE)
@@ -29044,11 +29057,22 @@ def with_applied_booth_profile(parsed: dict[str, Any], staff: dict[str, Any], ai
     return result
 
 
+def basis_lines_of(draft: dict[str, Any]) -> list[dict[str, Any]]:
+    return [line for section in draft.get("quote_basis_sections") or [] if isinstance(section, dict)
+            for line in section.get("lines") or [] if isinstance(line, dict)]
+
+
+def basis_line_id_of(entry: Any) -> str:
+    """The id of a basis line, or of the basis line a quote row belongs to."""
+    return safe_resource_id(entry.get("source_basis_line_id") or entry.get("id"), "") if isinstance(entry, dict) else ""
+
+
 def staff_footprint_rescale(
     parsed: dict[str, Any],
     payload_dimensions: dict[str, Any],
     ai_dimensions: dict[str, Any],
     catalog_lookup: Mapping[str, dict[str, Any]] | None = None,
+    leave: Container[str] = (),
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Resize full-footprint sqm rows the AI sized on another booth than Known details.
 
@@ -29058,7 +29082,7 @@ def staff_footprint_rescale(
     are left alone. A row follows its basis line, as the draft aligns it to that line; a
     basis line with no quantity, which the draft fills from its row, follows the row unless
     its own text states another count, when both stay as drafted. A resized row the reply gives no basis line is
-    counted as the line the draft builds from it.
+    counted as the line the draft builds from it. The lines named in leave, and their rows, stay as drafted.
     """
     if clean_text(payload_dimensions.get("dimension_source")) != "staff":
         return parsed, None
@@ -29076,30 +29100,25 @@ def staff_footprint_rescale(
     staff_size = booth_size_label(payload_dimensions.get("booth_width"), payload_dimensions.get("booth_depth"), staff_area)
     height_separator = booth_size_height_separator(payload_dimensions)
 
+    def item_names(entry: dict[str, Any]) -> tuple[str, ...]:
+        item = (catalog_lookup or {}).get(clean_text(entry.get("pricing_keyword")))
+        return tuple(catalog_reference_values(item)) if item else ()
+
+    # The reply may name the item on the line, on its row or on both, so each is resized beside the names of either.
+    names_by_line: dict[str, tuple[str, ...]] = {}
+    for entry in (*basis_lines_of(result), *(result.get("line_items") or [])):
+        if line_id := basis_line_id_of(entry):
+            names_by_line[line_id] = names_by_line.get(line_id, ()) + item_names(entry)
+
     def resized_texts(row: dict[str, Any]) -> dict[str, Any]:
-        item = (catalog_lookup or {}).get(clean_text(row.get("pricing_keyword")))
-        names = tuple(catalog_reference_values(item)) if item else ()
+        names = names_by_line.get(basis_line_id_of(row)) or item_names(row)
         return {
             key: rescaled_footprint_text(row[key], ai_area, staff_area, staff_size, height_separator, names)
             for key in ("text", "description") if key in row
         }
 
-    evidence = CatalogEvidence(list((catalog_lookup or {}).values()))
-
-    def refused_words(item: dict[str, Any], drafted: dict[str, Any], resized: dict[str, Any]) -> str:
-        """The resized words of a line whose drafted words refuse item, where the new size alone would match it: "96 sqm" in
-        front of a name that starts with "sqm" completes that name, and the line would show it without the words."""
-        keeps, name = keeps_catalog_match(item, evidence), catalog_reference_values(item)[0]
-
-        def read(line: dict[str, Any], quantity: Any) -> tuple[str, bool]:
-            words = normalized_line_text_quantity_parts(line.get("text") or line.get("description"), quantity, "sqm")["text"]
-            return words, keeps(display_description_from_catalog_reference(name, words, keeps))
-
-        words, matched = read(resized, staff_quantity)
-        return words if matched and not keeps(words) and not read(drafted, ai_area)[1] else ""
-
     def resize(row: Any) -> bool:
-        if not isinstance(row, dict) or canonical_pricing_authority_unit(row.get("unit")) != "sqm":
+        if not isinstance(row, dict) or canonical_pricing_authority_unit(row.get("unit")) != "sqm" or basis_line_id_of(row) in leave:
             return False
         if not footprint_quantity_matches(row.get("quantity"), ai_area):
             return False
@@ -29117,17 +29136,14 @@ def staff_footprint_rescale(
     resized_line_ids: list[str] = []
     line_resized: dict[str, bool] = {}
     unsized_lines: dict[str, dict[str, Any]] = {}
-    resized_lines: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}  # As drafted, and resized.
     for section in result.get("quote_basis_sections") or []:
         for line in (section.get("lines") or []) if isinstance(section, dict) else []:
             line_id = safe_resource_id(line.get("id"), "") if isinstance(line, dict) else ""
-            drafted = dict(line) if isinstance(line, dict) else {}
             changed = resize(line)
             if not line_id:
                 continue
             if changed:
                 resized_line_ids.append(line_id)
-                resized_lines[line_id] = drafted, line
             if not changed and parse_float_or_none(line.get("quantity")) is None:
                 unsized_lines[line_id] = line  # The draft fills it from its row, so it follows the row.
             else:
@@ -29147,27 +29163,66 @@ def staff_footprint_rescale(
             continue
         if line:
             del unsized_lines[line_id]
-            resized_lines[line_id] = dict(line), line
             line.update(line_texts)
             resized_line_ids.append(line_id)
         elif line_id and line_id not in line_resized:
             # The reply has no basis line for this row, so the draft builds one from it: that line is resized too.
             resized_line_ids.append(line_id)
-    for row in result.get("line_items") or []:
-        drafted, line = resized_lines.get(safe_resource_id(row.get("source_basis_line_id"), "") if isinstance(row, dict) else "", ({}, {}))
-        item = (catalog_lookup or {}).get(clean_text(line.get("pricing_keyword")) or clean_text(row.get("pricing_keyword"))) if line else None
-        # A row whose own words refuse the item already keeps the line unmatched.
-        words = refused_words(item, drafted, line) if item and keeps_catalog_match(item, evidence)(clean_text(row.get("description"))) else ""
-        if words:
-            # The row says the refusing words itself, so the draft refuses it as before, in its item's section and order.
-            row.update({"description": words, "section": item.get("section") or row.get("section")},
-                       **{key: item[key] for key in ("category_order", "item_order") if item.get(key) is not None})
     return result, {
         "ai_area_sqm": round(ai_area, 2),
         "staff_area_sqm": staff_area,
         "staff_booth_size": clean_text(payload_dimensions.get("booth_size")),
         "resized_line_ids": resized_line_ids,
     }
+
+
+class RefusedLines:
+    """The resized lines whose listed item the draft refused at the AI's own booth size, as the draft left them.
+
+    Another size changes how much such a line is, and never gives it a price: "96 sqm" can complete a listed name, or hide the
+    words that refused it. So the draft is matched with the AI's own words of these lines, and the size is written in after.
+    A line without an id cannot be told from another one, so it is resized before the matching like any other line."""
+
+    def __init__(self, reply: dict[str, Any], sections: list[dict[str, Any]], line_items: list[dict[str, Any]],
+                 catalog_lookup: Mapping[str, dict[str, Any]], resized_line_ids: Container[str]) -> None:
+        items = {basis_line_id_of(entry): clean_text(entry.get("pricing_keyword"))
+                 for entry in (*(reply.get("line_items") or []), *basis_lines_of(reply))
+                 if basis_line_id_of(entry) in resized_line_ids and clean_text(entry.get("pricing_keyword")) in catalog_lookup}
+        rows = {basis_line_id_of(row): row for row in line_items}
+        self.drafted = {}  # {line id: (its item, the line, its row)}
+        for line in basis_lines_of({"quote_basis_sections": sections}):
+            line_id = basis_line_id_of(line)
+            if line_id in items and not clean_text(line.get("pricing_keyword")):
+                self.drafted[line_id] = items[line_id], line, rows.get(line_id)
+
+    def write_size(self, sections: list[dict[str, Any]], line_items: list[dict[str, Any]], raw_rows: list[dict[str, Any]],
+                   resize: Callable[[dict[str, Any]], tuple[dict[str, Any], dict[str, Any]]]) -> list[str]:
+        """Give these lines of the matched draft, and their rows, the words staff see with the new size in them."""
+        # The item's name tells the resize which words beside the size are the size's own, and the reply measured the line in sqm
+        # though the draft may count it in its item's unit. The line keeps its drafted unit and does not get its item back.
+        sized, rescale = resize({"quote_basis_sections": [{"lines": [
+            {**line, "pricing_keyword": item, "unit": "sqm"} for item, line, _row in self.drafted.values()]}]})
+        lines, rows, area = {}, {}, rescale["staff_area_sqm"]
+        for line in basis_lines_of(sized):
+            line_id = basis_line_id_of(line)
+            if line_id in rescale["resized_line_ids"]:
+                _item, drafted, row = self.drafted[line_id]
+                words = normalized_line_text_quantity_parts(line.get("text"), area, "sqm")["text"]  # As the draft reads a reply's line.
+                lines[line_id] = {**line, "text": words, "pricing_keyword": "", "unit": drafted.get("unit")}
+                if estimate := drafted.get("quantity_estimate"):
+                    lines[line_id]["quantity_estimate"] = {**line["quantity_estimate"], "unit": estimate.get("unit")}
+                if row:
+                    rows[line_id] = {**row, "quantity": area}
+        for entries, done in ((basis_lines_of({"quote_basis_sections": sections}), lines), (line_items, rows)):
+            for entry in entries:
+                if basis_line_id_of(entry) in done:
+                    entry_sized = done[basis_line_id_of(entry)]
+                    entry.clear()
+                    entry.update(entry_sized)
+        for row in raw_rows:
+            if basis_line_id_of(row) in lines:
+                row["quantity"] = area  # A price-later offer is given only where the reply's row says the same.
+        return list(lines)
 
 
 def staff_rescale_of_final_draft(rescale: dict[str, Any], sections: list[dict[str, Any]]) -> dict[str, Any]:
@@ -29309,7 +29364,7 @@ def normalize_ai_draft(
     # The AI reports a size only; it can never claim a staff (Known details) source.
     raw_project = ai_project_size_fields(parsed.get("project"))
     dimensions = booth_dimensions_from_payload({"project": raw_project}) if raw_project else {}
-    staff_rescale = None
+    staff_rescale = refused = None
     staff_dimensions, staff_problem, staff_proposal = None, "", None
     catalog_lookup = (
         pricing_catalog_runtime_lookup_for_payload(
@@ -29326,8 +29381,23 @@ def normalize_ai_draft(
         if staff_proposal:
             # The applied draft is normalised again from this reply with the size held (no AI call).
             staff_proposal = {"dimensions": staff_proposal, "parsed": copy.deepcopy(parsed)}
-        parsed, staff_rescale = staff_footprint_rescale(
-            parsed, staff_dimensions or booth_dimensions_from_payload(payload), dimensions, catalog_lookup)
+        held_dimensions = staff_dimensions or booth_dimensions_from_payload(payload)
+
+        def at_staff_size(draft: dict[str, Any], leave: Container[str] = ()) -> tuple[dict[str, Any], dict[str, Any] | None]:
+            return staff_footprint_rescale(draft, held_dimensions, dimensions, catalog_lookup, leave)
+
+        reply, (parsed, staff_rescale) = parsed, at_staff_size(parsed)
+        if staff_rescale and staff_rescale["resized_line_ids"]:
+            project = payload.get("project") if isinstance(payload.get("project"), dict) else {}
+            own_size_payload = {**payload, "project": {
+                key: value for key, value in project.items() if key not in {*AI_PROJECT_SIZE_KEYS, "dimension_source"}}}
+            # The same two steps the shown draft takes: the second reads each line again as staff see it, and can refuse more.
+            _basis, drafted_rows, _project, drafted_sections = unpack_ai_draft(
+                normalize_ai_draft(reply, own_size_payload, require_confidence, auth_session=auth_session),
+                own_size_payload, auth_session, provider_result=True)
+            refused = RefusedLines(reply, drafted_sections, drafted_rows, catalog_lookup, staff_rescale["resized_line_ids"])
+            if refused.drafted:
+                parsed, staff_rescale = at_staff_size(reply, refused.drafted)
     raw_line_items = parsed.get("line_items") if isinstance(parsed.get("line_items"), list) else []
     pricing_reference_sections = (
         pricing_reference_section_names_for_payload(payload, auth_session=auth_session)
@@ -29379,6 +29449,8 @@ def normalize_ai_draft(
         line_words=BasisLineWords(payload),
     )
     require_provider_row_coverage(raw_line_items, raw_sections, line_items, sections)
+    if refused and refused.drafted:
+        staff_rescale["resized_line_ids"] += refused.write_size(sections, line_items, raw_line_items, at_staff_size)
     findings = normalize_analysis_findings(parsed.get("analysis_findings"))
     blockers = normalize_blocking_clarification_questions(parsed.get("blocking_clarification_questions"))
     duplicate_rows_flagged, duplicate_findings = 0, []
@@ -37559,7 +37631,7 @@ def refused_quote_line_message(output_dir: Path, payload: dict[str, Any], rows: 
     if row is None:
         return ""
     if refusal.get("reason") == quote_line_refusal.LINE_TOO_TALL:
-        problem = "the description or unit is too long to fit on one page of the Excel. Shorten it, then try again."
+        problem = "the description or unit is too long to fit on one page of the Excel. Shorten it, type the price again if it was cleared, then try again."
     elif refusal.get("reason") == quote_line_refusal.QUANTITY_TOO_LONG:
         quantity = parse_float_or_none(row.get("quantity"))
         if quantity is None:
@@ -37568,7 +37640,7 @@ def refused_quote_line_message(output_dir: Path, payload: dict[str, Any], rows: 
         advice = (
             f"Shorten it, for example to {quote_line_refusal.number_text(round(quantity, decimals))}"
             if type(decimals) is int and 0 <= decimals <= 2
-            else "Use a larger unit with a smaller quantity"
+            else "Use a larger unit with a smaller quantity, type the price again if it was cleared"
         )
         problem = (f"the quantity {quote_line_refusal.number_text(quantity)} is too long for the Excel's quantity column. "
                    f"{advice}, then try again.")
@@ -39009,7 +39081,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     default_profile_id = ""
                     workspace = copy.deepcopy(workspace)
                     workspace.get("defaults", {}).pop("profile_id", None)
-                pricing_references = storage.list_pricing_references()
+                # A quote whose reference is only unreadable now waits for it; one whose reference is deleted opens (#250).
+                unavailable_references: list[dict[str, str]] = []
+                pricing_references = storage.list_pricing_references(left_out=unavailable_references)
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
@@ -39017,6 +39091,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 "profiles": available_profiles,
                 "company_profiles": company_profiles,
                 "pricing_references": pricing_references,
+                "pricing_references_unavailable": unavailable_references,
                 "pricing_reference_order_digit_limit": integer_digit_limit(),
                 "default_profile_id": default_profile_id,
                 "default_pricing_reference_id": workspace_pricing_reference_id(workspace),

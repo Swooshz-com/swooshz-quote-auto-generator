@@ -59,11 +59,11 @@ class RefusedRowTest(unittest.TestCase):
     def test_a_whole_quantity_that_is_too_long_offers_no_rounding(self):
         self.assert_refused(self.run_job(carpet_payload({"quantity": 123456789})),
             f'Row 1 ("{CARPET}"): the quantity 123456789 is too long for the Excel\'s quantity column. '
-            "Use a larger unit with a smaller quantity, then try again.")
+            "Use a larger unit with a smaller quantity, type the price again if it was cleared, then try again.")
 
     def test_a_row_too_tall_for_a_page_names_the_row(self):
         # The row is the first of its section, whose heading must stay with it.
-        words = "the description or unit is too long to fit on one page of the Excel. Shorten it, then try again."
+        words = "the description or unit is too long to fit on one page of the Excel. Shorten it, type the price again if it was cleared, then try again."
         answer = self.run_job(carpet_payload({}, {"description": TALL, "section": "Synthetic Tall Section"}))
         self.assertRegex(answer["errors"][0], r'^Row 2 \("synthetic wording .{0,60}\.\.\."\): ')
         self.assert_refused(answer, answer["errors"][0].split("): ")[0] + f"): {words}")
