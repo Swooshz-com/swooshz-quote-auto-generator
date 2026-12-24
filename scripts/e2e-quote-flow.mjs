@@ -778,13 +778,14 @@ const scenarios = {
       await run.openDashboardQuote(page, id);
       await flow.checkOutput(quote);
 
-      // Logout loses that analysis' answer today (a row of #209); the quote and its files stay as they were.
+      // Logout asks before that analysis' answer is lost; the quote and its files stay as they were.
       await run.setScenario(cannedDraft([carpet(50), counter(3)]));
       await run.openPanel(page, "basis");
       const finishLast = await cases.holdStatus(page);
       await cases.reAnalyse(page);
       await running();
       await page.locator("#topbarLogoutLink").click();
+      await page.locator("#confirmResetDraftButton", { hasText: "Log out anyway" }).click();
       await page.waitForURL((url) => url.pathname === "/signed-out", { timeout: 30000 });
       finishLast();
       await flow.signInAgain();
