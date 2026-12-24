@@ -4004,12 +4004,10 @@ function applyPricingReferenceCommercialDefaults() {
 // that is not the reference's. Every place a quote goes on with a changed reference calls this: the reference's digest
 // does not hold its tax, so nothing else notices one that changed alone (#209).
 function takePricingReferenceTax() {
-  if (!currentPricingReference() || !elements.quoteTaxLabel || !elements.quoteTaxRate) return false;
-  const reference = selectedPricingReferenceTax();
-  const quote = collectTaxDetails();
-  const differs = quote.label !== reference.label || quote.rate !== taxRateFromPercentInput(taxRatePercentText(reference.rate));
-  if (!differs) return false;
-  if (quoteCommercialFieldIsTouched("quoteTaxLabel") || quoteCommercialFieldIsTouched("quoteTaxRate")) return true;
+  const taxes = taxesThatDiffer();
+  if (!taxes) return false;
+  if (quoteTaxIsTyped()) return true;
+  const { quote, reference } = taxes;
   if (!quote.label || quote.rate === null) return false;
   elements.quoteTaxLabel.value = reference.label;
   setInputValue(elements.quoteTaxRate, taxRatePercentText(reference.rate));
@@ -4017,6 +4015,29 @@ function takePricingReferenceTax() {
   if (state.outputRows.length) markOutputRowsDirty();
   updateOutputHeader();
   return false;
+}
+
+// The quote's tax and its pricing reference's as that is now, or null when they are the same.
+function taxesThatDiffer() {
+  if (!currentPricingReference() || !elements.quoteTaxLabel || !elements.quoteTaxRate) return null;
+  const reference = selectedPricingReferenceTax();
+  const quote = collectTaxDetails();
+  return quote.label !== reference.label || quote.rate !== taxRateFromPercentInput(taxRatePercentText(reference.rate)) ? { quote, reference } : null;
+}
+
+function quoteTaxIsTyped() {
+  return quoteCommercialFieldIsTouched("quoteTaxLabel") || quoteCommercialFieldIsTouched("quoteTaxRate");
+}
+
+// A quote with rows keeps its own tax, so staff who open one are told when its pricing reference has another by now. It
+// is only said: nothing changes or waits for it (#209).
+function sayPricingReferenceTaxChanged() {
+  if (state.quoteViewOnly || !quoteHasRows() || quoteCommercialReviewRequired() || quoteTaxIsTyped()) return;
+  const taxes = taxesThatDiffer();
+  if (!taxes || !taxes.quote.label || taxes.quote.rate === null) return;
+  const [quote, reference] = [taxes.quote, taxes.reference].map(({ label, rate }) => `${label} ${taxRatePercentText(rate)}%`);
+  renderMessages([`This quote uses ${quote}. Its pricing reference now has ${reference}. Change it on Customer if this quote should use the new tax.`],
+    "warn", { source: "reference_tax" });
 }
 
 // The quote's currency is that of its prices, at rate 1, except a currency or rate staff typed, and a currency a saved
@@ -12127,7 +12148,7 @@ function buildPayload(options = {}) {
     user_feedback: state.pendingFeedback,
     quote_basis: persistedBasis.quote_basis,
     quote_basis_sections: persistedBasis.quote_basis_sections,
-    line_items: includeDraftContext ? (state.outputRows.length ? outputRowsToLineItems(state.outputRows) : state.lineItems) : [],
+    line_items: includeDraftContext ? quoteLineItems() : [],
     ...(isPlainObject(state.originalAnalysisSnapshot?.pricing_analysis_seal) ? { pricing_analysis_seal: state.originalAnalysisSnapshot.pricing_analysis_seal } : {}),
     analysis_findings: currentAnalysisFindings(),
     blocking_clarification_questions: state.blockingClarificationQuestions,
@@ -13610,6 +13631,25 @@ function retainExcludedBasisPricingRows(rows, { confirmed = false } = {}) {
   return [...projected.filter((row) => !retainedIds.has(row.source_basis_line_id)), ...retained];
 }
 
+// Whether Output only shows the rows of before a change in Quote Basis that is not confirmed yet, as a re-analysed quote
+// opened again does: they are no longer the quote's lines, which state.lineItems holds (#209).
+function outputIsOlder(draft = state) {
+  return !draft.basisConfirmed && Boolean(draft.outputRows?.length) && !draft.originalOutputRows?.length;
+}
+
+function quoteLineItems() {
+  return state.outputRows.length && !outputIsOlder() ? outputRowsToLineItems() : state.lineItems;
+}
+
+// Staff changed a row of Output, or deleted it (no row given). Rows of an older Output stay out of the quote's lines:
+// the next Confirm puts what staff did there on the line it was done for (HeldOutput).
+function changeOutputRow(index, row = null) {
+  const older = outputIsOlder();
+  if (older) HeldOutput.holdOlder();
+  state.outputRows.splice(index, 1, ...(row ? [row] : []));
+  state.lineItems = older ? HeldOutput.lineItemsPricedBy(row) : retainExcludedBasisPricingRows(outputRowsToLineItems());
+}
+
 function outputRowsToLineItems(rows = state.outputRows) {
   const ownedCommercial = ["EXISTING", "RECOVERED"].includes(String(state.quoteCommercialLifecycle || ""));
   return rows.map((inputRow) => {
@@ -13801,8 +13841,9 @@ function confirmOutputRowDelete() {
     hideOutputDeleteModal();
     return;
   }
-  const [deleted] = state.outputRows.splice(index, 1);
-  state.lineItems = releaseDeletedReinclusionPrice(retainExcludedBasisPricingRows(outputRowsToLineItems()), deleted.source_basis_line_id);
+  const deleted = state.outputRows[index];
+  changeOutputRow(index);
+  state.lineItems = releaseDeletedReinclusionPrice(state.lineItems, deleted.source_basis_line_id);
   markOutputRowsDirty();
   hideOutputDeleteModal();
   renderPricingMatches(state.outputRows);
@@ -14096,8 +14137,7 @@ function commitOutputEditor(editor, { commit = true } = {}) {
   // Consume before rerender, so synchronous focusout/change cannot replay.
   delete nextRow.deferred_pricing;
   revokeOutputEditor();
-  state.outputRows[index] = preserveOutputRowIdentity(currentRow, recalculateOutputRow(nextRow));
-  state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+  changeOutputRow(index, preserveOutputRowIdentity(currentRow, recalculateOutputRow(nextRow)));
   markOutputRowsDirty();
   renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
   renderPricingMatches(state.outputRows);
@@ -14122,8 +14162,7 @@ function applyOutputIncludedAction(button) {
   delete next.deferred_pricing;
   delete next.display_price;
   next.pricing_authority = buildPricingAuthority("included", next);
-  state.outputRows[index] = recalculateOutputRow(next);
-  state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+  changeOutputRow(index, recalculateOutputRow(next));
   markOutputRowsDirty();
   renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
   renderPricingMatches(state.outputRows);
@@ -14156,10 +14195,13 @@ async function applyOutputReferencePricing(button) {
   const item = outputReferenceCatalogItem(row, reference);
   if (price === null || !item) return refuseOutputReferencePricing(index, "No catalogue price in the current pricing reference matches this row. Enter its price instead.");
   const rowId = String(row.source_basis_line_id || "");
-  if (!rowId || state.outputRows.filter((entry) => entry.source_basis_line_id === rowId).length !== 1) {
+  // In an older Output the price is asked for the quote's own line, which the row must still be about.
+  const older = outputIsOlder();
+  const line = older ? HeldOutput.lineItemOf(row) : null;
+  if (!rowId || state.outputRows.filter((entry) => entry.source_basis_line_id === rowId).length !== 1 || (older && !line)) {
     return refuseOutputReferencePricing(index, "This row is not linked to exactly one Quote Basis line, so its reference price cannot be confirmed. Enter its price instead.");
   }
-  const next = { ...row, pricing_keyword: item.id, price_mode: "Priced" };
+  const next = { ...(line ? outputRowFromLineItem(line) : row), pricing_keyword: item.id, price_mode: "Priced" };
   delete next.deferred_pricing;
   delete next.display_price;
   const authority = normalizeOutputPricingAuthority(
@@ -14197,11 +14239,16 @@ async function applyOutputReferencePricing(button) {
     // using the revision acknowledged by the preceding save. Keep the candidate
     // off the visible rows until the conditional server operation accepts it.
     const candidate = recalculateOutputRow(applyPricingAuthorityProjection(next, authority));
-    const rows = state.outputRows.map((entry) => entry === row ? candidate : entry);
     const payload = buildLineItemNormalizePayload();
-    payload.line_items = outputRowsToLineItems(rows);
-    payload.quote_session.draft_state.lineItems = retainExcludedBasisPricingRows(payload.line_items);
-    payload.quote_session.draft_state.outputRows = rows;
+    if (older) {
+      payload.line_items = state.lineItems.map((entry) => entry === line ? outputRowsToLineItems([candidate])[0] : entry);
+      payload.quote_session.draft_state.lineItems = payload.line_items;
+    } else {
+      const rows = state.outputRows.map((entry) => entry === row ? candidate : entry);
+      payload.line_items = outputRowsToLineItems(rows);
+      payload.quote_session.draft_state.lineItems = retainExcludedBasisPricingRows(payload.line_items);
+      payload.quote_session.draft_state.outputRows = rows;
+    }
     const expected = state.pricingLedgerRevisions?.[sessionId]?.[rowId];
     const expectedVersion = state.pricingDraftVersion;
     if (!validQuoteDraftVersion(expectedVersion)) {
@@ -14258,8 +14305,8 @@ async function applyOutputReferencePricing(button) {
     }
     if (restored && outputPriceAuthority(row)?.variant === "catalog"
       && JSON.stringify(outputPriceAuthority(row)) === JSON.stringify(selected.pricing_authority)) return "unchanged";
-    state.outputRows[index] = preserveOutputRowIdentity(row, selected);
-    state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+    changeOutputRow(index, preserveOutputRowIdentity(row, older ? copiedOutputRow(row, selected) : selected));
+    if (older) state.lineItems = state.lineItems.map((entry) => entry === line ? outputRowsToLineItems([selected])[0] : entry);
     markOutputRowsDirty();
     renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
     queueQuoteSessionDraftStateSave({ quoteGenerated: true });
@@ -14628,11 +14675,7 @@ function basisPricingRow(line, section) {
   const matches = (rows, indexName) => (basisPricingIndex
     ? indexedBasisEntries(basisPricingIndex[indexName], ids)
     : (rows || []).filter((row) => ids.has(row?.source_basis_line_id)));
-  // A quote reopened before its next Confirm shows its older Output again: the line goes by the row that Confirm reads, as
-  // it did before it was reopened.
-  const lists = [[state.outputRows, "outputRows"], [state.lineItems, "lineItems"]];
-  if (state.heldOutput && !state.originalOutputRows.length) lists.reverse();
-  for (const [rows, indexName] of lists) {
+  for (const [rows, indexName] of [...(outputIsOlder() ? [] : [[state.outputRows, "outputRows"]]), [state.lineItems, "lineItems"]]) {
     const active = matches(rows, indexName);
     if (active.length) return active.length === 1 ? active[0] : null;
   }
@@ -20425,7 +20468,9 @@ async function modifyDashboardQuote(sessionId, options = {}) {
   state.quoteSessionRestoreBusy = true;
   setDashboardLoadingState(true, dashboardOperationLoadingOptions(operation));
   try {
-    const detailedSession = await loadQuoteSessionDetail(safeSessionId);
+    // A browser left open may hold the pricing references as they were. Once the quote is on the page their answer no longer
+    // counts, so it is waited for; unread, the quote opens with those the page has.
+    const [detailedSession, referencesRead] = await Promise.all([loadQuoteSessionDetail(safeSessionId), loadProfiles().catch(() => false)]);
     if (!detailedSession) {
       finishDashboardOperation();
       return false;
@@ -20449,6 +20494,7 @@ async function modifyDashboardQuote(sessionId, options = {}) {
     rememberRestoredQuoteSessionBaseline(safeSessionId);
     clearDashboardOperation();
     showQuoteFlow();
+    if (referencesRead) sayPricingReferenceTaxChanged();
     return true;
   } finally {
     state.quoteSessionRestoreBusy = false;
@@ -20691,7 +20737,7 @@ function newQuoteNotMadeMessage(data) {
 // copy of a confirmed quote is priced in place. Returns { session, typedTaxStays }, { error } (the message staff see,
 // empty for the save's own), or null once isCurrent() says the work was replaced.
 async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targetSessionId, isCurrent) {
-  const sourceHasOutput = Array.isArray(draftState.outputRows) && draftState.outputRows.length > 0;
+  const sourceHasOutput = Array.isArray(draftState.outputRows) && draftState.outputRows.length > 0 && !outputIsOlder(draftState);
   const sourceConfirmed = draftState.basisConfirmed === true && sourceHasOutput;
   const source = draftState;
   draftState = {
@@ -20728,7 +20774,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   restampCopiedCustomerStepCheckpoint();
   // A source with Output rows: the copy's rows are its Output's, sent in their order, then those of the Quote Basis lines
   // Output does not show (X'd, or ticked in and waiting for Confirm). A source without (a re-analysed quote awaiting its
-  // new Confirm saves none) keeps its own rows, at the step it saved, though the restored page may show an earlier Output.
+  // new Confirm, whose Output is an earlier one) keeps its own rows, at the step it saved.
   const idOf = (row) => String(row?.source_basis_line_id || "");
   const notShownIds = new Set((source.quoteBasisSections || []).flatMap((section) => section.lines || [])
     .flatMap((line) => [line.id, line.source_line_item_id]).filter(Boolean));
@@ -21870,7 +21916,7 @@ function analysisInputSignature(analysisMode) {
     sizeDecision: state.knownDetailsSize?.decision || null,
     answers: (state.blockingClarificationQuestions || []).map((question) => [question.question, question.answer || ""]),
     // Items by what staff set; the prices the page works out again on a refresh are left out.
-    draft: [quoteBasisPersistenceProjection().quote_basis_sections, (state.outputRows.length ? outputRowsToLineItems(state.outputRows) : state.lineItems)
+    draft: [quoteBasisPersistenceProjection().quote_basis_sections, quoteLineItems()
       .map((item) => [item.source_basis_line_id, item.section, item.description, item.quantity, item.unit, item.pricing_keyword])],
   }));
 }
@@ -22257,6 +22303,38 @@ class HeldOutput {
       state.heldOutput = HeldOutput.withLinesOut(state.heldOutput,
         { rows: [...state.outputRows], confirmedRows: [...state.originalOutputRows], lines: HeldOutput.lines() });
     } else if (state.outputRows.length && state.heldOutput) state.heldOutput = HeldOutput.withTypedSince(state.heldOutput);
+  }
+
+  // Before staff first change a row of an older Output (outputIsOlder) that nothing is held for. A line that is still the
+  // row's keeps what they type there; for another line under the same id nothing is noted, so none of it goes onto that one.
+  static holdOlder() {
+    if (state.heldOutput) return;
+    const now = HeldOutput.byId(HeldOutput.lines());
+    const lines = state.outputRows.flatMap((row) => {
+      const [line, item] = [now.get(HeldOutput.idOf(row)), HeldOutput.lineItemOf(row)];
+      if (!line || !item) return [];
+      const [mine, own] = [row, item].map(HeldOutput.fields);
+      return [{ ...line, quantity: mine.quantity, ...Object.fromEntries(["section", "unit"].filter((field) => mine[field] !== own[field]).map((field) => [field, mine[field]])) }];
+    });
+    state.heldOutput = { rows: [...state.outputRows], confirmedRows: [...state.outputRows], lines };
+  }
+
+  // The quote's line this row of an older Output is still about: the same catalogue item, or the same words.
+  static lineItemOf(row) {
+    const items = state.lineItems.filter((item) => HeldOutput.idOf(row) && HeldOutput.idOf(item) === HeldOutput.idOf(row));
+    if (items.length !== 1) return null;
+    const [mine, own] = [row, items[0]].map(pricingAuthorityContext);
+    return mine.pricing_keyword === own.pricing_keyword && (own.pricing_keyword || mine.description === own.description) ? items[0] : null;
+  }
+
+  // The quote's lines, with the price staff gave this row of an older Output on its line.
+  static lineItemsPricedBy(row) {
+    const item = row && HeldOutput.lineItemOf(row);
+    const authority = item && typedPriceAuthority(outputPriceAuthority(row), item,
+      { unitChanged: canonicalPricingAuthorityUnit(row.unit || "") !== canonicalPricingAuthorityUnit(item.unit || "") });
+    if (!authority) return state.lineItems;
+    const { deferred_pricing, ...rest } = item;
+    return state.lineItems.map((entry) => (entry === item ? { ...item, ...normalizeLineItem({ ...rest, pricing_authority: authority }) } : entry));
   }
 
   static idOf(row) {
@@ -22769,7 +22847,7 @@ async function handleGenerate(options = {}) {
       syncControlStates();
       return;
     }
-    state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+    if (state.basisConfirmed) state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
   }
   if (!state.basisConfirmed) {
     if (hasSubmittedQuoteBasis()) {
@@ -23479,6 +23557,10 @@ function setSidePanel(panelName, options = {}) {
     renderClarificationQuestions();
   } else if (nextPanel === "basis" && nextPanel !== previousPanel && state.quoteBasisSections.length) {
     updateQuoteBasisCard(state.basisConfirmed ? state.draftSource : "edited");
+  } else if (nextPanel === "output" && nextPanel !== previousPanel && state.outputRows.length) {
+    // The tax, currency or rate may have changed on Customer since the totals were last written (#209).
+    renderPricingMatches(state.outputRows);
+    renderMatchSummary({ pricing_matches: state.outputRows });
   }
   elements.sideWorkspace.setAttribute("aria-hidden", "false");
   updateSidePanelNav();
@@ -25333,6 +25415,8 @@ async function boot() {
     await loadQuoteDashboard({ preserveViewState: true });
   }
   restoreRestorableOverlay();
+  // Said first, and never over a message already open: the others tell of work staff may lose.
+  if (!stepMessagePopup.isOpen()) sayPricingReferenceTaxChanged();
   showOlderRecoveryCopyHoldNotice();
   // A restored quote this page cannot save (after a reload or a new sign-in) says so at once, with its two ways out.
   quoteSaveConflict.report({ once: true });

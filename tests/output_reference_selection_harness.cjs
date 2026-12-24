@@ -171,7 +171,7 @@ async function run(test = {}) {
     'validQuoteDraftVersion', 'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'pricingSelectionRefusalReason',
     'selectedCatalogueAuthorityMatches', 'pricingSelectionAcknowledgement', 'rememberPricingSelectionAcknowledgement', 'rememberSavedDraftAsAcknowledged',
     'requireQuoteDraftReopen',
-    'refuseOutputReferencePricing', 'applyOutputReferencePricing',
+    'outputIsOlder', 'changeOutputRow', 'refuseOutputReferencePricing', 'applyOutputReferencePricing',
   ].map(extract).join('\n'),c);
   const result=await c.applyOutputReferencePricing(button);
   const requests=calls.filter(value=>typeof value==='object'&&value.url==='/api/quote-sessions/pricing-selections');
