@@ -18648,7 +18648,7 @@ async function saveQuoteSessionDraftState(options = {}) {
     if (listIncomplete || (priorSave && !options.draftState && !Array.isArray(options.draftFiles))) {
       draftFiles = copyFileRecords(sessionFileRecordsFromDraft());
     }
-    if (options.evenIfConfirmed !== true && quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
+    if (!(options.withOwedList && draftFileContents.listIsOwed()) && quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
       return { session_id: currentSessionId };
     }
     const send = () => saveCurrentQuoteSession({
@@ -19229,7 +19229,7 @@ async function returnToDashboard() {
     const save = () => saveQuoteSessionDraftState({
       quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length),
       saveFailure,
-      evenIfConfirmed: draftFileContents.listIsOwed(),
+      withOwedList: true,
     });
     let saved = await save();
     // The server's files, or another file change, came while that save was on its way: the list can be sent now.

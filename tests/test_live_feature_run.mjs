@@ -895,6 +895,30 @@ test("R13: every step is for a line and role of the checklist, and a line withou
   assert.throws(() => one("SKIPPED"), ChecklistError);
 });
 
+test("a Duplicate refused by the request limit is tried again against the quote it copies, not the refused copy left on the page", async () => {
+  const priced = [{ description: "Made up", shown: 12.5 }];
+  let made = 0;
+  const app = {
+    shown: OWN.quote,
+    rows: async () => (app.shown === "refused copy" ? [{ description: "Made up", shown: null }] : priced),
+    home: async () => {},
+    openQuote: async (id) => { app.shown = id; },
+    duplicate: async () => {
+      made += 1;
+      if (made > 1) return `copy ${made}`;
+      app.shown = "refused copy";
+      throw new Error("the new quote was not made");
+    },
+    server: async (id) => ({ exports: { xlsx: { exists: id === OWN.quote } } }),
+    excel: async () => {},
+    closeReady: async () => {},
+  };
+  const kit = { have: {}, need: () => OWN.quote };
+  const duplicate = CORE_STEPS.find(({ lines }) => lines.includes("DB-11"));
+  await assert.rejects(duplicate.run(kit, app), /was not made/);
+  assert.deepEqual(await duplicate.run(kit, app), { copies: 2 });
+});
+
 test("the OK runs out half way: nothing more is written, and clean-up still works", async () => {
   const run = await ready();
   run.guard.ok = { ...run.guard.ok, ends: Date.now() - 1 };

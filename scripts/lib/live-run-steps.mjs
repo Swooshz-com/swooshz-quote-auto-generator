@@ -448,6 +448,8 @@ export const CORE_STEPS = [
   }),
   step("admin", "DB-11", "Duplicate the quote: the same Output, and an Excel of its own", async (kit, app) => {
     const id = kit.need("excel", "the run's quote with its Excel");
+    // Tried again after the request limit, the page still shows the copy that was refused.
+    await app.openQuote(id);
     const rows = JSON.stringify(await app.rows());
     await app.home();
     const copy = await app.duplicate(id);
