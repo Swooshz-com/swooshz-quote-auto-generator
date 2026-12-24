@@ -321,8 +321,9 @@ commit SHA of the same action, so Dependabot updates still pass).
   covered every discovered test exactly once, each file ran only tests whose
   class it defines (a TestCase class imported into another test file runs again
   there under the import's module name, so its ids differ and plain id counting
-  misses it), no test failed, every file ran at least one test, and every file
-  and leg stayed within budget.
+  misses it), no test failed, every file ran at least one test, every file
+  and leg stayed within budget, and no file took more than twice its recorded
+  time plus 30 s (see Refresh the times).
 - Budgets: 900 seconds of test time per leg and 300 seconds per file, with a
   larger budget for a named file only with its reason in `tests/test-times.json`;
   each `Validate app` work job has a 25-minute timeout.
@@ -335,16 +336,36 @@ commit SHA of the same action, so Dependabot updates still pass).
   faster), and a plan made from a fast run puts a leg near its budget in a slow
   one. A file that was split or made faster takes its times only from runs since
   then, named in `source`. A leg's planned
-  seconds are then what it takes when all its files are slow together. A new
-  test file runs without being measured; measure it when a leg nears its budget.
+  seconds are then what it takes when all its files are slow together. A file
+  that takes more than twice its recorded time plus 30 s fails the `Validate app`
+  check, which names the file and `tests/test-times.json`: record its new time
+  there. A new test file counts as recorded at 0 s, so one of up to 30 s runs
+  without being measured and a slower one needs its time from its first CI run.
 - The end-to-end quote flow runs in two legs: `scripts/e2e-quote-flow.mjs --shard N
   --of 2` deals the scenarios by each one's `seconds` (longest first into the
-  lightest leg, `scripts/lib/scenario-legs.mjs`), counting the 94 s of the two
-  other suites in leg 1. `--list` prints a leg's scenarios and starts nothing.
+  lightest leg, `scripts/lib/scenario-legs.mjs`), counting the two other suites
+  of leg 1 by name with their measured seconds (`otherSuites` in the script: 21 s
+  and 76 s, the slowest of 24 green runs). `--list` prints a leg's scenarios and
+  starts nothing.
   `tests.test_ci_coverage_matrix` fails when a scenario is in no leg or in two,
   and when a leg's planned seconds plus 200 s of set-up pass the 600-second
   limit in `.github/ci-checkup.json`: then add a leg (the matrix, the job name and
   `--of`, in the workflow and its pinned copy).
+- The same test fails when `otherSuites` does not name exactly the suites the table
+  above runs in leg 1 only, so a third suite needs its seconds first. A suite that
+  gets slower counts only once its new time is written there: read it from the
+  step's time in about ten recent green runs.
+- Every browser step waits for the step that checks the runtime privileges. The
+  contract refuses a condition on that step, or another command in it, also when
+  the pinned copy is changed to match: a skipped step would leave a leg with
+  nothing to run and a green result.
+- Every work job starts its test database with `scripts/start_ci_postgres.py`, which
+  tries several registries. The contract refuses a condition on that step, and an
+  image, a `services:` block or a docker command in any workflow besides the secret
+  scan and the Blender helper build. After a change to the script run
+  `python -m unittest tests.test_start_ci_postgres` (a stand-in docker: the order,
+  the digest, the next registry and the final failure).
+  `docs/current-cicd-status.md` says how the digest moves on.
 - Refresh a scenario's `seconds` from the `"seconds"` lines its runs print in the
   job log: write the slowest of about ten recent green runs. A new scenario
   is refused without one; start with the time of its first CI run.
