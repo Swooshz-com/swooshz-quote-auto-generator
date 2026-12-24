@@ -80,15 +80,19 @@ class StaffBracketedLinesTest(unittest.TestCase):
                  "takeoff": ("[ Booth carpet ] - grey, area takeoff 36 sqm", 3, "lot")}
         for tag, keyword in (("Confirm", None), ("Custom", None), ("Confirm", "no-such-row")):
             with self.subTest(tag=tag, keyword=keyword):
-                for line_id, (line, row) in self.draft(lines, tag=tag, keyword=keyword).items():
+                drafted = self.draft(lines, tag=tag, keyword=keyword)
+                self.assertEqual(set(drafted), set(lines))
+                for line_id, (line, _) in drafted.items():
                     self.assertFalse(s.is_informational_dimension_basis_line(line), (line_id, line["text"]))
-                    self.assertFalse(s.is_informational_dimension_text(row["description"]), (line_id, row["description"]))
 
-    def test_a_booth_size_stays_out_of_the_quote(self):
-        # The other way round: a name in front must not turn the booth's own size into a line to price.
+    def test_an_item_whose_detail_is_only_the_booth_s_size_keeps_its_name(self):
+        # Without its name the line read "booth size 6m x 6m", and the page showed it as the booth's own size (#446 row 28).
         lines = {"screen": ("[ Timber screen ] - booth size 6m x 6m", 1, "lot")}
-        [(line, _)] = self.draft(lines).values()
-        self.assertTrue(s.is_informational_dimension_basis_line(line), line["text"])
+        for keyword in (None, "no-such-row"):
+            with self.subTest(keyword=keyword):
+                [(line, _)] = self.draft(lines, keyword=keyword).values()
+                self.assertFalse(s.is_informational_dimension_basis_line(line), line["text"])
+                self.assertEqual(line["text"], "Timber screen - booth size 6m x 6m")
 
     def test_a_name_that_mentions_a_standard_service_is_shown(self):
         # The page leaves out only a line that says nothing its standard row does not, so a joined name is safe (#446 row 35).

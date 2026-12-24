@@ -6098,16 +6098,17 @@ def normalize_basis_tag(value: Any) -> str:
     return "Confirm"
 
 
-def is_informational_dimension_text(value: Any) -> bool:
-    text = clean_text(value).lower()
-    if not text or bracketed_catalog_reference_parts(text):
-        return False
-    starts_as_dimension_note = bool(
+def opens_with_the_booth_size(text: str) -> bool:
+    return bool(
         re.search(r"^\s*(?:use\s+)?(?:a\s+|the\s+)?(?:booth|stand|space)\s+(?:footprint|dimensions?|size)\b", text)
         or re.search(r"^\s*(?:booth\s+)?floor\s+area\b", text)
         or ("area takeoff" in text and re.search(r"\b(?:booth|stand|space)\b", text))
     )
-    if not starts_as_dimension_note:
+
+
+def is_informational_dimension_text(value: Any) -> bool:
+    text = clean_text(value).lower()
+    if not text or bracketed_catalog_reference_parts(text) or not opens_with_the_booth_size(text):
         return False
     return bool(
         re.search(r"\b\d+(?:\.\d+)?\s*(?:m(?:w|d)?|sqm|sqft|ft)\b", text)
@@ -6115,14 +6116,25 @@ def is_informational_dimension_text(value: Any) -> bool:
     )
 
 
+def line_holds_a_quantity(line: dict[str, Any]) -> bool:
+    quantity = parse_float_or_none(line.get("quantity")) if not isinstance(line.get("quantity"), bool) else None
+    return quantity is not None and quantity > 0
+
+
 def is_informational_dimension_basis_line(line: dict[str, Any]) -> bool:
+    """A line shown as Detected booth text and never priced (app.js `basisLineIsInformationalDimension`).
+
+    The draft reads the words once and marks the booth's own facts (`separate_booth_profile_lines`). Without the mark, as
+    on the server's own size reminders, only a line that opens with the booth's size and holds no quantity is one: a
+    line with a quantity is always for staff to price, whatever its words (#446)."""
     if not isinstance(line, dict):
         return False
     if clean_text(line.get("pricing_keyword")):
         return False
     if clean_text(line.get("pricing_reference_description") or line.get("catalog_description")):
         return False
-    return line.get("booth_profile") is True or is_informational_dimension_text(line.get("text") or line.get("description"))
+    return line.get("booth_profile") is True or (
+        not line_holds_a_quantity(line) and is_informational_dimension_text(line.get("text") or line.get("description")))
 
 
 # The booth profile (#334: size, floor area, shape, open sides, height, layout) is shown under Detected booth
@@ -6151,9 +6163,12 @@ def names_only_the_booth(value: Any) -> bool:
     text = clean_text(value).lower()
     if not text or bracketed_catalog_reference_parts(text):
         return False
-    # "6m" and "6x6" are sizes: only their letters are left as words.
-    words = set(re.findall(r"[^\W\d_]+", text.replace("\u00b2", "2")))
-    return bool(words & BOOTH_PROFILE_SUBJECT_WORDS and words & BOOTH_PROFILE_PROPERTY_WORDS) and not (
+    # "6m" and "6x6" are sizes: only their letters are left as words. "9mW" is a size too, with its side.
+    sizes_apart = re.sub(r"(?<=\d)(mm|cm|m|ft)([wdhl])\b", r"\1 \2", text.replace("\u00b2", "2"))
+    words = set(re.findall(r"[^\W\d_]+", sizes_apart))
+    # "Floor area 36 sqm" is the booth's too; with no number it can be any floor's.
+    names_the_booth = words & BOOTH_PROFILE_SUBJECT_WORDS or (opens_with_the_booth_size(text) and re.search(r"\d", text))
+    return bool(names_the_booth and words & BOOTH_PROFILE_PROPERTY_WORDS) and not (
         words - BOOTH_PROFILE_SUBJECT_WORDS - BOOTH_PROFILE_PROPERTY_WORDS - BOOTH_PROFILE_FILLER_WORDS
     )
 
@@ -6198,8 +6213,7 @@ def is_unsized_note_line(line: dict[str, Any]) -> bool:
     is never left out without a word."""
     if not isinstance(line, dict) or line.get("note") is not True:
         return False
-    quantity = parse_float_or_none(line.get("quantity")) if not isinstance(line.get("quantity"), bool) else None
-    return not (quantity is not None and quantity > 0)
+    return not line_holds_a_quantity(line)
 
 
 def basis_line_row_text(line: dict[str, Any], text: Any) -> Any:
@@ -24453,8 +24467,7 @@ class BasisLineWords:
 
     The name joins the detail only where the line stays the line it is without it: staff quotes keep every line, choice,
     quantity and unit they had, and show the name where it changes none of them (#446). An API quote
-    (`keeps_every_name`) has no page to hide a line and no one to choose, and every line of it is in the estimate, so
-    there the name always joins."""
+    (`keeps_every_name`) has no one to choose, and every line of it is in the estimate, so there the name always joins."""
 
     def __init__(self, payload: dict[str, Any] | None = None):
         snapshot = pricing_reference_snapshot_for_payload(payload or {})
@@ -24479,7 +24492,8 @@ class BasisLineWords:
         named_unit = unit
         if not clean_text(unit) and not keeps_count and pricing_ledger_quantity(quantity) is not None:
             named_unit = normalized_line_text_quantity_parts(detail, quantity, unit)["unit"]
-        same_line = self.keeps_every_name or (
+        # A detail that only states the booth's size says nothing of the item without its name.
+        same_line = self.keeps_every_name or names_only_the_booth(detail) or (
             not (own_row and words == name)
             and normalized_line_text_quantity_parts(words, quantity, named_unit)["text"] == words
             and self._reads_as(words, quantity, named_unit, section, catalog) == self._reads_as(detail, quantity, unit, section, catalog)
@@ -24487,8 +24501,8 @@ class BasisLineWords:
         return (words, named_unit) if same_line else (detail, unit)
 
     def _reads_as(self, text: Any, quantity: Any, unit: Any, section: dict[str, Any], catalog: dict[str, dict[str, Any]]) -> list[Any]:
-        """Everything the app decides for staff from a line's words: where the page shows the line, its size, and which
-        listed items staff may pick for it (a line that resembles one gets no price-later offer)."""
+        """Everything the app decides for staff from a line's words: whether it is excluded, its size, and which listed
+        items staff may pick for it (a line that resembles one gets no price-later offer)."""
         size = normalized_line_text_quantity_parts(text, quantity, unit)
         unit = size["unit"] or infer_unit_prefix(text)
 
@@ -24502,7 +24516,7 @@ class BasisLineWords:
             ]
         asked = json.dumps([text, unit, section.get("id"), section.get("title"), sorted(catalog)], default=str)
         return [
-            is_informational_dimension_text(text), line_has_exclusion_scope(text), size["quantity"], unit,
+            line_has_exclusion_scope(text), size["quantity"], unit,
             line_item_needs_quantity_review(section.get("title"), text, quantity, unit),
             self._readings.read("listed items like " + hashlib.sha256(asked.encode()).hexdigest(), listed_items),
         ]
@@ -24713,7 +24727,7 @@ def quote_basis_sections_with_catalog_exact_lines(
     def take_brackets_off(line: dict[str, Any], section: dict[str, Any], refused_items: Iterable[dict[str, Any]] = ()) -> None:
         bracketed = bracketed_catalog_reference_parts(line.get("text"))
         line_ids = {safe_resource_id(line.get(key), "") for key in ("id", "source_line_item_id")} - {""}
-        if bracketed and bracketed[1] and not line_words.keeps_every_name and any(
+        if bracketed and bracketed[1] and not line_words.keeps_every_name and not names_only_the_booth(bracketed[1]) and any(
             clean_text(item.get("pricing_keyword")) and not catalog_item_for_pricing_keyword(item.get("pricing_keyword"))
             for item in line_items if safe_resource_id(item.get("source_basis_line_id"), "") in line_ids
         ):
@@ -25827,10 +25841,7 @@ def line_items_aligned_to_quote_basis(
             has_catalog = bool(clean_text(item.get("pricing_keyword") or item.get("pricing_reference_description") or item.get("catalog_description")))
             if item_source_ids & non_output_source_ids:
                 continue
-            if not has_catalog and (
-                (description_key and description_key in non_output_description_keys)
-                or is_informational_dimension_text(item.get("description"))
-            ):
+            if not has_catalog and description_key and description_key in non_output_description_keys:
                 continue
             filtered_line_items.append(item)
         line_items = filtered_line_items
@@ -27910,7 +27921,6 @@ def project_deferred_pricing(
             or raw.get("_commercial_invalid_unit_price_override") is True
             or raw.get("status") == "quantity-review"
             or any(raw.get(key) not in (None, "") or row.get(key) not in (None, "") for key in no_price_fields)
-            or is_informational_dimension_text(basis_line_wordings(line.get("text"))[0])
             or line_item_needs_quantity_review(section_title, context["description"], quantity, context["unit"])
             or (not no_one_picks_a_match and infer_catalog_item_for_line_item(row, catalog) is not None)
         ):
@@ -27981,7 +27991,7 @@ def rows_for_unanswered_basis_lines(sections: list[dict[str, Any]], rows: list[d
 
     A quote-service caller sees rows only, so a line without one would leave the quote unsaid (#446). Only lines the
     draft marked as the booth's own facts or as notes, and excluded ones, have none. No wording is read here, so a booth
-    fact without its mark gets a row and stops the quote rather than going unsaid. Nor has a line without an id, such
+    remark without its mark gets a row rather than going unsaid. Nor has a line without an id, such
     as the server's own booth-size reminders: no row can name it."""
     answered = {safe_resource_id(row.get("source_basis_line_id"), "") for row in rows if isinstance(row, dict)}
     unanswered = []
@@ -30226,7 +30236,7 @@ def raw_draft_line_items_by_basis_line(parsed: dict[str, Any]) -> dict[str, list
 def raw_draft_physical_lines(parsed: dict[str, Any]):
     for section in parsed.get("quote_basis_sections") if isinstance(parsed.get("quote_basis_sections"), list) else []:
         for line in section.get("lines") if isinstance(section, dict) and isinstance(section.get("lines"), list) else []:
-            if (isinstance(line, dict) and not is_informational_dimension_basis_line(line)
+            if (isinstance(line, dict) and line.get("booth_profile") is not True
                     and not is_unsized_note_line(line) and normalize_basis_tag(line.get("tag")) != "Exclude"):
                 yield section, line
 

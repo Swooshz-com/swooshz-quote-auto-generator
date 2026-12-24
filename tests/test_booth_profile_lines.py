@@ -24,6 +24,9 @@ PROFILE_TEXTS = (
     "Booth layout: island, 4 sides open, height 4 m",
     "Stand dimensions 8000 x 9000 mm to be verified",
     "Booth area 72 m²",
+    # Each side's letter beside its size, and the floor area with no word for the booth (#446 row 28).
+    "Booth size 9mW x 10.5mD",
+    "Floor area 36 sqm",
 )
 # Something is built, supplied, hired or done: a quote line even where it states the booth's size.
 PHYSICAL_TEXTS = (
@@ -37,6 +40,10 @@ PHYSICAL_TEXTS = (
     "Booth fascia with name, open sides",
     "Stand lighting for 2 open sides",
     "Booth space 36 sqm",
+    # Each opens with the booth's size, and something is laid, cleaned or drawn (#446 row 28).
+    "Booth floor area 6m x 6m needle punch carpet",
+    "Floor area 36 sqm cleaning before opening",
+    "Floor area to be cleaned",
 )
 
 
@@ -86,6 +93,16 @@ class BoothProfileLineTest(unittest.TestCase):
                     self.assertIn(text, [line["text"] for line in self.drafts.basis_lines(result)])
                     self.assertEqual(self.drafts.row(result, known.CARPET)["quantity"], 36)
             self.assertIn("The booth itself is never a quote line", prompt)
+
+    def test_a_line_with_no_mark_is_the_booths_only_where_it_holds_no_quantity(self):
+        # The server's own size reminder has no mark and no quantity: as a line to decide it would hold back Confirm.
+        reminder = webapp.default_booth_dimension_confirmation_line({"booth_size": "6m x 6m"}).removeprefix("Confirm: ")
+        for quantity, detected in ((None, True), ("", True), (0, True), (36, False), ("36.0", False)):
+            for text in (reminder, "Booth floor area 6m x 6m needle punch carpet"):
+                with self.subTest(text=text, quantity=quantity):
+                    line = {"text": text, "tag": "Confirm", "quantity": quantity, "unit": "sqm"}
+                    self.assertIs(webapp.is_informational_dimension_basis_line(line), detected)
+                    self.assertTrue(webapp.is_informational_dimension_basis_line({**line, "booth_profile": True}))
 
     def test_a_marked_line_without_size_or_row_is_accepted_as_the_contract_asks(self):
         reply = self.reply({"text": "Two-sided corner plot note", "quantity": None, "unit": None, "booth_profile": True}, linked=False)

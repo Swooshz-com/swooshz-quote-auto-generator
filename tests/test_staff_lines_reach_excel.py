@@ -15,6 +15,7 @@ from tests import quote_steps_support as sup
 from tests import test_webapp as existing
 from tests.gateway_test_support import FixtureHttpResponse, responses_envelope
 from tests.test_libreoffice_workbook_values import workbook_cells
+from tests.test_standard_service_rows import run_steps
 from webapp import quote_steps
 
 s = sup.s
@@ -132,6 +133,42 @@ class StaffLinesReachExcelTest(unittest.TestCase):
                 [adopted] = self.page(draft)
                 self.assertIn("floor", adopted["shown"])
                 self.assertIn(f"Graphics: {words}", adopted["undecided"])
+
+    def test_the_server_s_own_size_reminders_stay_booth_text_and_do_not_hold_back_confirm(self):
+        # They carry no mark, no size and no id, so staff could not tick them.
+        _, _, draft = self.draft({"sofa": ("Synthetic sofa", 2, "nos")})
+        project = {"dimension_source": "default", "booth_size": "6m x 6m"}
+        sections = s.quote_basis_sections_with_default_dimension_confirmation(draft["quote_basis_sections"], project)
+        draft["quote_basis_sections"] = s.quote_basis_sections_with_dimension_notes(sections, [
+            s.known_details_size_note("unclear", project),
+            s.staff_booth_rescale_note({"staff_area_sqm": 93, "ai_area_sqm": 36, "resized_line_count": 1})])
+        reminders = [line["text"] for section in draft["quote_basis_sections"] for line in section["lines"] if not line.get("id")]
+        self.assertEqual(len(reminders), 3, reminders)
+        shown = self.page(draft)[0]["shown"]
+        self.assertEqual(set(shown), {"sofa", "platform", *STANDARD_ROWS})
+        ticked = self.page(draft, *({"tag": {"id": line_id, "tag": "Include"}} for line_id in shown))[-1]
+        self.assertEqual(ticked["undecided"], [])
+
+
+class QuoteSavedBeforeTest(unittest.TestCase):
+    def test_a_quote_confirmed_without_its_floor_line_opens_with_the_output_it_had(self):
+        # Row 28: the page showed the carpet as the booth's size, so it went to no Output and Confirm did not ask for it.
+        sofa = {"source_basis_line_id": "sofa", "section": "Scope", "description": "Synthetic sofa", "quantity": 2, "unit": "nos",
+                "price_mode": "Priced", "unit_price_override": 10}
+        carpet = "Booth floor area 6m x 6m needle punch carpet"
+        size = {"id": "size", "tag": "Confirm", "text": "Booth size 6m x 6m"}
+        saved = {
+            "quoteBasisSections": [{"id": "scope", "title": "Scope", "lines": [
+                {"id": "sofa", "tag": "Include", "text": "Synthetic sofa", "quantity": 2, "unit": "nos"}, size,
+                {"id": "carpet", "tag": "Confirm", "text": carpet, "quantity": 36, "unit": "sqm"}]}],
+            "lineItems": [sofa], "outputRows": [sofa], "originalOutputRows": [sofa], "basisConfirmed": True}
+        opened, edited, decided = run_steps(self, [
+            {"reopen": saved}, {"edit": {"id": "sofa", "field": "quantity", "value": "3"}}, {"tag": {"id": "carpet", "tag": "Include"}}])["steps"]
+        for step in (opened, edited):
+            self.assertEqual([row["source_basis_line_id"] for row in step["output_rows"]], ["sofa"])
+        # The line is there for staff to decide, and only then does a new Confirm go through.
+        self.assertEqual((opened["shown"], opened["undecided"]), (["sofa", "carpet"], [f"Scope: {carpet}"]))
+        self.assertEqual(decided["undecided"], [])
 
 
 if __name__ == "__main__":

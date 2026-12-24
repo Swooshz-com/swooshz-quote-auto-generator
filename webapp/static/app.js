@@ -12876,12 +12876,9 @@ function isInformationalDimensionText(value = "") {
 function basisLineIsInformationalDimension(line = {}) {
   if (line.pricing_keyword || line.pricing_reference_description || line.catalog_description) return false;
   // The server marks the booth profile (#334): it shows under Detected booth and is never a quote line.
-  return line.booth_profile === true || isInformationalDimensionText(line.text || line.description || "");
-}
-
-function outputRowIsInformationalDimension(row = {}) {
-  if (row.pricing_keyword || row.pricing_reference_description || row.catalog_description) return false;
-  return isInformationalDimensionText(row.description || "");
+  // Without the mark, as on the server's own size reminders, only a line with no quantity can be one.
+  return line.booth_profile === true
+    || (!(numberOrNull(line.quantity) > 0) && isInformationalDimensionText(line.text || line.description || ""));
 }
 
 function outputRowSectionMatchesBasis(row = {}, sectionTitle = "") {
@@ -12942,7 +12939,6 @@ function basisLineAllowsOutput(line = {}) {
 }
 
 function outputRowAllowedByBasis(row = {}) {
-  if (outputRowIsInformationalDimension(row)) return false;
   const reviewedSections = normalizeQuoteBasisSections(state.quoteBasisSections);
   const hasReviewedBasis = reviewedSections.some((section) => (section.lines || []).length > 0);
   const sections = hasReviewedBasis ? reviewedSections : basisSections(state.quoteBasisSections);
