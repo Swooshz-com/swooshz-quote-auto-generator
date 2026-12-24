@@ -57,11 +57,12 @@ LEFT_OUT_LINES = (
     ("row-keyword-other-words", (SIGN + ", lit", 9, "nos"), {}, {**UNKNOWN, "description": SIGN}, "deferred"),
     ("row-keyword-same-words", (SIGN, 10, "nos"), {}, UNKNOWN, "deferred"),
     ("name-then-booth-size", ("[ Raised carpet ] - Booth floor area 6m x 6m", 36, "sqm"), {}, {}, "deferred"),
-    ("booth-size-then-thing", (CARPET, 37, "sqm"), {}, {}, "unresolved"),
-    ("booth-size-then-thing-no-row", (CARPET, 38, "sqm"), {}, None, "unresolved"),
-    ("booth-size-then-thing-no-size", (CARPET + ", grey", None, None), {}, None, "unresolved"),
-    # A booth fact the draft did not mark as one: it stops the quote, never unsaid.
-    ("booth-fact-not-marked", ("Booth footprint 6m x 6m, max height 4m per Messe rules", 39, "sqm"), {}, {}, "unresolved"),
+    # Opening with the booth's size does not make a line the booth's own fact (rows 28 and 32). Nor is a remark with other
+    # words in it one, unless the AI marks it.
+    ("booth-size-then-thing", (CARPET, 37, "sqm"), {}, {}, "deferred"),
+    ("booth-size-then-thing-no-row", (CARPET, 38, "sqm"), {}, None, "deferred"),
+    ("booth-size-in-the-name", ("[ Floor area carpet ] - 6m x 6m needle punch", 40, "sqm"), {}, {}, "deferred"),
+    ("booth-fact-not-marked", ("Booth footprint 6m x 6m, max height 4m per Messe rules", 39, "sqm"), {}, {}, "deferred"),
 )
 
 
@@ -144,8 +145,9 @@ class ServiceUnsureLinesTest(unittest.TestCase):
 
     def test_every_line_of_the_basis_is_in_the_estimate(self):
         # #446 rows 23 and 25: a line with no offer got no row, so the caller's estimate left it out and counted one
-        # unsettled line too few. A line whose size is known is priced later; any other stops the export.
-        for tag in ("Custom", "Confirm"):
+        # unsettled line too few. A line whose size is known is priced later; any other stops the export. The tag the AI
+        # gave decides nothing: row 32's bracketed carpet was priced later on Custom only.
+        for tag in ("Custom", "Confirm", "Include"):
             record, money, lines = self.quote(reply_with(LEFT_OUT_LINES, tag))
             with self.subTest(tag=tag, check="none is missing"):
                 self.assertEqual(set(lines), {"platform", *(line_id for line_id, *_ in LEFT_OUT_LINES)})
@@ -180,6 +182,13 @@ class ServiceUnsureLinesTest(unittest.TestCase):
                          {"platform": ("deferred", UNRESOLVED), "not-ours": ("deferred", UNRESOLVED),
                           "no-size": ("unresolved", UNRESOLVED)})
 
+    def test_a_floor_line_with_no_size_is_sized_as_any_line_is(self):
+        # It was never asked for, so the caller saw a line with no size and the quote stopped.
+        record, _, lines = self.quote(reply_with([("floor", (CARPET, None, None), {}, None, "deferred")], "Confirm"), sends=2)
+        self.assertEqual(lines["floor"]["price_status"], "deferred")
+        row = next(row for row in record.json("priced_json")["line_items"] if row["source_basis_line_id"] == "floor")
+        self.assertEqual((row["description"], row["quantity"], row["unit"]), (CARPET, 1, "nos"))
+
     def test_a_quote_with_a_priced_line_is_never_made_without_the_others(self):
         # The service grants no catalogue price yet (#334), so the platform's price is given here; the export step and
         # the generator are the real ones. Without a row for the line, the quote would complete and leave it out.
@@ -210,10 +219,12 @@ class ServiceUnsureLinesTest(unittest.TestCase):
         _, money, lines = self.quote(reply)
         self.assertEqual((set(lines), money["totals"]["unresolved_line_count"]), ({"platform"}, 1))
 
-    def test_staff_get_no_offer_for_a_line_left_out_before(self):
-        # Holds without this change too: staff see these lines on the page and settle each one there.
+    def test_staff_get_an_offer_only_where_nothing_is_left_to_settle(self):
+        # Staff see these lines on the page and settle each one there. A line that opens with the booth's size is an
+        # ordinary line, with the offer any line like it has.
         record, _, _ = self.quote(reply_with(LEFT_OUT_LINES, "Custom"))
-        self.assertEqual(self.offered(record, staff=True), {"platform"})
+        self.assertEqual(self.offered(record, staff=True),
+                         {"platform", "booth-size-then-thing", "booth-size-then-thing-no-row", "booth-fact-not-marked"})
 
     def test_a_line_that_writes_its_name_in_brackets_is_to_be_discussed(self):
         # PR 701 G2 M1: the draft takes the brackets off the row or, for an unknown keyword, off the line, so the two
