@@ -534,6 +534,38 @@ class UploadCases:
         self.set_workspace("active")
         self.retry_after_a_late_refusal("closed")
 
+    def test_an_active_job_limit_reached_during_the_upload_leaves_the_same_key_free_once_a_slot_is(self):
+        # PR 666 G2 L4: both active-job slots were free at the early checks and are taken by two other
+        # creates while this one's files are being stored.
+        def take_both_slots(_):
+            self.provider.hooks.clear()
+            for key in ("other-1", "other-2"):
+                self.create(key=key)
+
+        self.steady()
+        self.provider.hooks["PUT"] = take_both_slots
+        route, decoded, waits = RouteCalls(self, limit=3), self.decodes(), []
+
+        def raced(context):
+            try:
+                return self.service.create_from_uploads(context, idempotency_key="raced", raw_body=create_body())
+            except qs.ServiceError as error:
+                waits.append(error.retry_after)
+                raise
+
+        self.assertEqual(route.call(fixture.CALLERS["confirm"][2], "create", raced), "QUOTA_EXCEEDED")
+        self.assertEqual(waits, [60])
+        self.assertEqual((decoded.call_count, self.counts()), (3, (2, 2, 2)))
+        refused, = (row for row in self.stored_files() if row["attached_request_id"] is None)
+        self.assertEqual(self.cleanup.state(*self.target(refused)), "removable")
+        # Refused after its decode: counted. Refused again before any decode, both slots still taken: not.
+        self.assertEqual(route.counted(), 1)
+        self.assertEqual(self.route_create(route, "raced"), "QUOTA_EXCEEDED")
+        self.assertEqual((decoded.call_count, route.counted()), (3, 1))
+        self.assertTrue(self.runner.run_once())
+        self.assertEqual([self.route_create(route, "raced") for _ in range(2)], ["ok", "replayed"])
+        self.assertEqual(self.counts(), (3, 3, 3))
+
     def test_a_late_refusal_whose_files_cannot_be_freed_is_a_503_and_keeps_the_lease(self):
         self.fill_a_cap_during_the_put(daily=fixture.registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT)
         with mock.patch.object(self.uploads, "_abandon", side_effect=TimeoutError("synthetic database loss")):
@@ -1193,7 +1225,7 @@ class SQLiteQuoteUploadStorageTest(UploadCases, unittest.TestCase):
 
 @unittest.skipUnless(fixture.postgres_enabled(), "disposable PostgreSQL 17 service is not configured")
 class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
-    migration_head = migrations.QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID
+    migration_head = migrations.QUOTE_API_RECORD_GUARDS_MIGRATION_ID
     setUp = fixture.PostgresQuoteServiceTest.setUp
     transaction = fixture.PostgresQuoteServiceTest.transaction
     admin = fixture.PostgresQuoteServiceTest.admin
@@ -1235,7 +1267,7 @@ class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
                     connection.execute(statement)
         self.assertEqual(self.request(accepted.request_id).state, "drafting")
 
-    def test_015_to_016_prefix_allows_existing_startup_and_requires_new_proof_before_composition(self):
+    def test_015_to_016_upgrade_proves_016_and_the_api_opens_only_with_the_whole_ledger(self):
         from tests.disposable_database_mode import DisposableDatabase, role_url
 
         prefix = DisposableDatabase(self.database.settings, migration_head=migrations.QUOTE_API_READINESS_MIGRATION_ID)
@@ -1245,8 +1277,7 @@ class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
         manifest = migrations.migration_manifest(source)
         with self.psycopg.connect(prefix.runtime_url, row_factory=self.dict_row) as connection:
             runtime = self.adapter(connection)
-            self.assertTrue(quote_api_readiness.verify_quote_api_readiness(runtime, source))
-            self.assertFalse(quote_api_readiness.verify_quote_api_readiness(runtime, source, require_uploads=True))
+            self.assertFalse(quote_api_readiness.verify_quote_api_readiness(runtime, source))
         migrator_url = role_url(prefix.settings, "sqag_migrator", prefix.name)
         with self.psycopg.connect(migrator_url, row_factory=self.dict_row) as connection:
             migrator = self.adapter(connection)
@@ -1256,10 +1287,18 @@ class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
                                                               migrations.QUOTE_API_RESULTS_MIGRATION_ID,
                                                               migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
                                                               migrations.QUOTE_GENERATION_ADMISSION_MIGRATION_ID,
+                                                              migrations.QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID,
                                                               self.migration_head])
             through_uploads = tuple(item for item in manifest if item.sequence_no <= 15)
             self.assertEqual(migrations.apply_postgres_migrations(migrator, through_uploads)["appliedNow"],
                              [migrations.QUOTE_API_UPLOADS_MIGRATION_ID])
+        with self.psycopg.connect(prefix.runtime_url, row_factory=self.dict_row) as connection:
+            runtime = self.adapter(connection)
+            self.assertEqual(runtime.execute("select public.sqag_quote_api_uploads_ready(?) as ready",
+                                             (through_uploads[-1].checksum_sha256,)).fetchone(), {"ready": True})
+            self.assertFalse(quote_api_readiness.verify_quote_api_readiness(runtime, source, require_uploads=True))
+        with self.psycopg.connect(migrator_url, row_factory=self.dict_row) as connection:
+            migrations.apply_postgres_migrations(self.adapter(connection), manifest)
         with self.psycopg.connect(prefix.runtime_url, row_factory=self.dict_row) as connection:
             runtime = self.adapter(connection)
             self.assertTrue(quote_api_readiness.verify_quote_api_readiness(runtime, source))

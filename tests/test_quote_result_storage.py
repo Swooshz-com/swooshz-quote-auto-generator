@@ -894,8 +894,9 @@ class PostgresQuoteResultStorageTest(ResultJourneyCases, unittest.TestCase):
         self.addCleanup(prefix.drop)
         prefix.create()
         source = support.ROOT / "migrations"
-        manifest = migrations.migration_manifest(source)
-        # This case is the 016 to 017 upgrade; later migrations (018 on) are left pending.
+        manifest = whole_ledger = migrations.migration_manifest(source)
+        # This case is the 016 to 017 upgrade; later migrations (018 on) are left pending until the
+        # readiness cases, which need the whole ledger.
         cut = [item.migration_id for item in manifest].index(migrations.QUOTE_API_RESULTS_MIGRATION_ID) + 1
         manifest = manifest[:cut]
         migration = manifest[-1]
@@ -906,8 +907,6 @@ class PostgresQuoteResultStorageTest(ResultJourneyCases, unittest.TestCase):
                 yield support.s.PostgresConnectionAdapter(raw)
 
         with connect("sqag_runtime") as connection:
-            self.assertTrue(readiness.verify_quote_api_readiness(connection, source, require_uploads=True))
-            self.assertFalse(readiness.verify_quote_api_readiness(connection, source, require_results=True))
             connection.execute("insert into public.sqag_quote_requests "
                                "(workspace_id, request_id, auth_mode, tenant_id, owner_subject, caller_id, caller_policy, "
                                "state, authority_revision, pricing_reference_id, profile_id, inputs_json, result_json, "
@@ -935,6 +934,13 @@ class PostgresQuoteResultStorageTest(ResultJourneyCases, unittest.TestCase):
             before = connection.execute(ledger + " order by sequence_no").fetchall()
             self.assertEqual(migrations.apply_postgres_migrations(connection, manifest)["appliedNow"], [])
             self.assertEqual(connection.execute(ledger + " order by sequence_no").fetchall(), before)
+        with connect("sqag_runtime") as connection:
+            self.assertEqual(connection.execute(
+                f"select public.{migrations.QUOTE_API_RESULTS_ROUTINE}(?) as ready",
+                (migration.checksum_sha256,)).fetchone(), {"ready": True})
+            self.assertFalse(readiness.verify_quote_api_readiness(connection, source, require_results=True))
+        with connect("sqag_migrator") as connection:
+            migrations.apply_postgres_migrations(connection, whole_ledger)
         with connect("sqag_runtime") as connection:
             self.assertTrue(readiness.verify_quote_api_readiness(connection, source, require_results=True))
             self.assertEqual(connection.execute("select * from public.sqag_quote_requests").fetchone(), original)
