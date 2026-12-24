@@ -18648,7 +18648,7 @@ async function saveQuoteSessionDraftState(options = {}) {
     if (listIncomplete || (priorSave && !options.draftState && !Array.isArray(options.draftFiles))) {
       draftFiles = copyFileRecords(sessionFileRecordsFromDraft());
     }
-    if (quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
+    if (options.evenIfConfirmed !== true && quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
       return { session_id: currentSessionId };
     }
     const send = () => saveCurrentQuoteSession({
@@ -19224,9 +19224,12 @@ async function returnToDashboard() {
       }
     }
     const saveFailure = {};
+    // The change may be saved already without the file list it was held back from: it is sent again even so, which gives
+    // a slow server the time to answer with its files before staff leave.
     const save = () => saveQuoteSessionDraftState({
       quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length),
       saveFailure,
+      evenIfConfirmed: draftFileContents.listIsOwed(),
     });
     let saved = await save();
     // The server's files, or another file change, came while that save was on its way: the list can be sent now.
@@ -22046,6 +22049,8 @@ async function confirmBasis(options = {}) {
     forgetConfirmedCopiedMatches();
     setWorkflowStage("completed");
     const saveFailure = {};
+    // This save carries the whole quote, a waiting tick or X included.
+    clearQuoteSessionDraftSaveTimer();
     await saveQuoteSessionDraftState({ quoteGenerated: true, saveFailure });
     clearActiveJob();
     const refusal = saveFailure.failure?.basis_undecided ? UNRESOLVED_BASIS_LINES_MESSAGE

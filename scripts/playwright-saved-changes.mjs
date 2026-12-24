@@ -473,6 +473,33 @@ async function busyRows() {
   same((await output(page)).find(([id]) => id === "plinth")?.[3], "1", "Confirm did not fill the size");
 }
 
+// An X and Confirm at once: Confirm's own save holds the X, so nothing is sent after it. When the answer to that save
+// is lost, a save after it would read as someone else's change.
+async function confirmAtOnce() {
+  const page = await opened(priceList.slice(0, 2));
+  const quoteId = await reopenHere(page, "basis");
+  await run.tag(page, "line-00", "Include");
+  await run.tickOpenLines(page);
+  await changes.idle(page);
+  const sent = requests(page);
+  const confirmAfterX = async (line, lostAnswer = false) => {
+    await run.openPanel(page, "basis");
+    await changes.idle(page);
+    sent.length = 0;
+    if (lostAnswer) await page.route("**/api/quote-sessions", async (route) => { await route.fetch(); await route.abort(); }, { times: 1 });
+    await run.tag(page, line, "Exclude");
+    assert(await page.evaluate(() => Boolean(quoteSessionDraftSaveTimer)), "the X was not waiting when Confirm was pressed");
+    await run.confirm(page);
+    await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
+    await page.waitForTimeout(4000);
+    return savesIn(sent).map(({ route }) => route);
+  };
+  same(await confirmAfterX("line-01"), ["/api/quote-sessions"], "an X and Confirm at once saved the quote more than once");
+  same([await dialog(page), await savedTags(quoteId, "line-01")], ["", { "line-01": "Exclude" }], "Confirm did not save the X before it");
+  same(await confirmAfterX("line-00", true), ["/api/quote-sessions"], "a save whose answer was lost was sent again by itself");
+  assert((await dialog(page)).startsWith("Quote not saved: Quote could not be saved because the connection was interrupted."), "a lost answer is not said", await dialog(page));
+}
+
 // A line save and a step tab at once, then a refresh after someone else saved: the page and the server still agree.
 async function refreshes() {
   let page = await opened([priced("carpet", FLOORS, "sqm synthetic carpet tile", 36, "sqm"), priced("deck", FLOORS, "sqm synthetic raised deck panel", 8, "sqm")]);
@@ -538,7 +565,7 @@ async function long() {
   await on("one size on 450 lines", (p) => changes.typeSize(p, "many-7", "77"), lines("many-7"));
 }
 
-const PARTS = { ticks, edits, outputs, details, resets, emptied, answers, refusals, pace, quiet, busy, busyRows, refreshes, long };
+const PARTS = { ticks, edits, outputs, details, resets, emptied, answers, refusals, pace, quiet, busy, busyRows, confirmAtOnce, refreshes, long };
 try {
   const part = process.argv[2];
   assert(PARTS[part], "name a part", Object.keys(PARTS));
