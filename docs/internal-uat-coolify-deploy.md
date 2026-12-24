@@ -430,9 +430,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    the release fonts (Carlito and Liberation Sans), runs AI image analysis on
    the repository's drawn booth (`scripts/lib/live-run-booth.svg`) and captures
    the served `app.js`. That picture shows a whole booth, so an analysis the
-   app refuses is a real fault: find its cause before any rerun. It refuses to start the
-   analysis if the run could pass the cap, and an analysis whose cost the app
-   does not report stops every later paid call. `--no-ai` (without the AI
+   app refuses is a real fault: find its cause before any rerun. The check
+   refuses to start the analysis if the run could pass the cap, and an analysis
+   whose cost the app does not report stops every later paid call. `--no-ai` (without the AI
    flags) skips the paid call on a rerun.
 
 7. **Rollback drill.** Set `REHEARSAL_IMAGE_ID` back to the current image,
