@@ -3806,7 +3806,8 @@ async function adoptServerQuoteCommercialReview(data = {}, options = {}) {
   saveSessionState();
   if (options.persistSession !== false && quoteSessionDraftStateCanSave()) {
     try {
-      await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
+      // The server refused what staff asked for: its review is kept with the quote.
+      await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length), withPricingReview: true });
     } catch {
       // The local snapshot has already been persisted; keep the server rejection fail-closed.
     }
@@ -18854,10 +18855,11 @@ function confirmServerLoadedQuoteSessionDraft(sessionId) {
 }
 
 // Nothing is left to send. A file list held back (DraftFileContents) is not confirmed, but it cannot be sent now, so
-// the same draft is saved once; when it can be sent again it is still owed. What a pricing review removed is never sent alone.
-function quoteSessionDraftIsConfirmed(sessionId, draftKey, draftFiles) {
+// the same draft is saved once; when it can be sent again it is still owed. What a pricing review removed is
+// sent alone only when the server refused what staff asked for (withPricingReview).
+function quoteSessionDraftIsConfirmed(sessionId, draftKey, draftFiles, { withPricingReview = false } = {}) {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
-  if (safeSessionId && safeSessionId === safeQuoteSessionId(state.quoteSessionId || "")
+  if (!withPricingReview && safeSessionId && safeSessionId === safeQuoteSessionId(state.quoteSessionId || "")
     && onlyPricingReviewChangedDraft(draftKey) && !draftFileContents.listIsOwed()) return true;
   return Boolean(
     safeSessionId
@@ -19147,7 +19149,7 @@ async function saveQuoteSessionDraftState(options = {}) {
     if (listIncomplete || (priorSave && !options.draftState && !Array.isArray(options.draftFiles))) {
       draftFiles = copyFileRecords(sessionFileRecordsFromDraft());
     }
-    if (!(options.withOwedList && draftFileContents.listIsOwed()) && quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
+    if (!(options.withOwedList && draftFileContents.listIsOwed()) && quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles, options)) {
       return { session_id: currentSessionId };
     }
     const send = () => saveCurrentQuoteSession({
