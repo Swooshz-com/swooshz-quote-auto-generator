@@ -261,7 +261,7 @@ const cases = {
         const currentGenerationContext = () => ({ session_id: state.quoteSessionId, run_id: "" });
         const validPricingLedgerReceipt = () => true, unchangedDraftLedgerMatches = () => true;
         const ensureClientQuoteSessionId = () => state.quoteSessionId;
-        const refuseQuoteSessionSave = () => null, refusedQuoteSave = { clear() {} };
+        const refuseQuoteSessionSave = () => null, refusedQuoteSave = { clear() {} }, quoteSavePace = { sent() {} };
         const quoteBasisIsTooLong = () => false, quoteSaveConflict = {};
         const currentQuoteSessionDraftState = () => ({ title: state.title, images: state.images.map((image) => image.session_file_key), logo: state.headerLogo?.session_file_key || "" });
         const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url).map((entry) => ({ ...entry }));

@@ -180,6 +180,7 @@ function showBlockedBasisAction() {}
 const quoteSaveConflict = {held() {return false;}, report() {return false;}, offerChoices() {return false;}, noteSize() {}};
 // A refused save (#209 row 30) is covered by the rendered saved-changes test.
 const refusedQuoteSave = {hold() {}, refused() {}, clear() {}};
+const quoteSavePace = {sent() {}};
 function quoteBasisIsTooLong() {return false;}
 const draftFileContents = {noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() {return false;}, listIsOwed() {return false;}, listIsConfirmed() {return true;}, listToSend(files) {return files;}, copySourceFor() {return "";}};
 const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "stepNotSaved", "showQuoteNotSavedModal",

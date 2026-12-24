@@ -122,7 +122,7 @@ if (input.mode==='reopen') {
       quoteSessionDraftSaveTimer: null, quoteSessionDraftSavePromise: null,
       browserRecoveryEpoch: 0,
       blockedOutputDraftSaveOptions: null, blocked: false, quoteSaveConflict,
-      appIsBusy: () => false, refusedQuoteSave, QUOTE_SAVE_SPACING_MS: 2500, lastQuoteSaveAt: 0,
+      appIsBusy: () => false, refusedQuoteSave, quoteSavePace: { waitMs: () => 0 },
       waitForUiPaint: () => new Promise(resolve => { releasePaint = resolve; }),
       commitActiveOutputEditor: () => c.blocked ? 'blocked' : 'unchanged', quoteSessionDraftStateCanSave: () => true,
       saveSessionState: () => {}, currentQuoteSessionDraftState: () => ({ value: c.state.value }),
@@ -241,7 +241,7 @@ if (input.mode==='reopen') {
   function carrier() {
     const writes=[],releases=[],timers=new Map();let timerId=0;
     const c={state:{quoteSessionId:'session-a',value:1,basisConfirmed:true,outputRows:[{}]},quoteSessionDraftSavePromise:null,quoteSessionDraftSaveTimer:null,blockedOutputDraftSaveOptions:null,blocked:false,Promise,JSON,Number,
-      appIsBusy:()=>false,refusedQuoteSave,QUOTE_SAVE_SPACING_MS:2500,lastQuoteSaveAt:0,
+      appIsBusy:()=>false,refusedQuoteSave,quoteSavePace:{waitMs:()=>0},
       commitActiveOutputEditor:()=>c.blocked?'blocked':'unchanged',quoteSessionDraftStateCanSave:()=>true,saveSessionState:()=>{},
       currentQuoteSessionDraftState:()=>({value:c.state.value}),sessionFileRecordsFromDraft:()=>[],quoteSessionDraftComparisonKey:JSON.stringify,
       ensureClientQuoteSessionId:()=>c.state.quoteSessionId,safeQuoteSessionId:v=>v,quoteSessionDraftIsConfirmed:()=>false,draftFileContents:{holdsBackList:()=>false,listIsConfirmed:()=>true,listIsOwed:()=>false},
@@ -309,7 +309,7 @@ if (input.mode==='reopen') {
     state:{outputRows:[],lineItems:[],quoteBasisSections:[],outputRevision:0,quoteSessionId:'synthetic-quote',basisConfirmed:true,pricingDraftVersion:'a'.repeat(64)},
     activeOutputEditor:null,blockedOutputDraftSaveOptions:null,committedOutputCurrency:'',outputRowIdentities:new WeakMap(),
     quoteSessionDraftSaveTimer:null,quoteSessionDraftSavePromise:null,browserRecoveryEpoch:0,quoteSaveConflict,Promise,JSON,
-    appIsBusy:()=>false,refusedQuoteSave,QUOTE_SAVE_SPACING_MS:2500,lastQuoteSaveAt:0,
+    appIsBusy:()=>false,refusedQuoteSave,quoteSavePace:{waitMs:()=>0},
     buildPricingAuthority,normalizeOutputPricingAuthority,collectQuoteExchangeRate:()=>1,collectQuoteCurrency:()=>'SGD',quoteCommercialStateIsOwned,
     outputCatalogueBaseline,currentPricingReference,selectedPricingReferenceCurrency,pricingReferenceCatalogItem,PRICING_AUTHORITY_TRUSTED_VARIANTS,
     DEFAULT_CURRENCY_LABEL,normalizeCurrencyLabel,canonicalPricingAuthorityText,outputRowsValid,

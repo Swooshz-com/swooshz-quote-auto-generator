@@ -18521,7 +18521,7 @@ async function saveCurrentQuoteSession(options = {}) {
   if (payload.draft_files) payload.draft_files = draftFileContents.listToSend(payload.draft_files);
   const savePromise = (async () => {
     const tooLong = Boolean(payload.draft_state) && quoteBasisIsTooLong(payload.draft_state.quoteBasisSections);
-    if (!tooLong) lastQuoteSaveAt = Date.now();
+    if (!tooLong) quoteSavePace.sent();
     const result = tooLong ? QUOTE_TOO_LONG_ANSWER : await postJson("/api/quote-sessions", payload, {
       persistSession: false,
       sessionId: requestedContextSessionId,
@@ -18768,9 +18768,27 @@ function keepQuoteChange(options = {}) {
   queueQuoteSessionDraftStateSave({ ...options, sessionStateSaved: true });
 }
 
-const QUOTE_SAVE_SPACING_MS = 2500;
 const REFUSED_SAVE_RETRY_MS = 20000;
-let lastQuoteSaveAt = 0;
+
+// How long the page's next own save waits, so that one quick person stays under the server's 30 saves a minute: the first
+// 8 saves of a minute go at once, the ones after that keep 3.5 s from the last. That is at most 25 in any minute. Saves of
+// a step staff pressed are counted and never wait.
+class QuoteSavePace {
+  static AT_ONCE = 8;
+  static SPACING_MS = 3500;
+  times = [];
+
+  sent() {
+    this.times = [...this.times.filter((at) => at > Date.now() - 60000), Date.now()];
+  }
+
+  waitMs() {
+    const recent = this.times.filter((at) => at > Date.now() - 60000);
+    return recent.length < QuoteSavePace.AT_ONCE ? 0 : Math.max(0, recent.at(-1) + QuoteSavePace.SPACING_MS - Date.now());
+  }
+}
+
+const quoteSavePace = new QuoteSavePace();
 
 // What a refused save did not get to the server. The next save takes it along, whatever that save is for. Too many
 // saves in a minute (429) are sent once more after a wait. A second refusal in a row, a server error or a lost
@@ -18857,10 +18875,8 @@ function queueQuoteSessionDraftStateSave({ sessionStateSaved = false, ...options
     return;
   }
   options = mergedQuoteSessionSaveOptions(clearQuoteSessionDraftSaveTimer(), options);
-  // Changes made meanwhile wait and go together, so a quick person stays under the server's 30 saves a minute.
-  const spacing = lastQuoteSaveAt + QUOTE_SAVE_SPACING_MS - Date.now();
   const delay = Math.max(Number.isFinite(Number(options.delay)) ? Math.max(0, Number(options.delay)) : 650,
-    spacing, refusedQuoteSave.waitMs());
+    quoteSavePace.waitMs(), refusedQuoteSave.waitMs());
   const scheduled = { kind: "timer", id: null, options };
   scheduled.id = window.setTimeout(() => {
     if (quoteSessionDraftSaveTimer !== scheduled) return;
@@ -18979,7 +18995,7 @@ async function saveQuoteSessionLineDecisions(options = {}) {
       ? lineDecisionServerDraft(acknowledged.draft, request.payload) : null;
     state.quoteSessionLoadError = "";
     recordSavedExclusions(sessionId, [{ lines: request.savedLines }]);
-    lastQuoteSaveAt = Date.now();
+    quoteSavePace.sent();
     const result = await postJson("/api/quote-sessions/line-decisions", request.payload, { persistSession: false, sessionId });
     // A response for an abandoned session or an older version must not adopt or relabel anything.
     if (browserRecoveryEpoch !== recoveryEpoch || safeQuoteSessionId(state.quoteSessionId || "") !== sessionId

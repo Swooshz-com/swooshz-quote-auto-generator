@@ -298,8 +298,8 @@ const finishQuoteSaves = (page) => page.waitForFunction(() => !quoteSessionDraft
 // One sample: arm, click, wait out the click window and the answer to a save sent in it, read and judge.
 // `quotePosts` is the caller's live list of quote saves; `judge(sample, posts)` adds the caller's checks.
 export async function measureClicks(page, { group, action, clicks, expectedClicks = 1, touched = [], quotePosts, judge }) {
-  // The page spaces its line saves (#209), so a click right after one is sent later than the click window.
-  await page.waitForFunction(() => Date.now() - lastQuoteSaveAt >= QUOTE_SAVE_SPACING_MS, null, { timeout: 10000 });
+  // The page spaces its saves once there are many in a minute (#209); a click then would be sent later than the click window.
+  await page.waitForFunction(() => quoteSavePace.waitMs() === 0, null, { timeout: 10000 });
   const postsBefore = quotePosts.length;
   await armClickProbe(page, touched);
   for (const [index, click] of clicks.entries()) {

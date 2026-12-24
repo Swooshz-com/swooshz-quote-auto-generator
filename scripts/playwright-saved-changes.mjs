@@ -345,13 +345,20 @@ async function pace() {
   same(await dialog(page), "", "staff were told something");
 }
 
-// One quick person types a new size in line after line, then goes back to the Dashboard: every size arrives, no save is
-// refused and the page leaves at once.
+// A few sizes, each typed as the one before it is saved, do not wait for each other. Then one quick person types a new size
+// in line after line and goes back to the Dashboard: every size arrives, no save is refused and the page leaves at once.
 async function sizes() {
   const typed = priceList.slice(0, 34).map((line) => ({ ...line, tag: "Include" }));
   const page = await opened(typed);
   const quoteId = await reopenHere(page, "basis");
-  changes.saves.length = 0;
+  const waited = [];
+  for (const { id } of typed.slice(0, 3)) {
+    await changes.typeSize(page, id, "99");
+    const typedAt = Date.now();
+    await changes.idle(page);
+    waited.push(Date.now() - typedAt);
+  }
+  assert(Math.max(...waited) < 2000, "a size waited for the save before it", waited);
   const started = Date.now();
   for (const [index, { id }] of typed.entries()) {
     const next = Date.now() + 1700;
@@ -418,6 +425,8 @@ async function busy() {
   await page.route("**/api/jobs", async (route) => { await held; await route.continue(); }, { times: 1 });
   await run.tag(page, "carpet", "Include");
   await changes.idle(page);
+  // As after many saves in this minute, so the next one waits a few seconds.
+  await page.evaluate(() => { while (!quoteSavePace.waitMs()) quoteSavePace.sent(); });
   await run.tag(page, "deck", "Include");
   const applied = changes.revise(page, "chair", "Make it 9", { text: "nos. synthetic cafe chair", quantity: 9 });
   await page.waitForFunction(() => Boolean(state.basisChat.busyOwnerId), null, { timeout: 10000 });
