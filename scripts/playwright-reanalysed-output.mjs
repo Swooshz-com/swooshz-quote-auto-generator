@@ -1,14 +1,14 @@
 // A re-analysed quote opened again shows the Output of before the new analysis until its new Confirm (#209 rows 27 and
 // 32). Whatever staff do there, those rows never become the quote's lines again: what they typed goes on the line it was
 // typed for, and what was typed for another item is named in the message. Synthetic data, no paid AI.
-// Run one part: node scripts/playwright-reanalysed-output.mjs typed|decided|copied
+// Run one part: node scripts/playwright-reanalysed-output.mjs typed|decided. "decided" also copies the quote, before it is decided.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
 import { SavedChanges } from "./lib/saved-changes.mjs";
 import fs from "node:fs/promises";
 
-const part = ["decided", "copied"].includes(process.argv[2]) ? process.argv[2] : "typed";
+const part = process.argv[2] === "decided" ? "decided" : "typed";
 const run = new SyntheticQuoteRun("reanalysed-output-" + part);
 const staff = new OutputStaff(run);
 const changes = new SavedChanges(run);
@@ -99,12 +99,48 @@ async function reanalysedQuote() {
   await staff.idle(page);
   const flow = new QuoteFlow(run, page);
   await flow.analyseAgain(cannedDraft(second));
-  for (const { id, late } of second) if (!late) await flow.decideLine(id, "Include");
+  // One tick after another, as staff make them: the page saves them together.
+  for (const { id, late } of second) if (!late) await (await run.basisControl(page, id, '.basis-line-tag-button:is([data-basis-tag="Include"], [data-basis-tag="Custom"])')).click();
+  await staff.idle(page);
   const id = await flow.quoteId();
   await staff.toDashboard(page);
   await page.context().close();
   same(sorted(await savedLines(id)), sorted(NEW_LINES), "the re-analysed quote was not saved with its new lines");
   return id;
+}
+
+// Duplicate, and Save as a new quote, of a quote whose older Output was typed in.
+async function copied(id) {
+  const saved = await fs.readFile(run.recordPath(id), "utf8");
+  const priced = { counter: ["Reception counter with timber top", 3, 500] };
+  const checkCopy = async (on, copyId, stage) => {
+    await checkLines(on, copyId, stage);
+    await run.openPanel(on, "basis");
+    await staff.toOutput(on);
+    await checkOutput(on, stage, wantedRows(priced));
+    await checkExcel(on, stage, wantedRows(priced));
+    await on.context().close();
+  };
+  let page = await openOlderOutput(id);
+  await staff.typeInOutput(page, "counter", "unit_price_override", "500");
+  const copyId = await staff.duplicate(page, id);
+  await run.openDashboardQuote(page, copyId);
+  await checkCopy(page, copyId, "Duplicate");
+  assert(staff.copyNotices.at(-1) === "", "the copy of a quote waiting for Confirm was said to have an Output", staff.copyNotices.at(-1));
+
+  await fs.writeFile(run.recordPath(id), saved);
+  page = await openOlderOutput(id);
+  const other = await openOlderOutput(id);
+  await staff.typeInOutput(other, "cabinet", "quantity", "6");
+  await other.context().close();
+  await staff.typeInOutput(page, "counter", "unit_price_override", "500", { saved: false });
+  await page.locator("#saveAsNewQuoteButton").click({ timeout: 60000 });
+  await page.waitForFunction((source) => document.querySelector("#excelGeneratingTitle")?.innerText.trim() === "Saved as a new quote"
+    && state.quoteSessionId && state.quoteSessionId !== source && !appIsBusy(), id, { timeout: 90000 });
+  await page.locator("#excelGeneratingCloseButton").click();
+  await staff.idle(page);
+  await checkCopy(page, await page.evaluate(() => state.quoteSessionId), "Save as a new quote");
+  await fs.writeFile(run.recordPath(id), saved);
 }
 
 const parts = {
@@ -116,8 +152,9 @@ const parts = {
     }
     await staff.idle(page);
     for (const line of LINES) if (line.remove) await deleteRow(page, line.id);
-    for (const line of LINES) if (line.reference) await referencePrice(page, line.id);
     await checkLines(page, id, "typed in the older Output");
+    for (const line of LINES) if (line.reference) await referencePrice(page, line.id);
+    await checkLines(page, id, "a reference price taken in the older Output");
     page = await changes.inNewTab(page, id, "output");
     await checkLines(page, id, "opened again");
     await run.openPanel(page, "basis");
@@ -131,6 +168,7 @@ const parts = {
   },
 
   async decided(id) {
+    await copied(id);
     // Download Excel sends staff to Quote Basis. The price-later lines are decided there again, one of them twice.
     let page = await openOlderOutput(id);
     await page.locator("#sideDownloadButton").click();
@@ -159,39 +197,6 @@ const parts = {
     await run.openPanel(page, "basis");
     await staff.toOutput(page);
     await checkOutput(page, "typed after Reset Draft", wantedRows({ cabinet: ["nos. synthetic storage cabinet", 8, 21.6], counter: ["Counter, oiled oak", 3, 450] }));
-  },
-
-  // Duplicate, and Save as a new quote, of a quote whose older Output was typed in.
-  async copied(id) {
-    const saved = await fs.readFile(run.recordPath(id), "utf8");
-    const priced = { counter: ["Reception counter with timber top", 3, 500] };
-    const checkCopy = async (on, copyId, stage) => {
-      await checkLines(on, copyId, stage);
-      await run.openPanel(on, "basis");
-      await staff.toOutput(on);
-      await checkOutput(on, stage, wantedRows(priced));
-      await checkExcel(on, stage, wantedRows(priced));
-      await on.context().close();
-    };
-    let page = await openOlderOutput(id);
-    await staff.typeInOutput(page, "counter", "unit_price_override", "500");
-    const copyId = await staff.duplicate(page, id);
-    assert(staff.copyNotices.at(-1) === "", "the copy of a quote waiting for Confirm was said to have an Output", staff.copyNotices.at(-1));
-    await run.openDashboardQuote(page, copyId);
-    await checkCopy(page, copyId, "Duplicate");
-
-    await fs.writeFile(run.recordPath(id), saved);
-    page = await openOlderOutput(id);
-    const other = await openOlderOutput(id);
-    await staff.typeInOutput(other, "cabinet", "quantity", "6");
-    await other.context().close();
-    await staff.typeInOutput(page, "counter", "unit_price_override", "500", { saved: false });
-    await page.locator("#saveAsNewQuoteButton").click({ timeout: 60000 });
-    await page.waitForFunction((source) => document.querySelector("#excelGeneratingTitle")?.innerText.trim() === "Saved as a new quote"
-      && state.quoteSessionId && state.quoteSessionId !== source && !appIsBusy(), id, { timeout: 90000 });
-    await page.locator("#excelGeneratingCloseButton").click();
-    await staff.idle(page);
-    await checkCopy(page, await page.evaluate(() => state.quoteSessionId), "Save as a new quote");
   },
 };
 

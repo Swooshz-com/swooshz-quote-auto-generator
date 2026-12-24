@@ -9,11 +9,8 @@ class ReanalysedOutputBrowserTest(unittest.TestCase):
     def test_what_staff_type_in_the_older_output_goes_on_its_own_line(self):
         run_part(self, 'typed', 'playwright-reanalysed-output.mjs')
 
-    def test_lines_priced_later_are_decided_again_with_their_new_words(self):
+    def test_copies_hold_the_new_lines_and_lines_priced_later_are_decided_again(self):
         run_part(self, 'decided', 'playwright-reanalysed-output.mjs')
-
-    def test_duplicate_and_save_as_a_new_quote_hold_the_new_lines(self):
-        run_part(self, 'copied', 'playwright-reanalysed-output.mjs')
 
 
 if __name__ == '__main__':

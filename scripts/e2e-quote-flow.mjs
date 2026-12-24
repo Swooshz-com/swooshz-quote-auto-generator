@@ -620,6 +620,12 @@ const scenarios = {
       await flow.toDashboard();
       same([await open(operator, othersId)], [NOW_8], "staff's own quote does not say that its reference's tax changed");
 
+      // With the references not read, the quote opens all the same.
+      await flow.page.route("**/api/profiles", (route) => route.fulfill({ status: 502, contentType: "text/html", body: "Bad gateway" }));
+      same(await open(flow, ownId), "", "a quote opened with the pricing references not read says something about them");
+      await flow.checkOutput(finished);
+      await flow.page.unroute("**/api/profiles");
+      await flow.toDashboard();
       same(await open(flow, typedId), "", "a quote whose tax staff typed says that its reference's tax changed");
       await flow.toDashboard();
       same(await open(flow, othersId), "", "another user's quote, opened for reading, says that its reference's tax changed");
