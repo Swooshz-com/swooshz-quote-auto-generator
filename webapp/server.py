@@ -24448,11 +24448,6 @@ def basis_line_wording(
     return unbracketed_catalog_reference_text(name, detail)
 
 
-# The page's two standard services by the words their title and line share (app.js `standardServiceCoreTerms`). The page
-# takes a suggested line that holds all words of one for that service, and leaves the line out.
-STANDARD_SERVICE_CORE_TERMS = (frozenset({"project", "management"}), frozenset({"waste", "disposal"}))
-
-
 class BasisLineWords:
     """The words and unit of one quote's lines that have no listed row, their brackets taken off (`basis_line_wording`).
 
@@ -24496,7 +24491,6 @@ class BasisLineWords:
         listed items staff may pick for it (a line that resembles one gets no price-later offer)."""
         size = normalized_line_text_quantity_parts(text, quantity, unit)
         unit = size["unit"] or infer_unit_prefix(text)
-        terms = {word[:-1] if len(word) > 3 and word.endswith("s") else word for word in re.findall(r"[a-z0-9]+", clean_text(text).lower())}
 
         def listed_items() -> list[Any]:
             line, items = {"text": text, "unit": unit}, list(catalog.values())
@@ -24508,8 +24502,7 @@ class BasisLineWords:
             ]
         asked = json.dumps([text, unit, section.get("id"), section.get("title"), sorted(catalog)], default=str)
         return [
-            is_informational_dimension_text(text), line_has_exclusion_scope(text),
-            any(core <= terms for core in STANDARD_SERVICE_CORE_TERMS), size["quantity"], unit,
+            is_informational_dimension_text(text), line_has_exclusion_scope(text), size["quantity"], unit,
             line_item_needs_quantity_review(section.get("title"), text, quantity, unit),
             self._readings.read("listed items like " + hashlib.sha256(asked.encode()).hexdigest(), listed_items),
         ]

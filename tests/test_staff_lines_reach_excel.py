@@ -1,0 +1,118 @@
+"""Every real item the AI writes reaches a staff quote's page, Output and Excel; what is no item does not (#446).
+
+A canned AI reply goes through the real staff analysis and draft (`tests/quote_steps_support.py`), the page's own code
+(`tests/standard_service_rows_harness.cjs`), the real price step and the real workbook generator. Only the network call
+is replaced. All data is made up.
+"""
+import copy
+import dataclasses
+import io
+import json
+import subprocess
+import unittest
+
+from tests import quote_steps_support as sup
+from tests import test_webapp as existing
+from tests.gateway_test_support import FixtureHttpResponse, responses_envelope
+from tests.test_libreoffice_workbook_values import workbook_cells
+from webapp import quote_steps
+
+s = sup.s
+STANDARD_ROWS = ("standard-project-management-fee", "standard-waste-disposal")
+PLATFORM = ("Synthetic raised platform", 36, "sqm")
+
+
+class StaffLinesReachExcelTest(unittest.TestCase):
+    def setUp(self):
+        self.world = self.enterContext(sup.composed_world())
+        self.workbook = None
+        self.world.fixture.generator.side_effect = self.generator
+
+    def generator(self, command, **kwargs):
+        done = sup.real_generator(command, **kwargs)
+        [path] = sup.Path(command[command.index("--out") + 1]).glob("*.xlsx")
+        self.workbook = path.read_bytes()
+        return done
+
+    def draft(self, lines):
+        """The staff draft of these lines (id: words, quantity, unit), as the server hands it to the page."""
+        lines = {**lines, "platform": PLATFORM}
+        body = {
+            "project": {"booth_width": 6, "booth_depth": 6}, "analysis_findings": [],
+            "quote_basis_sections": [{"id": "graphics", "title": "Graphics", "lines": [
+                {"id": line_id, "tag": "Confirm", "text": text, "confidence_pct": 90, "quantity": quantity, "unit": unit,
+                 "pricing_keyword": None} for line_id, (text, quantity, unit) in lines.items()]}],
+            "line_items": [
+                {"source_basis_line_id": line_id, "section": "Graphics", "description": text, "quantity": quantity, "unit": unit,
+                 "pricing_keyword": "", "price_mode": "Priced", "display_price": None}
+                for line_id, (text, quantity, unit) in lines.items()],
+        }
+
+        def answer(request):
+            return FixtureHttpResponse(responses_envelope(json.loads(request.data)["model"], json.dumps(body)))
+        with sup.real_provider_path(self.world, answer):
+            quote = self.world.create(self.world.staff()).request_id
+            self.world.runner.run_once()
+        record = self.world.request(quote)
+        self.assertEqual(record.state, "awaiting_confirmation")
+        basis = record.json("basis_json")
+        payload = {**self.world.steps._payload(record), **quote_steps.confirmed_basis(basis),
+                   "session_id": quote_steps.deferral_session_id(record)}
+        auth = self.world.fixture.auth
+        rows = s.project_deferred_pricing(copy.deepcopy(payload), copy.deepcopy(payload["line_items"]), auth, offer=True)
+        identity = s.pricing_authority_reference_identity(s.exact_pricing_reference_authority(payload, auth_session=auth))
+        reference = dict(zip(("source", "id", "digest", "currency"), identity, strict=True))
+        return record, payload, {"quote_basis_sections": basis["quote_basis_sections"], "line_items": rows,
+                                 "pricing_analysis_seal": {"reference": reference}}
+
+    def page(self, draft, *steps):
+        """The page's own code: this draft adopted as a new analysis, then these steps."""
+        reference = draft["pricing_analysis_seal"]["reference"]
+        value = {"steps": [{"adopt": draft}, *steps], "raw": True, "reference": {**reference, "digest_sha256": reference["digest"]}}
+        # Popen: the fixture stands in for subprocess.run.
+        process = subprocess.Popen([existing.require_node(self), "tests/standard_service_rows_harness.cjs"], cwd=existing.ROOT,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, error = process.communicate(json.dumps(value).encode(), timeout=60)
+        self.assertEqual(process.returncode, 0, error.decode("utf-8", "replace")[-3000:])
+        return json.loads(out)["steps"]
+
+    def quote(self, lines):
+        """These lines drafted, then ticked by staff as the page shows them, priced and exported: the ids the page shows,
+        what it still asks for once each shown line is ticked, the priced rows by id and the Excel's lines."""
+        record, payload, draft = self.draft(lines)
+        shown = self.page(draft)[0]["shown"]
+        ticked = self.page(draft, *({"tag": {"id": line_id, "tag": "Include"}} for line_id in shown))[-1]
+        payload = {**payload, **ticked["raw"]}
+        price_list = self.world.cores.price_list(payload, self.world.fixture.auth)
+        pricing = self.world.cores.price(payload, self.world.fixture.auth)
+        self.assertIsNone(pricing.blocked)
+        priced = {"line_items": pricing.line_items, "quote_basis_sections": payload["quote_basis_sections"], "price_list": price_list}
+        done = self.world.steps._export(dataclasses.replace(record, priced_json=json.dumps(priced)), ("xlsx",), None)
+        self.assertIsNone(done.error_code)
+        cells = {ref: text for ref, (text, _) in workbook_cells(self.workbook).items()}
+        numbered = [ref[1:] for ref, text in cells.items() if ref[0] == "A" and cells.get("E" + ref[1:]) and text != "Pos."]
+        printed = [tuple(cells.get(column + number) for column in "CBE") for number in numbered]
+        return set(shown), ticked["undecided"], {row["source_basis_line_id"]: row for row in pricing.line_items}, printed
+
+    def test_an_item_that_mentions_a_standard_service_reaches_the_excel(self):
+        # Row 35: the page took each of these for its Project management or Waste disposal row and dropped it unsaid.
+        lines = {"desk": ("Desk for the project management team, white", 3, "nos"),
+                 "bin": ("[ Bin ] - waste disposal, steel", 2, "nos"),
+                 "labour": ("Installation, dismantling and waste disposal", 1, "lot")}
+        service = {"fee": ("[ Project management fee ] - lump sum", 1, "lot"), "waste": ("Disposal of waste at the venue", 1, "lot")}
+        shown, undecided, rows, printed = self.quote({**lines, **service})
+        self.assertEqual(shown, {*lines, "platform", *STANDARD_ROWS})
+        self.assertEqual(undecided, [])
+        self.assertEqual(set(rows), shown)
+        self.assertEqual(printed, [
+            ("Desk for the project management team, white", "3 nos", "Price to be discussed"),
+            ("Bin - waste disposal, steel", "2 nos", "Price to be discussed"),
+            ("Installation, dismantling and waste disposal", "1 lot", "Price to be discussed"),
+            (PLATFORM[0], "36 sqm", "Price to be discussed"),
+            ("Lump sum for project management", "1 nos", "Included"),
+            ("Waste disposal / Recycling at production venue", "1 nos", "Included"),
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()

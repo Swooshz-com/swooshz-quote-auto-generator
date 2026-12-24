@@ -28,8 +28,8 @@ def row(line_id, section, description, keyword, *, quantity=1, unit="nos", price
     return item
 
 
-# An analysis result whose suggestions include the same two services in its own words, plus lines that only
-# share one word with them and must stay.
+# An analysis result whose suggestions include the same two services in no words but the standard rows' own, plus
+# lines that only share one word with them and must stay.
 FIRST_ANALYSIS = {
     "quote_basis_sections": [
         {"id": "structure", "title": "Booth structure", "lines": [
@@ -37,8 +37,8 @@ FIRST_ANALYSIS = {
             line("bin-graphic", "Waste bin graphic panel"),
             line("signage-pm", "Project signage panel"),
         ]},
-        {"id": "pm", "title": "Project management", "lines": [line("pm-line", "Project management and site supervision")]},
-        {"id": "site", "title": "Site services", "lines": [line("cleanup", "Waste disposal and venue clean-up")]},
+        {"id": "pm", "title": "Project management", "lines": [line("pm-line", "Project management fee, lump sum")]},
+        {"id": "site", "title": "Site services", "lines": [line("cleanup", "Waste disposal and recycling at the venue")]},
     ],
     "line_items": [
         row("wall", "Booth structure", "Back wall", "wall"),
@@ -53,6 +53,33 @@ SECOND_ANALYSIS = {
     ],
     "line_items": [row("wall-2", "Booth structure", "Back wall", "wall"), row("disposal", "Services", "Disposal", "waste")],
 }
+
+# Lines that hold every word of a standard service and say something its row does not (#446 row 35): an item, other
+# work, who does it, a word in another script, a larger quantity. Each: id, words, quantity, unit, price.
+MENTIONS_A_SERVICE = (
+    ("desk", "Desk for the project management team, white", 3, "nos", 120),
+    ("bin", "Bin - waste disposal, steel", 2, "nos", 30),
+    ("room", "Project management room", 1, "nos", 900),
+    ("labour", "Installation, dismantling and waste disposal", 1, "lot", 700),
+    ("supervision", "Project management and site supervision", 1, "lot", 400),
+    ("both", "Project management and waste disposal", 1, "lot", 650),
+    ("organiser", "Waste disposal by organiser", 1, "lot", 10),
+    ("venue", "Waste disposal by the venue", 1, "lot", 20),
+    ("other-script", "Project management \u684c\u5b50", 1, "nos", 80),
+    ("days", "Project management", 3, "day", 250),
+)
+MENTIONS_A_SERVICE_ANALYSIS = {
+    "quote_basis_sections": [{"id": "services", "title": "Services", "lines": [
+        line(line_id, text, quantity=quantity, unit=unit) for line_id, text, quantity, unit, _ in MENTIONS_A_SERVICE]}],
+    "line_items": [row(line_id, "Services", text, f"item-{line_id}", quantity=quantity, unit=unit, price=price)
+                   for line_id, text, quantity, unit, price in MENTIONS_A_SERVICE],
+}
+# The same two services, said in the standard rows' own words.
+SERVICE_WORDINGS = (
+    "Project management", "PROJECT-MANAGEMENT FEE", "Project management fees (lump sum)", "Management of the project",
+    "[ Project management fee ] - lump sum", "Waste disposal", "Disposal of waste at the venue", "Waste disposal / Recycling",
+    "Waste disposal \u2013 recycling at production venue",
+)
 
 # Catalogue-priced lines that are not the standard services, in sections whose titles hold both core words.
 TITLED_SECTIONS = {
@@ -127,6 +154,46 @@ class StandardServiceRowsTest(unittest.TestCase):
                 [item["source_basis_line_id"] for item in step["line_items"]], ["wall", PM, WASTE],
             )
             self.assertEqual(step["saved"], {"standardServiceRows": {PM: "Confirm", WASTE: "Confirm"}})
+
+    def test_a_line_that_says_more_than_a_standard_row_stays_with_its_size_and_price(self):
+        # #446 row 35: the page took any line holding a service's words for the service, and left it out unsaid.
+        result = self.run_steps([{"adopt": MENTIONS_A_SERVICE_ANALYSIS}, {"reset": True}, {"adopt": MENTIONS_A_SERVICE_ANALYSIS}])
+        for number, step in enumerate(result["steps"]):
+            with self.subTest(step=("analysis", "Reset Draft", "Re-Analyse")[number]):
+                self.assert_standard_rows(step, "Confirm", "Confirm")
+                lines = [(entry["id"], entry["text"], entry["quantity"], entry["unit"])
+                         for section in step["sections"] for entry in section["lines"]]
+                self.assertEqual(lines[:-2], [entry[:4] for entry in MENTIONS_A_SERVICE])
+                self.assertEqual(set(step["shown"]), {entry[0] for entry in MENTIONS_A_SERVICE} | {PM, WASTE})
+                prices = [(item["source_basis_line_id"], item["variant"], item["price"]) for item in step["line_items"]]
+                self.assertEqual(prices[:-2], [(line_id, "catalog", price) for line_id, _, _, _, price in MENTIONS_A_SERVICE])
+
+    def test_a_line_that_says_only_the_service_is_not_listed_beside_it(self):
+        lines = [line(f"service-{number}", text, unit="lot") for number, text in enumerate(SERVICE_WORDINGS)]
+        lines += [line("no-size", "Waste disposal", quantity=None, unit=None), line("wall", "Back wall", quantity=3, unit="m")]
+        [step] = self.run_steps([{"adopt": {
+            "quote_basis_sections": [{"id": "services", "title": "Services", "lines": lines}],
+            "line_items": [row(entry["id"], "Services", entry["text"], entry["id"]) for entry in lines],
+        }}])["steps"]
+        self.assert_standard_rows(step, "Confirm", "Confirm")
+        self.assertEqual(self.line_ids(step), ["wall", PM, WASTE])
+        self.assertEqual([item["source_basis_line_id"] for item in step["line_items"]], ["wall", PM, WASTE])
+
+    def test_apply_of_a_booth_size_keeps_a_line_staff_reworded_to_mention_a_service(self):
+        analysis = {
+            "quote_basis_sections": [{"id": "rooms", "title": "Rooms", "lines": [line("office", "Site office partition", quantity=4, unit="m")]}],
+            "line_items": [row("office", "Rooms", "Site office partition", "partition", quantity=4, unit="m", price=55)],
+        }
+        words = "Office partition for project management"
+        reworded, applied = self.run_steps([
+            {"adopt": analysis}, {"reword": {"id": "office", "text": words}},
+            {"apply_size": {**analysis, "project": {"booth_width": 6, "booth_depth": 6}}},
+        ])["steps"][1:]
+        for step in (reworded, applied):
+            [office] = [entry for section in step["sections"] for entry in section["lines"] if entry["id"] == "office"]
+            self.assertEqual((office["text"], office["quantity"], office["unit"]), (words, 4, "m"))
+        self.assertEqual(self.line_ids(applied), ["office", PM, WASTE])
+        self.assertIn("office", [item["source_basis_line_id"] for item in applied["line_items"]])
 
     def test_unrelated_priced_lines_stay_whatever_their_section_title_says(self):
         # Only a line's own words can make it the same service as a standard row. A section title such as

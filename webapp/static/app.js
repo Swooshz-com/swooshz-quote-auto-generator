@@ -9962,19 +9962,26 @@ function standardServiceDecisionsForSave() {
 }
 
 // The words a standard row's section title and line share ("project management", "waste disposal").
-// A suggested line whose own words contain all of them offers the same service. The section title is not
-// used: every unrelated line under a title such as "Project Management" would match and lose its price.
 function standardServiceCoreTerms(row) {
   const lineTerms = new Set(sectionTitleKey(row.text).split(" ").filter(Boolean));
   return sectionTitleKey(row.title).split(" ").filter((term) => term && lineTerms.has(term));
 }
 
+// A suggested line is the standard service only when it says nothing the standard row does not: it has all the words
+// above, no word the row's title and line lack, and no larger quantity. Any other word (an item, other work, who does
+// it) keeps the line for staff to decide, as a line left out here is named nowhere (#446). The line's section title is
+// not used: every unrelated line under a title such as "Project Management" would match and lose its price.
 function standardServiceDuplicate(line = {}) {
   if (basisLineIsInformationalDimension(line)) return false;
-  const terms = new Set(sectionTitleKey(line.text || "").split(" ").filter(Boolean));
+  const text = String(line.text || "");
+  // sectionTitleKey leaves these out: letters of another script, and "by", which says who does the work.
+  if (/\p{L}/u.test(text.replace(/[a-z]/gi, "")) || /\bby\b/i.test(text)) return false;
+  const terms = new Set(sectionTitleKey(text).split(" ").filter(Boolean));
   return STANDARD_SERVICE_ROWS.some((row) => {
     const core = standardServiceCoreTerms(row);
-    return core.length > 0 && core.every((term) => terms.has(term));
+    const said = new Set(sectionTitleKey(`${row.title} ${row.text}`).split(" "));
+    return core.length > 0 && core.every((term) => terms.has(term)) && [...terms].every((term) => said.has(term))
+      && !(numberOrNull(line.quantity) > row.quantity);
   });
 }
 
