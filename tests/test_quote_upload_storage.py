@@ -130,7 +130,7 @@ class UploadCases:
                                            dialect=self.dialect, events=self.events)
         self.provider_calls, self.step_payloads = [], []
 
-        def analysis(payload, _session, *, before_analysis, raise_provider_unavailable):
+        def analysis(payload, _session, *, before_analysis, raise_provider_unavailable, for_api_quote):
             # One provider send through the job's bound spend operation, as the real gateway makes it.
             self.step_payloads.append(payload)
             before_analysis()
