@@ -353,6 +353,18 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   `npm ci`, the Python requirements, Playwright Chromium, the PostgreSQL 17
   assertion). Each has its own service container, so database tests stay one at
   a time inside a job and never share a database server.
+  - The service image is the official PostgreSQL 17 image from Amazon's public
+    registry, `public.ecr.aws/docker/library/postgres:17`. It came from Docker Hub
+    until 24 Dec 2026, when Docker Hub refused the download twice in one morning
+    and the jobs stopped at "Initialize containers" before any test. On that day
+    both registries, and Google's `mirror.gcr.io`, served the same digest. Amazon's
+    was chosen because it keeps its own copy; Google's page promises no image
+    stays cached and fetches a missing one from Docker Hub.
+  - Amazon's published limits without an account: 1 image pull a second and 500 GB
+    a month, limited by source address. A run starts the image once per work job,
+    each on its own runner.
+  - `tests/test_ci_coverage_matrix.py` refuses a job image that names no registry,
+    or names Docker Hub, in any workflow.
   - `Validate app: checks and browser smokes` (`validate-checks`): `pip-audit`,
     JavaScript and Python syntax, the three guards, the runtime privilege
     contract, then five browser smokes. When a step fails (not on cancel),
@@ -408,13 +420,16 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     skipped count once), each file ran only tests whose class it defines (a
     TestCase class one test file imports from another would run again there
     under another module name, with ids that differ only in that name), no test
-    failed, every file ran at least one test, and each file and leg stayed within
-    its time budget. The summary lists the leg times, the slowest files and every
+    failed, every file ran at least one test, each file and leg stayed within
+    its time budget, and no file took more than twice its recorded time plus 30 s.
+    The summary lists the leg times, the slowest files and every
     skipped test.
   - Time budgets: `tests/test-times.json` holds each file's slowest measured
     seconds over recent runs (Refresh the times in `docs/testing-plan.md`),
     a 900-second test-time budget per leg and a 300-second budget per file,
-    raised for a named file only with a recorded reason. `.github/ci-checkup.json`
+    raised for a named file only with a recorded reason. A file far over its
+    recorded time fails the check, which names that file and the times file: a
+    stale time puts a leg near its limit unseen. `.github/ci-checkup.json`
     sets a 20-minute job budget for the CI check-up.
 - `ci.yml` has a concurrency group per pull request (each push to `main` gets
   its own). A new push to a pull request (or reopening

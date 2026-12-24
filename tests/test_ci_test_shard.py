@@ -166,11 +166,26 @@ class GateTest(unittest.TestCase):
 
     def test_time_budgets_fail_slow_files_and_legs(self):
         slow = reports(FILES, seconds={"tests/test_a.py": 50.0})
+        measured = {"tests/test_a.py": 50.0}
         self.assertTrue(any("over its 40 s budget" in p for p in self.check(slow)))
-        raised = times(file_budgets={"tests/test_a.py": {"seconds": 60, "reason": "measured on the slow runner"}})
+        raised = times(file_budgets={"tests/test_a.py": {"seconds": 60, "reason": "measured on the slow runner"}},
+                       seconds=measured)
         self.assertEqual(self.check(slow, budgets=raised), [])
         heavy = reports(FILES, seconds={path: 39.0 for path in FILES})
         self.assertTrue(any("leg budget" in p for p in self.check(heavy, budgets=times(leg_budget_seconds=70))))
+
+    def test_a_file_far_over_its_recorded_time_fails(self):
+        """The legs are dealt by the recorded times, so a stale one puts a leg near its limit unseen."""
+        recorded = times(file_budget_seconds=90, leg_budget_seconds=200, seconds={"tests/test_a.py": 4.0})
+        for path, seconds, limit in (("tests/test_a.py", 38.0, None), ("tests/test_a.py", 39.0, "4 s"),
+                                     ("tests/test_b.py", 30.0, None), ("tests/test_b.py", 31.0, "no time")):
+            with self.subTest(path=path, seconds=seconds):
+                problems = self.check(reports(FILES, seconds={path: seconds}), budgets=recorded)
+                if limit is None:
+                    self.assertEqual(problems, [])
+                    continue
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f"{path} took {seconds:.0f} s, but tests/test-times.json records {limit}", problems[0])
 
     def test_wrong_leg_count_fails(self):
         problems = self.check(reports(FILES), legs=3)

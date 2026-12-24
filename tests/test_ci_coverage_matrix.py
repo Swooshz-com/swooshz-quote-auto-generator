@@ -90,6 +90,14 @@ FLOW_LEGS = 2
 FLOW_MATRIX = '        shard: [1, 2]\n'
 # Everything a quote flow leg does besides its suites: about 100 s, and 200 s when the package server is slow.
 FLOW_SETUP_SECONDS = 200
+# Every browser step waits for this step to pass, so it must run in every leg, with no condition of its own.
+PRIVILEGE_STEP = ('      - name: Validate runtime privilege contract\n'
+                  '        id: runtime_prerequisites\n'
+                  '        run: python scripts/validate_runtime_privilege_contract.py\n')
+# The official PostgreSQL image from Amazon's public registry, which keeps its own copy of it.
+DATABASE_IMAGE = 'public.ecr.aws/docker/library/postgres:17'
+# registry/name, then a tag, a digest or both; a registry has a dot or a port, as Docker itself tells them apart.
+IMAGE = re.compile(r'((?:[\w-]+(?:\.[\w-]+)+|[\w-]+(?=:\d))(?::\d+)?)/[\w./-]+(?::[\w.-]+)?(?:@sha256:[0-9a-f]{64})?')
 COMMON_STEPS = (
     'Check out repository', 'Set up Python', 'Set up Node.js', "Drop the runner's Microsoft apt source",
     'Name the system package cache', 'Restore fetched system packages', 'Provision hosted LibreOffice and fonts',
@@ -158,6 +166,30 @@ def unpinned(text):
     return '\n'.join(lines) + '\n'
 
 
+def check_job_images(workflow):
+    """Every image a job or service starts names its registry, and not Docker Hub.
+
+    Docker Hub is where an image named without a registry comes from. Any image line this
+    reader does not fully understand (an expression, a block or flow value) is refused.
+    """
+    for line in workflow.splitlines():
+        if line.lstrip().startswith('#'):
+            continue
+        found = re.search(r"""(?<![\w-])["']?(image|container)["']?\s*:(?=\s|$)(.*)""", line)
+        if found:
+            value = found.group(2)
+        elif 'docker://' in line:
+            value = line.split('docker://')[1]
+        else:
+            continue
+        value = re.sub(r'\s#.*$', '', value).strip().strip('"\'')
+        if found and found.group(1) == 'container' and not value:
+            continue  # A mapping: its own image line follows.
+        named = IMAGE.fullmatch(value)
+        if not named or re.search(r'(?:^|\.)docker\.(?:io|com)$', named.group(1), re.I):
+            raise ValueError(f'A job image must name its registry, and not Docker Hub: {line.strip()[:80]}')
+
+
 def job_parts(job):
     if job.count('    steps:\n') != 1:
         raise ValueError('Expected one steps list per job')
@@ -221,6 +253,7 @@ def check_scenario_legs(names, legs):
 def validate_commands(document, workflow, package, pinned=None):
     """Reject unsupported test-step syntax rather than guessing shell meaning."""
     header, jobs = split_workflow(workflow)
+    check_job_images(workflow)
     for name in FAMILY + WAITERS + (CLICK_BUDGET_TEST,):
         if name not in jobs:
             raise ValueError(f'Missing job: {name}')
@@ -311,6 +344,8 @@ def validate_commands(document, workflow, package, pinned=None):
                 owners = [other for other, block in blocks.items() if prerequisite in block]
                 if len(owners) != 1 or order.index(owners[0]) > order.index(step):
                     raise ValueError('Browser prerequisite must run once, before the browser suite')
+                if blocks[owners[0]] != PRIVILEGE_STEP:
+                    raise ValueError('The step every browser step waits for must check the privileges, with no condition')
                 expected += f'        if: {STEP_CONDITIONS[condition]}\n'
             elif condition != 'none':
                 raise ValueError('Unknown step condition')
@@ -531,6 +566,14 @@ class CoverageMatrixTests(unittest.TestCase):
             (f'-- --shard ${{{{ matrix.shard }}}} --of {FLOW_LEGS}\n', '-- --only full-flow\n'),
             (f'if: {FIRST_LEG}', f'if: {PREREQUISITES}'),
             (f'if: {FIRST_LEG}', f'if: {FIRST_LEG.replace("== 1", "== 3")}'),
+            # The browser steps run only after the privilege step passed: a condition on it, or another command under
+            # its id, would leave a leg with nothing to run and a green result.
+            (PRIVILEGE_STEP, PRIVILEGE_STEP.replace('        run:', '        if: matrix.shard == 1\n        run:')),
+            (PRIVILEGE_STEP, PRIVILEGE_STEP.replace('        run:', '        if: ${{ !cancelled() }}\n        run:')),
+            (PRIVILEGE_STEP, PRIVILEGE_STEP.replace('scripts/validate_runtime_privilege_contract.py', '--version')),
+            # A test database from Docker Hub, named without a registry or in full.
+            (f'        image: {DATABASE_IMAGE}\n', '        image: postgres:17\n'),
+            (f'        image: {DATABASE_IMAGE}\n', '        image: docker.io/library/postgres:17\n'),
             # The quote flow job's own upload: missing, under the checks job's name, or under one name for both legs.
             ('\n' + DIAGNOSTICS['validate-flows'].replace('<pinned>', 'cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2'), ''),
             ('          name: browser-flow-diagnostics-${{ matrix.shard }}\n', '          name: browser-smoke-diagnostics\n'),
@@ -544,6 +587,28 @@ class CoverageMatrixTests(unittest.TestCase):
                     header, jobs = split_workflow(changed)
                     pinned = header + '\njobs:\n' + '\n'.join(jobs[name] for name in FAMILY)
                     validate_commands(self.document, changed, self.package, pinned=pinned)
+
+    def test_every_job_image_names_its_registry_and_not_docker_hub(self):
+        """Docker Hub refused the test database's download twice in one morning, before any test ran."""
+        for path in sorted((ROOT / '.github/workflows').glob('*.y*ml')):
+            with self.subTest(workflow=path.name):
+                check_job_images(path.read_text(encoding='utf-8'))
+        for line in ('    container: ghcr.io/owner/tool:1', '    container:', '        image: localhost:5000/tool:1',
+                     '        image: "public.ecr.aws/docker/library/postgres:17"  # PostgreSQL 17',
+                     f'        image: ghcr.io/owner/tool@sha256:{"0" * 64}', '        # image: postgres:17',
+                     '        uses: docker://ghcr.io/owner/tool:1', '      - name: Build helper image'):
+            with self.subTest(accepted=line):
+                check_job_images(line + '\n')
+        for line in ('        image: postgres:17', '        image: "postgres:17"', '        image: library/postgres:17',
+                     '        image: docker.io/library/postgres:17', '        image: index.docker.io/library/postgres:17',
+                     '        image: registry-1.docker.io/library/postgres:17', '        image: DOCKER.IO/library/postgres:17',
+                     '        image: registry.hub.docker.com/library/postgres:17',
+                     '        image: ${{ matrix.image }}', '        image: ghcr.io/${{ matrix.image }}', '        image:',
+                     '        image: >-', '        "image": postgres:17', '        image : postgres:17',
+                     '    container: node:22', '    container: {image: node:22}', '      postgres: {image: ghcr.io/owner/tool:1}',
+                     '        uses: docker://alpine:3', '      - uses: "docker://alpine:3"'):
+            with self.subTest(refused=line), self.assertRaisesRegex(ValueError, 'registry'):
+                check_job_images(line + '\n')
 
     def test_no_validate_app_job_or_step_keeps_running_when_cancelled(self):
         """A new push cancels the older run: no Validate app job or step may use always()."""
@@ -639,6 +704,18 @@ class CoverageMatrixTests(unittest.TestCase):
         for broken in ([names[1:]], [names, names[:1]], [names, []], [names[:-1], ['unknown']]):
             with self.subTest(legs=broken), self.assertRaises(ValueError):
                 check_scenario_legs(names, broken)
+        # Leg 1 also runs the suites that are not split: each is counted by name with its measured seconds, once.
+        others = legs[0]['otherSuites']
+        declared = [row[2] for row in table(self.document, 'ci', ('Job', 'Step', 'Command', 'Scope', 'Condition'), key=2)
+                    if row[4] == 'prerequisites, leg 1 only']
+        self.assertEqual(sorted(f'npm run {name}' for name in others), sorted(declared))
+        self.assertTrue(all(seconds > 0 for seconds in others.values()), others)
+        self.assertFalse([leg for leg in legs[1:] if 'otherSuites' in leg])
+        whole = self.listed('--shard', '1', '--of', '1')
+        self.assertEqual(sum(leg['seconds'] for leg in legs), whole['seconds'])
+        scenario_seconds = re.findall(r'^    seconds: (\d+),', source, re.M)
+        self.assertEqual(len(scenario_seconds), len(names))
+        self.assertEqual(whole['seconds'], sum(map(int, scenario_seconds)) + sum(others.values()))
         budget = json.loads((ROOT / '.github/ci-checkup.json').read_text(encoding='utf-8'))['budgets']['unsharded_test_job_seconds']
         for leg in legs:
             self.assertLessEqual(leg['seconds'] + FLOW_SETUP_SECONDS, budget,
