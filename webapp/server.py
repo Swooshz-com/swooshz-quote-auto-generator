@@ -5355,14 +5355,19 @@ def words_around_catalog_name(reference: str, detail: str) -> str:
 def catalog_usage_detail(reference: str, detail: str, keeps_match: Callable[[str], bool] | None = None) -> str:
     """The words of detail that are not the catalogue name reference, shown after it. They are read again as evidence for
     the match, which keeps_match judges. Words found around a name behind a size are kept only where they keep the match
-    the name alone makes. Where words cut after the name refuse it, the name stays in them: a refused line still says
-    what it is."""
+    the name alone makes, or else the whole detail where that keeps it. Where words cut after the name refuse it, the name
+    stays in them: a refused line still says what it is."""
     words, cut = catalog_words_beside_name(reference, detail)
     if not cut or not keeps_match or not words:
         return "" if cut == "around" and not keeps_match else words
-    if keeps_match(f"[ {clean_customer_quote_line_text(reference)} ] - {sentence_case_usage_detail(words)}"):
+    whole = clean_customer_quote_line_text(detail)
+
+    def keeps(shown: str) -> bool:
+        return keeps_match(f"[ {clean_customer_quote_line_text(reference)} ] - {sentence_case_usage_detail(shown)}")
+
+    if keeps(words):
         return words
-    return "" if cut == "around" else clean_customer_quote_line_text(detail)
+    return "" if cut == "around" and not keeps(whole) else whole
 
 
 def catalog_words_beside_name(reference: str, detail: str) -> tuple[str, str]:
@@ -28444,7 +28449,9 @@ def rescaled_footprint_text(
     # in brackets. (A line whose words refuse its item's match is another matter: catalog_usage_detail decides there.)
     own = own_catalog_name_pattern(names) if size_led else ""
     between = re.match(rf"({re.escape(format_dimension(new_area))} sqm)(\W.*?)(?<!\w){own}", said, re.IGNORECASE) if own else None
-    if between and re.search(r"\w", between.group(2)) and states_only_a_size(f"{between.group(1)}{between.group(2)}"):
+    if (between and re.search(r"\w", between.group(2)) and states_only_a_size(f"{between.group(1)}{between.group(2)}")
+            # The new size said again right after it does what the brackets are for.
+            and not re.match(rf"\W*(?:{re.escape(format_dimension(new_area))} sqm|{re.escape(new_size)})(?!\w)", between.group(2), re.IGNORECASE)):
         said = f"({between.group(1)}){said[between.end(1):]}"
     return said
 
@@ -28456,7 +28463,7 @@ def rescaled_footprint_text(
 COUNT_MARKS = r"[\s:;,\-.]*"
 HYPHENATED = r"[-\u2010\u2011]\w"
 JOINER_WORDS = rf"(?:x|by|for|and|or|at|in|on|is|to|per|with|plus|over)\b(?!{HYPHENATED})"
-SHORT_WITH = rf"w/(?!\s*{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT})(?=\s+[\w(]|[a-z]{{2}})"  # "w/ underlay", not "w/o", "W/D" or "W/72 sqm".
+SHORT_WITH = rf"w/(?!\s*{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT})(?=\s+[\w(]|[a-z]{{2}}|[\d(])"  # "w/ underlay", "w/2 layers", not "w/o", "W/D" or "W/72 sqm".
 SIZE_JOINERS = rf"(?:\s*(?:(?:(?!{SIGN_OF_A_NUMBER})[^\w\s(\[{{)\]}}\"'\u201c\u2018])+|{JOINER_WORDS}|{SHORT_WITH}))+\s*"
 # Joiners that only part two wordings of one size ("8m x 9m / 72 sqm"), or a size from its line ("8m x 9m \u2013 carpet").
 REPEATED_SIZE_JOINERS = r"(?:[\s:;,\-.=/|@*\u00d7\u2012-\u2015\u2212]|x\b|by\b)+"
@@ -28540,13 +28547,17 @@ def named_booth_side(text: str) -> tuple[str, str, str]:
 
 
 # Which letter or word beside a size is the size's own, and so goes when Apply writes another size over it. The readers above
-# take every letter that can name a side, so they find the size however it is written. Apply gives a letter back that stands
-# apart from its number, unless both sides have a name, when it belongs to the words beside it:
-# - after the size, a word follows it ("8m x 9m L shaped") or a mark ties it to one ("w/ underlay", "d/s tape", "W/D"). It is
-#   the size's where its phrase ends, or where a joiner, another measure, another lone letter or the row's own item name
-#   follows ("8m x 9m D, oak", "8m x 9m D L-shaped");
-# - in front, a word stands before it ("Zone W 8m x 9m"). It is the size's where it opens its phrase, or where the word
-#   before it is a number or code, or only joins or introduces a size ("Hall A1 W 8m x 9m", "Booth size W 8m x 9m").
+# take every letter that can name a side, so they find the size however it is written. Apply gives back each letter that
+# belongs to the words beside it, and one test comes first: a side's name is a token of its own. Nothing touches it but a
+# space, a bracket, the comma, colon or dash that parts it from the next words, "x" and a third measure, or the area said again
+# ("9m D/72 sqm"). Any other mark ties it to its word ("W/D", "d/s tape", "w/ underlay", "D.I.Y.", "R&D 8m x 9m", "#D"), and so
+# do "and", "&", "+" or "/" between two lone letters ("L and R", "R & D") and "shaped" ("L shaped"). A name that passes, and
+# stands apart from its number, is
+# - after the size, a word's where a word follows it, unless both sides have a name. It is the size's where its phrase ends, or
+#   where a joiner, another measure, another lone letter or the row's own item name follows ("8m x 9m D, oak", "8m x 9m D
+#   L-shaped");
+# - in front, a word's where a word stands before it ("Zone W 8m x 9m"). It is the size's where it opens its phrase, or where
+#   the word before it is a number or code, or only joins or introduces a size ("Hall A1 W 8m x 9m", "Booth size W 8m x 9m").
 # "[word] W 8m x 9m" and "8m x 9m D [word]" can each mean a side too; the words cannot tell, and there the letter stays.
 BOOTH_SIDE_WORD = r"(?:wide|width|deep|depth|long|length)\b"
 BOOTH_SIDE_BEFORE = r"(?:width|depth|length|[wdl])(?:\s*[:=])?\s*"
@@ -28554,8 +28565,13 @@ BOOTH_SIZE_PARTS_RE = re.compile(
     rf"(?P<lead>{BOOTH_SIDE_BEFORE})?{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT}|\s*m(?=[wdl]))?"
     rf"(?P<first>[\s(\[{{]*(?:[wdl](?=x)|{BOOTH_SIDE_NAME})?[\s)\]}}]*){BOOTH_SIZE_TIMES}\s*(?P<second>{BOOTH_SIDE_BEFORE})?"
     rf"{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT}|\s*m(?=[wdl]))?(?P<tail>.*)", re.IGNORECASE | re.DOTALL)
-TIED_SIDE_RE = re.compile(rf"{BOOTH_SIDE_NAME}{HYPHENATED}|w/\s+(?!{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT})[\w(]|[wdl]/[a-z]\b", re.IGNORECASE)
-TIED_LETTER_RE = re.compile(rf"{SHORT_WITH}|[wdl]\s*[&+]\s*[wdl]\b", re.IGNORECASE)
+OWN_TOKEN_END = (rf"(?=$|[\s()\[\]{{}},;:\u2012-\u2015\u2212]|[.!?](?:\s|$)|[*\u00d7]\s*\d|[/@|=]\s*{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT})"
+                 r"(?!\s+shaped?\b)")
+OWN_TOKEN_RE = re.compile(rf"[wdl](?=x\s*\d)|{BOOTH_SIDE_NAME}{OWN_TOKEN_END}", re.IGNORECASE)
+PAIRED_LETTER_RE = re.compile(rf"[wdl]\s*(?:[&+/]|and\b)\s*(?!a\s+\w)[a-z]\b{OWN_TOKEN_END}", re.IGNORECASE)
+# A letter in front of a size that is tied to its word by a mark ("R&D", "Hall-D", "#D") or to another lone letter ("R & D"), not "w/ W".
+TIED_BEFORE_RE = re.compile(
+    r"(?:\w[^\w\s()\[\]{},;:=*\u00d7\u2012-\u2015\u2212]+|#|(?<!\w)(?!w/\s)[a-z]\s*(?:[&+/x\u00d7]|and|by)\s*)$", re.IGNORECASE)
 AFTER_A_SIDE_LETTER_RE = re.compile(
     rf"\s*(?:[^\w\s]|x?\s*\d|(?:[a-z]|height|high)\b|of\b|{JOINER_WORDS}|{SHORT_WITH}|{BOOTH_AREA_UNIT}|$)", re.IGNORECASE)
 SIDE_WORD_BEFORE_A_COUNT_RE = re.compile(rf"\s+{BOOTH_SIDE_WORD}(?=\s*(?:x\s*\d|{SHORT_WITH}))", re.IGNORECASE)
@@ -28573,25 +28589,36 @@ def booth_size_own_span(value: str, start: int, end: int) -> tuple[int, int]:
         return name.group().lower() if name else ""
 
     lead, tail = parts["lead"] or "", parts["tail"]
+    letter_before = re.fullmatch(r"[wdl](?:\s*[:=]\s*|\s+)", lead, re.IGNORECASE)
+    # Where the second side has its name in front too ("W 8m x D 9m"), the first letter is a side's whatever stands before it.
+    tied = bool(letter_before and not parts["second"] and TIED_BEFORE_RE.search(value[:start]))
     first, both_after = side(parts["first"]), re.search(BOOTH_SIDE_NAMES, tail, re.IGNORECASE)
     if re.fullmatch(rf"\s+{BOOTH_SIDE_NAME}", tail, re.IGNORECASE):
         at = end - len(tail.lstrip())
-        named = (first or side(lead)) not in ("", side(tail))
+        named = (first or not tied and side(lead) or "") not in ("", side(tail))
         lone = len(tail.strip()) == 1
-        if TIED_SIDE_RE.match(value, at) or lone and not named and (
-                TIED_LETTER_RE.match(value, at) or not AFTER_A_SIDE_LETTER_RE.match(value, end)):
+        if not OWN_TOKEN_RE.match(value, at) or (lone or tied) and not named and (
+                PAIRED_LETTER_RE.match(value, at) or not AFTER_A_SIDE_LETTER_RE.match(value, end)):
             end, tail = parts.start("tail"), ""
+    pair = re.fullmatch(rf"\s*(?:[wdl]|{BOOTH_SIDE_NAME})(\s*)[x\u00d7]\s*({BOOTH_SIDE_NAME})", tail, re.IGNORECASE)
+    if pair and not OWN_TOKEN_RE.match(value, parts.start("tail") + pair.start(2)):
+        # "8m x 9m W x L shaped ramp" keeps "x L"; in "8m x 9m WxL shaped ramp" the two letters are one word.
+        tail, both_after = tail[:pair.start(1)] if pair.group(1) else "", None
+        end = parts.start("tail") + len(tail)
     if not tail:
         word = SIDE_WORD_BEFORE_A_COUNT_RE.match(value, end)
         end = word.end() if word else end
-    if re.fullmatch(r"[wdl]\s+", lead, re.IGNORECASE):
-        before = re.search(r"(\w+)(?:\s+|[-\u2010\u2011])$", value[:start])
-        if not before or before.group(1).lower() in BOOTH_SIZE_WORDS or INTRODUCES_A_SIZE_RE.fullmatch(before.group(1)):
+    if letter_before:
+        before = re.search(r"(\w+)\s+$", value[:start])
+        if not tied and (not lead[1:].isspace() or not before or before.group(1).lower() in BOOTH_SIZE_WORDS
+                         or INTRODUCES_A_SIZE_RE.fullmatch(before.group(1))):
             return start, end
-        # "Type D 8m x 9m W x D": the names after the size say the letter in front again, so it is no side's.
-        again = re.compile(rf"\s*[x\u00d7]\s*{lead.strip()}\b(?!{HYPHENATED})", re.IGNORECASE).match(value, end) if side(tail) else None
+        # "Type D 8m x 9m W x D", "R&D: 8m x 9m W x D": both sides have their names after the size, so the letter in front is no side's.
+        again = re.compile(rf"\s*[x\u00d7]\s*{'[wdl]' if tied else lead[0]}\b{OWN_TOKEN_END}", re.IGNORECASE).match(value, end) if side(tail) else None
+        if tied and not (first or pair or again) and re.fullmatch(r"\s+[wdl]", tail, re.IGNORECASE) and side(tail) != side(lead):
+            return start, end  # "Area A / W 8m x 9m D": both sides have their names.
         end = again.end() if again else end
-        if first or both_after or again or not parts["second"] and side(tail) in ("", side(lead)):
+        if tied or first or both_after or again or not parts["second"] and side(tail) in ("", side(lead)):
             start = parts.end("lead")
     return start, end
 
@@ -28670,14 +28697,15 @@ def booth_size_said_once(text: str, size: str, area: float) -> str:
 
 
 def own_catalog_name_pattern(names: tuple[str, ...]) -> str:
-    """One of the row's catalogue names in its text, with or without the unit it starts with; "" for no names."""
+    """One of the row's catalogue names in its text, with or without the unit it starts with; "" for no names. A unit
+    right after a number ("72 sqm synthetic carpet tile") is that number's."""
     own = []
     for name in names:
         key = comparable_catalog_description_key_without_leading_unit(name)
         unit = comparable_catalog_description_key(name).removesuffix(key).split()
         if key:
             leading = "".join(rf"{re.escape(word)}\W+" for word in unit)
-            own.append((f"(?:{leading})?" if leading else "") + r"\W+".join(map(re.escape, key.split())))
+            own.append((rf"(?:(?<!\d)(?<!\d\s){leading})?" if leading else "") + r"\W+".join(map(re.escape, key.split())))
     return rf"(?:{'|'.join(own)})s?(?!\w)" if own else ""
 
 
@@ -28809,6 +28837,20 @@ def staff_footprint_rescale(
             for key in ("text", "description") if key in row
         }
 
+    evidence = CatalogEvidence(list((catalog_lookup or {}).values()))
+
+    def refused_words(item: dict[str, Any], drafted: dict[str, Any], resized: dict[str, Any]) -> str:
+        """The resized words of a line whose drafted words refuse item, where the new size alone would match it: "96 sqm" in
+        front of a name that starts with "sqm" completes that name, and the line would show it without the words."""
+        keeps, name = keeps_catalog_match(item, evidence), catalog_reference_values(item)[0]
+
+        def read(line: dict[str, Any], quantity: Any) -> tuple[str, bool]:
+            words = normalized_line_text_quantity_parts(line.get("text") or line.get("description"), quantity, "sqm")["text"]
+            return words, keeps(display_description_from_catalog_reference(name, words, keeps))
+
+        words, matched = read(resized, staff_quantity)
+        return words if matched and not keeps(words) and not read(drafted, ai_area)[1] else ""
+
     def resize(row: Any) -> bool:
         if not isinstance(row, dict) or canonical_pricing_authority_unit(row.get("unit")) != "sqm":
             return False
@@ -28828,14 +28870,17 @@ def staff_footprint_rescale(
     resized_line_ids: list[str] = []
     line_resized: dict[str, bool] = {}
     unsized_lines: dict[str, dict[str, Any]] = {}
+    resized_lines: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}  # As drafted, and resized.
     for section in result.get("quote_basis_sections") or []:
         for line in (section.get("lines") or []) if isinstance(section, dict) else []:
             line_id = safe_resource_id(line.get("id"), "") if isinstance(line, dict) else ""
+            drafted = dict(line) if isinstance(line, dict) else {}
             changed = resize(line)
             if not line_id:
                 continue
             if changed:
                 resized_line_ids.append(line_id)
+                resized_lines[line_id] = drafted, line
             if not changed and parse_float_or_none(line.get("quantity")) is None:
                 unsized_lines[line_id] = line  # The draft fills it from its row, so it follows the row.
             else:
@@ -28855,11 +28900,21 @@ def staff_footprint_rescale(
             continue
         if line:
             del unsized_lines[line_id]
+            resized_lines[line_id] = dict(line), line
             line.update(line_texts)
             resized_line_ids.append(line_id)
         elif line_id and line_id not in line_resized:
             # The reply has no basis line for this row, so the draft builds one from it: that line is resized too.
             resized_line_ids.append(line_id)
+    for row in result.get("line_items") or []:
+        drafted, line = resized_lines.get(safe_resource_id(row.get("source_basis_line_id"), "") if isinstance(row, dict) else "", ({}, {}))
+        item = (catalog_lookup or {}).get(clean_text(line.get("pricing_keyword")) or clean_text(row.get("pricing_keyword"))) if line else None
+        # A row whose own words refuse the item already keeps the line unmatched.
+        words = refused_words(item, drafted, line) if item and keeps_catalog_match(item, evidence)(clean_text(row.get("description"))) else ""
+        if words:
+            # The row says the refusing words itself, so the draft refuses it as before, in its item's section and order.
+            row.update({"description": words, "section": item.get("section") or row.get("section")},
+                       **{key: item[key] for key in ("category_order", "item_order") if item.get(key) is not None})
     return result, {
         "ai_area_sqm": round(ai_area, 2),
         "staff_area_sqm": staff_area,
