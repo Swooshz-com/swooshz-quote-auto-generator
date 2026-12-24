@@ -3,16 +3,14 @@
 // these pages passes the guard, so a wrong step can fail but cannot reach another person's item.
 import fs from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { AI_DRAFT_RESERVE_USD, AI_PRICING_ENRICHMENT_USD } from "./ai-budget.mjs";
 import { pdfFontNames, unexpectedPdfFonts, validatePdf } from "./artifact-checks.mjs";
+import { showDrawnBooth } from "./drawn-booth.mjs";
 import { must, SAVE_MS } from "./live-run-page.mjs";
 import { syntheticPdf } from "./synthetic-quote-run.mjs";
 
 // A line that could not be run, with the reason a person reads. Never counted as a pass.
 export class NotRun extends Error {}
-
-const boothDrawing = fileURLToPath(new URL("./live-run-booth.svg", import.meta.url));
 
 // The made-up price list: section, description, unit, cost, markup, remarks.
 export const PRICES = [["Flooring", "TEST needle punch carpet", "sqm", 10, 2, "carpet floor"], ["Flooring", "TEST raised platform", "sqm", 20, 2, "platform"],
@@ -46,8 +44,7 @@ export class StepKit {
   async files(app) {
     if (this.drawn) return this.drawn;
     const page = await app.window.context.newPage();
-    await page.setViewportSize({ width: 1600, height: 1120 });
-    await page.setContent(`<body style="margin:0">${await fs.readFile(boothDrawing, "utf8")}</body>`);
+    await showDrawnBooth(page);
     const webp = await page.evaluate(() => {
       const canvas = Object.assign(document.createElement("canvas"), { width: 400, height: 300 });
       canvas.getContext("2d").fillRect(0, 0, 400, 300);
