@@ -333,6 +333,8 @@ const state = {
   outputRows: [],
   originalOutputRows: [],
   outputErrors: [],
+  // The quote whose last Excel or PDF stopped at its rows (outputRowsValid). Page state, not saved.
+  excelStoppedFor: "",
   heldOutput: null,
   outputSortMode: "pricing_reference",
   analysisFindings: [],
@@ -13085,7 +13087,7 @@ function outputRowFromBasisEntry(basisEntry = null) {
   const description = basisLineRowText(line);
   // Owner answer Q4 (INT-SQAG-202612130012): a billable row with no size starts at 1 nos, editable like any value.
   const quantity = numberOrNull(line.quantity);
-  return normalizeOutputRow({
+  const row = {
     section: normalizeCategoryTitle(section.title || section.id || "Quote Basis"),
     description,
     quantity: quantity !== null && quantity > 0 ? line.quantity : 1,
@@ -13101,7 +13103,9 @@ function outputRowFromBasisEntry(basisEntry = null) {
     item_order: line.item_order ?? "",
     basis_order: basisEntry.basis_order,
     status: customPricing ? "custom" : "needs-pricing",
-  });
+  };
+  // The server gave this row no price, so Output asks for one instead of showing the catalogue's, which the Excel refuses.
+  return normalizeOutputRow({ ...row, pricing_authority: buildPricingAuthority("none", row) });
 }
 
 function outputRowsAlignedToBasis(generatedRows = []) {
@@ -13704,7 +13708,7 @@ function outputPricingIsDeferred(row) {
 
 // An Included row the server refuses to export: its Included was given for other words, or before rows kept a price
 // record (an older draft), so it shows "???" (#569). The server checks this before it starts only once the quote owns its
-// commercial details; before that the Excel itself stops at the row (`stopped`: it just did, #445). A quote opened to
+// commercial details; before that the Excel itself stops at the row (`stopped`: it did, #445). A quote opened to
 // read makes no file, so nothing is asked there.
 function includedRowIsRefused(row, stopped = false) {
   return row.price_mode === "Included" && (stopped || quoteCommercialStateIsOwned()) && !state.quoteViewOnly
@@ -13712,8 +13716,10 @@ function includedRowIsRefused(row, stopped = false) {
 }
 
 // `newFile`: false when the rows are read for a file already made, which opens without the server checking them again.
-// `stopped`: true when the server just made no Excel of these rows, so each row it did not take is named.
-function outputRowsValid(rows = state.outputRows, { newFile = true, stopped = false } = {}) {
+// `messages`: true when the errors are Output's messages. After an Excel or PDF stopped at this quote's rows, those keep
+// naming each Included row that would stop it again, until the next try or Confirm (#445). The buttons do not go by it.
+function outputRowsValid(rows = state.outputRows, { newFile = true, messages = false } = {}) {
+  const stopped = messages && Boolean(state.excelStoppedFor) && state.excelStoppedFor === state.quoteSessionId;
   const ownedCommercial = typeof quoteCommercialStateIsOwned === "function" && quoteCommercialStateIsOwned();
   const errors = [];
   rows.forEach((row, index) => {
@@ -13799,10 +13805,9 @@ function confirmOutputRowDelete() {
   state.lineItems = releaseDeletedReinclusionPrice(retainExcludedBasisPricingRows(outputRowsToLineItems()), deleted.source_basis_line_id);
   markOutputRowsDirty();
   hideOutputDeleteModal();
-  const validation = outputRowsValid();
   renderPricingMatches(state.outputRows);
   renderMatchSummary({ pricing_matches: state.outputRows });
-  renderOutputValidationMessages(validation.valid ? [] : validation.errors);
+  renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
   syncControlStates();
   if (typeof queueQuoteSessionDraftStateSave === "function") queueQuoteSessionDraftStateSave({ quoteGenerated: true });
 }
@@ -14094,8 +14099,7 @@ function commitOutputEditor(editor, { commit = true } = {}) {
   state.outputRows[index] = preserveOutputRowIdentity(currentRow, recalculateOutputRow(nextRow));
   state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
   markOutputRowsDirty();
-  const validation = outputRowsValid();
-  renderOutputValidationMessages(validation.valid ? [] : validation.errors);
+  renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
   renderPricingMatches(state.outputRows);
   renderMatchSummary({ pricing_matches: state.outputRows });
   syncControlStates();
@@ -14121,7 +14125,7 @@ function applyOutputIncludedAction(button) {
   state.outputRows[index] = recalculateOutputRow(next);
   state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
   markOutputRowsDirty();
-  renderOutputValidationMessages(outputRowsValid().errors);
+  renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
   renderPricingMatches(state.outputRows);
   renderMatchSummary({ pricing_matches: state.outputRows });
   syncControlStates();
@@ -14257,8 +14261,7 @@ async function applyOutputReferencePricing(button) {
     state.outputRows[index] = preserveOutputRowIdentity(row, selected);
     state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
     markOutputRowsDirty();
-    const validation = outputRowsValid();
-    renderOutputValidationMessages(validation.valid ? [] : validation.errors);
+    renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
     queueQuoteSessionDraftStateSave({ quoteGenerated: true });
     return "committed";
   } catch {
@@ -14625,7 +14628,11 @@ function basisPricingRow(line, section) {
   const matches = (rows, indexName) => (basisPricingIndex
     ? indexedBasisEntries(basisPricingIndex[indexName], ids)
     : (rows || []).filter((row) => ids.has(row?.source_basis_line_id)));
-  for (const [rows, indexName] of [[state.outputRows, "outputRows"], [state.lineItems, "lineItems"]]) {
+  // A quote reopened before its next Confirm shows its older Output again: the line goes by the row that Confirm reads, as
+  // it did before it was reopened.
+  const lists = [[state.outputRows, "outputRows"], [state.lineItems, "lineItems"]];
+  if (state.heldOutput && !state.originalOutputRows.length) lists.reverse();
+  for (const [rows, indexName] of lists) {
     const active = matches(rows, indexName);
     if (active.length) return active.length === 1 ? active[0] : null;
   }
@@ -14648,6 +14655,13 @@ function basisPricingRow(line, section) {
   // The original analysis can recover a classification and offer, never a deferral decision.
   delete row.deferred_pricing;
   return row;
+}
+
+// Whether basisPricingRow gives the analysis' row: the line has none of its own, in Output or beside Quote Basis.
+function basisRowIsFromAnalysis(line) {
+  const ids = [line.id, line.source_line_item_id].filter(Boolean);
+  return !(basisPricingIndex ? ids.some((id) => basisPricingIndex.outputRows.has(id) || basisPricingIndex.lineItems.has(id))
+    : [...state.outputRows, ...state.lineItems].some((row) => ids.includes(row?.source_basis_line_id)));
 }
 
 // The pricing reference an analysis was made against: the one its seal names, or, in a copy (whose source keeps the
@@ -14715,15 +14729,43 @@ function copiedCatalogueMatchHolds(line) {
   return Boolean(item) && note.match === copiedMatchKey(line, pricingAuthorityNumber(item.sale_unit_price ?? item.catalog_unit_price ?? item.unit_price));
 }
 
-// Confirm answers for every included line that has a row: what its source held says nothing more about it. A line whose
-// row staff deleted in Output still goes by its analysis.
+// Confirm answers for every included line that has a row. Where the row is at its catalogue price, the note now says so for
+// the line as the analysis has it: once its row is deleted, or Reset Draft puts the line back, it is matched as it is on a
+// quote that is no copy. Where the row has no price, a line that still reads as analysed is matched no more. A line whose
+// row staff deleted in Output still goes by its note.
 function forgetConfirmedCopiedMatches() {
   const snapshot = state.originalAnalysisSnapshot;
   if (!snapshot?.copied_matches) return;
   const [included, rows] = [includedBasisLines(), copiedSourceRows(state.outputRows)];
-  const answered = (id) => included.has(id) && [id, included.get(id)?.source_line_item_id].some((own) => rows({ source_basis_line_id: own }));
+  const analysed = new Map((snapshot.quote_basis_sections || []).flatMap((section) => section.lines || []).map((line) => [line.id, line]));
+  const words = (line) => copiedMatchKey(line, "");
+  const confirmedNote = (note) => {
+    const id = note.source_basis_line_id;
+    const line = included.get(id);
+    const row = line && [id, line.source_line_item_id].map((own) => rows({ source_basis_line_id: own })).find(Boolean);
+    if (!row) return note;
+    const original = analysed.get(id);
+    if (!original) return null;
+    const own = row.pricing_authority;
+    if (own?.variant === "catalog" && own.catalog_item_id === original.pricing_keyword) return { ...note, match: copiedMatchKey(original, own.price) };
+    const unpriced = !own || ["none", "historical"].includes(own.variant);
+    return copiedCatalogueMatchHolds(original) && !(unpriced && words(line) === words(original)) ? note : null;
+  };
+  state.originalAnalysisSnapshot = { ...snapshot, copied_matches: snapshot.copied_matches.map(confirmedNote).filter(Boolean) };
+}
+
+// Rows that Reset Draft, a tick or an X puts back, without the catalogue price the server has ended (ended: a row's
+// line id): it ends one when the line is saved as X'd or its row is deleted in Output. Each is noted as matched, as in a
+// copy, so its line stays in its group and the next Confirm asks for its price like any ticked line's (#445). Every
+// other row goes back as it is, its offer to be priced later included.
+function withoutEndedPrices(rows, sections, ended) {
+  const isEnded = (row) => row.pricing_authority?.variant === "catalog" && ended.has(row.source_basis_line_id);
+  const lineItems = rows.filter(isEnded);
+  if (!lineItems.length) return rows;
+  const snapshot = state.originalAnalysisSnapshot;
   state.originalAnalysisSnapshot = { ...snapshot,
-    copied_matches: snapshot.copied_matches.filter((note) => !answered(note.source_basis_line_id)) };
+    copied_matches: copiedCatalogueMatches({ originalAnalysisSnapshot: { copied_matches: snapshot?.copied_matches }, quoteBasisSections: sections, lineItems }) };
+  return rows.map((row) => (isEnded(row) ? copiedQuotePricingRow(row) : row));
 }
 
 const BASIS_PRICING_GROUPS = Object.freeze(["Matched", "Review", "Unmatched"]);
@@ -15927,11 +15969,12 @@ function applyBasisTag(sectionId, nextTag, lineIndex = null, group = null) {
 
 // The tick and X, and Re's Include or Exclude after Apply, all save a tag change through here.
 function commitBasisTagPlan(plan) {
-  const { sections, deferralChanged, pricingChanges, changedLineIds } = plan;
+  const { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack } = plan;
   const outputsCleared = deferralChanged && HeldOutput.clearForBasisChange();
   const deletedRowsBack = HeldOutput.tagged(changedLineIds);
   if (pricingChanges.size) {
-    state.lineItems = [...state.lineItems.filter((row) => !pricingChanges.has(row.source_basis_line_id)), ...pricingChanges.values()];
+    state.lineItems = [...state.lineItems.filter((row) => !pricingChanges.has(row.source_basis_line_id)),
+      ...withoutEndedPrices([...pricingChanges.values()], sections, rowsBack)];
   }
   state.quoteBasisSections = sections;
   state.quoteBasis = quoteBasisFromSections(sections);
@@ -15946,7 +15989,7 @@ function commitBasisTagPlan(plan) {
   else updateBasisLines([...changedLineIds, ...pricingChanges.keys()], "edited");
   // Only the changed lines are sent (#429), or the whole quote when this click set Output aside or brings back a row
   // deleted there (what staff did there is saved with it), or changed a line that has no id to send it by.
-  const wholeQuote = outputsCleared || deletedRowsBack || changedLineIds.some((id) => !id);
+  const wholeQuote = outputsCleared || deletedRowsBack || rowsBack.size > 0 || changedLineIds.some((id) => !id);
   keepQuoteChange({
     quoteGenerated: false,
     ...(wholeQuote ? {} : { lineDecisions: [...new Set([...changedLineIds, ...pricingChanges.keys(), ...unmarked].filter(Boolean))] }),
@@ -15961,6 +16004,8 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
   let deferralChanged = false;
   const pricingChanges = new Map();
   const changedLineIds = [];
+  // Lines X'd or ticked that lost their row when it was deleted in Output: the analysis' row comes back with the line.
+  const rowsBack = new Set();
   section.lines = (section.lines || []).map((line, index) => {
     if (lineIndex !== null && lineIndex !== index) return line;
     if (group && (basisLineIsInformationalDimension(line) || basisPricingGroup(line, section) !== group)) return line;
@@ -15976,7 +16021,13 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     }
     const acceptsCustom = Boolean(offer) || (nextTag === "Include" && basisLineAcceptsAsAiProposal(line));
     const resolvedTag = acceptsCustom ? "Custom" : nextTag;
-    const reincluded = rememberReincludedCatalogueSelection(line, section, resolvedTag, row);
+    const rowIsBack = Boolean(row) && normalizeBasisTag(line.tag) !== resolvedTag && basisRowIsFromAnalysis(line)
+      && (row.pricing_authority?.variant === "catalog" || copiedCatalogueMatchHolds(line));
+    if (rowIsBack) {
+      pricingChanges.set(row.source_basis_line_id, row);
+      rowsBack.add(row.source_basis_line_id);
+    }
+    const reincluded = !rowIsBack && rememberReincludedCatalogueSelection(line, section, resolvedTag, row);
     if (reincluded) pricingChanges.set(reincluded.source_basis_line_id, reincluded);
     const customPricing = isCustomPricingBasisLine(line) || resolvedTag === "Custom";
     const customConfirmed = customPricing && nextTag !== "Exclude";
@@ -15991,7 +16042,7 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     };
   });
   if (!changed && !pricingChanges.size) return null;
-  return { sections, deferralChanged, pricingChanges, changedLineIds };
+  return { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack };
 }
 
 function basisChatIntroMessage() {
@@ -17956,10 +18007,18 @@ function resetQuoteBasisToOriginal() {
   if (!snapshot) return;
   invalidateBasisChatAuthority();
   // Output has its own Reset Draft: this one leaves what was typed there to the next Confirm, like any basis change.
+  const deleted = HeldOutput.deletedIds();
+  const changed = new Map(state.quoteBasisSections.flatMap((section) => section.lines || []).map((line) => [line.id, line]));
   HeldOutput.clearForBasisChange();
   state.quoteBasisSections = cloneQuoteBasisSections(snapshot.quote_basis_sections || snapshot.quote_basis || []);
   state.quoteBasis = cloneQuoteBasis(snapshot.quote_basis || quoteBasisFromSections(state.quoteBasisSections));
-  state.lineItems = Array.isArray(snapshot.line_items) ? snapshot.line_items.map(normalizeLineItem) : [];
+  // X'd lines, and lines turned into another item or unit since the analysis, have lost their price on the server too.
+  const lostPrice = (line) => basisLineIsSavedExcluded(line) || (changed.get(line.id)?.pricing_keyword || "") !== (line.pricing_keyword || "")
+    || normalizeUnit(changed.get(line.id)?.unit) !== normalizeUnit(line.unit);
+  const ended = new Set([...deleted, ...(snapshot.copied_matches || []).map((note) => note.source_basis_line_id),
+    ...state.quoteBasisSections.flatMap((section) => (section.lines || []).filter(lostPrice)
+      .flatMap((line) => [line.id, line.source_line_item_id].filter(Boolean)))]);
+  state.lineItems = withoutEndedPrices(Array.isArray(snapshot.line_items) ? snapshot.line_items.map(normalizeLineItem) : [], state.quoteBasisSections, ended);
   // Reset returns the standard rows to Confirm like every other line (owner, INT-SQAG-202611200003).
   applyStandardServiceRows(undecidedStandardServiceRows());
   state.boothDimensions = normalizeBoothDimensions(snapshot.boothDimensions || state.boothDimensions);
@@ -17979,15 +18038,68 @@ function resetQuoteBasisToOriginal() {
 async function resetOutputDraft() {
   if (commitActiveOutputEditor() === "blocked") return;
   if (appIsBusy() || !state.originalOutputRows.length) return;
+  const before = state.outputRows;
   state.outputRows = snapshotOutputRows(state.originalOutputRows);
   state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
   state.outputErrors = [];
   markOutputRowsDirty();
   renderPricingMatches(state.outputRows);
   renderMatchSummary({ pricing_matches: state.outputRows });
-  renderOutputValidationMessages(outputRowsValid().errors);
+  renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
   setResultStatus("Output reset to confirmed basis", "is-warn");
   keepQuoteChange();
+  if (state.basisConfirmed) await askEndedOutputPrices(before);
+}
+
+// Reset Draft on Output put the last Confirm's rows back, and the server may have ended the catalogue price of a row staff
+// had deleted or changed (before: Output as it was). Those are asked for again in place, so the rows hold in the saved
+// quote and in its Excel; a row the server gives no price asks staff for one (#445). Nothing is sent when every catalogue
+// row was still at its price.
+async function askEndedOutputPrices(before) {
+  const rows = state.outputRows;
+  const { idOf } = HeldOutput;
+  const [lines, rowBefore] = [includedBasisLines(), copiedSourceRows(before)];
+  const catalogue = rows.filter((row) => row.pricing_authority?.variant === "catalog" && lines.get(idOf(row)));
+  const unitChanged = (row, was) => normalizeUnit(was.unit || "") !== normalizeUnit(row.unit || "");
+  const changed = catalogue.filter((row) => {
+    const was = rowBefore(row);
+    return !was || unitChanged(row, was) || HeldOutput.price(was) !== HeldOutput.price(row);
+  });
+  if (!changed.length) return;
+  // A typed or Included price leaves the catalogue's in place on the server, so only the rest is known to have ended.
+  const ended = new Set(changed.filter((row) => {
+    const was = rowBefore(row);
+    return !was || unitChanged(row, was) || !["manual", "included"].includes(was.pricing_authority?.variant);
+  }).map(idOf));
+  const unpriced = (row) => copiedOutputRow(row, { price_mode: "Priced", pricing_authority: { variant: "historical" } });
+  // Until the server answers, and if it does not or the tab is closed first, the quote holds no price that has ended.
+  const withoutAnswer = rows.map((row) => (ended.has(idOf(row)) ? unpriced(row) : row));
+  state.outputRows = withoutAnswer;
+  const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+  const recoveryEpoch = browserRecoveryEpoch;
+  const isCurrent = () => browserRecoveryEpoch === recoveryEpoch && safeQuoteSessionId(state.quoteSessionId || "") === sessionId;
+  state.isPreparingOutput = true;
+  syncControlStates();
+  try {
+    // A deletion on its way to the server ends its price there first.
+    while (quoteSessionDraftSavePromise && isCurrent()) await quoteSessionDraftSavePromise.catch(() => null);
+    if (!isCurrent()) return;
+    state.lineItems = state.lineItems.map((row) => (ended.has(idOf(row)) ? copiedQuotePricingRow(row) : row));
+    const wanted = new Set(catalogue.map(idOf));
+    const priced = quoteCommercialReviewRequired() ? null
+      : await rowsPricedByServer(rows.map((row) => (wanted.has(idOf(row)) ? unpriced(row) : row)), rows, wanted, isCurrent);
+    if (!isCurrent()) return;
+    state.outputRows = priced || withoutAnswer;
+    state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+    markOutputRowsDirty();
+  } finally {
+    state.isPreparingOutput = false;
+    syncControlStates();
+  }
+  renderPricingMatches(state.outputRows);
+  renderMatchSummary({ pricing_matches: state.outputRows });
+  renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
+  keepQuoteChange({ quoteGenerated: true });
 }
 
 // A DELETE and its answer; a dropped connection comes back as a failed answer, like postJson.
@@ -20388,6 +20500,31 @@ function restampCopiedCustomerStepCheckpoint() {
   return Boolean(state.customerStepCheckpoint);
 }
 
+// Asks the server, as Confirm does, for the catalogue price of these lines (wanted), without rebuilding a row: a row
+// (rows) with an answer becomes its row in sourceRows at that price, any other stays as given. state.lineItems then holds
+// the server's rows. Null, with nothing changed, when the server did not answer.
+async function rowsPricedByServer(rows, sourceRows, wanted, isCurrent) {
+  const { lineItems } = state;
+  const { idOf } = HeldOutput;
+  const lines = includedBasisLines();
+  // The catalogue prices a line at its Quote Basis quantity.
+  state.lineItems = lineItems.map((row) => {
+    const quantity = wanted.has(idOf(row)) ? numberOrNull(lines.get(idOf(row))?.quantity) : null;
+    return quantity === null || quantity === numberOrNull(row.quantity) ? row : normalizeLineItem({ ...row, quantity });
+  });
+  const refreshed = await refreshLineItemsFromServer({ copiedPrices: (row) => wanted.has(idOf(row)) });
+  if (!isCurrent()) return null;
+  if (!refreshed.ok) {
+    state.lineItems = lineItems;
+    return null;
+  }
+  const answerFor = copiedSourceRows(state.lineItems);
+  return rows.map((row, index) => {
+    const answer = wanted.has(idOf(row)) ? answerFor(row) : null;
+    return answer?.pricing_authority?.variant === "catalog" ? copiedOutputRow(sourceRows[index], answer) : row;
+  });
+}
+
 // A copy of a confirmed quote is priced for itself through the request Confirm sends: the server grants each ticked
 // catalogue line its price for the copy (source prices are never carried over). Only rows its source's Output shows at
 // their catalogue price ask for one (sourceRows, in the order of copiedRows): a row staff re-worded and have not priced
@@ -20400,27 +20537,12 @@ async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSes
   const isCurrent = () => operationIsCurrent() && safeQuoteSessionId(state.quoteSessionId) === targetSessionId;
   // Not Confirm's own check: the copy's rows are kept, so a line its source left undecided takes nothing out of them.
   if (!customerStepCheckpointIsCurrent() || quoteCommercialReviewRequired() || missingDetailFields().length) return savedSession;
-  const lineId = (row) => String(row?.source_basis_line_id || "");
-  const wanted = new Set(sourceRows.filter(copiedRowHasCataloguePrice).map(lineId).filter(Boolean));
+  const wanted = new Set(sourceRows.filter(copiedRowHasCataloguePrice).map(HeldOutput.idOf).filter(Boolean));
   if (wanted.size) {
-    const copiedLineItems = state.lineItems;
-    const lines = includedBasisLines();
-    state.lineItems = copiedLineItems.map((row) => {
-      const quantity = wanted.has(lineId(row)) ? numberOrNull(lines.get(lineId(row))?.quantity) : null;
-      return quantity === null || quantity === numberOrNull(row.quantity) ? row : normalizeLineItem({ ...row, quantity });
-    });
-    const refreshed = await refreshLineItemsFromServer({ copiedPrices: (row) => wanted.has(lineId(row)) });
+    const priced = await rowsPricedByServer(copiedRows, sourceRows, wanted, isCurrent);
     if (!isCurrent()) return null;
-    if (!refreshed.ok) {
-      state.lineItems = copiedLineItems;
-      return savedSession;
-    }
-    const priced = new Map();
-    state.lineItems.forEach((row) => priced.set(lineId(row), priced.has(lineId(row)) ? null : row));
-    copiedRows = copiedRows.map((row, index) => {
-      const answer = wanted.has(lineId(row)) ? priced.get(lineId(row)) : null;
-      return answer?.pricing_authority?.variant === "catalog" ? copiedOutputRow(sourceRows[index], answer) : row;
-    });
+    if (!priced) return savedSession;
+    copiedRows = priced;
   }
   state.outputRows = copiedRows;
   forgetConfirmedCopiedMatches();
@@ -22168,6 +22290,14 @@ class HeldOutput {
     return true;
   }
 
+  // The lines whose row staff deleted in Output since the last Confirm, by the ids of its rows then.
+  static deletedIds() {
+    const confirmed = state.originalOutputRows.length ? state.originalOutputRows : state.heldOutput?.confirmedRows || [];
+    const rows = state.originalOutputRows.length || state.outputRows.length ? state.outputRows : state.heldOutput?.rows || [];
+    const own = new Set(rows.map(HeldOutput.idOf));
+    return confirmed.map(HeldOutput.idOf).filter((id) => id && !own.has(id));
+  }
+
   // A quote reopened before its next Confirm shows the older Output again, the rows held here, and staff can type there
   // too. What they typed there was typed with the line as it reads now, so it stays; a row deleted there is held no more.
   static withTypedSince(held) {
@@ -22495,6 +22625,7 @@ async function confirmBasis(options = {}) {
     state.heldOutput = typed.stillOut();
     state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
     forgetConfirmedCopiedMatches();
+    state.excelStoppedFor = "";
     setWorkflowStage("completed");
     const saveFailure = {};
     // This save carries the whole quote, a waiting tick or X included.
@@ -22633,7 +22764,7 @@ async function handleGenerate(options = {}) {
   if (state.activeSidePanel === "output") {
     const validation = outputRowsValid();
     if (!validation.valid) {
-      renderOutputValidationMessages(validation.errors);
+      renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
       setResultStatus("Output needs review", "is-warn");
       syncControlStates();
       return;
@@ -22684,6 +22815,7 @@ async function handleGenerate(options = {}) {
   setResultStatus(viewPdf ? "Generating PDF" : "Generating Excel", "is-warn");
   renderMessages([]);
   clearPricingReviewMessages();
+  state.excelStoppedFor = "";
   syncControlStates();
   const saveFailure = {};
   const synchronizedSessionId = await ensureQuoteSession({
@@ -22759,7 +22891,8 @@ async function handleGenerate(options = {}) {
     setWorkflowStage("completed");
     setResultStatus("Needs pricing review", "is-warn");
     renderMessages([]);
-    renderOutputValidationMessages(outputRowsValid(state.outputRows, { stopped: true }).errors);
+    state.excelStoppedFor = state.quoteSessionId;
+    renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
     setSidePanel("output", { force: true });
     renderPricingMatches(state.outputRows);
     renderMatchSummary({ pricing_matches: state.outputRows });
@@ -23049,7 +23182,8 @@ async function resumeSavedJob() {
       setWorkflowStage("completed");
       setResultStatus("Needs pricing review", "is-warn");
       renderMessages([]);
-      renderOutputValidationMessages(outputRowsValid(state.outputRows, { stopped: true }).errors);
+      state.excelStoppedFor = state.quoteSessionId;
+      renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
       setSidePanel("output", { force: true });
     } else {
       setWorkflowStage("completed");

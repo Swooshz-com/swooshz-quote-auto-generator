@@ -6,19 +6,27 @@
 //   whatever the ids the AI gave its lines.
 // deleted: so does a copy of a quote whose row was deleted in Output, at Output, at Quote Basis and after its Confirm.
 // reset: after Reset Draft on Output, the next Confirm gives each row its catalogue price again.
-// included: an Included row saved without its price record stops the Excel of a quote made without Load; Output names the
-//   row and says what to choose, and choosing it makes the Excel.
+// included: Included rows saved without their price record stop the Excel of a quote made without Load; Output names each
+//   row and says what to choose until that row is put right, and then the Excel is made.
+// again: a line X'd and confirmed out, turned into another item by Re, or whose row was deleted in Output, and put back by
+//   Reset Draft on Quote Basis is priced by one Confirm and stays in its group, on a quote and on its copy.
+// dropped: so is a line whose row was deleted in Output before the line was X'd, on a copy and on the quote itself, also
+//   when the tab is closed once the X is saved.
+// putBack: Reset Draft on Output gives a row whose price had ended its price again, for good: a new browser and the Excel
+//   have it. Without an answer the row asks for its price. Nothing is asked when no row lost its price.
 // many: a copy of a quote with more catalogue lines than one request may price shows them all in their source's group and
 //   has them all priced.
 // With Load and without. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { spawnSync } from "node:child_process";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
-const PARTS = ["waitingLoaded", "waitingUnloaded", "basisLoaded", "basisUnloaded", "deletedLoaded", "deletedUnloaded", "resetLoaded", "resetUnloaded", "includedUnloaded", "manyLoaded", "manyUnloaded"];
+const PARTS = ["waitingLoaded", "waitingUnloaded", "basisLoaded", "basisUnloaded", "deletedLoaded", "deletedUnloaded", "resetLoaded", "resetUnloaded", "includedUnloaded",
+  "againLoaded", "againUnloaded", "droppedLoaded", "droppedUnloaded", "putBackLoaded", "putBackUnloaded", "manyLoaded", "manyUnloaded"];
 const part = process.argv[2];
 assert(PARTS.includes(part), "name a part: " + PARTS.join(", "), part);
 const loadCompany = part.endsWith("Loaded");
@@ -47,7 +55,7 @@ const NAMED_LINES = [
   { id: LONG_NAME + "-right", section: "Synthetic Lighting And AV", text: "nos. synthetic socket point", quantity: 5, unit: "nos" },
 ].map(withKeyword);
 const PRICED_LINES = LINES.filter((line) => line.quantity);
-const scenario = (lines) => ({ raw: {
+const scenario = (lines) => ({ basis_chat_reply: true, raw: {
   analysis_findings: [], blocking_clarification_questions: [], project: { booth_width: 6, booth_depth: 6 },
   quote_basis_sections: [...new Set(lines.map((line) => line.section))].map((title) => ({ id: slug(title), title,
     lines: lines.filter((line) => line.section === title).map(({ id, text, quantity, unit, keyword }) => (
@@ -87,6 +95,49 @@ const workbookText = async (page, name) => {
     [fileURLToPath(new URL("read_quote_files.py", import.meta.url)), "xlsx", path.join(run.runRoot, name)], { encoding: "utf8" });
   assert(read.status === 0, "the Excel cannot be read", read.stderr);
   return JSON.parse(read.stdout).rows.map((row) => [(row.description || []).join(" "), String(row.quantity), row.amount]);
+};
+const deleteRow = async (page, id) => {
+  await page.locator(`[data-output-delete-row="${await staff.outputIndex(page, id)}"]`).click();
+  await page.locator("#confirmOutputDeleteButton").click();
+};
+const resetDraft = async (page, step) => {
+  await page.locator(`#reset${step}Button`).click();
+  await page.locator("#confirmResetDraftButton").click();
+  await idle(page);
+};
+const basisGroups = async (page) => {
+  await run.openPanel(page, "basis");
+  return groups(page);
+};
+// The lines each request to the server asks a catalogue price for.
+const PRICES = "/api/quote-sessions/pricing-selections";
+const watchPrices = (page) => {
+  const asked = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === PRICES) asked.push(request.postDataJSON().pricing_selections.map((entry) => entry.source_basis_line_id).sort());
+  });
+  return asked;
+};
+// Confirm once: these lines are asked for once, hold the catalogue's price and nobody is asked to type one.
+const pricedByOneConfirm = async (page, ids, message) => {
+  const asked = watchPrices(page);
+  const confirmed = await confirmAgain(page);
+  const wrong = ids.filter((id) => confirmed.rows[id]?.[5] !== "catalog" || asked.flat().filter((entry) => entry === id).length !== 1);
+  assert(!wrong.length && !confirmed.asks.length, message, { wrong, asked, asks: confirmed.asks, rows: ids.map((id) => confirmed.rows[id]) });
+  return confirmed;
+};
+const says = (page) => page.evaluate(() => [...document.querySelectorAll("#pricingReviewMessages .message")]
+  .filter((message) => message.offsetParent).map((message) => message.textContent.trim()));
+// Re turns a line into another item, and Apply.
+const reviseLine = async (page, id, text) => {
+  await run.openPanel(page, "basis");
+  await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ tag: null, quantity: null, unit: null, text }));
+  await page.locator(`#basisReviewSurface [data-basis-key="${id}"] [data-revise-line-index]`).first().click();
+  await page.locator("#basisChatPrompt").fill("Make it " + text);
+  await page.locator("#basisChatSendButton").click();
+  await page.locator("#basisChatApplyButton:not([disabled])").click({ timeout: 30000 });
+  await page.locator("#basisChatOverlay").waitFor({ state: "hidden", timeout: 15000 });
+  await idle(page);
 };
 const build = async (lines, options) => {
   await run.start(scenario(lines), options);
@@ -168,13 +219,8 @@ async function basis() {
 async function deleted() {
   const { page, sourceId } = await build(PRICED_LINES);
   await toOutput(page);
-  await page.locator(`[data-output-delete-row="${await staff.outputIndex(page, "chair")}"]`).click();
-  await page.locator("#confirmOutputDeleteButton").click();
+  await deleteRow(page, "chair");
   await idle(page);
-  const basisGroups = async (on) => {
-    await run.openPanel(on, "basis");
-    return groups(on);
-  };
   const finished = await basisGroups(page);
   assert(finished.chair === "Matched", "the line of a row deleted in Output is not under Matched", finished);
   const copyOfFinished = await onQuote(await duplicate(page, sourceId));
@@ -200,9 +246,7 @@ async function reset() {
   const first = await confirmAgain(page);
   for (const [id, unit] of [["chair", "sets"], ["table", "sqm"]]) await typeInOutput(page, id, "unit", unit);
   await confirmAgain(page);
-  await page.locator("#resetOutputButton").click();
-  await page.locator("#confirmResetDraftButton").click();
-  await idle(page);
+  await resetDraft(page, "Output");
   same(await confirmAgain(page), first, "Confirm after Reset Draft on Output does not give the rows their prices back");
   result.reset = { source: sourceId, rows: Object.keys(first.rows).length };
 }
@@ -210,29 +254,185 @@ async function reset() {
 async function included() {
   const { page } = await build(PRICED_LINES);
   await toOutput(page);
-  for (const id of ["mural", "arch"]) await typeInOutput(page, id, "unit_price_override", "100");
-  await typeInOutput(page, "chair", "unit_price_override", "Included");
-  // As the release before rows kept a price record saved it: still Included, with nothing to say so.
-  await page.evaluate(() => {
+  for (const id of ["mural", "arch"]) await typeInOutput(page, id, "unit_price_override", "100", { saved: false });
+  const old = ["chair", "table", "cabinet"];
+  for (const id of old) await typeInOutput(page, id, "unit_price_override", "Included", { saved: false });
+  await idle(page);
+  // As the release before rows kept a price record saved them: still Included, with nothing to say so.
+  await page.evaluate((ids) => {
     for (const list of ["outputRows", "originalOutputRows", "lineItems"]) {
-      state[list] = state[list].map((row) => (row.source_basis_line_id === "chair" && row.price_mode === "Included"
+      state[list] = state[list].map((row) => (ids.includes(row.source_basis_line_id) && row.price_mode === "Included"
         ? { ...row, pricing_authority: buildPricingAuthority("historical", row) } : row));
     }
     queueQuoteSessionDraftStateSave({ quoteGenerated: true });
-  });
+  }, old);
   await idle(page);
-  const says = () => page.evaluate(() => [...document.querySelectorAll("#pricingReviewMessages .message")]
-    .filter((message) => message.offsetParent).map((message) => message.textContent.trim()));
   await page.locator("#sideDownloadButton").click();
   await page.waitForFunction(() => !appIsBusy() && elements.resultStatus.textContent === "Needs pricing review", null, { timeout: 90000 });
   await idle(page);
-  const row = await staff.outputIndex(page, "chair");
-  same(await says(), [`Row ${row + 1}: Unit price is required. Choose Included again or enter a price.`], "the Excel stopped at an Included row and Output does not say which, or what to choose");
-  await typeInOutput(page, "chair", "unit_price_override", "Included");
-  same(await says(), [], "the message stays after Included is chosen again");
+  const asks = async (...ids) => (await Promise.all(ids.map((id) => staff.outputIndex(page, id)))).sort((one, other) => one - other)
+    .map((row) => `Row ${row + 1}: Unit price is required. Choose Included again or enter a price.`);
+  const ready = () => page.evaluate(() => [elements.sideDownloadButton.disabled, matchSummaryStats(state.outputRows).needsManualInput]);
+  const before = await ready();
+  same(await says(page), await asks(...old), "the Excel stopped at Included rows and Output does not say which, or what to choose");
+  await typeInOutput(page, "chair", "unit_price_override", "12");
+  same(await says(page), await asks("table", "cabinet"), "a price for the first Included row takes the others' messages away");
+  same(await ready(), before, "the messages changed the Excel button or the count of rows without a price");
+  await deleteRow(page, "table");
+  await idle(page);
+  same(await says(page), await asks("cabinet"), "deleting an Included row takes the last one's message away");
+  await typeInOutput(page, "cabinet", "unit_price_override", "Included");
+  same(await says(page), [], "the message stays after Included is chosen again");
   const excel = await workbookText(page, "included.xlsx");
-  same(excel.filter(([words]) => words.includes("cafe chair")).map(([, , amount]) => amount), ["Included"], "the Excel does not hold the row as Included");
-  result.included = { row: row + 1, excelRows: excel.length };
+  same(excel.filter(([words]) => /cafe chair|storage cabinet/.test(words)).map(([, , amount]) => amount), [48, "Included"], "the Excel does not hold the rows as put right");
+  result.included = { rows: old, excelRows: excel.length };
+}
+
+async function again() {
+  const { page, sourceId } = await build(PRICED_LINES);
+  const shown = await groups(page);
+  await toOutput(page);
+  // Out in both ways: X'd and confirmed out, and its row deleted in Output. The mural has no catalogue price.
+  await deleteRow(page, "chair");
+  await tagAll(page, ["spotlight", "mural"], "Exclude");
+  await confirmAgain(page);
+  await run.openPanel(page, "basis");
+  await resetDraft(page, "QuoteBasis");
+  same(await groups(page), shown, "Reset Draft on Quote Basis moved lines to other groups");
+  const own = await pricedByOneConfirm(page, ["chair", "spotlight"], "Confirm after Reset Draft on Quote Basis asks staff for a price the catalogue has");
+  assert(own.rows.mural[5] === "none", "a line without a catalogue price is not left to price later", own.rows.mural);
+  // Once more, on another computer, with a line turned into another item and one X'd in between.
+  await tagAll(page, ["table"], "Exclude");
+  await reviseLine(page, "spotlight", "gilded floor lamp");
+  await confirmAgain(page);
+  await run.openPanel(page, "basis");
+  await resetDraft(page, "QuoteBasis");
+  await run.tag(page, "cabinet", "Exclude");
+  await idle(page);
+  const elsewhere = await onQuote(sourceId);
+  same(await basisGroups(elsewhere), shown, "a line put back by Reset Draft is in another group once the quote is reopened");
+  await tagAll(elsewhere, ["cabinet"]);
+  same(await pricedByOneConfirm(elsewhere, ["table", "spotlight"], "Confirm on the reopened quote asks staff for a price the catalogue has"), own, "Confirm after Reset Draft does not give the quote its Output back");
+  // A confirmed copy moves its lines no more than its source does.
+  const copy = await onQuote(await duplicate(elsewhere, sourceId));
+  await run.openPanel(copy, "output");
+  await deleteRow(copy, "chair");
+  same(await basisGroups(copy), shown, "deleting a row on a confirmed copy moved lines to other groups");
+  await resetDraft(copy, "QuoteBasis");
+  same(await groups(copy), shown, "Reset Draft on Quote Basis moved lines of a confirmed copy to other groups");
+  same(await pricedByOneConfirm(copy, ["chair"], "Confirm on the copy asks staff for a price the catalogue has"), own, "Confirm after Reset Draft on a copy does not give what it gives on its source");
+  result.again = { own: Object.keys(own.rows).length };
+}
+
+async function dropped() {
+  const { page, sourceId } = await build(PRICED_LINES);
+  await toOutput(page);
+  const first = await confirmAgain(page);
+  // The row is deleted, then its line X'd, and the tab closed once that is saved: the quote on the server has both.
+  await deleteRow(page, "chair");
+  await idle(page);
+  await run.openPanel(page, "basis");
+  await run.tag(page, "chair", "Exclude");
+  await idle(page);
+  await page.context().close();
+  const other = await onQuote(sourceId);
+  const shown = await basisGroups(other);
+  const copy = await onQuote(await duplicate(other, sourceId));
+  same(await basisGroups(copy), shown, "a copy shows an X'd line in another group than its source");
+  await tagAll(copy, ["chair"]);
+  same(await pricedByOneConfirm(copy, ["chair"], "Confirm on a copy asks staff for a price the catalogue has"), first, "a line ticked in on a copy does not come back as it was");
+  const excel = await workbookText(copy, "dropped.xlsx");
+  assert(excel.some(([words]) => words.includes("cafe chair")), "the copy's Excel misses the line ticked back in", excel);
+  // The same steps on the copy itself.
+  await deleteRow(copy, "table");
+  await tagAll(copy, ["table"], "Exclude");
+  await tagAll(copy, ["table"]);
+  same(await pricedByOneConfirm(copy, ["table"], "Confirm asks staff for the price of a line X'd and ticked after its row was deleted"), first, "a line X'd and ticked after its row was deleted does not come back as it was");
+  // As a release before this one saved it: the X'd line has no row.
+  await run.openDashboardQuote(other, sourceId);
+  await other.evaluate(() => {
+    state.lineItems = state.lineItems.filter((row) => row.source_basis_line_id !== "chair");
+    state.originalAnalysisSnapshot = { ...state.originalAnalysisSnapshot, copied_matches: [] };
+    queueQuoteSessionDraftStateSave({ quoteGenerated: false });
+  });
+  await idle(other);
+  const older = await onQuote(await duplicate(other, sourceId));
+  await tagAll(older, ["chair"]);
+  same(await pricedByOneConfirm(older, ["chair"], "Confirm on a copy of an older quote asks staff for a price the catalogue has"), first, "a line ticked in on a copy of an older quote does not come back as it was");
+  result.dropped = { rows: Object.keys(first.rows).length };
+}
+
+async function putBack() {
+  const { page, sourceId } = await build(PRICED_LINES);
+  await toOutput(page);
+  const outputOf = async (on) => (await quoteOnScreen(on)).output;
+  const first = await outputOf(page);
+  const asked = watchPrices(page);
+  await typeInOutput(page, "spotlight", "quantity", "9");
+  await resetDraft(page, "Output");
+  same([asked, await outputOf(page)], [[], first], "Reset Draft on Output asked for prices no row had lost, or did not take a typed quantity back");
+  // Prices end with a deleted row, with another unit (also once staff type the unit back) and stay beside a typed one.
+  await deleteRow(page, "chair");
+  await typeInOutput(page, "table", "unit", "sqm");
+  await typeInOutput(page, "table", "unit", "nos");
+  await typeInOutput(page, "table", "unit_price_override", "77");
+  await typeInOutput(page, "cabinet", "unit_price_override", "88");
+  await resetDraft(page, "Output");
+  same(await outputOf(page), first, "Reset Draft on Output does not give the rows back as the last Confirm gave them");
+  assert(asked.flat().filter((id) => id === "chair").length === 1 && asked.flat().filter((id) => id === "table").length === 1, "Reset Draft did not ask once for each price that had ended", asked);
+  same(await says(page), [], "Output asks for a price the catalogue has");
+  const other = await onQuote(sourceId);
+  same(await outputOf(other), first, "the rows Reset Draft put back do not hold their prices once the quote is reopened");
+  assert(Object.entries(await basisGroups(other)).every(([id, group]) => group === (["mural", "arch"].includes(id) ? "Unmatched" : "Matched")), "a row put back is not under its group", await groups(other));
+  await run.openPanel(other, "output");
+  const excel = await workbookText(other, "put-back.xlsx");
+  assert(["cafe chair", "round table", "storage cabinet"].every((name) => excel.some(([words]) => words.includes(name))), "the Excel misses a row Reset Draft put back", excel);
+  // While the price is on its way the page is busy: nothing typed, and the quote cannot be left.
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await other.route("**" + PRICES, async (route) => { await held; await route.continue(); });
+  await deleteRow(other, "chair");
+  await idle(other);
+  await other.locator("#resetOutputButton").click();
+  const sent = other.waitForRequest((request) => new URL(request.url()).pathname === PRICES, { timeout: 30000 });
+  await other.locator("#confirmResetDraftButton").click();
+  await sent;
+  const during = await other.evaluate(() => {
+    document.querySelector('#pricingMatchesBody [data-output-edit-field="quantity"]')?.click();
+    elements.backToDashboardButton.click();
+    return [Boolean(document.querySelector("#pricingMatchesBody [data-output-editor-field]")), state.activeAppView, appIsBusy()];
+  });
+  release();
+  await idle(other);
+  same([during, await outputOf(other)], [[false, "quote", true], first], "Output could be changed or left while Reset Draft waited for a price");
+  await other.unroute("**" + PRICES);
+  // No answer: the row is back and asks for its price, as after a Confirm that could not price it.
+  await other.route("**" + PRICES, (route) => route.fulfill({ status: 503, contentType: "application/json", body: "{}" }));
+  await deleteRow(other, "chair");
+  await idle(other);
+  await resetDraft(other, "Output");
+  const row = await staff.outputIndex(other, "chair");
+  assert(row >= 0 && (await outputOf(other)).chair[2] === null, "a row put back without an answer shows a price the server does not hold", (await outputOf(other)).chair);
+  same(await says(other), [`Row ${row + 1}: Unit price is required.`], "Output does not ask for the price of a row put back without an answer");
+  // The page is refreshed before the answer: the page holds no price the server ended, and Reset Draft gives it again.
+  const left = await onQuote(sourceId);
+  await run.openPanel(left, "output");
+  await left.route("**" + PRICES, () => {});
+  const unanswered = left.waitForRequest((request) => new URL(request.url()).pathname === PRICES, { timeout: 30000 });
+  await left.locator("#resetOutputButton").click();
+  await left.locator("#confirmResetDraftButton").click();
+  await unanswered;
+  await left.unroute("**" + PRICES);
+  await left.reload({ waitUntil: "domcontentloaded" });
+  await left.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
+  await idle(left);
+  const refreshed = (await outputOf(left)).chair;
+  assert(refreshed && refreshed[2] === null, "a page refreshed before the answer does not hold the row, or shows a price the server does not hold", refreshed);
+  const last = await onQuote(sourceId);
+  await run.openPanel(last, "output");
+  await resetDraft(last, "Output");
+  same([await outputOf(last), await says(last)], [first, []], "Reset Draft does not give the price after a page was refreshed before the answer");
+  result.putBack = { asked };
 }
 
 const MANY = Array.from({ length: 130 }, (_, index) => ({ id: "many-" + index, section: "Synthetic Fittings", text: `nos. synthetic fitting ${index}`, quantity: 2, unit: "nos",
@@ -267,7 +467,7 @@ async function many() {
 }
 
 try {
-  await ({ waiting, basis, deleted, reset, included, many })[part.replace(/(?:Unl|L)oaded$/, "")]();
+  await ({ waiting, basis, deleted, reset, included, again, dropped, putBack, many })[part.replace(/(?:Unl|L)oaded$/, "")]();
   run.finish(result);
 } catch (error) {
   run.fail(error);
