@@ -247,10 +247,17 @@ class TabRecoveryRowsTest(unittest.TestCase):
             "row only, output cleared": decisions(rows=[row_decision("row-carpet", deferred_pricing="synthetic-new-receipt")],
                                                   clear_output=True),
             "older output revision": decisions([line("row-carpet", "Exclude")], output_revision=1),
+            # #209 row 30: a standard row's tick is also kept by its id, where the draft holds that record.
+            "standard row out": decisions([line("row-carpet", "Exclude")]),
+            "standard row on a custom price": decisions([line("row-vinyl", "Custom", "item-vinyl")]),
         }
+        kept_by_id = {"standard row out": ("row-carpet", "Include", "Exclude"), "standard row on a custom price": ("row-vinyl", "Include", "Confirm")}
         for name, payload in cases.items():
             with self.subTest(name):
                 acknowledged = acknowledged_draft()
+                row_id, before, after = kept_by_id.get(name, ("", "", ""))
+                if row_id:
+                    acknowledged["standardServiceRows"] = {row_id: before}
                 request = s.quote_line_decision_request(copy.deepcopy(payload))
                 self.assertIsNotNone(request)
                 saved = s.merge_quote_line_decisions(copy.deepcopy(acknowledged), request)
@@ -259,6 +266,7 @@ class TabRecoveryRowsTest(unittest.TestCase):
                     s.canonical_quote_basis_sections({"quote_basis_sections": saved["quoteBasisSections"]})))
                 result = run_case(self, "lineDecisionDraft", {"acknowledged": json.dumps(acknowledged), "payload": payload})
                 self.assertEqual(result["draft"], saved)
+                self.assertEqual(saved.get("standardServiceRows"), {row_id: after} if row_id else None)
                 self.assertTrue(result["sameFromObject"])
                 self.assertTrue(result["acknowledgedUnchanged"])
 

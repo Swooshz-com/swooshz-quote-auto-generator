@@ -8,7 +8,7 @@ const reference=input.reference;
 const state={quoteBasisSections:input.request.quote_basis_sections,lineItems:input.request.line_items,pricingLedgerRevisions:{},quoteSessionId:input.request.quote_session.session_id,outputRows:[],originalOutputRows:[],quoteCommercialLifecycle:'EXISTING',quoteCommercialReview:null,pricingReferences:[reference],quoteCommercialSnapshot:{pricing_basis:{currency:reference.currency,source:reference.source,id:reference.id,digest:reference.digest_sha256}}};
 currentPricingReference=()=>reference;collectQuoteCurrency=()=>'SGD';collectQuoteExchangeRate=()=>1;
 // Replace effectful rendering/download invalidation with inert no-ops; selection/cloning/pending logic is production.
-setDownloadFiles=()=>{};markOutputRowsDirty=()=>{};updateQuoteBasisCard=()=>{};syncControlStates=()=>{};
+setDownloadFiles=()=>{};markOutputRowsDirty=()=>{};updateQuoteBasisCard=()=>{};keepQuoteChange=()=>{};
 const section=state.quoteBasisSections.find(s=>s.lines.some(l=>l.id==='dimension-note'));
 const index=section.lines.findIndex(l=>l.id==='dimension-note');
 const before=JSON.parse(JSON.stringify(section.lines[index]));

@@ -26,10 +26,15 @@ const typeCustomer = async (page, name) => {
   await settled(page);
   await page.locator("#clientNameEditor").fill(name);
 };
+// The page saves a change by itself and says at once that it could not; staff close that before they press Logout.
+const closeNotSaved = async (page) => {
+  await page.waitForFunction(() => !elements.excelGeneratingModal.hidden && elements.excelGeneratingTitle.textContent === "Quote not saved", null, { timeout: 30000 });
+  await page.locator("#excelGeneratingCloseButton").click();
+};
 const savedQuote = async (id) => (await run.record(id)).draft_state;
 const quoteId = (page) => page.evaluate(() => state.quoteSessionId);
 const onlyPosts = (handler) => (route) => (route.request().method() === "POST" ? handler(route) : route.fallback());
-// A quote with its lines ticked and saved: the ticks go to the server with the step staff leave.
+// A quote with its lines ticked and saved, by the page itself and again with the step staff leave.
 const savedQuoteReady = async (page) => {
   await cases.quoteReady(page);
   await run.openPanel(page, "customer");
@@ -66,13 +71,14 @@ async function saving() {
       && !(await logout.leftBehind()).length, detail: { pressed } };
   });
 
-  // The server refuses the save: the question says why, Cancel keeps the change, and once it answers Logout saves it.
+  // The server refuses the save, which the page has said already: the question says why, Cancel keeps the change, and once it answers Logout saves it.
   await testCase("aSaveTheServerFailsIsAsked", async (page) => {
     const logout = new LogoutPage(page);
     await cases.quoteReady(page);
     const id = await quoteId(page);
     await page.route(SAVES, onlyPosts(json(503, { status: "failed", errors: ["Synthetic outage"] })));
     await typeCustomer(page, "Kept Synthetic Customer");
+    await closeNotSaved(page);
     const asked = await logout.press();
     const shots = [];
     for (const [width, height] of [[1440, 900], [375, 812]]) {
@@ -97,6 +103,7 @@ async function saving() {
     const before = (await savedQuote(id)).quoteDetails.client.name;
     await page.route(SAVES, onlyPosts(json(503, { status: "failed", errors: ["Synthetic outage"] })));
     await typeCustomer(page, "Lost Synthetic Customer");
+    await closeNotSaved(page);
     const asked = await logout.press();
     await logout.anyway();
     return { ok: logout.asks(asked, LAST_CHANGES) && logout.posts === 1 && !(await logout.leftBehind()).length
@@ -294,8 +301,8 @@ async function aiWork() {
     return { ok: logout.asks(asked, ANALYSIS) && lines > 0, detail: { asked, lines } };
   });
 
-  const openRe = async (page, { saved = true } = {}) => {
-    await (saved ? savedQuoteReady(page) : cases.quoteReady(page));
+  const openRe = async (page) => {
+    await savedQuoteReady(page);
     await openReHere(page);
   };
   const openReHere = async (page) => {
@@ -355,22 +362,28 @@ async function aiWork() {
     detail: { excluded, ticked, lineSaves, quiet, asked, arrived } };
   }, { expectedStarts: 2, expectedCalls: 1 });
 
-  // The page saves nothing while it waits for the AI. Once the reply is there, Log out anyway saves the ticks first.
+  // The page saves nothing while it waits for the AI. An X whose save had not gone yet when the Re message was sent waits;
+  // once the reply is there, Log out anyway saves it first.
   await testCase("aChangeThatHadToWaitIsSaved", async (page) => {
     const logout = new LogoutPage(page);
-    await openRe(page, { saved: false });
+    await savedQuoteReady(page);
     const id = await quoteId(page);
-    const ticked = async () => (await savedQuote(id)).quoteBasisSections.flatMap((section) => section.lines).filter((row) => row.tag === "Include").length;
-    const before = await ticked();
+    const target = await page.evaluate(() => state.quoteBasisSections.flatMap((section) => section.lines).filter((row) => row.tag === "Include").at(-1).id);
+    const tag = async () => (await savedQuote(id)).quoteBasisSections.flatMap((section) => section.lines).find((row) => row.id === target).tag;
+    // As after many saves in a minute, but long enough for a slow computer to send the Re message first.
+    await page.evaluate(() => { QuoteSavePace.SPACING_MS = 60000; while (!quoteSavePace.waitMs()) quoteSavePace.sent(); });
+    await run.tag(page, target, "Exclude");
+    await openReHere(page);
     const release = await cases.holdStatus(page);
     await page.locator("#basisChatSendButton").click();
     await page.waitForFunction(() => state.activeJob?.type === "basis_chat" && state.activeJob.phase === "running", null, { timeout: 30000 });
+    const before = await tag();
     const asked = await logout.press();
     release();
     const arrived = await replyIsThere(page);
     await logout.anyway();
-    const after = await ticked();
-    return { ok: logout.asks(asked, `${LAST_CHANGES} ${REPLY}`, "Analysis is running.") && arrived && !before && after > 0, detail: { asked, arrived, before, after } };
+    const after = await tag();
+    return { ok: logout.asks(asked, `${LAST_CHANGES} ${REPLY}`, "Analysis is running.") && arrived && before === "Include" && after === "Exclude", detail: { asked, arrived, before, after } };
   }, { expectedStarts: 2, expectedCalls: 1 });
 
   await testCase("aReplyNotYetAppliedIsAsked", async (page) => {

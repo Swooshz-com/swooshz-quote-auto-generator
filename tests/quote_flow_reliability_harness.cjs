@@ -189,7 +189,7 @@ async function generationOutputCases() {
       assert.equal(st.originalOutputRows[1].quantity,9);assert.notEqual(st.originalOutputRows[1].pricing_authority.variant,'catalog');
       assert.equal(c.pricingAuthorityPrice(c.outputPriceAuthority(st.originalOutputRows[1])),null,'Reset cannot revive a source grant');
       Object.assign(c,{markOutputRowsDirty:noop,renderPricingMatches:noop,renderMatchSummary:noop,renderOutputValidationMessages:noop,
-        outputRowsValid:()=>({errors:[]}),setResultStatus:noop,syncControlStates:noop});
+        outputRowsValid:()=>({errors:[]}),setResultStatus:noop,keepQuoteChange:noop});
       st.quoteSessionRestoreBusy=false;await c.resetOutputDraft();
       assert.equal(st.outputRows.length,2);assert.equal(st.outputRows[0].quantity,4);assert.equal(st.outputRows[1].quantity,9);
       assert.equal(c.pricingAuthorityPrice(c.outputPriceAuthority(st.outputRows[1])),null);
