@@ -278,8 +278,9 @@ async function refusals() {
 
   // Too many saves: nothing is said, and it goes once more after the wait with what was ticked meanwhile.
   await answerNext((route) => route.fulfill({ status: 429, json: { status: "failed", errors: ["Too many requests. Please try again later."] } }));
+  const refused = page.waitForResponse(LINE_ROUTE, { timeout: 10000 });
   await run.tag(page, "line-00", "Include");
-  await page.waitForTimeout(1500);
+  await refused;
   const at = Date.now();
   await run.tag(page, "line-01", "Include");
   await page.waitForTimeout(8000);
@@ -379,7 +380,7 @@ async function quiet() {
   const quoteId = await quoteIdOf(staff);
   await changes.toDashboard(staff);
   const sent = requests(staff);
-  const nothing = async (page, list, what) => { await page.waitForTimeout(3000); same(savesIn(list).map(({ route }) => route), [], what); };
+  const nothing = async (page, list, what) => { await page.waitForTimeout(3500); same(savesIn(list).map(({ route }) => route), [], what); };
   await changes.modify(staff, quoteId, "basis");
   await nothing(staff, sent, "opening a quote saved it");
   await run.tag(staff, "carpet", "Include");
@@ -416,7 +417,7 @@ async function busy() {
   const held = new Promise((resolve) => { release = resolve; });
   await page.route("**/api/jobs", async (route) => { await held; await route.continue(); }, { times: 1 });
   await run.tag(page, "carpet", "Include");
-  await page.waitForTimeout(1200);
+  await changes.idle(page);
   await run.tag(page, "deck", "Include");
   const applied = changes.revise(page, "chair", "Make it 9", { text: "nos. synthetic cafe chair", quantity: 9 });
   await page.waitForFunction(() => Boolean(state.basisChat.busyOwnerId), null, { timeout: 10000 });
@@ -450,8 +451,9 @@ async function busy() {
   // A tick whose save fails while Confirm runs: Confirm's own save holds it, so nothing is said.
   await run.openPanel(page, "basis");
   await page.route(LINE_ROUTE, async (route) => { await new Promise((resolve) => setTimeout(resolve, 1500)); await route.fulfill({ status: 500, json: { status: "failed" } }); }, { times: 1 });
+  const failing = page.waitForRequest(LINE_ROUTE, { timeout: 10000 });
   await run.tag(page, "deck", "Exclude");
-  await page.waitForTimeout(900);
+  await failing;
   await run.confirm(page);
   await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
   await changes.idle(page);
@@ -548,7 +550,7 @@ async function refreshes() {
   const sent = requests(page);
   await run.tag(page, "carpet", "Exclude");
   await run.openPanel(page, "quote_company");
-  await page.waitForTimeout(2500);
+  await page.waitForTimeout(3500);
   same(savesIn(sent).map(({ route }) => route), ["/api/quote-sessions"], "a tick and a step tab at once saved the quote more than once");
   await elsewhere();
   // A size and a tick on another line at once go as one save of the whole quote.
@@ -571,7 +573,7 @@ async function refreshes() {
   await page.locator(`tr[data-output-row="${index}"] [data-output-edit-field="quantity"]`).first().click();
   const editor = page.locator("[data-output-editor-field]").first();
   await editor.fill("77");
-  await page.waitForTimeout(2500);
+  await page.waitForTimeout(3500);
   await editor.press("Enter");
   await changes.idle(page);
   same((await output(page)).find(([id]) => id === "deck")?.[3], "77", "what was typed in Output is gone");
