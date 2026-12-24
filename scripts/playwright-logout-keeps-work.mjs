@@ -103,6 +103,48 @@ async function saving() {
       && (await savedQuote(id)).quoteDetails.client.name === before, detail: { asked, left: await logout.leftBehind(), posts: logout.posts } };
   });
 
+  // A digit held down in a line's quantity box gives a number the page cannot store, so it can neither save nor read the
+  // quote. Logout asks, Cancel keeps it, and Log out anyway signs out.
+  await testCase("logOutAnywayWorksOnAQuoteThePageCannotRead", async (page) => {
+    const logout = new LogoutPage(page);
+    await savedQuoteReady(page);
+    const boxes = page.locator("#basisReviewSurface [data-basis-quantity-edit]");
+    const input = page.locator("#basisReviewSurface .basis-quantity-input");
+    let typed = false;
+    for (let index = 0; !typed && index < await boxes.count(); index += 1) {
+      await boxes.nth(index).click();
+      // Only a line without a catalogue match takes any whole number.
+      typed = await input.evaluate((element) => element.dataset.basisQuantityFree === "1");
+      if (typed) await input.fill("9".repeat(20));
+      await page.keyboard.press(typed ? "Enter" : "Escape");
+    }
+    const unreadable = await page.evaluate(() => { try { quoteSessionDraftComparisonKey(); return ""; } catch (error) { return error.message; } });
+    const asked = await logout.press();
+    await logout.cancel();
+    const cancelled = await logout.stays();
+    const again = await logout.press();
+    const out = await logout.anyway().then(() => true, () => false);
+    return { ok: typed && Boolean(unreadable) && logout.asks(asked, LAST_CHANGES, /^Quote could not be saved\. .+ Code: INTERNAL_ERROR\.$/)
+      && cancelled.signedIn && !cancelled.posts && logout.asks(again, LAST_CHANGES) && out && logout.posts === 1 && !(await logout.leftBehind()).length,
+    detail: { typed, unreadable, asked, cancelled, again, out, posts: logout.posts, asking: await page.evaluate(() => (typeof state === "undefined" ? null : state.isAskingToLogOut)) } };
+  });
+
+  // A browser that refuses its storage while Logout looks for other tabs' work, and again while it clears the copies: it
+  // still asks, and Log out anyway still ends at "Signed out". The sign-out answer clears the browser by itself.
+  await testCase("aFaultInLookingAtTheWorkStillAsks", async (page) => {
+    const logout = new LogoutPage(page);
+    await savedQuoteReady(page);
+    await page.evaluate(() => { 
+      browserTabRecovery.window = { sessionStorage: window.sessionStorage, get localStorage() { throw new Error("Synthetic: the browser refuses its storage"); } };
+    });
+    const asked = await logout.press();
+    await logout.cancel().catch(() => {});
+    const again = await logout.press();
+    const out = await logout.anyway().then(() => true, () => false);
+    return { ok: logout.asks(asked, LAST_CHANGES, /Code: INTERNAL_ERROR\.$/) && logout.asks(again, LAST_CHANGES) && out && logout.posts === 1
+      && !(await logout.leftBehind()).length, detail: { asked, again, out, posts: logout.posts } };
+  });
+
   // A server that never answers the save: the Saving window ends by itself, and staff can still log out.
   await testCase("aServerThatDoesNotAnswerDoesNotTrapStaff", async (page) => {
     const logout = new LogoutPage(page);
@@ -194,6 +236,21 @@ async function aiWork() {
     return { ok: logout.asks(asked, ANALYSIS) && cancelled.signedIn && !logout.posts && basisArrived(after), detail: { asked, cancelled, after } };
   });
 
+  // The question named the analysis only. A quote that can no longer be read by then is asked about too, not lost unsaid.
+  await testCase("aQuoteUnreadableByThenIsAskedToo", async (page) => {
+    const logout = new LogoutPage(page);
+    await cases.holdStatus(page);
+    await cases.start(page);
+    await page.waitForFunction(() => state.activeJob?.phase === "running" && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
+    const asked = await logout.press();
+    await page.evaluate(() => { buildSessionSnapshot = () => { throw new TypeError("Synthetic: the quote cannot be read"); }; });
+    await page.locator("#confirmResetDraftButton").click();
+    const named = await page.waitForFunction((text) => !elements.resetDraftConfirmModal.hidden
+      && document.querySelector("#resetDraftConfirmText strong").textContent === text, `${LAST_CHANGES} ${ANALYSIS}`, { timeout: 10000 }).then(() => true, () => false);
+    const out = await logout.anyway().then(() => true, () => false);
+    return { ok: logout.asks(asked, ANALYSIS) && named && out, detail: { asked, named, out } };
+  });
+
   // Re-Analyse on a quote that has its lines: Cancel lets it finish; Log out anyway leaves the quote as it was saved.
   await testCase("aRunningReAnalysisIsAsked", async (page) => {
     const logout = new LogoutPage(page);
@@ -239,6 +296,9 @@ async function aiWork() {
 
   const openRe = async (page, { saved = true } = {}) => {
     await (saved ? savedQuoteReady(page) : cases.quoteReady(page));
+    await openReHere(page);
+  };
+  const openReHere = async (page) => {
     await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ text: "sqm synthetic carpet tile - red", tag: null, quantity: null, unit: null }));
     await page.locator("#basisReviewSurface [data-revise-section]").first().click();
     await page.locator("#basisChatOverlay.is-open").waitFor({ state: "visible", timeout: 15000 });
@@ -258,6 +318,41 @@ async function aiWork() {
     release();
     const arrived = await replyIsThere(page);
     return { ok: logout.asks(asked, REPLY) && arrived && !logout.posts, detail: { asked, arrived } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+
+  // A tick saved as a single line is on the server, so a Re message sent after it leaves only its answer to lose.
+  await testCase("aTickAlreadySavedIsNotCalledUnsaved", async (page) => {
+    const logout = new LogoutPage(page);
+    await savedQuoteReady(page);
+    const id = await quoteId(page);
+    const lineSaves = [];
+    page.on("response", (response) => { if (new URL(response.url()).pathname === "/api/quote-sessions/line-decisions") lineSaves.push(response.status()); });
+    const target = await page.evaluate(() => state.quoteBasisSections.flatMap((section) => section.lines).find((row) => row.tag === "Include").id);
+    // Until Confirm the server holds a line ticked back in as excluded, with the mark that asks for its price again.
+    const onServer = async () => {
+      const draft = await savedQuote(id);
+      return { tag: draft.quoteBasisSections.flatMap((section) => section.lines).find((row) => row.id === target).tag,
+        backIn: Boolean(draft.lineItems.find((row) => row.source_basis_line_id === target)?.reincluded_catalog_selection) };
+    };
+    await run.tag(page, target, "Exclude");
+    await run.openPanel(page, "customer");
+    await settled(page);
+    await run.openPanel(page, "basis");
+    const excluded = await onServer();
+    await run.tag(page, target, "Include");
+    await settled(page);
+    const ticked = await onServer();
+    const quiet = await page.evaluate(() => (typeof logout === "undefined" ? null : !logout.quoteIsUnsent()));
+    await openReHere(page);
+    const release = await cases.holdStatus(page);
+    await page.locator("#basisChatSendButton").click();
+    await page.waitForFunction(() => state.activeJob?.type === "basis_chat" && state.activeJob.phase === "running", null, { timeout: 30000 });
+    const asked = await logout.press();
+    await logout.cancel();
+    release();
+    const arrived = await replyIsThere(page);
+    return { ok: excluded.tag === "Exclude" && !excluded.backIn && ticked.backIn && lineSaves.join() === "200" && quiet && logout.asks(asked, REPLY) && !asked.reason && arrived,
+    detail: { excluded, ticked, lineSaves, quiet, asked, arrived } };
   }, { expectedStarts: 2, expectedCalls: 1 });
 
   // The page saves nothing while it waits for the AI. Once the reply is there, Log out anyway saves the ticks first.

@@ -6184,9 +6184,10 @@ function recoveryWorkIsOpen(basisChat = state.basisChat) {
 }
 
 // The version this tab's draft matches on the server, or "" when it may hold something the server lacks: an edit not
-// yet acknowledged, a refused save, or open work. Serialises the draft once; used after a refresh only.
-function recoveryCleanDraftVersion() {
-  const acknowledged = recoveryWorkIsOpen() ? null : recoveryAcknowledgement();
+// yet acknowledged, a refused save, or open work (besideOpenWork: the draft alone, whatever work is open beside it).
+// Serialises the draft once; used after a refresh and at Logout only.
+function recoveryCleanDraftVersion({ besideOpenWork = false } = {}) {
+  const acknowledged = !besideOpenWork && recoveryWorkIsOpen() ? null : recoveryAcknowledgement();
   return acknowledged && recoveryDraftFingerprint(quoteSessionDraftComparisonKey()) === acknowledged.draft ? acknowledged.version : "";
 }
 
@@ -23850,6 +23851,7 @@ class Logout {
   static LOCK = "swooshz_sign_out_v1";
   // A window that finds its sign-in ended waits this long at most for a sign-out still clearing copies in another one.
   static ELSEWHERE_LIMIT_MS = 10000;
+  static NOT_SAVED = "Your last changes to this quote are not saved and will be lost.";
   static SAVING = { title: "Saving your quote", message: "Saving the current quote before logging out." };
 
   constructor({ link, dialog }) {
@@ -23898,9 +23900,12 @@ class Logout {
   }
 
   // Work that arrived while the question was open, such as the analysis it named, is saved or asked about first. So is
-  // a save the page can try now.
+  // a save the page can try now. A quote this page cannot read cannot be saved either.
   confirmed(agreed) {
-    const unsaved = this.quoteIsUnsent() ? "unsent" : "";
+    let unsaved = "unsent";
+    try {
+      if (!this.quoteIsUnsent()) unsaved = "";
+    } catch { /* Not saved: signed out if staff agreed to that, else asked. */ }
     const canSaveNow = unsaved && this.saveWaits && !appIsBusy();
     if (!canSaveNow && this.losses(unsaved).every(({ kind }) => agreed.includes(kind))) this.signOut();
     else this.start(agreed);
@@ -23921,7 +23926,8 @@ class Logout {
     if (!state.quoteSessionDraftSaveStarted) return newQuoteHasWork(state.images, elements.knownDetails?.value);
     if (currentQuoteSessionIsRestoredFromDashboard() && !restoredQuoteSessionHasChanged()) return false;
     if (draftFileContents.listIsOwed()) return true;
-    return !recoveryCleanDraftVersion()
+    // A running analysis or Re message is named on its own (losses), so it does not make a saved quote count as unsaved.
+    return !recoveryCleanDraftVersion({ besideOpenWork: true })
       && !quoteSessionDraftIsConfirmed(state.quoteSessionId, quoteSessionDraftComparisonKey(), sessionFileRecordsFromDraft());
   }
 
@@ -23944,10 +23950,10 @@ class Logout {
     if (!this.quoteIsUnsent()) return unreadFile;
     if (!state.quoteSessionDraftSaveStarted) return "A new quote is first saved on the Customer step.";
     clearQuoteSessionDraftSaveTimer();
-    setDashboardLoadingState(true, Logout.SAVING);
     const saveFailure = {};
     let timer = null;
     try {
+      setDashboardLoadingState(true, Logout.SAVING);
       const outcome = await Promise.race([
         saveQuoteBeforeLeaving(saveFailure).then((saved) => (saved ? "saved" : "refused")),
         new Promise((resolve) => { timer = window.setTimeout(resolve, until - Date.now(), "late"); }),
@@ -23961,12 +23967,21 @@ class Logout {
     }
   }
 
-  // What signing out now would lose. unsaved is saveQuote's reason.
+  // What signing out now would lose. unsaved is saveQuote's reason. A fault in finding out counts as work not saved, so
+  // Logout always ends in the question or signed out.
   losses(unsaved) {
+    try {
+      return this.findLosses(unsaved);
+    } catch {
+      return [{ kind: "unsaved", text: Logout.NOT_SAVED, reason: quoteSessionDraftSynchronizationFailureMessage() }];
+    }
+  }
+
+  findLosses(unsaved) {
     const losses = [];
     const add = (kind, text, reason = "") => losses.push({ kind, text, reason });
     const notSaved = quoteSaveConflict.held() ? withErrorCode(QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE") : unsaved;
-    if (notSaved) add("unsaved", "Your last changes to this quote are not saved and will be lost.", notSaved);
+    if (notSaved) add("unsaved", Logout.NOT_SAVED, notSaved);
     const { activeJob, basisChat } = state;
     // A Re message also counts as a running analysis for the page.
     const reIsAnswered = activeJob?.type === "basis_chat" || Boolean(basisChat?.busyOwnerId);
@@ -24032,9 +24047,10 @@ class Logout {
     }
   }
 
+  // The server has signed out by now, so a copy that cannot be cleared here never keeps the page open.
   async leave(location) {
     markPageUnloading();
-    await purgeBrowserRecoveryState();
+    await purgeBrowserRecoveryState().catch(() => {});
     window.location.assign(location);
   }
 }
