@@ -24,7 +24,7 @@ const LINES = [
 // 200 lines: 120 at the reference's price, 40 staff type a price on and 40 to price later.
 const LONG = Array.from({ length: 200 }, (_, n) => (n < 120
   ? { id: "tile-" + n, section: "Synthetic Floors", text: NAMES.carpet + ", part " + (n + 1), quantity: 10, unit: "sqm", keyword: LINES[0].keyword }
-  : { id: (n < 160 ? "typed-" : "later-") + n, section: "Bespoke Works", text: "Hand made lounge joinery, part " + (n + 1), quantity: 2, unit: "nos" }));
+  : { id: (n < 160 ? "typed-" : "later-") + n, section: "Bespoke Works", text: "Hand made lounge joinery for the back wall, part " + (n + 1), quantity: 2, unit: "nos" }));
 // The app puts these on every quote.
 const SERVICES = ["Lump sum for project management", "Waste disposal / Recycling at production venue"];
 // The quote before its reference changes: carpet at the reference's price, two typed prices, one Included, one for later.
@@ -81,6 +81,19 @@ async function referenceChanged(flow, id, change) {
   await flow.chooseReferenceAgain();
 }
 
+// The same while the quote is open: Next takes the reference as it is now, and Output shows its rows before Confirm.
+async function referenceChangedInOpenQuote(flow, id, change, atNext = null) {
+  await run.openDashboardQuote(flow.page, id);
+  await flow.idle();
+  await flow.changeReference(change);
+  await run.openPanel(flow.page, "customer");
+  await flow.page.locator("#sideNextButton").click({ force: true }); // greyed once a save was refused, it still says why
+  await flow.chooseReferenceAgain();
+  if (!atNext) return;
+  await run.openPanel(flow.page, "output");
+  await checkOutput(flow, atNext, "at Next, before Confirm");
+}
+
 // Confirm says once which typed prices no longer count, with their old amounts, and stays on Quote Basis; no row changes.
 async function confirmTells(flow, prices, when) {
   await run.openPanel(flow.page, "basis");
@@ -112,12 +125,30 @@ const parts = {
     same(await card(flow, id), ["SGD 1,240.00", "SGD 1,488.00"], "the Dashboard does not show the new amounts");
     await referenceChanged(flow, id, { currency: "USD" });
     await checkWaitingCard(flow, id, "in another currency");
+
+    // Staff give the quote a currency of its own and type the price in that one: every price is theirs, so with another
+    // change of the reference the quote goes on from Next and keeps its amounts. No Confirm is needed.
+    await run.openPanel(flow.page, "customer");
+    await flow.page.locator("#quoteCurrency").selectOption("GBP");
+    await flow.page.locator("#quoteExchangeRate").fill("0.75");
+    await flow.page.locator("#quoteExchangeRate").press("Tab");
+    await staff.idle(flow.page);
+    await run.openPanel(flow.page, "basis");
+    await flow.decideLine("carpet", "Exclude");
+    await confirmTells(flow, [["door", "SGD 500.00"]], "in the quote's own currency");
+    await confirmAgain(flow, { door: ASKED }, "in the quote's own currency");
+    await staff.typeInOutput(flow.page, "door", "unit_price_override", "400");
+    await flow.toDashboard();
+    same(await card(flow, id), ["GBP 800.00", "GBP 960.00"], "the Dashboard does not show the amounts in the quote's own currency");
+    await referenceChangedInOpenQuote(flow, id, { currency: "EUR" });
+    await flow.toDashboard();
+    same(await card(flow, id), ["GBP 800.00", "GBP 960.00"], "the Dashboard lost the amounts staff typed in the quote's own currency");
   },
 
   // The currency alone, SGD to EUR: the typed prices end, by name, and nothing fills them in again.
   async currency({ flow, id }) {
-    await referenceChanged(flow, id, { currency: "EUR" });
     const now = { ...BEFORE, ...UNPRICED };
+    await referenceChangedInOpenQuote(flow, id, { currency: "EUR" }, { ...now, carpet: ASKED });
     await confirmTells(flow, TYPED, "after the currency changed");
     await confirmAgain(flow, now, "after the currency changed");
     await confirmAgain(flow, now, "at a later Confirm");
@@ -180,7 +211,7 @@ const parts = {
 
   // The prices alone: every typed price, Included and price-later line stays, and Confirm has nothing to say.
   async prices({ flow, id }) {
-    await referenceChanged(flow, id, { cost: 20, taxRate: 0.2 });
+    await referenceChangedInOpenQuote(flow, id, { cost: 20, taxRate: 0.2 }, { ...BEFORE, carpet: ASKED });
     const now = { ...BEFORE, carpet: ["24.00", "240.00"] };
     await confirmAgain(flow, now, "after the prices changed");
     await flow.toDashboard();
@@ -228,14 +259,18 @@ async function long() {
   await flow.toDashboard();
   await referenceChanged(flow, id, { currency: "EUR" });
   same(await confirm("told"), "basis", "Confirm says nothing on a long quote");
-  const told = await page.evaluate(() => {
+  const told = [];
+  for (const [width, height] of [[1280, 900], [1366, 768]]) {
+    await page.setViewportSize({ width, height });
+    told.push(await page.evaluate(() => {
     const [popup, words, close] = ["#stepMessagePopup", "#stepMessagePopupMessages", "#stepMessagePopupClose"].map((one) => document.querySelector(one));
     const inside = (box) => box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth;
-    return { named: words.innerText.split("SGD 500.00").length - 1, more: words.innerText.includes(" and 32 more no longer count."), inside: [popup, close].map((one) => inside(one.getBoundingClientRect())),
-};
-  });
-  // The first 8 by name, then how many more: 40 would take the message off the screen.
-  same(told, { named: 8, more: true, inside: [true, true] }, "the message on a long quote cannot be read and closed");
+    return { named: words.innerText.split("SGD 500.00").length - 1, more: words.innerText.includes(" and 20 more, so they no longer count."), inside: [popup, close].map((one) => inside(one.getBoundingClientRect())) };
+    }));
+  }
+  // The first 20 by name, then how many more: 40 would take the message off the screen.
+  same(told, Array(2).fill({ named: 20, more: true, inside: [true, true] }), "the message on a long quote cannot be read and closed");
+  await page.setViewportSize({ width: 1280, height: 900 });
   same(await confirm("after"), "output", "a second Confirm did not go on");
   await rows("???");
   assert(seconds.told < 5 && seconds.after < 4 * seconds.before + 10, "Confirm takes much longer on a long quote after the change", seconds);

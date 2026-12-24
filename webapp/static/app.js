@@ -3524,7 +3524,9 @@ function normalizePricingAuthority(raw, row = {}, options = {}) {
 function typedPriceInOtherCurrency(row = {}) {
   const typed = row?.pricing_authority;
   if (typed?.variant !== "manual" || !typedPriceCurrency(typed) || normalizePricingAuthority(typed, row)) return null;
-  const now = { ...typed, currency: selectedPricingReferenceCurrency(),
+  // The basis normalizePricingAuthority reads it by, so a price is not lost while the reference is deleted.
+  const basis = pricingReferenceAuthorityBasis(currentPricingReference()) || quoteCommercialSnapshotPricingBasis();
+  const now = { ...typed, currency: basis?.currency,
     ...(Object.hasOwn(typed, "price_currency") ? { price_currency: collectQuoteCurrency() } : {}) };
   return normalizePricingAuthority(now, row) ? typed : null;
 }
@@ -3870,6 +3872,7 @@ function normalizeQuoteCommercialTouched(touched = {}) {
 function resetQuoteCommercialTouched() {
   state.quoteCommercialTouched = emptyQuoteCommercialTouched();
   state.typedTaxCheckedWith = "";
+  state.uncountedPricesSaid = [];
 }
 
 function quoteCommercialFieldKeyForElement(target = null) {
@@ -22799,30 +22802,34 @@ async function confirmBasis(options = {}) {
   }
 }
 
-// The rows whose typed price no longer counts, one for each line that is still in the quote. An X'd line has none to say.
+// The rows whose typed price no longer counts, one for each line that is still in the quote. An X'd line has none to say,
+// and a line with a price staff gave it since, or with another item staff chose for it, has its price.
 function uncountedTypedRows() {
   const rows = state.outputRows.length && !outputIsOlder() ? state.outputRows : [...(state.heldOutput?.rows || []), ...state.lineItems];
   const lines = HeldOutput.byId((state.quoteBasisSections || []).flatMap((section) => (section.lines || []).filter(basisLineAllowsOutput))
-    .map((line) => ({ ids: [line.id, line.source_line_item_id].filter(Boolean).map(String) })));
-  return [...new Map(rows.filter((row) => typedPriceInOtherCurrency(row) && lines.has(HeldOutput.idOf(row)))
-    .map((row) => [HeldOutput.idOf(row), row])).values()];
+    .map((line) => ({ ids: [line.id, line.source_line_item_id].filter(Boolean).map(String), keyword: String(line.pricing_keyword || "") })));
+  const settled = new Set(rows.filter((row) => ["manual", "included"].includes(normalizePricingAuthority(row.pricing_authority, row)?.variant)).map(HeldOutput.idOf));
+  return [...new Map(rows.filter((row) => {
+    const id = HeldOutput.idOf(row), chosen = lines.get(id)?.keyword;
+    return typedPriceInOtherCurrency(row) && lines.has(id) && !settled.has(id) && (!chosen || chosen === String(row.pricing_keyword || ""));
+  }).map((row) => [HeldOutput.idOf(row), row])).values()];
 }
 
 function uncountedPriceKey(row) {
   return [HeldOutput.idOf(row), typedPriceCurrency(row.pricing_authority), row.pricing_authority.price].join("\u001f");
 }
 
-// Confirm says them once and goes on when it is pressed again; "" when every typed price counts.
+// Confirm says them once and goes on when it is pressed again; "" when every typed price counts. The box is small, with its X
+// at the top: it names 20 rows, with long words cut short.
 function uncountedTypedPricesMessage() {
   const rows = uncountedTypedRows();
   if (!rows.length) return "";
-  const one = rows.length === 1, reference = selectedPricingReferenceCurrency();
-  const now = Object.hasOwn(rows[0].pricing_authority, "price_currency") ? collectQuoteCurrency() : reference;
-  // The message is a small box with its X at the top: more names would take it off the screen.
-  const names = rows.slice(0, 8).map(({ description, pricing_authority: typed }) => (
-    `"${description.length > 60 ? `${description.slice(0, 57).trim()}...` : description}" (${typedPriceCurrency(typed)} ${formatAmount(typed.price)})`)).join(", ")
-    + (rows.length > 8 ? ` and ${rows.length - 8} more` : "");
-  return `${now === reference ? "The pricing reference" : "This quote"} is now in ${now}, so ${one ? "the price" : "the prices"} typed in Output for ${names} no longer ${one ? "counts" : "count"}. Confirm again to go on, then enter ${one ? "its price" : "their prices"} in Output.`;
+  const names = rows.slice(0, 20).map(({ description, pricing_authority: typed }) => (
+    `"${description.length > 40 ? `${description.slice(0, 37).trim()}...` : description}" (${typedPriceCurrency(typed)} ${formatAmount(typed.price)})`)).join(", ")
+    + (rows.length > 20 ? ` and ${rows.length - 20} more` : "");
+  return rows.length === 1
+    ? `This quote no longer uses the currency of the price typed in Output for ${names}, so it no longer counts. Confirm again to go on, then enter its price in Output.`
+    : `This quote no longer uses the currency of the prices typed in Output for ${names}, so they no longer count. Confirm again to go on, then enter their prices in Output.`;
 }
 
 // The refused lines that are still in, or "" once each is excluded.
