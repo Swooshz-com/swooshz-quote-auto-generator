@@ -734,6 +734,40 @@ try {
       && out.saved === "" && same(out.server, [...original, "new-render.png=new-render"]), out);
   }));
 
+  // Back to Dashboard says so while another box is open: it waits for that box. A save of other words does not end it, and
+  // once the files are saved it is not shown at all.
+  await scenarioStep("aHeldBackListIsStillSaidAfterAnotherBox", () => inBrowser(async (page) => {
+    const outage = await refreshWithoutFiles(page, { lost: allLost });
+    const out = result.saidAfterAnotherBox = {};
+    const backBesideABox = async () => {
+      await closeFilesNotice(page);
+      await page.evaluate(() => { elements.backToDashboardButton.click(); state.profileNameMode = "save"; renderProfileNameModal(); });
+      await page.waitForFunction(() => elements.dashboardLoadingModal.hidden && !appIsBusy(), null, { timeout: 40000 });
+      return saidNow(page);
+    };
+    const closeBox = async () => {
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => elements.profileNameModal.hidden, null, { timeout: 5000 });
+      await page.waitForTimeout(150);
+      return saidNow(page);
+    };
+    await addFile(page, "new-render", 41);
+    await stepTab(page, "customer");
+    out.beside = await backBesideABox();
+    await page.locator("#projectTitleEditor").fill("Synthetic words beside a box");
+    await idle(page);
+    out.title = (await serverQuote(page)).customer_summary.project_name;
+    out.after = await closeBox();
+    out.besideAgain = await backBesideABox();
+    outage.restored();
+    await page.evaluate(() => keepQuoteChange());
+    await idle(page);
+    out.saved = await closeBox();
+    out.server = await serverFiles(page);
+    check("aHeldBackListIsStillSaidAfterAnotherBox", out.beside === "" && out.title === "Synthetic words beside a box" && out.after.startsWith(FILES_MAY_NOT_BE_SAVED)
+      && out.besideAgain === "" && out.saved === "" && same(out.server, [...original, "new-render.png=new-render"]), out);
+  }));
+
   // The same when only words changed, just before a refresh: this page then cannot tell which files the server has, so the
   // message does not claim that a file changed.
   await scenarioStep("wordsChangedBeforeARefreshAreNotCalledAFile", () => inBrowser(async (page) => {

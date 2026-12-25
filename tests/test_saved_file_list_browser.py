@@ -40,6 +40,7 @@ CHECKS = {
         'aLateAnswerIsStillUsed',
         'aReadSlowerThanItsLimitStillSaves',
         'aFileListHeldBackIsSaidOnce',
+        'aHeldBackListIsStillSaidAfterAnotherBox',
         'wordsChangedBeforeARefreshAreNotCalledAFile',
         'aHeldBackListIsSaidOnlyOnceTheRestIsSaved',
         'aSlowQuoteDoesNotSlowTheNext',

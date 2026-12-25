@@ -577,15 +577,29 @@ const cases = {
     slow.server.well = true;
     results.copyAgain = await slow.timed(() => slow.contents.loadFromServer());
     results.reads = slow.server.reads.map(([, limit]) => limit);
-    // An ordinary save never starts a second read; a press does once the first is a minute old, and only one at a time.
+    // Every save asks again once the first read is a minute old, and two asking at once share one second read.
     const pressed = page();
     pressed.contents.slowReads = { sessionId: id, count: 3 };
     await pressed.timed(() => pressed.contents.loadBeforeSave());
-    await pressed.pass(70);
+    await pressed.pass(40);
     await pressed.timed(() => pressed.contents.loadBeforeSave());
-    const ordinary = pressed.server.reads.length;
-    await Promise.all([pressed.timed(() => pressed.contents.loadBeforeSave(true)), pressed.contents.loadBeforeSave(true)]);
-    results.pressed = { ordinary, afterAPress: pressed.server.reads.length };
+    const early = pressed.server.reads.length;
+    await pressed.pass(20);
+    await Promise.all([pressed.timed(() => pressed.contents.loadBeforeSave()), pressed.contents.loadBeforeSave()]);
+    results.asked = { early, afterAMinute: pressed.server.reads.length };
+    // One change every 20 s, with the server away for this long and then well: how many seconds after that a save can
+    // take the file list along.
+    results.savedAfter = {};
+    for (const away of [30, 90, 200, 440]) {
+      const busy = page();
+      const save = async () => { await Promise.all([busy.contents.loadBeforeSave(), busy.pass(20)]); };
+      let seconds = 0;
+      for (; seconds < away; seconds += 20) await save();
+      busy.server.well = true;
+      const from = seconds;
+      while (busy.contents.holdsBackList() && seconds < 1200) { await save(); seconds += 20; }
+      results.savedAfter[away] = seconds - from;
+    }
     // Staff are told when the read of a save that went on without its files ends with no answer, and not when it is answered late.
     const unanswered = page();
     await unanswered.timed(() => unanswered.contents.loadBeforeSave());

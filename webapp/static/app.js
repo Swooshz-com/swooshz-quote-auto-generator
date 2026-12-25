@@ -5887,24 +5887,24 @@ class DraftFileContents {
     if (!sessionId || !this.unloaded().length) return true;
     let timer = null;
     const late = new Promise((resolve) => { timer = window.setTimeout(resolve, this.readLimitMs, false); });
-    const answered = await Promise.race([this.readServerFiles(sessionId, true).done, late]);
+    const answered = await Promise.race([this.readServerFiles(sessionId).done, late]);
     window.clearTimeout(timer);
     return answered || (safeQuoteSessionId(state.quoteSessionId || "") === sessionId && !this.unloaded().length);
   }
 
   // Before a save that would hold its list back: the server is asked for the files. With its answer the list can be
   // sent, so a file or logo set beside a missing one is saved too; an answer that comes later starts the next save.
-  async loadBeforeSave(again = false) {
-    if (this.holdsBackList()) await this.readServerFiles(safeQuoteSessionId(state.quoteSessionId || ""), again).soon;
+  async loadBeforeSave() {
+    if (this.holdsBackList()) await this.readServerFiles(safeQuoteSessionId(state.quoteSessionId || "")).soon;
   }
 
-  // One read at a time for a quote. again: staff pressed something that needs the files. When the read is older than
-  // readLimitMs they get a new one beside it, so trying again can succeed; the older one goes on for a slow connection.
-  // The first answer counts.
-  readServerFiles(sessionId, again = false) {
+  // One read at a time for a quote. When it is older than readLimitMs, whatever needs the files next gets a new one beside
+  // it, so they come soon after the server is well again; the older one goes on for a slow connection. The first answer
+  // counts.
+  readServerFiles(sessionId) {
     const { reading } = this;
     if (reading?.sessionId !== sessionId) this.reading = this.startRead(sessionId);
-    else if (again && Date.now() - reading.startedAt >= this.readLimitMs) {
+    else if (Date.now() - reading.startedAt >= this.readLimitMs) {
       if (this.secondReading?.sessionId !== sessionId) this.secondReading = this.startRead(sessionId, true);
       return this.secondReading;
     }
@@ -19471,7 +19471,7 @@ async function saveQuoteSessionDraftState(options = {}) {
       // queued save captures the current draft. No waiter depends on this save.
       await Promise.resolve();
     }
-    if (listIncomplete) await draftFileContents.loadBeforeSave(options.withOwedList === true);
+    if (listIncomplete) await draftFileContents.loadBeforeSave();
     const currentSessionId = safeQuoteSessionId(state.quoteSessionId || "");
     if (currentSessionId !== queuedSessionId || draftSaveBlocked()) return null;
     if (quoteSessionDraftSaveTimer?.kind === "selection" && quoteSessionDraftSaveTimer.sessionId === currentSessionId) return null;
@@ -19692,7 +19692,7 @@ class RefusedQuoteSave {
   // Also called whenever the page's controls are drawn again, so when a run ends, and when another box closes. It never
   // opens beside another box.
   say() {
-    if (waitingQuoteNotice.notice) {
+    if (waitingQuoteNotice.notices.length) {
       waitingQuoteNotice.show();
       return;
     }
@@ -19720,12 +19720,17 @@ class RefusedQuoteSave {
   clear() {
     const { said } = this.own();
     this.reset(this.sessionId);
-    waitingQuoteNotice.notice = null;
+    waitingQuoteNotice.dropRefusals();
     this.takeBack(said);
   }
 }
 
 const refusedQuoteSave = new RefusedQuoteSave();
+
+// While a change of the files may not be saved, and this page can still save it.
+function filesMayNotBeSaved() {
+  return draftFileContents.listIsOwed() && !quoteSaveConflict.held();
+}
 
 function filesUnreadMessage() {
   return quoteSessionDraftSynchronizationFailureMessage({ ...(draftFileContents.readFailure || { fetch_failed: true }), files_unread: true });
@@ -20152,7 +20157,9 @@ async function returnToDashboard() {
       const message = quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure);
       syncControlStates();
       // Said once, in the "Quote not saved" dialog, from whichever step staff leave.
-      if (!saveFailure.failure?.page_unloading && !authenticationRecoveryNavigating()) showQuoteNotSavedModal(message);
+      if (!saveFailure.failure?.page_unloading && !authenticationRecoveryNavigating()) {
+        showQuoteNotSavedModal(message, undefined, saveFailure.failure?.files_unread ? filesMayNotBeSaved : null);
+      }
       return;
     }
     dashboardLoadStarted = true;
@@ -24568,17 +24575,25 @@ function otherBoxIsOpen() {
   return [...document.querySelectorAll(".modal-overlay:not([hidden])")].some((box) => box !== elements.excelGeneratingModal);
 }
 
-// "Quote not saved" while another box is open: it is shown when the last one closes, if it is still about the quote and
-// the view on the page.
+// "Quote not saved" while another box is open: the messages wait here, and are shown one after another once the last box
+// closes, each only if it is still true of the quote and the view on the page.
 const waitingQuoteNotice = {
-  notice: null,
+  notices: [],
 
   now() {
-    return { sessionId: safeQuoteSessionId(state.quoteSessionId || ""), view: state.activeAppView, held: quoteSaveConflict.held() };
+    return { sessionId: safeQuoteSessionId(state.quoteSessionId || ""), view: state.activeAppView };
   },
 
-  hold(message, title) {
-    this.notice = { message, title, ...this.now() };
+  // isTrue: whether the message still holds, for one that is not about a refused save. A refusal ends with the next save
+  // that goes through, or when another tab or session changes the quote, and only the latest one waits.
+  hold(message, title, isTrue) {
+    const held = quoteSaveConflict.held();
+    this.notices = this.notices.filter((notice) => (isTrue ? notice.message !== message || notice.title !== title : !notice.refusal));
+    this.notices.push({ message, title, ...this.now(), refusal: !isTrue, isTrue: isTrue || (() => quoteSaveConflict.held() === held) });
+  },
+
+  dropRefusals() {
+    this.notices = this.notices.filter((notice) => !notice.refusal);
   },
 
   bind() {
@@ -24587,22 +24602,22 @@ const waitingQuoteNotice = {
   },
 
   show() {
-    const { notice } = this;
-    if (notice && Object.entries(this.now()).some(([key, value]) => notice[key] !== value)) this.notice = null;
-    if (!this.notice) {
+    const now = Object.entries(this.now());
+    this.notices = this.notices.filter((notice) => notice.isTrue() && now.every(([key, value]) => notice[key] === value));
+    if (!this.notices.length) {
       refusedQuoteSave.say();
       return;
     }
     // A step that starts as the box closes has its own box, which would take this one's place: it is shown after that.
     if (otherBoxIsOpen() || !elements.excelGeneratingModal.hidden || appIsBusy() || !quoteSaveConflict.staffAreOnQuote()) return;
-    this.notice = null;
-    showQuoteNotSavedModal(notice.message, notice.title);
+    const { message, title } = this.notices.shift();
+    showQuoteNotSavedModal(message, title);
   },
 };
 
-function showQuoteNotSavedModal(message, title = "Quote not saved") {
+function showQuoteNotSavedModal(message, title = "Quote not saved", isTrue = null) {
   if (otherBoxIsOpen()) {
-    waitingQuoteNotice.hold(message, title);
+    waitingQuoteNotice.hold(message, title, isTrue);
     return;
   }
   showExcelGeneratingModal({ eyebrow: "Quote workspace", title, message: withErrorCode(message) });

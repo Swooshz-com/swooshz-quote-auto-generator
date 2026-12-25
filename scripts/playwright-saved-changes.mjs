@@ -447,6 +447,32 @@ async function boxes() {
   await press("Escape");
   check(await screen(), notSaved, "changed elsewhere, after Esc");
   check(await page.evaluate(() => document.activeElement?.id), "saveAsNewQuoteButton", "changed elsewhere, the focus");
+  await page.locator("#reopenQuoteButton").click();
+  await changes.idle(page);
+  await page.locator('button[data-side-panel="quote_company"]').click();
+  await changes.idle(page);
+
+  // Several messages wait: a save that goes through ends only the ones about a save, and a later one takes no place.
+  await nameBox();
+  await page.evaluate(() => {
+    showQuoteNotSavedModal("Synthetic refusal.");
+    showQuoteNotSavedModal("Synthetic message one.", "Quote not saved", () => true);
+    showQuoteNotSavedModal("Synthetic message that ends.", "Quote not saved", () => !window.syntheticEnd);
+    showQuoteNotSavedModal("Synthetic message one.", "Quote not saved", () => true);
+    window.syntheticEnd = true;
+    quoteSavePace.times = [];
+    keepQuoteChange({ delay: 0 });
+  });
+  await changes.idle(page);
+  await settled();
+  check(await screen(), only("profileNameModal"), "messages waiting beside the name box");
+  await change({ status: 409, json: { status: "conflict", reason_code: "quote_draft_stale", errors: ["Synthetic conflict."] } });
+  const said = [];
+  for (let turn = 0; turn < 4; turn += 1) {
+    await press("Escape");
+    said.push(await page.evaluate(() => (elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingMessage.textContent.trim().split(".")[0])));
+  }
+  check(said, ["Synthetic message one", "This quote changed in another tab or session", "", ""], "the messages that waited, one after another");
   assert(!wrong.length, wrong.length + " faults", wrong);
 }
 

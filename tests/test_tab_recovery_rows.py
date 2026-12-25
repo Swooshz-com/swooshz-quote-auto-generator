@@ -205,7 +205,9 @@ class TabRecoveryRowsTest(unittest.TestCase):
         self.assertEqual(result["copyAgain"], {"value": True, "seconds": 0})
         # A slow line still gets twice the time after each read stopped at its limit; the read beside it has the first limit.
         self.assertEqual(result["reads"], [60, 120, 240, 480, 60])
-        self.assertEqual(result["pressed"], {"ordinary": 1, "afterAPress": 2})
+        self.assertEqual(result["asked"], {"early": 1, "afterAMinute": 2})
+        # Staff who only go on changing the quote get the file list saved within a minute or so of the server being well.
+        self.assertTrue(all(seconds <= 60 for seconds in result["savedAfter"].values()), result["savedAfter"])
         # #209 row 34: the page can say that the change is not saved once the read ends without an answer.
         self.assertEqual(result["told"], {"unanswered": [60], "late": [], "lateHeld": False})
 
