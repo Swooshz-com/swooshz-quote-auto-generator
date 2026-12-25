@@ -90,22 +90,29 @@ try {
   const baseUrl = await server.ready;
   browser = await chromium.launch({ headless: true });
   const boundary = new SyntheticBrowserBoundary(baseUrl);
-  const context = await boundary.newContext(browser, { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
-  const page = await context.newPage();
   const pageErrors = [];
   const draftBodies = [];
-  page.on("pageerror", (error) => pageErrors.push(error.message));
-  page.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/api/jobs" && request.method() === "POST" && request.postDataJSON()?.type === "draft") {
-      draftBodies.push(request.postDataJSON().payload?.project || {});
-    }
-  });
-  await signIn(page, baseUrl);
+  let page, box, booth, card;
+  // Staff in a browser of their own: nothing on the page is known to it but what the server has saved.
+  const openBrowser = async () => {
+    const context = await boundary.newContext(browser, { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
+    page = await context.newPage();
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/api/jobs" && request.method() === "POST" && request.postDataJSON()?.type === "draft") {
+        draftBodies.push(request.postDataJSON().payload?.project || {});
+      }
+    });
+    await signIn(page, baseUrl);
+    box = page.locator("#knownDetails");
+    booth = page.locator("#basisReviewSurface .basis-visual-display");
+    card = page.locator("#basisReviewSurface [data-known-details-size-proposal]");
+  };
+  await openBrowser();
   await page.locator("#newQuoteButton").click();
   await page.locator("#imageIntake").waitFor({ state: "visible" });
   await page.locator("#imageInput").setInputFiles({ name: "known-details-synthetic-render.png", mimeType: "image/png", buffer: await noisePng(page, 800, 600) });
   await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
-  const box = page.locator("#knownDetails");
   if (await box.count()) await box.fill(knownDetails);
   const shots = [];
   for (const width of [1280, 390]) {
@@ -143,8 +150,6 @@ try {
     await page.waitForFunction(() => state.quoteBasisSections.flatMap((section) => section.lines || []).length > 0 && !appIsBusy(), null, { timeout: 90000 });
 
     assert(draftBodies.length === 1 && draftBodies[0].known_details === knownDetails, "analysis request lacks the Known details text", draftBodies);
-    const booth = page.locator("#basisReviewSurface .basis-visual-display");
-    const card = page.locator("#basisReviewSurface [data-known-details-size-proposal]");
     const readDraft = () => page.evaluate((keyword) => ({
       booth: state.boothDimensions,
       sizeState: state.knownDetailsSize,
@@ -203,6 +208,18 @@ try {
       await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.quoteBasisSections.length > 0 && !appIsBusy(), null, { timeout: 60000 });
       if (!(await page.locator("#quoteBasisPanel").isVisible())) await page.locator('button[data-side-panel="basis"]').click();
     };
+    // Closed here and opened from the Dashboard in another browser (#260).
+    const reopenElsewhere = async () => {
+      await page.evaluate(async () => { await saveQuoteSessionDraftState({ quoteGenerated: false }); });
+      const id = await page.evaluate(() => state.quoteSessionId);
+      await page.context().close();
+      await openBrowser();
+      await page.locator(`#dashboardSessionsList [data-quote-session-id="${id}"]`).click();
+      await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="modify-session"]').click();
+      await page.waitForFunction((id) => !state.isBooting && !state.quoteSessionRestoreBusy && !appIsBusy() && state.activeAppView === "quote" && state.quoteSessionId === id, id, { timeout: 60000 });
+      if (!(await page.locator("#quoteBasisPanel").isVisible())) await page.locator('button[data-side-panel="basis"]').click();
+      await page.locator("#quoteBasisPanel").waitFor({ state: "visible" });
+    };
     const analyseAgain = async () => {
       const before = draftBodies.length;
       await page.locator("#analyseAgainButton").click();
@@ -238,9 +255,11 @@ try {
     assert(!(await booth.allInnerTexts()).join(" ").includes("(from Known details)"), "Detected booth claims Known details before Apply");
     await page.locator("#basisReviewSurface").screenshot({ path: path.join(runRoot, "basis-known-details-proposal-1280.png") });
 
-    // 2. A pending proposal survives save and reopen.
+    // 2. A pending proposal survives a refresh, and opening the quote in another browser, where the rest of this walk goes on.
     await reload();
-    assert(await card.isVisible(), "proposal lost on reopen");
+    assert(await card.isVisible(), "proposal lost on refresh");
+    await reopenElsewhere();
+    assert(await card.isVisible() && (await card.innerText()).includes("Booth size from Known details: 93 sqm"), "proposal lost in another browser");
     result.restoredText = await page.locator("#knownDetails").inputValue();
     assert(result.restoredText === knownDetails, "Known details text was not restored", result.restoredText);
 
@@ -335,8 +354,8 @@ try {
     assert(draft.booth.dimension_source !== "staff" && Number(draft.carpet) === 36, "Discard did not keep the drawing size", draft);
     assert(draft.sizeState.decision?.decision === "discarded" && draft.sizeState.decision?.booth_size === "150 sqm", "Discard was not recorded", draft.sizeState);
 
-    // 7. The Discard survives reopen and Re-Analyse of the same size.
-    await reload();
+    // 7. The Discard survives opening the quote in another browser and Re-Analyse of the same size.
+    await reopenElsewhere();
     assert(!(await card.count()), "discarded proposal came back on reopen");
     body = await analyseAgain();
     assert(body.known_details_size_decision?.decision === "discarded", "re-analysis did not send the Discard", body);

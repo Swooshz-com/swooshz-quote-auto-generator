@@ -4714,6 +4714,13 @@ def normalized_quote_commercial_snapshot(
     }
 
 
+def quote_is_in_reference_currency(currency: Any, reference_currency: Any) -> bool:
+    """Whether a quote is in the currency its prices are in, where its exchange rate is always 1. A currency that is not
+    named is never guessed."""
+    named, reference = clean_text(currency), clean_text(reference_currency)
+    return bool(named and reference) and normalize_currency_label(named) == normalize_currency_label(reference)
+
+
 def quote_commercial_state(payload: dict[str, Any]) -> dict[str, Any]:
     saved = _quote_commercial_saved_state_from_payload(payload)
     details = saved.details
@@ -4758,7 +4765,15 @@ def quote_commercial_state(payload: dict[str, Any]) -> dict[str, Any]:
     persistence_state_required = commercial_state_required
 
     if snapshot_lifecycle_matches and not review_supplied and not structurally_malformed:
+        # A quote saved with another rate in its prices' own currency is read at 1; what is stored stays as it was saved.
+        replaced_exchange_rate = None
+        saved_exchange_rate = parse_float_or_none(details.get("exchange_rate"))
+        if (saved_exchange_rate is not None and saved_exchange_rate > 0 and saved_exchange_rate != 1
+                and quote_is_in_reference_currency(details.get("currency"), snapshot["pricing_basis"]["currency"])):
+            replaced_exchange_rate = saved_exchange_rate
+            details = {**details, "exchange_rate": 1}
         return {
+            "replaced_exchange_rate": replaced_exchange_rate,
             "owned": snapshot["lifecycle"] in {"EXISTING", "RECOVERED"},
             "legacy": False,
             "review_required": False,
@@ -4971,6 +4986,12 @@ def quote_commercial_payload(payload: dict[str, Any]) -> dict[str, Any]:
         quantity = parse_float_or_none(row.get("quantity"))
         raw_override = parse_float_or_none(raw_row.get("unit_price_override"))
         basis_amount = parse_float_or_none(row.get("pricing_basis_amount"))
+        replaced_amount = parse_float_or_none(row.get("approved_quote_amount"))
+        if state.get("replaced_exchange_rate") and basis_amount is not None and replaced_amount is not None and replaced_amount == row_quote_amount(
+            basis_amount, pricing_authority_exchange_rate(manual_authority, state["replaced_exchange_rate"]), replaced_amount,
+        ):
+            # Worked out at the rate that does not count, so it is worked out again below. Any other amount is left to review.
+            row["approved_quote_amount"] = None
         if effective is not None and quantity is not None and quantity > 0:
             if raw_override is not None or basis_amount is None:
                 basis_amount = row_basis_amount(quantity, effective, parse_float_or_none(raw_row.get("pricing_basis_amount")))
@@ -5245,7 +5266,19 @@ def quote_exchange_rate_from_payload(payload: dict[str, Any]) -> float | None:
         value = parse_float_or_none(details.get("exchange_rate"))
         return value if value is not None and value > 0 else None
     value = parse_float_or_none(payload.get("quote_exchange_rate"))
-    return value if value is not None and value > 0 else None
+    if value is None or value <= 0:
+        return None
+    details = commercial_state.get("details") if isinstance(commercial_state.get("details"), dict) else {}
+    reference_currency = new_quote_reference_currency(payload, commercial_state)
+    # A request that names no currency is in the reference's, as quote_currency_from_payload reads it.
+    currency = clean_text(payload.get("quote_currency")) or details.get("currency") or reference_currency
+    return 1.0 if quote_is_in_reference_currency(currency, reference_currency) else value
+
+
+def new_quote_reference_currency(payload: dict[str, Any], commercial_state: dict[str, Any]) -> str:
+    """The currency a new quote's prices are in, as its request names it."""
+    snapshot = commercial_state.get("snapshot") if isinstance(commercial_state.get("snapshot"), dict) else {}
+    return snapshot.get("pricing_basis", {}).get("currency") or clean_text(pricing_reference_payload(payload).get("currency"))
 
 
 def normalize_currency_label(value: Any) -> str:
@@ -32823,6 +32856,12 @@ def quote_session_commercials(
     exchange_rate = dashboard_safe_exchange_rate(
         supplied.get("exchange_rate") if supplied.get("exchange_rate") not in (None, "") else payload.get("quote_exchange_rate")
     )
+    reference_currency = new_quote_reference_currency(payload, commercial_state)
+    if exchange_rate not in (None, 1) and quote_is_in_reference_currency(
+        supplied.get("currency") or payload.get("quote_currency") or reference_currency, reference_currency,
+    ):
+        # A page left open since before added its totals up at that rate: none are kept until the quote is saved again.
+        exchange_rate, subtotal, tax_amount, grand_total = 1, None, None, None
     return {
         "currency": normalize_currency_label(supplied.get("currency") or quote_currency_from_payload(payload)),
         "tax_label": normalize_tax_label(supplied.get("tax_label") or tax.get("label")),
