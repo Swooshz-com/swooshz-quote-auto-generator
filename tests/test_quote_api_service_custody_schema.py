@@ -227,7 +227,8 @@ class ServiceCustodyReadinessTest(ServiceCustodyDatabaseCase):
                    f"{level} execute function public.{guard}()",
                    f"create or replace trigger {trigger} before delete on public.{table} "
                    f"for each row execute function public.{guard}()")
-                  for kind, level in (("after delete on", "for each row"), ("before delete on", "for each statement"))),
+                  for kind, level in (("after delete on", "for each row"), ("before delete on", "for each statement"),
+                                      ("before delete on", "for each row when (false)"))),
                 (f"create or replace function public.{guard}() returns trigger language plpgsql "
                  "set search_path to pg_catalog, pg_temp as $$begin return old; end$$", function),
             ):
@@ -237,6 +238,19 @@ class ServiceCustodyReadinessTest(ServiceCustodyDatabaseCase):
                     self.assertTrue(self.check(), "flag-off readiness must not look at 021's guard")
                     self.mutate(repair)
                     self.assertTrue(self.check(require_service_custody=True))
+
+    def test_a_registry_binding_trigger_that_never_fires_fails_every_flag(self):
+        for spec in migrations.TRIGGER_SPECS:
+            if spec.table_name not in {"sqag_quote_api_tenants", "sqag_quote_api_callers"}:
+                continue
+            rebuild = (f"create or replace trigger {spec.name} before update of {', '.join(spec.columns)} "
+                       f"on public.{spec.table_name} for each row {{}} execute function public.{spec.routine_key[1]}()")
+            with self.subTest(trigger=spec.name):
+                self.mutate(rebuild.format("when (false)"))
+                self.assertFalse(self.check())
+                self.assertFalse(self.check(require_service_custody=True))
+                self.mutate(rebuild.format(""))
+                self.assertTrue(self.check(require_service_custody=True))
 
     def test_each_privilege_drift_fails_flag_on_only(self):
         drifts = (

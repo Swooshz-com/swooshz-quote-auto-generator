@@ -118,7 +118,8 @@ from webapp.object_storage import (
     make_single_attempt_s3_put_object,
     s3_client_config,
 )
-from webapp.postgres_migrations import EXPECTED_TRIGGER_ROUTINE_LINKS
+from webapp.postgres_migrations import (EXPECTED_TRIGGER_ROUTINE_LINKS, TRIGGER_SPECS_BY_KEY, _fetch_public_triggers,
+    _trigger_identity, _trigger_matches)
 from webapp.quote_ai_spend import (
     OPERATIONS as QUOTE_SPEND_OPERATIONS,
     QuoteSpendBinding, QuoteSpendOperation, QuoteSpendReplay, QuoteSpendUnavailable, spend_summary,
@@ -13658,20 +13659,11 @@ class DatabaseSqagStorage:
             "select indexname as name, indexdef as definition from pg_catalog.pg_indexes "
             "where schemaname = 'public'"
         ).fetchall()
-        trigger_rows = connection.execute(
-            "select t.tgname as name, n.nspname as table_schema, c.relname as table_name, "
-            "p.oid as function_oid, p.proname as function_name "
-            "from pg_catalog.pg_trigger t "
-            "join pg_catalog.pg_class c on c.oid = t.tgrelid "
-            "join pg_catalog.pg_namespace n on n.oid = c.relnamespace "
-            "join pg_catalog.pg_proc p on p.oid = t.tgfoid "
-            "where n.nspname = 'public' and not t.tgisinternal"
-        ).fetchall()
+        trigger_rows = _fetch_public_triggers(connection)
         routine_names = sorted(SQAG_FORENSIC_POSTGRES_REQUIRED_ROUTINES)
         routine_placeholders = ", ".join("?" for _ in routine_names)
         routine_rows = connection.execute(
-            "select p.oid as function_oid, n.nspname as schema_name, p.proname as name, "
-            "p.prokind as kind, "
+            "select n.nspname as schema_name, p.proname as name, p.prokind as kind, "
             "pg_get_function_identity_arguments(p.oid) as identity_arguments, "
             "pg_get_function_result(p.oid) as result_type, "
             "p.prosecdef as security_definer, owner.rolname as owner "
@@ -13686,7 +13678,6 @@ class DatabaseSqagStorage:
         for row in routine_rows:
             routine_by_name.setdefault(clean_text(row["name"]), []).append(row)
         canonical_routines = True
-        routine_oids: dict[str, Any] = {}
         for routine_name in routine_names:
             candidates = routine_by_name.get(routine_name, [])
             if len(candidates) != 1:
@@ -13702,33 +13693,23 @@ class DatabaseSqagStorage:
                 or bool(row["security_definer"])
             ):
                 canonical_routines = False
-            routine_oids[routine_name] = row["function_oid"]
         # Runtime has no ledger access. Admission is validated by the ledger-aware
         # migrator/privilege verifier, independently of forensic readiness.
         forensic_links = {
             name: EXPECTED_TRIGGER_ROUTINE_LINKS[name] for name in routine_names
         }
         expected_links = {
-            (trigger_name, table_name, routine_oids[routine_name])
+            (trigger_name, table_name, ("public", routine_name, ""))
             for routine_name, links in forensic_links.items()
             for trigger_name, table_name in links
-            if routine_name in routine_oids
         }
-        actual_links = {
-            (
-                clean_text(row["name"]),
-                clean_text(row["table_name"]),
-                row["function_oid"],
-            )
-            for row in trigger_rows
-            if clean_text(row["name"]) in {
-                trigger_name
-                for links in forensic_links.values()
-                for trigger_name, _table_name in links
-            }
-            or row["function_oid"] in set(routine_oids.values())
-        }
-        if actual_links != expected_links:
+        guard_names = {name for name, _table_name, _routine_key in expected_links}
+        guard_routines = {routine_key for _name, _table_name, routine_key in expected_links}
+        guards = [row for row in trigger_rows if row["name"] in guard_names or row["routine_key"] in guard_routines]
+        if {(row["name"], row["table_name"], row["routine_key"]) for row in guards} != expected_links:
+            canonical_routines = False
+        # A linked trigger that is switched off, or changed so that it may not fire, guards nothing.
+        elif not all(_trigger_matches(row, TRIGGER_SPECS_BY_KEY[_trigger_identity(row)]) for row in guards):
             canonical_routines = False
         indexes = {clean_text(row["name"]) for row in index_rows}
         unique_indexes = {
@@ -13739,7 +13720,7 @@ class DatabaseSqagStorage:
         return {
             "indexes": indexes,
             "unique_indexes": unique_indexes,
-            "triggers": {clean_text(row["name"]) for row in trigger_rows},
+            "triggers": {row["name"] for row in trigger_rows},
             "routines": set(routine_names) if canonical_routines else set(),
         }
 
