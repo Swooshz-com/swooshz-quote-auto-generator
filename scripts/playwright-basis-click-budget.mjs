@@ -24,7 +24,7 @@ function replaceOnce(before, after) {
 const local = (file) => JSON.stringify(pathToFileURL(path.join(root, 'scripts', file)).href);
 replaceOnce('const sourceRoot = fileURLToPath(new URL("..", import.meta.url));', 'const sourceRoot = process.cwd();');
 replaceOnce('import { signIn } from "./internal-password-browser-test.mjs";', `import { signIn } from ${local('internal-password-browser-test.mjs')};
-import { CLICK_COUNT_BUDGET, PRICE_CHECK_BYTES_PER_ROW, blockButton, groupActions, installClickProbe, judgeClickCounts, judgeQuoteSizes, lineButton, linesIn, measureClicks, measureQuoteSizes, probeOpenQuote, quoteClickBudget, quoteSavePost } from ${local('lib/basis-click-probe.mjs')};`);
+import { CLICK_COUNT_BUDGET, PRICE_CHECKS, blockButton, groupActions, installClickProbe, judgeClickCounts, judgeQuoteSizes, lineButton, linesIn, measureClicks, measureQuoteSizes, probeOpenQuote, quoteClickBudget, quoteSavePost } from ${local('lib/basis-click-probe.mjs')};`);
 replaceOnce('import { SyntheticBrowserBoundary, freshBrowserRun } from "./synthetic-browser-boundary.mjs";',
   `import { SyntheticBrowserBoundary, freshBrowserRun } from ${local('synthetic-browser-boundary.mjs')};`);
 // Real-shaped fillers: lines with a possible catalogue match (Review), bespoke lines with no catalogue
@@ -231,7 +231,7 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     const outputLimit = 420000;
     await installClickProbe(page);
 
-    // What the price checks of one browser copy cost a row, so the allowance per row stays true to the page.
+    // What a click and its line save spend on price checks, so the allowance stays true to the page.
     await page.evaluate(() => {
       const real = window.pricingAuthorityContextMatches;
       window.__priceChecks = { characters: 0 };
@@ -245,14 +245,13 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     const outputSizes = await measureQuoteSizes(page);
     await page.evaluate(() => { window.__priceChecks.characters = 0; });
     const costed = [];
-    const priced = await clickOnce(true, quoteClickBudget(outputSizes), costed, matched);
-    const copies = priced.quoteLocalStorageWrites;
-    output.priceCheckBytesPerRow = await page.evaluate(({ rows, copies }) => { window.__withoutPriceCount(); return Math.ceil(window.__priceChecks.characters / rows / copies); }, { rows: outputSizes.price_checked_rows, copies });
+    await clickOnce(true, quoteClickBudget(outputSizes), costed, matched);
+    output.priceChecks = { characters: await page.evaluate(() => { window.__withoutPriceCount(); return window.__priceChecks.characters; }), allowed: PRICE_CHECKS * outputSizes.price_check_bytes };
     await clickOnce(false, quoteClickBudget(outputSizes), costed, matched);
     check(costed.length === 0, "a click on a quote in Output went over", costed);
     check(outputSizes.price_checked_rows >= 20, "the quote has too few Output rows to test their allowance", outputSizes);
-    check(output.priceCheckBytesPerRow <= PRICE_CHECK_BYTES_PER_ROW && output.priceCheckBytesPerRow * 3 >= PRICE_CHECK_BYTES_PER_ROW,
-      "the allowance for an Output row no longer fits what the page spends on one", output.priceCheckBytesPerRow);
+    check(output.priceChecks.characters <= output.priceChecks.allowed && output.priceChecks.characters * 1.25 >= output.priceChecks.allowed,
+      "the allowance for price checks no longer fits what the page spends on them", output.priceChecks);
 
     // With Output rows too, one extra copy fails, and so does a whole-quote save by a click that leaves Output alone.
     const leavesOutput = ["no fault", "a second copy of the draft per click", "a second copy of the draft per save", "a tick or X that saves the whole quote"];

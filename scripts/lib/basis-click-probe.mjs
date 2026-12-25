@@ -40,6 +40,15 @@ export function quoteSavePost(request) {
   return { lineSave: route === LINE_SAVE_ROUTE, files, bytes: (request.postData() || "").length };
 }
 
+// The largest draft an opened quote may have, from the draft the server holds, which the app under test did not write
+// (the copy's quotes were saved on live): opening fills in missing fields, a second copy would double it. A quote saved
+// by an older version also holds the rendered copy of its Output rows. The page no longer saves that, so it adds nothing.
+const OPENED_DRAFT_RATIO = 1.75;
+export function openedDraftLimit(savedDraft) {
+  const draft = savedDraft?.outputRows?.length ? { ...savedDraft, pricingMatches: [] } : savedDraft;
+  return Math.floor(OPENED_DRAFT_RATIO * JSON.stringify(draft ?? null).length);
+}
+
 // The sizes of the open quote, measured before the first measured click, so nothing the clicks do can
 // raise a budget. Only a click that sets Output aside has them measured again: the quote then also holds
 // the rows it set aside (see probeOpenQuote).
@@ -50,15 +59,36 @@ export function measureQuoteSizes(page) {
     const chars = (value) => (JSON.stringify(value) ?? "").length;
     const draft = currentQuoteSessionDraftState();
     const snapshot = buildSessionSnapshot();
+    const total = (items, cost) => (items || []).reduce((sum, item) => sum + cost(item), 0);
+    const lines = (draft.quoteBasisSections || []).flatMap((section) => (section.lines || []).map((line) => ({ section, line })));
+    const rows = draft.lineItems || [];
+    // A row put off without a price holds its receipt, and the page checks no price for it.
+    const checkedRows = (draft.outputRows || []).filter((row) => row?.pricing_authority && !row.deferred_pricing);
+    // What ticks and Xs write on the quote's own lines and rows, at its longest: a line's tag and two flags, and on its
+    // row either the row's own receipt twice (a line without a price) or a re-include key of up to 14 characters.
+    const flags = { tag: "Exclude", custom_pricing: true, custom_confirmed: false };
+    const marks = (row) => {
+      const receipt = row.unmatched_pricing_offer || row.deferred_pricing;
+      return { ...(receipt ? { deferred_pricing: receipt, unmatched_pricing_offer: receipt } : {}),
+        ...(row.pricing_authority?.variant === "catalog" ? { reincluded_catalog_selection: "x".repeat(14) } : {}) };
+    };
+    const added = (item, more) => Math.max(0, chars({ ...item, ...more }) - chars(item));
+    const noMarks = { deferred_pricing: null, unmatched_pricing_offer: null, reincluded_catalog_selection: null };
     return {
       quote_bytes: chars(draft), quote_as_text_bytes: chars(JSON.stringify(draft)), sections_bytes: chars(draft.quoteBasisSections), basis_bytes: chars(draft.quoteBasis),
       browser_copy_bytes: chars(snapshot), restored_key_bytes: chars(snapshot.quoteSessionRestoredDraftKey), view_bytes: chars(buildWorkspaceViewSnapshot()),
       // The rendered copy of the Output rows, which the browser copy keeps and a saved draft leaves out.
       rendered_rows_bytes: Math.max(0, chars(snapshot.pricingMatches) - chars(draft.pricingMatches)), output_rows_bytes: chars(draft.outputRows),
-      // Counted in the draft itself, which its own limit bounds. The page checks the price of every row that says how
-      // it was priced, a row still without a price too.
-      basis_lines: (draft.quoteBasisSections || []).reduce((total, section) => total + (section.lines || []).length, 0),
-      price_checked_rows: (draft.outputRows || []).filter((row) => row?.pricing_authority).length,
+      // The rest are costs read from the draft's own lines and rows, which its own limit bounds.
+      line_flags_bytes: total(lines, ({ line }) => added(line, flags)),
+      row_marks_bytes: total(rows, (row) => added(row, marks(row))),
+      // A line save that sends every line: each line's entry and each row's.
+      line_request_bytes: total(lines, ({ section, line }) => chars({ section_id: section.id, id: line.id || "", source_line_item_id: line.source_line_item_id || "", ...flags }))
+        + total(rows, (row) => chars({ source_basis_line_id: row.source_basis_line_id, ...noMarks, ...marks(row) })),
+      // One price check of every priced Output row: the words its price was given for, and its own.
+      price_checked_rows: checkedRows.length,
+      price_check_bytes: total(checkedRows, ({ source_basis_line_id = "", section = "", description = "", unit = "", pricing_keyword = "", pricing_authority }) =>
+        chars(pricing_authority.context) + chars({ source_basis_line_id, section, description, unit, pricing_keyword })),
     };
   });
 }
@@ -66,14 +96,9 @@ export function measureQuoteSizes(page) {
 // The small calls of one click or save that no size below covers: the view, the browser copy's own fields and
 // the fixed part of a line save, 800 to 1,250 characters.
 export const SMALL_CALLS_BYTES = 2 * 1024;
-// Each browser copy a click or a save writes checks the price of every Output row that says how it was priced:
-// two checks of two short texts, 660 to 760 characters a row on made-up quotes (25 Dec 2026); long words cost more.
-// The click-budget job measures what a row costs and fails if this no longer covers it.
-export const PRICE_CHECK_BYTES_PER_ROW = 1536;
-// What one line of the quote adds: its new tag in the browser copy a click writes, and in a line save also its
-// entry in the request (up to 70 characters).
-export const LINE_BYTES_PER_CLICK = 32;
-export const LINE_BYTES_PER_SAVE = 128;
+// A click checks each priced Output row four times: twice for the Excel button and twice for the PDF button. A
+// whole-quote save does too, for the dashboard's totals; a line save checks none.
+export const PRICE_CHECKS = 4;
 // What the browser copy holds besides the draft and the restore key (ledger revisions, ids): 920 to 2,270.
 export const COPY_EXTRA_BYTES = 8 * 1024;
 // The workspace view holds ids and dashboard choices, no quote data: 668 characters.
@@ -81,24 +106,28 @@ export const VIEW_BYTES = 4 * 1024;
 // One save copies the draft, builds two comparison keys (two serialisations each) and posts it.
 const DRAFT_SERIALISATIONS_PER_SAVE = 6;
 
-const clickAllowance = (sizes) => SMALL_CALLS_BYTES + sizes.basis_lines * LINE_BYTES_PER_CLICK + sizes.price_checked_rows * PRICE_CHECK_BYTES_PER_ROW;
-const saveAllowance = (sizes) => SMALL_CALLS_BYTES + sizes.basis_lines * LINE_BYTES_PER_SAVE + sizes.price_checked_rows * PRICE_CHECK_BYTES_PER_ROW;
-// All that one click and its save may serialise beyond exact copies.
-export const rowAndLineAllowance = (sizes) => clickAllowance(sizes) + saveAllowance(sizes);
+// What ticks and Xs since the quote was measured can have added to each copy of it.
+const growth = (sizes) => sizes.line_flags_bytes + sizes.row_marks_bytes;
+const clickAllowance = (sizes) => SMALL_CALLS_BYTES + sizes.line_flags_bytes + growth(sizes) + PRICE_CHECKS * sizes.price_check_bytes;
+const idleAllowance = (sizes) => SMALL_CALLS_BYTES + sizes.line_flags_bytes;
+const lineSaveAllowance = (sizes) => SMALL_CALLS_BYTES + growth(sizes) + sizes.line_request_bytes;
+const quoteSaveAllowance = (sizes) => SMALL_CALLS_BYTES + (DRAFT_SERIALISATIONS_PER_SAVE + 1) * growth(sizes) + PRICE_CHECKS * sizes.price_check_bytes;
+// The most a click and its line save, or a whole-quote save, may serialise beyond exact copies.
+export const rowAndLineAllowance = (sizes) => Math.max(clickAllowance(sizes) + lineSaveAllowance(sizes), quoteSaveAllowance(sizes));
 
 // The byte budgets of a measured quote. A changing click: one browser copy, the section clone and two
 // basis projections. A click with nothing to change: the section clone alone. A whole-quote save: the
 // draft six times, one browser copy and four basis projections. A line save: its own small request
 // and the browser copy and two basis projections its acknowledgement writes. Each is exact but for the
-// allowances above. Together they are smaller than one copy of the quote (judgeQuoteSizes), so one extra
-// copy, in a click or its save, goes over whatever the quote's size.
+// allowances above. Those of a click and its line save together, and of a whole-quote save, are smaller than one
+// copy of the quote (judgeQuoteSizes), so one extra copy goes over whatever the quote's size.
 export function quoteClickBudget(sizes) {
   return {
     ...CLICK_COUNT_BUDGET,
     serialisedBytesPerClick: sizes.browser_copy_bytes + sizes.sections_bytes + 2 * sizes.basis_bytes + clickAllowance(sizes),
-    serialisedBytesPerIdleClick: sizes.sections_bytes + SMALL_CALLS_BYTES,
-    serialisedBytesPerQuoteSave: DRAFT_SERIALISATIONS_PER_SAVE * sizes.quote_bytes + sizes.browser_copy_bytes + 4 * sizes.basis_bytes + saveAllowance(sizes),
-    serialisedBytesPerLineSave: sizes.browser_copy_bytes + 2 * sizes.basis_bytes + saveAllowance(sizes),
+    serialisedBytesPerIdleClick: sizes.sections_bytes + idleAllowance(sizes),
+    serialisedBytesPerQuoteSave: DRAFT_SERIALISATIONS_PER_SAVE * sizes.quote_bytes + sizes.browser_copy_bytes + 4 * sizes.basis_bytes + quoteSaveAllowance(sizes),
+    serialisedBytesPerLineSave: sizes.browser_copy_bytes + 2 * sizes.basis_bytes + lineSaveAllowance(sizes),
   };
 }
 
@@ -110,7 +139,7 @@ export function quoteClickBudget(sizes) {
 // - the restore key by that draft as a JSON string, and the browser copy by the draft, the key, the rendered
 //   Output rows and COPY_EXTRA_BYTES;
 // - the rendered Output rows by the draft's own Output rows;
-// - the rows and lines, counted in that draft, by one copy of it: their allowance never reaches its size;
+// - what its lines and rows cost, read from that draft, by one copy of it: their allowance never reaches its size;
 // - the view by VIEW_BYTES; no budget adds its size.
 export function judgeQuoteSizes(sizes, draftLimit, check) {
   check(Number.isSafeInteger(draftLimit) && sizes.quote_bytes <= draftLimit, "the draft is larger than the quote it was opened from allows", { ...sizes, draft_limit: draftLimit });
@@ -389,13 +418,13 @@ export async function probeOpenQuote(page, { quotePosts, facts, check, draftLimi
   await installClickProbe(page);
   const judge = async (sample, posts) => {
     if (!sample.outputSetAside) return judgeClickCounts(sample, posts, budget, check);
-    const checkedRows = sizes.price_checked_rows;
+    const checked = sizes.price_check_bytes;
     sizes = await measureQuoteSizes(page);
     judgeQuoteSizes(sizes, draftLimit, check);
     budget = quoteClickBudget(sizes);
     facts.after_output_set_aside = { ...sizes, budget };
-    // Until this click those rows were in Output, and clicks before it in the same sample checked them.
-    return judgeClickCounts(sample, posts, quoteClickBudget({ ...sizes, price_checked_rows: checkedRows }), check);
+    // The click clears Output before it checks a price; only clicks before it in the same sample checked those rows.
+    return judgeClickCounts(sample, posts, quoteClickBudget({ ...sizes, price_check_bytes: sample.clicks > 1 ? checked : 0 }), check);
   };
   const measure = async (options) => clickFacts(await measureClicks(page, { ...options, quotePosts, judge }));
   for (const group of ["Matched", "Review", "Unmatched"]) {
