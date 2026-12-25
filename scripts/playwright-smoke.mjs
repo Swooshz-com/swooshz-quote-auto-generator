@@ -3633,10 +3633,11 @@ async function verifyInitialDraftSaveReservesSessionIdBeforeNetwork(page) {
   if ((await page.request.get(quoteUrl)).status() !== 404) throw new Error("Interrupted first save reached the server.");
   delete reservation.pricingDraftVersion;
   await plantBrowserCopy(page, reservation);
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await page.waitForFunction(() => !state.isBooting && !appIsBusy());
+  // The page saves that copy by itself as it opens (#209), so the save is waited for from the moment the page is there.
+  await page.reload({ waitUntil: "commit" });
   const retriedSave = page.waitForResponse((response) => response.request().method() === "POST"
-    && new URL(response.url()).pathname === "/api/quote-sessions", { timeout: 15000 });
+    && new URL(response.url()).pathname === "/api/quote-sessions", { timeout: 30000 });
+  await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy());
   await page.locator("#sideNextButton").click();
   const retried = await retriedSave;
   const request = retried.request().postDataJSON();
