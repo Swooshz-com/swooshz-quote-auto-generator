@@ -686,6 +686,37 @@ try {
       && same(out.server, [...original, "new-render.png=new-render"]), out);
   }));
 
+  // #209 row 34: a save that goes through without the changed files says so, once; Back to Dashboard gives the same reason.
+  // The message closes by itself when the files are saved. The server refuses the reads here.
+  await scenarioStep("aFileListHeldBackIsSaidOnce", () => inBrowser(async (page) => {
+    const outage = await refreshWithoutFiles(page, { lost: allLost });
+    const said = () => page.evaluate(() => (elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingTitle.textContent.trim() + ": " + elements.excelGeneratingMessage.textContent.trim()));
+    const close = async () => { if (await said()) await page.locator("#excelGeneratingCloseButton").click(); };
+    const out = result.heldBackList = {};
+    await stepTab(page, "customer");
+    await saveTitle(page, "Synthetic words only");
+    out.wordsOnly = await said();
+    await addFile(page, "new-render", 41);
+    await idle(page);
+    out.first = await said();
+    await close();
+    await saveTitle(page, "Synthetic words after a file");
+    out.again = await said();
+    out.midway = await serverFiles(page);
+    await page.locator("#backToDashboardButton").click();
+    await page.waitForFunction(() => !appIsBusy() && !elements.excelGeneratingModal.hidden, null, { timeout: 40000 });
+    out.back = await said();
+    outage.restored();
+    await page.evaluate(() => keepQuoteChange());
+    await idle(page);
+    out.saved = await said();
+    out.server = await serverFiles(page);
+    const words = "Quote not saved: Files or a logo you added, replaced or removed are not saved yet, because the files already saved with this quote could not be read. "
+      + "Your other changes are saved. Keep this page open and try again. Code: INTERNAL_ERROR.";
+    check("aFileListHeldBackIsSaidOnce", out.wordsOnly === "" && out.first === words && out.again === "" && same(out.midway, original) && out.back === words
+      && out.saved === "" && same(out.server, [...original, "new-render.png=new-render"]), out);
+  }));
+
   // The longer time is for the quote whose reads were stopped: the next quote opened in this tab starts at the first limit
   // again. Its answer came without its file list, so its save asks for the files too. The limits are shortened here.
   await scenarioStep("aSlowQuoteDoesNotSlowTheNext", () => inBrowser(async (page) => {
@@ -1282,6 +1313,51 @@ try {
     }
     check("noNewQuoteIsSavedWithoutTheFiles", Object.values(out.refused).every((seen) => JSON.stringify(seen) === '["Quote not saved",true,0]')
       && same(out.copy || [], withNewRender) && same(out.source || [], [...original, "other-render.png=other-render"]), out);
+  }));
+
+  // #209 row 24: the read of the quote's files never answers. "Save as a new quote" waits for it one read limit at most
+  // (a minute; a second here), and works as soon as the server is well, though the stalled read still runs. Pricing
+  // references that never answer are waited for 8 seconds.
+  await scenarioStep("aStalledReadDoesNotHoldANewQuote", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: ["a-first.png"], reads: 1 });
+    await page.evaluate(() => { draftFileContents.readLimitMs = 1000; draftFileContents.saveWaitMs = 100; });
+    const neverAnswered = (route) => (route.request().method() === "GET" ? undefined : route.fallback());
+    await page.route(oneQuote, neverAnswered);
+    // Three reads run to their limits, each twice as long as the one before, as saves ask for the files.
+    for (const title of ["Synthetic slow one", "Synthetic slow two", "Synthetic slow three"]) {
+      await saveTitle(page, title);
+      await page.waitForFunction(() => !draftFileContents.reading, null, { timeout: 15000 });
+    }
+    // Someone else saves the quote, so this page cannot.
+    const other = await run.signedInPage();
+    await idle(other);
+    await run.openDashboardQuote(other, quote);
+    await addFile(other, "other-render", 61);
+    await stepTab(other, "customer");
+    await other.context().close();
+    const asked = async (pressed) => {
+      await page.waitForFunction(() => !appIsBusy() && !elements.excelGeneratingModal.hidden, null, { timeout: 40000 });
+      return { seconds: Math.round((Date.now() - pressed) / 100) / 10, said: await page.evaluate(() => elements.excelGeneratingTitle.textContent.trim() + ": " + elements.excelGeneratingMessage.textContent.trim()),
+        choices: await page.locator("#saveAsNewQuoteButton").isVisible() };
+    };
+    await page.locator("#projectTitleEditor").fill("Synthetic work to keep");
+    await asked(Date.now());
+    const press = async () => {
+      const pressed = Date.now();
+      await page.locator("#saveAsNewQuoteButton").click();
+      return asked(pressed);
+    };
+    const out = result.stalledRead = { unanswered: await press() };
+    await page.unroute(oneQuote, neverAnswered);
+    await page.route("**/api/profiles", () => undefined);
+    out.references = await press();
+    await page.unroute("**/api/profiles");
+    out.well = await press();
+    out.copy = await serverFiles(page, await page.evaluate(() => state.quoteSessionId));
+    check("aStalledReadDoesNotHoldANewQuote", out.unanswered.seconds < 4 && out.unanswered.choices
+      && out.unanswered.said.startsWith("Quote not saved: Your work could not be saved as a new quote. Please try again.")
+      && out.references.seconds < 15 && out.references.choices && out.references.said.includes("the pricing references could not be read.")
+      && out.well.said.startsWith("Saved as a new quote: ") && same(out.copy, original), out);
   }));
 
   stepGroup = "logout";

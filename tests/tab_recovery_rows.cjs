@@ -503,6 +503,102 @@ const cases = {
     return results;
   },
 
+  // #209 rows 24 and 34, on a made-up clock with the app's own limits: the server never answers the read of the quote's
+  // files. How long "Save as a new quote" and a save wait, what a press asks after that, and when staff are told.
+  async stalledRead() {
+    const file = (key, content = "") => ({ name: `${key}.png`, type: "image/png", session_file_key: key, data_url: content && `data:image/png;base64,${content}` });
+    const id = "quote-synthetic-1";
+    const run = new Function("state", "server", "window", "Date", "AbortSignal", `
+      const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url);
+      const normalizedContentFingerprint = (value) => String(value || "");
+      const contentFingerprintFromDataUrl = async (value) => "fingerprint of " + value;
+      const [renderFiles, renderHeaderLogoPreview, syncControlStates] = Array(3).fill(() => {});
+      const getJson = (_url, { signal }) => server.read(signal);
+      ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
+      return new DraftFileContents({ onNoAnswer: () => server.told.push((Date.now() - server.start) / 1000) });
+    `);
+    const page = () => {
+      let now = 1000000;
+      let timers = [];
+      const start = now;
+      const setTimeout = (body, ms, ...args) => { const timer = { at: now + ms, run: () => body(...args) }; timers.push(timer); return timer; };
+      const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve)); };
+      const pass = async (seconds) => {
+        const end = now + seconds * 1000;
+        for (;;) {
+          await settle();
+          const next = timers.filter((timer) => timer.at <= end).sort((a, b) => a.at - b.at)[0];
+          if (!next) break;
+          timers = timers.filter((timer) => timer !== next);
+          now = next.at;
+          next.run();
+        }
+        now = end;
+      };
+      const whole = { ok: true, status: 200, data: { quote_session: { session_id: id, draft_files: [file("image-1", "Ag=="), file("logo-1", "AA==")] } } };
+      const server = { start, told: [], well: false, reads: [],
+        read(signal) {
+          this.reads.push([(now - start) / 1000, signal.limit / 1000]);
+          return new Promise((resolve) => {
+            if (this.well) resolve(whole);
+            signal.stop = () => resolve({ ok: false, data: { fetch_failed: true } });
+            this.answer = () => resolve(whole);
+          });
+        } };
+      const AbortSignal = { timeout(limit) {
+        const signal = { limit, aborted: false, stop() {} };
+        setTimeout(() => { signal.aborted = true; signal.stop(); }, limit);
+        return signal;
+      } };
+      const state = { quoteSessionId: id, pricingDraftVersion: "a".repeat(64), images: [file("image-1")], headerLogo: file("logo-1", "AA==") };
+      const contents = run(state, server, { setTimeout, clearTimeout: (timer) => { timers = timers.filter((other) => other !== timer); } }, { now: () => now }, AbortSignal);
+      contents.noteServerFiles(id, null);
+      state.images.push(file("image-2", "AQ=="));
+      // How many seconds a call takes by this clock, and what it gives.
+      const timed = async (call, most = 600) => {
+        const from = now;
+        let done = null;
+        call().then((value) => { done = { value, seconds: (now - from) / 1000 }; });
+        for (let waited = 0; !done && waited <= most; waited += 1) await pass(waited ? 1 : 0);
+        return done || { value: "still waiting", seconds: most };
+      };
+      return { contents, server, pass, timed };
+    };
+    const results = {};
+    // Three reads run to their limits first, as saves ask for the files; then staff press "Save as a new quote".
+    const slow = page();
+    for (let count = 0; count < 3; count += 1) {
+      await slow.timed(() => slow.contents.loadBeforeSave());
+      while (slow.contents.reading) await slow.pass(1);
+    }
+    results.save = await slow.timed(() => slow.contents.loadBeforeSave());
+    results.copy = await slow.timed(() => slow.contents.loadFromServer());
+    // The server is well again: the next press is answered, though the stalled read still runs.
+    slow.server.well = true;
+    results.copyAgain = await slow.timed(() => slow.contents.loadFromServer());
+    results.reads = slow.server.reads.map(([, limit]) => limit);
+    // An ordinary save never starts a second read; a press does once the first is a minute old, and only one at a time.
+    const pressed = page();
+    pressed.contents.slowReads = { sessionId: id, count: 3 };
+    await pressed.timed(() => pressed.contents.loadBeforeSave());
+    await pressed.pass(70);
+    await pressed.timed(() => pressed.contents.loadBeforeSave());
+    const ordinary = pressed.server.reads.length;
+    await Promise.all([pressed.timed(() => pressed.contents.loadBeforeSave(true)), pressed.contents.loadBeforeSave(true)]);
+    results.pressed = { ordinary, afterAPress: pressed.server.reads.length };
+    // Staff are told when the read of a save that went on without its files ends with no answer, and not when it is answered late.
+    const unanswered = page();
+    await unanswered.timed(() => unanswered.contents.loadBeforeSave());
+    await unanswered.pass(60);
+    const late = page();
+    await late.timed(() => late.contents.loadBeforeSave());
+    await late.pass(20);
+    late.server.answer();
+    await late.pass(60);
+    results.told = { unanswered: unanswered.server.told, late: late.server.told, lateHeld: late.contents.holdsBackList() };
+    return results;
+  },
+
   // PR 568 G2 M1: the page's logo has no content on the page or the server, which still holds the one before it. A list
   // sent for another file keeps that one, until staff set or remove the logo.
   keptLogo() {
