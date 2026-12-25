@@ -22,6 +22,8 @@
 //   Output does not show them: the copy, which never holds a price the server has not accepted, must have none (the
 //   same numbers in both are a difference).
 // - Output's messages after an edit (outputErrors) go when a quote is opened, the source too, so a copy starts without.
+// - The booth size card's own rows are held in the copy as the page writes a row without its price: with an empty price label,
+//   without its catalogue section, and without a receipt for a row the card gives another quantity (its next Confirm gives one).
 // A number saved as text on one side and as a number on the other (a quantity of "36" and 36) is the same value, and so
 // are the two ways a row without a price is saved (null and "").
 
@@ -33,11 +35,13 @@ const SKIPPED = new Set([
   "draft_state.pdfFileRevision",
   "pricing_ledger", "draft_state.originalAnalysisSnapshot.pricing_analysis_seal",
   "draft_state.originalAnalysisSnapshot.pricing_reference", "draft_state.originalAnalysisSnapshot.copied_matches",
+  "draft_state.knownDetailsSize.proposal.applied.pricing_analysis_seal",
+  "draft_state.knownDetailsSize.proposal.applied.pricing_reference", "draft_state.knownDetailsSize.proposal.applied.copied_matches",
 ]);
 // Rows that keep their rows and wording in the copy, without the source's prices.
 const UNPRICED_ROWS = new Set(["draft_state.originalOutputRows", "draft_state.pricingMatches",
   "draft_state.heldOutput.rows", "draft_state.heldOutput.confirmedRows",
-  "draft_state.originalAnalysisSnapshot.line_items"]);
+  "draft_state.originalAnalysisSnapshot.line_items", "draft_state.knownDetailsSize.proposal.applied.line_items"]);
 const PRICE_FIELDS = ["pricing_authority", "catalog_description", "catalog_unit_price", "pricing_keyword",
   "pricing_reference_description", "unit_price_override", "amount", "approved_quote_amount", "effective_unit_price",
   "pricing_basis_amount", "pricing_basis_currency", "pricing_basis_digest", "pricing_reference_id", "pricing_reference_source"];
@@ -48,7 +52,11 @@ const INCLUDED_LEFTOVERS = new Set(["catalog_unit_price", "effective_unit_price"
 // What a row whose price has ended may still hold in the source only (see above): its numbers, and what they were in.
 const ENDED_PRICE_NUMBERS = ["unit_price_override", "effective_unit_price", "pricing_basis_amount", "approved_quote_amount"];
 const ENDED_PRICE_FIELDS = new Set([...ENDED_PRICE_NUMBERS, "pricing_basis_currency", "pricing_basis_digest", "pricing_reference_id", "pricing_reference_source"]);
-const ROW_LISTS = /^draft_state\.(lineItems|outputRows|originalOutputRows|pricingMatches|heldOutput\.(?:rows|confirmedRows)|originalAnalysisSnapshot\.line_items)\[\d+\]$/;
+const ROW_LISTS = /^draft_state\.(lineItems|outputRows|originalOutputRows|pricingMatches|heldOutput\.(?:rows|confirmedRows)|originalAnalysisSnapshot\.line_items|knownDetailsSize\.proposal\.applied\.line_items)\[\d+\]$/;
+
+// The rows of the booth size card, and what one may lack in the copy (see above).
+const SIZE_CARD_ROW = /^draft_state\.knownDetailsSize\.proposal\.applied\.line_items\[\d+\]$/;
+const SIZE_CARD_LEFT_OUT = new Set(["display_price", "reference_section", "unmatched_pricing_offer"]);
 
 const outputIds = (record) => new Set((record?.draft_state?.outputRows || []).map((row) => String(row?.source_basis_line_id || "")));
 const plain = (value) => value && typeof value === "object" && !Array.isArray(value);
@@ -115,6 +123,7 @@ export function copiedQuoteStateDifferences(source, copy) {
         const next = path ? `${path}.${key}` : key;
         if (!(key in a) || !(key in b)) {
           if (ROW_LISTS.test(path) && bothIncluded(a, b) && INCLUDED_LEFTOVERS.has(key)) continue;
+          if (SIZE_CARD_ROW.test(path) && SIZE_CARD_LEFT_OUT.has(key) && (b[key] ?? "") === "") continue;
           if (!SKIPPED.has(next)) differences.push({ path: next, source: key in a ? "present" : "absent", copy: key in b ? "present" : "absent" });
           continue;
         }

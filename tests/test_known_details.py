@@ -332,7 +332,7 @@ const family = [...source.matchAll(/\nfunction (knownDetails\w+)\(/g)].map((matc
 const stubs = ["normalizeLineItem", "normalizeBoothDimensions", "withStandardServiceRows", "currentStandardServiceDecisions",
   "applyStandardServiceRows", "captureOriginalAnalysisSnapshot", "isPlainObject", "state"];
 eval([...family, "normalizeKnownDetailsSizeProposal", "applyKnownDetailsSize"].map(extract).join("\n"));
-eval(withDependencies(["confirmOnlyQuoteBasisSections", "canonicalQuoteBasisSections", "quoteBasisFromSections"],
+eval(withDependencies(["confirmOnlyQuoteBasisSections", "canonicalQuoteBasisSections", "quoteBasisFromSections", "savedAnalysisSections"],
   [...family, ...stubs]));
 function isPlainObject(value) { return Boolean(value) && typeof value === "object" && !Array.isArray(value); }
 const same = (value) => value;
@@ -593,8 +593,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
             (96, "Platform 96 sqm, 100mm H, 2m x 3m store"),
             # Not a full-floor line, so its text and size stay as drafted.
             (12, "Wall graphic 3m x 4m on the 8m x 9m booth"),
-            # The staff size wins on a full-floor line; a size in its catalogue name stays as named.
-            (96, "[ Floor 8m x 9m ] - full floor"),
+            # The staff size wins on a full-floor line, also in a name in brackets that no listed item has (#446 row 33).
+            (96, "[ Floor 96 sqm ] - full floor"),
         ]
         self.assertEqual([(line["quantity"], line["text"]) for line in result["quote_basis_sections"][0]["lines"]],
                          expected + [(72, "[ 72 sqm floor kit ]")])
@@ -611,6 +611,44 @@ class KnownDetailsDraftTest(unittest.TestCase):
         self.assertEqual(webapp.rescaled_footprint_text("sqm 8m x 9m floor sheet for the 8m x 9m booth", 72, 96, "96 sqm", ", ",
                                                         ("sqm 8m x 9m floor sheet",)),
                          "sqm 8m x 9m floor sheet for the 96 sqm booth")
+
+    def test_a_line_whose_row_alone_is_refused_keeps_its_listed_item(self):
+        # The draft writes the listed name in brackets before the AI's words. Joined to them (#446 row 31), it cost the line its item.
+        deck = "synthetic-floors-synthetic-raised-deck-panel"
+        reply = self.fake_ai({"booth_width": 6, "booth_depth": 6})
+        reply["quote_basis_sections"][0]["lines"][0].update(text="Wall panel, charcoal", pricing_keyword=deck)
+        reply["line_items"][0].update(description="synthetic raised deck panel", pricing_keyword=deck)
+        result, _prompt = self.run_draft(self.payload(""), reply)
+        [line] = [line for line in self.basis_lines(result) if line.get("id") == "carpet"]
+        [row] = [row for row in result["line_items"] if row["source_basis_line_id"] == "carpet"]
+        self.assertEqual((line["tag"], line["text"], line.get("pricing_keyword"), line.get("catalog_unit_price")),
+                         ("Confirm", "[ sqm synthetic raised deck panel ] - Wall panel, charcoal", deck, 25))
+        self.assertEqual((row["status"], row["pricing_keyword"]), ("unmatched", ""))
+
+    def test_a_size_in_the_name_in_brackets_follows_the_applied_size(self):
+        # #446 rows 33 and 37: Apply wrote 93 sqm beside the name's old 6m x 6m. A name the price list holds keeps its size.
+        lines = {"raft": ("[ Raft 6m x 6m ] - open cell", "Raft 93 sqm - open cell"),
+                 "lead": ("[ 6m x 6m canopy ] - white", "canopy - white"),
+                 "floor": ("[ Booth floor area 6m x 6m ] - mirrored kinetic sculpture", "Booth floor area 93 sqm - mirrored kinetic sculpture"),
+                 "store": ("[ Store 3m x 2m ] - plywood", "Store 3m x 2m - plywood")}
+        reply = self.fake_ai({"booth_width": 6, "booth_depth": 6, "staff_booth_size": staff_reply(area=93)})
+        for key, (text, _) in lines.items():
+            reply["quote_basis_sections"][0]["lines"].append({
+                "id": key, "tag": "Confirm", "text": text, "quantity": 36, "unit": "sqm", "confidence_pct": 90, "pricing_keyword": ""})
+            reply["line_items"].append({"source_basis_line_id": key, "section": "Flooring", "description": text, "quantity": 36,
+                                        "unit": "sqm", "pricing_keyword": ""})
+        result, _prompt = self.run_draft(self.payload("Booth is 93 sqm, 2 open sides"), reply)
+        applied = result["known_details_size_proposal"]["applied"]
+        self.assertEqual({row["source_basis_line_id"]: (row["description"], row["quantity"]) for row in applied["line_items"]
+                          if row["source_basis_line_id"] in lines}, {key: (words, 93) for key, (_, words) in lines.items()})
+        item = {"id": "raft", "description": "Raft 6m x 6m", "section": "Flooring", "unit_hint": "sqm"}
+        for keyword in ("raft", ""):
+            with self.subTest(keyword=keyword):
+                row = {"quantity": 36, "unit": "sqm", "description": "[ Raft 6m x 6m ] - for the 6m x 6m booth", "pricing_keyword": keyword}
+                resized, _rescale = webapp.staff_footprint_rescale(
+                    {"line_items": [row]}, webapp.booth_dimensions_result(None, None, 93, "staff"),
+                    webapp.booth_dimensions_result(6, 6, None, "ai"), {"raft": item})
+                self.assertEqual(resized["line_items"][0]["description"], "[ Raft 6m x 6m ] - for the 93 sqm booth")
 
     def test_resize_note_counts_each_line_as_the_finished_draft_holds_it(self):
         # #385 G2 H1 and M1: the note counts the basis lines Apply resized, whatever a catalogue name or the row says.
@@ -910,7 +948,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
             ("[8mx9m, 72 m2] - 8m x 9m vinyl", 72): ("[ 96 sqm ] - 96 sqm vinyl", "[ 8m x 12m, 96 sqm ] - 8m x 12m vinyl"),
             ("[8 \u00d7 9] - deck", 72): ("[ 96 sqm ] - deck", "[ 8m x 12m ] - deck"),
             ("[8m x 9m]", 72): ("[ (96 sqm) ]", "[ 8m x 12m ]"),
-            ("[Deck 8m x 9m] - grey", 72): ("[ Deck 8m x 9m ] - grey",) * 2,
+            ("[Deck 8m x 9m] - grey", 72): ("[ Deck 96 sqm ] - grey", "[ Deck 8m x 12m ] - grey"),
             ("[3m x 4m] - grey store", 72): ("[ 3m x 4m ] - grey store",) * 2,
             ("[8m x 9m] [72 sqm] grey", 72): ("[96 sqm] grey", "[8m x 12m] [96 sqm] grey"),
             # A number is read whole: the booth's area at the end of a longer one is not the booth's area.
@@ -1519,17 +1557,21 @@ class KnownDetailsDraftTest(unittest.TestCase):
 
     def test_a_line_without_an_id_takes_the_new_size_beside_a_refused_one(self):
         # Refused lines are held back by their id while the draft is matched: a line without one must not be held back with them.
-        reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=96)}, carpet_quantity=72)
-        lines = reply["quote_basis_sections"][0]["lines"]
-        unnamed = {key: value for key, value in lines[0].items() if key != "id"}
-        lines[1:1] = [{**unnamed, "text": "Vinyl border, (8m x 9m) synthetic vinyl floor finish", "pricing_keyword": VINYL},
-                      {**unnamed, "text": "Hall (8m x 9m) sqm synthetic reusable floor cover, grey", "pricing_keyword": COVER}]
-        result, _prompt = self.run_draft(self.payload("Booth is 96 sqm"), reply)
-        applied = result["known_details_size_proposal"]["applied"]
-        self.assertEqual([(line["text"], webapp.parse_float_or_none(line["quantity"])) for line in self.basis_lines(applied) if line.get("pricing_keyword") == COVER],
-                         [("[ sqm synthetic reusable floor cover ] - Hall (96 sqm), grey", 96)])
-        cover = self.row(applied, COVER)
-        self.assertEqual((cover["quantity"], cover["status"], cover["catalog_unit_price"]), (96, "matched", 9))
+        for used in ("graphic", "line-1", "line-2"):  # Nor does it get an id the reply uses, which would fail the draft (row 43).
+            with self.subTest(used=used):
+                reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=96)}, carpet_quantity=72)
+                lines = reply["quote_basis_sections"][0]["lines"]
+                lines[1]["id"] = reply["line_items"][1]["source_basis_line_id"] = used
+                unnamed = {key: value for key, value in lines[0].items() if key != "id"}
+                lines[1:1] = [{**unnamed, "text": "Vinyl border, (8m x 9m) synthetic vinyl floor finish", "pricing_keyword": VINYL},
+                              {**unnamed, "text": "Hall (8m x 9m) sqm synthetic reusable floor cover, grey", "pricing_keyword": COVER}]
+                result, _prompt = self.run_draft(self.payload("Booth is 96 sqm"), reply)
+                applied = result["known_details_size_proposal"]["applied"]
+                self.assertEqual([(line["text"], webapp.parse_float_or_none(line["quantity"])) for line in self.basis_lines(applied) if line.get("pricing_keyword") == COVER],
+                                 [("[ sqm synthetic reusable floor cover ] - Hall (96 sqm), grey", 96)])
+                cover = self.row(applied, COVER)
+                self.assertEqual((cover["quantity"], cover["status"], cover["catalog_unit_price"]), (96, "matched", 9))
+                self.assertEqual(len({line.get("id") for line in self.basis_lines(applied) if line.get("pricing_keyword") or line.get("id")}), 4)
 
     def test_a_refused_line_with_neither_an_id_nor_a_row_gets_no_price(self):
         # Row 32: such a line could not be told from another, so the new size gave it a price, and the draft listed it twice.

@@ -149,12 +149,12 @@ class OwnerUatContractTest(unittest.TestCase):
         row['pricing_authority'] = webapp.build_pricing_authority('manual', row, price=1.01,
             reference_authority=webapp.exact_pricing_reference_authority(payload))
         payload['quote_exchange_rate'] = 1.37
-        payload['quote_session']['commercials']['exchange_rate'] = 1.37
-        payload['quote_session']['draft_state']['quoteDetails']['exchange_rate'] = 1.37
+        payload['quote_session']['commercials'].update(currency='AUD', exchange_rate=1.37)
+        payload['quote_session']['draft_state']['quoteDetails'].update(currency='AUD', exchange_rate=1.37)
         admitted = webapp.normalize_line_items(payload)
         self.assertEqual(admitted[0]['approved_quote_amount'], 4.15)
         identity = payload['quote_session']['draft_state']['quoteDetails']['commercial_snapshot']['pricing_basis']
-        brief = commercial_test_brief({'currency': 'SGD', 'exchange_rate': 1.37, 'line_items': admitted, 'tax': {'label': 'GST', 'rate': 0}})
+        brief = commercial_test_brief({'currency': 'AUD', 'exchange_rate': 1.37, 'line_items': admitted, 'tax': {'label': 'GST', 'rate': 0}})
         lines = quote.prepare_lines(brief, [], allow_ambiguous=False, authority_required=True, trusted_pricing_reference=identity)
         self.assertEqual(quote.line_amount_value(lines[0], 1.37), 4.15)
         target = ROOT / '_logs/browser/fxui-line-first.xlsx'
@@ -218,14 +218,14 @@ class OwnerUatContractTest(unittest.TestCase):
         self.assertEqual(hashlib.sha256(raw).hexdigest(), '1db57ff326ad072ecef74f146c5c5c1965fe5d55c1028de0ff30dcf0ea5a0d99')
         payload = json.loads(raw)
         admitted = webapp.normalize_line_items(payload)
-        self.assertEqual(admitted, payload['line_items'])
+        # It was saved at a rate of 2 in its reference's own currency: 2 sqm at 1.00 are 2.00, not 4.00 (#260).
+        self.assertEqual(admitted, [{**payload['line_items'][0], 'approved_quote_amount': 2}])
         self.assertNotIn('price_currency', admitted[0]['pricing_authority'])
-        self.assertEqual(admitted[0]['approved_quote_amount'], 4)
 
     def test_legacy_manual_price_keeps_reference_currency_fx(self):
         payload,_=self._owner_selected_suggestion_payload(True)
-        payload['quote_session']['commercials']['exchange_rate']=2
-        payload['quote_session']['draft_state']['quoteDetails']['exchange_rate']=2
+        payload['quote_session']['commercials'].update(currency='AUD',exchange_rate=2)
+        payload['quote_session']['draft_state']['quoteDetails'].update(currency='AUD',exchange_rate=2)
         payload['quote_exchange_rate']=2
         row=payload['line_items'][0]
         row['pricing_authority']=webapp.build_pricing_authority('manual',row,price=1,
