@@ -355,6 +355,20 @@ class SameAnswers(StoredQuoteCases):
                     if undated:
                         quotes.store_text(session, {**quotes.text(session), "created_at": "2026-01-01T00:00:00Z"})
 
+    def test_a_quote_whose_text_carries_another_quotes_id_changes_nothing_for_that_quote(self):
+        with self.saved_quotes(3) as (fixture, quotes, _meter):
+            first, middle, last = quotes.runs
+            real = {**quotes.text(middle), "draft_state": {}, "exports": {}, "publication": {}}
+            for damaged in (first, last):  # stored before and after the quote it names
+                kept = quotes.text(damaged)
+                with self.subTest(damaged=damaged):
+                    quotes.store_text(damaged, real)
+                    listed = self.assert_same_everywhere(fixture)
+                    self.assertEqual(self.offered(listed), sorted(set(quotes.runs) - {damaged}))
+                    opened = self.get(fixture, f"{LIST}/{middle}")["quote_session"]
+                    self.assertTrue(opened["exports"])
+                quotes.store_text(damaged, kept)
+
     def test_evidence_that_is_no_longer_the_recorded_one_proves_nothing_and_the_live_check_decides(self):
         """Evidence rows cannot be changed in place, so the changed text is given to the reads as the database's answer."""
         with self.saved_quotes(3) as (fixture, quotes, _meter):
@@ -458,6 +472,28 @@ class SameAnswers(StoredQuoteCases):
                 self.assertEqual(other._listed_quote(fixture.session_id, text, "[]"), expected)
             undated = {key: value for key, value in json.loads(text).items() if key != "created_at"}
             self.assertFalse(reads._listed_quote(fixture.session_id, json.dumps(undated), "[]")[1])
+
+
+class ProfileListTest(StoredQuoteCases, unittest.TestCase):
+    def test_the_profile_table_is_read_once_and_each_logo_travels_once(self):
+        with self.saved_quotes(1) as (fixture, quotes, meter):
+            logo = "data:image/png;base64," + "QUJD" * 500
+            with quotes.storage.connection() as connection:
+                profile = json.loads(connection.execute("select payload_json from sqag_profiles where workspace_id = ?",
+                                                        (quotes.storage.workspace_id,)).fetchone()["payload_json"])
+            profile["defaults"]["company"]["logo_data_url"] = logo
+            quotes.change("update sqag_profiles set payload_json = ? where workspace_id = ?", json.dumps(profile), quotes.storage.workspace_id)
+            answer, count = self.measured(meter, lambda: self.get(fixture, "/api/profiles"))
+            self.assertEqual(sum("from sqag_profiles" in question for question in meter.questions), 1)
+            self.assertEqual((count["statements"], json.dumps(answer).count(logo)), (2, 1))
+            [listed], [company] = answer["profiles"], answer["company_profiles"]
+            self.assertEqual(company["defaults"]["company"]["logo_data_url"], logo)
+            self.assertEqual(company["quote_detail_presets"], [{"id": "default", "name": company["label"]}])
+            # What the page's profile rows are read for, and no details in a second place.
+            self.assertEqual({**company, **listed}, company)
+            self.assertEqual(set(company) - set(listed), {"defaults", "quote_detail_presets"})
+            self.assertLessEqual({"id", "label", "source", "description", "default_quote_detail_preset", "default_pricing_reference",
+                                  "permissions", "revision"}, set(listed))
 
 
 class SqliteListCountsTest(ListCounts, unittest.TestCase):

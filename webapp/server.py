@@ -19344,8 +19344,8 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
     def listed_quotes(self) -> list[dict[str, Any]]:
         """Every saved quote of the workspace: what the access rules read of it, and what its own text says."""
         quotes = self._stored.quotes()
-        self._listed = {quote["metadata"]["session_id"]: quote for quote in quotes
-                        if isinstance(quote["metadata"].get("session_id"), str)}
+        # A text that carries another quote's id must not stand in for that quote.
+        self._listed = {quote["metadata"]["session_id"]: quote for quote in quotes if quote["readable"]}
         return quotes
 
     def _listed_quote(self, row_session_id: str, raw: Any, raw_draft_files: Any) -> tuple[dict[str, Any] | None, bool]:
@@ -19366,7 +19366,7 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
                 **{key: metadata[key] for key in self._LISTED_KEYS if key in metadata},
                 "draft_state": {"activeSidePanel": progress["active_side_panel"], "workflowStage": progress["workflow_stage"]} if progress else {},
             },
-            "saved": {}, "identities": {}, "own_proof": False,
+            "readable": readable, "saved": {}, "identities": {}, "own_proof": False,
         }
         try:
             quote["saved"] = saved_quote_projection(normalized_quote_session_metadata(metadata))
