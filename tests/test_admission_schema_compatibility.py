@@ -119,7 +119,8 @@ class Catalog:
             for trigger in item.triggers:
                 self.triggers.append(dict(name=trigger.name, table_schema="public", table_name=trigger.table_name,
                                           tgtype=3 | sum({"insert": 4, "delete": 8, "update": 16}[e] for e in trigger.events),
-                                          columns=trigger.columns, enabled=trigger.enabled, routine_key=trigger.routine_key))
+                                          columns=trigger.columns, enabled=trigger.enabled, conditional=False,
+                                          routine_key=trigger.routine_key))
 
     def with_generation_admissions_table(self):
         """Add only the 019 table: the app requires it in database mode, whatever else the prefix lacks."""
@@ -146,9 +147,10 @@ class Catalog:
             return Cursor([dict(name=i["name"], definition="create " + ("unique " if i["unique"] else "") + "index")
                            for i in self.indexes.values()])
         if "from pg_catalog.pg_trigger t" in sql:
-            return Cursor([dict(name=t["name"], table_schema="public", table_name=t["table_name"],
-                                function_oid=self.routines[t["routine_key"]][0]["function_oid"],
-                                function_name=t["routine_key"][1]) for t in self.triggers])
+            return Cursor([dict(trigger_oid=number, trigger_name=t["name"], table_schema="public", table_name=t["table_name"],
+                                tgtype=t["tgtype"], tgenabled=t["enabled"], conditional=t["conditional"], columns=t["columns"],
+                                function_schema=t["routine_key"][0], function_name=t["routine_key"][1],
+                                identity_arguments=t["routine_key"][2]) for number, t in enumerate(self.triggers, 1)])
         if "from pg_catalog.pg_proc p" in sql:
             return Cursor([dict(function_oid=r["function_oid"], schema_name="public", name=r["name"],
                                 kind=r["prokind"], identity_arguments=r["identity_arguments"],
@@ -216,6 +218,22 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
             storage = server.DatabaseSqagStorage("postgresql://sqag_runtime@localhost/synthetic", "test-workspace")
             with self.assertRaises(server.SqagStorageAccessError):
                 storage.ensure_runtime_forensic_ready()
+
+    def test_an_older_guard_that_is_off_or_has_a_condition_is_reported_by_every_check(self):
+        catalog = Catalog(len(migrations.MIGRATION_FILE_NAMES))
+        storage = server.DatabaseSqagStorage("postgresql://sqag_runtime@localhost/synthetic", "test-workspace")
+        guard = next(row for row in catalog.triggers if row["name"] == "sqag_audit_events_guard_delete")
+        with mock.patch.object(server.DatabaseSqagStorage, "connection", side_effect=lambda: contextlib.nullcontext(catalog)):
+            for field, weak in (("enabled", "D"), ("enabled", "R"), ("conditional", True)):
+                with self.subTest(field=field, weak=weak), mock.patch.dict(guard, {field: weak}):
+                    self.assertEqual(catalog.inspect()["blockers"],
+                                     ["applied_prefix_drift:trigger:public.sqag_audit_events.sqag_audit_events_guard_delete"])
+                    self.assertEqual(catalog.check_routines(),
+                                     ["trigger_state_mismatch:sqag_audit_events.sqag_audit_events_guard_delete"])
+                    with self.assertRaises(server.SqagStorageAccessError):
+                        storage.ensure_runtime_forensic_ready()
+            storage.ensure_runtime_forensic_ready()
+            self.assertEqual((catalog.inspect()["blockers"], catalog.check_routines()), ([], []))
 
     def test_011_runtime_mutant_requiring_012_dependencies_fails(self):
         catalog = Catalog(10)

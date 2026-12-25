@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import sys
@@ -13,6 +14,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from tests import disposable_database_mode as disposable  # noqa: E402
+from webapp import postgres_migrations as migration_contract  # noqa: E402
 from webapp import server as webapp  # noqa: E402
 
 
@@ -258,65 +261,142 @@ class RuntimeDependencyHealthPostgresIntegrationTest(unittest.TestCase):
                 with webapp.forensic_store_for_auth_session(auth_session) as store:
                     self.assertEqual(store.workspace_id, "workspace-runtime")
 
+    def deploy_start(self, fixture):
+        """The app's own start in deploy mode on the fixture: its exit code, the listener's factory, and what the operator reads."""
+        stderr = io.StringIO()
+        environment = self.health_env(fixture)
+        with tempfile.TemporaryDirectory() as temporary:
+            output_root = Path(temporary) / "output"
+            tmp_root = Path(temporary) / "tmp"
+            server = mock.Mock()
+            server.serve_forever.side_effect = KeyboardInterrupt
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.dict(os.environ, environment, clear=True))
+                stack.enter_context(
+                    mock.patch.object(
+                        webapp,
+                        "configured_object_storage_backend",
+                        return_value=webapp.InMemoryObjectStorageBackend(),
+                    )
+                )
+                stack.enter_context(
+                    mock.patch.object(webapp, "deploy_requires_auth_guard", return_value=False)
+                )
+                stack.enter_context(
+                    mock.patch.object(
+                        webapp,
+                        "deploy_requires_platform_workspace_guard",
+                        return_value=False,
+                    )
+                )
+                stack.enter_context(
+                    mock.patch.object(
+                        webapp,
+                        "deploy_requires_trusted_proxy_guard",
+                        return_value=False,
+                    )
+                )
+                stack.enter_context(
+                    mock.patch.object(webapp, "deploy_requires_storage_guard", return_value=False)
+                )
+                stack.enter_context(
+                    mock.patch.object(webapp, "configured_output_root", return_value=output_root)
+                )
+                stack.enter_context(
+                    mock.patch.object(webapp, "configured_tmp_root", return_value=tmp_root)
+                )
+                stack.enter_context(
+                    mock.patch.object(
+                        sys,
+                        "argv",
+                        ["server.py", "--host", "127.0.0.1", "--port", "0"],
+                    )
+                )
+                server_factory = stack.enter_context(
+                    mock.patch.object(webapp, "ThreadingHTTPServer", return_value=server)
+                )
+                stack.enter_context(contextlib.redirect_stderr(stderr))
+                return webapp.main(), server_factory, stderr.getvalue()
+
     def test_genuine_deploy_startup_reaches_listener_after_real_health_and_reconciliation(self):
         with disposable_privilege_fixture() as fixture:
-            environment = self.health_env(fixture)
-            with tempfile.TemporaryDirectory() as temporary:
-                output_root = Path(temporary) / "output"
-                tmp_root = Path(temporary) / "tmp"
-                server = mock.Mock()
-                server.serve_forever.side_effect = KeyboardInterrupt
-                with contextlib.ExitStack() as stack:
-                    stack.enter_context(mock.patch.dict(os.environ, environment, clear=True))
-                    stack.enter_context(
-                        mock.patch.object(
-                            webapp,
-                            "configured_object_storage_backend",
-                            return_value=webapp.InMemoryObjectStorageBackend(),
-                        )
-                    )
-                    stack.enter_context(
-                        mock.patch.object(webapp, "deploy_requires_auth_guard", return_value=False)
-                    )
-                    stack.enter_context(
-                        mock.patch.object(
-                            webapp,
-                            "deploy_requires_platform_workspace_guard",
-                            return_value=False,
-                        )
-                    )
-                    stack.enter_context(
-                        mock.patch.object(
-                            webapp,
-                            "deploy_requires_trusted_proxy_guard",
-                            return_value=False,
-                        )
-                    )
-                    stack.enter_context(
-                        mock.patch.object(webapp, "deploy_requires_storage_guard", return_value=False)
-                    )
-                    stack.enter_context(
-                        mock.patch.object(webapp, "configured_output_root", return_value=output_root)
-                    )
-                    stack.enter_context(
-                        mock.patch.object(webapp, "configured_tmp_root", return_value=tmp_root)
-                    )
-                    stack.enter_context(
-                        mock.patch.object(
-                            sys,
-                            "argv",
-                            ["server.py", "--host", "127.0.0.1", "--port", "0"],
-                        )
-                    )
-                    server_factory = stack.enter_context(
-                        mock.patch.object(webapp, "ThreadingHTTPServer", return_value=server)
-                    )
-                    result = webapp.main()
+            result, server_factory, _ = self.deploy_start(fixture)
 
-                self.assertEqual(result, 0)
-                server_factory.assert_called_once()
-                server.serve_forever.assert_called_once_with()
-                server.server_close.assert_called_once_with()
+        self.assertEqual(result, 0)
+        server_factory.assert_called_once()
+        server_factory.return_value.serve_forever.assert_called_once_with()
+        server_factory.return_value.server_close.assert_called_once_with()
+
+    @staticmethod
+    def forensic_checks(url_for):
+        """The start-up check of the older record tables as the app asks it, and as a retention run asks it."""
+        def storage(role):
+            return webapp.DatabaseSqagStorage(url_for(role), "workspace-guards", role="admin", expected_session_role=role)
+
+        return (storage("sqag_runtime").ensure_runtime_forensic_ready, storage("sqag_maintenance").ensure_retention_ready)
+
+    def assert_forensic_checks_refuse(self, checks):
+        for check, reason in zip(checks, ("storage_runtime_forensics_not_migrated", "storage_forensics_database_not_migrated")):
+            with self.assertRaises(webapp.SqagStorageAccessError) as refused:
+                check()
+            self.assertEqual(refused.exception.reason, reason)
+
+    def test_a_record_guard_that_is_switched_off_or_never_fires_stops_the_start(self):
+        guards = [spec for spec in migration_contract.TRIGGER_SPECS
+                  if spec.routine_key[1] in webapp.SQAG_FORENSIC_POSTGRES_REQUIRED_ROUTINES]
+        self.assertEqual(len(guards), 8)
+        with disposable_privilege_fixture() as fixture:
+            checks = self.forensic_checks(lambda role: safe_postgres_url(role, fixture.database_name))
+            for spec in guards:
+                for state in ("disabled", "on for replicas only", "never true"):
+                    with self.subTest(trigger=spec.name, state=state):
+                        undo = fixture._weakened_trigger(spec, state)
+                        try:
+                            self.assert_forensic_checks_refuse(checks)
+                        finally:
+                            for statement in undo:
+                                fixture._execute_admin(statement)
+                        for check in checks:
+                            check()
+            undo = fixture._weakened_trigger(guards[0], "disabled")
+            health = self.assert_health_matrix(self.health_status(fixture), overall="blocked")
+            self.assertEqual([name for name, ok in health.items() if not ok], ["forensic_schema"])
+            result, server_factory, stderr = self.deploy_start(fixture)
+            self.assertEqual(result, 2)
+            server_factory.assert_not_called()
+            self.assertEqual(stderr.strip(), "Refusing deploy mode because required runtime dependencies are not ready. Verify the "
+                             "SQAG database schema and object-storage bucket access before starting the service.")
+            for statement in undo:
+                fixture._execute_admin(statement)
+            self.assertEqual(self.deploy_start(fixture)[0], 0)
+
+    def test_the_guard_check_passes_at_every_step_from_live_on_and_finds_a_switched_off_guard_there(self):
+        settings = disposable.bootstrap_settings()
+        database = disposable.DisposableDatabase(settings, migration_head=disposable.LIVE_MIGRATION_HEAD)
+        self.addCleanup(database.drop)
+        database.create()
+        def url_for(role):
+            return disposable.role_url(settings, role, database.name)
+
+        checks = self.forensic_checks(url_for)
+        manifest = migration_contract.migration_manifest(ROOT / "migrations")
+        live = len(disposable.live_migrations())
+        self.assertLess(live, len(manifest))
+        with webapp.postgres_storage_connection(url_for("sqag_migrator"), expected_role="sqag_migrator") as migrator:
+            for count in range(live, len(manifest) + 1):
+                with self.subTest(applied=manifest[count - 1].migration_id):
+                    migration_contract.apply_postgres_migrations(migrator, manifest[:count])
+                    migrator.commit()
+                    for check in checks:
+                        check()
+                    switch = "alter table public.sqag_audit_events {} trigger sqag_audit_events_guard_delete"
+                    migrator.execute(switch.format("disable"))
+                    migrator.commit()
+                    try:
+                        self.assert_forensic_checks_refuse(checks)
+                    finally:
+                        migrator.execute(switch.format("enable"))
+                        migrator.commit()
 
 
 class RuntimeDependencyHealthDeployGateTest(unittest.TestCase):
