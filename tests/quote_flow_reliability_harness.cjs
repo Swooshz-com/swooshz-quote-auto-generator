@@ -419,6 +419,9 @@ async function lifecycleCases() {
     c.basisConfirmBlockReason = () => "";
     c.fillPredictedBasisQuantities = () => {};
     c.missingDetailFields = () => [];
+    // Typed prices of another currency have their own test (test_changed_reference_prices.py).
+    c.uncountedTypedRows = () => [];
+    c.uncountedPriceKey = (row) => row.id;
     c.clearActiveJob = () => { state.activeJob = null; };
     c.showBlockedBasisAction = () => {};
     c.refreshOutputRowsFromLineItems = () => {};

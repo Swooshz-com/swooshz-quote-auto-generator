@@ -28,6 +28,7 @@ import importlib
 import importlib.util
 import io
 import ipaddress
+import itertools
 import json
 import math
 import mimetypes
@@ -360,6 +361,9 @@ MAX_XLSX_SHARED_STRING_CHARS = 2000
 MAX_PRICING_REFERENCE_VISUALS = 80
 MAX_PRICING_REFERENCE_VISUAL_BYTES = 512 * 1024
 MAX_PRICING_REFERENCE_VISUALS_PER_ITEM = 3
+# A picture a pricing reference holds in artifact storage, as _prepare_pricing_visual_artifacts names it.
+PRICING_VISUAL_ARTIFACT_PATH_RE = re.compile(
+    r"artifact://pricing-reference/(?P<reference_id>[A-Za-z0-9_-]+)/(?P<kind>visual_[1-9][0-9]*_[1-9][0-9]*)/[A-Za-z0-9._-]+")
 MAX_DRAFT_RESPONSES_BYTES = MAX_JOB_REQUEST_BYTES + 4 * (
     (MAX_RENDERED_PDF_PAGES * MAX_RENDERED_PDF_PAGE_BYTES
      + MAX_PROMPT_CATALOG_VISUAL_IMAGES * MAX_PRICING_REFERENCE_VISUAL_BYTES + 2) // 3
@@ -4957,6 +4961,12 @@ def quote_commercial_payload(payload: dict[str, Any]) -> dict[str, Any]:
             reference_authority={"detail": pricing_basis} if isinstance(pricing_basis, dict) else None,
             quote_currency=clean_text(details.get("currency")).upper(),
         ) if raw_authority and raw_authority.get("variant") == "manual" else None
+        if effective is not None and manual_authority is None and raw_authority and raw_authority.get("variant") == "manual" and pricing_basis:
+            # Typed for this row in a currency the quote no longer has, so it is no price: never one in the quote's
+            # currency at its exchange rate (#209).
+            row["_commercial_invalid_unit_price_override"] = True
+            resolved["line_items"].append(row)
+            continue
         row_exchange_rate = pricing_authority_exchange_rate(manual_authority, saved_exchange_rate)
         quantity = parse_float_or_none(row.get("quantity"))
         raw_override = parse_float_or_none(raw_row.get("unit_price_override"))
@@ -7470,7 +7480,15 @@ def sanitize_visual_reference_path(value: Any) -> str:
     return normalized
 
 
-def sanitize_visual_references(value: Any) -> list[dict[str, Any]]:
+def stored_pricing_visual_kind(path: Any, reference_id: str) -> str:
+    """The artifact kind of a picture this pricing reference already holds in artifact storage, or "" for any other path."""
+    match = PRICING_VISUAL_ARTIFACT_PATH_RE.fullmatch(clean_text(path))
+    return match["kind"] if match and reference_id and match["reference_id"] == reference_id else ""
+
+
+def sanitize_visual_references(value: Any, *, stored_for: str = "") -> list[dict[str, Any]]:
+    """The pictures of one row. stored_for, given only when a pricing reference is saved, is that reference: the pictures
+    it already holds in artifact storage stay on its rows (#209)."""
     if isinstance(value, str):
         text = clean_text(value)
         if not text:
@@ -7491,7 +7509,7 @@ def sanitize_visual_references(value: Any) -> list[dict[str, Any]]:
         if source and not re.fullmatch(r"xl/media/[A-Za-z0-9._-]+\.(?:png|jpe?g|webp)", source, flags=re.IGNORECASE):
             continue
         raw_path = clean_text(raw.get("path"))
-        path = sanitize_visual_reference_path(raw_path)
+        path = raw_path if stored_pricing_visual_kind(raw_path, stored_for) else sanitize_visual_reference_path(raw_path)
         if raw_path and not path:
             continue
         data_url = clean_text(raw.get("data_url"))
@@ -7598,7 +7616,12 @@ def persist_pricing_reference_visuals_to_directory(reference: dict[str, Any], as
         return reference
     stored = copy.deepcopy(reference)
     items = stored.get("items") if isinstance(stored.get("items"), list) else []
-    used_names: set[str] = set()
+    # A new picture never takes the file of one that stays.
+    used_names = {
+        posixpath.basename(clean_text(ref.get("path"))).lower()
+        for item in items if isinstance(item, dict)
+        for ref in sanitize_visual_references(item.get("visual_references")) if ref.get("path") and not ref.get("data_url")
+    }
     for item_index, item in enumerate(items, start=1):
         if not isinstance(item, dict):
             continue
@@ -7646,9 +7669,11 @@ def sanitize_pricing_reference_item(
     apply_import_text_fixes: bool = False,
     *,
     allow_unpriced: bool = False,
+    stored_for: str = "",
 ) -> dict[str, Any] | None:
     """A catalogue row, or None when it cannot be one. allow_unpriced keeps a row without a usable cost or
-    markup, with the missing number empty, for an import preview only: it is never a saved price."""
+    markup, with the missing number empty, for an import preview only: it is never a saved price. stored_for: see
+    sanitize_visual_references."""
     raw_description = sanitize_formula_text(raw.get("description"))
     description = apply_pricing_workbook_text_fixes(raw_description) if apply_import_text_fixes else clean_text(raw_description)
     raw_reference_section = sanitize_formula_text(raw.get("reference_section") or raw.get("section"))
@@ -7725,7 +7750,7 @@ def sanitize_pricing_reference_item(
     item_order = pricing_reference_order_from_raw(raw, PRICING_REFERENCE_ITEM_ORDER_KEYS)
     if item_order is not None:
         item["item_order"] = item_order
-    visual_references = sanitize_visual_references(raw.get("visual_references"))
+    visual_references = sanitize_visual_references(raw.get("visual_references"), stored_for=stored_for)
     if visual_references:
         item["visual_references"] = visual_references
     pricing_reference_enrichment.enrich_pricing_reference_item(item)
@@ -9623,7 +9648,7 @@ def normalize_pricing_reference_payload(payload: dict[str, Any]) -> dict[str, An
     for index, raw in enumerate(raw_items[:MAX_PRICING_REFERENCE_ROWS]):
         if not isinstance(raw, dict):
             continue
-        sanitized = sanitize_pricing_reference_item({**raw, "description": sanitize_formula_text(raw.get("description"))}, index)
+        sanitized = sanitize_pricing_reference_item({**raw, "description": sanitize_formula_text(raw.get("description"))}, index, stored_for=reference_id)
         if sanitized:
             sanitized["item_order"] = catalogue_order_number(sanitized.get("item_order")) or index + 1
             for field in ("category_order", "item_order"):
@@ -15971,13 +15996,20 @@ class DatabaseSqagStorage:
         stored = copy.deepcopy(reference)
         items = stored.get("items") if isinstance(stored.get("items"), list) else []
         used_names: set[str] = set()
-        retained_kinds: set[str] = set()
+        # The pictures already stored that stay. A kind names the row a picture was first saved on, and rows move: a new
+        # picture never takes the kind of one that stays.
+        retained_kinds = {
+            kind
+            for item in items if isinstance(item, dict)
+            for ref in sanitize_visual_references(item.get("visual_references"), stored_for=reference_id)
+            if not ref.get("data_url") and (kind := stored_pricing_visual_kind(ref.get("path"), reference_id))
+        }
         pending_artifacts: list[ArtifactBatchItem] = []
         for item_index, item in enumerate(items, start=1):
             if not isinstance(item, dict):
                 continue
             next_refs: list[dict[str, Any]] = []
-            for ref_index, ref in enumerate(sanitize_visual_references(item.get("visual_references")), start=1):
+            for ref_index, ref in enumerate(sanitize_visual_references(item.get("visual_references"), stored_for=reference_id), start=1):
                 next_ref = {key: value for key, value in ref.items() if key != "data_url"}
                 data_url = clean_text(ref.get("data_url"))
                 if data_url:
@@ -15992,7 +16024,10 @@ class DatabaseSqagStorage:
                         continue
                     fallback = f"{safe_section_id(item.get('id'), f'item-{item_index}')}-{ref_index}"
                     filename = unique_visual_asset_filename(ref.get("source"), fallback, inline.get("mime_type", "image/png"), used_names)
-                    artifact_kind = f"visual_{item_index}_{ref_index}"
+                    slot = ref_index
+                    while (artifact_kind := f"visual_{item_index}_{slot}") in retained_kinds:
+                        slot += 1
+                    retained_kinds.add(artifact_kind)
                     next_ref["path"] = f"artifact://pricing-reference/{reference_id}/{artifact_kind}/{filename}"
                     pending_artifacts.append(ArtifactBatchItem(
                         artifact_kind=artifact_kind,
@@ -16000,19 +16035,6 @@ class DatabaseSqagStorage:
                         content_type=inline.get("mime_type", "image/png"),
                         content=image_bytes,
                     ))
-                artifact_path = clean_text(next_ref.get("path"))
-                artifact_prefix = f"artifact://pricing-reference/{reference_id}/"
-                if artifact_path.startswith(artifact_prefix):
-                    relative_path = artifact_path[len(artifact_prefix):]
-                    retained_kind, separator, retained_filename = relative_path.partition("/")
-                    if (
-                        separator
-                        and "/" not in retained_filename
-                        and clean_text(retained_filename)
-                        and re.fullmatch(r"visual_[1-9][0-9]*_[1-9][0-9]*", retained_kind)
-                        and safe_segment(retained_filename, "") == retained_filename
-                    ):
-                        retained_kinds.add(retained_kind)
                 if next_ref.get("path") or next_ref.get("source"):
                     next_refs.append(next_ref)
             if next_refs:
@@ -25950,6 +25972,7 @@ def line_items_aligned_to_quote_basis(
         return clean_customer_quote_line_text(basis_line_row_text(line, text))
 
     catalog_evidence = CatalogEvidence(list(catalog_lookup.values()))
+    basis_ids = {line_id for line in basis_lines_of({"quote_basis_sections": sections}) for line_id in basis_line_ids(line)}
     aligned: list[dict[str, Any]] = []
     for section in sections:
         if not isinstance(section, dict):
@@ -25987,9 +26010,11 @@ def line_items_aligned_to_quote_basis(
             existing = existing_item_for_basis_line(line) or {}
             if provider_result and not existing:
                 description_key = comparable_description(line.get("text"))
+                # Another line's own row never stands in for this line, however alike the two read.
                 existing_description_matches = [
                     index for index in by_description.get(description_key, [])
                     if basis_line_dimensions_match_item(line, line_items[index])
+                    and safe_resource_id(line_items[index].get("source_basis_line_id"), "") not in basis_ids
                 ] if description_key else []
                 if existing_description_matches or any(
                     by_source_id.get(source_id) for source_id in basis_line_ids(line)
@@ -26349,6 +26374,23 @@ def pricing_analysis_source_units(raw_rows: Any) -> dict[str, str]:
         parts = normalized_line_text_quantity_parts(raw.get("description"), raw.get("quantity"), unit)
         units.setdefault(row_id, []).append(canonical_pricing_authority_unit(parts["unit"] if parts.get("from_text_prefix") else unit))
     return {row_id: values[0] for row_id, values in units.items() if len(values) == 1}
+
+
+def count_refused_lines_in_measured_units(
+    sections: list[dict[str, Any]], line_items: list[dict[str, Any]], source_units: Mapping[str, str],
+) -> None:
+    """A line whose item the draft refused is counted in the unit the AI measured it in: 72 sqm of floor is not 72 m of truss."""
+    refused = {basis_line_id_of(line): line for line in basis_lines_of({"quote_basis_sections": sections}) if not clean_text(line.get("pricing_keyword"))}
+    for row in line_items:
+        row_id, unit = safe_resource_id(row.get("source_basis_line_id"), ""), row.get("unit")
+        line, measured = refused.get(row_id), source_units.get(row_id)
+        if (line and measured and row.get("status") == "unmatched" and not clean_text(row.get("pricing_keyword"))
+                and pricing_unit_quantity_basis(unit) and not pricing_units_share_quantity_basis(unit, measured)):
+            if pricing_units_share_quantity_basis(line.get("unit"), unit):
+                line["unit"] = measured
+            row["unit"] = measured
+            if isinstance(row.get("pricing_authority"), dict):
+                row["pricing_authority"] = {**row["pricing_authority"], "context": pricing_authority_context(row)}
 
 
 def issue_pricing_analysis_seal(
@@ -27767,6 +27809,23 @@ def pricing_deferral_receipt_of(row: Any) -> str:
     return ""
 
 
+def analysis_pricing_offers(payload: dict[str, Any]) -> tuple[str, dict[str, str]]:
+    """The catalogue digest the quote's analysis was made against and the price-later receipt it gave each row, as the
+    quote's draft holds them. Evidence only: project_deferred_pricing proves a receipt by its signature."""
+    session = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else {}
+    draft = session.get("draft_state") if isinstance(session.get("draft_state"), dict) else {}
+    snapshot = draft.get("originalAnalysisSnapshot") if isinstance(draft.get("originalAnalysisSnapshot"), dict) else {}
+    seal = snapshot.get("pricing_analysis_seal")
+    reference = (seal.get("reference") if isinstance(seal, dict) else None) or snapshot.get("pricing_reference")
+    digest = reference.get("digest") if isinstance(reference, dict) else ""
+    if not isinstance(digest, str) or not PRICING_REFERENCE_DIGEST_RE.fullmatch(digest):
+        return "", {}
+    rows = snapshot.get("line_items") if isinstance(snapshot.get("line_items"), list) else []
+    return digest, {
+        safe_resource_id(row.get("source_basis_line_id"), ""): receipt for row in rows if (receipt := pricing_deferral_receipt_of(row))
+    }
+
+
 def copied_pricing_offers(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> dict[str, str]:
     """A Duplicate's own price-later offers, each by the source quote's receipt it stands in for (#445).
 
@@ -27814,7 +27873,11 @@ def project_deferred_pricing(
     either, so there both are priced later too: no price is taken or worked out from a listed row (#446). For the same
     reason a name in brackets is read there the same way on the line and on its row, as the draft may have taken the
     brackets off only one of them; its receipt binds the line's words without them. Staff rows are compared as
-    written."""
+    written.
+
+    A line stays one to price later when its reference changed after the analysis (#209): its analysis receipt, signed
+    for the reference as it was, still proves the offer, every check here is made against the reference as it is now, and
+    the row gets a receipt for that one. A line the changed reference lists an item for is asked for its price."""
     raw_rows = rows if offer else payload.get("line_items")
     # A copied row is answered with its own offer or none, never with the source's.
     dropped = {"deferred_pricing"} if copied_from is None else {"deferred_pricing", "unmatched_pricing_offer"}
@@ -27951,21 +28014,27 @@ def project_deferred_pricing(
         similar_rows_are_unmatched=no_one_picks_a_match,
     )
     accepted = {}
+    analysis_digest, analysis_offers = analysis_pricing_offers(payload)
     for row_id in unmatched.intersection(candidates):
         row, raw, context, quantity, basis_identity = candidates[row_id]
 
-        def receipt(owner_scope: str, owner_session_id: str) -> str:
-            binding = [owner_scope, owner_session_id, reference["source"], reference["id"], digest, context, quantity, basis_identity]
+        def receipt(owner_scope: str, owner_session_id: str, signed_digest: str = digest) -> str:
+            binding = [owner_scope, owner_session_id, reference["source"], reference["id"], signed_digest, context, quantity, basis_identity]
             claims = json.dumps(binding, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
             return hmac.new(key, PRICING_DEFERRAL_RECEIPT_PREFIX + claims.encode("utf-8"), hashlib.sha256).hexdigest()
 
         token = receipt(scope, session_id)
-        if copied_from is not None and not hmac.compare_digest(pricing_deferral_receipt_of(raw), receipt(*copied_from)):
-            continue
+        if not offer or copied_from is not None:
+            signer = copied_from or (scope, session_id)
+            held = (pricing_deferral_receipt_of(raw) if offer else raw["deferred_pricing"], analysis_offers.get(row_id, ""))
+            signed = [receipt(*signer), *([receipt(*signer, analysis_digest)] if analysis_digest else [])]
+            if not any(hmac.compare_digest(own, proof) for own in held for proof in signed):
+                continue
         if offer:
             accepted[row_id] = {**row, "unmatched_pricing_offer": token}
-        elif hmac.compare_digest(raw["deferred_pricing"], token):
-            accepted[row_id] = {**row, "deferred_pricing": token}
+        else:
+            accepted[row_id] = {**row, "deferred_pricing": token,
+                                **({"unmatched_pricing_offer": token} if row.get("unmatched_pricing_offer") else {})}
     return [accepted.get(safe_resource_id(row.get("source_basis_line_id"), ""), row) if isinstance(row, dict) else row for row in rows]
 
 
@@ -28827,12 +28896,12 @@ TIED_SIDE_RE = re.compile(
 # The same where only this side has a name: also a whole word ("deep/low pile"), "w/2 layers", "D+ grade", "D|E hall", "L and R" and "L to R".
 TIED_LONE_SIDE_RE = re.compile(
     rf"{BOOTH_SIDE_NAME}[/&'\u2019][^\W\d_]|w/(?!{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT})\S|[wdl]\+\s"
-    rf"|[wdl][^\w\s,;:(){CLOSES_A_WORDING}][a-z]\b|[wdl]\s*(?:[&+/]|(?:and|or|to)\b)\s*(?!a\s+\w)[a-z]\b(?!{JOINS_A_WORD})", re.IGNORECASE)
+    rf"|[wdl][^\w\s,;:(){CLOSES_A_WORDING}][a-z]\b|[wdl]\s*(?:[&+/\-\u2010-\u2015\u2212]|(?:and|or|to)\b)\s*(?!a\s+\w)[a-z]\b(?!{JOINS_A_WORD})", re.IGNORECASE)
 # A letter in front of a size that a mark joins to its word ("R&D", "Food & D", "#D", "Hall-D", also with a longer dash) or to
-# another lone letter ("A|D", "Zones W and D", "Halls A to D"), not "w/ W" or "for W".
+# another lone letter ("A|D", "Zones W and D", "Halls A to D", "Halls A - D"), not "w/ W" or "for W".
 TIED_BEFORE_RE = re.compile(
     rf"(?:\w[/\-\u2010-\u2015\u2212]|\w\s*&\s*|(?<!\w)\w[^\w\s,;:=()\[\]{{}}*\u00d7{CLOSES_A_WORDING}]|#"
-    r"|(?<!\w)(?!w/\s)[a-z](?:\s*[+/x\u00d7]\s*|\s+(?:and|by|or|to)\s+))$", re.IGNORECASE)
+    r"|(?<!\w)(?!w/\s)[a-z](?:\s*[+/x\u00d7\-\u2010-\u2015\u2212]\s*|\s+(?:and|by|or|to)\s+))$", re.IGNORECASE)
 AFTER_A_SIDE_LETTER_RE = re.compile(
     rf"\s*(?:[^\w\s]|x?\s*\d|(?:[a-z]|height|high)\b|of\b|{JOINER_WORDS}|{SHORT_WITH}|{BOOTH_AREA_UNIT}|$)", re.IGNORECASE)
 SIDE_WORD_BEFORE_A_COUNT_RE = re.compile(rf"\s+{BOOTH_SIDE_WORD}(?=\s*(?:x\s*\d|{SHORT_WITH}))", re.IGNORECASE)
@@ -29068,6 +29137,17 @@ def basis_line_id_of(entry: Any) -> str:
     return safe_resource_id(entry.get("source_basis_line_id") or entry.get("id"), "") if isinstance(entry, dict) else ""
 
 
+def with_an_id_on_each_priced_line(parsed: dict[str, Any]) -> dict[str, Any]:
+    """An AI draft whose every line that names an item can be told from the others, also where the reply gave it no id."""
+    lines = basis_lines_of(parsed)
+    taken = {basis_line_id_of(entry) for entry in (*lines, *(parsed.get("line_items") or []))}
+    free = (line_id for number in itertools.count(1) if (line_id := f"line-{number}") not in taken)
+    for line in lines:
+        if clean_text(line.get("pricing_keyword")) and not (basis_line_id_of(line) or safe_resource_id(line.get("source_line_item_id"), "")):
+            line["id"] = next(free)
+    return parsed
+
+
 def staff_footprint_rescale(
     parsed: dict[str, Any],
     payload_dimensions: dict[str, Any],
@@ -29177,12 +29257,13 @@ def staff_footprint_rescale(
     }
 
 
-class RefusedLines:
-    """The resized lines whose listed item the draft refused at the AI's own booth size, as the draft left them.
+class LinesAsDrafted:
+    """What the draft made, at the AI's own booth size, of the lines that take another size.
 
-    Another size changes how much such a line is, and never gives it a price: "96 sqm" can complete a listed name, or hide the
-    words that refused it. So the draft is matched with the AI's own words of these lines, and the size is written in after.
-    A line without an id cannot be told from another one, so it is resized before the matching like any other line."""
+    Another size changes how much such a line is, not which item it is. The resized words alone cannot say so: "96 sqm" can
+    complete a listed name or hide the words that refused it, and the "sqm" of "8m x 9m sqm carpet tile" that goes with the old
+    size can be the start of the item's name. So a line whose item the draft refused is matched with the AI's own words, and one
+    that only the resized words cost its item gets the draft's answer back; the size is written into both after."""
 
     def __init__(self, reply: dict[str, Any], sections: list[dict[str, Any]], line_items: list[dict[str, Any]],
                  catalog_lookup: Mapping[str, dict[str, Any]], resized_line_ids: Container[str]) -> None:
@@ -29190,30 +29271,63 @@ class RefusedLines:
                  for entry in (*(reply.get("line_items") or []), *basis_lines_of(reply))
                  if basis_line_id_of(entry) in resized_line_ids and clean_text(entry.get("pricing_keyword")) in catalog_lookup}
         rows = {basis_line_id_of(row): row for row in line_items}
+        self.catalog_lookup = catalog_lookup
+        self.said = {}  # {line id: the AI's own words of it and of its row}
+        for entry in (*basis_lines_of(reply), *(reply.get("line_items") or [])):
+            self.said.setdefault(basis_line_id_of(entry), []).append(clean_text(entry.get("text") or entry.get("description")))
         self.drafted = {}  # {line id: (its item, the line, its row)}
         for line in basis_lines_of({"quote_basis_sections": sections}):
             line_id = basis_line_id_of(line)
-            if line_id in items and not clean_text(line.get("pricing_keyword")):
-                self.drafted[line_id] = items[line_id], line, rows.get(line_id)
+            if line_id in items:
+                self.drafted[line_id] = clean_text(line.get("pricing_keyword")) or items[line_id], line, rows.get(line_id)
+        self.refused = [line_id for line_id, (_item, line, _row) in self.drafted.items() if not clean_text(line.get("pricing_keyword"))]
 
-    def write_size(self, sections: list[dict[str, Any]], line_items: list[dict[str, Any]], raw_rows: list[dict[str, Any]],
+    def lost(self, sections: list[dict[str, Any]], line_items: list[dict[str, Any]], rescale: dict[str, Any]) -> list[str]:
+        """The lines matched on the draft that lost their item here, also only on their row, though the new size says nothing against it.
+        Staff are asked where the item's name states the old size, or where another item is listed for the new one."""
+        without = {basis_line_id_of(entry) for entry in (*basis_lines_of({"quote_basis_sections": sections}), *line_items)
+                   if not clean_text(entry.get("pricing_keyword"))}
+        lost = [line_id for line_id, (item, _line, row) in self.drafted.items() if line_id in without and line_id not in self.refused
+                and item in self.catalog_lookup and (not row or clean_text(row.get("pricing_keyword")))]  # An excluded line has no row.
+        evidence = CatalogEvidence(list(self.catalog_lookup.values())) if lost else None
+        size = rescale["staff_booth_size"]
+
+        def fits(line_id: str) -> bool:
+            item = self.catalog_lookup[self.drafted[line_id][0]]
+            name, keeps = clean_text(item.get("description")), keeps_catalog_match(item, evidence)
+
+            def resized(words: str, written: str = size) -> str:
+                return rescaled_footprint_text(words, rescale["ai_area_sqm"], rescale["staff_area_sqm"], written, " x ")
+
+            def still_fit(words: str) -> bool:
+                # A size alone can cost a line its area unit, or be one number too many among few words of the item. With the
+                # unit back, or the item's name after them, only words that say something else still refuse it.
+                sized = resized(words, f"{size} sqm")
+                return keeps(sized) or keeps(f"{sized} {name}")
+
+            return resized(name) == name and keeps(f"{name} {size}") and all(map(still_fit, filter(keeps, self.said[line_id])))
+
+        return [line_id for line_id in lost if fits(line_id)]
+
+    def write_size(self, line_ids: list[str], sections: list[dict[str, Any]], line_items: list[dict[str, Any]], raw_rows: list[dict[str, Any]],
                    resize: Callable[[dict[str, Any]], tuple[dict[str, Any], dict[str, Any]]]) -> list[str]:
         """Give these lines of the matched draft, and their rows, the words staff see with the new size in them."""
         # The item's name tells the resize which words beside the size are the size's own, and the reply measured the line in sqm
-        # though the draft may count it in its item's unit. The line keeps its drafted unit and does not get its item back.
+        # though the draft may count it in its item's unit. The line keeps its drafted unit, and a refused one gets no item back.
         sized, rescale = resize({"quote_basis_sections": [{"lines": [
-            {**line, "pricing_keyword": item, "unit": "sqm"} for item, line, _row in self.drafted.values()]}]})
+            {**line, "pricing_keyword": item, "unit": "sqm"} for item, line, _row in map(self.drafted.get, line_ids)]}]})
         lines, rows, area = {}, {}, rescale["staff_area_sqm"]
         for line in basis_lines_of(sized):
             line_id = basis_line_id_of(line)
             if line_id in rescale["resized_line_ids"]:
                 _item, drafted, row = self.drafted[line_id]
                 words = normalized_line_text_quantity_parts(line.get("text"), area, "sqm")["text"]  # As the draft reads a reply's line.
-                lines[line_id] = {**line, "text": words, "pricing_keyword": "", "unit": drafted.get("unit")}
+                lines[line_id] = {**line, "text": words, "pricing_keyword": drafted.get("pricing_keyword") or "", "unit": drafted.get("unit")}
                 if estimate := drafted.get("quantity_estimate"):
                     lines[line_id]["quantity_estimate"] = {**line["quantity_estimate"], "unit": estimate.get("unit")}
-                if row:
-                    rows[line_id] = {**row, "quantity": area}
+                if row:  # Its amounts are worked out again from the new quantity.
+                    rows[line_id] = {key: value for key, value in row.items() if key not in ("pricing_basis_amount", "approved_quote_amount")}
+                    rows[line_id]["quantity"] = area
         for entries, done in ((basis_lines_of({"quote_basis_sections": sections}), lines), (line_items, rows)):
             for entry in entries:
                 if basis_line_id_of(entry) in done:
@@ -29365,7 +29479,7 @@ def normalize_ai_draft(
     # The AI reports a size only; it can never claim a staff (Known details) source.
     raw_project = ai_project_size_fields(parsed.get("project"))
     dimensions = booth_dimensions_from_payload({"project": raw_project}) if raw_project else {}
-    staff_rescale = refused = None
+    staff_rescale = as_drafted = None
     staff_dimensions, staff_problem, staff_proposal = None, "", None
     catalog_lookup = (
         pricing_catalog_runtime_lookup_for_payload(
@@ -29376,6 +29490,7 @@ def normalize_ai_draft(
         if has_payload_context
         else {}
     )
+    parsed = with_an_id_on_each_priced_line(parsed)
     parsed = with_areas_in_sqm(parsed, catalog_lookup, parse_float_or_none(dimensions.get("booth_area_sqm")))
     if has_payload_context:
         staff_dimensions, staff_problem, staff_proposal = staff_booth_dimensions(parsed, payload)
@@ -29396,9 +29511,9 @@ def normalize_ai_draft(
             _basis, drafted_rows, _project, drafted_sections = unpack_ai_draft(
                 normalize_ai_draft(reply, own_size_payload, require_confidence, auth_session=auth_session),
                 own_size_payload, auth_session, provider_result=True)
-            refused = RefusedLines(reply, drafted_sections, drafted_rows, catalog_lookup, staff_rescale["resized_line_ids"])
-            if refused.drafted:
-                parsed, staff_rescale = at_staff_size(reply, refused.drafted)
+            as_drafted = LinesAsDrafted(reply, drafted_sections, drafted_rows, catalog_lookup, staff_rescale["resized_line_ids"])
+            if as_drafted.refused:
+                parsed, staff_rescale = at_staff_size(reply, as_drafted.refused)
     raw_line_items = parsed.get("line_items") if isinstance(parsed.get("line_items"), list) else []
     pricing_reference_sections = (
         pricing_reference_section_names_for_payload(payload, auth_session=auth_session)
@@ -29450,8 +29565,10 @@ def normalize_ai_draft(
         line_words=BasisLineWords(payload),
     )
     require_provider_row_coverage(raw_line_items, raw_sections, line_items, sections)
-    if refused and refused.drafted:
-        staff_rescale["resized_line_ids"] += refused.write_size(sections, line_items, raw_line_items, at_staff_size)
+    if as_drafted and (rewritten := as_drafted.refused + as_drafted.lost(sections, line_items, staff_rescale)):
+        written = as_drafted.write_size(rewritten, sections, line_items, raw_line_items, at_staff_size)
+        staff_rescale["resized_line_ids"] += [line_id for line_id in written if line_id in as_drafted.refused]
+    count_refused_lines_in_measured_units(sections, line_items, source_units)
     findings = normalize_analysis_findings(parsed.get("analysis_findings"))
     blockers = normalize_blocking_clarification_questions(parsed.get("blocking_clarification_questions"))
     duplicate_rows_flagged, duplicate_findings = 0, []
@@ -31071,14 +31188,15 @@ def finalized_remote_draft_result(
         else {}
     )
     line_words = BasisLineWords(payload)
+    source_units = ai_basis.get("_pricing_analysis_source_units")
+    source_units = source_units if isinstance(source_units, dict) else pricing_analysis_source_units(ai_basis.get("line_items"))
     adjusted_sections = quote_basis_sections_with_catalog_exact_lines(
         adjusted_sections,
         line_items,
         list(catalog_lookup.values()),
         mark_unmatched_confirm_custom=True,
         provider_result=source.strip().lower() != "local",
-        source_units=ai_basis.get("_pricing_analysis_source_units") if isinstance(
-            ai_basis.get("_pricing_analysis_source_units"), dict) else pricing_analysis_source_units(ai_basis.get("line_items")),
+        source_units=source_units,
         line_words=line_words,
     )
     line_items = line_items_with_resolved_basis_catalog(
@@ -31114,6 +31232,7 @@ def finalized_remote_draft_result(
                 line["custom_pricing"] = True
                 line.pop("pricing_keyword", None)
     if source.strip().lower() != "local":
+        count_refused_lines_in_measured_units(adjusted_sections, line_items, source_units)
         require_provider_row_coverage(ai_basis.get("line_items", []), ai_basis.get("quote_basis_sections", []),
                                       line_items, adjusted_sections)
     adjusted_basis = quote_basis_from_sections(adjusted_sections)
@@ -32559,6 +32678,16 @@ def normalized_quote_session_generation_snapshot(value: Any) -> dict[str, Any]:
     return snapshot
 
 
+def quote_row_waits_for_new_price(row: dict[str, Any], snapshot: dict[str, Any]) -> bool:
+    """Whether the quote took a changed pricing reference and this row still holds a price of the reference as it was. Output
+    shows such a row as "???" until Confirm, so the quote has no total: never the old amounts under the new tax or
+    currency (#209)."""
+    authority = row.get("pricing_authority") if isinstance(row.get("pricing_authority"), dict) else {}
+    if authority.get("variant") == "catalog":
+        return authority.get("catalog_digest") != snapshot["pricing_basis"].get("digest")
+    return authority.get("variant") == "historical" and snapshot.get("origin") == "explicit_reselection"
+
+
 def quote_session_commercials(
     payload: dict[str, Any],
     patch: dict[str, Any],
@@ -32626,6 +32755,9 @@ def quote_session_commercials(
                 has_resolved_row = True
                 continue
             if row.get("_commercial_invalid_unit_price_override") is True:
+                has_invalid_row = True
+                continue
+            if quote_row_waits_for_new_price(row, commercial_state["snapshot"]):
                 has_invalid_row = True
                 continue
             quantity = parse_float_or_none(row.get("quantity"))

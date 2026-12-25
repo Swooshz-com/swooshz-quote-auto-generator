@@ -554,8 +554,8 @@ const scenarios = {
       assert(JSON.stringify(currencies) === JSON.stringify(["EUR", "EUR", "EUR"]), "the Excel file is not in the reference's currency", totals);
 
       // From EUR to USD on a quote with its lines at Output, the page still holding the reference as it was: choosing it
-      // again works at once, with no refresh (PR 656 G2 L6). Its carpet takes the new price in USD; its Included rows read
-      // "???" until staff settle them, as on any quote with lines whose reference changed currency.
+      // again works at once, with no refresh (PR 656 G2 L6). Its carpet takes the new price in USD; its Included rows stay
+      // Included, as they hold no price of any currency (row 55).
       await flow.openBrowser();
       await flow.run.buildToBasis(flow.page, { details: DETAILS });
       await toOutput();
@@ -566,9 +566,8 @@ const scenarios = {
       const withLines = await flow.page.evaluate(() => ({ currency: elements.quoteCurrency.value, review: quoteCommercialReviewRequired(), lines: state.lineItems.length }));
       assert(withLines.currency === "USD" && !withLines.review && withLines.lines > 0, "choosing the changed reference again on a quote with lines needs a refresh", withLines);
       await flow.nextToOutput();
-      const unsettled = (row) => [...row.slice(0, 3), "???", "???"];
       const shown = await flow.output();
-      assert(JSON.stringify(shown.rows) === JSON.stringify([quote.rows[0], unsettled(MANAGEMENT), unsettled(WASTE)])
+      assert(JSON.stringify(shown.rows) === JSON.stringify(quote.rows)
         && /^USD /.test(shown.cards.Subtotal), "the quote chosen again with lines is not in the new currency", shown);
     },
   },
@@ -812,7 +811,7 @@ const scenarios = {
   // a refresh. Nothing else happens: its totals, its Excel and its saved state stay as they are. A tax staff typed, the same
   // tax, and another user's quote opened for reading say nothing (#209).
   "opened-after-tax-change": {
-    seconds: 31, // 27 at the slowest of its first four CI runs, with room for a slow one
+    seconds: 39, // 27 at the slowest of its first four CI runs, 9 for the read that gets no answer, and room for a slow one
     draft: cannedDraft([carpet(36)]),
     async steps(flow) {
       const quote = (rate, tax, total) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", "14.40", "518.40"], MANAGEMENT, WASTE],
@@ -833,9 +832,6 @@ const scenarios = {
       const NOW_8 = "This quote uses GST 9%. Its pricing reference now has GST 8%. Change it on Customer if this quote should use the new tax.";
       const finished = quote(9, "46.66", "565.06");
 
-      // The first save that changes a reference drops its pictures, which counts as another catalogue. It is done before any
-      // quote, so that the tax is all that changes later.
-      for (const taxRate of [0.1, 0.09]) await flow.changeReference({ taxRate });
       await flow.openBrowser();
       const ownId = await build(flow);
       const typedId = await build(flow, async () => {
@@ -866,7 +862,19 @@ const scenarios = {
       await flow.page.route("**/api/profiles", (route) => route.fulfill({ status: 502, contentType: "text/html", body: "Bad gateway" }));
       same(await open(flow, ownId), "", "a quote opened with the pricing references not read says something about them");
       await flow.checkOutput(finished);
+      await flow.toDashboard();
       await flow.page.unroute("**/api/profiles");
+      const unanswered = [];
+      await flow.page.route("**/api/profiles", (route) => { unanswered.push(route); });
+      same(await open(flow, ownId), "", "a quote opened while the pricing references get no answer says something about them");
+      await flow.checkOutput(finished);
+      same(unanswered.length, 1, "the pricing references were not asked for once");
+      // An answer that comes after all changes nothing on the open quote.
+      await unanswered[0].continue();
+      await flow.page.unroute("**/api/profiles");
+      await flow.page.waitForTimeout(1000);
+      same(await said(flow), "", "a late answer about the pricing references says something on the open quote");
+      await flow.checkOutput(finished);
       await flow.toDashboard();
       same(await open(flow, typedId), "", "a quote whose tax staff typed says that its reference's tax changed");
       await flow.toDashboard();
