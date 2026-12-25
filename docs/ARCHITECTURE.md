@@ -309,7 +309,10 @@ all the quotes in a fixed number of grouped questions. `ContentFacts`
 results worked out from one stored text, found again only with the SHA-256 the
 database reports for that text in the request that asks. It holds at most 16 MB.
 Results that can hold a customer's words are also dropped after 30 minutes
-unused, and with their quote when this process deletes it; digests and the short
+unused, by the server's own loop also when no request comes, and with their quote
+when this process deletes it; what another request still had in hand of a quote
+is then not kept either. A quote deleted by another process, such as the
+retention script, leaves by the 30 minutes. Digests and the short
 profile values of a run stay until the size limit. Files are delivered (download and
 view) by the plain storage, with fresh reads.
 
@@ -323,7 +326,8 @@ What each read protects, and what does it now:
 | The version is published, active and of this quote; the run is completed, active and of this job | These columns are read in this request for every quote. |
 | An evidence text is the recorded one | The database's fingerprint of the text now is compared with the recorded one in this request. A mismatch proves nothing, and the profile and pricing reference of now decide, as the owner would see them. |
 | The pricing reference and profile are those of the proof | The reference's digest comes from the text of now. Without a saved profile, the live profile's text and layout file are read once per answer, and each quote is judged with its own owner's rights. |
-| Every PDF shown in the list is whole | Read and checked (size and SHA-256) in every list before its link shows, at most eight at once. That it was checked is never kept. |
+| Every PDF shown in the list is whole | Read and checked (size and SHA-256) in every list before its link shows, at most eight at once and together at most 16 MB by their recorded sizes; a larger file is held alone. That it was checked is never kept. |
+| A version text is damaged | A `publication` that is not an object is refused as the storage refuses it: the list and that quote do not open. A text that is no object at all proves nothing, and that quote alone has no link. |
 | A file is still the quote's after its bytes came | A version's file never changes. For a file in the older place, one more question after the files; a changed record answers that quote again with its own check. |
 | The quote did not change between two reads of one answer | There is one read of it. A link names the exact publication, and delivery proves it again. |
 | An admin's short rows of other people's drafts | Kept apart from the full row; which of the two an admin gets is decided in every request from the owner, whether the quote was generated and its step. No draft, file or record is read for them. |
