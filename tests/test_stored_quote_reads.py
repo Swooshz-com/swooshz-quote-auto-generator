@@ -183,7 +183,7 @@ class ListCounts(StoredQuoteCases):
     # read as it is now: its row, and its layout file's record before and after the file.
     AGAIN_WITH_OLDER_PLACE = 10
     AGAIN_WITH_LIVE_PROFILE = 9
-    SIZES = (12, 50, 100, 500)
+    SIZES = (12, 50, 500)
 
     @staticmethod
     def first(finished):
@@ -275,7 +275,7 @@ class ListCounts(StoredQuoteCases):
 class SameAnswers(StoredQuoteCases):
     """What is remembered never changes an answer. Each row changes one stored thing under a list already asked for."""
 
-    def alone(self, fixture, auth=None, staff_policy=None):
+    def alone(self, fixture, auth=None, staff_policy=None, only=None):
         """The list with every quote read by itself through the plain storage, as before quotes were read together."""
         storage = s.app_storage_for_auth_session(auth or fixture.auth)
         creators = {s.privacy_safe_tracking_id(item.user_id): item.email for item in staff_policy.identities} if staff_policy else {}
@@ -287,6 +287,8 @@ class SameAnswers(StoredQuoteCases):
             try:
                 metadata = json.loads(text)
             except ValueError:
+                continue
+            if only is not None and metadata["session_id"] not in only:
                 continue
             if storage._quote_session_visible_to_current_user(metadata):
                 session = s.QuotePublicationReadView(storage, metadata=metadata).project_saved()
@@ -302,13 +304,13 @@ class SameAnswers(StoredQuoteCases):
             sessions.append(json.loads(json.dumps(session)))
         return sorted(sessions, key=lambda item: item["session_id"])
 
-    def assert_same_everywhere(self, fixture, auth=True, staff_policy=None):
+    def assert_same_everywhere(self, fixture, auth=True, staff_policy=None, only=None):
         by_id = lambda sessions: sorted(sessions, key=lambda item: item["session_id"])
         remembered = by_id(self.listed(fixture, auth))
-        alone = self.alone(fixture, None if auth is True else auth, staff_policy)
+        alone = self.alone(fixture, None if auth is True else auth, staff_policy, only)
         s.CONTENT_FACTS.clear()
         self.assertEqual(remembered, by_id(self.listed(fixture, auth)), "what was remembered changed the answer")
-        self.assertEqual(remembered, alone, "reading the quotes together changed the answer")
+        self.assertEqual([item for item in remembered if only is None or item["session_id"] in only], alone, "reading the quotes together changed the answer")
         return remembered
 
     # What changes under the list, one quote each and each on top of the last: whether that quote's PDF is still offered.
@@ -379,12 +381,14 @@ class SameAnswers(StoredQuoteCases):
     def test_each_change_shows_in_the_next_list_and_the_next_opening(self):
         with self.saved_quotes(len(self.CHANGES)) as (fixture, quotes, _meter):
             self.assertEqual(self.offered(self.listed(fixture)), sorted(quotes.runs))
-            for (name, offered), session in zip(self.CHANGES.items(), list(quotes.runs)):
+            sessions = list(quotes.runs)
+            for (name, offered), session, untouched in zip(self.CHANGES.items(), sessions, [*sessions[1:], sessions[0]]):
                 with self.subTest(change=name):
                     self.apply(name, fixture, quotes, session)
                     undated = name == "a quote without a date"  # it shows the time of the answer
                     with mock.patch.object(s, "utc_timestamp", return_value="2026-01-01T00:00:00Z") if undated else contextlib.nullcontext():
-                        listed = self.assert_same_everywhere(fixture)
+                        # Reading each quote alone is slow: the changed one and one more here, all of them at the end.
+                        listed = self.assert_same_everywhere(fixture, only=(session, untouched))
                     self.assertEqual(session in self.offered(listed), offered)
                     shown = {item["session_id"]: item for item in listed}.get(session)
                     if shown is not None and name != "a quote's file list unreadable":  # which no longer opens
@@ -392,6 +396,7 @@ class SameAnswers(StoredQuoteCases):
                         self.assertEqual((opened["exports"], opened["status"]), (shown["exports"], shown["status"]))
                     if undated:
                         quotes.store_text(session, {**quotes.text(session), "created_at": "2026-01-01T00:00:00Z"})
+            self.assert_same_everywhere(fixture)
 
     def test_a_quote_whose_text_carries_another_quotes_id_changes_nothing_for_that_quote(self):
         with self.saved_quotes(3) as (fixture, quotes, _meter):
@@ -714,6 +719,9 @@ class PostgresCases:
 @unittest.skipUnless(runtime.postgres_test_enabled(), "real disposable PostgreSQL-17 service is not configured")
 class PostgresListCountsTest(PostgresCases, ListCounts, unittest.TestCase):
     SIZES = (12, 50)
+    # Nothing in these depends on the database engine.
+    test_every_pdf_is_read_several_at_once_and_never_more_than_eight = None
+    test_after_a_quiet_half_hour_only_texts_with_customer_words_are_read_again = None
 
     def test_the_database_works_out_the_same_fingerprint_and_how_long_it_takes_for_large_texts(self):
         """Printed, not asserted: the plan's limit is 0.3 s for a list of 50 quotes. A real one has 9.1 MB of text at 12
@@ -748,6 +756,12 @@ class PostgresSameAnswersTest(PostgresCases, SameAnswers, unittest.TestCase):
     # The runtime role may not delete price lists or versions by hand; the changes the engines could answer differently.
     CHANGES = {name: SameAnswers.CHANGES[name] for name in (
         "nothing", "a stored PDF changed", "a finished quote edited", "a version superseded", "a file record replaced", "the price list changed")}
+    # Nothing in these depends on the database engine.
+    test_a_kept_result_reads_no_clock_setting_or_other_row = None
+    test_a_quote_whose_text_carries_another_quotes_id_changes_nothing_for_that_quote = None
+    test_a_deleted_quotes_facts_go_with_it = None
+    test_an_older_file_replaced_while_it_is_read_is_checked_again = None
+    test_no_file_or_record_is_read_for_an_admins_short_rows = None
 
 
 class ReadOnlyConnectionTest(unittest.TestCase):

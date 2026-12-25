@@ -247,7 +247,7 @@
   "tests/test_standard_service_rows_browser.py": 28.6,
   "tests/test_startup_profile_recovery.py": 0.1,
   "tests/test_step_messages_browser.py": 107.6,
-  "tests/test_stored_quote_reads.py": 240.0,
+  "tests/test_stored_quote_reads.py": 44.0,
   "tests/test_synthesis_contract_repair.py": 0.4,
   "tests/test_synthetic_quote_run_server.py": 1.9,
   "tests/test_tab_recovery_browser.py": 39.5,
