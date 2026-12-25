@@ -49,6 +49,7 @@ const currentPricingReference = () => ({ digest_sha256: current });
 const pricingReferenceAuthorityBasis = (reference) => ({ digest: reference.digest_sha256 });
 const effectiveOutputUnitPrice = (row) => (row.pricing_authority.catalog_digest === current ? row.pricing_authority.price : null);
 const outputPricingIsDeferred = () => false;
+const typedPriceInOtherCurrency = () => null; // tests/test_changed_reference_prices.py
 const pricedRow = (digest) => ({ source_basis_line_id: "row-a", price_mode: "Priced", pricing_authority: { variant: "catalog", price: 12, catalog_digest: digest } });
 const oldRow = pricedRow("sha256:" + "0".repeat(64));
 // What a redraw of Output leaves of the row: the old price's proof is gone.

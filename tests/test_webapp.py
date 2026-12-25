@@ -3548,6 +3548,46 @@ class WebappServerTest(unittest.TestCase):
                             payload = json.loads(json.dumps(payload))
                         self.assertEqual(payload, original)
 
+    def test_owned_quote_currency_a_price_typed_in_another_currency_gives_no_total(self):
+        # #209: the pricing reference, and the quote with it, changed currency after staff typed the price. On the Dashboard
+        # it once stood in the new currency, at the quote's exchange rate.
+        def summary(payload):
+            return webapp.quote_session_commercials(payload, payload["quote_session"])
+
+        for matched in (True, False):
+            for tagged in (True, False):
+                with self.subTest(matched=matched, tagged=tagged):
+                    payload = self.owned_quote_currency_pricing_payload(
+                        matched=matched, tagged=tagged, currency="EUR", exchange_rate=1.5, approved=3 if tagged else 4.5)
+                    self.assertEqual(summary(payload)["subtotal"], 3 if tagged else 4.5)
+                    [row] = payload["quote_session"]["draft_state"]["outputRows"]
+                    row["pricing_authority"]["price_currency" if tagged else "currency"] = "USD"
+                    row.pop("approved_quote_amount")
+                    self.assertEqual([summary(payload)[key] for key in ("currency", "subtotal", "tax_amount", "grand_total")],
+                                     ["EUR", None, None, None])
+                    with self.assertRaises(webapp.QuoteCommercialStateError):
+                        webapp.payload_to_brief(payload)
+
+    def test_owned_quote_currency_a_quote_waiting_for_its_new_prices_has_no_total(self):
+        # #209: staff chose the changed pricing reference again and have not pressed Confirm. Its Dashboard card once
+        # showed the old amounts under the reference's new tax or currency.
+        payload = self.owned_quote_currency_pricing_payload(variant="catalog", tagged=False, price=14.4, basis=43.2, approved=43.2, exchange_rate=1)
+        def total():
+            return webapp.quote_session_commercials(payload, payload["quote_session"])["grand_total"]
+
+        self.assertIsNotNone(total())
+        draft = payload["quote_session"]["draft_state"]
+        [row] = draft["outputRows"]
+        priced = copy.deepcopy(row["pricing_authority"])
+        row["pricing_authority"]["catalog_digest"] = "sha256:" + "e" * 64
+        self.assertIsNone(total())
+        # Opened again, the row no longer names its old price, only that it had one.
+        row["pricing_authority"] = {"schema": priced["schema"], "version": priced["version"], "variant": "historical", "context": priced["context"]}
+        self.assertIsNotNone(total())
+        draft["quoteDetails"]["commercial_snapshot"]["origin"] = "explicit_reselection"
+        self.assertFalse(webapp.quote_commercial_state(payload)["review_required"])
+        self.assertIsNone(total())
+
     def test_owned_quote_currency_source_fx_and_included_controls(self):
         cases = (
             ("catalog", False, 14.4, 43.2, 86.4, 2),
@@ -24441,7 +24481,7 @@ eval([
   "hydrateDashboardDraftImagePayloads",
   "mergeDashboardDraftSummaryDetails",
   "applySavedQuoteSession",
-  "modifyDashboardQuote",
+  "readReferencesToOpenQuote", "modifyDashboardQuote",
 ].map(extractFunction).join("\n"));
 
 (async () => {
@@ -24574,7 +24614,7 @@ eval([
   "hydrateDashboardDraftImagePayloads",
   "mergeDashboardDraftSummaryDetails",
   "applySavedQuoteSession",
-  "modifyDashboardQuote",
+  "readReferencesToOpenQuote", "modifyDashboardQuote",
 ].map(extractFunction).join("\n"));
 
 (async () => {
@@ -29457,7 +29497,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startJobOnce", "showQuoteBeforeAnalysis", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow", "copiedQuoteBasis", "copiedCatalogueMatches", "copiedMatchKey", "forgetConfirmedCopiedMatches",
   "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "priceDuplicatedOutput",
-  "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "copiedOutputRow", "copiedRowHasCataloguePrice", "includedBasisLines", "dropRefusedCopy",
+  "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "withTypedPricesInOtherCurrency", "typedPriceInOtherCurrency", "typedPriceCurrency", "copiedOutputRow", "copiedRowHasCataloguePrice", "includedBasisLines", "dropRefusedCopy",
   "sameLineItemSourceIdentities", "sameLineItemSourceOrder", "copiedRowsMissingMessage", "adoptGenerationOutputRows", "authenticationRecoveryNavigating"];
 if (scenario.realRefresh || scenario.kind === "excel" || scenario.kind === "dashboard-failure") required.push("getJson", "applySessionData", "renderAuthState");
 if (scenario.refreshBoundary) required.push("markPageUnloading");
@@ -31978,6 +32018,8 @@ const state = {
 };
 function escapeHtml(value = "") { return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[char])); }
 function outputPricingSourceLabel() { return "Pricing reference"; }
+// Typed prices of another currency have their own test (tests/test_changed_reference_prices.py).
+function typedPriceInOtherCurrency() { return null; }
 function quoteCommercialContextPillsHtml() { return '<span class="pricing-reference-pill-row pricing-reference-context-pills"><span>MYR</span><span>VAT 20%</span><span>FX 3</span></span>'; }
 function basisSections() { return state.quoteBasisSections; }
 function renderAnalysisFindings() { return ""; }
@@ -32131,6 +32173,8 @@ function escapeHtml(value = "") {
   }[char]));
 }
 function outputPricingSourceLabel() { return "Pricing reference"; }
+// Typed prices of another currency have their own test (tests/test_changed_reference_prices.py).
+function typedPriceInOtherCurrency() { return null; }
 function quoteCommercialContextPillsHtml() { return '<span class="pricing-reference-pill-row pricing-reference-context-pills"><span>MYR</span><span>VAT 20%</span><span>FX 3</span></span>'; }
 function renderAnalysisFindings() { return ""; }
 function setDownloadFiles() { state.downloadFile = null; }
@@ -32698,7 +32742,7 @@ const unpricedRow = { source_basis_line_id: originalUnmatched.id, section: "Obje
   quantity: 2, unit: "nos", pricing_authority: { variant: "none" }, unmatched_pricing_offer: syntheticOffer };
 const sectionWith = (line) => ({ id: "objects", title: "Objects", lines: [line] });
 const resetUnmatched = (line = {}, row = {}, snapshotLine = {}, selected = reference) => {
-  state.pricingReferences = [selected];
+  Object.assign(state, { pricingReferences: [selected], pricingReferenceId: selected.id, pricingReferenceSource: selected.source });
   state.quoteBasisSections = [sectionWith({ ...originalUnmatched, ...line })];
   state.originalAnalysisSnapshot = {
     quote_basis_sections: [sectionWith({ ...originalUnmatched, ...snapshotLine })],
@@ -32738,7 +32782,7 @@ for (const [name, tick, exclude] of [
     ["missing unit", { unit: "" }, { unit: "" }, { unit: "" }],
     ["possible match", { possible_pricing_matches: [{ pricing_keyword: "other", description: "Other object" }] }],
     ["no offer", {}, { unmatched_pricing_offer: "" }],
-    ["stale digest", {}, {}, {}, { ...reference, digest_sha256: "sha256:" + "c".repeat(64) }],
+    ["another reference", {}, {}, {}, { ...reference, source: "company" }],
     ["manual", {}, { pricing_authority: { variant: "manual" } }],
     ["included", {}, { pricing_authority: { variant: "included" } }],
   ]) {
@@ -32747,6 +32791,12 @@ for (const [name, tick, exclude] of [
     assert.ok(!hasDeferral() && !hasDeferralStatus(), name + " granted deferral for " + reason);
     assert.equal(queuedDraftSaves, 1, name + " did not save the tick: " + reason);
   }
+  // A pricing reference changed since the analysis: the line may still be left to price later (#209 row 55). The server
+  // checks at Confirm that the changed reference does not list it.
+  resetUnmatched({}, {}, {}, { ...reference, digest_sha256: "sha256:" + "c".repeat(64) });
+  assert.equal(basisPricingGroup(currentUnmatched(), state.quoteBasisSections[0]), "Unmatched");
+  tick();
+  assert.ok(hasDeferral() && hasDeferralStatus() && queuedDraftSaves === 1, name + " refused a line under a changed reference");
 }
 resetUnmatched({ custom_confirmed: true }, { unmatched_pricing_offer: undefined, deferred_pricing: syntheticOffer });
 assert.ok(hasDeferralStatus(), "legacy deferred draft lost its status");

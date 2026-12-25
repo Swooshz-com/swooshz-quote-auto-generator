@@ -118,7 +118,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Start Analysis | Customer or Quote Company details missing | Message only | NEEDS_INPUT |
 | Start Analysis | AI failed, unusable answer, reading limit | Message only | ANALYSIS_FAILED, UPLOAD_LIMIT_EXCEEDED |
 | Start Analysis | The analysis's status could not be read, so it is kept and may still be running | Message only | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
-| Quote Basis | Confirm refused, by the page or the server: lines to decide, a question without an answer, a quantity or details missing, no lines, a price choice that could not be saved, changed price, refused old price | Message only | NEEDS_INPUT, BASIS_STALE |
+| Quote Basis | Confirm refused, by the page or the server: lines to decide, a question without an answer, a quantity or details missing, no lines, a price choice that could not be saved, changed price, refused old price, typed prices in another currency | Message only | NEEDS_INPUT, BASIS_STALE |
 | Quote Basis | Confirm pressed after a quote's first analysis failed (a quote with lines keeps them, and Confirm works on them) | Message only (that its placeholder line needed a decision) | ANALYSIS_FAILED with the failure's reference, on every press and in Next's tooltip |
 | Upload, Customer, Quote Company | Next pressed while blocked | Unmapped (said only on Quote Basis, which is hidden there; Customer's Next was switched off) | DESIGN_REQUIRED, NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, on every press |
 | View-only quote | Next pressed where the next step has nothing yet (no Quote Basis or no Output) | Unmapped (only the tooltip said why) | STATE_CONFLICT, on every press |
@@ -258,6 +258,8 @@ state beside a message that has its code, or a text whose code is added where it
 | `The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Ask an admin to add a pricing reference, then start a new quote in a new tab.` | 1 | Its code is added where it is shown |
 | `The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Start a new quote with another pricing reference instead.` | 1 | Its code is added where it is shown |
 | `The old price could not be restored for .... Exclude the line, or confirm again and enter its price in Output.` | 1 | Its code is added where it is shown |
+| `This quote no longer uses the currency of the price typed in Output for ..., so it no longer counts. Confirm again to go on, then enter its price in Output.` | 1 | Its code is added where it is shown |
+| `This quote no longer uses the currency of the prices typed in Output for ..., so they no longer count. Confirm again to go on, then enter their prices in Output.` | 1 | Its code is added where it is shown |
 | `The pricing reference may have been deleted, but the list could not be read to check. Press Delete to check again.` | 1 | Its code is added where it is shown |
 | `The pricing reference may have been saved, but the list could not be read to check. Press Save to check again.` | 1 | Its code is added where it is shown |
 | `The pricing selection could not be saved. Reopen the saved quote and try again.` | 1 | Its code is added where it is shown |

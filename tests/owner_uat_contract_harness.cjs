@@ -133,7 +133,7 @@ if (input.mode==='reopen') {
       draftFileContents: { holdsBackList: () => false, listIsConfirmed: () => true, listIsOwed: () => false },
       ensureClientQuoteSessionId: () => c.state.quoteSessionId,
       isPlainObject: value => Boolean(value && typeof value === 'object'),
-      normalizeLineItem: row => row, retainExcludedBasisPricingRows: rows => rows,
+      normalizeLineItem: row => row, retainExcludedBasisPricingRows: rows => rows, withTypedPricesInOtherCurrency: rows => rows,
       pricingAuthorityPrice: authority => authority?.price ?? null,
       pendingPricingSelections: (asks = () => true) => [{ source_basis_line_id: 'row', catalog_item_id: 'item',
         expected_revision: c.state.pricingLedgerRevisions['synthetic-quote'].row }].filter(asks),
