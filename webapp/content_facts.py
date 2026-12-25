@@ -1,0 +1,92 @@
+"""Small results worked out from a stored text, kept between requests (#429).
+
+The only thing about quotes that this process keeps after a request. A result is found again only with the
+SHA-256 of the text it was made from, as the database reports it in the request that asks: one changed letter
+is another fingerprint, so the result is worked out again. A caller may keep only what follows from that text,
+its workspace and its record id alone. Never kept here: who may see or change anything, a file's bytes, that a
+file was checked, or a result that read a clock, a setting or another row.
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable
+from typing import Any
+
+MISSING = object()
+
+
+class ContentFacts:
+    """One result per kind, workspace and record: a newer text's result takes the older one's place.
+
+    Bounded by size (least recently used out first) and by time unused, so the words of a deleted quote do not
+    stay. Results are held as JSON text: every caller gets a copy of its own.
+    """
+
+    def __init__(self, *, max_bytes: int = 16 * 1024 * 1024, idle_seconds: float = 30 * 60,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._max_bytes = max_bytes
+        self._idle_seconds = idle_seconds
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[tuple[str, str, str], tuple[str, str, int, float]] = OrderedDict()
+        self._bytes = 0
+
+    def get(self, kind: str, workspace_id: str, record_id: str, fingerprint: str) -> Any:
+        """The result made from exactly this text, else MISSING."""
+        key = (kind, workspace_id, record_id)
+        with self._lock:
+            now = self._clock()
+            self._drop_unused(now)
+            entry = self._entries.get(key)
+            if entry is None or not fingerprint or entry[0] != fingerprint:
+                return MISSING
+            self._entries[key] = (entry[0], entry[1], entry[2], now)
+            self._entries.move_to_end(key)
+            text = entry[1]
+        return json.loads(text)
+
+    def keep(self, kind: str, workspace_id: str, record_id: str, fingerprint: str, result: Any) -> None:
+        if not fingerprint:
+            return
+        key = (kind, workspace_id, record_id)
+        text = json.dumps(result, ensure_ascii=True, separators=(",", ":"))
+        size = len(text) + sum(map(len, key)) + len(fingerprint)
+        with self._lock:
+            now = self._clock()
+            self._drop_unused(now)
+            self._drop(key)
+            if size > self._max_bytes:
+                return
+            self._entries[key] = (fingerprint, text, size, now)
+            self._bytes += size
+            while self._bytes > self._max_bytes:
+                self._drop(next(iter(self._entries)))
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._bytes = 0
+
+    @property
+    def size_bytes(self) -> int:
+        with self._lock:
+            return self._bytes
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+    def _drop_unused(self, now: float) -> None:
+        while self._entries:
+            key, entry = next(iter(self._entries.items()))
+            if now - entry[3] <= self._idle_seconds:
+                return
+            self._drop(key)
+
+    def _drop(self, key: tuple[str, str, str]) -> None:
+        entry = self._entries.pop(key, None)
+        if entry is not None:
+            self._bytes -= entry[2]
