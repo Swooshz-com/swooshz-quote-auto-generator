@@ -5,8 +5,9 @@ Run by tests/test_blender_helper_container.py as
 OUT receives booth.blend, booth_cm.blend (centimetre scene, compressed), booth.fbx, booth.obj,
 booth.3ds, booth.glb, empty.blend, hostile.blend, linked.blend, hungry.blend, visibility.blend,
 big_facts.blend, copies.blend, copies_cm.blend, kept.blend, outlined.blend, instancers.blend,
-nested_instancers.blend, undrawn.blend and one missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by absolute path. hostile.blend carries three scripts that would write
-into CANARY if they ever ran: a registered text block, a Python driver and a Freestyle style module,
+nested_instancers.blend, undrawn.blend, two_on_corners.blend, in_order.blend, posed.blend, one placed_<what>.blend for
+each of PLACED and one missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by
+absolute path. hostile.blend carries three scripts that would write into CANARY if they ever ran: a registered text block, a Python driver and a Freestyle style module,
 plus a compositor File Output node aimed there. hungry.blend is a small file whose subdivided objects need
 several times the helper's 4 GiB memory cap once Blender evaluates them. visibility.blend is the booth plus
 the things a designer switches off or on: a collection excluded from the view layer (a 40 m alternate
@@ -20,9 +21,12 @@ off, 12 m away), parts of both whose parent is outside the collection, a box wit
 switched-off or excluded part glows magenta and the lamp glows green, so a picture shows which it holds. big_facts.blend is the booth plus 400 small parts with long
 non-ASCII names and 16 long non-ASCII text properties each: its facts are several times the helper's 1 MiB cap.
 copies.blend and copies_cm.blend are one scene drawn in metres and in centimetres: a chair placed twice, once turned
-and once inside another placed collection, both collections with an offset of their own. kept.blend holds shapes
-Blender's exporter leaves out and the helper adds; each missing_<what>.blend holds one it cannot add, or more copies
-than it adds. outlined.blend holds texts, curves and a surface placed as copies, and lines without thickness.
+and once inside another placed collection, both collections with an offset of their own. kept.blend holds copies
+made by Geometry Nodes and by particles, a metaball and a text. Each placed_<what>.blend holds one way to place things
+that Blender's exporter, left to itself, writes twice, not at all or elsewhere than a render draws it, or that is hard
+to write; two_on_corners.blend two things placed on the same corners; in_order.blend parts whose order and names count;
+posed.blend a part whose shape and colour are not those of its mesh. Each missing_<what>.blend holds something without
+faces, which a .glb cannot hold, or more copies than the app reads. outlined.blend holds texts, curves and a surface placed as copies, and lines without thickness.
 instancers.blend holds objects that place their child on their own corners or faces, nested_instancers.blend one whose
 child does the same; undrawn.blend holds things that draw nothing.
 
@@ -509,6 +513,13 @@ def spare_part(scene, obj):
     return obj
 
 
+def three_on(plant, leaf):
+    """Particles that place three leaves on the plant."""
+    plant.modifiers.new("leaves", "PARTICLE_SYSTEM")
+    settings = plant.particle_systems[0].settings
+    settings.type, settings.count, settings.render_type, settings.instance_object = "HAIR", 3, "OBJECT", leaf
+
+
 def kept():
     """A rail with three knobs, a row of three bollards that has no shape of its own, a ball, a label and a
     plant that sprouts three leaves."""
@@ -529,9 +540,7 @@ def kept():
     scene.collection.objects.link(plant)
     leaf = box("comp__69__leaf", (0.05, 0.05, 0.05), (2.0, 0.5, 0.6), 1.0)
     scene.collection.objects.link(leaf)
-    plant.modifiers.new("leaves", "PARTICLE_SYSTEM")
-    settings = plant.particle_systems[0].settings
-    settings.type, settings.count, settings.render_type, settings.instance_object = "HAIR", 3, "OBJECT", leaf
+    three_on(plant, leaf)
     save("kept.blend")
 
 
@@ -654,7 +663,7 @@ def strands(scene):
 def in_a_copy(scene, part):
     source = bpy.data.collections.new("source")
     source.objects.link(part)
-    place(scene, "copy", source, (0.0, 0.0, 0.5))
+    place(scene, "comp__89__copy", source, (0.0, 0.0, 0.5))
 
 
 def nodes_in_a_copy(scene):
@@ -668,7 +677,7 @@ def one_cube(add, link):
 
 
 def only_nodes_in_a_copy(scene):
-    """One copy and no shape of its own: as many shapes drawn as the exporter has objects."""
+    """One copy and no shape of its own."""
     in_a_copy(scene, with_nodes(bpy.data.objects.new("comp__65__post", bpy.data.meshes.new("post")), node_tree(one_cube)))
 
 
@@ -678,8 +687,7 @@ def line_nodes_in_a_copy(scene):
 
 
 def corners_in_a_copy(scene):
-    """A cube with a ball on each corner, in a collection that is both shown and placed: as many balls as the exporter
-    writes, but it writes the second eight where the first are."""
+    """A cube with a ball on each corner, in a collection that is both shown and placed."""
     source = bpy.data.collections.new("source")
     scene.collection.children.link(source)
     placing_child(source, "comp__76__cube", box("cube", (0.5, 0.5, 0.5), (-2.0, 0.0, 1.0), 1.0),
@@ -688,29 +696,247 @@ def corners_in_a_copy(scene):
 
 
 def ball_on_corners(scene):
-    """A cube that places a metaball on its corners: Blender draws the ball, the exporter leaves it out."""
+    """A cube that places a metaball on its corners: Blender draws one ball, where the ball itself stands."""
     ball = bpy.data.objects.new("comp__88__ball", bpy.data.metaballs.new("ball"))
     ball.data.elements.new().radius = 0.4
     placing_child(scene.collection, "comp__87__cube", box("cube", (0.5, 0.5, 0.5), (-2.0, 0.0, 1.0), 1.0), ball, "VERTS")
 
 
-def crowd(scene):
-    """One copy more than the helper adds, 0.4 mm apart, so the one left out changes no size."""
+def grass(scene, count, apart, turned=False):
+    """So many 0.1 m cubes along x, placed by Geometry Nodes."""
     def build(add, link):
-        return in_a_row(add, link, cube(add, 0.1), count=10_001, apart=0.0004)
-    grass = with_nodes(bpy.data.objects.new("comp__75__grass", bpy.data.meshes.new("grass")), node_tree(build))
-    grass.location = (-2.5, 0.0, 0.5)
-    scene.collection.objects.link(grass)
+        row = in_a_row(add, link, cube(add, 0.1), count, apart)
+        if turned:
+            placed = row.node
+            placed.inputs["Rotation"].default_value = (0.1, 0.2, 0.3)
+            placed.inputs["Scale"].default_value = (0.9, 1.1, 1.3)
+        return row
+    lawn = with_nodes(bpy.data.objects.new("comp__75__grass", bpy.data.meshes.new("grass")), node_tree(build))
+    lawn.location = (-2.5, 0.0, 0.5)
+    scene.collection.objects.link(lawn)
 
 
-MISSING = (hair, points, smoke, strands, nodes_in_a_copy, only_nodes_in_a_copy, line_nodes_in_a_copy,
-           corners_in_a_copy, ball_on_corners, crowd)
+def counter(scene):
+    """A placed counter of two pieces, 1 m past the floor: without it the booth is smaller."""
+    source = bpy.data.collections.new("counter")
+    for part in (box("top", (1.0, 0.5, 0.1), (0.0, 0.0, 1.0), 1.0), box("base", (0.8, 0.4, 0.9), (0.0, 0.0, 0.5), 1.0)):
+        source.objects.link(part)
+    place(scene, "comp__113__counter", source, (3.5, 0.0, 0.0))
 
 
-def missing():
-    for build in MISSING:
+def crowd(scene):
+    """More copies than the app reads nodes, 0.1 mm apart, so the ones left out do not change the
+    booth's size, then a placed counter."""
+    grass(scene, 25_000, 0.0001)
+    counter(scene)
+
+
+def turned_crowd(scene):
+    """The same with turned and stretched copies: fewer of them fit in the scene description the app reads."""
+    grass(scene, 25_000, 0.0001, turned=True)
+    counter(scene)
+
+
+def on_corners(scene, child, how="VERTS"):
+    """A 0.5 m cube that places the child on each of its 8 corners, or 6 faces."""
+    return placing_child(scene.collection, "comp__90__cube", box("cube", (0.5, 0.5, 0.5), (-2.0, 0.0, 1.0), 1.0), child, how)
+
+
+def rail_with_knobs(name, centre):
+    """A 0.2 m box and three 0.1 m cubes that Geometry Nodes places along x."""
+    return with_nodes(box(name, (0.2, 0.2, 0.2), centre, 1.0), node_tree(knobs))
+
+
+def texts_on_corners(scene):
+    on_corners(scene, text("comp__91__sign", "A"))
+
+
+def nodes_on_corners(scene):
+    on_corners(scene, rail_with_knobs("comp__91__rail", (0.0, 0.0, 0.0)))
+
+
+def copies_on_faces(scene):
+    """A collection that is shown too, placed on each face; its rail has copies made by Geometry Nodes."""
+    stand = bpy.data.collections.new("stand")
+    scene.collection.children.link(stand)
+    stand.objects.link(rail_with_knobs("comp__92__rail", (1.0, 0.0, 0.3)))
+    on_corners(scene, empty_placing("comp__91__copy", stand, (0.0, 0.0, 0.0)), "FACES")
+
+
+def grandchild_of_corners(scene):
+    """A tray on each corner, and a cup that hangs from the tray: Blender puts a cup on each corner too, and draws the cup
+    itself where it stands."""
+    tray = box("comp__91__tray", (0.2, 0.2, 0.05), (0.0, 0.0, 0.0), 1.0)
+    on_corners(scene, tray)
+    cup = box("comp__92__cup", (0.1, 0.1, 0.1), (0.0, 0.5, 0.1), 1.0)
+    cup.parent = tray
+    scene.collection.objects.link(cup)
+
+
+def leaves_on_a_hidden_pot(scene):
+    """A pot that does not show itself (Show Emitter is off) with three leaves on it, and the leaf itself."""
+    pot = box("comp__93__pot", (0.4, 0.4, 0.4), (0.0, 0.0, 0.5), 1.0)
+    leaf = box("comp__94__leaf", (0.05, 0.05, 0.05), (0.0, 1.0, 0.5), 1.0)
+    for part in (pot, leaf):
+        scene.collection.objects.link(part)
+    three_on(pot, leaf)
+    pot.show_instancer_for_render = False
+
+
+def tags_on_copies_that_place_nothing(scene):
+    """A tag on a copy of an empty collection, and one on a switched-off copy of a chair. Both collections have an offset
+    of 10 m, so a tag that is moved by it leaves the booth."""
+    for number, parts in ((95, ()), (96, (box("chair", (0.4, 0.4, 0.8), (0.0, 0.0, 0.0), 1.0),))):
+        source = bpy.data.collections.new("source")
+        source.instance_offset = (10.0, 0.0, 0.0)
+        for part in parts:
+            source.objects.link(part)
+        copy = place(scene, f"comp__{number + 10}__copy", source, (1.0, 0.0, 0.0))
+        copy.hide_render = bool(parts)
+        tag = box(f"comp__{number}__tag", (0.2, 0.2, 0.2), (0.0, number - 95.5, 0.5), 1.0)
+        tag.parent = copy
+        scene.collection.objects.link(tag)
+
+
+def things_that_do_not_render(scene):
+    """The ball of a switched-off cube, a ball placed with a base while its cube is elsewhere, and a rail that does not
+    show itself. That second cube, the base and the rail's three knobs do render."""
+    origin = (0.0, 0.0, 0.0)
+    off = placing_child(scene.collection, "comp__97__cube", box("off", (0.5, 0.5, 0.5), (-2.0, 0.0, 1.0), 1.0),
+                        box("comp__98__ball", (0.1, 0.1, 0.1), origin, 1.0), "VERTS")
+    off.hide_render = True
+    cube = box("comp__99__cube", (0.5, 0.5, 0.5), (0.0, 0.0, 1.0), 1.0)
+    cube.instance_type = "VERTS"
+    scene.collection.objects.link(cube)
+    ball = box("comp__100__ball", (0.1, 0.1, 0.1), origin, 1.0)
+    ball.parent = cube
+    source = bpy.data.collections.new("source")
+    for part in (ball, box("base", (0.3, 0.3, 0.3), origin, 1.0)):
+        source.objects.link(part)
+    place(scene, "comp__101__copy", source, (1.5, 0.0, 0.5))
+    rail = rail_with_knobs("comp__102__rail", (0.0, -1.0, 0.5))
+    rail.show_instancer_for_render = False
+    scene.collection.objects.link(rail)
+
+
+def copy_on_its_own_part(scene):
+    """A copy of a collection that hangs from the chair in that same collection: Blender draws two chairs."""
+    chairs = bpy.data.collections.new("chairs")
+    scene.collection.children.link(chairs)
+    chair = box("comp__103__chair", (0.4, 0.4, 0.8), (0.0, 0.0, 0.5), 1.0)
+    chairs.objects.link(chair)
+    place(scene, "comp__104__copy", chairs, (2.0, 0.0, 0.0)).parent = chair
+
+
+def leaning_parts(scene):
+    """A leg and a flat sign, each turned in its collection, which an empty stretched 2 to 1 places inside another placed
+    collection: they lean, which no single place in a .glb can."""
+    leg = box("comp__92__leg", (2.0, 0.1, 0.1), (0.0, 0.0, 0.0), 1.0)
+    leg.rotation_euler = (0.0, 0.0, math.radians(30))
+    sign = sheet((1.0, 0.6), (0.0, 0.0, 0.0))
+    sign.rotation_euler = (math.radians(20), math.radians(40), math.radians(30))
+    for name, part, at in (("comp__91__stand", leg, (0.0, 0.0, 1.0)), ("comp__114__board", sign, (0.0, 0.0, 2.0))):
+        held, outer = bpy.data.collections.new("held"), bpy.data.collections.new("outer")
+        held.objects.link(part)
+        inner = empty_placing("inner", held, (0.0, 0.0, 0.0))
+        inner.scale = (2.0, 1.0, 1.0)
+        outer.objects.link(inner)
+        place(scene, name, outer, at)
+
+
+def many_chairs(scene):
+    """200 placed chairs of 45 pieces: far more copies than most booths, and none too many."""
+    chairs = bpy.data.collections.new("chairs")
+    for index in range(45):
+        chairs.objects.link(box(f"piece_{index}", (0.1, 0.1, 0.01), (0.0, 0.0, 0.02 * index), 1.0))
+    for index in range(200):
+        place(scene, f"comp__{200 + index}__chair", chairs, (-2.8 + 0.28 * (index % 20), -1.4 + 0.28 * (index // 20), 0.1))
+
+
+PLACED = (nodes_in_a_copy, only_nodes_in_a_copy, line_nodes_in_a_copy, corners_in_a_copy, ball_on_corners, texts_on_corners,
+          nodes_on_corners, copies_on_faces, grandchild_of_corners, leaves_on_a_hidden_pot, tags_on_copies_that_place_nothing,
+          things_that_do_not_render, copy_on_its_own_part, leaning_parts, many_chairs)
+MISSING = (hair, points, smoke, strands, crowd, turned_crowd)
+
+
+def one_each(what, builds):
+    for build in builds:
         build(floor_and_wall())
-        save(f"missing_{build.__name__}.blend")
+        save(f"{what}_{build.__name__}.blend")
+
+
+def two_on_corners():
+    """A stand without a part name, with a chair and a table on each corner and a copy of an empty collection beside them.
+    Blender numbers a corner's copies by the corner alone, so all three have the same numbers."""
+    scene = floor_and_wall()
+    stand = box("stand", (1.0, 1.0, 1.0), (-1.5, 0.0, 1.0), 1.0)
+    stand.instance_type = "VERTS"
+    scene.collection.objects.link(stand)
+    for name, size in (("comp__110__chair", (0.2, 0.2, 0.3)), ("comp__111__nothing", None), ("comp__112__table", (0.4, 0.3, 0.2))):
+        source = bpy.data.collections.new("source")
+        if size:
+            source.objects.link(box("piece", size, (0.0, 0.0, 0.0), 1.0))
+        place(scene, name, source, (0.0, 0.0, 0.0)).parent = stand
+    save("two_on_corners.blend")
+
+
+def in_order():
+    """Parts linked out of order, and a light and a camera with part names; a shade hangs from the light."""
+    scene = floor_and_wall()
+    for number in (11, 2, 10, 1, 3):
+        scene.collection.objects.link(box(f"comp__{number}__part", (0.1, 0.1, 0.1), (0.2 * number, 0.0, 0.5), 1.0))
+    light = bpy.data.objects.new("comp__5__spotlight", bpy.data.lights.new("spotlight", "SPOT"))
+    camera = bpy.data.objects.new("comp__6__camera", bpy.data.cameras.new("camera"))
+    shade = box("comp__4__shade", (0.3, 0.3, 0.3), (0.0, 0.0, 0.0), 1.0)
+    shade.parent, light.location = light, (-1.0, 0.0, 2.0)
+    for thing in (light, camera, shade):
+        scene.collection.objects.link(thing)
+    save("in_order.blend")
+
+
+def posed():
+    """A sail that a shape key makes twice as wide as its mesh, in a colour set on the object and not on the mesh."""
+    scene = floor_and_wall()
+    sail = box("comp__107__sail", (0.4, 0.4, 0.4), (0.0, 0.0, 0.5), 1.0)
+    scene.collection.objects.link(sail)
+    sail.shape_key_add(name="Basis")
+    wide = sail.shape_key_add(name="Wide")
+    for point in wide.data:
+        point.co.x *= 2
+    wide.value = 1.0
+    sail.data.materials.append(None)
+    slot = sail.material_slots[0]
+    slot.link, slot.material = "OBJECT", bpy.data.materials.new("sail_colour")
+    save("posed.blend")
+
+
+def linked_shapes():
+    """Three texts that share one text, the last made thicker by a modifier of its own, and two cables that share one curve."""
+    scene = floor_and_wall()
+    logo, cable = text("comp__130__logo", "SQAG"), line("comp__133__cable", 1.0, 0.05)
+    things = [logo, bpy.data.objects.new("comp__131__logo", logo.data), bpy.data.objects.new("comp__132__thick", logo.data),
+              cable, bpy.data.objects.new("comp__134__cable", cable.data)]
+    for index, thing in enumerate(things):
+        thing.location = (0.0, 0.0, 0.3 + 0.4 * index)
+        scene.collection.objects.link(thing)
+    things[2].modifiers.new("thick", "SOLIDIFY").thickness = 0.2
+    save("linked_shapes.blend")
+
+
+def collection_placed_whole():
+    """A collection with a chair, a text and a curve, placed three times as a whole by Geometry Nodes."""
+    scene = floor_and_wall()
+    source = bpy.data.collections.new("source")
+    for thing in (box("comp__120__chair", (0.2, 0.2, 0.3), (0.0, 0.0, 0.5), 1.0), text("comp__121__sign", "A"),
+                  line("comp__122__rail", 0.3, 0.02, height=1.0)):
+        source.objects.link(thing)
+
+    def build(add, link):
+        picked = add("GeometryNodeCollectionInfo")
+        picked.inputs["Collection"].default_value = source
+        return in_a_row(add, link, picked.outputs[0], apart=1.0)
+    scene.collection.objects.link(with_nodes(box("scatter", (0.1, 0.1, 0.1), (0.0, 0.0, 0.0), 1.0), node_tree(build)))
+    save("collection_placed_whole.blend")
 
 
 exports()
@@ -726,5 +952,11 @@ outlined()
 instancers()
 nested_instancers()
 undrawn()
-missing()
+two_on_corners()
+in_order()
+posed()
+linked_shapes()
+collection_placed_whole()
+one_each("placed", PLACED)
+one_each("missing", MISSING)
 print("SQAG_FIXTURES_DONE")

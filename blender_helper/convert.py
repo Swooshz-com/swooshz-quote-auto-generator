@@ -13,8 +13,8 @@ Only what the file's own scene renders is measured, exported and pictured: colle
 excluded from its view layer stay excluded, and objects or collections switched off for rendering stay out,
 even when they show in the viewport (and the other way round). The same holds inside placed copies of a
 collection. Loose points, loose edges and lines without thickness are not drawn, so they are not measured.
-Drawn is the one list of all this; the .glb is checked against it, completed where Blender's exporter leaves a
-shape out, and the note parts_missing says when something drawn is still not in it.
+Drawn is the one list of all this, taken from what Blender itself lists when it draws; the .glb is written from
+that list and nothing else, and the note parts_missing says when something drawn is not in it.
 
 The file's own scene is never resized: sizes and the .glb are turned into metres on the way out.
 
@@ -22,12 +22,13 @@ Writes into OUT: facts.json (at most FACTS_LIMIT bytes, trimmed to fit), model.g
 each view in VIEWS.
 Exit codes: 0 done; 3 the file could not be read (any uncaught error); 4 nothing measurable to show.
 """
+import heapq
+import itertools
 import json
 import math
 import os
 import re
 import sys
-from collections import Counter
 
 import bpy
 from mathutils import Matrix, Vector
@@ -50,20 +51,13 @@ JPEG_QUALITY = 85
 MAX_OBJECTS = 500
 MAX_PROPERTIES = 16
 TEXT_LIMIT = 120
-# Shapes whose faces Blender works out from their outline. META is made into a mesh the same way; the rest of
-# GEOMETRY has no faces and is measured by its stated bounds.
-OUTLINED = {"CURVE", "SURFACE", "FONT"}
-GEOMETRY = {"MESH", "CURVE", "SURFACE", "META", "FONT", "CURVES", "POINTCLOUD", "VOLUME"}
-# What Blender's exporter makes a mesh of by itself. It leaves out the other shapes, and copies placed by Geometry
-# Nodes; the copies particles, corners or faces place it writes itself, but wrongly inside a placed collection.
-EXPORTED = {"MESH", "CURVE", "SURFACE", "FONT"}
-# Kinds Blender draws as a mesh it lists apart from the object, as one of the object's own copies. It does so wherever
-# the object stands: in the scene, or as a copy in a placed collection or a row made by Geometry Nodes.
-MESHED_LATER = OUTLINED | {"META"}
-# The copy number Blender gives that mesh: the first of the object's own, one level deep (object_dupli.cc).
-OWN_SHAPE = (0, 2**31 - 1)
-# Copies added to the .glb for the exporter; more (grass over a floor) would pass the app's own 20,000-node limit.
-MAX_ADDED = 10_000
+# What Blender draws where it lists it. A curve, surface, text or metaball is drawn as a mesh it lists apart.
+DRAWN_AS_LISTED = {"MESH", "CURVES", "POINTCLOUD", "VOLUME"}
+NO_NUMBER = 2**31 - 1  # fills up a copy's number (object_dupli.cc)
+# What the app reads of a .glb: its nodes and the bytes of its scene description (webapp/model_intake.py, LIMITS). A
+# crowd of copies (grass over a floor) is cut to fit; the scene's own objects never are.
+MAX_NODES = 20_000
+MAX_DESCRIPTION = 4 * 1024 * 1024
 UNIT_SYSTEMS = {"METRIC", "IMPERIAL"}
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 EXIT_EMPTY = 4
@@ -181,6 +175,72 @@ def show_only_what_renders():
             obj.show_instancer_for_viewport = obj.show_instancer_for_render
 
 
+class Node:
+    """One thing Blender lists when it draws the scene: one of the scene's own objects, or one copy of an object."""
+
+    def __init__(self, thing, owner, number, placer, group):
+        self.thing, self.owner = thing, owner  # the object, and the scene's own object that places it (or is it)
+        self.number = number  # Blender's number for a copy; () for the scene's own object
+        self.placer = placer  # the node of what places this copy; None for the scene's own object
+        self.group = group  # the same for all that stand together: only among those is a parent looked for
+        self.placed = []  # the copies this one places, in Blender's order
+        self.mesh, self.places = None, ()  # what it draws, as a mesh of our own, and where (standing)
+        self.above, self.below = None, []  # what it hangs from in the .glb, and what hangs from it
+        self.holds = False  # whether Blender lists copies that it places
+        self.out = thing.type in {"CAMERA", "LIGHT"}  # not in the .glb, not by name either
+        self.cut = placer is not None and placer.cut  # out as well: a copy too many, or part of one
+
+    def is_inside(self, owner, number):
+        """Whether a copy with this number comes from this one. Blender's number for a copy ends with that of what places
+        it, and it lists what a thing places right after that thing; the number alone does not tell two apart that
+        stand on the same corner."""
+        own = len(self.number)
+        return self.owner == owner and own < len(number) and number[len(number) - own:] == self.number
+
+    def is_drawn_as(self, thing, owner, number):
+        """Whether the thing listed right after this one is its own mesh, as Blender lists a text, curve or metaball.
+        Its number is this one's with one more before it; in a collection that Geometry Nodes places whole, Blender has
+        by then counted on by one, too."""
+        return (self.thing == thing and self.owner == owner and not self.mesh
+                and len(number) == len(self.number) + 1 and number[2:] == self.number[1:])
+
+    def closest_parent(self, beside):
+        """The node of the closest parent listed beside this one. A damaged file can hold a loop of parents."""
+        parent, asked = self.thing.parent, {self.thing}
+        while parent is not None and parent not in asked:
+            if (self.group, parent) in beside:
+                return beside[self.group, parent]
+            asked.add(parent)
+            parent = parent.parent
+        return None
+
+    def hang_from(self, above):
+        """Hangs it there, unless that one already hangs from this one (the same loop)."""
+        up = above
+        while up is not None and up is not self:
+            up = up.above
+        if up is None and above is not None:
+            self.above = above
+            above.below.append(self)
+
+    def order(self):
+        """Where it comes among those that hang from the same thing. The app numbers the parts in this order: a placed
+        collection's by name, then the thing's own children by name, then copies on corners, by particles and by
+        Geometry Nodes as Blender lists them, then those whose own parent is not in the .glb, by their parents' names."""
+        above = self.above and self.above.thing
+        parent = self.thing.parent
+        if self.placer is not None and self.placer.thing.instance_type != "COLLECTION":
+            return 2, []
+        if parent is None or parent == above and self.placer is not self.above:
+            return int(parent is not None), [by_name(self.thing)]
+        names, asked = [by_name(self.thing)], {self.thing}
+        while parent is not None and parent != above and parent not in asked:
+            names.insert(0, by_name(parent))
+            asked.add(parent)
+            parent = parent.parent
+        return 3, names
+
+
 class Drawn:
     """Everything the scene draws, in the file's own units. Blender axes: x width, y depth, z up."""
 
@@ -188,25 +248,28 @@ class Drawn:
         self.box = None
         self.triangles = 0
         self.boxes = {}  # object name: the box of what it draws, the copies it places included
-        self.shapes = Counter()  # (the scene's object that draws or places it, the object drawn): how often
-        self.added = {}  # the scene's object: [(object drawn, mesh, place)] the exporter would leave out
-        self.strands = False  # particle hair, which Blender draws but does not list
+        self.nodes = []  # what the .glb holds, in Blender's order
+        self.missing = False  # something drawn has no faces to export (hair, points, smoke) or was a copy too many
+        self._path = []  # what is being listed: one of the scene's own objects, then what in it places the next ones
+        self._most = 4 * MAX_NODES  # so many nodes are kept while Blender lists: export_glb cuts them to the limit
         depsgraph = bpy.context.evaluated_depsgraph_get()
         corners = {}  # each shape's corners in its own space, worked out once however often it is placed
         meshes = {}
-        room = MAX_ADDED
         for instance in depsgraph.object_instances:
             obj = instance.object
-            if obj.type not in GEOMETRY:
-                continue
             drawn = obj.original
             owner = (instance.parent if instance.is_instance and instance.parent else obj).original
             if owner.type != "META" and owner.parent and owner.parent.instance_type in {"VERTS", "FACES"}:
                 continue  # it and what it places render only as its parent's copies; the viewport alone shows them here
-            shape = (obj.data if obj.type == "MESH" else drawn).as_pointer()
+            number = tuple(n for n in instance.persistent_id if n != NO_NUMBER) if instance.is_instance else ()
+            node = self._listed(drawn, owner, number, instance)
+            if instance.show_particles and has_strands(drawn):
+                self.missing = True
+            if not instance.show_self or obj.type not in DRAWN_AS_LISTED:
+                continue
+            shape = shape_key(obj)
             if shape not in corners:
-                corners[shape] = drawn_corners(obj, depsgraph)
-                self.strands = self.strands or has_strands(drawn)
+                corners[shape] = drawn_corners(obj)
             if not corners[shape]:
                 continue
             place = instance.matrix_world.copy()
@@ -219,18 +282,91 @@ class Drawn:
             self.boxes[owner.name] = union(self.boxes.get(owner.name), box)
             if obj.type == "MESH":
                 self.triangles += len(obj.data.loop_triangles)
-            if obj.type in MESHED_LATER:
-                continue  # counted once, at its mesh
-            self.shapes[owner, drawn] += 1
-            if not instance.is_instance or obj.type != "MESH" or owner.is_instancer:
-                continue  # the exporter places the copies of an instancer itself
-            if drawn == owner and owner.type in EXPORTED and tuple(instance.persistent_id[:2]) == OWN_SHAPE:
-                continue  # a curve or text's own shape, which the exporter takes
-            if room:
-                if shape not in meshes:
-                    meshes[shape] = bpy.data.meshes.new_from_object(obj)  # a copy of our own, kept while exporting
-                self.added.setdefault(owner, []).append((drawn, meshes[shape], place))
-                room -= 1
+            if obj.type != "MESH" or node.cut:
+                self.missing = True
+                continue
+            if shape not in meshes:
+                meshes[shape] = bpy.data.meshes.new_from_object(obj)  # a copy of our own, kept while exporting
+            node.mesh, node.places = meshes[shape], standing(place)
+        for node in self.nodes:  # a copy of a collection that is empty or switched off, or what has no shape at all
+            if not node.mesh and not node.holds:
+                node.out = node.thing.instance_type == "COLLECTION" or (
+                    node.placer is not None and node.thing == node.placer.thing)
+        self._hang()
+
+    def _listed(self, thing, owner, number, instance):
+        """The node of what Blender lists next."""
+        last = self._path[-1] if self._path else None
+        if last and last.is_drawn_as(thing, owner, number):
+            return last
+        while self._path and not self._path[-1].is_inside(owner, number):
+            self._path.pop()
+        if number and not self._path:
+            self._keep(Node(owner, owner, (), None, None))  # it does not show itself, but what it places has its name
+        placer = self._path[-1] if self._path else None
+        group = None
+        if placer:
+            placer.holds = True
+            # A collection's parts have the same number but for the first; those on one corner or particle the same.
+            together = (placer.thing.instance_type == "COLLECTION"
+                        or len(number) > len(placer.number) + 1 and not instance.particle_system)
+            group = placer, number[1:] if together else number
+        return self._keep(Node(thing, owner, number, placer, group))
+
+    def _keep(self, node):
+        self._path.append(node)
+        if not node.cut and not node.out:
+            self.nodes.append(node)
+            if node.placer:
+                node.placer.placed.append(node)
+            if len(self.nodes) > self._most:
+                self._cut(len(self.nodes) // 2)
+                self._most = max(self._most, 2 * len(self.nodes))
+        return node
+
+    def cut(self, times):
+        """Leaves out so many copies, the last of the biggest crowds first; False when there is none left to cut."""
+        before = len(self.nodes)
+        self._cut(times)
+        self._hang()
+        return len(self.nodes) < before
+
+    def _cut(self, times):
+        placers = dict.fromkeys(node.placer for node in self.nodes if node.placer)
+        crowds = [(-len(placer.placed), index, placer) for index, placer in enumerate(placers)]
+        heapq.heapify(crowds)
+        while crowds and times > 0:
+            size, index, placer = heapq.heappop(crowds)
+            if placer.cut:
+                continue
+            going = [placer.placed.pop()]
+            while going:  # with all that comes from it
+                node = going.pop()
+                node.cut = True
+                times -= 0 if node.out else max(1, len(node.places))
+                self.missing = self.missing or node.mesh is not None
+                going.extend(node.placed)
+            if placer.placed:
+                heapq.heappush(crowds, (size + 1, index, placer))
+        self.nodes = [node for node in self.nodes if not node.cut]
+
+    def _hang(self):
+        """Hangs each thing from its closest parent, else from what places it, as the file has them."""
+        self.nodes = [node for node in self.nodes if not node.out]
+        beside = {}
+        for node in self.nodes:
+            node.above, node.below = None, []
+            beside.setdefault((node.group, node.thing), node)
+        for node in self.nodes:
+            placer = node.placer
+            while placer is not None and placer.out:
+                placer = placer.placer
+            node.hang_from(node.closest_parent(beside) or placer)
+        for node in self.nodes:
+            node.below.sort(key=Node.order)
+
+    def top(self):
+        return sorted((node for node in self.nodes if node.above is None), key=Node.order)
 
     def size(self, metres):
         return box_size(self.box, metres)
@@ -239,6 +375,11 @@ class Drawn:
         return [{"name": plain(obj.name), "type": obj.type, "size": box_size(self.boxes[obj.name], metres),
                  "properties": properties(obj)}
                 for obj in sorted(scene.objects, key=lambda item: item.name) if obj.name in self.boxes]
+
+
+def by_name(thing):
+    """Sorts as Blender's exporter does: by name, 2 before 10, capitals and small letters alike."""
+    return [int(part) if index % 2 else part.lower() for index, part in enumerate(re.split(r"(\d+)", thing.name))]
 
 
 def box_size(box, metres):
@@ -252,16 +393,18 @@ def has_strands(obj):
     return any(settings.type == "HAIR" and settings.render_type == "PATH" for settings in systems)
 
 
-def drawn_corners(obj, depsgraph):
-    """Corners, in its own space, of the box around what an evaluated object draws; none when it draws nothing."""
+def shape_key(obj):
+    """The same for all listed objects that draw the same shape. Blender works out a mesh for each text or curve object,
+    also when several share one text or curve and nothing of their own changes it."""
+    thing = obj.original
+    alike = thing.type in {"CURVE", "FONT", "SURFACE"} and not thing.modifiers and not thing.data.shape_keys
+    return (thing if alike else obj).data.as_pointer()
+
+
+def drawn_corners(obj):
+    """Corners, in its own space, of the box around what a listed object draws; none when it draws nothing."""
     if obj.type == "MESH":
         return face_corners(obj.data)
-    if obj.type in OUTLINED or obj.type == "META":
-        outlined = obj.original.evaluated_get(depsgraph)
-        mesh = outlined.to_mesh()
-        corners = face_corners(mesh) if mesh else []
-        outlined.to_mesh_clear()
-        return corners
     corners = [Vector(corner) for corner in obj.bound_box]
     return corners if any(corner != corners[0] for corner in corners) else []  # no strand, point or smoke in it
 
@@ -304,146 +447,126 @@ def properties(obj):
     return found
 
 
-class ExportAsDrawn:
-    """Makes Blender's exporter write what the scene draws, in metres.
+class ExportScene:
+    """A scene of the helper's own with what Drawn lists and nothing else, in metres, for Blender's exporter.
 
-    The exporter checks the render switches of the scene's own objects, but takes everything inside a placed
-    collection along, loses a part there whose parent is outside that collection, moves the copy's own children by
-    the collection's offset, and leaves out the shapes in Drawn.added. This is its own extension point
-    (glTF2ExportUserExtension): the hook runs once every node is marked to be kept or left out, before the left-out
-    ones are removed; a kept part whose parent goes moves up to the next kept one."""
+    The exporter follows the file's own objects by other rules than a render does, and without end when a copy hangs
+    from a part of what it places. It never sees them: only plain meshes and empties made here. Its own extension point
+    (glTF2ExportUserExtension) gives each one the file's name for it, which Blender lets only one object have."""
     is_critical = True  # an error in here stops the export; the exporter only logs it otherwise
+    numbers = itertools.count()
 
     def __init__(self, drawn, metres):
-        self.ran = False
-        self._drawn = drawn
-        self._to_metres = Matrix.Scale(metres, 4)
-        self._exported = Counter()  # counted like Drawn.shapes
-        self._faces = {}  # object: whether it has faces of its own
-        self._inside = {}
-        self._family = None
-
-    def left_something_out(self):
-        return self._drawn.strands or any(self._exported[shape] < times for shape, times in self._drawn.shapes.items())
-
-    def gather_tree_filter_tag_hook(self, tree, export_settings):
-        for root in list(tree.roots):
-            self._mark(tree, root)
-        tree.search_missing_armature()  # for the parts added since the exporter did this
-        for node in tree.nodes.values():  # places only: each shape keeps the file's own numbers
-            node.matrix_world = self._to_metres @ node.matrix_world
-        self.ran = True
-
-    def _mark(self, tree, key, owner=None, inside=None, found=None, shift=None):
-        """owner: the scene's object that places this node; None for the scene's own objects, which the exporter
-        has marked itself. inside: what the placed collection around this node draws; found collects which of
-        that the exporter's tree holds. shift: what moves this node and the ones below it to their place."""
-        node = tree.nodes[key]
-        thing = node.blender_object
-        if shift is not None:
-            node.matrix_world = shift @ node.matrix_world
-        if inside is not None:
-            node.keep_tag = node.keep_tag and thing in inside
-        if found is not None:
-            found.add(thing)
-        placed_by = owner or thing
-        if node.keep_tag and node.blender_type == node.OBJECT and not node.force_as_empty and self._has_faces(thing):
-            self._exported[placed_by, thing] += 1
-        within, moved = None, shift
-        if node.blender_type == node.INST_COLLECTION and thing.instance_collection:
-            within = self._drawn_in(thing.instance_collection) if node.keep_tag else frozenset()
-            node.keep_tag = bool(within)
-            # The exporter moves the copy by its collection's offset, and with it the copy's own children.
-            here = node.matrix_world
-            back = here @ Matrix.Translation(thing.instance_collection.instance_offset) @ here.inverted_safe()
-            moved = back if shift is None else back @ shift
-        places = node.blender_type == node.OBJECT and thing.is_instancer
-        repeats = places and owner is None
-        found_within = set()
-        for child in list(node.children):
-            if within is not None and tree.nodes[child].blender_type == node.COLLECTION:
-                # A child collection, listed again after its objects: a second copy of them.
-                self._mark(tree, child, placed_by, frozenset(), set(), shift)
-            elif within is not None and node.children_type[child] == node.CHILDREN_IS_IN_COLLECTION:
-                self._mark(tree, child, placed_by, within, found_within, shift)
-            elif places and not repeats and (thing.instance_type in {"VERTS", "FACES"}
-                                             or tree.nodes[child].blender_object.parent != thing):
-                # Below a copy the exporter puts such copies where the scene's own ones are, or writes the child as
-                # itself, which nothing draws. They stay out. The scene's own object holds the right ones already;
-                # inside a placed collection nothing does, so what the scene draws there is noted.
-                self._mark(tree, child, owner, frozenset(), found, moved)
+        self.scene = bpy.data.scenes.new("sqag_export")
+        self.shapes = 0
+        self.names = {}  # each object made: its name in the .glb
+        self.asked = False
+        waiting = [(node, None, None) for node in reversed(drawn.top())]
+        while waiting:  # back: from metres to where the object above stands, or None for the scene's own space
+            node, above, back = waiting.pop()
+            name = node.thing.name
+            places = [Matrix.Scale(metres, 4) @ node.places[0], *node.places[1:]] if node.places else []
+            inner = places[0].inverted() if node.below and len(places) == 1 and is_even(places[0]) else None
+            if places and back is not None:
+                places[0] = back @ places[0]
+            if inner is not None:  # the shape's own object, with what hangs from it below
+                above, back = self._add(name, above, places[0], node), inner
             else:
-                self._mark(tree, child, thing if repeats else owner, inside, found, moved)
-        if within:
-            self._add_parts_with_outside_parents(tree, key, placed_by, within, found_within)
-        if owner is None and node.blender_type == node.OBJECT:
-            for drawn, mesh, place in self._drawn.added.get(thing, ()):
-                place = place if shift is None else shift @ place
-                tree.recursive_node_traverse(None, None, key, None, False, None, dupli_world_matrix=place, data=mesh,
-                                             original_object=drawn, is_children_in_collection=True)
-                tree.nodes[node.children[-1]].keep_tag = True
-                self._exported[thing, drawn] += 1
+                if node.below or not places:
+                    above, name = self._add(name, above), "shape"
+                self._add_shape(name, above, places, node)
+            waiting.extend((child, above, back) for child in reversed(node.below))
 
-    def _add_parts_with_outside_parents(self, tree, key, owner, inside, found):
-        """The exporter starts from the parts without a parent, so it never reaches one whose topmost parent is
-        not in the placed collection. Each goes directly under the copy, at its own place, with its children."""
-        missing = inside - found
-        for part in sorted(missing, key=lambda item: item.name):
-            parent = part.parent
-            while parent is not None and parent not in missing:
-                parent = parent.parent
-            if parent is not None:
-                continue  # comes along with that parent
-            node = tree.nodes[key]
-            tree.recursive_node_traverse(part, None, key, node.matrix_world, False, self._children(),
-                                         is_children_in_collection=True)
-            tree.recursive_filter_tag(node.children[-1], True)
-            self._mark(tree, node.children[-1], owner, inside, set())
+    def _add_shape(self, name, above, places, node):
+        for index, place in enumerate(places, 1):
+            above, name = self._add(name, above, place, node if index == len(places) else None), "shape"
 
-    def _has_faces(self, thing):
-        """Whether the exporter makes a mesh with faces of this object itself, judged as Drawn does; one that only
-        places copies, or a line without thickness, has none."""
-        if thing not in self._faces:
-            depsgraph = bpy.context.evaluated_depsgraph_get()
-            self._faces[thing] = (thing.type in EXPORTED
-                                  and bool(drawn_corners(thing.evaluated_get(depsgraph), depsgraph)))
-        return self._faces[thing]
+    def _add(self, name, above, place=None, node=None):
+        """An empty, or an object with the node's shape."""
+        # The exporter sorts by the objects' names in Blender: numbered, they stay in this order. Blender keeps all objects
+        # sorted by name and looks from the end where a new one goes: 20,000 that each come last take no time.
+        made = bpy.data.objects.new(f"~{next(self.numbers):09}", node and node.mesh)
+        self.names[made] = name
+        made.parent = above
+        if place is not None:
+            made.matrix_basis = place
+        if node is not None:
+            self.shapes += 1
+            for slot, own in zip(made.material_slots, node.thing.material_slots):
+                if own.link == "OBJECT":  # its colour is set on the object, not on its mesh
+                    slot.link, slot.material = "OBJECT", own.material
+        self.scene.collection.objects.link(made)
+        return made
 
-    def _children(self):
-        """Every object's children, as the exporter's own tree lists them."""
-        if self._family is None:
-            self._family = {obj: [] for obj in bpy.data.objects}
-            for obj in bpy.data.objects:
-                if obj.parent is not None:
-                    self._family[obj.parent].append(obj)
-        return self._family
+    def write(self, path):
+        window = bpy.context.window
+        own, window.scene = window.scene, self.scene
+        # The exporter looks for extensions on each enabled add-on's module; its own is always one of them.
+        sys.modules["io_scene_gltf2"].glTF2ExportUserExtension = lambda: self
+        bpy.ops.export_scene.gltf(
+            filepath=path, export_format="GLB", use_active_scene=True, export_cameras=False, export_lights=False,
+            export_extras=False, export_yup=True, export_animations=False, will_save_settings=False)
+        window.scene = own
+        if not self.asked:
+            raise RuntimeError("the exporter did not ask for the names in the file")
 
-    def _drawn_in(self, collection):
-        key = collection.as_pointer()
-        if key not in self._inside:
-            parts = set()
-            if not collection.hide_render:
-                parts.update(obj for obj in collection.objects if not obj.hide_render)
-                for child in collection.children:
-                    parts |= self._drawn_in(child)
-            self._inside[key] = parts
-        return self._inside[key]
+    def gather_node_name_hook(self, hook_name, blender_object, export_settings):
+        hook_name.name = self.names[blender_object]
+        self.asked = True
+
+
+def is_even(place):
+    """Whether things can hang from an object at this place and keep their own: it is not stretched, nor next to nothing."""
+    sides = [abs(side) for side in place.to_scale()]
+    return max(sides) - min(sides) <= 1e-5 * max(sides) and 1e-4 <= max(sides) <= 1e4
+
+
+def standing(place):
+    """The place as one an object can have, or as two, the second inside the first: an object can be moved, turned and
+    stretched, but it cannot lean, as a turned part of a stretched one does."""
+    plain_place = Matrix.LocRotScale(*place.decompose())
+    size = max(abs(value) for row in place.to_3x3() for value in row)
+    if all(abs(place[i][j] - plain_place[i][j]) <= 1e-5 * size for i in range(3) for j in range(3)):
+        return (place,)
+    import numpy
+    turn, stretch, inside = numpy.linalg.svd(numpy.array(place.to_3x3()))
+    # A shape pressed flat has no turn to read along that side. Thinner than this, the exporter's own sums, in 32-bit
+    # numbers, move it by centimetres.
+    stretch = numpy.maximum(stretch, 1e-4 * stretch[0])
+    if numpy.linalg.det(turn) < 0:  # an object cannot be turned inside out, only stretched below zero
+        turn[:, 2] *= -1
+        stretch[2] *= -1
+    if numpy.linalg.det(inside) < 0:
+        inside[2] *= -1
+        stretch[2] *= -1
+    outside = Matrix((turn * stretch).tolist()).to_4x4()
+    outside.translation = place.translation
+    return outside, Matrix(inside.tolist()).to_4x4()
 
 
 def export_glb(out, drawn, metres):
-    """Writes the .glb; True when something the scene draws is not in it."""
-    # use_visible drops objects in collections the view layer excludes; the exporter walks every object in
-    # the scene, and use_renderable alone checks only the objects' and collections' own render switches.
-    # The exporter looks for extensions on each enabled add-on's module; its own is always one of them.
-    extension = ExportAsDrawn(drawn, metres)
-    sys.modules["io_scene_gltf2"].glTF2ExportUserExtension = lambda: extension
-    bpy.ops.export_scene.gltf(
-        filepath=os.path.join(out, "model.glb"), export_format="GLB", use_active_scene=True,
-        use_renderable=True, use_visible=True, export_cameras=False, export_lights=False, export_extras=False,
-        export_yup=True, export_apply=True, export_animations=False, will_save_settings=False)
-    if not extension.ran:
-        raise RuntimeError("the exporter did not check its parts against what the scene draws")
-    return extension.left_something_out()
+    """Writes the .glb, no bigger than the app reads as long as there are copies to cut. True when something the scene
+    draws is not in it."""
+    path = os.path.join(out, "model.glb")
+    while True:
+        export = ExportScene(drawn, metres)
+        too_many = len(export.names) - MAX_NODES
+        if too_many <= 0 or not drawn.cut(too_many):
+            export.write(path)
+            nodes, too_long = described(path)
+            each = len(json.dumps(nodes, separators=(",", ":"))) / len(nodes)
+            if too_long <= 0 or not drawn.cut(math.ceil(1.1 * too_long / each)):
+                break
+        bpy.data.scenes.remove(export.scene)
+    bpy.data.scenes.remove(export.scene)
+    return drawn.missing or sum("mesh" in node for node in nodes) < export.shapes
+
+
+def described(path):
+    """The nodes of a written .glb, and by how many bytes its scene description is longer than the app reads."""
+    with open(path, "rb") as handle:
+        length = int.from_bytes(handle.read(20)[12:16], "little")
+        return json.loads(handle.read(length))["nodes"], length - MAX_DESCRIPTION
 
 
 def render_views(scene, box, out, threads):
