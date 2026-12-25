@@ -15566,6 +15566,9 @@ function detectedBoothSizeText(dimensionLines = []) {
 // applies until staff press Apply; the server sends the draft as it would be with the size applied.
 function normalizeKnownDetailsSizeProposal(value) {
   if (!isPlainObject(value) || !isPlainObject(value.applied)) return null;
+  // An earlier build's card (this browser's copy, or an analysis it finished) resized any line as large as the booth, a wall
+  // too, and names none. It is no card, and Re-Analyse makes a new one.
+  if (value.floor_checked !== true) return null;
   const boothSize = String(value.booth_size || "").trim().slice(0, 40);
   const applied = value.applied;
   if (!boothSize || !Array.isArray(applied.quote_basis_sections) || !Array.isArray(applied.line_items)
@@ -15581,6 +15584,7 @@ function normalizeKnownDetailsSizeProposal(value) {
     : null;
   return {
     booth_width: size("booth_width"), booth_depth: size("booth_depth"), booth_area_sqm: size("booth_area_sqm"), booth_size: boothSize,
+    floor_checked: true,
     applied: { ...applied, quote_basis_sections: savedAnalysisSections(applied.quote_basis_sections) },
     ...(resizedLines ? { resized_lines: resizedLines } : {}),
   };

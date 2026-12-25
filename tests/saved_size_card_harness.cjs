@@ -81,6 +81,16 @@ const steps = {
     await modifyDashboardQuote(id);
     return look();
   },
+  // The first page load after an update, in the browser an earlier build ran in: that build's one shared copy of the open
+  // quote, whose card says nothing of the floor check.
+  async updated() {
+    const copy = JSON.parse(JSON.stringify(buildSessionSnapshot()));
+    delete copy.knownDetailsSize.proposal.floor_checked;
+    state = JSON.parse(emptyPage); Object.assign(state, { browserRecoveryScope: copy.browserRecoveryScope, isBooting: false }); store.clear();
+    localStorage.setItem("swooshz_quote_session_v1", JSON.stringify(copy));
+    await loadProfiles();
+    return { adopted: browserTabRecovery.adoptLegacyRecords(), restored: await restoreSessionState(), ...look() };
+  },
   async decide(action) { const before = saves.length; await decideKnownDetailsSize(action); return { ...look(), saves: saves.slice(before) }; },
   // Staff X the line on Quote Basis.
   async exclude(id) { state.quoteBasisSections = state.quoteBasisSections.map((section) => ({ ...section, lines: section.lines.map((line) => (line.id === id ? { ...line, tag: "Exclude" } : line)) })); return look(); },
