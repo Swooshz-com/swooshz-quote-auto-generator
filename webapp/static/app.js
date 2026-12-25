@@ -17827,7 +17827,6 @@ async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices =
   return result;
 }
 
-// One request of the above. `asks` says which rows may ask for a catalogue price; those sent are added to `asked`.
 // What the answer to a request that saves the quote with its prices says about the quote, held since it was sent
 // (requireQuoteDraftReopen). Refused before anything was saved: the draft is still the one the server holds, so staff go
 // on with it, and the refusal keeps its own words. No answer, a server failure or one the page cannot read: saved or not.
@@ -17840,6 +17839,7 @@ function settlePricingSelection(result, expectedVersion) {
   return refused;
 }
 
+// One request of the above. `asks` says which rows may ask for a catalogue price; those sent are added to `asked`.
 async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = false, asks, asked }) {
   const conflict = (requestSuperseded = false) => ({
     ok: false,
@@ -18319,10 +18319,6 @@ async function resetOutputDraft() {
   if (state.basisConfirmed) await askEndedOutputPrices(before);
 }
 
-// Reset Draft on Output put the last Confirm's rows back, and the server may have ended the catalogue price of a row staff
-// had deleted or changed (before: Output as it was). Those are asked for again in place, so the rows hold in the saved
-// quote and in its Excel; a row the server gives no price asks staff for one (#445). Nothing is sent when every catalogue
-// row was still at its price.
 // Why the rows Reset Draft put back have no price. A quote changed elsewhere is said in the "Quote not saved" dialog.
 function resetPricesNotGiven(answer) {
   if (!answer || (answer.data?.status === "conflict" && !state.quoteSaveUnanswered)) return [];
@@ -18333,6 +18329,10 @@ function resetPricesNotGiven(answer) {
   return [`${notGiven} ${review ? quoteCommercialReviewText(review) : genericFailureMessage(answer.data)}`];
 }
 
+// Reset Draft on Output put the last Confirm's rows back, and the server may have ended the catalogue price of a row staff
+// had deleted or changed (before: Output as it was). Those are asked for again in place, so the rows hold in the saved
+// quote and in its Excel; a row the server gives no price asks staff for one (#445). Nothing is sent when every catalogue
+// row was still at its price.
 async function askEndedOutputPrices(before) {
   const rows = state.outputRows;
   const { idOf } = HeldOutput;
