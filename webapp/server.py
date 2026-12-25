@@ -200,6 +200,8 @@ from webapp.quote_engine import (
     row_quote_amount,
     safe_catalog_item_id,
     safe_section_id,
+    score_catalog_item_for_line,
+    score_possible_catalog_item_for_line,
     section_matches_item,
     unresolved_detail_contradicts_selected_reference,
 )
@@ -25515,8 +25517,11 @@ def quote_basis_sections_with_catalog_exact_lines(
                     and (similar_rows_are_unmatched or not line_has_exclusion_scope(line.get("text")))
                     and not clean_text(line.get("pricing_keyword"))
                     and not item_has_catalog_reference(line)
-                    # Staff first pick or refuse a listed item the page shows. One it does not show, nobody can pick.
-                    and (similar_rows_are_unmatched or not line.get("possible_pricing_matches"))
+                    and (similar_rows_are_unmatched or not any(
+                        score_possible_catalog_item_for_line(line, item, section)
+                        or score_catalog_item_for_line(line, item, section) >= 3
+                        for item in exact_catalog_items
+                    ))
                 ):
                     unmatched_candidates.add(safe_resource_id(line.get("id"), ""))
     return [
@@ -27831,7 +27836,7 @@ def project_deferred_pricing(
     copied_from (with offer) is the (scope, session id) of the quote these rows were copied from: a row is offered
     only when it also holds the receipt this server signed for the same row of that quote.
 
-    A row with a possible match is not offered to staff, who pick or refuse the match first; nor is one worded
+    A row that only resembles a listed item is not offered to staff, who pick or refuse the match first; nor is one worded
     as excluded or by others, which they settle on the page. The quote service (a pinned price list) has no one to do
     either, so there both are priced later too: no price is taken or worked out from a listed row (#446). For the same
     reason a name in brackets is read there the same way on the line and on its row, as the draft may have taken the
@@ -27954,6 +27959,7 @@ def project_deferred_pricing(
             or raw.get("status") == "quantity-review"
             or any(raw.get(key) not in (None, "") or row.get(key) not in (None, "") for key in no_price_fields)
             or line_item_needs_quantity_review(section_title, context["description"], quantity, context["unit"])
+            or (not no_one_picks_a_match and infer_catalog_item_for_line_item(row, catalog) is not None)
         ):
             continue
         section = sections.setdefault(section_title, {"title": section_title, "lines": []})

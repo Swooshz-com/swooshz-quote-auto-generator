@@ -2499,8 +2499,8 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
 - `tests.test_staff_bracketed_lines`: a staff quote shows a name in square brackets on the line and its
   row, and keeps the line's quantity and unit. The line reads as the same words do without brackets: where
   they resemble a listed item staff see the possible match, and pick it, type a price or leave the line
-  out; where no match is shown and the words do not say excluded or by others, it can be "Price to be
-  discussed". It reads the price list no more often than the same words without brackets. It is never
+  out; only a line like nothing listed, whose words do not say excluded or by others, can be "Price to
+  be discussed". It reads the price list no more often than the same words without brackets. It is never
   hidden as a booth size: a name whose detail is only the booth's size is shown, but not where it would
   hide an excluded line with no size. Two lines without an id stay two lines. On Confirm a row keeps the
   words staff gave it. The price-later offers are the ones the draft itself holds.

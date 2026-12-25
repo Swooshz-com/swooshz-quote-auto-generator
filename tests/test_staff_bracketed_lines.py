@@ -119,17 +119,17 @@ class StaffBracketedLinesTest(unittest.TestCase):
                     self.assertEqual([match["pricing_keyword"] for match in line["possible_pricing_matches"]], ["straight-wall"])
                     self.assertFalse(row.get("pricing_keyword"))
 
-    def test_a_line_shows_a_listed_item_to_pick_or_can_be_priced_later(self):
-        # The wall is listed by the metre, so a line in sqm shows no item to pick. Such a line had no choice at all.
-        for words, unit, matches in (("Curved timber wall - grey", "m", ["straight-wall"]), ("Curved timber wall - grey", "sqm", []),
-                                     ("Cane arch - grey", "m", [])):
+    def test_only_a_line_like_nothing_listed_can_be_priced_later_with_or_without_brackets(self):
+        # The wall is listed by the metre, so a line in sqm shows no item to pick. It still resembles one: staff type its price.
+        for words, unit, matches, later in (("Curved timber wall - grey", "m", ["straight-wall"], False),
+                                            ("Curved timber wall - grey", "sqm", [], False), ("Cane arch - grey", "m", [], True)):
             name, detail = words.split(" - ")
             for text in (words, f"[ {name} ] - {detail}"):
                 with self.subTest(text=text, unit=unit):
                     [(line, row)] = self.draft({"named": (text, 2, unit)}).values()
                     self.assertEqual((line["text"], row["description"]), (words, words))
                     self.assertEqual([match["pricing_keyword"] for match in line.get("possible_pricing_matches", [])], matches)
-                    self.assertEqual(self.offered(line, row), not matches)
+                    self.assertEqual(self.offered(line, row), later)
         [(line, row)] = self.draft({"others": ("[ Counter by others ] - white", 1, "nos")}).values()
         self.assertEqual((line["text"], self.offered(line, row)), ("Counter by others - white", False))  # Staff settle whose it is.
 

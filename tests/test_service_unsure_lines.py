@@ -158,8 +158,8 @@ class ServiceUnsureLinesTest(unittest.TestCase):
                                   money["totals"]["unresolved_line_count"]), (None, None, 2))
                 # The workbook prints it so, with no amount.
                 self.assertEqual((self.printed["curve"]["status"], self.printed["curve"]["amount"]), ("deferred-pricing", "Price to be discussed"))
-                # Staff pick or refuse the listed row first. A line in sqm shows them no row to pick: it can be priced later too.
-                self.assertEqual(self.offered(record, staff=True), {"platform", "curve"} if unit == "sqm" else {"platform"})
+                # Staff still pick or refuse the listed row first: the same line gets no price-later offer.
+                self.assertEqual(self.offered(record, staff=True), {"platform"})
 
     def test_every_line_of_the_basis_is_in_the_estimate(self):
         # #446 rows 23 and 25: a line with no offer got no row, so the caller's estimate left it out and counted one
