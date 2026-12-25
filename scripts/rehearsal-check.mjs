@@ -74,7 +74,7 @@ import { pdfFontNames, unexpectedPdfFonts, validatePdf, validateXlsx } from "./l
 import { AI_CAP_MAX_USD, AI_PRICING_ENRICHMENT_USD, AiCapError, loadBudget, reportedUsd, saveBudget } from "./lib/ai-budget.mjs";
 import { copyTargets, derivedReasons, ManifestError, MAX_CANDIDATES, targetsDocument, validateManifest, walkTargets } from "./lib/live-cases.mjs";
 import { showDrawnBooth } from "./lib/drawn-booth.mjs";
-import { LINE_SAVE_ROUTE, WHOLE_QUOTE_SAVE_ROUTE, probeOpenQuote, quoteSavePost } from "./lib/basis-click-probe.mjs";
+import { LINE_SAVE_ROUTE, WHOLE_QUOTE_SAVE_ROUTE, openedDraftLimit, probeOpenQuote, quoteSavePost } from "./lib/basis-click-probe.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -1305,10 +1305,6 @@ async function openQuoteBasis(page, stubbed, facts) {
   await page.locator("#quoteBasisButton").click();
 }
 
-// The opened quote's draft against the one the server holds, which the app under test did not write
-// (the copy's quotes were saved on live): opening fills in missing fields, a second copy would double it.
-const OPENED_DRAFT_RATIO = 1.75;
-
 async function clickBudgetOnQuote(run, sessionId) {
   // Filled as the probe goes and kept in the result file whether the step passes or fails:
   // sizes, counts, reason codes and checkpoint field names, never quote text.
@@ -1337,7 +1333,7 @@ async function clickBudgetOnQuote(run, sessionId) {
     await openQuoteBasis(page, stubbed, facts);
     await page.locator("#basisReviewSurface li[data-basis-key]").first().waitFor({ state: "visible", timeout: 30000 });
     const check = (ok, message, detail) => { if (!ok) facts.failures.push(scrubText(message + (detail === undefined ? "" : ": " + JSON.stringify(detail)))); };
-    await probeOpenQuote(page, { quotePosts, facts, check, draftLimit: Math.floor(OPENED_DRAFT_RATIO * facts.saved_quote_bytes) });
+    await probeOpenQuote(page, { quotePosts, facts, check, draftLimit: openedDraftLimit(readback.draft_state) });
     check(pageErrors.length === 0, "the page threw errors", pageErrors);
     assert(facts.failures.length === 0, `Click budget, ${facts.failures.length} failure(s): ${facts.failures.join("; ")}`);
     return facts;
