@@ -7343,6 +7343,8 @@ BOOTH_SHOWN_RULE = (
     "something else. Quote context JSON and the internal catalog reference images are not uploaded files. "
     "When booth_shown is false, return empty quote_basis_sections and line_items. "
 )
+# The label that starts each page note of an upload read in batches.
+BOOTH_LABEL = re.compile(r"\W*(NO\s+)?BOOTH PICTURE\b", re.IGNORECASE)
 # #334: the booth profile is never a quote line.
 BOOTH_PROFILE_RULE = (
     "The booth itself is never a quote line: give its size in project only, and never add a line or a line_items row that "
@@ -31006,8 +31008,10 @@ class OpenAIDraftRequest:
             "Area or length quantities derived from stated booth or object dimensions remain supported, "
             "including floor area from booth size. Do not replace a missing measurement with 1 lot, "
             "except for services genuinely priced per lot in the catalog; predict the quantity in the catalog unit instead. "
-            "The observations collectively represent every supplied reference: booth_shown is true when at least one of them "
-            "starts with BOOTH PICTURE or project.design_model_facts is supplied, else false. Follow the original output contract. "
+            "The observations collectively represent every supplied reference: "
+            + ("booth_shown is true. " if model_intake.has_model(self.payload) else
+               "booth_shown is false only when every one of them starts with NO BOOTH PICTURE, else true. ")
+            + "Follow the original output contract. "
             + (("Required fields: " + configuration.response_contract.field_instructions() + "\\n") if configuration.response_contract else
             "Required fields: each quote_basis_sections section has id, title, lines; each physical line has "
             "id, tag, text, confidence_pct (or confidence), quantity and unit. "
@@ -31083,7 +31087,9 @@ class OpenAIDraftRequest:
                 if exc.diagnostics.get("failure_boundary") == "provider_response_schema":
                     raise
                 raise DraftBatchError("synthesis_provider_failure") from exc
-            return self.normalize_response(data, fingerprint, quantity_repair=self.quantity_repair(budget))
+            return self.normalize_response(data, fingerprint, quantity_repair=self.quantity_repair(budget),
+                                           booth_answer=lambda answer: booth_shown_by_notes(
+                                               answer, observations, has_model=model_intake.has_model(self.payload)))
 
         budget.next_stage(synthesis=True)
         try:
@@ -31091,10 +31097,10 @@ class OpenAIDraftRequest:
         except AIModelOutputError as exc:
             return repair_draft_synthesis(exc, body, send_synthesis, budget)
 
-    def normalize_response(self, data, fingerprint, *, quantity_repair=None):
+    def normalize_response(self, data, fingerprint, *, quantity_repair=None, booth_answer=None):
         return normalize_draft_response(
             data, fingerprint, self.payload, self.auth_session,
-            response_contract=self.configuration.response_contract, quantity_repair=quantity_repair,
+            response_contract=self.configuration.response_contract, quantity_repair=quantity_repair, booth_answer=booth_answer,
         )
 
     def record_usage(self, budget):
@@ -31162,7 +31168,8 @@ def draft_trade_know_how_pack() -> trade_know_how.TradeKnowHowPack:
         }) from None
 
 
-def normalize_draft_response(data, shape_fingerprint, payload, auth_session, *, response_contract=None, quantity_repair=None):
+def normalize_draft_response(data, shape_fingerprint, payload, auth_session, *, response_contract=None, quantity_repair=None,
+                             booth_answer=None):
     response_diagnostics = openai_response_failure_diagnostics(data)
     for key in ("provider_error_class", "provider_error_code"):
         response_diagnostics.pop(key, None)
@@ -31208,6 +31215,8 @@ def normalize_draft_response(data, shape_fingerprint, payload, auth_session, *, 
         ) from exc
     try:
         if isinstance(parsed, dict):
+            if booth_answer is not None:
+                parsed["booth_shown"] = booth_answer(parsed.get("booth_shown"))
             require_booth_shown(parsed)
             # Contract faults in the first answer keep their own repair; sizing only follows an admissible answer.
             parsed = complete_predicted_quantities(
@@ -31348,6 +31357,20 @@ def unpack_ai_draft(
     }
     project = ai_draft.get("project") if isinstance(ai_draft.get("project"), dict) else {}
     return basis, line_items, project, sections
+
+
+def booth_shown_by_notes(answer: Any, observations: list[dict[str, str]], *, has_model: bool) -> Any:
+    """booth_shown for an upload read in batches (#250). The last request saw no page, only the notes, so their labels decide:
+    one page with a booth is enough, and all pages without one is none, unless a 3D model was read too. A false that the
+    labels do not bear out counts as not said."""
+    labels = [BOOTH_LABEL.match(row["observation"]) for row in observations]
+    if any(label and not label[1] for label in labels):
+        return True
+    if has_model:
+        return answer
+    if all(labels):
+        return False
+    return None if answer is False else answer
 
 
 def require_booth_shown(parsed: dict[str, Any]) -> None:

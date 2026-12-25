@@ -143,6 +143,7 @@ const cases = {
   },
   // So does a refused Excel or PDF.
   async files() {
+    const words = {};
     for (const type of ["generate", "generate_pdf"]) for (const [name, refused] of Object.entries(refusals)) {
       const ways = {};
       for (const way of ["at once", "after a refresh"]) {
@@ -154,7 +155,9 @@ const cases = {
         assert.ok(ways[way], `${type}: ${name} says nothing ${way}`);
       }
       assert.equal(ways["after a refresh"], ways["at once"], `${type}: ${name}`);
+      (words[type] ??= {})[name] = ways["at once"];
     }
+    console.log(JSON.stringify(words));
   },
   // And an Excel or PDF whose save another tab's save refused: the "Quote not saved" dialog alone.
   async filesNotSaved() {
@@ -225,6 +228,10 @@ const cases = {
       [`take("a", "explicit_reselection");`, reword], [`take("a", "explicit_reselection");`, rewordedBefore],
       [`take("a", "initial_capture");`, reword],
     ]) assert.equal(reason(take, act), CONFIRM, `${take} ${act || ""}`);
+    // Confirm refuses while a question of the new analysis is open, so that is what is said, until it is answered.
+    const asked = (answer) => `state.blockingClarificationQuestions = [{ id: "q1", question: "Which floor?", status: "open", answer: "${answer}" }];`;
+    assert.equal(reason(`take("a", "initial_capture");`, reword, asked("")), "Answer all clarification questions before opening Output.");
+    assert.equal(reason(`take("a", "initial_capture");`, reword, asked("The vinyl one")), CONFIRM);
     // Nobody can press Confirm in a quote opened to read.
     assert.equal(reason(`take("b", "explicit_reselection");`, "", "state.quoteViewOnly = true;"), "Price every row first.");
   },

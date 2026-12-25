@@ -167,6 +167,7 @@ class DesignEvidence:
     views: tuple[View, ...]
     notes: tuple[str, ...]
     sizes_trusted: bool
+    has_model: bool  # A 3D model with shapes was read, also when its sizes were not used.
 
 
 def sniff(data: bytes) -> str | None:
@@ -578,7 +579,7 @@ def _model_evidence(raw, sha256, up):
     if up is None:
         notes.add(UP_UNKNOWN)
     return DesignEvidence(Source("glb", sha256, None, "m"), booth, tuple(parts), (), tuple(sorted(notes)),
-                          plausible and up is not None)
+                          plausible and up is not None, booth is not None)
 
 
 def _evidence_from_glb(data):
@@ -967,7 +968,7 @@ def _read_package(data):
         if record is not None:
             booth = _booth_from_record(record.get("booth"), "parts list")
             parts = _parts_from_record(record.get("objects" if record is scene else "components", []), notes)
-        model = None
+        model, has_model = None, False
         if model_info is not None:
             model_bytes = reader.read(model_info, LIMITS["glb_bytes"])
             raw, digest = read_glb(model_bytes), hashlib.sha256(model_bytes).hexdigest()
@@ -978,6 +979,7 @@ def _read_package(data):
                     model = _package_model(raw, digest, up, booth, parts, notes)
                     if model is None:
                         notes.update(raw[2])
+                has_model = raw[0] is not None
             except IntakeRefused as error:
                 if error.code != "model_scale":
                     raise
@@ -1004,7 +1006,7 @@ def _read_package(data):
         if not _plausible(booth, parts):
             notes.add("The design package sizes do not look like a booth in metres, so they need confirmation.")
     return DesignEvidence(Source("package", hashlib.sha256(data).hexdigest(), schema, "m"), booth, tuple(parts),
-                          tuple(ordered), tuple(sorted(notes)), trusted)
+                          tuple(ordered), tuple(sorted(notes)), trusted, has_model)
 
 
 # ----------------------------------------------------------------- draft facts and checks
@@ -1053,12 +1055,18 @@ def prompt_facts(payload) -> dict | None:
     }
 
 
+def has_model(payload) -> bool:
+    """Whether a 3D model was read: it shows the booth, while a package without one is only its pictures and a list (#250)."""
+    evidence = evidence_of(payload)
+    return evidence is not None and evidence.has_model
+
+
 def prompt_rule(payload) -> str:
     if evidence_of(payload) is None:
         return ""
     return (
         "project.design_model_facts was read from the client's design model (sizes in metres). "
-        "That model is an uploaded file that shows the booth, so booth_shown is true. "
+        + ("That model is an uploaded file that shows the booth, so booth_shown is true. " if has_model(payload) else "") +
         "When sizes_trusted is true, its booth width and depth are the booth's own size: use them for the project "
         "size and every area-based quantity, build quote lines for its parts from their stated counts and sizes, "
         "and set quantity_estimated to false on those lines. When sizes_trusted is false, its sizes are "

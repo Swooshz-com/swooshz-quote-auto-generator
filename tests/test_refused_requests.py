@@ -88,7 +88,8 @@ class RefusedRequestsTest(unittest.TestCase):
         self.run_case("notSaved", {**CONFLICT, "too long": coded(413, webapp.quote_too_long_answer())})
 
     def test_a_refused_excel_or_pdf_says_the_same_after_a_refresh(self):
-        self.run_case("files", OTHER_REFUSALS)
+        for words in json.loads(self.run_case("files", OTHER_REFUSALS)).values():
+            self.assertEqual(words["page out of date"], "This page is out of date. Refresh it, then try again. Code: CSRF_INVALID.")
 
     def test_an_excel_or_pdf_whose_save_is_refused_is_the_not_saved_dialog_after_a_refresh_too(self):
         self.run_case("filesNotSaved", CONFLICT)

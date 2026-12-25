@@ -233,7 +233,8 @@ to any send, single, batch or synthesis (no reply, an HTTP error status, no or
 a malformed credential), the draft core raises
 `ProviderUnavailableError` and the runner ends the request
 `RECOVERY_REQUIRED`, never calling again; a reply that arrived but cannot be
-used is `ANALYSIS_FAILED`. Each step runs in one `RequestWork` scope. Export writes no
+used is `ANALYSIS_FAILED`, and one that found no booth in the files is
+`DESIGN_REQUIRED`, after the paid call. Each step runs in one `RequestWork` scope. Export writes no
 staff quote session, publication or forensic run. The dormant private worker
 loads its own verified originals before the seven-day upload deadline. It uses
 the captured workspace and a shared, readable profile. After the renderer

@@ -12669,6 +12669,7 @@ function waitForUiPaint() {
 
 const PRICE_CHANGED_REASON = "The pricing reference changed. On the Quote Basis step, press Confirm Quotation Basis to bring in its new prices.";
 const OLDER_OUTPUT_REASON = "Quote Basis changed since this Output was made. On the Quote Basis step, press Confirm Quotation Basis.";
+const OPEN_QUESTION_REASON = "Answer all clarification questions before opening Output.";
 
 // Whether a row here has no price only because its pricing reference changed: Confirm brings in the new one (#250). A
 // quote opened again since then no longer holds the old price, only that its last confirmed row had one. On an older
@@ -12689,7 +12690,12 @@ function pricesWaitForConfirm() {
 // Hover text saying why Download Excel or View PDF is greyed out; "" when nothing blocks it.
 function downloadButtonBlockReason(validation, fileReady) {
   if (state.activeSidePanel !== "output") return "";
-  if (!validation.valid) return !pricesWaitForConfirm() ? "Price every row first." : outputIsOlder() ? OLDER_OUTPUT_REASON : PRICE_CHANGED_REASON;
+  if (!validation.valid) {
+    if (!pricesWaitForConfirm()) return "Price every row first.";
+    // Confirm refuses while a clarification question is open.
+    if (hasOpenClarificationQuestion()) return OPEN_QUESTION_REASON;
+    return outputIsOlder() ? OLDER_OUTPUT_REASON : PRICE_CHANGED_REASON;
+  }
   if (quoteCommercialReviewRequired()) return COMMERCIAL_DETAILS_REASON;
   if (state.isGenerating || state.isPreparingOutput) return "Preparing the quote...";
   // Opened to read: only a file that is already there can be downloaded, nothing is generated.
@@ -14761,6 +14767,10 @@ function unresolvedConfirmLines(sections = state.quoteBasisSections) {
       .map((line) => `${section.title}: ${line.text}`));
 }
 
+function hasOpenClarificationQuestion() {
+  return (state.blockingClarificationQuestions || []).some((question) => question.status !== "answered" && !String(question.answer || "").trim());
+}
+
 function basisConfirmBlockReason(sections = state.quoteBasisSections) {
   if (quoteCommercialReviewRequired()) return quoteCommercialReviewText();
   if (quoteOutputProgressForNavigation()) {
@@ -14769,7 +14779,7 @@ function basisConfirmBlockReason(sections = state.quoteBasisSections) {
     const hasLines = normalizeQuoteBasisSections(sections.length ? sections : state.quoteBasis).length > 0;
     return hasLines && unresolvedConfirmLines(sections).length ? UNRESOLVED_BASIS_LINES_MESSAGE : "";
   }
-  if ((state.blockingClarificationQuestions || []).some((question) => question.status !== "answered" && !String(question.answer || "").trim())) {
+  if (hasOpenClarificationQuestion()) {
     return "Answer all clarification questions before confirming quotation basis.";
   }
   if (unresolvedConfirmLines(sections).length) return UNRESOLVED_BASIS_LINES_MESSAGE;
@@ -23583,7 +23593,8 @@ function generationFailureMessages(data, submittedVersion, blocked = false) {
   }
   const review = blocked ? serverQuoteCommercialReviewFromResponse(data) : null;
   if (review) return [failureMessage(quoteCommercialReviewText(review), data, "PRICING_REFERENCE_UNAVAILABLE")];
-  return blocked ? withErrorCodes(data?.errors || ["Generation blocked."], errorCodeFrom(data, "INVALID_REQUEST"))
+  // The server's words for a page that is out of date are not for staff.
+  return blocked && errorCodeFrom(data) !== "CSRF_INVALID" ? withErrorCodes(data?.errors || ["Generation blocked."], errorCodeFrom(data, "INVALID_REQUEST"))
     : genericFailureMessages(data, "EXPORT_FAILED");
 }
 
@@ -24056,7 +24067,7 @@ function sidePanelBlockReason(panelName) {
     const missing = missingDetailFields();
     if (missing.length) return `Complete Customer and Quote Company details before opening Output: ${missing.join(", ")}.`;
     if (!hasSubmittedQuoteBasis()) return "Click Start Analysis from Quote Company before opening Output.";
-    if ((state.blockingClarificationQuestions || []).some((question) => question.status !== "answered" && !String(question.answer || "").trim())) return "Answer all clarification questions before opening Output.";
+    if (hasOpenClarificationQuestion()) return OPEN_QUESTION_REASON;
     const confirmBlockReason = basisConfirmBlockReason();
     if (confirmBlockReason) return confirmBlockReason;
     if (!hasCompletedQuoteBasis()) return "Confirm Quotation Basis before opening Output.";

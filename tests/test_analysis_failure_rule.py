@@ -66,6 +66,7 @@ class AnalysisFailureRuleTest(unittest.TestCase):
         nothing = {**drafted, "quote_basis_sections": [], "line_items": []}
         unsized = {**drafted, "quote_basis_sections": [{"id": "floors", "title": "Floors", "lines": [{**lines[0], "quantity": None, "unit": None}]}], "line_items": []}
         refused = ("blocked", "no_quote_basis", "DESIGN_REQUIRED", "no_booth_shown", 1, 0)
+        unsaid = ("drafted", None, None, None, 1, 1)
         for name, answer, expected in (
             ("no booth, with lines", {"booth_shown": False, **drafted}, refused),
             ("no booth, lines to size: never asked again", {"booth_shown": False, **unsized}, refused),
@@ -73,8 +74,11 @@ class AnalysisFailureRuleTest(unittest.TestCase):
             ("a booth", {"booth_shown": True, **drafted}, ("drafted", None, None, None, 1, 0)),
             # The AI saw the booth, so staff are not asked for booth renders.
             ("a booth, no lines", {"booth_shown": True, **nothing}, ("blocked", None, "ANALYSIS_FAILED", "booth_shown_without_lines", 1, 0)),
-            # A field the AI left out refuses no booth; the log says so.
-            ("not said", drafted, ("drafted", None, None, None, 1, 1)),
+            # Only a real false refuses: a field the AI left out or filled with something else refuses no booth; the log says so.
+            ("not said", drafted, unsaid),
+            ("null", {"booth_shown": None, **drafted}, unsaid),
+            ("the word false", {"booth_shown": "false", **drafted}, unsaid),
+            ("0", {"booth_shown": 0, **drafted}, unsaid),
         ):
             with self.subTest(name):
                 _, result, records = self.run_draft(answer, "booth-shown")
