@@ -36,17 +36,23 @@ even when they show in the viewport. Something hidden only in the viewport still
 shown, and so are instances of a collection that is itself excluded (a common way to place one part many times).
 Inside such a placed copy the same holds: parts and collections switched off for rendering stay out, a placed copy
 of a switched-off collection stays out whole, and a shown part stays in when its parent is switched off or is not in
-the placed collection. Blender's exporter does not do this itself, so `convert.py` does it through the exporter's own
-extension point, and the conversion fails if the exporter never calls it. Loose points, loose edges and lines without thickness are not
-drawn, so they are not measured.
+the placed collection. Loose points, loose edges and lines without thickness are not drawn, so they are not measured.
 
-Blender's exporter also leaves out metaballs and the copies that Geometry Nodes place. The helper adds them to the
-`.glb` under the object they belong to, up to 10,000 of them. Copies placed by particles, or on an object's corners or
-faces, are written by the exporter itself and are not added again. What the helper cannot add (hair, point clouds,
-volumes, particle strands, a metaball placed on corners or faces, and copies made by Geometry Nodes, particles, corners
-or faces inside a placed collection) still shows in the pictures and counts in the measurements; the helper compares what the scene draws with what it exported, shape by shape, and
-notes `parts_missing` when anything is short. Blender never draws a metaball inside a placed collection, so one there is
-neither measured nor noted.
+Blender's exporter follows other rules than a render, so it never sees the file's own objects. `convert.py` takes the
+list Blender draws from and builds a scene of its own from it: a plain mesh for each shape at its place and an empty for
+each thing that only holds others, under the file's own names and in the order the exporter gives the file's own objects
+(the app numbers parts in that order). So a text, a metaball, or a copy made by a collection, Geometry Nodes, particles or
+an object's corners or faces, also one inside another, is in the `.glb` once, where it is drawn. A child that shows only
+as copies on corners or faces is not there a second time as itself; that child's own child is, because Blender draws it.
+A shape that leans (a turned part of a stretched one) takes two nodes, one inside the other. Lights, cameras and copies
+of a collection that draws nothing are left out by name too; what hangs from one moves up to the next thing above it.
+
+Not in the `.glb`: hair, point clouds, volumes and particle strands, which have no faces, and copies past what the app
+reads of a `.glb`: 20,000 nodes and 4 MiB of scene description (`MAX_NODES` and `MAX_DESCRIPTION`, the same as the app's
+own limits). Copies are cut from the end of the biggest crowd first, so grass over a floor goes before any part of a
+placed counter, and the scene's own objects are never cut. All of it still shows in the pictures and counts in the
+measurements, and the answer is noted `parts_missing`. Blender never draws a metaball inside a placed collection, so one
+there is neither measured nor noted.
 
 The app compares the overall size in the facts with the one it reads from the `.glb`: when a side differs by more
 than 1 cm and more than 1%, it refuses the answer (`model_incomplete`, cause `answer_size`) instead of using either,
