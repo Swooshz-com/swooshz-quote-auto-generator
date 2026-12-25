@@ -444,6 +444,7 @@ class SameAnswers(StoredQuoteCases):
                 self.listed(fixture)
                 self.assertEqual(live, [], "a saved profile that proves the quote needs no live check")
             for changed_part in ("text", "recorded fingerprint"):
+                self.listed(fixture)  # so that the unchanged evidence's result is remembered
                 with self.subTest(evidence=changed_part), mock.patch.object(ReadOnlyConnection, "execute", answered):
                     listed_with_the_live_check()
             for table, column, value in (("sqag_generation_runs", "completed_at", lambda old: None), ("sqag_generation_runs", "job_id", lambda old: "job-other"),
