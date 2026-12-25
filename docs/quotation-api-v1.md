@@ -584,8 +584,15 @@ facts or as notes are no lines of the estimate. The draft marks a line that says
 booth's size, such as "Booth size 6m x 6m" or "Floor area 36 sqm", where its row names nothing else, and
 any line the analysis itself gives as a booth fact. A booth remark with other words and no such mark,
 such as "Booth size 6m x 6m per organiser hall 5 rules", is a line like any other: it is
-priced later and printed "Price to be discussed". A line the analysis gives no id, which no
-row can name, can still be missing from the estimate.
+priced later and printed "Price to be discussed".
+
+A line the analysis gives no id is a line like any other. Once the reply has been checked as the
+analysis wrote it, the line gets an id the reply does not use, so two such lines in the same words stay
+two, each with its own size. The export therefore stops with `NEEDS_INPUT` on such a line where nothing
+can price it, as on a line with an id: a line with a quantity but no unit, such as "Glass shelf", 5, or
+one the analysis excludes and gives no size. Before this, that quote was made without the line and
+nothing said so. A unit written only in a line's words, beside its own quantity, is the line's unit on
+every tag, so "[ Lit arch ] - 28 nos two sided", 28, is 28 nos.
 
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,
