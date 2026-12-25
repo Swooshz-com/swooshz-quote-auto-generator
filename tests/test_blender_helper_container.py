@@ -55,6 +55,8 @@ FORMATS = {
     "booth.3ds": ("3ds", False, None, PART_TYPES - {"display"}),
     "booth.glb": ("glb", True, 1.0, PART_TYPES),
 }
+# Converted with pictures as in service, for their size, time and memory. The others get small ones, which are quicker.
+FULL_SIZE = ("booth.blend", "booth.fbx")
 
 
 def docker(*args, timeout=900, stdin=None, check=True):
@@ -98,6 +100,11 @@ def glb_names(data):
 def shapes_in(data):
     """How many shapes a .glb places."""
     return sum("mesh" in node for node in glb_nodes(data))
+
+
+def meshes_in(data):
+    """How many different meshes those shapes are."""
+    return len({node["mesh"] for node in glb_nodes(data) if "mesh" in node})
 
 
 def app_reads(kind, data, answer):
@@ -233,16 +240,19 @@ class BlenderHelperContainerTests(unittest.TestCase):
     def test_each_format_converts_to_views_and_a_glb_m1_reads(self):
         for fixture, (kind, units_known, scale, part_types) in FORMATS.items():
             with self.subTest(fixture=fixture):
-                status, answer = self.convert(self.helper, kind, self.fixture(fixture))
-                self.assertEqual(status, 200, answer)
-                self.measurements[fixture] = answer["stats"]
+                if fixture in FULL_SIZE:
+                    status, answer = self.convert(self.helper, kind, self.fixture(fixture))
+                    self.assertEqual(status, 200, brief(answer))
+                    self.measurements[fixture] = answer["stats"]
+                else:
+                    answer = self.with_small_pictures(fixture, kind)
                 self.assertEqual(answer["blender"], "5.2.6")
                 self.assertEqual([view["name"] for view in answer["views"]], ["front", "left", "right", "top"])
                 for view in answer["views"]:
                     picture = base64.b64decode(view["data"])
                     self.assertEqual(view["mime"], "image/jpeg")
                     self.assertLessEqual(len(picture), 1024 * 1024)
-                    self.assertEqual(jpeg_size(picture), (1600, 1067))
+                    self.assertEqual(jpeg_size(picture), (1600, 1067) if fixture in FULL_SIZE else (480, 320))
                 facts = answer["facts"]
                 self.assertEqual(facts["units"], {"known": units_known, "scale_to_metres": scale})
                 self.assertEqual("units_unknown" in facts["notes"], not units_known)
@@ -415,13 +425,18 @@ class BlenderHelperContainerTests(unittest.TestCase):
         for name, share in self.colours(answer, "views-control").items():
             self.assertGreater(share["magenta"], 0.01, name)
 
-    def quick(self, name):
-        """A file's answer from a helper that makes small pictures, and the app's reading of its .glb."""
+    def with_small_pictures(self, name, kind="blend"):
+        """A file's answer from a helper that makes small pictures and is else the same."""
         if not hasattr(type(self), "quick_helper"):
             type(self).quick_helper = self.start_helper("quick", env=("HELPER_CONVERT=/scripts/small_pictures.py",),
                                                         extra=("-v", f"{FIXTURE_SCRIPTS}:/scripts:ro"))
-        status, answer = self.convert(self.quick_helper, "blend", self.fixture(name))
+        status, answer = self.convert(self.quick_helper, kind, self.fixture(name))
         self.assertEqual(status, 200, brief(answer))
+        return answer
+
+    def quick(self, name):
+        """That answer, and the app's reading of its .glb."""
+        answer = self.with_small_pictures(name)
         return answer, read_design(base64.b64decode(answer["glb"]), name="model.glb")
 
     def assert_sizes(self, got, want, label=None):
@@ -557,6 +572,28 @@ class BlenderHelperContainerTests(unittest.TestCase):
                           (0.8, 0.4, 0.4))
         self.assertIn(b'"sail_colour"', base64.b64decode(answer["glb"]))
 
+    def test_objects_that_share_a_text_or_a_curve_share_its_mesh(self):
+        # Blender works out a mesh for each object. Written once each, many linked logos would make the .glb too large.
+        answer, evidence = self.quick("linked_shapes.blend")
+        self.assertEqual(answer["facts"]["notes"], [])
+        data = base64.b64decode(answer["glb"])
+        self.assertEqual(shapes_in(data), 2 + 3 + 2)
+        sizes = {part.index: (part.width, part.depth, part.height) for part in evidence.parts}
+        self.assert_sizes(sizes[131], sizes[130])
+        self.assert_sizes(sizes[134], sizes[133])
+        self.assertAlmostEqual(sizes[130][2], 0.04, delta=0.002)
+        self.assertGreater(sizes[132][2], 0.1)  # its own modifier makes it thicker: not the same shape
+        self.assertEqual(meshes_in(data), 2 + 2 + 1)
+
+    def test_texts_in_a_collection_placed_whole_are_one_part_each(self):
+        answer, evidence = self.quick("collection_placed_whole.blend")
+        self.assertEqual(answer["facts"]["notes"], [])
+        self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + 3 * 3)
+        for part in evidence.parts:
+            self.assertIsNotNone(part.width, part.type)
+        self.assertEqual(Counter(part.type for part in evidence.parts),
+                         {"floor": 1, "wall": 1, "chair": 3, "sign": 3, "rail": 3})
+
     def test_two_things_placed_on_the_same_corners_keep_their_own_shape_and_name(self):
         # Blender gives the chair, the copy of nothing and the table on one corner the same number.
         answer, evidence = self.quick("two_on_corners.blend")
@@ -601,9 +638,7 @@ class BlenderHelperContainerTests(unittest.TestCase):
 
     def test_facts_over_the_cap_are_trimmed_not_refused(self):
         # big_facts.blend writes several MB of facts (non-ASCII text is escaped to 6 bytes a character).
-        status, answer = self.convert(self.helper, "blend", self.fixture("big_facts.blend"))
-        self.assertEqual(status, 200, brief(answer))
-        facts = answer["facts"]
+        facts = self.with_small_pictures("big_facts.blend")["facts"]
         self.assertIn("objects_truncated", facts["notes"])
         self.assertLessEqual(len(json.dumps(facts).encode()), 1024 * 1024)
         self.assert_booth(facts["size"])

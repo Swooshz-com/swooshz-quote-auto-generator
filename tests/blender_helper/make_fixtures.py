@@ -910,6 +910,35 @@ def posed():
     save("posed.blend")
 
 
+def linked_shapes():
+    """Three texts that share one text, the last made thicker by a modifier of its own, and two cables that share one curve."""
+    scene = floor_and_wall()
+    logo, cable = text("comp__130__logo", "SQAG"), line("comp__133__cable", 1.0, 0.05)
+    things = [logo, bpy.data.objects.new("comp__131__logo", logo.data), bpy.data.objects.new("comp__132__thick", logo.data),
+              cable, bpy.data.objects.new("comp__134__cable", cable.data)]
+    for index, thing in enumerate(things):
+        thing.location = (0.0, 0.0, 0.3 + 0.4 * index)
+        scene.collection.objects.link(thing)
+    things[2].modifiers.new("thick", "SOLIDIFY").thickness = 0.2
+    save("linked_shapes.blend")
+
+
+def collection_placed_whole():
+    """A collection with a chair, a text and a curve, placed three times as a whole by Geometry Nodes."""
+    scene = floor_and_wall()
+    source = bpy.data.collections.new("source")
+    for thing in (box("comp__120__chair", (0.2, 0.2, 0.3), (0.0, 0.0, 0.5), 1.0), text("comp__121__sign", "A"),
+                  line("comp__122__rail", 0.3, 0.02, height=1.0)):
+        source.objects.link(thing)
+
+    def build(add, link):
+        picked = add("GeometryNodeCollectionInfo")
+        picked.inputs["Collection"].default_value = source
+        return in_a_row(add, link, picked.outputs[0], apart=1.0)
+    scene.collection.objects.link(with_nodes(box("scatter", (0.1, 0.1, 0.1), (0.0, 0.0, 0.0), 1.0), node_tree(build)))
+    save("collection_placed_whole.blend")
+
+
 exports()
 hostile()
 linked()
@@ -926,6 +955,8 @@ undrawn()
 two_on_corners()
 in_order()
 posed()
+linked_shapes()
+collection_placed_whole()
 one_each("placed", PLACED)
 one_each("missing", MISSING)
 print("SQAG_FIXTURES_DONE")

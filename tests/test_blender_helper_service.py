@@ -767,7 +767,7 @@ class FileObject:
     def __init__(self, name, parent=None, type="MESH", instance_type="NONE"):
         self.name, self.above, self.type, self.instance_type = name, parent, type, instance_type
         self.original = self.data = self
-        self.modifiers, self.loop_triangles, self.asked = [], [0], 0
+        self.modifiers, self.shape_keys, self.loop_triangles, self.asked = [], None, [0], 0
 
     @property
     def parent(self):
@@ -778,6 +778,13 @@ class FileObject:
 
     def as_pointer(self):
         return id(self)
+
+
+def worked_out(thing):
+    """The mesh Blender works out for a text or a curve and lists right after it, one for each object."""
+    mesh = FileObject(thing.name)
+    mesh.original = thing
+    return mesh
 
 
 def placed_collection(name, parent=None):
@@ -861,6 +868,45 @@ class DrawnTests(unittest.TestCase):
                 listed.extend((part, corner, stand, (index, corner)) for index, part in enumerate(parts))
         chairs, tables = [("chair", "stand"), ("seat", "chair")], [("table", "stand"), ("leg", "table"), ("top", "table")]
         self.assertEqual(self.tree(self.drawn(*listed)), [("stand", None)] + chairs * 2 + tables * 2)
+
+    def test_each_copy_on_a_corner_keeps_its_own_child(self):
+        cube, cup = FileObject("cube", instance_type="VERTS"), FileObject("cup")
+        tray = cup.above = FileObject("tray", cube)
+        drawn = self.drawn((cube, 0), *((thing, corner, cube, (corner,)) for thing in (tray, cup) for corner in range(3)))
+        self.assertEqual(self.tree(drawn), [("cube", None)] + [("tray", "cube"), ("cup", "tray")] * 3)
+        self.assertEqual([node.above.places[0].metres for node in drawn.nodes if node.thing is cup], [0, 1, 2])
+
+    def test_a_part_of_a_placed_collection_keeps_its_child(self):
+        copy, seat = placed_collection("copy"), FileObject("seat")
+        drawn = self.drawn((copy, 0), (seat, 1, copy, (0,)), (FileObject("back", seat), 2, copy, (1,)))
+        self.assertEqual(self.tree(drawn), [("copy", None), ("seat", "copy"), ("back", "seat")])
+
+    def test_a_part_does_not_take_in_what_an_unlisted_one_beside_it_places(self):
+        # The pot does not show itself, so Blender lists only its leaves, right after the plant.
+        copy, leaf = placed_collection("copy"), FileObject("leaf")
+        drawn = self.drawn((copy, 0), (FileObject("plant"), 1, copy, (0,)), (leaf, 5, copy, (0, 1)), (leaf, 9, copy, (1, 1)))
+        self.assertEqual(self.tree(drawn), [("copy", None), ("leaf", "copy"), ("leaf", "copy"), ("plant", "copy")])
+
+    def test_a_text_in_a_collection_placed_whole_is_one_thing(self):
+        # Geometry Nodes places the collection; Blender counts on between a thing in it and what that thing places.
+        lawn, sign, chair = FileObject("lawn"), FileObject("sign", type="FONT"), FileObject("chair")
+        rows = [((sign, copy, lawn, (0, copy)), (worked_out(sign), copy, lawn, (0, 1, copy)), (chair, copy, lawn, (2, copy)))
+                for copy in range(2)]
+        drawn = self.drawn((lawn, 0), *(row for copy in rows for row in copy))
+        self.assertEqual(self.tree(drawn), [("lawn", None)] + [("sign", "lawn"), ("chair", "lawn")] * 2)
+        self.assertTrue(all(node.mesh for node in drawn.nodes))
+
+    def test_only_objects_with_the_same_text_and_nothing_of_their_own_share_a_mesh(self):
+        first, second, bent, posed = (FileObject(name, type="FONT") for name in ("first", "second", "bent", "posed"))
+        second.data = bent.data = first
+        bent.modifiers = [types.SimpleNamespace(type="BEND")]
+        posed.shape_keys, twin = object(), FileObject("twin", type="FONT")
+        twin.data = posed
+        texts = (first, second, bent, posed, twin)
+        drawn = self.drawn(*(row for text in texts for row in ((text, 0), (worked_out(text), 0, text, (0,)))))
+        self.assertEqual({node.thing.name: node.mesh for node in drawn.nodes},
+                         {"first": "mesh of first", "second": "mesh of first", "bent": "mesh of bent",
+                          "posed": "mesh of posed", "twin": "mesh of twin"})
 
     def test_parts_come_by_name_and_a_part_below_a_light_after_them(self):
         light = FileObject("lamp", type="LIGHT")
