@@ -456,8 +456,8 @@ async function lost() {
   await page.route("**" + PRICES, (route) => route.abort("connectionreset"));
   await resetDraft(page, "Output");
   await page.unroute("**" + PRICES);
-  same([await page.evaluate(() => [quoteSaveConflict.held(), elements.excelGeneratingModal.hidden]), (await says(page))[0]],
-    [[false, true], "The prices of the rows Reset Draft put back were not given. The server did not answer. Press Reset Draft again. Code: CONNECTION_LOST."],
+  same([await page.evaluate(() => [quoteSaveConflict.held(), elements.excelGeneratingModal.hidden]), (await says(page))[0].replace(/ Reference: ERR-[0-9A-F]{8}\./, " Reference: ERR.")],
+    [[false, true], "The prices of the rows Reset Draft put back were not given. The server did not answer. Press Reset Draft again. Reference: ERR. Code: CONNECTION_LOST."],
     "Reset Draft without an answer closes the quote for changes, or does not say what to press");
   const before = await saved();
   await typeInOutput(page, "chair", "unit", "sets");
