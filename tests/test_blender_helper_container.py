@@ -81,9 +81,13 @@ def brief(answer):
     return {key: value for key, value in answer.items() if key not in ("views", "glb")}
 
 
+def description_size(data):
+    """Bytes of a .glb's scene description, padding included."""
+    return struct.unpack("<I", data[12:16])[0]
+
+
 def glb_nodes(data):
-    length = struct.unpack("<I", data[12:16])[0]
-    return json.loads(data[20:20 + length])["nodes"]
+    return json.loads(data[20:20 + description_size(data)])["nodes"]
 
 
 def glb_names(data):
@@ -456,9 +460,9 @@ class BlenderHelperContainerTests(unittest.TestCase):
             self.assertGreater(share, 0.0005, view)
             self.assertAlmostEqual(green["copies_cm.blend"][view], share, delta=0.1 * share, msg=view)
 
-    def test_shapes_the_exporter_leaves_out_are_added_to_the_glb(self):
-        # Copies made by Geometry Nodes (beside the object's own shape, and on their own) and a metaball, each
-        # added once; a text and particle copies, which the exporter makes itself, are not added again.
+    def test_shapes_of_every_kind_are_in_the_glb_once(self):
+        # Copies made by Geometry Nodes (beside the object's own shape, and on their own) and by particles, a metaball
+        # and a text.
         answer, evidence = self.quick("kept.blend")
         facts = answer["facts"]
         self.assertEqual(facts["notes"], [])
@@ -522,17 +526,71 @@ class BlenderHelperContainerTests(unittest.TestCase):
         self.assertEqual(set(measured), {"comp__60__floor", "comp__66__wall", "comp__86__stand"})
         self.assert_sizes(measured["comp__86__stand"], (1.5, 1.5, 1.1))
 
-    def test_shapes_that_cannot_be_added_are_noted(self):
-        for what in ("hair", "points", "smoke", "strands", "nodes_in_a_copy", "only_nodes_in_a_copy",
-                     "line_nodes_in_a_copy", "corners_in_a_copy", "ball_on_corners", "crowd"):
+    # placed_<what>.blend: how many shapes a render draws there, beside the floor and the wall.
+    PLACED = {
+        "nodes_in_a_copy": 1 + 3, "only_nodes_in_a_copy": 1, "line_nodes_in_a_copy": 1, "corners_in_a_copy": 2 * (1 + 8),
+        "texts_on_corners": 1 + 8, "nodes_on_corners": 1 + 8 * (1 + 3), "copies_on_faces": (1 + 3) + 1 + 6 * (1 + 3),
+        "leaves_on_a_hidden_pot": 3 + 1, "tags_on_copies_that_place_nothing": 1 + 1, "things_that_do_not_render": 1 + 1 + 3,
+        "leaning_parts": 1 + 1, "many_chairs": 200 * 45,
+    }
+    # The same where a part hangs from another: the app counts it with that one, so their sizes are not compared.
+    PLACED_BELOW_ANOTHER = {"ball_on_corners": 1 + 1, "grandchild_of_corners": 1 + 8 + 8 + 1, "copy_on_its_own_part": 1 + 1}
+
+    def test_whatever_places_a_shape_the_glb_holds_it_once_where_it_is_drawn(self):
+        for what, shapes in self.PLACED.items():
+            with self.subTest(what):
+                self.assert_measured_as_exported(f"placed_{what}.blend", 2 + shapes)
+        for what, shapes in self.PLACED_BELOW_ANOTHER.items():
+            with self.subTest(what):
+                answer, evidence = self.quick(f"placed_{what}.blend")
+                self.assertEqual(answer["facts"]["notes"], [])
+                self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + shapes)
+                self.assert_sizes((evidence.booth.width, evidence.booth.depth, evidence.booth.height), answer["facts"]["size"])
+
+    def test_a_part_is_exported_as_it_is_drawn_not_as_its_mesh_is_kept(self):
+        # A shape key makes the sail 0.8 m wide, its mesh is 0.4 m; its colour is set on the object.
+        answer, evidence = self.quick("posed.blend")
+        self.assertEqual(answer["facts"]["notes"], [])
+        sail = next(part for part in evidence.parts if part.type == "sail")
+        self.assert_sizes((sail.width, sail.depth, sail.height), (0.8, 0.4, 0.4))
+        self.assert_sizes(next(item["size"] for item in answer["facts"]["objects"] if item["name"] == "comp__107__sail"),
+                          (0.8, 0.4, 0.4))
+        self.assertIn(b'"sail_colour"', base64.b64decode(answer["glb"]))
+
+    def test_two_things_placed_on_the_same_corners_keep_their_own_shape_and_name(self):
+        # Blender gives the chair, the copy of nothing and the table on one corner the same number.
+        answer, evidence = self.quick("two_on_corners.blend")
+        self.assertEqual(answer["facts"]["notes"], [])
+        self.assertEqual(Counter(part.type for part in evidence.parts), {"floor": 1, "wall": 1, "chair": 8, "table": 8})
+        for part in evidence.parts:
+            if part.type in ("chair", "table"):
+                self.assert_sizes((part.width, part.depth, part.height),
+                                  {"chair": (0.2, 0.2, 0.3), "table": (0.4, 0.3, 0.2)}[part.type], part.type)
+        self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + 1 + 8 * 2)
+        self.assert_sizes((evidence.booth.width, evidence.booth.depth, evidence.booth.height), answer["facts"]["size"])
+
+    def test_parts_keep_their_order_and_lights_and_cameras_are_none(self):
+        # Parts are numbered P1, P2, ... in the order of the .glb: by name, and a part whose parent is left out last.
+        answer, evidence = self.quick("in_order.blend")
+        self.assertEqual(answer["facts"]["notes"], [])
+        self.assertEqual([part.index for part in evidence.parts], [1, 2, 3, 10, 11, 60, 66, 4])
+        names = glb_names(base64.b64decode(answer["glb"]))
+        self.assertEqual((names["comp__5__spotlight"], names["comp__6__camera"]), (0, 0))
+
+    def test_shapes_that_cannot_be_exported_are_noted(self):
+        for what in ("hair", "points", "smoke", "strands", "crowd", "turned_crowd"):
             with self.subTest(what):
                 name = f"missing_{what}.blend"
-                answer, _ = self.quick(name)
+                answer, evidence = self.quick(name)
                 self.assertEqual(answer["facts"]["notes"], ["parts_missing"])
-                if what == "crowd":  # 10,001 copies: the first 10,000 are added
-                    self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + 10_000)
-                if what == "corners_in_a_copy":  # the shown cube with its balls, and the copy's cube; no ball twice
-                    self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + (1 + 8) + 1)
+                if "crowd" in what:  # as many of the 25,000 as the app reads, and the counter listed after them is whole
+                    data = base64.b64decode(answer["glb"])
+                    counter = next(part for part in evidence.parts if part.type == "counter")
+                    self.assert_sizes((counter.width, counter.depth, counter.height), (1.0, 0.5, 1.0))
+                    if what == "crowd":
+                        self.assertEqual(len(glb_nodes(data)), 20_000)
+                    else:  # the text of so many turned places is what fills up first
+                        self.assertGreater(description_size(data), 0.85 * 4 * 1024 * 1024)
                 if what == "points":  # it changes the overall size: staff are told what to send instead
                     with self.assertRaises(IntakeRefused) as caught:
                         app_reads("blend", self.fixture(name), answer)
