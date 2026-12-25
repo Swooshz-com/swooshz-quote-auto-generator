@@ -412,7 +412,17 @@ after the existing quote deletion checks.
 The app's own start-up check, which needs no API, reads the eight guard triggers on
 the run, audit, feedback and telemetry records with the same rule. One that is
 missing, switched off or changed makes the check fail: a deployed app does not start,
-one that is already running refuses new analyses, files and feedback as storage that
-is not available, and a retention run stops before it deletes. The check does not
-compare the text of the two functions behind these triggers; the migration inspection
-does.
+and a retention run stops before it deletes. The check does not compare the text of
+the two functions behind these triggers; the migration inspection does.
+
+An app that is already running answers these as storage that is not available: new
+analyses and Excel files, feedback, quote saves (a tick or X on a line too), saves of
+a company profile or a pricing reference, and opening or downloading a saved Excel or
+PDF. Saving a quote template, and deleting a quote, profile, template or pricing
+reference, do not run the check.
+
+A refused quote or company profile save is stored even so, because its activity record
+is written after it. The page still holds the version from before, so its next save of
+that quote is refused as changed elsewhere until staff reopen the quote or save their
+work as a new one. A pricing reference save is stored too, except when AI matching
+runs first: that step's own record is then refused and nothing is saved.
