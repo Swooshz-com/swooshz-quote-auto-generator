@@ -373,8 +373,31 @@ def run_page_apply(test, draft, edits):
     return json.loads(completed.stdout)
 
 
+class PreparedItems:
+    """The app's own match words of a price list item, worked out once for the same item: every draft here prepares the
+    same few items again, a third of these tests' time."""
+    READ = ("reference_section", "section", "description", "unit_hint", "remarks", "aliases", "match_terms", "object_families")
+
+    def __init__(self, prepare):
+        self.prepare, self.made = prepare, {}
+
+    def __call__(self, item):
+        read = repr([item.get(key) for key in self.READ])
+        if read not in self.made:
+            prepared = self.prepare(dict(item))
+            self.made[read] = (prepared["match_terms"], prepared["object_families"])
+        item["match_terms"], item["object_families"] = map(list, self.made[read])
+        return item
+
+
+prepared_items = PreparedItems(webapp.pricing_reference_enrichment.enrich_pricing_reference_item)
+
+
 class KnownDetailsDraftTest(unittest.TestCase):
     def setUp(self):
+        reused = mock.patch.object(webapp.pricing_reference_enrichment, "enrich_pricing_reference_item", prepared_items)
+        reused.start()
+        self.addCleanup(reused.stop)
         # Reuse the webapp suite's synthetic profile, catalogue and transport setup.
         helper = existing.WebappServerTest("test_local_mutable_storage_defaults_stay_inside_repo")
         helper.setUp()
@@ -2126,6 +2149,14 @@ class KnownDetailsDraftTest(unittest.TestCase):
             [note] = [note["text"] for note in applied["analysis_findings"] if note["id"] == "booth-size-items-for-another-size"]
             self.assertTrue(note.startswith("The booth is now 96 sqm and was 72 sqm, past a size in the item's name, so each of these lines lost its price"), note)
             self.assertEqual(note.count('" ('), len(passed), note)
+
+    def test_a_reused_item_is_prepared_as_the_app_prepares_it(self):
+        path = webapp.pricing_references_root() / "synthetic-exhibition-fixture-pricing" / "pricing-catalog.json"
+        items = json.loads(path.read_text(encoding="utf-8"))["items"]
+        for item in [*items, {**items[0], "description": "sqm felt roll"}, {**items[0], "match_terms": ["felt"], "aliases": ["felt roll"]}]:
+            for time in ("first", "again"):
+                with self.subTest(item=item["description"], time=time):
+                    self.assertEqual(prepared_items(copy.deepcopy(item)), prepared_items.prepare(copy.deepcopy(item)))
 
     def test_which_sizes_in_an_items_name_a_booth_passes(self):
         for name, old, new, passed in (
