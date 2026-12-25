@@ -29408,7 +29408,6 @@ const showAiBlockedBanner = value => messages.push(value);
 const showBlockedAction = reasonNow => messages.push(reasonNow());
 const buildPayload = () => ({ synthetic: true, line_items: state.lineItems });
 const buildLineItemNormalizePayload = () => ({ line_items: state.lineItems });
-const applyDraftPricingReferenceReview = () => {};
 const safeGenerationRunId = value => String(value || "");
 const clearPricingReviewMessages = () => {};
 // Duplicate inputs have already passed the real backend tests; retain its real control/finally path.
@@ -29502,7 +29501,7 @@ const draftFileContentsSource = source.slice(source.indexOf("class DraftFileCont
   + "const draftFileContents = new DraftFileContents();";
 const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "quoteCommercialReviewIdentity",
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
-  "adoptServerQuoteCommercialReview", "quoteCommercialReviewText", "newQuoteNotMadeMessage", "blockedAnalysisReason", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
+  "adoptServerQuoteCommercialReview", "quoteCommercialReviewText", "newQuoteNotMadeMessage", "blockedAnalysisReason", "showDraftNotSaved", "showDraftRefused", "analysisJobFailureMessage", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
   "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage", "quoteSessionSaveFailureCode", "quoteHeldCode", "quoteHeldMessage",
   "newClientErrorReference", "stringifyPricingReferenceJson", "replyWasCut", "jsonFromResponse", "fetchPostJsonResponse", "postJsonFetchFailure",
   "refreshSessionToken", "postJson", "logClientEvent", "ensureClientQuoteSessionId", "mergeDashboardQuoteSession",
@@ -34119,7 +34118,6 @@ assert.strictEqual(formatOutputTotalValue(invalidOverrideStats), "SGD 0.00 + ???
             confirm_body.index("refreshOutputRowsFromLineItems();"),
         )
         self.assertIn("if (!refreshed.ok)", confirm_body)
-        self.assertIn("state.basisConfirmed = false;", confirm_body)
         self.assertIn('refreshed.data?.status === "conflict"', confirm_body)
         self.assertIn("PRICING_SELECTION_STALE_MESSAGE", confirm_body)
         self.assertIn("showBlockedBasisAction(reasonNow, title, code);", confirm_body)
@@ -35490,10 +35488,11 @@ async function main() {
     const changedToB = await saveAuthoritativePricingReference(page, 11);
     assert.strictEqual(changedToB.ok, true, JSON.stringify(changedToB));
     assert.strictEqual(changedToB.data.status, "saved");
-    const serverMismatch = await page.evaluate(async () => postJson(
-      "/api/line-items/normalize",
-      buildLineItemNormalizePayload(),
-    ));
+    // The restoration run also changes the project number: the review is saved with what staff changed, never alone (#250).
+    const serverMismatch = await page.evaluate(async (staffChange) => {
+      if (staffChange) document.querySelector("#projectNumberEditor").textContent = "G3-CHANGED";
+      return postJson("/api/line-items/normalize", buildLineItemNormalizePayload());
+    }, exerciseRestoration);
     const mismatchReview = await expectReviewError(serverMismatch, "server catalogue mismatch");
     assert.strictEqual(mismatchReview.reason_code, "pricing_reference_digest_mismatch");
     const adoptedMismatch = await page.evaluate(() => {
@@ -35513,7 +35512,10 @@ async function main() {
     const blockedDetail = await responseJson(page, `/api/quote-sessions/${fresh.sessionId}`);
     assert.strictEqual(blockedDetail.status, 200, JSON.stringify(blockedDetail.body));
     const blockedDraft = blockedDetail.body.quote_session?.draft_state || {};
-    assert.deepStrictEqual(blockedDraft.quoteCommercialReview, mismatchReview);
+    // Staff changed nothing: the saved quote is as it was before the refusal, its total included (#250).
+    assert.deepStrictEqual(blockedDraft.quoteCommercialReview, exerciseRestoration ? mismatchReview : undefined);
+    assert.ok(savedDetail.body.quote_session.commercials.grand_total > 0);
+    assert.strictEqual(blockedDetail.body.quote_session.commercials.grand_total, exerciseRestoration ? null : savedDetail.body.quote_session.commercials.grand_total);
     assert.strictEqual(
       blockedDraft.quoteDetails?.commercial_snapshot?.pricing_basis?.digest,
       fresh.snapshot.pricing_basis.digest,

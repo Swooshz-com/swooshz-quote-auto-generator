@@ -134,6 +134,15 @@ async function downloadRefused({ page }) {
   await page.locator("#stepMessagePopupClose").click();
 }
 
+// Confirm Quotation Basis is refused for the same reason, and the finished quote stays finished.
+async function confirmRefused({ page, run }) {
+  await run.openPanel(page, "basis");
+  await page.locator("#sideNextButton").click();
+  await page.waitForFunction(() => !appIsBusy() && quoteCommercialReviewRequired(), null, { timeout: 60000 });
+  await page.locator("#stepMessagePopupClose").click();
+  same(await page.evaluate(() => [state.basisConfirmed, state.workflowStage]), [true, "completed"], "a refused Confirm left the finished quote unconfirmed");
+}
+
 // Opens the quote and leaves it without changing anything: after a step tab, after a refresh, and by a new sign-in.
 async function leftAlone(flow, id, kept) {
   const { page, run } = flow;
@@ -648,10 +657,11 @@ const scenarios = {
       const id = await flow.quoteId();
       await flow.changeReference({ cost: 20 });
       const kept = await keptOnServer(flow);
-      await downloadRefused(flow);
+      await confirmRefused(flow);
+      await kept("a refused Confirm Quotation Basis");
       await flow.refresh();
       await flow.toDashboard();
-      await kept("a refresh after a refused Download Excel");
+      await kept("a refresh after a refused Confirm");
       await leftAlone(flow, id, kept);
 
       await changeProjectNumber(flow, id);

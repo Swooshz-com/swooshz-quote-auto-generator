@@ -1058,6 +1058,7 @@ def prompt_rule(payload) -> str:
         return ""
     return (
         "project.design_model_facts was read from the client's design model (sizes in metres). "
+        "That model is an uploaded file that shows the booth, so booth_shown is true. "
         "When sizes_trusted is true, its booth width and depth are the booth's own size: use them for the project "
         "size and every area-based quantity, build quote lines for its parts from their stated counts and sizes, "
         "and set quantity_estimated to false on those lines. When sizes_trusted is false, its sizes are "
