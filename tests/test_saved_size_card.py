@@ -173,6 +173,18 @@ class SavedSizeCardTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(shown[2 * number:2 * number + 2], [{**WAITING, "card": ""}, {"copied": True}])
 
+    def test_a_card_made_before_the_floor_check_is_no_card(self):
+        # Its lines were resized when every line as large as the booth was taken for the floor, so its Apply bills a wall at the
+        # new floor's area without a word. Re-Analyse makes a new card. The earlier build kept its card in the browser's copy.
+        without = {**WAITING, "card": ""}
+        earlier = self.analysis("quote-card-earlier")
+        del earlier["known_details_size_proposal"]["floor_checked"]
+        with line_decisions.LocalBackend(self).running() as backend:
+            first, updated = self.page(backend, ["analysed", ["quote-card-kept", self.analysis("quote-card-kept")]], ["updated", None])
+            [finished] = self.page(backend, ["analysed", ["quote-card-earlier", earlier]])
+        self.assertEqual([first, updated], [WAITING, {"adopted": True, "restored": True, **without}])
+        self.assertEqual(finished, without)  # An analysis the earlier build finished.
+
     def test_a_long_quote_that_staff_shorten_is_saved_with_its_card(self):
         def longer(draft):
             match = {"unit_hint": "nos", "match_reason": "Synthetic words", "confidence_pct": 60}

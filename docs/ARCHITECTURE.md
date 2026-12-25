@@ -50,6 +50,15 @@ words it from the lines as they stand, for the Analysis Findings list and for
 what Re-analyse sends, so it goes once staff make the lines differ or exclude
 one, and Reset brings it back with its lines.
 
+Where staff apply a booth size from Known details, `staff_footprint_rescale`
+resizes a sqm line as large as the booth the AI drew only where
+`reads_as_the_booth_floor` finds in the line's own data that it is the floor. A
+wall can be as large by chance, so every other such line stays as drafted.
+`staff_booth_rescale_findings` names both kinds, each with its section, in
+`analysis_findings`. The size card says `floor_checked`; the page drops a card
+without it, which an earlier build made and this browser or a finished analysis
+still held, so that Re-Analyse makes a new one.
+
 Only a row of the selected pricing reference can grant a price, so a draft row
 whose `pricing_keyword` names any other id is already unmatched. The completion
 step every draft leaves through (`completed_draft_with_pricing_reference_snapshot`)
