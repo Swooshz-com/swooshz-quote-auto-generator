@@ -276,6 +276,13 @@ class RuntimePrivilegeContractStaticTest(unittest.TestCase):
         )
         self.assertEqual(contract.validate_source_bindings(manifest), [])
 
+    def test_the_contract_document_counts_what_the_ledger_declares(self):
+        document = " ".join((ROOT / "docs" / "runtime-privilege-contract.md").read_text(encoding="utf-8").split())
+        for count in (f"the {len(migration_contract.MIGRATION_FILE_NAMES)} canonical PostgreSQL migrations",
+                      f"the {len(migration_contract.EXPECTED_TABLES)} application tables",
+                      f"the {len(migration_contract.EXPECTED_INDEXES)} canonical indexes"):
+            self.assertIn(count, document)
+
     def test_callable_session_hold_body_normalizes_formatting_but_not_semantics(self):
         canonical_body = contract._canonical_callable_routine_body()
         self.assertTrue(canonical_body)
@@ -2726,7 +2733,7 @@ order by object_kind, object_schema, object_name, object_type
         )
 
     def _weakened_trigger(self, spec, state):
-        """Put one trigger in a weakened state and return the statements that undo it."""
+        """Put one trigger in a weakened state, as the tables' owner, and return the statements that undo it."""
         on = f"{spec.name} on public.{spec.table_name}"
         definition = self._admin_row(
             "select pg_catalog.pg_get_triggerdef(t.oid) as definition from pg_catalog.pg_trigger t "
@@ -2734,14 +2741,15 @@ order by object_kind, object_schema, object_name, object_type
         )["definition"]
         if state in {"disabled", "on for replicas only"}:
             word = "disable" if state == "disabled" else "enable replica"
-            self._execute_admin(f"alter table public.{spec.table_name} {word} trigger {spec.name}")
+            self._execute_as_role("sqag_migrator", f"alter table public.{spec.table_name} {word} trigger {spec.name}")
             return (f"alter table public.{spec.table_name} enable trigger {spec.name}",)
-        self._execute_admin(f"drop trigger {on}")
+        self._execute_as_role("sqag_migrator", f"drop trigger {on}")
         if state == "dropped":
             return (definition,)
-        old, new = {"after the change": (" BEFORE ", " AFTER "), "once a statement": (" FOR EACH ROW ", " FOR EACH STATEMENT ")}[state]
+        old, new = {"after the change": (" BEFORE ", " AFTER "), "once a statement": (" FOR EACH ROW ", " FOR EACH STATEMENT "),
+                    "never true": (" EXECUTE FUNCTION ", " WHEN (false) EXECUTE FUNCTION ")}[state]
         self.assertEqual(definition.count(old), 1, definition)
-        self._execute_admin(definition.replace(old, new))
+        self._execute_as_role("sqag_migrator", definition.replace(old, new))
         return (f"drop trigger {on}", definition)
 
     def test_real_pg17_a_switched_off_or_changed_guard_trigger_is_found(self):
@@ -2764,6 +2772,33 @@ order by object_kind, object_schema, object_name, object_type
                             self._execute_admin(statement)
         self.assertEqual(self._verify()["status"], "verified")
         self.assertEqual(self._inspect()["status"], "ready")
+
+    def test_real_pg17_a_guard_trigger_with_a_never_true_condition_is_found(self):
+        """Asked as a release asks: the ledger as the migrator, the contract as the runtime and the maintenance role."""
+        from scripts import preflight_sqag_migrations as preflight
+
+        def inspected():
+            return preflight._inspect_migration_ledger(
+                safe_postgres_url("sqag_migrator", self.database_name), self.migrations, validate=False)["blockers"]
+
+        def verified(role):
+            return preflight._inspect_privilege_projection(
+                safe_postgres_url(role, self.database_name), self.manifest, role)["status"]
+
+        specs = migration_contract.TRIGGER_SPECS
+        self.assertEqual(len(specs), 12)
+        undo = [statement for spec in specs for statement in self._weakened_trigger(spec, "never true")]
+        self.assertEqual(sorted(inspected()), sorted(
+            f"applied_prefix_drift:trigger:public.{spec.table_name}.{spec.name}" for spec in specs))
+        for role in ("sqag_runtime", "sqag_maintenance"):
+            with self.subTest(role=role), self.assertRaises(contract.RuntimePrivilegeContractError) as caught:
+                verified(role)
+            self.assertEqual(sorted(str(caught.exception).split(";")), sorted(
+                f"trigger_state_mismatch:{spec.table_name}.{spec.name}" for spec in specs))
+        for statement in undo:
+            self._execute_admin(statement)
+        self.assertEqual(inspected(), [])
+        self.assertEqual([verified(role) for role in ("sqag_runtime", "sqag_maintenance")], ["verified"] * 2)
 
     def test_real_pg17_sound_triggers_are_not_reported_while_021_is_pending(self):
         self.assertEqual(self.migrations[-1].migration_id, migration_contract.QUOTE_API_RECORD_GUARDS_MIGRATION_ID)

@@ -2310,7 +2310,7 @@ def _fetch_public_triggers(connection: Any) -> tuple[dict[str, Any], ...]:
         """
 select t.oid as trigger_oid, t.tgname as trigger_name,
        table_namespace.nspname as table_schema, table_class.relname as table_name,
-       t.tgtype, t.tgenabled,
+       t.tgtype, t.tgenabled, t.tgqual is not null as conditional,
        array(
          select trigger_attribute.attname
           from pg_catalog.unnest(t.tgattr) with ordinality as trigger_key(attnum, ordinal)
@@ -2333,7 +2333,7 @@ order by table_namespace.nspname, table_class.relname, t.tgname, t.oid
     ).fetchall()
     fields = (
         "trigger_oid", "trigger_name", "table_schema", "table_name", "tgtype",
-        "tgenabled", "columns", "function_schema", "function_name", "identity_arguments",
+        "tgenabled", "conditional", "columns", "function_schema", "function_name", "identity_arguments",
     )
     result: list[dict[str, Any]] = []
     for row in rows:
@@ -2345,6 +2345,7 @@ order by table_namespace.nspname, table_class.relname, t.tgname, t.oid
             or not isinstance(_row_value(row, "table_name"), str)
             or type(_row_value(row, "tgtype")) is not int
             or not isinstance(_row_value(row, "tgenabled"), str)
+            or type(_row_value(row, "conditional")) is not bool
             or not isinstance(_row_value(row, "columns"), (list, tuple))
             or not isinstance(_row_value(row, "function_schema"), str)
             or not isinstance(_row_value(row, "function_name"), str)
@@ -2360,6 +2361,7 @@ order by table_namespace.nspname, table_class.relname, t.tgname, t.oid
             "table_name": str(_row_value(row, "table_name")),
             "tgtype": _row_value(row, "tgtype"),
             "enabled": str(_row_value(row, "tgenabled") or ""),
+            "conditional": _row_value(row, "conditional"),
             "columns": tuple(str(item) for item in _as_tuple(_row_value(row, "columns"))),
             "routine_key": (
                 str(_row_value(row, "function_schema")),
@@ -2652,6 +2654,8 @@ def _trigger_matches(observed: Mapping[str, Any], spec: TriggerSpec) -> bool:
         and observed["columns"] == spec.columns
         and level == spec.level
         and observed["enabled"] == spec.enabled
+        # No migration gives a trigger a WHEN condition; one that is never true leaves the trigger guarding nothing.
+        and not observed["conditional"]
         and observed["routine_key"] == spec.routine_key
     )
 

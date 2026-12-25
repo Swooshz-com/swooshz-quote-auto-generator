@@ -238,7 +238,8 @@ boolean `constraint_backed` semantics.
 Trigger observations are an ordered, lossless catalog sequence. Their semantic
 identity is `(schema_name, table_name, trigger_name)`; comparison also binds
 timing, canonical event order, ordered update columns, row/statement level,
-enabled state, and the linked routine schema/name/identity arguments. Trigger
+enabled state, the absence of a `WHEN` condition, and the linked routine
+schema/name/identity arguments. Trigger
 OID is projection evidence and a deterministic query tie-breaker only. A
 second expected-named trigger on another public table is a managed extra, not
 a replacement for the canonical trigger, and duplicate observations cannot be
