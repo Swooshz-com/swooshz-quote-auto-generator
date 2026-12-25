@@ -765,12 +765,14 @@ async function unsentRefresh() {
   const quoteId = await reopenHere(page, "basis");
   const tagsShown = (...ids) => page.evaluate((wanted) => Object.fromEntries(state.quoteBasisSections.flatMap((entry) => entry.lines)
     .filter((line) => wanted.includes(line.id)).map((line) => [line.id, normalizeBasisTag(line.tag)])), ids);
-  const refreshThenTick = async (unsent, next, what) => {
+  const refreshThenTick = async (unsent, next, what, { saved = false } = {}) => {
+    changes.saves.length = 0;
     await page.reload();
     await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 30000 });
     await changes.idle(page);
     same([await dialog(page), await tagsShown(unsent, next)], ["", { [unsent]: "Include", [next]: "Confirm" }], what + ": the page after the refresh");
     same(await savedTags(quoteId, unsent), { [unsent]: "Include" }, what + ": the server after the refresh");
+    if (saved) same(changes.saves.length, 0, what + ": a refresh with nothing to save sent a save");
     changes.saves.length = 0;
     await run.tag(page, next, "Include");
     await page.waitForTimeout(1500);
@@ -796,7 +798,7 @@ async function unsentRefresh() {
 
   await run.tag(page, "line-04", "Include");
   await changes.idle(page);
-  await refreshThenTick("line-04", "line-05", "a saved tick");
+  await refreshThenTick("line-04", "line-05", "a saved tick", { saved: true });
 }
 
 // 450 lines: a block tick is over what one line save takes, a single tick is not.

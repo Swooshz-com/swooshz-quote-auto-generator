@@ -1477,6 +1477,15 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
     };
   });
 
+  // A copy with an interrupted job is not taken as saved, so each refresh saves it again. Answered here, as the app takes
+  // at most 30 quote saves a minute.
+  const savesPattern = "**/api/quote-sessions";
+  await page.route(savesPattern, (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const { session_id, expected_draft_version } = route.request().postDataJSON();
+    return route.fulfill({ json: { status: "saved", quote_session: { session_id, draft_version: expected_draft_version, pricing_ledger: { revision: 0, rows: {} } } } });
+  });
+
   try {
     for (const testCase of cases) {
       const before = await page.evaluate((candidate) => {
@@ -1585,6 +1594,7 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
     }
     if (problems.length) throw new Error(`Expired quote jobs:\n${problems.join("\n")}`);
   } finally {
+    await page.unroute(savesPattern);
     await page.unroute(normalizePattern);
     await page.unroute(jobsPattern);
   }
