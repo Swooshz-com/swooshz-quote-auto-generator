@@ -1806,6 +1806,8 @@ const PRICING_SELECTION_STALE_MESSAGE = "This quote changed in another tab or se
 const QUOTE_SAVE_CONFLICT_MESSAGE = "This quote changed in another tab or session. Reopen it to see the latest version, or save your work as a new quote. Reopen drops the changes on this page. Save as a new quote keeps them and leaves the other quote as it is.";
 // The same dialog after a request that may have saved the quote got no answer: no other tab need have changed it (#445).
 const QUOTE_SAVE_UNANSWERED_MESSAGE = "The server did not answer, so this page cannot tell whether your last change was saved. Reopen the quote and make that change again, or save your work as a new quote. Reopen drops the changes on this page. Save as a new quote keeps them and leaves the other quote as it is.";
+// A save was answered, but the answer does not say that the quote was saved.
+const QUOTE_SAVE_UNVERIFIED_MESSAGE = "Quote could not be saved with a verified acknowledgement. Reopen the saved quote before trying again.";
 // A later Excel run was admitted on this quote, so this run stopped before publishing (#209 owner answer Q4).
 const GENERATION_SUPERSEDED_MESSAGE = "A newer Excel for this quote was started in another tab or session. Reopen the quote to get it.";
 
@@ -7016,7 +7018,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   const recoveredVersion = isOwnedBrowserSnapshot ? savedState.pricingDraftVersion : options.serverDraftVersion;
   state.pricingDraftVersion = targetSessionId ? false : "";
   state.quoteSaveConflictAnnounced = false;
-  state.quoteSaveUnanswered = isOwnedBrowserSnapshot && ["CONNECTION_LOST", "INTERNAL_ERROR"].includes(savedState.quoteSaveUnanswered) ? savedState.quoteSaveUnanswered : "";
+  state.quoteSaveUnanswered = isOwnedBrowserSnapshot && ["CONNECTION_LOST", "INTERNAL_ERROR", "RESULT_NOT_READY"].includes(savedState.quoteSaveUnanswered) ? savedState.quoteSaveUnanswered : "";
   state.pricingLedgerRevisions = {};
   // Old snapshots could reserve an ID before the first save reached the server.
   if (targetSessionId && (options.createDraft === true || (isOwnedBrowserSnapshot
@@ -9877,8 +9879,8 @@ const AUTHORITATIVE_BASIS_LIMITS = Object.freeze({
   confirmBytes: 23068672,
 });
 // The choices a line keeps from the price list are counted apart from the lines, so they never use up the quote's size.
-// A Confirm sends the lines about ten times (as text, as rows and as they were) and the choices three times, so lines and
-// choices together are held to what one request can carry (confirmBytes, under MAX_REQUEST_BYTES). Lines alone always fit.
+// A Confirm sends the lines about 13 times (as text, as rows, as they were and in a booth size card that still waits) and
+// the choices four times, so lines and choices together are held to what one request can carry (confirmBytes, under MAX_REQUEST_BYTES). Lines alone always fit.
 const BASIS_CHOICE_FIELDS = new Set(["possible_pricing_matches", "possible_catalog_matches"]);
 const AUTHORITATIVE_BASIS_BLOCKED_KEYS = new Set([
   "__proto__", "constructor", "prototype", "auth_code", "authorization_code", "oauth_code",
@@ -9982,7 +9984,7 @@ function admitAuthoritativeBasisValue(value, { anySize = false, textBySection = 
     return admitted;
   };
   const admittedValue = admit(value, 0, lines);
-  const confirmBytes = 400 * lines.nodes + 10 * (lines.bytes + lines.escaped) + 20 * choices.nodes + 3 * (choices.bytes + choices.escaped);
+  const confirmBytes = 520 * lines.nodes + 13 * (lines.bytes + lines.escaped) + 27 * choices.nodes + 4 * (choices.bytes + choices.escaped);
   if (choices.nodes && confirmBytes > AUTHORITATIVE_BASIS_LIMITS.confirmBytes) tooLarge("Quote basis exceeds the size of one Confirm.");
   return admittedValue;
 }
@@ -13859,7 +13861,8 @@ function quoteLineItems() {
 function changeOutputRow(index, row = null) {
   const older = outputIsOlder();
   if (older) HeldOutput.holdOlder();
-  state.outputRows.splice(index, 1, ...(row ? [row] : []));
+  const [before] = state.outputRows.splice(index, 1, ...(row ? [row] : []));
+  if (!row) HeldOutput.deleted(before, older);
   state.lineItems = older ? HeldOutput.lineItemsPricedBy(row) : retainExcludedBasisPricingRows(outputRowsToLineItems());
 }
 
@@ -17826,11 +17829,21 @@ function rememberSavedDraftAsAcknowledged(sessionId, version, draftKey) {
   else rememberRecoveryAcknowledgedDraft(sessionId, version, draftKey);
 }
 
-// unanswered: the code of a request on its way, whose answer this page may never read. "" when the quote is held for good.
+// unanswered: the code of a request whose answer this page may never read, or could not. "" when the quote changed elsewhere.
 function requireQuoteDraftReopen(unanswered = "") {
   if (state.pricingDraftVersion !== false) Object.assign(state, { quoteSaveConflictAnnounced: false, quoteSaveUnanswered: unanswered });
   state.pricingDraftVersion = false;
   saveSessionState();
+}
+
+// Why this page can no longer save to its quote, in the words and code of the first dialog that said so. Every step that
+// finds the quote held asks here.
+function quoteHeldCode() {
+  return state.quoteSaveUnanswered || "BASIS_STALE";
+}
+
+function quoteHeldMessage() {
+  return { BASIS_STALE: QUOTE_SAVE_CONFLICT_MESSAGE, RESULT_NOT_READY: QUOTE_SAVE_UNVERIFIED_MESSAGE }[quoteHeldCode()] || QUOTE_SAVE_UNANSWERED_MESSAGE;
 }
 
 function acknowledgeGeneratedQuoteDraft(session, submittedVersion) {
@@ -19320,7 +19333,7 @@ function refuseQuoteSessionSave(result, url, saveFailure = null, sent = {}) {
   // explicit save still compares that version before it can write.
   if (failure.draft_stale || (result.ok && !failure.fetch_failed)) {
     if (result.ok) failure.draft_reopen = true;
-    requireQuoteDraftReopen();
+    requireQuoteDraftReopen(result.ok ? "RESULT_NOT_READY" : "");
   }
   if (result.ok) {
     failure.error_reference ||= newClientErrorReference();
@@ -19569,7 +19582,7 @@ function quoteSessionSaveFailureFrom(result = {}) {
 
 // The code of a save that did not go through: what this page found out about it, else what the server said.
 function quoteSessionSaveFailureCode(failure = null) {
-  if (failure?.draft_stale) return "BASIS_STALE";
+  if (failure?.draft_stale) return quoteHeldCode();
   if (failure?.draft_reopen) return "RESULT_NOT_READY";
   if (QUOTE_COMMERCIAL_REVIEW_REASONS.has(failure?.review_reason)) return "PRICING_REFERENCE_UNAVAILABLE";
   if (failure?.exchange_rate_invalid) return "NEEDS_INPUT";
@@ -19579,11 +19592,11 @@ function quoteSessionSaveFailureCode(failure = null) {
 function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
   let message = "Quote could not be saved. Please try again before generating the quote.";
   if (failure?.draft_stale) {
-    message = QUOTE_SAVE_CONFLICT_MESSAGE;
+    message = quoteHeldMessage();
   } else if (failure?.basis_undecided) {
     message = UNRESOLVED_BASIS_LINES_MESSAGE;
   } else if (failure?.draft_reopen) {
-    message = "Quote could not be saved with a verified acknowledgement. Reopen the saved quote before trying again.";
+    message = QUOTE_SAVE_UNVERIFIED_MESSAGE;
   } else if (QUOTE_COMMERCIAL_REVIEW_REASONS.has(failure?.review_reason)) {
     message = quoteCommercialReviewText({ reason_code: failure.review_reason });
   } else if (failure?.exchange_rate_invalid) {
@@ -22735,6 +22748,15 @@ class HeldOutput {
     return true;
   }
 
+  // Staff deleted this row in Output. An X or tick of its line before that no longer brings it back. An older Output is held
+  // without the row at once: with none left it looks like one set aside, whose rows are still the quote's.
+  static deleted(row, older) {
+    if (!state.heldOutput) return;
+    const { again, ...held } = older ? HeldOutput.withTypedSince(state.heldOutput) : state.heldOutput;
+    const others = (again || []).filter((id) => id !== HeldOutput.idOf(row));
+    state.heldOutput = { ...held, ...(others.length ? { again: others } : {}) };
+  }
+
   // The lines whose row staff deleted in Output since the last Confirm, by the ids of its rows then.
   static deletedIds() {
     const confirmed = state.originalOutputRows.length ? state.originalOutputRows : state.heldOutput?.confirmedRows || [];
@@ -24638,8 +24660,7 @@ class QuoteSaveConflict {
   // Shows the dialog when this page holds work it cannot save; once: only if staff have not been told since the refusal.
   report({ once = false, message = "", title } = {}) {
     if (!this.canAsk() || (once && state.quoteSaveConflictAnnounced)) return false;
-    const unanswered = state.quoteSaveUnanswered;
-    showQuoteNotSavedModal(withErrorCode(message || (unanswered ? QUOTE_SAVE_UNANSWERED_MESSAGE : QUOTE_SAVE_CONFLICT_MESSAGE), unanswered || "BASIS_STALE"), title);
+    showQuoteNotSavedModal(withErrorCode(message || quoteHeldMessage(), quoteHeldCode()), title);
     return true;
   }
 
@@ -24755,7 +24776,7 @@ class QuoteSaveConflict {
     state.quoteSessionRestoreError = "";
     const reopened = await modifyDashboardQuote(state.quoteSessionId);
     if (!reopened && this.held() && state.activeAppView === "quote") {
-      showQuoteNotSavedModal(state.quoteSessionRestoreError || withErrorCode(QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE"));
+      showQuoteNotSavedModal(state.quoteSessionRestoreError || withErrorCode(quoteHeldMessage(), quoteHeldCode()));
     }
     return reopened;
   }
@@ -25093,7 +25114,7 @@ class Logout {
   findLosses(unsaved) {
     const losses = [];
     const add = (kind, text, reason = "") => losses.push({ kind, text, reason });
-    const notSaved = quoteSaveConflict.held() ? withErrorCode(QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE") : unsaved;
+    const notSaved = quoteSaveConflict.held() ? withErrorCode(quoteHeldMessage(), quoteHeldCode()) : unsaved;
     if (notSaved) add("unsaved", Logout.NOT_SAVED, notSaved);
     const { activeJob, basisChat } = state;
     // A Re message also counts as a running analysis for the page.

@@ -7,6 +7,12 @@
 // deleted: so does a copy of a quote whose row was deleted in Output, at Output, at Quote Basis and after its Confirm.
 // emptied: with every row deleted in Output, Confirm says that nothing is left; a line ticked back in or given another size
 //   brings back its own row only, through to the Excel. After an Excel that failed, the next Confirm saves the quote.
+// deletedAgain: a deletion counts from when it is made: on a reopened quote whose Quote Basis changed, also when no row is
+//   left there, and for a row Reset Draft on Output put back after its line was X'd and ticked, with a refresh or a copy in
+//   between. Only a line changed since comes back, by name.
+// lost: after an answer that never came, or one that does not say the quote was saved, each later step gives the reason
+//   the first dialog gave, also after a refresh; nothing is saved until the quote is reopened. Only a real change
+//   elsewhere is called one.
 // reset: after Reset Draft on Output, the next Confirm gives each row its catalogue price again.
 // included: Included rows saved without their price record stop the Excel of a quote made without Load; Output names each
 //   row and says what to choose until that row is put right, and then the Excel is made.
@@ -23,6 +29,7 @@
 //   has them all priced.
 // With Load and without. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { LogoutPage } from "./lib/logout-page.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
@@ -31,7 +38,8 @@ import { fileURLToPath } from "node:url";
 
 // Parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
 const PARTS = ["waitingLoaded", "waitingUnloaded", "basisLoaded", "basisUnloaded", "deletedLoaded", "deletedUnloaded", "resetLoaded", "resetUnloaded", "includedUnloaded",
-  "againLoaded", "againUnloaded", "droppedLoaded", "droppedUnloaded", "resizedLoaded", "resizedUnloaded", "putBackLoaded", "putBackUnloaded", "manyLoaded", "manyUnloaded", "emptiedLoaded", "emptiedUnloaded"];
+  "againLoaded", "againUnloaded", "droppedLoaded", "droppedUnloaded", "resizedLoaded", "resizedUnloaded", "putBackLoaded", "putBackUnloaded", "manyLoaded", "manyUnloaded", "emptiedLoaded", "emptiedUnloaded",
+  "deletedAgainLoaded", "deletedAgainUnloaded", "lostLoaded", "lostUnloaded"];
 const part = process.argv[2];
 assert(PARTS.includes(part), "name a part: " + PARTS.join(", "), part);
 const loadCompany = part.endsWith("Loaded");
@@ -316,6 +324,150 @@ async function emptied() {
   same([Object.keys(after.rows), await page.evaluate(() => [quoteSaveConflict.held(), elements.excelGeneratingModal.classList.contains("is-open")])], [["chair"], [false, false]],
     "after a failed Excel the page takes its own change for one in another tab");
   result.emptied = { first, second };
+}
+
+const setSize = async (page, id, value) => {
+  await run.openPanel(page, "basis");
+  await (await run.basisControl(page, id, "[data-basis-quantity-edit]")).click();
+  const size = page.locator("#basisReviewSurface .basis-quantity-input").first();
+  await size.fill(String(value));
+  await size.press("Enter");
+  await idle(page);
+};
+const refresh = async (page) => {
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
+  await idle(page);
+};
+
+async function deletedAgain() {
+  const { page, sourceId } = await build(PRICED_LINES.slice(0, 4));
+  await toOutput(page);
+  const outputIds = () => page.evaluate(() => state.outputRows.map((row) => row.source_basis_line_id));
+  const sizes = (rows) => Object.fromEntries(Object.entries(rows).filter(([id]) => !id.startsWith("standard-")).map(([id, row]) => [id, row[1]]));
+  // Deleted, its line X'd and ticked, put back by Reset Draft on Output, refreshed, then deleted again: that one counts.
+  const backByReset = async (on) => {
+    await run.openPanel(on, "output");
+    await deleteRow(on, "chair");
+    await idle(on);
+    await tagAll(on, ["chair"], "Exclude");
+    await tagAll(on, ["chair"]);
+    await run.openPanel(on, "output");
+    await resetDraft(on, "Output");
+  };
+  await backByReset(page);
+  const copy = await onQuote(await duplicate(page, sourceId));
+  await run.openDashboardQuote(page, sourceId);
+  for (const on of [page, copy]) {
+    await run.openPanel(on, "output");
+    await refresh(on);
+    await run.openPanel(on, "output");
+    await deleteRow(on, "chair");
+    await idle(on);
+    same(sizes((await confirmAgain(on)).rows), { carpet: 36, table: 2, cabinet: 3 }, "a row deleted again after Reset Draft is back" + (on === copy ? " on a copy" : ""));
+  }
+  await copy.context().close();
+  // A line X'd and ticked after its last deletion still brings its row back.
+  await tagAll(page, ["chair"], "Exclude");
+  await tagAll(page, ["chair"]);
+  same(sizes((await confirmAgain(page)).rows), { carpet: 36, chair: 4, table: 2, cabinet: 3 }, "a line ticked again after its row was deleted does not bring it back");
+  // Reopened with a size changed since Confirm, Output shows the rows of before: every one of them deleted there.
+  await setSize(page, "carpet", 40);
+  await staff.toDashboard(page);
+  await run.openDashboardQuote(page, sourceId);
+  await run.openPanel(page, "output");
+  same((await outputIds()).filter((id) => !id.startsWith("standard-")).length, 4, "the reopened quote does not show its Output of before");
+  for (const id of await outputIds()) await deleteRow(page, id);
+  await idle(page);
+  await refresh(page);
+  const left = await confirmAgain(page);
+  same([Object.entries(left.rows).map(([id, row]) => [id, row[1]]), (await says(page)).filter((text) => /Deleted row/.test(text)).length], [[["carpet", 40]], 1],
+    "with every row of a reopened quote deleted, more than the changed line's row is back, or it is not named");
+  const excel = (await workbookText(page, "deleted-again.xlsx")).filter(([, quantity]) => Number(quantity) > 0);
+  assert(excel.length === 1 && excel[0][0].includes("carpet tile") && excel[0][1] === "40", "the Excel holds rows staff deleted", excel);
+  // On such a reopened quote with one row deleted and brought back by its line, a second deletion of it counts too.
+  await tagAll(page, ["table"], "Exclude");
+  await tagAll(page, ["table"]);
+  await confirmAgain(page);
+  await setSize(page, "carpet", 41);
+  await staff.toDashboard(page);
+  await run.openDashboardQuote(page, sourceId);
+  await run.openPanel(page, "output");
+  await deleteRow(page, "table");
+  await idle(page);
+  same(sizes((await confirmAgain(page)).rows), { carpet: 41 }, "a row deleted on a reopened quote is back");
+  result.deletedAgain = { excel };
+}
+
+// What the page's "Quote not saved" dialog says once nothing runs.
+const dialogSays = async (page) => {
+  await page.waitForFunction(() => !appIsBusy() && !state.quoteSessionRestoreBusy && !elements.excelGeneratingModal.hidden, null, { timeout: 30000 });
+  return page.evaluate(() => elements.excelGeneratingMessage.textContent);
+};
+const closeDialog = (page) => page.locator("#excelGeneratingCloseButton").click();
+const DETAIL = /\/api\/quote-sessions\/[^/]+$/;
+
+async function lost() {
+  const { page, sourceId } = await build(PRICED_LINES);
+  await toOutput(page);
+  const logout = new LogoutPage(page);
+  const saved = () => page.evaluate(async (id) => (await (await fetch("/api/quote-sessions/" + id)).json()).quote_session.draft_version, sourceId);
+  // Each step that finds the quote held gives this reason, and none of them saves anything.
+  const stepsSay = async (words, code, name) => {
+    const wrong = [];
+    const says = async (step, said = "") => {
+      const text = said || await dialogSays(page);
+      if (!text.includes(words) || !text.includes("Code: " + code) || (code !== "BASIS_STALE" && text.includes("another tab"))) wrong.push([step, text]);
+    };
+    await says("the first dialog");
+    await closeDialog(page);
+    const version = await saved();
+    await run.openPanel(page, "customer");
+    await page.locator("#sideNextButton").click();
+    await says("Next on Customer");
+    await page.route(DETAIL, (route) => (route.request().method() === "GET" ? route.abort("connectionreset") : route.continue()));
+    await page.locator("#reopenQuoteButton").click();
+    await says("a Reopen that fails");
+    await page.unroute(DETAIL);
+    await closeDialog(page);
+    await run.openPanel(page, "output");
+    if (await page.evaluate(() => outputRowsValid().valid)) {
+      await page.locator("#sideDownloadButton").click();
+      await says("Download Excel");
+      await closeDialog(page);
+    }
+    await run.openPanel(page, "basis");
+    await page.locator("#sideNextButton").click();
+    await says("Confirm");
+    await closeDialog(page);
+    await says("Logout", (await logout.press()).reason || "no question");
+    await logout.cancel();
+    await refresh(page);
+    await says("a refresh");
+    await page.unrouteAll();
+    same([wrong, await saved()], [[], version], "a later step gives another reason, or saved the quote: " + name);
+    await page.locator("#reopenQuoteButton").click();
+    await page.waitForFunction(() => !quoteSaveConflict.held() && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 60000 });
+    await idle(page);
+  };
+  // The request that gives Reset Draft's rows their prices gets no answer.
+  await typeInOutput(page, "chair", "unit", "sets");
+  await page.route("**" + PRICES, (route) => route.abort("connectionreset"));
+  await page.locator("#resetOutputButton").click();
+  await page.locator("#confirmResetDraftButton").click();
+  await stepsSay("The server did not answer, so this page cannot tell whether your last change was saved.", "CONNECTION_LOST", "no answer");
+  // A save is answered without the quote.
+  await run.openPanel(page, "output");
+  await page.route("**/api/quote-sessions", (route) => (route.request().method() === "POST" ? route.fulfill({ status: 200, contentType: "application/json", body: '{"status":"saved"}' }) : route.continue()));
+  await typeInOutput(page, "table", "quantity", "6", { saved: false });
+  await stepsSay("Quote could not be saved with a verified acknowledgement.", "RESULT_NOT_READY", "an answer without the quote");
+  // Another tab did change the quote.
+  const other = await onQuote(sourceId);
+  await typeInOutput(other, "table", "quantity", "7");
+  await run.openPanel(page, "output");
+  await typeInOutput(page, "table", "quantity", "8", { saved: false });
+  await stepsSay("This quote changed in another tab or session.", "BASIS_STALE", "a change elsewhere");
+  same((await quoteOnScreen(page)).output.table[3], 7, "the other tab's change is not in the quote");
 }
 
 async function reset() {
@@ -635,7 +787,7 @@ async function many() {
 }
 
 try {
-  await ({ waiting, basis, deleted, reset, included, again, dropped, resized, putBack, many, emptied })[part.replace(/(?:Unl|L)oaded$/, "")]();
+  await ({ waiting, basis, deleted, reset, included, again, dropped, resized, putBack, many, emptied, deletedAgain, lost })[part.replace(/(?:Unl|L)oaded$/, "")]();
   run.finish(result);
 } catch (error) {
   run.fail(error);

@@ -6513,8 +6513,8 @@ AUTHORITATIVE_BASIS_MAX_STRING_BYTES = 262144
 AUTHORITATIVE_BASIS_MAX_NODES = 20000
 AUTHORITATIVE_BASIS_MAX_TEXT_BYTES = 1048576
 # The choices a line keeps from the price list are counted apart from the lines, so they never use up the quote's size.
-# A Confirm sends the lines about ten times (as text, as rows and as they were) and the choices three times, so lines and
-# choices together are held to what one request can carry (under MAX_REQUEST_BYTES). Lines alone always fit.
+# A Confirm sends the lines about 13 times (as text, as rows, as they were and in a booth size card that still waits) and
+# the choices four times, so lines and choices together are held to what one request can carry (under MAX_REQUEST_BYTES). Lines alone always fit.
 AUTHORITATIVE_BASIS_CHOICE_FIELDS = ("possible_pricing_matches", "possible_catalog_matches")
 AUTHORITATIVE_BASIS_MAX_CHOICE_NODES = 100000
 AUTHORITATIVE_BASIS_MAX_CHOICE_TEXT_BYTES = 4194304
@@ -6623,8 +6623,8 @@ def admit_authoritative_basis_value(value: Any, *, text_by_section: bool = False
         raise ValueError("Quote basis contains an unsupported runtime value.")
 
     admitted_value = admit(value, 0, lines)
-    confirm_bytes = (400 * lines["nodes"] + 10 * (lines["bytes"] + lines["escaped"])
-                     + 20 * choices["nodes"] + 3 * (choices["bytes"] + choices["escaped"]))
+    confirm_bytes = (520 * lines["nodes"] + 13 * (lines["bytes"] + lines["escaped"])
+                     + 27 * choices["nodes"] + 4 * (choices["bytes"] + choices["escaped"]))
     if choices["nodes"] and confirm_bytes > AUTHORITATIVE_BASIS_MAX_CONFIRM_BYTES:
         raise QuoteBasisTooLarge("Quote basis exceeds the size of one Confirm.")
     return admitted_value

@@ -104,6 +104,9 @@ vm.runInContext(`
     Object.assign(state, { quoteBasisSections, quoteBasis: quoteBasisFromSections(quoteBasisSections), lineItems: rows, outputRows: rows, originalOutputRows: rows,
       heldOutput: null, basisConfirmed: true, quoteSessionId: "quote-synthetic", quoteSessionDraftSaveStarted: true, boothDimensions: {}, images: [], analysisFindings: [] });
     captureOriginalAnalysisSnapshot({ quote_basis_sections: quoteBasisSections });
+    // The booth size card still waits for Apply or Discard: the whole draft it would give is in the quote as well.
+    state.knownDetailsSize = { decision: null, proposal: normalizeKnownDetailsSizeProposal({ booth_size: "7m x 6m", applied: { quote_basis_sections: quoteBasisSections,
+      quote_basis: state.quoteBasis, line_items: rows, project: {}, analysis_findings: [] } }) };
     state.pricingMatches = state.outputRows;
     HeldOutput.hold();
     const request = buildLineItemNormalizePayload({ admitReinclusions: true }), draft = request.quote_session.draft_state;
