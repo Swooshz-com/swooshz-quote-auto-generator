@@ -476,7 +476,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
                          {"booth_width": None, "booth_depth": None, "booth_area_sqm": 93, "booth_size": "93 sqm"})
         # Apply swaps in this draft: the same reply with the size applied, resized and resealed.
         applied = proposal["applied"]
-        self.assertEqual(set(applied), set(webapp.KNOWN_DETAILS_APPLIED_DRAFT_KEYS) & set(result))
+        self.assertNotIn("analysis_findings", result)  # Only the applied draft has lines to name.
+        self.assertEqual(set(applied), set(webapp.KNOWN_DETAILS_APPLIED_DRAFT_KEYS) & {*result, "analysis_findings"})
         self.assert_resized_to_staff(applied)
         self.assertNotEqual(applied.get("pricing_analysis_seal"), result.get("pricing_analysis_seal"))
         self.assertIn('"staff_confirmed_facts": "Booth is 93 sqm, 2 open sides"', prompt)
@@ -549,11 +550,11 @@ class KnownDetailsDraftTest(unittest.TestCase):
 
     def test_rescale_keeps_a_repeated_measurement_in_row_text(self):
         parsed = {"project": {"booth_width": 6, "booth_depth": 6},
-                  "line_items": [{"quantity": "36", "unit": "m2", "description": "Carpet 36 sqm, full floor"},
-                                 {"quantity": 36, "unit": "nos", "description": "36 chairs"},
-                                 {"quantity": 36.2, "unit": "sqm", "description": "Floor 36.2 sqm"},
-                                 {"quantity": 36.5, "unit": "sqm", "description": "Floor near 36"}],
-                  "quote_basis_sections": [{"id": "floor", "lines": [
+                  "line_items": [{"section": "Floor", "quantity": "36", "unit": "m2", "description": "Carpet 36 sqm, full floor"},
+                                 {"section": "Floor", "quantity": 36, "unit": "nos", "description": "36 chairs"},
+                                 {"section": "Floor", "quantity": 36.2, "unit": "sqm", "description": "Floor 36.2 sqm"},
+                                 {"section": "Floor", "quantity": 36.5, "unit": "sqm", "description": "Floor near 36"}],
+                  "quote_basis_sections": [{"id": "floor", "title": "Floor", "lines": [
                       {"id": "floor-1", "quantity": 36, "unit": "sqm", "text": "136 sqm stays"}]}]}
         staff = webapp.booth_dimensions_result(None, None, 93, "staff")
         ai = webapp.booth_dimensions_from_payload({"project": parsed["project"]})
@@ -564,7 +565,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
                          {"id": "floor-1", "quantity": 93, "unit": "sqm", "text": "136 sqm stays"})
         # The note's count is taken later, from the finished draft's basis lines.
         self.assertEqual(rescale, {"ai_area_sqm": 36, "staff_area_sqm": 93, "staff_booth_size": "93 sqm",
-                                   "resized_line_ids": ["floor-1"]})
+                                   "resized_line_ids": ["floor-1"], "unresized_line_ids": []})
         self.assertEqual(parsed["line_items"][0]["quantity"], "36")  # input is never mutated
         # No staff size, a default AI size or a matching AI size: nothing to resize.
         default = webapp.booth_dimensions_from_payload({"project": {}})
@@ -611,6 +612,156 @@ class KnownDetailsDraftTest(unittest.TestCase):
         self.assertEqual(webapp.rescaled_footprint_text("sqm 8m x 9m floor sheet for the 8m x 9m booth", 72, 96, "96 sqm", ", ",
                                                         ("sqm 8m x 9m floor sheet",)),
                          "sqm 8m x 9m floor sheet for the 96 sqm booth")
+
+    def lines_after_apply(self, booth, lines, items=None, rows=None, no_line=(), area=None):
+        """What a booth of 8 m x 9 m in Known details makes of these lines, {id: (section, words)}, each as large as the booth
+        the AI drew: {id: (quantity, words)} and the server's notes, the same after Apply and after a Re-Analyse. A line's row
+        says the same unless `rows` has its own (section, words), and is all the reply gives for the ids in `no_line`. With
+        `area` the AI gave the booth's area alone."""
+        project = {"booth_area_sqm": area} if area else {"booth_width": booth[0], "booth_depth": booth[1]}
+        area, sections, line_items = area or booth[0] * booth[1], {}, []
+        for key, (title, text) in lines.items():
+            item = {"quantity": area, "unit": "sqm", "pricing_keyword": (items or {}).get(key, "")}
+            if key not in no_line:
+                section = sections.setdefault(title, {"id": f"part-{len(sections)}", "title": title, "lines": []})
+                section["lines"].append({"id": key, "tag": "Confirm", "text": text, "confidence_pct": 90, **item})
+            row_section, words = (rows or {}).get(key, (title, text))
+            line_items.append({"source_basis_line_id": key, "section": row_section, "description": words, **item})
+        reply = {"project": {**project, "staff_booth_size": staff_reply(8, 9)},
+                 "quote_basis_sections": list(sections.values()), "line_items": line_items}
+        known_details = "Booth is 8 m x 9 m"
+        offered, _prompt = self.run_draft(self.payload(known_details), copy.deepcopy(reply))
+        # Nothing is said of a size staff have not applied.
+        self.assertFalse([note for note in offered.get("analysis_findings", []) if note["id"].startswith("booth-size-lines")])
+        held = self.applied_payload(known_details, "8m x 9m", "72")
+        held["project"].update(booth_width="8", booth_depth="9")
+        again, _prompt = self.run_draft(held, reply)
+        shown = []
+        for draft in (offered["known_details_size_proposal"]["applied"], again):
+            seen = {line["id"]: (webapp.parse_float_or_none(line["quantity"]), line["text"])
+                    for line in self.basis_lines(draft) if line.get("id") in lines}
+            # The row, which the Excel is made from, says what its line says.
+            self.assertEqual({row["source_basis_line_id"]: row["quantity"] for row in draft["line_items"]},
+                             {key: quantity for key, (quantity, _text) in seen.items()})
+            shown.append((seen, {note["id"]: note["text"] for note in draft.get("analysis_findings", [])
+                                 if note["id"].startswith("booth-size-lines")}))
+        self.assertEqual(*shown)
+        return shown[0]
+
+    def test_apply_resizes_only_lines_that_read_as_the_floor_and_names_the_rest(self):
+        # UAT: two walls of 6 m, 3 m high, are 36 sqm, as the floor of the 6m x 6m booth the AI drew is. Apply billed them at
+        # the new floor's 72 sqm, and its note called them full-floor lines.
+        walls = "[ UAT painted back wall panel ] Two 6 m perimeter wall runs, each 3 m high"
+        lines = {
+            "walls": ("Booth structure", walls), "mixed": ("Floors and walls", walls.replace("back", "side")),
+            "long": ("Floors and walls", "Back wall 12m x 3m high"), "frame": ("Booth structure", "Overhead frame 9m x 4m"),
+            "bare": ("Booth structure", "White laminate panels"), "around": ("Booth structure", "Printed border around the 6m x 6m booth"),
+            "tied": ("Floor finishes", "sqm synthetic printed wall graphic"),
+            # The server reads 36 sqm off this name, so the line cannot take another size (#385).
+            "kit": ("Floor finishes", "[ 36 sqm floor kit ]"),
+            "carpet": ("Floor finishes", "Needle punch carpet, grey"), "tiles": ("Floor finishes", "Loop tiles 500mm x 500mm"),
+            "listed": ("Booth structure", "sqm synthetic carpet tile"), "platform": ("Booth structure", "Raised platform 6m x 6m x 100mm H"),
+        }
+        seen, notes = self.lines_after_apply((6, 6), lines, items={"tied": GRAPHIC, "listed": CARPET})
+        floor = ("carpet", "tiles", "listed", "platform")
+        self.assertEqual({key: quantity for key, (quantity, _text) in seen.items()}, {key: 72 if key in floor else 36 for key in lines})
+        # A line that is left keeps the size its words give: "12m x 3m" read "8m x 9m" after Apply.
+        self.assertEqual((seen["long"][1], seen["frame"][1], seen["platform"][1]),
+                         ("Back wall 12m x 3m high", "Overhead frame 9m x 4m", "Raised platform 8m x 9m x 100mm H"))
+        self.assertEqual(set(notes), {"booth-size-lines-left", "booth-size-lines-resized"})
+        left, resized = notes["booth-size-lines-left"], notes["booth-size-lines-resized"]
+        self.assertTrue(left.startswith("These lines were drafted as large as the booth in the AI analysis (36 sqm) but may not be the whole floor, "
+                                        "so they were not changed to 72 sqm. Check each quantity: "), left)
+        self.assertTrue(resized.startswith("These lines were read as the whole floor and set to the booth's 72 sqm, unless staff had already "
+                                           "changed the quantity. Check that each one is the whole floor: "), resized)
+        for key, (_quantity, text) in seen.items():
+            with self.subTest(line=key):
+                self.assertEqual((f'"{text}"' in left, f'"{text}"' in resized), (key not in floor, key in floor))
+
+    def test_a_booth_side_that_can_be_a_height_does_not_tell_a_floor(self):
+        # The back wall of a 3 m deep booth is as large as its floor where it is 3 m high, and states the same two sides.
+        lines = {"wall": ("Booth structure", "Back wall 6m x 3m high"), "platform": ("Booth structure", "Raised platform 6m x 3m"),
+                 "carpet": ("Floor finishes", "Needle punch carpet 6m x 3m")}
+        seen, notes = self.lines_after_apply((6, 3), lines)
+        self.assertEqual(seen, {"wall": (18, "Back wall 6m x 3m high"), "platform": (18, "Raised platform 6m x 3m"),
+                                "carpet": (72, "Needle punch carpet 8m x 9m")})
+        self.assertIn('"Back wall 6m x 3m high" (Booth structure); "Raised platform 6m x 3m" (Booth structure)', notes["booth-size-lines-left"])
+        self.assertTrue(notes["booth-size-lines-resized"].startswith("This line was read as the whole floor and set to the booth's 72 sqm"))
+
+    def test_a_resized_line_can_still_be_priced_later(self):
+        # The line was judged again by its new words: "3m x 6m, 2 tone" works out 36 sqm, so its row kept 36 beside the line's 18
+        # and lost the server's receipt for "Price to be discussed".
+        text = "Needle punch carpet 6m x 6m, 2 tone"
+        line = {"quantity": 36, "unit": "sqm", "pricing_keyword": ""}
+        reply = {"project": {"booth_width": 6, "booth_depth": 6, "staff_booth_size": staff_reply(3, 6)},
+                 "quote_basis_sections": [{"id": "part", "title": "Flooring", "lines": [
+                     {"id": "floor", "tag": "Confirm", "text": text, "confidence_pct": 90, **line}]}],
+                 "line_items": [{"source_basis_line_id": "floor", "section": "Flooring", "description": text, **line}]}
+        sized, rescale = webapp.staff_footprint_rescale(
+            reply, webapp.booth_dimensions_result(3, 6, None, "staff"), webapp.booth_dimensions_from_payload({"project": reply["project"]}))
+        self.assertEqual([entry["quantity"] for entry in (*self.basis_lines(sized), *sized["line_items"])], [18, 18])
+        self.assertEqual((rescale["resized_line_ids"], rescale["unresized_line_ids"]), (["floor"], []))
+        payload = self.payload("Booth is 3 m x 6 m")
+        payload["quote_session"] = {"session_id": "quote-price-later"}
+        [row] = self.run_draft(payload, reply)[0]["known_details_size_proposal"]["applied"]["line_items"]
+        self.assertEqual(row["quantity"], 18)
+        self.assertRegex(row.get("unmatched_pricing_offer") or "", "^[0-9a-f]{64}$")
+
+    def test_a_line_is_judged_by_the_section_staff_see_it_in(self):
+        # The draft shows a line in its row's section, which can be another than the heading the AI's line stood under.
+        lines = {"wall": ("Flooring", "White wall panel"), "carpet": ("Scope", "Needle punch carpet, grey")}
+        rows = {"wall": ("Walls", "White wall panel"), "carpet": ("Flooring", "Needle punch carpet, grey")}
+        seen, notes = self.lines_after_apply((6, 6), lines, rows=rows)
+        self.assertEqual({key: quantity for key, (quantity, _text) in seen.items()}, {"wall": 36, "carpet": 72})
+        self.assertTrue(notes["booth-size-lines-left"].endswith(' Check its quantity: "White wall panel" (Walls)'), notes)
+        self.assertTrue(notes["booth-size-lines-resized"].endswith(' whole floor: "Needle punch carpet, grey" (Flooring)'), notes)
+
+    def test_the_notes_tell_two_lines_of_the_same_words_apart(self):
+        long = "Laminate finish " + "with a second coat of clear lacquer " * 4
+        lines = {"wall": ("Walls", "Laminate finish"), "floor": ("Flooring", "Laminate finish"), "long": ("Walls", long.strip())}
+        _seen, notes = self.lines_after_apply((6, 6), lines)
+        self.assertTrue(notes["booth-size-lines-resized"].endswith(': "Laminate finish" (Flooring)'), notes)
+        self.assertTrue(notes["booth-size-lines-left"].endswith(
+            f': "Laminate finish" (Walls); "{long[:117].rstrip()}..." (Walls)'), notes)
+
+    def test_each_way_a_line_says_it_is_not_the_floor_or_is(self):
+        """One line for each thing the rule reads: the booth the AI drew, the section, the line's words, and whether it is the floor."""
+        cases = {
+            "a size in mm and a count": ((6, 6), "Flooring", "Wall 6000mm x 3000mm x 2", False),
+            "a count in words": ((6, 6), "Flooring", "Two walls 6m x 3m", False),
+            "the count beside the floor's own area": ((6, 6), "Flooring", "Raised platform 1m x 1m panels, 36 sqm", True),
+            "words after a size that is the booth's, not the line's": ((6, 6), "Graphics", "Border for the 6m x 6m stand", False),
+            "lengths no size can have": ((6, 6), "Flooring", f"Carpet {'9' * 400} m and 3 m", True),
+            "a wall under a heading for both": ((6, 6), "Floors and walls", "Side wall 12m x 3m", False),
+            "only an area from the AI": (36, "Flooring", "Needle punch carpet 6m x 6m", True),
+            "only an area from the AI, and a count": (36, "Flooring", "Two 6 m wall runs, each 3 m high", False),
+        }
+        for name, (booth, section, text, floor) in cases.items():
+            with self.subTest(name):
+                sides = {"booth": None, "area": booth} if isinstance(booth, int) else {"booth": booth}
+                seen, notes = self.lines_after_apply(lines={"line": (section, text)}, **sides)
+                self.assertEqual(seen["line"][0], 72 if floor else 36)
+                self.assertEqual(list(notes), ["booth-size-lines-resized" if floor else "booth-size-lines-left"])
+
+    def test_a_row_the_reply_gives_no_line_is_named_when_it_is_left(self):
+        # The AI may send its rows alone, and the draft builds each line from its row.
+        lines = {"carpet": ("Flooring", "Needle punch carpet, grey"), "paint": ("Walls", "Painted wall")}
+        seen, notes = self.lines_after_apply((6, 6), lines, no_line=lines)
+        self.assertEqual({key: quantity for key, (quantity, _text) in seen.items()}, {"carpet": 72, "paint": 36})
+        self.assertTrue(notes["booth-size-lines-left"].endswith(' Check its quantity: "Painted wall" (Walls)'), notes)
+
+    def test_a_line_only_its_row_calls_the_floor_is_resized_where_its_item_is_refused(self):
+        # The new size is written into the line the draft made, whose own words no longer say that it is the floor.
+        seen, notes = self.lines_after_apply(
+            (6, 6), {"deck": ("Graphics", "Raised deck, charcoal")}, items={"deck": GRAPHIC}, rows={"deck": ("Graphics", "Raised deck 6m x 6m, charcoal")})
+        self.assertEqual(seen["deck"][0], 72)
+        self.assertEqual(list(notes), ["booth-size-lines-resized"])
+
+    def test_a_resized_line_whose_item_the_draft_refused_is_named_once(self):
+        text = "Full floor 6m x 6m synthetic carpet tile on raised deck"
+        seen, notes = self.lines_after_apply((6, 6), {"floor": ("Flooring", text)}, items={"floor": CARPET})
+        self.assertEqual(seen["floor"][0], 72)
+        self.assertEqual(list(notes), ["booth-size-lines-resized"])
 
     def test_a_line_whose_row_alone_is_refused_keeps_its_listed_item(self):
         # The draft writes the listed name in brackets before the AI's words. Joined to them (#446 row 31), it cost the line its item.
@@ -1541,8 +1692,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
             rows.append({**rows[0], "source_basis_line_id": line_id, "description": text, "pricing_keyword": VINYL, "quantity": quantity})
         result, _prompt = self.run_draft(self.payload("Booth is 96 sqm"), reply)
         self.assertNotIn("analysis_findings", result)
-        self.assertEqual([note["line_ids"] for note in result["known_details_size_proposal"]["applied"].get("analysis_findings", [])],
-                         [["floor", "other"]])
+        findings = result["known_details_size_proposal"]["applied"]["analysis_findings"]
+        self.assertEqual([note["line_ids"] for note in findings if "line_ids" in note], [["floor", "other"]])
 
     def test_a_refused_line_without_a_row_is_listed_once(self):
         # Row 25: the draft gives such a line a row of its own, and listed it twice because that row did not say whose it was.
