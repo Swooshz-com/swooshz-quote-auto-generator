@@ -39,19 +39,20 @@ class StaffLinesReachExcelTest(unittest.TestCase):
             self.workbook = path.read_bytes()
         return done
 
-    def answered(self, lines, request, tag="Confirm", rows=(), known=None, staff_size=None):
+    def answered(self, lines, request, tag="Confirm", rows=(), known=None, staff_size=None, items=(), no_row=()):
         """The request after a canned AI reply of these lines (id: words, quantity, unit), each with a row that says the
-        same, or the words `rows` has for its id. `known` is Known details, and `staff_size` the size the AI read in it."""
-        lines, rows = {**lines, "platform": PLATFORM}, dict(rows)
+        same, or the words `rows` has for its id. `known` is Known details, and `staff_size` the size the AI read in it. `items`
+        has a line's price list item, and the reply gives the ids in `no_row` a line and no row."""
+        lines, rows, items = {**lines, "platform": PLATFORM}, dict(rows), dict(items)
         body = {
             "project": {"booth_width": 6, "booth_depth": 6, "staff_booth_size": staff_size}, "analysis_findings": [],
             "quote_basis_sections": [{"id": "graphics", "title": "Graphics", "lines": [
                 {"id": line_id, "tag": tag, "text": text, "confidence_pct": 90, "quantity": quantity, "unit": unit,
-                 "pricing_keyword": None} for line_id, (text, quantity, unit) in lines.items()]}],
+                 "pricing_keyword": items.get(line_id)} for line_id, (text, quantity, unit) in lines.items()]}],
             "line_items": [
                 {"source_basis_line_id": line_id, "section": "Graphics", "description": rows.get(line_id, text), "quantity": quantity,
-                 "unit": unit, "pricing_keyword": "", "price_mode": "Priced", "display_price": None}
-                for line_id, (text, quantity, unit) in lines.items()],
+                 "unit": unit, "pricing_keyword": items.get(line_id, ""), "price_mode": "Priced", "display_price": None}
+                for line_id, (text, quantity, unit) in lines.items() if line_id not in no_row],
         }
 
         def answer(request):
@@ -173,6 +174,16 @@ class StaffLinesReachExcelTest(unittest.TestCase):
         rows = self.estimate(self.BOOTH_LINES, **self.BOOTH_GIVEN)
         self.assertEqual({line_id: row["quantity"] for line_id, row in rows.items()}, dict.fromkeys((*self.BOOTH_LINES, "platform"), 36))
         self.assertEqual(self.generated, dict.fromkeys(rows, "36 sqm"))
+
+    def test_an_api_quotes_draft_prices_a_listed_line_the_ai_gave_no_row(self):
+        # #385 row 37 changed how the draft reads a line with no row: in an API quote it reads as the same line with one.
+        for no_row in ((), ("floor",)):
+            with self.subTest(no_row=no_row):
+                record = self.answered({"floor": ("Workspace printed graphics", 72, "sqm")}, self.world.straight(),
+                                       items={"floor": "workspace-row"}, no_row=no_row)
+                [row] = [row for row in record.json("basis_json")["line_items"] if row["source_basis_line_id"] == "floor"]
+                self.assertEqual((row["quantity"], row["unit"], row["status"], row["effective_unit_price"], row["pricing_basis_amount"]),
+                                 (72, "sqm", "matched", 20, 1440))
 
     def test_a_small_item_with_a_size_or_an_image_of_the_floor_is_never_taken_for_the_booth(self):
         # #446 M1: "600mmW" was read as a size and a side on every line, and the 3 of "3D" as the booth's size.

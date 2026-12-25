@@ -409,7 +409,11 @@ class AppliedSizeKeepsWhatTheServerReadsTest(unittest.TestCase):
                             # the line's quantity.
                             expected["text"] = re.sub(r"(?<![\d.])6m? x 6m?\b", size["project"]["booth_size"], expected["text"])
                             expected["text"] = re.sub(rf"(^|^system structure - ){size['area']:g} sqm ", r"\1", expected["text"])
-                    if line["quantity"] == 36:
+                    if line["quantity"] == 36 and line["pricing_keyword"] == "min-sqm":
+                        # The booth went past the 36 sqm in this item's name: staff choose its price again (#385 row 38).
+                        expected.update(item=None, status="unmatched", price=None, variant="none", text="sqm carpet (min 36 sqm)")
+                        after["text"] = expected["text"] if expected["text"] in after["text"] else after["text"]
+                    elif line["quantity"] == 36:
                         # Words of a resized row follow its size, as before; its catalogue reference stays.
                         for value in (after, expected):
                             value["text"] = value["text"].partition("]")[0] if line["pricing_keyword"] else value["text"].replace(
