@@ -15671,8 +15671,9 @@ function knownDetailsSizeProposalHtml() {
 
 // Apply merges the applied draft into the current basis (G2 round 3 B1/B2). The applied draft differs
 // from the analysis only where the Known details size changes it (resized area lines, size notes), so
-// those differences go in; staff ticks and edits stay, and lines staff or standard service rows added
-// are kept. A line the applied draft no longer has is a note about the old size and is removed.
+// those differences go in; staff edits stay, and so do lines staff or standard service rows added. A tick
+// stays unless Apply changed that line's quantity: staff tick it once more at its new quantity (#385).
+// A line the applied draft no longer has is a note about the old size and is removed.
 function knownDetailsLineKey(sectionId, line = {}) {
   const id = String(line?.id || "").trim();
   return id ? `id:${id}` : `note:${sectionId}:${String(line?.text || "")}`;
@@ -15693,15 +15694,43 @@ function knownDetailsEntriesByKey(entries, keyOf) {
   return byKey;
 }
 
+// A saved quote comes back with its fields in another order, and Confirm writes 36 as "36" and an empty field as "":
+// none of these is a change staff made.
+function knownDetailsSameValue(left, right) {
+  const said = (value) => (Array.isArray(value) ? value.map(said) : isPlainObject(value)
+    ? Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, said(entry)]).filter(([, entry]) => entry !== ""))
+    : value === null || value === undefined ? "" : typeof value === "number" ? String(value) : value);
+  return basisChatAuthorityStrictEqual(said(left), said(right));
+}
+
 // Field by field: a field staff left as analysed takes the applied value; a field they changed stays.
 function knownDetailsMergedFields(current = {}, base = {}, applied = {}) {
   const merged = { ...current };
   new Set([...Object.keys(base), ...Object.keys(applied)]).forEach((field) => {
-    if (JSON.stringify(current[field]) !== JSON.stringify(base[field])) return;
+    if (!knownDetailsSameValue(current[field], base[field])) return;
     if (applied[field] === undefined) delete merged[field];
     else merged[field] = applied[field];
   });
   return merged;
+}
+
+// Whether a line's quantity is one staff gave it. The analysis writes it as text and Re's quantity box as a number, so
+// that is also where staff typed the analysed quantity again.
+function knownDetailsQuantityIsStaffs(line, before) {
+  return typeof line.quantity !== typeof before.quantity || !knownDetailsSameValue(line.quantity, before.quantity);
+}
+
+function knownDetailsMergedLine(line, before, after) {
+  const staffs = knownDetailsQuantityIsStaffs(line, before);
+  // The applied draft took the item off for the new size, and this line stays at the size staff gave it.
+  if (staffs && before.pricing_keyword && !after.pricing_keyword) return line;
+  const merged = { ...knownDetailsMergedFields(line, before, after), ...(staffs ? { quantity: line.quantity } : {}) };
+  if (!basisLineAllowsOutput(line) || knownDetailsSameValue(merged.quantity, line.quantity)) return merged;
+  // Ticked at the old quantity: open again, as the applied draft has it or, with an item staff chose, as an open line.
+  const { custom_confirmed, ...open } = merged;
+  if (!knownDetailsSameValue(line.pricing_keyword, before.pricing_keyword)) return { ...open, tag: open.custom_pricing ? "Custom" : "Confirm" };
+  const { custom_pricing, ...rest } = open;
+  return { ...rest, tag: after.tag, ...(after.custom_pricing ? { custom_pricing: true } : {}) };
 }
 
 function knownDetailsMergedSections(currentSections = [], baseSections = [], appliedSections = []) {
@@ -15719,7 +15748,7 @@ function knownDetailsMergedSections(currentSections = [], baseSections = [], app
       if (!before) return [line];
       const after = applied.get(key);
       if (after === undefined) return [];
-      return after ? [knownDetailsMergedFields(line, before.line, after.line)] : [line];
+      return after ? [knownDetailsMergedLine(line, before.line, after.line)] : [line];
     }),
   }));
   // New applied lines (the resize note) go after the line that precedes them in the applied draft.
@@ -15743,7 +15772,24 @@ function knownDetailsMergedSections(currentSections = [], baseSections = [], app
   return sections.filter((section) => (section.lines || []).length);
 }
 
-function knownDetailsMergedRows(currentRows = [], baseRows = [], appliedRows = []) {
+// A price-later receipt is for one size: the row takes the applied draft's, also where staff took up the old one. An open
+// line gets it at its next tick. A price staff typed, and Included, stay whatever Apply changed in the row's words or item.
+function knownDetailsMergedRow(row, before, after, lineIsOpen) {
+  const merged = knownDetailsMergedFields(row, before, after);
+  const offer = before.unmatched_pricing_offer;
+  if (offer && after.unmatched_pricing_offer && [row.unmatched_pricing_offer, row.deferred_pricing].includes(offer)) {
+    merged.unmatched_pricing_offer = after.unmatched_pricing_offer;
+    if (row.deferred_pricing) merged.deferred_pricing = after.unmatched_pricing_offer;
+  }
+  if (lineIsOpen) delete merged.deferred_pricing;
+  const typed = typedPriceAuthority(heldPriceAuthority(row), merged, {
+    unitChanged: canonicalPricingAuthorityUnit(merged.unit || "") !== canonicalPricingAuthorityUnit(row.unit || "") });
+  return normalizeLineItem(typed ? { ...merged, pricing_authority: typed } : merged);
+}
+
+// Each row follows its line in linesBefore and linesAfter, { line id: the line }: where the line keeps the quantity staff
+// gave it, the row keeps its own quantity and price.
+function knownDetailsMergedRows(currentRows = [], baseRows = [], appliedRows = [], linesBefore = new Map(), linesAfter = new Map()) {
   const base = knownDetailsEntriesByKey(baseRows, knownDetailsRowKey);
   const applied = knownDetailsEntriesByKey(appliedRows, knownDetailsRowKey);
   const kept = new Set();
@@ -15753,11 +15799,16 @@ function knownDetailsMergedRows(currentRows = [], baseRows = [], appliedRows = [
     const before = base.get(key);
     if (!before) return [row];
     const after = applied.get(key);
-    if (after === undefined) return JSON.stringify(row) === JSON.stringify(before) ? [] : [row];
-    return after ? [{
-      ...normalizeLineItem(knownDetailsMergedFields(row, before, after)),
+    if (after === undefined) return knownDetailsSameValue(row, before) ? [] : [row];
+    if (!after) return [row];
+    const [lineBefore, lineAfter] = [linesBefore, linesAfter].map((lines) => lines.get(row.source_basis_line_id));
+    if (lineBefore && lineAfter && lineBefore.quantity === lineAfter.quantity && !knownDetailsSameValue(before.quantity, after.quantity)) {
+      return [revisedQuoteRowForApply(row, lineBefore, lineAfter)];
+    }
+    return [{
+      ...knownDetailsMergedRow(row, before, after, Boolean(lineBefore && lineAfter) && basisLineAllowsOutput(lineBefore) && !basisLineAllowsOutput(lineAfter)),
       ...(row.reincluded_catalog_selection ? { reincluded_catalog_selection: row.reincluded_catalog_selection } : {}),
-    }] : [row];
+    }];
   });
   appliedRows.forEach((row) => {
     const key = knownDetailsRowKey(row);
@@ -15799,9 +15850,10 @@ function applyKnownDetailsSize(proposal) {
   const baseRows = snapshot && Array.isArray(snapshot.line_items) ? snapshot.line_items : state.lineItems;
   const sections = canonicalQuoteBasisSections(knownDetailsCountedResizeNote(
     knownDetailsMergedSections(state.quoteBasisSections, baseSections, appliedSections), state.quoteBasisSections, proposal.resized_lines));
+  const linesById = (list) => new Map(list.flatMap((section) => section.lines || []).filter((line) => line.id).map((line) => [line.id, line]));
+  state.lineItems = knownDetailsMergedRows(state.lineItems, baseRows, appliedRows, linesById(state.quoteBasisSections), linesById(sections));
   state.quoteBasisSections = sections;
   state.quoteBasis = { ...state.quoteBasis, ...quoteBasisFromSections(sections) };
-  state.lineItems = knownDetailsMergedRows(state.lineItems, baseRows, appliedRows);
   applyStandardServiceRows(standardDecisions, onScreen);
   state.boothDimensions = normalizeBoothDimensions(applied.project);
   state.analysisFindings = applied.analysis_findings || [];
@@ -20948,11 +21000,16 @@ async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSes
 // Price-later receipts are signed for their own quote, and only an analysis offers a line to price later. So a copy
 // sends its source's receipts as evidence, with the analysis' rows and lines they were given for, and the server
 // answers with the copy's own offer for each one it can prove ({ source receipt: copy's receipt }).
-function copiedPricingOffersRequest(snapshot, sourceSessionId) {
-  const rows = (Array.isArray(snapshot?.line_items) ? snapshot.line_items : [])
-    .filter((row) => row?.unmatched_pricing_offer || row?.deferred_pricing);
-  return rows.length
-    ? { copied_pricing_offers: { session_id: sourceSessionId, quote_basis_sections: snapshot.quote_basis_sections, line_items: rows } }
+// An open size card holds the same lines at another size: a receipt is for one size, so the rows it resized are sent too.
+function copiedPricingOffersRequest(snapshot, sourceSessionId, sizeCard) {
+  const receipt = (row) => row?.unmatched_pricing_offer || row?.deferred_pricing;
+  const offered = (draft) => (Array.isArray(draft?.line_items) ? draft.line_items : []).filter(receipt);
+  const rows = offered(snapshot);
+  const sent = new Set(rows.map(receipt));
+  const resized = offered(sizeCard).filter((row) => !sent.has(receipt(row)));
+  return rows.length || resized.length
+    ? { copied_pricing_offers: { session_id: sourceSessionId, quote_basis_sections: snapshot?.quote_basis_sections || [], line_items: rows,
+      ...(resized.length ? { size_card: { quote_basis_sections: sizeCard.quote_basis_sections, line_items: resized } } : {}) } }
     : {};
 }
 
@@ -21145,7 +21202,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   // The server keeps each row as sent, in order (keep_rows_as_sent): a copy's rows are never rebuilt from or dropped
   // against Quote Basis, which once lost a row of a re-analysed quote and every copy's Output wording (#445).
   const normalizePayload = { ...buildLineItemNormalizePayload(), keep_rows_as_sent: true,
-    ...copiedPricingOffersRequest(source.originalAnalysisSnapshot, sourceSessionId) };
+    ...copiedPricingOffersRequest(source.originalAnalysisSnapshot, sourceSessionId, source.knownDetailsSize?.proposal?.applied) };
   // A refusal never saves the copy on its own (persistSession).
   const normalized = await postJson("/api/line-items/normalize", normalizePayload, { persistSession: false });
   if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
