@@ -433,8 +433,12 @@ jobs:
           retention-days: 30
 
   validate-rehearsal:
-    name: "Validate app: rehearsal check"
+    name: "Validate app: rehearsal check (${{ matrix.shard }}/2)"
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     needs:
       - secret-scan
       - dependency-audit
@@ -541,7 +545,7 @@ jobs:
 
       - name: Run redeploy rehearsal check against a local synthetic server
         if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
-        run: npm run playwright:rehearsal-check
+        run: npm run playwright:rehearsal-check -- --shard ${{ matrix.shard }} --of 2
 
   validate:
     name: Validate app
