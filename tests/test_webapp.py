@@ -13704,7 +13704,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertIn("generic 'please confirm' placeholders", prompt)
         self.assertIn("Every basis line must name the observed", prompt)
         self.assertIn("do not include blocking_clarification_questions in first-pass analysis", prompt)
-        self.assertIn("so the app can show an analysis failure", prompt)
+        self.assertIn("When booth_shown is false, return empty quote_basis_sections and line_items.", prompt)
         self.assertIn("user_feedback", prompt)
         self.assertIn("change the quoted green carpet line to red", prompt)
         self.assertIn("Apply the revision directly", prompt)
