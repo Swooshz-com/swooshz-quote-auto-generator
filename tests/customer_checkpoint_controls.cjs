@@ -179,7 +179,7 @@ function showBlockedBasisAction() {}
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; these controls keep the plain dialog.
 const quoteSaveConflict = {held() {return false;}, report() {return false;}, offerChoices() {return false;}, noteSize() {}};
 // A refused save (#209 row 30) is covered by the rendered saved-changes test.
-const refusedQuoteSave = {hold() {}, refused() {}, clear() {}, noteFiles() {}};
+const refusedQuoteSave = {hold() {}, refused() {}, clear() {}, noteFiles() {}, say() {}};
 // So is a message that waits for another box (#209 row 52).
 function otherBoxIsOpen() {return false;}
 function queueActionButtonFocus(button) {button?.focus?.();}

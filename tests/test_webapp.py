@@ -30493,7 +30493,7 @@ const normalizedContentFingerprint = (value) => String(value || "");
 const quoteSessionDraftStateCanSave = () => true;
 const referenceFileHasPayload = (file) => Boolean(file?.data_url);
 const draftFileContents = new (eval("(" + source.slice(source.indexOf("class DraftFileContents {"), source.indexOf("\n}\n", source.indexOf("class DraftFileContents {")) + 2) + ")"))();
-const saveSessionState = () => {};
+const saveSessionState = () => {}, refusedQuoteSave = { say() {} };
 const currentQuoteSessionDraftState = () => ({
   version: draftVersion,
   savedAt: `time-${draftVersion}`,

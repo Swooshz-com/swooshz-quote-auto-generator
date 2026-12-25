@@ -1451,6 +1451,171 @@ try {
       && out.well.said.startsWith("Saved as a new quote: ") && same(out.copy, original), out);
   }));
 
+  stepGroup = "words";
+  // The message about files says that everything else is saved, so it is never on screen while another change is not.
+  // Every message staff see, in turn; "" when it closes.
+  const watchWords = (page) => page.evaluate(() => {
+    window.wordsSeen = [];
+    const note = () => {
+      const now = elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingTitle.textContent.trim() + ": " + elements.excelGeneratingMessage.textContent.trim();
+      if (now !== (window.wordsSeen.at(-1) || "")) window.wordsSeen.push(now);
+    };
+    new MutationObserver(note).observe(elements.excelGeneratingModal, { attributes: true, subtree: true, childList: true, characterData: true });
+  });
+  const wordsSeen = async (page) => (await page.evaluate(() => window.wordsSeen.filter(Boolean)))
+    .map((words) => (words.startsWith(FILES_MAY_NOT_BE_SAVED) ? "files" : words.startsWith("Quote not saved: Quote could not be saved.") ? "refused" : words));
+  // How the server takes this page's whole-quote saves: "accept", "refuse", or a promise to wait for and then refuse.
+  const saves = async (page) => {
+    const taken = { answer: "accept", count: 0 };
+    await page.route("**/api/quote-sessions", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const { answer } = taken;
+      taken.count += 1;
+      if (answer === "accept") return route.fallback();
+      if (answer !== "refuse") await answer;
+      return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Synthetic server error."] }) }).catch(() => {});
+    });
+    return taken;
+  };
+  const closeBox = async (page) => { await page.keyboard.press("Escape"); await page.waitForTimeout(400); };
+  const signatoryIsSaved = async (page, name) => JSON.stringify((await serverQuote(page)).draft_state).includes(name);
+
+  // A new logo is held back, and staff open the box for a profile's name before the message comes. The name they typed
+  // just before is then refused: while that box is open, or on its way as they close it. They read that refusal only.
+  // The files message comes once the rest is saved, and once.
+  for (const [name, late] of [["aRefusedSaveIsNotCalledSaved", false], ["aSaveOnItsWayIsNotCalledSaved", true]]) {
+    await scenarioStep(name, () => inBrowser(async (page) => {
+      await refreshWithoutFiles(page, { lost: allLost });
+      const out = result[name] = {};
+      await stepTab(page, "quote_company");
+      await watchWords(page);
+      const server = await saves(page);
+      let refuse = null;
+      let accept = null;
+      // The logo's own save is still on its way as staff go on.
+      await page.route("**/api/quote-sessions", async (route) => {
+        if (route.request().method() === "POST" && !accept) await new Promise((resolve) => { accept = resolve; });
+        await route.fallback();
+      });
+      await page.locator("#headerLogoInput").setInputFiles(await picture(page, "new-logo", 99, 200, 80));
+      while (!accept) await page.waitForTimeout(50);
+      await page.locator("#companySignatoryEditor").fill("Synthetic Signatory two");
+      await page.locator("#savePresetButton").click();
+      await page.locator("#profileNameInput").waitFor({ state: "visible", timeout: 5000 });
+      accept();
+      while (server.count < 1) await page.waitForTimeout(20);
+      server.answer = late ? new Promise((resolve) => { refuse = resolve; }) : "refuse";
+      while (server.count < 2) await page.waitForTimeout(50);
+      if (!late) await idle(page);
+      await closeBox(page);
+      out.asTheBoxCloses = await wordsSeen(page);
+      refuse?.();
+      await idle(page);
+      await page.waitForTimeout(400);
+      await closeBox(page);
+      out.refused = await wordsSeen(page);
+      out.savedMeanwhile = await signatoryIsSaved(page, "Synthetic Signatory two");
+      server.answer = "accept";
+      await page.locator("#companySignatoryEditor").fill("Synthetic Signatory three");
+      await idle(page);
+      await page.waitForTimeout(400);
+      out.afterTheRest = await wordsSeen(page);
+      out.saved = await signatoryIsSaved(page, "Synthetic Signatory three");
+      await closeBox(page);
+      await page.locator("#companySignatoryEditor").fill("Synthetic Signatory four");
+      await idle(page);
+      out.atTheEnd = await wordsSeen(page);
+      out.server = await serverFiles(page);
+      check(name, same(out.asTheBoxCloses, late ? [] : ["refused"]) && same(out.refused, ["refused"]) && !out.savedMeanwhile
+        && JSON.stringify(out.afterTheRest) === JSON.stringify(["refused", "files"]) && out.saved && out.atTheEnd.length === 2 && same(out.server, original), out);
+    }));
+  }
+
+  // Back to Dashboard found the files not saved, but another box was open. Words typed after that are refused: the files
+  // message Back left waits until they are saved too.
+  await scenarioStep("whatBackSaysWaitsForARefusedSave", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost });
+    const out = result.whatBackSays = {};
+    await addFile(page, "new-render", 41);
+    await stepTab(page, "customer");
+    await closeFilesNotice(page);
+    await watchWords(page);
+    const server = await saves(page);
+    await page.evaluate(() => { elements.backToDashboardButton.click(); state.profileNameMode = "save"; renderProfileNameModal(); });
+    await page.waitForFunction(() => elements.dashboardLoadingModal.hidden && !appIsBusy(), null, { timeout: 40000 });
+    server.answer = "refuse";
+    await page.locator("#projectTitleEditor").fill("Synthetic words refused");
+    await idle(page);
+    for (let close = 0; close < 3; close += 1) await closeBox(page);
+    out.refused = await wordsSeen(page);
+    server.answer = "accept";
+    await page.locator("#projectTitleEditor").fill("Synthetic words saved");
+    await idle(page);
+    await page.waitForTimeout(400);
+    out.afterTheRest = await wordsSeen(page);
+    out.title = (await serverQuote(page)).customer_summary.project_name;
+    check("whatBackSaysWaitsForARefusedSave", same(out.refused, ["refused"]) && JSON.stringify(out.afterTheRest) === JSON.stringify(["refused", "files"])
+      && out.title === "Synthetic words saved", out);
+  }));
+
+  // A new logo waits for the server's files, and staff then only tick lines, which are saved on their own. They are told
+  // as after any other save, when the read of the files ends without an answer, and once. The limits are shortened here.
+  await scenarioStep("aHeldBackLogoIsSaidWhenStaffOnlyTick", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost, reads: 1 });
+    await page.evaluate(() => { Object.assign(draftFileContents, { readLimitMs: 9000, saveWaitMs: 300 }); });
+    await page.route(oneQuote, (route) => (route.request().method() === "GET" ? undefined : route.fallback()));
+    const out = result.onlyTicks = { sent: [] };
+    await setLogo(page, "new-logo", 99);
+    await watchWords(page);
+    page.on("request", (request) => { if (request.method() === "POST" && request.url().includes("/api/quote-sessions")) out.sent.push(new URL(request.url()).pathname.split("/").at(-1)); });
+    await openTab(page, "basis");
+    await run.tag(page, line.id, "Exclude");
+    await idle(page);
+    out.reading = await page.evaluate(() => Boolean(draftFileContents.reading));
+    out.tickSaved = [...out.sent];
+    await page.waitForFunction(() => !draftFileContents.reading, null, { timeout: 30000 });
+    await page.waitForTimeout(400);
+    out.atTheReadsEnd = await wordsSeen(page);
+    await closeFilesNotice(page);
+    for (const tag of ["Include", "Exclude"]) { await run.tag(page, line.id, tag); await idle(page); }
+    out.atTheEnd = await wordsSeen(page);
+    out.server = await serverFiles(page);
+    check("aHeldBackLogoIsSaidWhenStaffOnlyTick", out.reading && out.tickSaved.at(-1) === "line-decisions" && same(out.atTheReadsEnd, ["files"])
+      && same(out.atTheEnd, ["files"]) && same(out.server, original), out);
+  }));
+
+  // Staff confirm the quote while the read of the files runs: they are told at its end, as after any other save. An amount
+  // typed in Output and not entered yet is not saved either: the message waits until staff enter it or press Escape. The
+  // limits are shortened here.
+  await scenarioStep("anAmountStillTypedIsNotCalledSaved", () => inBrowser(async (page) => {
+    // Its own quote, analysed with the file it has, so it can be confirmed.
+    await run.buildToBasis(page, { knownDetails: "Synthetic quote" });
+    await run.tickOpenLines(page);
+    await idle(page);
+    const own = await page.evaluate(() => ({ id: state.quoteSessionId, file: state.images[0].name }));
+    await toDashboard(page);
+    await refreshWithoutFiles(page, { lost: [own.file], reads: 1, id: own.id });
+    await page.route("**/api/quote-sessions/" + own.id, (route) => (route.request().method() === "GET" ? undefined : route.fallback()));
+    const out = result.stillTyped = {};
+    await page.evaluate(() => { Object.assign(draftFileContents, { readLimitMs: 12000, saveWaitMs: 300 }); });
+    await setLogo(page, "new-logo", 99);
+    await openTab(page, "basis");
+    await run.confirm(page);
+    await page.waitForFunction(() => state.basisConfirmed && state.activeSidePanel === "output", null, { timeout: 60000 });
+    await idle(page);
+    await watchWords(page);
+    await page.locator('#pricingMatchesBody [data-output-edit-field="quantity"]').first().click();
+    await page.locator("[data-output-editor-field]").first().fill("7");
+    out.reading = await page.evaluate(() => Boolean(draftFileContents.reading));
+    await page.waitForFunction(() => !draftFileContents.reading, null, { timeout: 30000 });
+    await page.waitForTimeout(400);
+    out.whileTyping = await wordsSeen(page);
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(400);
+    out.afterEscape = await wordsSeen(page);
+    check("anAmountStillTypedIsNotCalledSaved", out.reading && same(out.whileTyping, []) && same(out.afterEscape, ["files"]), out);
+  }));
+
   stepGroup = "logout";
   // Logout is one more way off the quote (#209 row 11): a file change the server lacks is saved first, or asked about.
   const LAST_CHANGES = "Your last changes to this quote are not saved and will be lost.";

@@ -208,6 +208,11 @@ class TabRecoveryRowsTest(unittest.TestCase):
         self.assertEqual(result["asked"], {"early": 1, "afterAMinute": 2})
         # Staff who only go on changing the quote get the file list saved within a minute or so of the server being well.
         self.assertTrue(all(seconds <= 60 for seconds in result["savedAfter"].values()), result["savedAfter"])
+        # The first answer counts for what waits on either read, so nothing waits on with the files already here.
+        for wait in ("copy", "save"):
+            with self.subTest(wait):
+                self.assertEqual({key: result["eitherRead"][wait][key] for key in ("seconds", "reads", "held", "told")},
+                                 {"seconds": 2, "reads": 2, "held": False, "told": []})
         # #209 row 34: the page can say that the change is not saved once the read ends without an answer.
         self.assertEqual(result["told"], {"unanswered": [60], "late": [], "lateHeld": False})
 

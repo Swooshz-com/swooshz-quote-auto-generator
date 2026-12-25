@@ -262,7 +262,7 @@ const cases = {
         const currentGenerationContext = () => ({ session_id: state.quoteSessionId, run_id: "" });
         const validPricingLedgerReceipt = () => true, unchangedDraftLedgerMatches = () => true;
         const ensureClientQuoteSessionId = () => state.quoteSessionId;
-        const refuseQuoteSessionSave = () => null, refusedQuoteSave = { clear() {}, noteFiles() {} }, quoteSavePace = new (${quoteSavePaceSource})();
+        const refuseQuoteSessionSave = () => null, refusedQuoteSave = { clear() {}, noteFiles() {}, say() {} }, quoteSavePace = new (${quoteSavePaceSource})();
         const quoteBasisIsTooLong = () => false, quoteSaveConflict = {};
         const currentQuoteSessionDraftState = () => ({ title: state.title, images: state.images.map((image) => image.session_file_key), logo: state.headerLogo?.session_file_key || "", ...state.rows });
         const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url).map((entry) => ({ ...entry }));
@@ -599,6 +599,19 @@ const cases = {
       const from = seconds;
       while (busy.contents.holdsBackList() && seconds < 1200) { await save(); seconds += 20; }
       results.savedAfter[away] = seconds - from;
+    }
+    // The first read answers while something waits beside the second one, which never does: how long that then takes.
+    results.eitherRead = {};
+    for (const [name, call] of [["copy", "loadFromServer"], ["save", "loadBeforeSave"]]) {
+      const both = page();
+      both.contents.slowReads = { sessionId: id, count: 3 };
+      await both.timed(() => both.contents.loadBeforeSave());
+      const answerFirst = both.server.answer;
+      await both.pass(60);
+      const waited = both.timed(() => both.contents[call]());
+      await both.pass(2);
+      answerFirst();
+      results.eitherRead[name] = { ...await waited, reads: both.server.reads.length, held: both.contents.holdsBackList(), told: both.server.told };
     }
     // Staff are told when the read of a save that went on without its files ends with no answer, and not when it is answered late.
     const unanswered = page();

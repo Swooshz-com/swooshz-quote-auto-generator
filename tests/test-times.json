@@ -227,6 +227,7 @@
   "tests/test_saved_file_list_browser.py": 165.9,
   "tests/test_saved_file_list_leaving_browser.py": 182.5,
   "tests/test_saved_file_list_logout_browser.py": 26.5,
+  "tests/test_saved_file_list_words_browser.py": 60.0,
   "tests/test_score_quote_engine.py": 78.0,
   "tests/test_sensitive_fixture_scan.py": 0.1,
   "tests/test_service_unsure_lines.py": 18.6,

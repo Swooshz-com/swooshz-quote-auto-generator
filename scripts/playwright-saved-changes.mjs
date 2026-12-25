@@ -456,9 +456,9 @@ async function boxes() {
   await nameBox();
   await page.evaluate(() => {
     showQuoteNotSavedModal("Synthetic refusal.");
-    showQuoteNotSavedModal("Synthetic message one.", "Quote not saved", () => true);
-    showQuoteNotSavedModal("Synthetic message that ends.", "Quote not saved", () => !window.syntheticEnd);
-    showQuoteNotSavedModal("Synthetic message one.", "Quote not saved", () => true);
+    showQuoteNotSavedModal("Synthetic message one.", "Quote not saved", { isTrue: () => true });
+    showQuoteNotSavedModal("Synthetic message that ends.", "Quote not saved", { isTrue: () => !window.syntheticEnd });
+    showQuoteNotSavedModal("Synthetic message one.", "Quote not saved", { isTrue: () => true });
     window.syntheticEnd = true;
     quoteSavePace.times = [];
     keepQuoteChange({ delay: 0 });
