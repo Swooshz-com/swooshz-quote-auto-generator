@@ -24,7 +24,7 @@ function replaceOnce(before, after) {
 const local = (file) => JSON.stringify(pathToFileURL(path.join(root, 'scripts', file)).href);
 replaceOnce('const sourceRoot = fileURLToPath(new URL("..", import.meta.url));', 'const sourceRoot = process.cwd();');
 replaceOnce('import { signIn } from "./internal-password-browser-test.mjs";', `import { signIn } from ${local('internal-password-browser-test.mjs')};
-import { CLICK_COUNT_BUDGET, groupActions, installClickProbe, judgeClickCounts, judgeQuoteSizes, lineButton, linesIn, measureClicks, measureQuoteSizes, probeOpenQuote, quoteClickBudget, quoteSavePost } from ${local('lib/basis-click-probe.mjs')};`);
+import { CLICK_COUNT_BUDGET, PRICE_CHECKS, blockButton, groupActions, installClickProbe, judgeClickCounts, judgeQuoteSizes, lineButton, linesIn, measureClicks, measureQuoteSizes, probeOpenQuote, quoteClickBudget, quoteSavePost } from ${local('lib/basis-click-probe.mjs')};`);
 replaceOnce('import { SyntheticBrowserBoundary, freshBrowserRun } from "./synthetic-browser-boundary.mjs";',
   `import { SyntheticBrowserBoundary, freshBrowserRun } from ${local('synthetic-browser-boundary.mjs')};`);
 // Real-shaped fillers: lines with a possible catalogue match (Review), bespoke lines with no catalogue
@@ -136,13 +136,19 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
       state.analysisFindings = Array.from({ length: 200 }, (_, index) => ({ text: "Synthetic finding " + (index + 1) + ": " + "the rear wall, the counter and the ceiling feature were read from the booth render. ".repeat(2), confidence_pct: 80 }));
       return await ensureQuoteSession({ quoteGenerated: false, synchronizeDraft: true }) === id;
     }, sessionId), "the grown quote was not saved");
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 60000 });
-    await page.evaluate(() => showDashboard());
-    await page.locator('#dashboardSessionsList [data-quote-session-id="' + sessionId + '"]').waitFor({ state: "attached", timeout: 30000 });
-    assert(await page.evaluate((id) => modifyDashboardQuote(id), sessionId) === true, "the quote did not reopen");
-    await page.locator("#quoteBasisButton").click();
-    await page.locator("#basisReviewSurface li[data-basis-key]").first().waitFor({ state: "visible", timeout: 30000 });
+    const freshPage = async () => {
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 60000 });
+    };
+    const openQuoteBasis = async () => {
+      await page.evaluate(() => showDashboard());
+      await page.locator('#dashboardSessionsList [data-quote-session-id="' + sessionId + '"]').waitFor({ state: "attached", timeout: 30000 });
+      assert(await page.evaluate((id) => modifyDashboardQuote(id), sessionId) === true, "the quote did not reopen");
+      await page.locator("#quoteBasisButton").click();
+      await page.locator("#basisReviewSurface li[data-basis-key]").first().waitFor({ state: "visible", timeout: 30000 });
+    };
+    await freshPage();
+    await openQuoteBasis();
     const reopened = result.clickBudget.reopened = {};
     // This synthetic quote's draft is 224,430 characters; a constant, so the app under test cannot raise it.
     const draftLimit = 240000;
@@ -153,7 +159,7 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     // 6. A click on a line already in that state changes and writes nothing, and the probe says so.
     const faultLine = (await linesIn(page, "Unmatched"))[0];
     assert(faultLine, "the reopened quote has no Unmatched line for the fault checks");
-    const clickOnce = (exclude, budget, caught) => measureClicks(page, { group: "Unmatched", action: "fault", clicks: [() => lineButton(page, faultLine, exclude)], quotePosts,
+    const clickOnce = (exclude, budget, caught, line = faultLine) => measureClicks(page, { group: "Unmatched", action: "fault", clicks: [() => lineButton(page, line, exclude)], quotePosts,
       judge: (sample, posts) => judgeClickCounts(sample, posts, budget, (ok, message) => { if (!ok) caught.push(message); }) });
     const idleCaught = [];
     const idle = [await clickOnce(true, reopenedProbe.budget, idleCaught), await clickOnce(true, reopenedProbe.budget, idleCaught)];
@@ -185,8 +191,7 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
       ["a restore key that holds the quote twice", "buildSessionSnapshot", "const copy = original(); return { ...copy, quoteSessionRestoredDraftKey: copy.quoteSessionRestoredDraftKey + copy.quoteSessionRestoredDraftKey };", ["restore key is larger than one copy"]],
       ["the analysis snapshot twice in the draft", "buildSessionSnapshot", "const copy = original(); return { ...copy, originalAnalysisSnapshot: { ...copy.originalAnalysisSnapshot, again: copy.originalAnalysisSnapshot } };", ["the draft is larger than the quote"]],
     ];
-    reopened.faults = [];
-    for (const [fault, name, body, expected, sizesOnly] of [...clickFaults, ...sizeFaults.map((entry) => [...entry, true])]) {
+    const tryFaults = async (faults, { line, limit, facts }) => { for (const [fault, name, body, expected, sizesOnly] of faults) {
       await page.evaluate(({ name, body }) => {
         const real = window[name];
         const faulty = new Function("original", "values", body);
@@ -195,13 +200,74 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
       }, { name, body });
       const caught = [];
       const sizes = await measureQuoteSizes(page);
-      judgeQuoteSizes(sizes, draftLimit, (ok, message) => { if (!ok) caught.push(message); });
-      if (!sizesOnly) for (const exclude of [true, false]) await clickOnce(exclude, quoteClickBudget(sizes), caught);
+      judgeQuoteSizes(sizes, limit, (ok, message) => { if (!ok) caught.push(message); });
+      if (!sizesOnly) for (const exclude of [true, false]) await clickOnce(exclude, quoteClickBudget(sizes), caught, line);
       await page.evaluate(() => window.__withoutFault());
-      reopened.faults.push({ fault, caught });
+      facts.push({ fault, caught });
       check(expected.every((text) => caught.some((message) => message.includes(text))) && caught.every((message) => expected.some((text) => message.includes(text))),
         "the click budget did not catch " + fault, caught);
+    } };
+    await tryFaults([...clickFaults, ...sizeFaults.map((entry) => [...entry, true])], { line: faultLine, limit: draftLimit, facts: reopened.faults = [] });
+
+    // 8. The same quote confirmed, so it has Output rows, and reopened from the dashboard (#260 row 26): every
+    // Unmatched line X'd, every other line ticked, a block at a time.
+    await freshPage();
+    await openQuoteBasis();
+    for (const group of ["Matched", "Review", "Unmatched"]) for (const lineId of await page.evaluate((name) => [...document.querySelectorAll('#basisReviewSurface .basis-review-grid[aria-label="' + name + '"] .basis-review-item')]
+      .map((block) => block.querySelector("li[data-basis-key]")?.dataset.basisKey).filter(Boolean), group)) {
+      await (await blockButton(page, lineId, group === "Unmatched" ? "Exclude" : "Include")).click();
+      await page.waitForFunction(() => !appIsBusy() && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
     }
+    const blocked = await page.evaluate(() => basisConfirmBlockReason());
+    assert(!blocked, "the quote cannot be confirmed", blocked);
+    await page.locator("#sideNextButton").click();
+    await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
+    await finishPendingQuoteSaves(page, sessionId);
+    assert(await page.evaluate(async (id) => await ensureQuoteSession({ quoteGenerated: true, synchronizeDraft: true }) === id, sessionId), "the confirmed quote was not saved");
+    await openQuoteBasis();
+    const output = result.clickBudget.output = { faults: [] };
+    const matched = (await linesIn(page, "Matched"))[0];
+    // Its draft is 332,153 characters, and 379,000 once a tick has set its Output rows aside; a constant, as above.
+    const outputLimit = 420000;
+    await installClickProbe(page);
+
+    // What a click and its line save spend on price checks, so the allowance stays true to the page.
+    await page.evaluate(() => {
+      const real = window.pricingAuthorityContextMatches;
+      window.__priceChecks = { characters: 0 };
+      window.pricingAuthorityContextMatches = function (...values) {
+        const stringify = JSON.stringify;
+        JSON.stringify = function (...inner) { const text = stringify.apply(this, inner); window.__priceChecks.characters += text.length; return text; };
+        try { return real.apply(this, values); } finally { JSON.stringify = stringify; }
+      };
+      window.__withoutPriceCount = () => { window.pricingAuthorityContextMatches = real; };
+    });
+    const outputSizes = await measureQuoteSizes(page);
+    await page.evaluate(() => { window.__priceChecks.characters = 0; });
+    const costed = [];
+    await clickOnce(true, quoteClickBudget(outputSizes), costed, matched);
+    output.priceChecks = { characters: await page.evaluate(() => { window.__withoutPriceCount(); return window.__priceChecks.characters; }), allowed: PRICE_CHECKS * outputSizes.price_check_bytes };
+    await clickOnce(false, quoteClickBudget(outputSizes), costed, matched);
+    check(costed.length === 0, "a click on a quote in Output went over", costed);
+    check(outputSizes.price_checked_rows >= 20, "the quote has too few Output rows to test their allowance", outputSizes);
+    check(output.priceChecks.characters <= output.priceChecks.allowed && output.priceChecks.characters * 1.25 >= output.priceChecks.allowed,
+      "the allowance for price checks no longer fits what the page spends on them", output.priceChecks);
+
+    // With Output rows too, one extra copy fails, and so does a whole-quote save by a click that leaves Output alone.
+    const leavesOutput = ["no fault", "a second copy of the draft per click", "a second copy of the draft per save", "a tick or X that saves the whole quote"];
+    const inRenderedRows = ["the quote among the rendered Output rows", "buildSessionSnapshot", "const copy = original(); return { ...copy, pricingMatches: [...copy.pricingMatches, copy.quoteSessionRestoredDraftKey] };", ["rendered Output rows are larger"], true];
+    await tryFaults([...clickFaults.filter(([fault]) => leavesOutput.includes(fault)), inRenderedRows], { line: matched, limit: outputLimit, facts: output.faults });
+    check(output.faults.length === leavesOutput.length + 1, "a fault check for a quote in Output is missing", output.faults.length);
+
+    // The first tick on an Unmatched line sets Output aside and saves the whole quote; the next clicks send only their lines.
+    await probeOpenQuote(page, { quotePosts, facts: output, draftLimit: outputLimit, check: (ok, message, detail) => check(ok, "quote in Output: " + message, detail) });
+    const single = output.samples.filter((sample) => sample.action.startsWith("line_"));
+    const setAside = output.samples.filter((sample) => sample.output_set_aside);
+    check(setAside.length === 1 && setAside[0].group === "Unmatched" && setAside[0].action === "line_tick" && setAside[0].quote_saves === 1
+      && setAside[0].saved_request_bytes[0] > output.after_output_set_aside.quote_bytes, "the tick that sets Output aside did not save the whole quote once", setAside);
+    check(single.filter((sample) => !sample.output_set_aside).every((sample) => sample.saved_request_bytes.every((bytes) => bytes <= CLICK_COUNT_BUDGET.postedBytesPerLineSave))
+      && output.samples.at(-1).saved_request_bytes.length === 1 && output.samples.at(-1).saved_request_bytes[0] <= CLICK_COUNT_BUDGET.postedBytesPerLineSave,
+    "a click that leaves Output alone sent more than its lines", output.samples.map((sample) => sample.saved_request_bytes));
     result.clickBudget.failures = failures;
     assert(pageErrors.length === 0, "page errors", pageErrors);
     result.status = failures.length ? "FAIL" : "PASS";

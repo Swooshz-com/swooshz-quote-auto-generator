@@ -500,7 +500,9 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   quote more than once per burst or later than 1.5 s after the click, sends files the server already has, or goes
   over its byte, long-frame or input-to-paint budget. It does the same on that
   quote reopened at the largest real quote's size, where the byte budgets come
-  from the quote's own browser copy.
+  from the quote's own browser copy, and once more after Confirm, with Output rows:
+  there the allowance is read from the quote's own lines and Output rows, the job measures
+  what the price checks cost, and only the tick that sets Output aside may save the whole quote.
 - `Quote Basis click budget` (`quote-basis-click-budget`): a required check
   on `main` (see Required Checks below). It waits for those two gates and the
   test job with `if: ${{ always() }}` and a 5-minute timeout, checks out, and

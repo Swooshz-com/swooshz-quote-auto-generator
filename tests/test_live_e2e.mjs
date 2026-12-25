@@ -615,11 +615,13 @@ test("the page checks catch a block without its own tick and X, an empty booth b
 });
 
 // The two largest real quotes' sizes and clicks on the copy of live (#390 hold 8), then the CI job's
-// reopened quote with its real saves: character counts only.
+// reopened quote with its real saves: character counts only. What their lines cost was not read then, so it is worked out
+// from their number of lines: two flags on a line, and the entry of a line and its row in a line save.
+const lineCosts = (lines) => ({ line_flags_bytes: lines * 48, row_marks_bytes: 0, line_request_bytes: lines * 280, price_check_bytes: 0 });
 const measuredQuotes = [
-  { sizes: { quote_bytes: 145344, quote_as_text_bytes: 157700, browser_copy_bytes: 305149, restored_key_bytes: 157538, sections_bytes: 26872, basis_bytes: 7860, view_bytes: 668 }, clicks: [350222, 350686, 351609, 352076, 352073], idle: 27336, burst: [4, 1, 1431126] },
-  { sizes: { quote_bytes: 209210, quote_as_text_bytes: 229500, browser_copy_bytes: 440527, restored_key_bytes: 229332, sections_bytes: 29071, basis_bytes: 8248, view_bytes: 668 }, clicks: [486763], idle: 29071, burst: [5, 0, 2435538] },
-  { sizes: { quote_bytes: 224430, quote_as_text_bytes: 247640, browser_copy_bytes: 473873, restored_key_bytes: 247551, sections_bytes: 23372, basis_bytes: 3596, view_bytes: 668 }, clicks: [505105, 505158], idle: 23372, burst: [5, 0, 2526786], savingClicks: [2339189, 2342143, 2342829, 2343234] },
+  { sizes: { quote_bytes: 145344, quote_as_text_bytes: 157700, browser_copy_bytes: 305149, restored_key_bytes: 157538, sections_bytes: 26872, basis_bytes: 7860, view_bytes: 668, ...lineCosts(54) }, clicks: [350222, 350686, 351609, 352076, 352073], idle: 27336, burst: [4, 1, 1431126] },
+  { sizes: { quote_bytes: 209210, quote_as_text_bytes: 229500, browser_copy_bytes: 440527, restored_key_bytes: 229332, sections_bytes: 29071, basis_bytes: 8248, view_bytes: 668, ...lineCosts(41) }, clicks: [486763], idle: 29071, burst: [5, 0, 2435538] },
+  { sizes: { quote_bytes: 224430, quote_as_text_bytes: 247640, browser_copy_bytes: 473873, restored_key_bytes: 247551, sections_bytes: 23372, basis_bytes: 3596, view_bytes: 668, ...lineCosts(60) }, clicks: [505105, 505158], idle: 23372, burst: [5, 0, 2526786], savingClicks: [2339189, 2342143, 2342829, 2343234] },
 ];
 // `saves`: how many line saves (#429) the sample sent, or the saves themselves.
 function judged(sample, saves, budget) {
@@ -632,7 +634,7 @@ function judged(sample, saves, budget) {
     group: "Review", action: "click", clicks, expectedClicks: clicks, changingClicks: changing, idleClicks: clicks - changing, ignoredClicks: 0,
     clickQuoteLocalStorageWrites: changing, quoteLocalStorageWrites: changing + saves, writers: [], indexedDbPuts: 0, basisRenders: 0, matchesFullRender: true,
     rebuiltRows: 0, keptRows: 40, serialisedBytes: 0, encodedBytes: 0, lateSaves: 0, ...sample,
-  }, posts, budget, (ok, message) => { if (!ok) failures.push(message.replace("Review:click ", "")); });
+  }, posts, budget, (ok, message) => { if (!ok) failures.push(message.replace(/^\w+:\w+ /, "")); });
   return failures;
 }
 
@@ -673,6 +675,167 @@ test("the click budget follows the browser copy a click writes, and fails on a s
   }
 });
 
+// The whole probe of made-up quotes on 26 Dec 2026 (#260 row 26), opened as Pass A opens a real one: characters only.
+// Each click: its group and action, how many clicks changed the quote, what they and their save serialised, and the size
+// of the save. `setAsideAt`: the tick that sets Output aside, with its whole-quote save; `after`: the quote's sizes then.
+const probedQuotes = [
+  { name: "3 lines, not confirmed",
+    sizes: { quote_bytes: 14312, browser_copy_bytes: 31031, sections_bytes: 1065, basis_bytes: 357, line_flags_bytes: 188, row_marks_bytes: 48, line_request_bytes: 1015, price_check_bytes: 0 },
+    clicks: [
+      ["Matched:line_cross", 1, 66659, 454], ["Matched:line_tick", 1, 66788, 465], ["Matched:block_cross", 1, 66683, 454], ["Matched:block_tick", 1, 66788, 465],
+      ["Matched:burst", 5, 202403, 1049],
+    ] },
+  { name: "2 list-priced rows in Output",
+    sizes: { quote_bytes: 33729, browser_copy_bytes: 76408, sections_bytes: 2218, basis_bytes: 585, line_flags_bytes: 135, row_marks_bytes: 440, line_request_bytes: 2797, price_check_bytes: 1406 },
+    setAsideAt: 5, after: { quote_bytes: 40009, browser_copy_bytes: 85545, sections_bytes: 2216, basis_bytes: 584, line_flags_bytes: 137, row_marks_bytes: 260, line_request_bytes: 2797, price_check_bytes: 0 },
+    clicks: [
+      ["Matched:line_cross", 1, 165051, 454], ["Matched:line_tick", 1, 165156, 465], ["Matched:block_cross", 1, 165289, 692], ["Matched:block_tick", 1, 165499, 714],
+      ["Unmatched:line_cross", 0, 2218, 0], ["Unmatched:line_tick", 1, 412079, 40792], ["Unmatched:block_cross", 1, 177614, 535], ["Unmatched:block_tick", 1, 179459, 1729],
+      ["Matched:burst", 5, 538324, 1019], ["Unmatched:burst", 5, 538089, 1291],
+    ] },
+  { name: "24 list-priced rows and 4 lines of its own X'd",
+    sizes: { quote_bytes: 178674, browser_copy_bytes: 411651, sections_bytes: 11045, basis_bytes: 1884, line_flags_bytes: 619, row_marks_bytes: 1496, line_request_bytes: 8797, price_check_bytes: 9528 },
+    setAsideAt: 5, after: { quote_bytes: 221073, browser_copy_bytes: 465971, sections_bytes: 11043, basis_bytes: 1883, line_flags_bytes: 621, row_marks_bytes: 1131, line_request_bytes: 8797, price_check_bytes: 0 },
+    clicks: [
+      ["Matched:line_cross", 1, 882048, 453], ["Matched:line_tick", 1, 882149, 463], ["Matched:block_cross", 1, 883245, 1647], ["Matched:block_tick", 1, 883866, 1710],
+      ["Unmatched:line_cross", 0, 11045, 0], ["Unmatched:line_tick", 1, 2236194, 221856], ["Unmatched:block_cross", 1, 952488, 535], ["Unmatched:block_tick", 1, 954333, 1729],
+      ["Matched:burst", 5, 2880355, 953], ["Unmatched:burst", 5, 2880085, 1291],
+    ] },
+  { name: "8 list-priced lines and 12 of its own, not confirmed",
+    sizes: { quote_bytes: 62089, browser_copy_bytes: 132463, sections_bytes: 5465, basis_bytes: 1282, line_flags_bytes: 829, row_marks_bytes: 1416, line_request_bytes: 7461, price_check_bytes: 0 },
+    clicks: [
+      ["Matched:line_cross", 1, 277623, 453], ["Matched:line_tick", 1, 277748, 463], ["Matched:block_cross", 1, 277932, 690], ["Matched:block_tick", 1, 278166, 711],
+      ["Unmatched:line_cross", 1, 278048, 534], ["Unmatched:line_tick", 1, 278295, 594], ["Unmatched:block_cross", 1, 282211, 4036], ["Unmatched:block_tick", 1, 285164, 4756],
+      ["Unmatched:burst", 5, 853262, 1291],
+    ] },
+  { name: "8 list-priced rows, 12 lines of its own X'd",
+    sizes: { quote_bytes: 87950, browser_copy_bytes: 199376, sections_bytes: 6027, basis_bytes: 1294, line_flags_bytes: 267, row_marks_bytes: 1416, line_request_bytes: 7461, price_check_bytes: 3632 },
+    setAsideAt: 5, after: { quote_bytes: 105469, browser_copy_bytes: 223775, sections_bytes: 6025, basis_bytes: 1293, line_flags_bytes: 269, row_marks_bytes: 1237, line_request_bytes: 7461, price_check_bytes: 0 },
+    clicks: [
+      ["Matched:line_cross", 1, 426538, 453], ["Matched:line_tick", 1, 426639, 463], ["Matched:block_cross", 1, 426777, 691], ["Matched:block_tick", 1, 426983, 712],
+      ["Unmatched:line_cross", 0, 6027, 0], ["Unmatched:line_tick", 1, 1076933, 106252], ["Unmatched:block_cross", 1, 460721, 535], ["Unmatched:block_tick", 1, 466888, 4757],
+      ["Unmatched:burst", 5, 1398820, 1291],
+    ] },
+  { name: "90 lines in one block, not confirmed",
+    sizes: { quote_bytes: 348464, browser_copy_bytes: 734835, sections_bytes: 33876, basis_bytes: 5419, line_flags_bytes: 4371, row_marks_bytes: 4664, line_request_bytes: 26717, price_check_bytes: 0 },
+    clicks: [
+      ["Matched:line_cross", 1, 1527326, 454], ["Matched:line_tick", 1, 1527456, 465], ["Matched:block_cross", 1, 1553143, 21796], ["Matched:block_tick", 1, 1564809, 22783],
+      ["Unmatched:line_cross", 0, 36126, 0], ["Unmatched:line_tick", 1, 1542783, 594], ["Unmatched:block_cross", 1, 1542558, 534], ["Unmatched:block_tick", 1, 1544400, 1728],
+      ["Matched:burst", 5, 4700714, 954], ["Unmatched:burst", 5, 4700449, 1291],
+    ] },
+  { name: "100 lines of its own ticked without a price",
+    sizes: { quote_bytes: 360014, browser_copy_bytes: 841418, sections_bytes: 16795, basis_bytes: 3532, line_flags_bytes: 291, row_marks_bytes: 9644, line_request_bytes: 40637, price_check_bytes: 698 },
+    setAsideAt: 4, after: { quote_bytes: 447150, browser_copy_bytes: 958435, sections_bytes: 16797, basis_bytes: 3533, line_flags_bytes: 289, row_marks_bytes: 9637, line_request_bytes: 40637, price_check_bytes: 0 },
+    clicks: [
+      ["Matched:line_cross", 1, 1718674, 520], ["Matched:line_tick", 1, 1718672, 520], ["Matched:block_cross", 1, 1718672, 520], ["Matched:block_tick", 1, 1718674, 520],
+      ["Unmatched:line_cross", 1, 4540478, 447933], ["Unmatched:line_tick", 1, 1950161, 599], ["Unmatched:block_cross", 1, 1984371, 32597], ["Unmatched:block_tick", 1, 2006772, 38597],
+      ["Unmatched:burst", 5, 5938023, 1303],
+    ] },
+  { name: "60 lines of 500 characters",
+    sizes: { quote_bytes: 578245, browser_copy_bytes: 1287470, sections_bytes: 43192, basis_bytes: 33219, line_flags_bytes: 211, row_marks_bytes: 344, line_request_bytes: 17902, price_check_bytes: 78636 },
+    setAsideAt: 9, after: { quote_bytes: 750643, browser_copy_bytes: 1540387, sections_bytes: 43190, basis_bytes: 33218, line_flags_bytes: 213, row_marks_bytes: 258, line_request_bytes: 17902, price_check_bytes: 0 },
+    clicks: [
+      ["Matched:line_cross", 1, 3067675, 520], ["Matched:line_tick", 1, 3067676, 520], ["Matched:block_cross", 1, 3067678, 521], ["Matched:block_tick", 1, 3067677, 521],
+      ["Review:line_cross", 1, 3067643, 476], ["Review:line_tick", 1, 3067633, 474], ["Review:block_cross", 1, 3071164, 3867], ["Review:block_tick", 1, 3071023, 3839],
+      ["Unmatched:line_cross", 0, 43192, 0], ["Unmatched:line_tick", 1, 7649603, 751426], ["Unmatched:block_cross", 1, 3258807, 535], ["Unmatched:block_tick", 1, 3260653, 1729],
+      ["Review:burst", 5, 9864175, 992], ["Unmatched:burst", 5, 9863657, 1291],
+    ] },
+  { name: "100 list-priced rows",
+    sizes: { quote_bytes: 677067, browser_copy_bytes: 1564748, sections_bytes: 40983, basis_bytes: 6178, line_flags_bytes: 2291, row_marks_bytes: 5144, line_request_bytes: 29542, price_check_bytes: 37536 },
+    setAsideAt: 5, after: { quote_bytes: 844225, browser_copy_bytes: 1775351, sections_bytes: 40981, basis_bytes: 6177, line_flags_bytes: 2293, row_marks_bytes: 3937, line_request_bytes: 29542, price_check_bytes: 0 },
+    clicks: [
+      ["Matched:line_cross", 1, 3347390, 453], ["Matched:line_tick", 1, 3347493, 463], ["Matched:block_cross", 1, 3352887, 5949], ["Matched:block_tick", 1, 3355385, 6206],
+      ["Unmatched:line_cross", 0, 40983, 0], ["Unmatched:line_tick", 1, 8512275, 845008], ["Unmatched:block_cross", 1, 3618365, 535], ["Unmatched:block_tick", 1, 3620208, 1729],
+      ["Matched:burst", 5, 10937852, 953], ["Unmatched:burst", 5, 10937580, 1291],
+    ] },
+  { name: "60 catalogue lines of 500 characters",
+    sizes: { quote_bytes: 1014616, browser_copy_bytes: 2225784, sections_bytes: 109468, basis_bytes: 32136, line_flags_bytes: 1411, row_marks_bytes: 344, line_request_bytes: 17785, price_check_bytes: 76600 },
+    setAsideAt: 9, after: { quote_bytes: 1246951, browser_copy_bytes: 2536669, sections_bytes: 109466, basis_bytes: 32135, line_flags_bytes: 1413, row_marks_bytes: 258, line_request_bytes: 17785, price_check_bytes: 0 },
+    clicks: [
+      ["Matched:line_cross", 1, 4998103, 520], ["Matched:line_tick", 1, 4998101, 520], ["Matched:block_cross", 1, 4998100, 520], ["Matched:block_tick", 1, 4998102, 520],
+      ["Review:line_cross", 1, 4998035, 453], ["Review:line_tick", 1, 4998037, 454], ["Review:block_cross", 1, 5012121, 14537], ["Review:block_tick", 1, 5012121, 14537],
+      ["Unmatched:line_cross", 0, 109468, 0], ["Unmatched:line_tick", 1, 12619739, 1247734], ["Unmatched:block_cross", 1, 5313317, 535], ["Unmatched:block_tick", 1, 5315161, 1729],
+      ["Review:burst", 5, 16160121, 928], ["Unmatched:burst", 5, 16159694, 1291],
+    ] },
+  { name: "24 list-priced rows, saved the old way",
+    sizes: { quote_bytes: 171423, browser_copy_bytes: 396083, sections_bytes: 10346, basis_bytes: 1709, line_flags_bytes: 619, row_marks_bytes: 1152, line_request_bytes: 7285, price_check_bytes: 9528 },
+    saved: { draft_bytes: 206044, rendered_rows_bytes: 34816 },
+    clicks: [
+      ["Matched:line_cross", 1, 849514, 453], ["Matched:line_tick", 1, 849616, 463], ["Matched:block_cross", 1, 850709, 1646], ["Matched:block_tick", 1, 851333, 1710],
+      ["Matched:burst", 5, 2646272, 953],
+    ] },
+  { name: "54 lines like the largest real quote, not confirmed",
+    sizes: { quote_bytes: 143359, browser_copy_bytes: 303442, sections_bytes: 13718, basis_bytes: 5713, line_flags_bytes: 1724, row_marks_bytes: 528, line_request_bytes: 14659, price_check_bytes: 0 },
+    clicks: [
+      ["Matched:line_cross", 1, 645556, 453], ["Matched:line_tick", 1, 645683, 463], ["Matched:block_cross", 1, 645870, 690], ["Matched:block_tick", 1, 646101, 711],
+      ["Review:line_cross", 1, 645928, 481], ["Review:line_tick", 1, 645943, 479], ["Review:block_cross", 1, 648876, 2882], ["Review:block_tick", 1, 648991, 2862],
+      ["Review:burst", 5, 1967423, 1010],
+    ] },
+  { name: "41 lines and 24 rows like the other largest, saved the old way",
+    sizes: { quote_bytes: 231626, browser_copy_bytes: 517664, sections_bytes: 13462, basis_bytes: 3356, line_flags_bytes: 575, row_marks_bytes: 1314, line_request_bytes: 11599, price_check_bytes: 8800 },
+    saved: { draft_bytes: 262557, rendered_rows_bytes: 32041 },
+    setAsideAt: 9, after: { quote_bytes: 275216, browser_copy_bytes: 577143, sections_bytes: 13456, basis_bytes: 3353, line_flags_bytes: 581, row_marks_bytes: 1042, line_request_bytes: 11599, price_check_bytes: 0 },
+    clicks: [
+      ["Matched:line_cross", 1, 1099470, 454], ["Matched:line_tick", 1, 1099571, 464], ["Matched:block_cross", 1, 1100183, 1169], ["Matched:block_tick", 1, 1100598, 1211],
+      ["Review:line_cross", 0, 13462, 0], ["Review:line_tick", 1, 1099857, 480], ["Review:block_cross", 1, 1099864, 482], ["Review:block_tick", 1, 1100108, 743],
+      ["Unmatched:line_cross", 0, 13458, 0], ["Unmatched:line_tick", 1, 2793439, 275999], ["Unmatched:block_cross", 1, 1183127, 535], ["Unmatched:block_tick", 1, 1184431, 1351],
+      ["Matched:burst", 5, 3576615, 951], ["Unmatched:burst", 5, 3576341, 1291],
+    ] },
+];
+const probedSamples = ({ sizes, setAsideAt = Infinity, after, clicks }) => clicks.map(([click, changing, serialisedBytes, saved], index) => {
+  const [group, action] = click.split(":");
+  const outputSetAside = index === setAsideAt ? 1 : 0;
+  // As probeOpenQuote judges them: the tick that sets Output aside is judged on the sizes after it.
+  const held = index < setAsideAt ? sizes : after;
+  return { click, held, outputSetAside, posts: saved ? [{ files: 0, lineSave: !outputSetAside, bytes: saved }] : [],
+    sample: { group, action, clicks: action === "burst" ? 5 : 1, changingClicks: changing, serialisedBytes, outputSetAside } };
+});
+
+test("every click of quotes of many shapes fits its budget, and one extra copy of the quote goes over", () => {
+  const tooMuch = ["serialised too much data"];
+  for (const quote of probedQuotes) {
+    for (const { click, held, sample, posts } of probedSamples(quote)) {
+      const budget = clickProbe.quoteClickBudget(held);
+      const name = quote.name + ", " + click;
+      assert.deepEqual(judged(sample, posts, budget), [], name);
+      assert.deepEqual(judged({ ...sample, serialisedBytes: sample.serialisedBytes + held.quote_bytes }, posts, budget), tooMuch, name + ": one extra draft copy");
+      assert.deepEqual(judged({ ...sample, serialisedBytes: sample.serialisedBytes + held.browser_copy_bytes }, posts, budget), tooMuch, name + ": one extra browser copy");
+    }
+  }
+});
+
+test("only a click that sets Output aside may save the whole quote, and only once", () => {
+  const wholeQuote = "saved the whole quote instead of only its lines";
+  const setAside = probedQuotes.flatMap((quote) => probedSamples(quote).filter((entry) => entry.outputSetAside).map((entry) => ({ name: quote.name, ...entry })));
+  assert.ok(setAside.length >= 3);
+  for (const { name, held, sample, posts } of setAside) {
+    const budget = clickProbe.quoteClickBudget(held);
+    assert.deepEqual(judged({ ...sample, outputSetAside: 0 }, posts, budget), [wholeQuote], name + ": any other tick");
+    assert.deepEqual(judged(sample, [...posts, ...posts], budget), ["saved the quote more than once"], name + ": two saves");
+  }
+});
+
+// A quote saved by an older version also holds the rendered copy of its Output rows, which would leave room for a doubled draft.
+test("the largest draft an opened quote may have leaves out the rendered Output rows an older version saved", () => {
+  const rows = (count) => Array.from({ length: count }, (_, index) => ({ source_basis_line_id: "row-" + index, description: "Synthetic round table " + index }));
+  const draft = { quoteDetails: { note: "x".repeat(4000) }, outputRows: rows(24), pricingMatches: [] };
+  const size = JSON.stringify(draft).length;
+  const limit = clickProbe.openedDraftLimit(draft);
+  assert.ok(limit >= 1.7 * size && limit < 2 * size, String(limit));
+  assert.equal(clickProbe.openedDraftLimit({ ...draft, pricingMatches: rows(200) }), limit);
+  // Without Output rows the page still saves them.
+  const waiting = { ...draft, outputRows: [], pricingMatches: rows(200) };
+  assert.ok(clickProbe.openedDraftLimit(waiting) >= 1.7 * JSON.stringify(waiting).length);
+  // The made-up quotes saved the old way: a second copy of the draft they open with goes over.
+  for (const { name, saved, sizes } of probedQuotes.filter((quote) => quote.saved)) {
+    const bare = { outputRows: [{}], pricingMatches: [], fill: "" };
+    const old = { ...bare, fill: "x".repeat(saved.draft_bytes - saved.rendered_rows_bytes - JSON.stringify(bare).length), pricingMatches: ["y".repeat(saved.rendered_rows_bytes - 2)] };
+    assert.equal(JSON.stringify(old).length, saved.draft_bytes, name);
+    const oldLimit = clickProbe.openedDraftLimit(old);
+    assert.ok(sizes.quote_bytes <= oldLimit && 2 * sizes.quote_bytes > oldLimit, name);
+  }
+});
+
 test("a click that changed nothing must have had nothing to change, and a change must be written", () => {
   const budget = clickProbe.quoteClickBudget(measuredQuotes[0].sizes);
   const idle = { changingClicks: 0, serialisedBytes: 1 };
@@ -698,7 +861,7 @@ test("a quote save sent after the click window fails, whenever it is answered", 
 test("every size a byte budget adds is bounded by something the page cannot raise", () => {
   const over = (sizes, limit) => {
     const failures = [];
-    clickProbe.judgeQuoteSizes(sizes, limit, (ok, message) => { if (!ok) failures.push(message); });
+    clickProbe.judgeQuoteSizes({ rendered_rows_bytes: 0, output_rows_bytes: 0, ...sizes }, limit, (ok, message) => { if (!ok) failures.push(message); });
     return failures;
   };
   const inDraft = "the draft is larger than the quote it was opened from allows";
@@ -706,7 +869,7 @@ test("every size a byte budget adds is bounded by something the page cannot rais
   const inKey = "the browser copy's restore key is larger than one copy of the quote";
   const inView = "the workspace view holds more than ids and dashboard choices";
   // The small seeded CI quote too: no allowance is as large as its draft.
-  const small = { quote_bytes: 18570, quote_as_text_bytes: 20450, browser_copy_bytes: 39834, restored_key_bytes: 20344, sections_bytes: 505, basis_bytes: 122, view_bytes: 668 };
+  const small = { quote_bytes: 18570, quote_as_text_bytes: 20450, browser_copy_bytes: 39834, restored_key_bytes: 20344, sections_bytes: 505, basis_bytes: 122, view_bytes: 668, ...lineCosts(1) };
   for (const sizes of [...measuredQuotes.map((quote) => quote.sizes), small]) {
     const limit = Math.floor(1.75 * sizes.quote_bytes);
     const more = (name, amount) => ({ ...sizes, [name]: sizes[name] + amount });
@@ -718,6 +881,17 @@ test("every size a byte budget adds is bounded by something the page cannot rais
     assert.deepEqual(over({ ...more("view_bytes", sizes.restored_key_bytes) }, limit), [inView], "the restore key in the view");
     assert.deepEqual(over({ ...sizes, quote_bytes: 2 * sizes.quote_bytes, quote_as_text_bytes: 2 * sizes.quote_as_text_bytes, browser_copy_bytes: sizes.browser_copy_bytes + sizes.quote_bytes }, limit), [inDraft], "a second draft in the draft");
   }
+  // The copy also keeps the rendered Output rows: counted in full, never more than the draft's own.
+  const confirmed = { ...small, quote_bytes: 332153, quote_as_text_bytes: 368191, browser_copy_bytes: 749582, restored_key_bytes: 368092, rendered_rows_bytes: 47422, output_rows_bytes: 46000, ...lineCosts(60), price_check_bytes: 20000 };
+  const inRows = "the browser copy's rendered Output rows are larger than the quote's Output rows";
+  assert.deepEqual(over(confirmed, 420000), []);
+  assert.deepEqual(over({ ...confirmed, rendered_rows_bytes: 0 }, 420000), [inCopy]);
+  assert.deepEqual(over({ ...confirmed, browser_copy_bytes: 749582 + 332153 }, 420000), [inCopy], "a second draft in the copy");
+  assert.deepEqual(over({ ...confirmed, browser_copy_bytes: 749582 + 332153, rendered_rows_bytes: 47422 + 332153 }, 420000), [inRows], "a second draft among the rendered rows");
+  // Rows and lines cannot be counted up until their allowance hides a copy of the quote.
+  const hides = "the allowances for rows and lines are as large as the quote";
+  for (const name of ["line_flags_bytes", "row_marks_bytes", "line_request_bytes", "price_check_bytes"]) assert.deepEqual(over({ ...small, [name]: small.quote_bytes }, small.quote_bytes), [hides], name);
+  for (const { name, sizes, after } of probedQuotes) for (const held of [sizes, after ?? sizes]) assert.ok(clickProbe.rowAndLineAllowance(held) < held.quote_bytes, name);
   // A missing or unreadable limit fails; it never means no limit.
   for (const limit of [undefined, Number.NaN, 0]) assert.deepEqual(over(small, limit), [inDraft]);
 });
