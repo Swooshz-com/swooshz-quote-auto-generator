@@ -77,10 +77,14 @@ const check = (stage, view) => {
 
 const saved = (page) => page.waitForFunction(() => !appIsBusy() && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
 const lifecycle = {};
-// The notes shown now start with these words, in this order, and the saved draft holds no note wording to go stale.
-const follows = async (page, stage, expected) => {
+// The notes shown now start with these words, in this order, and the saved draft holds no note wording to go stale. Once a
+// Known details size is applied, one more note comes last: the carpets it resized, as this script has no other line in sqm.
+const RESIZED = /^(This line was|These lines were) read as the whole floor and set to the booth's 93 sqm, .*"\[? ?sqm synthetic carpet tile/;
+const follows = async (page, stage, expected, sized = false) => {
   await saved(page);
-  const shown = await notes(page);
+  const all = await notes(page);
+  const shown = sized ? all.slice(0, -1) : all;
+  assert(!sized || RESIZED.test(all.at(-1) || ""), stage + ": the lines the size changed are not named last", all);
   lifecycle[stage] = shown.map((note) => note.slice(0, note.indexOf(" If they are one item")));
   assert(shown.length === expected.length && expected.every(([count, words, measure], index) => (
     shown[index].startsWith(`Possible duplicate: ${count} lines read "`) && shown[index].includes(words) && shown[index].includes(`(${measure} each).`))),
@@ -116,7 +120,7 @@ const analyseAgain = async (page) => {
   await again.click();
   // The analysis is asked again with the notes as staff read them, never bare line ids (PR 631 G2 L2).
   const findings = await (await page.waitForFunction(() => window.sentFindings, null, { timeout: 30000 })).jsonValue();
-  assert(shown.length > 0 && JSON.stringify(findings.map((finding) => `${finding.text} (${finding.confidence_pct}%)`)) === JSON.stringify(shown),
+  assert(shown.length > 0 && JSON.stringify(findings.map(({ text, confidence_pct: percent }) => (percent ? `${text} (${percent}%)` : text))) === JSON.stringify(shown),
     "Re-analyse did not send the notes as shown", { shown, findings });
   await page.waitForFunction(() => appIsBusy(), null, { timeout: 20000 }).catch(() => {});
 };
@@ -214,13 +218,13 @@ try {
   await run.tag(page, "dup-view-c", "Exclude");
   await follows(page, "one of three excluded", [carpet(2, "36 sqm"), bench]);
   await page.locator('#basisReviewSurface [data-known-details-size="apply"]').click();
-  await follows(page, "Known details size applied", [carpet(2, "93 sqm"), bench]);
+  await follows(page, "Known details size applied", [carpet(2, "93 sqm"), bench], true);
   page = await reopenElsewhere(page);
   await tickBack(page, "dup-view-c");
-  await follows(page, "priced line ticked back in after reopening", [carpet(3, "93 sqm"), bench]);
+  await follows(page, "priced line ticked back in after reopening", [carpet(3, "93 sqm"), bench], true);
   await run.tag(page, "dup-bench-a", "Exclude");
   await resetDraft(page);
-  await follows(page, "reset after the size applied", [carpet(3, "93 sqm"), bench]);
+  await follows(page, "reset after the size applied", [carpet(3, "93 sqm"), bench], true);
   await page.context().close();
 
   // Re, a chosen match and an applied size (PR 631 G2 L2).
@@ -244,9 +248,9 @@ try {
   await follows(page, "the same match chosen on both", [chosen]);
   // The size makes the two carpets alike: the note is the new draft's own, not one the first analysis made.
   await page.locator('#basisReviewSurface [data-known-details-size="apply"]').click();
-  await follows(page, "a size made two lines alike", [carpet(2, "93 sqm"), chosen]);
+  await follows(page, "a size made two lines alike", [carpet(2, "93 sqm"), chosen], true);
   await resetDraft(page);
-  await follows(page, "reset after a size made two lines alike", [carpet(2, "93 sqm"), stool("woven synthetic stool"), lantern]);
+  await follows(page, "reset after a size made two lines alike", [carpet(2, "93 sqm"), stool("woven synthetic stool"), lantern], true);
 
   // The server's note on reference rows left out of the analysis is plain text beside the duplicate notes. The mock AI
   // replaces the step that makes it (tests/test_pricing_catalog_prompt.py), so the finished job is given one here.
@@ -263,7 +267,8 @@ try {
   await page.unroute(jobStatus, withLeftOut);
   page = await reopenElsewhere(page);
   const beside = await notes(page);
-  assert(beside.length === 4 && beside[0] === leftOut && beside.slice(1).every((note) => note.startsWith("Possible duplicate: 2 lines")),
+  assert(beside.length === 5 && beside[0] === leftOut && beside.slice(1, 4).every((note) => note.startsWith("Possible duplicate: 2 lines"))
+    && RESIZED.test(beside[4]),
     "the note on rows left out is not shown as plain text beside the duplicate notes after reopening", beside);
   run.finish({ note: analysed.findings[0], confidence: analysed.confidence, lifecycle });
 } catch (error) {

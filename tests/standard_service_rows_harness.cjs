@@ -71,6 +71,7 @@ const view = () => ({
   // The lines staff see on the card with a tick and X, in its order, and those Confirm still names.
   shown: basisGroupsAsShown(basisSections()).flatMap((group) => group.sections.flatMap((section) => section.lines.map((line) => line.id))),
   undecided: unresolvedConfirmLines(),
+  findings: currentAnalysisFindings().map((finding) => finding.text),
   // The page's own lines and rows, for a test that sends them on to the server's Confirm.
   raw: input.raw ? { quote_basis_sections: state.quoteBasisSections, line_items: state.lineItems } : undefined,
   decisions: state.standardServiceRows,
@@ -183,6 +184,7 @@ for (const step of input.steps) {
   if (step.analyse) await analyse(step.analyse);
   if (step.reword) reword(step.reword);
   if (step.apply_size) applyKnownDetailsSize({ applied: step.apply_size, resized_lines: null }); // Apply on a Known details size
+  if (step.decide_size) await decideKnownDetailsSize(step.decide_size); // The same card's own buttons, for an adopted draft that has one
   if (step.tag) setTag(step.tag.id, step.tag.tag);
   if (step.reset) resetQuoteBasisToOriginal();
   if (step.restore !== undefined) state.standardServiceRows = normalizeStandardServiceDecisions(step.restore);

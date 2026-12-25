@@ -3,14 +3,14 @@
   "entries": [
     {
       "date": "2026-12-25",
-      "title": "Safer saving, better copies and clearer messages",
+      "title": "Exchange rate fix, safer saving and better copies",
       "points": [
-        "Quote Basis: Confirm goes to the first line still to decide; a finished Re-Analyse has you decide every line again. Re takes your own words and asks back when unsure. A line with no match normally stays unpriced if you apply a booth size.",
-        "Output: change a line in Quote Basis and Confirm again, and what you typed in Output now stays. A message names any row where the change replaced it. Lines left to price later show beside the total, as in \"Total excl. 2 lines\".",
-        "Duplicate Quote: with the pricing reference unchanged, a copy of a finished quote opens at Output with the same rows and prices. If a quote's reference has changed, choose it on Customer if asked, and Confirm brings in the new prices.",
-        "On a saved quote, ticks, sizes and files now save by themselves. Logout saves first, and asks if it cannot. Each tab keeps its own quote, and a new tab opens the Dashboard. If a quote changed elsewhere, reopen it or save yours as a new one.",
-        "Most step errors now show in one popup at the bottom right, with a code to give support, and more of them say what to do. Likely duplicate lines are pointed out. A long quote keeps every row, or asks you to split it into two quotes.",
-        "The quote layout now follows the pricing reference. An older quote takes it when you next make its Excel or PDF, and a new PDF has the same pages as its Excel. Some older quotes can show a total 1 cent higher. AI spend is no longer shown."
+        "Customer: a quote in its pricing reference's own currency now always has an exchange rate of 1. If one was saved with another rate, a message says so when you open it: check the prices in any Excel or PDF you already sent.",
+        "Booth size update: Apply now names the lines it resized and the ones to check, under Analysis Findings. In any quote where you already pressed Apply, check each sqm line: a wall may be charged at the new floor size.",
+        "Duplicate Quote: with the pricing reference unchanged, a copy of a finished quote opens at Output with the same rows and prices. It still has the old client and quote date: change them on Customer before you make its Excel or PDF.",
+        "On a saved quote, ticks, sizes and files now save by themselves. A tick on a finished quote puts its Excel and PDF out of date: to try things out, duplicate it first. Logout saves first, and asks if it cannot. Each tab keeps its own quote.",
+        "Output: change a line in Quote Basis and Confirm again, and what you typed in Output now stays. A message names any row where the change replaced it. \"Total excl. 2 lines\" means 2 lines left to price later are not in that total.",
+        "If a quote's pricing reference changed, choose it on Customer if asked, and Confirm brings in the new prices. The quote layout now follows it too: an older quote's next Excel can look different, and its total can be 1 cent higher."
       ]
     }
   ]

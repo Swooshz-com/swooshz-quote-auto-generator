@@ -5,6 +5,7 @@ A canned AI reply goes through the real staff analysis and draft (`tests/quote_s
 is replaced. All data is made up.
 """
 import copy
+import csv
 import dataclasses
 import io
 import json
@@ -26,21 +27,24 @@ PLATFORM = ("Synthetic raised platform", 36, "sqm")
 class StaffLinesReachExcelTest(unittest.TestCase):
     def setUp(self):
         self.world = self.enterContext(sup.composed_world())
-        self.workbook = None
+        self.workbook, self.generated = None, {}
         self.world.fixture.generator.side_effect = self.generator
 
     def generator(self, command, **kwargs):
         done = sup.real_generator(command, **kwargs)
-        [path] = sup.Path(command[command.index("--out") + 1]).glob("*.xlsx")
-        self.workbook = path.read_bytes()
+        folder = sup.Path(command[command.index("--out") + 1])
+        with (folder / "pricing_matches.csv").open(encoding="utf-8", newline="") as stream:
+            self.generated = {row["source_basis_line_id"]: row["quantity"] for row in csv.DictReader(stream)}
+        for path in folder.glob("*.xlsx"):
+            self.workbook = path.read_bytes()
         return done
 
-    def answered(self, lines, request, tag="Confirm", rows=()):
+    def answered(self, lines, request, tag="Confirm", rows=(), known=None, staff_size=None):
         """The request after a canned AI reply of these lines (id: words, quantity, unit), each with a row that says the
-        same, or the words `rows` has for its id."""
+        same, or the words `rows` has for its id. `known` is Known details, and `staff_size` the size the AI read in it."""
         lines, rows = {**lines, "platform": PLATFORM}, dict(rows)
         body = {
-            "project": {"booth_width": 6, "booth_depth": 6}, "analysis_findings": [],
+            "project": {"booth_width": 6, "booth_depth": 6, "staff_booth_size": staff_size}, "analysis_findings": [],
             "quote_basis_sections": [{"id": "graphics", "title": "Graphics", "lines": [
                 {"id": line_id, "tag": tag, "text": text, "confidence_pct": 90, "quantity": quantity, "unit": unit,
                  "pricing_keyword": None} for line_id, (text, quantity, unit) in lines.items()]}],
@@ -53,7 +57,7 @@ class StaffLinesReachExcelTest(unittest.TestCase):
         def answer(request):
             return FixtureHttpResponse(responses_envelope(json.loads(request.data)["model"], json.dumps(body)))
         with sup.real_provider_path(self.world, answer):
-            quote = self.world.create(request).request_id
+            quote = self.world.create(request, notes=known).request_id
             self.world.runner.run_once()
         return self.world.request(quote)
 
@@ -73,8 +77,13 @@ class StaffLinesReachExcelTest(unittest.TestCase):
         rows = s.project_deferred_pricing(copy.deepcopy(payload), copy.deepcopy(payload["line_items"]), auth, offer=True)
         identity = s.pricing_authority_reference_identity(s.exact_pricing_reference_authority(payload, auth_session=auth))
         reference = dict(zip(("source", "id", "digest", "currency"), identity, strict=True))
+        card = copy.deepcopy(basis.get("known_details_size_proposal"))
+        if card:  # Its rows get their price-later offers as the shown ones do.
+            applied = card["applied"]
+            applied["line_items"] = s.project_deferred_pricing({**copy.deepcopy(payload), **applied}, applied["line_items"], auth, offer=True)
         return record, payload, {"quote_basis_sections": basis["quote_basis_sections"], "line_items": rows,
-                                 "pricing_analysis_seal": {"reference": reference}}
+                                 "pricing_analysis_seal": {"reference": reference},
+                                 **({"known_details_size_proposal": card} if card else {})}
 
     def page(self, draft, *steps):
         """The page's own code: this draft adopted as a new analysis, then these steps."""
@@ -87,12 +96,14 @@ class StaffLinesReachExcelTest(unittest.TestCase):
         self.assertEqual(process.returncode, 0, error.decode("utf-8", "replace")[-3000:])
         return json.loads(out)["steps"]
 
-    def quote(self, lines, **reply):
-        """These lines drafted, then ticked by staff as the page shows them, priced and exported: the ids the page shows,
-        what it still asks for once each shown line is ticked, the priced rows by id and the Excel's lines."""
+    def quote(self, lines, first=(), **reply):
+        """These lines drafted, then (after the steps in `first`) ticked by staff as the page shows them, priced and exported:
+        the ids the page shows, what it still asks for once each shown line is ticked, the priced rows by id and the Excel's
+        lines."""
         record, payload, draft = self.draft(lines, **reply)
         shown = self.page(draft)[0]["shown"]
-        ticked = self.page(draft, *({"tag": {"id": line_id, "tag": "Include"}} for line_id in shown))[-1]
+        ticked = self.page(draft, *first, *({"tag": {"id": line_id, "tag": "Include"}} for line_id in shown))[-1]
+        self.findings = ticked["findings"]
         payload = {**payload, **ticked["raw"]}
         price_list = self.world.cores.price_list(payload, self.world.fixture.auth)
         pricing = self.world.cores.price(payload, self.world.fixture.auth)
@@ -100,10 +111,13 @@ class StaffLinesReachExcelTest(unittest.TestCase):
         priced = {"line_items": pricing.line_items, "quote_basis_sections": payload["quote_basis_sections"], "price_list": price_list}
         done = self.world.steps._export(dataclasses.replace(record, priced_json=json.dumps(priced)), ("xlsx",), None)
         self.assertIsNone(done.error_code)
+        return set(shown), ticked["undecided"], {row["source_basis_line_id"]: row for row in pricing.line_items}, self.printed()
+
+    def printed(self):
+        """The lines of the Excel made last: words, size and price."""
         cells = {ref: text for ref, (text, _) in workbook_cells(self.workbook).items()}
         numbered = [ref[1:] for ref, text in cells.items() if ref[0] == "A" and cells.get("E" + ref[1:]) and text != "Pos."]
-        printed = [tuple(cells.get(column + number) for column in "CBE") for number in numbered]
-        return set(shown), ticked["undecided"], {row["source_basis_line_id"]: row for row in pricing.line_items}, printed
+        return [tuple(cells.get(column + number) for column in "CBE") for number in numbered]
 
     def test_an_item_that_mentions_a_standard_service_reaches_the_excel(self):
         # Row 35: the page took each of these for its Project management or Waste disposal row and dropped it unsaid.
@@ -134,6 +148,31 @@ class StaffLinesReachExcelTest(unittest.TestCase):
         self.assertEqual(undecided, [])
         self.assertEqual(set(rows), shown)
         self.assertEqual(printed[:2], [(text, f"{quantity} {unit}", "Price to be discussed") for text, quantity, unit in lines.values()])
+
+    # UAT: Known details say 8 m x 9 m and the AI drew 6m x 6m. Two walls of 6 m, 3 m high, are 36 sqm as that floor is.
+    BOOTH_LINES = {"walls": ("[ UAT painted back wall panel ] Two 6 m perimeter wall runs, each 3 m high", 36, "sqm"),
+                   "carpet": ("Needle punch carpet 6m x 6m", 36, "sqm")}
+    BOOTH_GIVEN = {"known": "Booth is 8 m x 9 m", "staff_size": {"booth_width": 8, "booth_depth": 9, "booth_area_sqm": None, "stated": "clear"}}
+
+    def test_apply_on_the_booth_size_card_bills_the_walls_as_they_were_drafted(self):
+        # Apply billed the walls at the new floor's 72 sqm.
+        lines = self.BOOTH_LINES
+        _, undecided, rows, printed = self.quote(lines, first=[{"decide_size": "apply"}], **self.BOOTH_GIVEN)
+        self.assertEqual(undecided, [])
+        self.assertEqual({line_id: rows[line_id]["quantity"] for line_id in (*lines, "platform")}, {"walls": 36, "carpet": 72, "platform": 36})
+        self.assertEqual([size for _text, size, _price in printed[:3]], ["36 sqm", "72 sqm", "36 sqm"])
+        # The platform says nothing of its size, so staff are told of it as they are of the walls.
+        [left, resized] = self.findings
+        self.assertIn("Two 6 m perimeter wall runs, each 3 m high", left)
+        self.assertIn(f'"{PLATFORM[0]}"', left)
+        self.assertTrue(resized.endswith('Check that it is the whole floor: "Needle punch carpet 8m x 9m" (Graphics)'), resized)
+
+    def test_a_booth_size_in_an_api_quotes_notes_changes_no_quantity(self):
+        # No one presses Apply on an API quote, so each line keeps the size the AI drew, in the estimate and in what the
+        # workbook generator made of it (a quote with no price at all has no Excel to read).
+        rows = self.estimate(self.BOOTH_LINES, **self.BOOTH_GIVEN)
+        self.assertEqual({line_id: row["quantity"] for line_id, row in rows.items()}, dict.fromkeys((*self.BOOTH_LINES, "platform"), 36))
+        self.assertEqual(self.generated, dict.fromkeys(rows, "36 sqm"))
 
     def test_a_small_item_with_a_size_or_an_image_of_the_floor_is_never_taken_for_the_booth(self):
         # #446 M1: "600mmW" was read as a size and a side on every line, and the 3 of "3D" as the booth's size.
