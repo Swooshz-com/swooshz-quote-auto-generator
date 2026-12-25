@@ -1,7 +1,8 @@
 """A changed quantity, followed to the Excel: save, change, save, reopen, then generate from the reopened quote only.
 
-It runs at exchange rate 1 and at 1.3499, so a reopened database quote that lost its rate turns it red. Every figure is
-written here and worked by hand beside it, never taken from the app's own price reader or totals.
+It runs in SGD, the currency of its prices, at exchange rate 1 and saved with 1.3499, which counts as 1 there, and in USD
+at 1.3499, so a reopened database quote that lost its rate turns it red. Every figure is written here and worked by hand
+beside it, never taken from the app's own price reader or totals.
 """
 import copy
 import json
@@ -19,25 +20,28 @@ webapp = existing.webapp
 
 # Carpet 14.40 a sqm, 3 then 5 sqm; rigging 30.80 a point, 2 points; GST 9%. Each line's amount is its own amount times
 # the rate, rounded to cents; the rate column is the unit price times the rate, rounded to cents.
+# 3 x 14.40 + 2 x 30.80 = 43.20 + 61.60 = 104.80; GST 9.432, so 9.43; together 114.23.
+# At 5 sqm: 72.00 + 61.60 = 133.60; GST 12.024, so 12.02; together 145.62.
+AT_ONE = (1, {"first": (104.80, 9.43, 114.23), "changed": (133.60, 12.02, 145.62)},
+          [("sqm synthetic carpet tile", "5", "sqm", 14.40, 72.00), ("nos. synthetic rigging point", "2", "nos", 30.80, 61.60)])
+# The quote's currency, the rate it is saved with, then the rate it counts at, its totals and its Excel rows.
 CASES = (
-    # 3 x 14.40 + 2 x 30.80 = 43.20 + 61.60 = 104.80; GST 9.432, so 9.43; together 114.23.
-    # At 5 sqm: 72.00 + 61.60 = 133.60; GST 12.024, so 12.02; together 145.62.
-    (1, {"first": (104.80, 9.43, 114.23), "changed": (133.60, 12.02, 145.62)},
-     [("sqm synthetic carpet tile", "5", "sqm", 14.40, 72.00), ("nos. synthetic rigging point", "2", "nos", 30.80, 61.60)]),
+    ("SGD", 1, *AT_ONE),
+    ("SGD", 1.3499, *AT_ONE),
     # 43.20 x 1.3499 = 58.31568, so 58.32; 61.60 x 1.3499 = 83.15384, so 83.15; 58.32 + 83.15 = 141.47;
     # GST 12.7323, so 12.73; together 154.20.
     # At 5 sqm: 72.00 x 1.3499 = 97.1928, so 97.19; 97.19 + 83.15 = 180.34; GST 16.2306, so 16.23; together 196.57.
     # Rates: 14.40 x 1.3499 = 19.43856, so 19.44; 30.80 x 1.3499 = 41.57692, so 41.58.
-    (1.3499, {"first": (141.47, 12.73, 154.20), "changed": (180.34, 16.23, 196.57)},
+    ("USD", 1.3499, 1.3499, {"first": (141.47, 12.73, 154.20), "changed": (180.34, 16.23, 196.57)},
      [("sqm synthetic carpet tile", "5", "sqm", 19.44, 97.19), ("nos. synthetic rigging point", "2", "nos", 41.58, 83.15)]),
 )
 
 
 class ReopenedQuoteMoneyTest(unittest.TestCase):
     def test_a_changed_quantity_is_in_the_excel_made_from_the_reopened_quote(self):
-        for rate, saved_totals, excel_rows in CASES:
-            with self.subTest(exchange_rate=rate):
-                saved, rows, totals = self.reopen_to_excel(rate)
+        for currency, saved_rate, rate, saved_totals, excel_rows in CASES:
+            with self.subTest(currency=currency, exchange_rate=saved_rate):
+                saved, rows, totals = self.reopen_to_excel(currency, saved_rate)
                 for name, expected in (("first save", saved_totals["first"]), ("second save", saved_totals["changed"]),
                                        ("reopened", saved_totals["changed"])):
                     self.assertEqual(saved[name], (rate, *expected), name)
@@ -46,7 +50,7 @@ class ReopenedQuoteMoneyTest(unittest.TestCase):
                 # The Excel's own three totals.
                 self.assertEqual(totals, list(saved_totals["changed"]))
 
-    def reopen_to_excel(self, rate):
+    def reopen_to_excel(self, currency, rate):
         """Save at 3 sqm, change to 5, save, reopen, and generate from the reopened quote only.
 
         Returns each save's (rate, subtotal, tax, grand total), the Excel rows that have an amount, and its totals."""
@@ -86,7 +90,7 @@ class ReopenedQuoteMoneyTest(unittest.TestCase):
                 ], session_id="quote-reopened-quantity", auth_session=owner, payload=base)
                 # The Customer step's details, as the browser saves them with the quote.
                 details = existing.recovered_convergence_payload(exchange_rate=rate)["quote_session"]["draft_state"]["quoteDetails"]
-                details["currency"] = "SGD"
+                details["currency"] = currency
                 # A browser saves the logo as a file and keeps its key here; the data comes back for the Excel below.
                 details["company"].pop("logo_data_url", None)
                 details["company"]["logo_session_file_key"] = "synthetic-logo-key"

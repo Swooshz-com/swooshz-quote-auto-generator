@@ -332,7 +332,7 @@ const family = [...source.matchAll(/\nfunction (knownDetails\w+)\(/g)].map((matc
 const stubs = ["normalizeLineItem", "normalizeBoothDimensions", "withStandardServiceRows", "currentStandardServiceDecisions",
   "applyStandardServiceRows", "captureOriginalAnalysisSnapshot", "isPlainObject", "state"];
 eval([...family, "normalizeKnownDetailsSizeProposal", "applyKnownDetailsSize"].map(extract).join("\n"));
-eval(withDependencies(["confirmOnlyQuoteBasisSections", "canonicalQuoteBasisSections", "quoteBasisFromSections"],
+eval(withDependencies(["confirmOnlyQuoteBasisSections", "canonicalQuoteBasisSections", "quoteBasisFromSections", "savedAnalysisSections"],
   [...family, ...stubs]));
 function isPlainObject(value) { return Boolean(value) && typeof value === "object" && !Array.isArray(value); }
 const same = (value) => value;
