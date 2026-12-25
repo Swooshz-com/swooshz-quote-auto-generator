@@ -24634,8 +24634,8 @@ const waitingQuoteNotice = {
 };
 
 // notice: isTrue and waits, as waitingQuoteNotice keeps them.
-function showQuoteNotSavedModal(message, title = "Quote not saved", notice = {}) {
-  if (otherBoxIsOpen() || notice.waits?.()) {
+function showQuoteNotSavedModal(message, title = "Quote not saved", notice) {
+  if (otherBoxIsOpen() || notice?.waits?.()) {
     waitingQuoteNotice.hold(message, title, notice);
     return;
   }
