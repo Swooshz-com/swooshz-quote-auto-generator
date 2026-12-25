@@ -3078,8 +3078,10 @@ async function verifyBrowserRecoveryScopeIsolation(page) {
   }
 }
 
+// The new sign-in is faked in the stale tab only, so that tab has a browser of its own: another open app page here is still
+// told the first sign-in, and the two would keep telling each other to leave and reload.
 async function verifyStaleTabMutationIsRejected(page) {
-  const stalePage = await page.context().newPage();
+  const stalePage = await page.context().browser().newPage();
   const unexpectedProblems = [];
   stalePage.on("console", (message) => {
     const text = message.text();
@@ -3147,6 +3149,10 @@ async function verifyStaleTabMutationIsRejected(page) {
     });
     const navigation = stalePage.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 15000 });
     await stalePage.evaluate(() => {
+      // The page that opens next clears this copy too, so what the leaving page left is read as it goes.
+      window.addEventListener("pagehide", () => {
+        window.sessionStorage.setItem("copyAtReload", String(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))));
+      });
       clearQuoteSessionDraftSaveTimer();
       state.activeAppView = "quote";
       state.quoteSessionDraftSaveStarted = true;
@@ -3158,6 +3164,12 @@ async function verifyStaleTabMutationIsRejected(page) {
     await stalePage.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
     await stalePage.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
 
+    // The other page announces its sign-in at the moment that would make a stale tab in the same browser leave again.
+    await page.waitForFunction(() => {
+      if (typeof state === "undefined" || state.isBooting !== false) return false;
+      browserTabRecovery.announceSignIn(currentBrowserRecoveryScope());
+      return true;
+    }, null, { timeout: 15000 });
     const result = await stalePage.evaluate(async () => {
       const db = await openSessionFileDb();
       const indexedDbCount = await new Promise((resolve, reject) => {
@@ -3171,6 +3183,7 @@ async function verifyStaleTabMutationIsRejected(page) {
         isTransitioning: state.isRecoveryScopeTransitioning,
         quoteSessionId: state.quoteSessionId,
         storedSnapshot: window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)),
+        copyAtReload: window.sessionStorage.getItem("copyAtReload"),
         indexedDbCount,
       };
     });
@@ -3191,6 +3204,7 @@ async function verifyStaleTabMutationIsRejected(page) {
       || result.isTransitioning
       || result.quoteSessionId === staleSessionId
       || result.storedSnapshot !== null
+      || result.copyAtReload !== "null"
       || result.indexedDbCount !== 0
     ) {
       throw new Error("Stale-tab scope transition did not purge before reload: " + JSON.stringify(result));

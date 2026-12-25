@@ -95,6 +95,53 @@ class PlanTest(unittest.TestCase):
         self.assertLessEqual(set(data.seconds), tracked)
         self.assertLessEqual(set(data.file_budgets), tracked)
 
+    def test_the_note_on_the_times_is_a_list_in_name_order_with_one_entry_a_line(self):
+        """As one line of thousands of characters it clashed whenever two branches both recorded a time (25 Dec 2026)."""
+        text = (ROOT / shard.DEFAULT_TIMES).read_text(encoding="utf-8")
+        data = json.loads(text)
+        note = data["source"]
+        self.assertIsInstance(note, list)
+        self.assertEqual(text, json.dumps(data, indent=1, ensure_ascii=False) + "\n", "not written with one entry a line")
+        # In name order two branches add in different places; at the end of the list they would always clash.
+        self.assertEqual(note, sorted(note))
+        self.assertEqual(list(data["seconds"]), sorted(data["seconds"]))
+        self.assertLessEqual(max(map(len, note)), 250)
+        names = [entry.split(": ")[0] for entry in note]
+        self.assertEqual(len(names), len(set(names)), "a file whose time is measured again gets its entry replaced")
+        timed = {Path(path).stem for path in data["seconds"]}
+        self.assertEqual([name for name in names if name.startswith("test_") and name not in timed], [])
+
+    def test_git_joins_two_branches_that_each_record_a_time(self):
+        repo = Path(tempfile.mkdtemp(prefix="sqag-times-"))
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
+        times_file = repo / "times.json"
+
+        def git(*args, check=True):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", *args],
+                                  cwd=repo, check=check, capture_output=True, text=True)
+
+        def record(name):
+            data = json.loads(times_file.read_text(encoding="utf-8"))
+            data["seconds"] = dict(sorted({**data["seconds"], f"tests/{name}.py": 1.0}.items()))
+            data["source"] = sorted([*data["source"], f"{name}: its first CI run"])
+            times_file.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+            git("commit", "-qam", name)
+
+        shutil.copyfile(ROOT / shard.DEFAULT_TIMES, times_file)
+        git("init", "-q", "-b", "main")
+        git("add", "times.json")
+        git("commit", "-q", "-m", "times")
+        git("checkout", "-q", "-b", "other")
+        record("test_basis_new")
+        git("checkout", "-q", "main")
+        record("test_saved_changes_new")
+        merged = git("merge", "--no-edit", "other", check=False)
+        self.assertEqual(merged.returncode, 0, merged.stdout[:300])
+        joined = json.loads(times_file.read_text(encoding="utf-8"))
+        for name in ("test_basis_new", "test_saved_changes_new"):
+            self.assertIn(f"{name}: its first CI run", joined["source"])
+            self.assertEqual(joined["seconds"][f"tests/{name}.py"], 1.0)
+
     def test_every_leg_is_planned_clear_of_its_limit(self):
         # A slow runner takes up to 1.3 x the usual time, so a leg planned near its limit fails with every test passing.
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")

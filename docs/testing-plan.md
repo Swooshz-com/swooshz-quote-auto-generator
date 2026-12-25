@@ -333,7 +333,10 @@ commit SHA of the same action, so Dependabot updates still pass).
   whose legs all passed (a run with a leg over its budget is never green),
   download their `python-test-report-N` artifacts, and write each file's slowest
   `seconds` over those runs into `tests/test-times.json`, with the run ids in
-  `source`. Never copy one run's numbers: the same file took 350 s in one run
+  `source`: a list in name order with one short entry a line, such as
+  `test_x: run 51722631000 at cae9ff4`, so that git joins two branches that each
+  record a time. A file measured again gets its entry replaced, not a second one.
+  Never copy one run's numbers: the same file took 350 s in one run
   and 600 s in the next (`tests/test_runtime_privilege_contract.py`, before it got
   faster), and a plan made from a fast run puts a leg near its budget in a slow
   one. A file that was split or made faster takes its times only from runs since
@@ -376,9 +379,11 @@ commit SHA of the same action, so Dependabot updates still pass).
   nothing to run and a green result.
 - Every work job starts its test database with `scripts/start_ci_postgres.py`, which
   tries several registries. The contract refuses a condition on that step, and an
-  image, a `services:` block or a docker or podman command in any workflow, besides
-  the secret scan and the Blender helper's two steps, each matched whole in its own
-  job (`DOCKER_STEPS` in the test). After a change to the script run
+  image, a `services:` block, a docker command (or a program like it) in any workflow,
+  besides the secret scan and the Blender helper's two steps, each matched whole in its
+  own job (`DOCKER_STEPS` in the test), and an action that is neither GitHub's own nor
+  Dependabot's. It does not see a container that a called script starts
+  (`docs/current-cicd-status.md` has the whole list). After a change to the script run
   `python -m unittest tests.test_start_ci_postgres` (a stand-in docker: the order,
   the digest, the next registry and the final failure).
   `docs/current-cicd-status.md` says how the digest moves on.
@@ -2523,6 +2528,10 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
   that says only the booth's size is not listed. Neither a small stand's own size nor a line whose row
   names an item is taken for the booth, on any tag or on an API estimate. A quote confirmed by an earlier release without such
   a floor line opens with the Output it had and shows the line for staff to decide.
+- `tests.test_staff_and_api_same_quote`: one large picture, one Known details text and one AI reply, quoted by staff
+  over the app's own routes and by an API caller. The AI is asked exactly the same, and both quotes have the same
+  lines, words, sizes and priced-later marks, which the staff Excel shows line by line. Prices and totals are not
+  compared: an API quote takes no price from the pricing reference today, so it ends with no Excel.
 
 ## Pricing match measurement
 
