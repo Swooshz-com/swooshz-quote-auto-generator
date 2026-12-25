@@ -42,7 +42,8 @@ Blender's exporter follows other rules than a render, so it never sees the file'
 list Blender draws from and builds a scene of its own from it: a plain mesh for each shape at its place and an empty for
 each thing that only holds others, under the file's own names and in the order the exporter gives the file's own objects
 (the app numbers parts in that order). So a text, a metaball, or a copy made by a collection, Geometry Nodes, particles or
-an object's corners or faces, also one inside another, is in the `.glb` once, where it is drawn. A child that shows only
+an object's corners or faces, also one inside another, is in the `.glb` once, where it is drawn. Objects that share a mesh,
+text or curve share it there too, unless a modifier or shape key makes one its own. A child that shows only
 as copies on corners or faces is not there a second time as itself; that child's own child is, because Blender draws it.
 A shape that leans (a turned part of a stretched one) takes two nodes, one inside the other. Lights, cameras and copies
 of a collection that draws nothing are left out by name too; what hangs from one moves up to the next thing above it.
@@ -219,8 +220,8 @@ Blender's Python API and is not distributed.
 
 ## Measurements
 
-Render time and memory per format are measured by the container tests on every run (helper capped at 2 CPU
-and 4 GiB) and published in the `Blender helper` CI job summary; `_logs/blender-helper/measurements.json` holds
+Render time and memory of `booth.blend` and `booth.fbx` are measured by the container tests on every run (helper
+capped at 2 CPU and 4 GiB; the other formats convert with small pictures there, for time) and published in the `Blender helper` CI job summary; `_logs/blender-helper/measurements.json` holds
 the numbers of a local run. Test booth: 9 parts, 36,576 triangles, one small packed picture, 4 views.
 
 First recorded run, 2 Dec 2026, local Docker Desktop (Windows host, Linux engine), helper capped at 2 CPU:

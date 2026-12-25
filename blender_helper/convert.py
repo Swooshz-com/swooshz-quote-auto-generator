@@ -197,6 +197,13 @@ class Node:
         own = len(self.number)
         return self.owner == owner and own < len(number) and number[len(number) - own:] == self.number
 
+    def is_drawn_as(self, thing, owner, number):
+        """Whether the thing listed right after this one is its own mesh, as Blender lists a text, curve or metaball.
+        Its number is this one's with one more before it; in a collection that Geometry Nodes places whole, Blender has
+        by then counted on by one, too."""
+        return (self.thing == thing and self.owner == owner and not self.mesh
+                and len(number) == len(self.number) + 1 and number[2:] == self.number[1:])
+
     def closest_parent(self, beside):
         """The node of the closest parent listed beside this one. A damaged file can hold a loop of parents."""
         parent, asked = self.thing.parent, {self.thing}
@@ -260,7 +267,7 @@ class Drawn:
                 self.missing = True
             if not instance.show_self or obj.type not in DRAWN_AS_LISTED:
                 continue
-            shape = obj.data.as_pointer()
+            shape = shape_key(obj)
             if shape not in corners:
                 corners[shape] = drawn_corners(obj)
             if not corners[shape]:
@@ -289,13 +296,14 @@ class Drawn:
 
     def _listed(self, thing, owner, number, instance):
         """The node of what Blender lists next."""
+        last = self._path[-1] if self._path else None
+        if last and last.is_drawn_as(thing, owner, number):
+            return last
         while self._path and not self._path[-1].is_inside(owner, number):
             self._path.pop()
         if number and not self._path:
             self._keep(Node(owner, owner, (), None, None))  # it does not show itself, but what it places has its name
         placer = self._path[-1] if self._path else None
-        if placer and placer.number == number[1:] and placer.thing == thing and not placer.mesh:
-            return placer  # this is the mesh of the text, curve or metaball listed before
         group = None
         if placer:
             placer.holds = True
@@ -383,6 +391,14 @@ def has_strands(obj):
     systems = [modifier.particle_system.settings for modifier in obj.modifiers
                if modifier.type == "PARTICLE_SYSTEM" and modifier.show_render]
     return any(settings.type == "HAIR" and settings.render_type == "PATH" for settings in systems)
+
+
+def shape_key(obj):
+    """The same for all listed objects that draw the same shape. Blender works out a mesh for each text or curve object,
+    also when several share one text or curve and nothing of their own changes it."""
+    thing = obj.original
+    alike = thing.type in {"CURVE", "FONT", "SURFACE"} and not thing.modifiers and not thing.data.shape_keys
+    return (thing if alike else obj).data.as_pointer()
 
 
 def drawn_corners(obj):

@@ -5,7 +5,7 @@ Without it every test here is skipped with that reason, unless SQAG_BLENDER_HELP
 missing image a failure (the CI job sets it). Test files are built by the image's own pinned Blender
 (tests/blender_helper/make_fixtures.py). The helper container runs as it would in service: internal-only
 network, read-only system disk, no capabilities, process, CPU and memory caps (HELPER_RUN_FLAGS, the reference
-for docs/blender-helper.md). Render time and memory per format go to _logs/blender-helper/measurements.json.
+for docs/blender-helper.md). Render time and memory of FULL_SIZE go to _logs/blender-helper/measurements.json.
 """
 from __future__ import annotations
 
