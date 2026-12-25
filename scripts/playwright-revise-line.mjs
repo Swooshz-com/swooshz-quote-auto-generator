@@ -365,8 +365,11 @@ try {
       manualCatalogue: ["rv-vinyl", rowOf("rv-vinyl")],
       catalogue: ["rv-banner", rowOf("rv-banner")],
       included: ["standard-waste-disposal", rowOf("standard-waste-disposal")],
-      // Included once, but its authority no longer holds (another currency): it becomes an ordinary priced row.
-      includedStale: ["standard-project-management-fee", withAuthority("standard-project-management-fee", (row) => { row.pricing_authority.currency = "USD"; })],
+      // Included has no currency, so the page keeps it when the pricing reference's changes and sends it in the new one
+      // (#209); the server takes it in no other.
+      includedOtherCurrency: ["standard-project-management-fee", withAuthority("standard-project-management-fee", (row) => { row.pricing_authority.currency = "USD"; })],
+      // Included once, but its authority no longer holds (an amount on it): it becomes an ordinary priced row.
+      includedStale: ["rv-sign", withAuthority("rv-sign", (row) => { row.price_mode = "Included"; row.pricing_authority = { ...buildPricingAuthority("included", row), price: 1 }; })],
       discussed: ["rv-counter", withAuthority("rv-counter", (row) => { row.pricing_authority = buildPricingAuthority("none", row); delete row.unit_price_override; row.unmatched_pricing_offer = row.deferred_pricing = "a".repeat(64); })],
       historical: ["rv-door", withAuthority("rv-door", (row) => { row.pricing_authority = buildPricingAuthority("historical", row); })],
       tampered: ["rv-graphic", withAuthority("rv-graphic", (row) => { row.pricing_authority.price = 1; })],
@@ -415,18 +418,19 @@ try {
   });
   result.table = table;
   // Expected, written out: what each held price becomes for each change, in the page and on the server.
-  const KEPT = { manualReference: ["manual", 16.25], manualOwn: ["manual", 55.5], manualCatalogue: ["manual", 9.25], catalogue: ["catalog", 21.6], included: ["included", 0] };
+  const KEPT = { manualReference: ["manual", 16.25], manualOwn: ["manual", 55.5], manualCatalogue: ["manual", 9.25], catalogue: ["catalog", 21.6], included: ["included", 0],
+    includedOtherCurrency: ["included", 0], otherCurrency: ["manual", 20] };
   const KEEPS = {
-    wording: ["manualReference", "manualOwn", "manualCatalogue", "catalogue", "included"],
-    otherItem: ["manualReference", "manualOwn", "manualCatalogue", "included"],
-    unit: ["included"],
-    quantity: ["manualReference", "manualOwn", "manualCatalogue", "catalogue", "included"],
-    wordingAndQuantity: ["manualReference", "manualOwn", "manualCatalogue", "catalogue", "included"],
+    wording: ["manualReference", "manualOwn", "manualCatalogue", "catalogue", "included", "includedOtherCurrency", "otherCurrency"],
+    otherItem: ["manualReference", "manualOwn", "manualCatalogue", "included", "includedOtherCurrency", "otherCurrency"],
+    unit: ["included", "includedOtherCurrency"],
+    quantity: ["manualReference", "manualOwn", "manualCatalogue", "catalogue", "included", "includedOtherCurrency", "otherCurrency"],
+    wordingAndQuantity: ["manualReference", "manualOwn", "manualCatalogue", "catalogue", "included", "includedOtherCurrency", "otherCurrency"],
   };
-  const HELD_KINDS = ["manualReference", "manualOwn", "manualCatalogue", "catalogue", "included", "includedStale", "discussed", "historical", "tampered", "otherCurrency", "none"];
+  const HELD_KINDS = ["manualReference", "manualOwn", "manualCatalogue", "catalogue", "included", "includedOtherCurrency", "includedStale", "discussed", "historical", "tampered", "otherCurrency", "none"];
   // A changed unit alias or tag alone is no change to the row: it is left exactly as it was.
   const UNTOUCHED_ON_SERVER = { manualReference: ["manual", 16.25], manualOwn: ["manual", 55.5], manualCatalogue: ["manual", 9.25], catalogue: ["catalog", 21.6], included: ["included", 0],
-    includedStale: ["historical", null], discussed: ["none", null], historical: ["historical", null], otherCurrency: ["historical", null], none: ["none", null] };
+    includedOtherCurrency: ["historical", null], includedStale: ["historical", null], discussed: ["none", null], historical: ["historical", null], otherCurrency: ["historical", null], none: ["none", null] };
   const wrong = [];
   for (const change of ["wording", "otherItem", "unit", "unitAlias", "quantity", "tag", "wordingAndQuantity"]) {
     for (const held of HELD_KINDS) {
@@ -441,7 +445,9 @@ try {
       const kept = KEEPS[change].includes(held) ? KEPT[held] : ["none", null];
       if (JSON.stringify(page) !== JSON.stringify({ variant: kept[0], price: kept[1], discussed: false, mode: kept[0] === "included" ? "Included" : "Priced" })) wrong.push([held, change, "page", page, kept]);
       // The server's own live grant gives the real catalogue price back to a forged one while the item stays the same.
-      const served = held === "tampered" && ["wording", "quantity", "wordingAndQuantity"].includes(change) ? ["catalog", 21] : kept;
+      // A price typed in another currency stays on the page's row for staff to be told of; the server prices nothing by it.
+      const served = held === "tampered" && ["wording", "quantity", "wordingAndQuantity"].includes(change) ? ["catalog", 21]
+        : held === "otherCurrency" && kept[0] === "manual" ? ["historical", null] : kept;
       if (JSON.stringify([server?.variant, server?.price]) !== JSON.stringify(served)) wrong.push([held, change, "server", server, served]);
     }
   }

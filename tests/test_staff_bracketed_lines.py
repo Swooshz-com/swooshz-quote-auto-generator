@@ -153,6 +153,36 @@ class StaffBracketedLinesTest(unittest.TestCase):
         self.assertEqual([(row["description"], row["quantity"], row.get("effective_unit_price")) for row in priced.line_items
                           if row["source_basis_line_id"] == "sofa"], [("Sofa from the client's store", 4, None)])
 
+    def test_a_name_in_brackets_stays_priced_later_when_the_price_list_changes(self):
+        # The analysis' receipt proves the line's words with the name in them, also for a changed price list (#209). Once
+        # that list holds an item like the name, staff see it as the possible match. A line without an id has no receipt.
+        fixture, words = self.world.fixture, {"arch": "Cane arch - grey", "ring": "Hanging ring sign - Two sided"}
+        drafted = self.draft({"arch": ("[ Cane arch ] - grey", 2, "nos"), "ring": ("[ Hanging ring sign ] - Two sided", 5, "nos")})
+        self.assertEqual({line_id: row["description"] for line_id, (_, row) in drafted.items()}, words)
+        reference = s.exact_pricing_reference_authority(self.payload, auth_session=fixture.auth)
+        analysed = json.loads(json.dumps(self.payload["line_items"]))
+
+        def later(*items, currency="EUR"):
+            """The lines still priced later once the list has another currency and these items too."""
+            changed = {**reference["detail"], "currency": currency, "items": [*reference["detail"]["items"], *items]}
+            request = {**self.payload, "quote_session": {"session_id": self.world.details["session_id"], "draft_state": {
+                "originalAnalysisSnapshot": {"line_items": analysed, "pricing_analysis_seal": {
+                    "reference": {"digest": s.pricing_reference_catalog_digest(reference["detail"])}}}}}}
+            for section in request["quote_basis_sections"]:
+                for line in section["lines"]:
+                    line["custom_confirmed"] = True
+            request["line_items"] = [{**row, "deferred_pricing": row["unmatched_pricing_offer"]} if row.get("unmatched_pricing_offer")
+                                     else {**row, "deferred_pricing": "0" * 64} for row in analysed]
+            rows = s.project_deferred_pricing(request, request["line_items"], fixture.auth, reference_reader=lambda *_args, **_kwargs: changed)
+            return {row["source_basis_line_id"] for row in rows if row.get("deferred_pricing")} - {"platform"}
+
+        self.assertEqual(later(), {"arch", "ring"})
+        self.assertEqual(later({"id": "cane-arch", "section": "Graphics", "description": "Cane arch, white", "unit_hint": "nos",
+                                "sale_unit_price": 80}), {"ring"})
+        self.draft({"first": ("Hanging ring sign", 4, "nos"), "second": ("Hanging ring sign", 9, "nos")}, ids=False)
+        analysed = json.loads(json.dumps(self.payload["line_items"]))
+        self.assertEqual(later(), set())
+
     def test_a_custom_line_whose_row_holds_only_the_name_keeps_its_price_later_offer(self):
         lines = {"sofa": ("[ Two seater sofa ] - grey", 4, "nos"), "ring": ("[ Hanging ring sign ] - Two sided", 5, "nos")}
         drafted = self.draft(lines, tag="Custom", row_words={"sofa": "Two seater sofa", "ring": "Hanging ring sign"})
