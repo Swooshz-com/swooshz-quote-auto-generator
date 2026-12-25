@@ -6623,9 +6623,10 @@ def canonical_basis_section_line(value: Any) -> dict[str, Any] | None:
 
 
 class CheckedQuoteBases:
-    """The Quote Bases one Excel run has checked: a run asks for the same one over 100 times, which took half its time on
-    a long quote (#445). Only a basis that is the same to the last value and type gets its answer again, as a copy of its
-    own; a refused one is checked, and refused, every time. A run's answers go when the run ends."""
+    """The Quote Bases one Excel run or one request has checked: an Excel run, and each request on a quote with an Excel,
+    asks for the same one over 100 times, which took half their time on a long quote (#445). Only a basis that is the same
+    to the last value and type gets its answer again, as a copy of its own; a refused one is checked, and refused, every
+    time. The answers go when the run or request ends."""
 
     CURRENT: contextvars.ContextVar["CheckedQuoteBases | None"] = contextvars.ContextVar("checked_quote_bases", default=None)
     # Plain values only, without the references between equal parts that later versions write: equal bases, equal bytes.
@@ -6636,7 +6637,7 @@ class CheckedQuoteBases:
 
     @classmethod
     @contextlib.contextmanager
-    def of_one_run(cls) -> Iterable[None]:
+    def scope(cls) -> Iterable[None]:
         token = cls.CURRENT.set(cls())
         try:
             yield
@@ -38943,7 +38944,7 @@ def run_quote_job(
         )
 
     try:
-        with CheckedQuoteBases.of_one_run():
+        with CheckedQuoteBases.scope():
             result = _run_quote_job(
                 payload,
                 output_root=resolved_output_root,
@@ -39013,7 +39014,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             raise
 
     def do_GET(self) -> None:
-        with RequestWork.scope():
+        with RequestWork.scope(), CheckedQuoteBases.scope():
             self.handle_get_request()
 
     def handle_get_request(self) -> None:
@@ -39484,7 +39485,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         self.send_json({"error": "Not found"}, status=404)
 
     def do_POST(self) -> None:
-        with RequestWork.scope():
+        with RequestWork.scope(), CheckedQuoteBases.scope():
             self.handle_post_request()
 
     def handle_post_request(self) -> None:

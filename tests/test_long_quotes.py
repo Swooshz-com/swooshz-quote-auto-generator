@@ -266,7 +266,7 @@ class SavedRowsTest(FixtureCase):
 
 
 class CheckedQuoteBasesTest(unittest.TestCase):
-    def test_a_run_gets_the_answer_of_each_check_and_every_refusal_again(self):
+    def test_a_run_or_request_gets_the_answer_of_each_check_and_every_refusal_again(self):
         sections = basis_with_choices(2, choices=2)
         payload = {"quote_basis_sections": sections, "quote_basis": webapp.quote_basis_from_sections(sections)}
 
@@ -298,11 +298,11 @@ class CheckedQuoteBasesTest(unittest.TestCase):
         alone = answers()
         self.assertEqual(alone.count("unsafe metadata"), 2)
         with mock.patch.object(webapp, "check_quote_basis_sections", side_effect=webapp.check_quote_basis_sections) as check:
-            with webapp.CheckedQuoteBases.of_one_run():
+            with webapp.CheckedQuoteBases.scope():
                 self.assertEqual(answers(), alone)
                 self.assertEqual(check.call_count, len(asked) - 2)  # the copy of the first and the first again
             webapp.canonical_quote_basis_sections(payload)
-            self.assertEqual(check.call_count, len(asked) - 1)  # nothing is kept after the run
+            self.assertEqual(check.call_count, len(asked) - 1)  # nothing is kept after it
 
 
 class PageSizeCheckTest(unittest.TestCase):

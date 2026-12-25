@@ -771,9 +771,9 @@ function setup(count, ordinary = 0, version = baseline) {
   assert((await refreshLineItemsFromServer()).ok);
   assert.equal(state.pricingDraftVersion, baseline);
   for (const failure of ["stale", "unknown-reason", "refused-reinclude", "wrong-id", "stale-revision",
-    "malformed-revision", "missing-data", "network", "refused-with-unknown-row", "refused-with-stale", "no-baseline", "invalid-batch", "missing-row",
+    "malformed-revision", "missing-data", "network", "refused-with-unknown-row", "refused-with-stale", "no-baseline", "missing-row",
     "ordinary-authority", "ordinary-item", "ordinary-duplicate", "ordinary-refusal-conflicts", "same-version-advanced"]) {
-    setup(failure === "invalid-batch" ? 201 : 2, 1, failure === "no-baseline" ? "" : baseline);
+    setup(2, 1, failure === "no-baseline" ? "" : baseline);
     const ledger = response.data.quote_session.pricing_ledger;
     if (failure === "unknown-reason") Object.assign(response.data.selections[0], {status: "refused", reason: "stale"});
     if (failure === "refused-reinclude") Object.assign(response.data.selections[1], {status: "refused", reason: "unit_review_required"});
@@ -792,7 +792,6 @@ function setup(count, ordinary = 0, version = baseline) {
       {source_basis_line_id: "synthetic-row-1", status: "refused", reason: failure === "refused-with-stale" ? "stale" : "ineligible"},
       ...(failure === "refused-with-unknown-row" ? [{source_basis_line_id: "synthetic-row-9", status: "refused", reason: "ineligible"}] : [])]}};
     if (failure === "network") response = {ok: false, data: {fetch_failed: true}};
-    if (failure === "invalid-batch") response = {ok: false, status: 400, data: {status: "blocked"}};
     const before = structuredClone(state.lineItems);
     assert(!(await refreshLineItemsFromServer()).ok);
     assert.equal(state.pricingDraftVersion, false);
@@ -800,7 +799,6 @@ function setup(count, ordinary = 0, version = baseline) {
     assert.deepEqual(state.lineItems, before);
     assert(!(await refreshLineItemsFromServer()).ok);
     assert.equal(calls.length, failure === "no-baseline" ? 0 : 1);
-    if (failure === "invalid-batch") assert.equal(calls[0].pricing_selections.length, 201);
   }
   // Refused before anything was saved: the version and every line stay, only the refused row loses its selection.
   // An older Output that still holds them keeps the others' prices only.
@@ -851,13 +849,14 @@ function setup(count, ordinary = 0, version = baseline) {
   assert.equal(state.pricingDraftVersion, baseline);
   assert(state.lineItems[1].reincluded_catalog_selection);
   // Too many requests in a short time: refused before anything was saved too, so the same press works a minute later (#445).
-  for (const [ordinary, saves] of [[2, 1], [1, 0]]) {
+  // So is a request that is not valid, one after the session ended, and one for a quote that is gone.
+  for (const [ordinary, saves, status] of [429, 400, 401, 404].flatMap((code) => [[2, 1, code], [1, 0, code]])) {
     setup(2, ordinary);
-    response = {ok: false, status: 429, data: {status: "blocked", error_code: "RATE_LIMITED"}};
+    response = {ok: false, status, data: {status: "blocked"}};
     const kept = structuredClone(state.lineItems);
     autosaves = 0;
-    assert.equal((await refreshLineItemsFromServer()).status, 429);
-    assert.equal(state.pricingDraftVersion, baseline, "a rate limit does not stop the page saving the quote");
+    assert.equal((await refreshLineItemsFromServer()).status, status);
+    assert.equal(state.pricingDraftVersion, baseline, status + " does not stop the page saving the quote");
     assert.equal(recoveryCopies.at(-1).pricingDraftVersion, baseline);
     assert.deepEqual(state.lineItems, kept);
     assert.equal(autosaves, saves);
