@@ -39,7 +39,9 @@ const BASIS_CHAT_PROPOSAL_ORIGIN_VERSION = 1;
 const BASIS_CHAT_LINEAGE_VERSION = 1;
 const BASIS_CHAT_OPERATION_VERSION = 1;
 const BASIS_CHAT_AUTHORITY_MAX_DEPTH = 40;
-const BASIS_CHAT_AUTHORITY_MAX_NODES = 20000;
+// Re holds the quote three times at most: with the change, and twice as it was asked about. Each is a quote that can be
+// saved: 20,000 values and 100,000 of kept choices (AUTHORITATIVE_BASIS_LIMITS). The rest is room for the line itself.
+const BASIS_CHAT_AUTHORITY_MAX_NODES = 4 * (20000 + 100000);
 // Starting work should survive only an immediate refresh. Draft analysis gets 30 minutes
 // for the documented 10-15 minute AI window; chat, local normalization, and exports use
 // shorter limits that cover realistic completion without replaying abandoned work later.
@@ -353,6 +355,7 @@ const state = {
   pricingDraftVersion: "",
   olderRecoveryCopyHoldNotice: "",
   quoteSaveConflictAnnounced: false,
+  quoteSaveUnanswered: "",
   pendingQuoteDependencyChanges: [],
   basisConfirmed: false,
   isAnalysisRunning: false,
@@ -889,6 +892,7 @@ function transitionGenerationContext(sessionId = "", runId = "") {
   state.quoteSessionId = safeSessionId;
   if (previousContext.session_id !== safeSessionId) {
     state.pricingDraftVersion = safeSessionId ? false : "";
+    state.quoteSaveUnanswered = "";
   }
   state.lastGenerationRunId = safeRunId;
   state.lastGenerationRunSessionId = safeRunId ? safeSessionId : "";
@@ -1722,7 +1726,6 @@ const PRICING_REFERENCE_DELETE_CONFLICT_UNREAD_MESSAGE = "Not deleted: a newer v
 const PRICING_REFERENCE_DELETE_UNCONFIRMED_MESSAGE = "The pricing reference may have been deleted, but the list could not be read to check. Press Delete to check again.";
 // The server's words (QUOTE_TOO_LONG_MESSAGE), for a save this page refuses before it is sent.
 const QUOTE_TOO_LONG_MESSAGE = "This quote is too long to save: its Quote Basis is over the size one quote can hold. Split it into two quotes.";
-const BASIS_CHAT_QUOTE_TOO_LONG_MESSAGE = "This quote is too long for Re to change a line. Change its quantity on Quote Basis, or its wording in Output.";
 const BASIS_CHAT_ADMISSION_MESSAGES = new Set([
   "Please type a message about the selected line.",
   "Please keep the message to 1,000 characters or fewer.",
@@ -1794,6 +1797,8 @@ function newClientErrorReference() {
 const PRICING_SELECTION_STALE_MESSAGE = "This quote changed in another tab or session. Reopen it to see the latest version, then select the match again.";
 // A save refused because another tab or session saved the quote first (#209). The page keeps its work until staff choose.
 const QUOTE_SAVE_CONFLICT_MESSAGE = "This quote changed in another tab or session. Reopen it to see the latest version, or save your work as a new quote. Reopen drops the changes on this page. Save as a new quote keeps them and leaves the other quote as it is.";
+// The same dialog after a request that may have saved the quote got no answer: no other tab need have changed it (#445).
+const QUOTE_SAVE_UNANSWERED_MESSAGE = "The server did not answer, so this page cannot tell whether your last change was saved. Reopen the quote and make that change again, or save your work as a new quote. Reopen drops the changes on this page. Save as a new quote keeps them and leaves the other quote as it is.";
 // A later Excel run was admitted on this quote, so this run stopped before publishing (#209 owner answer Q4).
 const GENERATION_SUPERSEDED_MESSAGE = "A newer Excel for this quote was started in another tab or session. Reopen the quote to get it.";
 
@@ -5947,13 +5952,16 @@ function basisChatBrowserSnapshot() {
     busyOwnerId: { value: chat.busyOwnerId ?? null, enumerable: true },
     completionNotice: { value: chat.completionNotice ? detachedBasisChatAuthorityValue(chat.completionNotice) : null, enumerable: true },
   });
-  try {
-    return detachedBasisChatAuthorityValue(snapshot);
-  } catch (error) {
-    if (!(error instanceof QuoteBasisTooLarge)) throw error;
-    // A long quote's open proposal is not kept for a refresh, so it never stops the quote itself being saved.
-    return detachedBasisChatAuthorityValue({ ...snapshot, proposal: null, authorityOwner: null, busyOwnerId: null, completionNotice: null });
-  }
+  return detachedBasisChatAuthorityValue(snapshot);
+}
+
+// The browser copy without Re's open message, change or question, each of which holds the quote again.
+function withoutBasisChatWork(snapshot) {
+  return {
+    ...snapshot,
+    basisChat: { ...snapshot.basisChat, proposal: null, authorityOwner: null, busyOwnerId: null, completionNotice: null },
+    activeJob: snapshot.activeJob?.type === "basis_chat" ? null : snapshot.activeJob,
+  };
 }
 
 function activeJobBrowserSnapshot() {
@@ -5969,8 +5977,7 @@ function canonicalBasisChatContinuation(continuation) {
   const supplied = detachedBasisChatAuthorityValue(continuation);
   basisChatRequireExactKeys(supplied, ["jobId", "origin"], "Basis continuation");
   if (typeof supplied.jobId !== "string" || !/^job-[A-Za-z0-9_-]{8,80}$/.test(supplied.jobId)) throw new TypeError("Basis continuation is invalid.");
-  supplied.origin = canonicalBasisChatProposalOrigin(supplied.origin);
-  return recursivelyFreezeBasisChatAuthority(supplied);
+  return recursivelyFreezeBasisChatAuthority({ ...supplied, origin: canonicalBasisChatProposalOrigin(supplied.origin) });
 }
 
 function canonicalBasisChatCompletionNotice(notice) {
@@ -5981,8 +5988,8 @@ function canonicalBasisChatCompletionNotice(notice) {
     || !["answer", "error", "clarification"].includes(supplied.kind)
     || (supplied.kind === "clarification" && !hasContinuation) || (supplied.kind === "answer" && hasContinuation)
     || typeof supplied.message !== "string" || !supplied.message) throw new TypeError("Basis completion notice is invalid.");
-  if (hasContinuation) supplied.continuation = canonicalBasisChatContinuation(supplied.continuation);
-  return recursivelyFreezeBasisChatAuthority(supplied);
+  return recursivelyFreezeBasisChatAuthority(hasContinuation
+    ? { ...supplied, continuation: canonicalBasisChatContinuation(supplied.continuation) } : supplied);
 }
 
 // The open question a new message replies to: only the latest result's, only on the basis it was asked on.
@@ -6103,6 +6110,7 @@ function buildSessionSnapshot() {
     ...standardServiceDecisionsForSave(),
     pricingLedgerRevisions: state.pricingLedgerRevisions,
     pricingDraftVersion: state.pricingDraftVersion,
+    ...(state.quoteSaveUnanswered ? { quoteSaveUnanswered: state.quoteSaveUnanswered } : {}),
     basisConfirmed: state.basisConfirmed,
     aiFailed: state.aiFailed,
     draftSource: state.draftSource,
@@ -6357,11 +6365,20 @@ function saveSessionState() {
     const fileRecords = sessionFileRecordsFromDraft();
     acknowledgePricingReviewInDraft();
     const snapshot = buildRecoverySnapshot();
-    window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(snapshot));
+    const keep = (copy) => window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(copy));
+    try {
+      keep(snapshot);
+    } catch (error) {
+      // No room for a long quote beside Re's open work: that is not kept for a refresh, so it never stops the quote itself being kept.
+      if (!snapshot.basisChat?.authorityOwner && !snapshot.basisChat?.completionNotice) throw error;
+      keep(buildRecoverySnapshot(withoutBasisChatWork(snapshot)));
+    }
     saveWorkspaceViewState();
     persistSessionFiles(fileRecords).catch(() => {});
+    quoteSaveConflict.onlyOnThisPage = false;
   } catch {
-    // Refresh recovery is best-effort; the local workflow can continue without persisted state.
+    // Refresh recovery is best-effort: the server has a quote that can be saved. One that cannot is only on this page now.
+    quoteSaveConflict.onlyOnThisPage = true;
   }
   quoteSaveConflict.noteSize();
 }
@@ -6920,6 +6937,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   const recoveredVersion = isOwnedBrowserSnapshot ? savedState.pricingDraftVersion : options.serverDraftVersion;
   state.pricingDraftVersion = targetSessionId ? false : "";
   state.quoteSaveConflictAnnounced = false;
+  state.quoteSaveUnanswered = isOwnedBrowserSnapshot && ["CONNECTION_LOST", "INTERNAL_ERROR"].includes(savedState.quoteSaveUnanswered) ? savedState.quoteSaveUnanswered : "";
   state.pricingLedgerRevisions = {};
   // Old snapshots could reserve an ID before the first save reached the server.
   if (targetSessionId && (options.createDraft === true || (isOwnedBrowserSnapshot
@@ -9768,7 +9786,14 @@ const AUTHORITATIVE_BASIS_LIMITS = Object.freeze({
   stringBytes: 262144,
   nodes: 20000,
   textBytes: 1048576,
+  choiceNodes: 100000,
+  choiceTextBytes: 4194304,
+  confirmBytes: 23068672,
 });
+// The choices a line keeps from the price list are counted apart from the lines, so they never use up the quote's size.
+// A Confirm sends the lines about ten times (as text, as rows and as they were) and the choices three times, so lines and
+// choices together are held to what one request can carry (confirmBytes, under MAX_REQUEST_BYTES). Lines alone always fit.
+const BASIS_CHOICE_FIELDS = new Set(["possible_pricing_matches", "possible_catalog_matches"]);
 const AUTHORITATIVE_BASIS_BLOCKED_KEYS = new Set([
   "__proto__", "constructor", "prototype", "auth_code", "authorization_code", "oauth_code",
   "state", "auth_state", "oauth_state", "session_state", "runtime_auth", "session_auth",
@@ -9826,18 +9851,20 @@ class QuoteBasisTooLarge extends TypeError {}
 // for a caller that then holds that text to its sections and keeps nothing of it.
 function admitAuthoritativeBasisValue(value, { anySize = false, textBySection = false } = {}) {
   const tooLarge = (reason) => { if (!anySize) throw new QuoteBasisTooLarge(reason); };
-  const budget = { nodes: 0, bytes: 0 };
+  const lines = { nodes: 0, bytes: 0, escaped: 0, maxNodes: AUTHORITATIVE_BASIS_LIMITS.nodes, maxBytes: AUTHORITATIVE_BASIS_LIMITS.textBytes };
+  const choices = { nodes: 0, bytes: 0, escaped: 0, maxNodes: AUTHORITATIVE_BASIS_LIMITS.choiceNodes, maxBytes: AUTHORITATIVE_BASIS_LIMITS.choiceTextBytes };
   const byteLength = authoritativeBasisUtf8Length;
-  const admit = (current, depth, sectionIds = false) => {
+  const admit = (current, depth, budget, sectionIds = false) => {
     if (depth > AUTHORITATIVE_BASIS_LIMITS.depth) throw new TypeError("Quote basis exceeds the maximum depth.");
     budget.nodes += 1;
-    if (budget.nodes > AUTHORITATIVE_BASIS_LIMITS.nodes) tooLarge("Quote basis exceeds the aggregate node limit.");
+    if (budget.nodes > budget.maxNodes) tooLarge("Quote basis exceeds the aggregate node limit.");
     if (current === null || typeof current === "boolean") return current;
     if (typeof current === "string") {
       const length = byteLength(current);
       if (length > AUTHORITATIVE_BASIS_LIMITS.stringBytes) tooLarge("Quote basis contains an oversized string.");
       budget.bytes += length;
-      if (budget.bytes > AUTHORITATIVE_BASIS_LIMITS.textBytes) tooLarge("Quote basis exceeds the aggregate text limit.");
+      budget.escaped += current.match(/["\\\n]/g)?.length || 0;
+      if (budget.bytes > budget.maxBytes) tooLarge("Quote basis exceeds the aggregate text limit.");
       return current;
     }
     if (typeof current === "number") {
@@ -9847,7 +9874,7 @@ function admitAuthoritativeBasisValue(value, { anySize = false, textBySection = 
     }
     if (Array.isArray(current)) {
       if (current.length > AUTHORITATIVE_BASIS_LIMITS.arrayElements) tooLarge("Quote basis contains an oversized array.");
-      return current.map((item) => admit(item, depth + 1));
+      return current.map((item) => admit(item, depth + 1, budget));
     }
     if (!current || typeof current !== "object") throw new TypeError("Quote basis contains an unsupported runtime value.");
     const prototype = Object.getPrototypeOf(current);
@@ -9862,13 +9889,16 @@ function admitAuthoritativeBasisValue(value, { anySize = false, textBySection = 
       const length = byteLength(key);
       if (length > AUTHORITATIVE_BASIS_LIMITS.keyBytes) throw new TypeError("Quote basis contains an oversized key.");
       budget.bytes += length;
-      if (budget.bytes > AUTHORITATIVE_BASIS_LIMITS.textBytes) tooLarge("Quote basis exceeds the aggregate text limit.");
+      if (budget.bytes > budget.maxBytes) tooLarge("Quote basis exceeds the aggregate text limit.");
       if (sectionIds ? QUOTE_BASIS_UNSAFE_KEYS.has(key) : authoritativeBasisKeyIsUnsafe(key)) throw new TypeError("Quote basis contains unsafe metadata.");
-      admitted[key] = admit(descriptor.value, depth + 1, textBySection && depth === 0 && key === "quote_basis");
+      admitted[key] = admit(descriptor.value, depth + 1, BASIS_CHOICE_FIELDS.has(key) ? choices : budget, textBySection && depth === 0 && key === "quote_basis");
     });
     return admitted;
   };
-  return admit(value, 0);
+  const admittedValue = admit(value, 0, lines);
+  const confirmBytes = 400 * lines.nodes + 10 * (lines.bytes + lines.escaped) + 20 * choices.nodes + 3 * (choices.bytes + choices.escaped);
+  if (choices.nodes && confirmBytes > AUTHORITATIVE_BASIS_LIMITS.confirmBytes) tooLarge("Quote basis exceeds the size of one Confirm.");
+  return admittedValue;
 }
 
 function canonicalBasisAliasText(value, aliases, defaultValue = "") {
@@ -13253,18 +13283,18 @@ function outputRowsAlignedToBasis(generatedRows = []) {
   }).filter(Boolean);
 }
 
+// An unpriced row for each line Output is to show that these rows hold none for: its row was deleted in Output, or it
+// never had one. A row of an older quote may name no line; it is then the line's its words or catalogue item match.
 function includedBasisOutputRows(existingRows = []) {
-  const rows = [];
-  quoteBasisOutputEntries().forEach((basisEntry) => {
-    const { line, section } = basisEntry;
-    const sectionTitle = section.title || section.id || "";
-    const duplicate = existingRows.some((row) => outputRowCoversBasisEntry(row, line, sectionTitle))
-      || rows.some((row) => outputRowCoversBasisEntry(row, line, sectionTitle));
-    if (duplicate) return;
-    const row = outputRowFromBasisEntry(basisEntry);
-    if (row) rows.push(row);
-  });
-  return rows;
+  const idsOf = (line) => [line.id, line.source_line_item_id].map((id) => String(id || "").trim()).filter(Boolean);
+  const lineIds = new Set((state.quoteBasisSections || []).flatMap((section) => (section.lines || []).flatMap(idsOf)));
+  const rowIdOf = (row) => String(row?.source_basis_line_id || "").trim();
+  const rowIds = new Set(existingRows.map(rowIdOf));
+  const unnamed = existingRows.filter((row) => !lineIds.has(rowIdOf(row)));
+  return quoteBasisOutputEntries()
+    .filter((entry) => !idsOf(entry.line).some((id) => rowIds.has(id))
+      && !unnamed.some((row) => outputRowBasisMatchRank(row, entry, lineIds)))
+    .map(outputRowFromBasisEntry).filter(Boolean);
 }
 
 function outputRowFromLineItem(item = {}) {
@@ -14361,13 +14391,14 @@ async function applyOutputReferencePricing(button) {
       && selectedCatalogueAuthorityMatches(normalizedRow, selection);
     let selectionDraftKey = "";
     if (result.ok && result.data?.status === "normalized" && normalized.length === 1 && !restored) {
-      requireQuoteDraftReopen();
+      requireQuoteDraftReopen("CONNECTION_LOST");
       selectionDraftKey = quoteSessionDraftComparisonKey(payload.quote_session.draft_state);
       result = await postJson("/api/quote-sessions/pricing-selections", {
         ...payload,
         expected_draft_version: expectedVersion,
         pricing_selections: [selection],
       }, requestOptions);
+      if (operation.current()) settlePricingSelection(result, expectedVersion);
     }
     if (!operation.current()) return "blocked";
     const data = result.data || {};
@@ -14380,9 +14411,11 @@ async function applyOutputReferencePricing(button) {
       rememberPricingSelectionAcknowledgement(acknowledgement, selectionDraftKey);
     }
     if (!restored && acknowledgement?.outcome !== "selected") {
-      if (acknowledgement) saveSessionState();
+      if (acknowledgement || selectionDraftKey) saveSessionState();
+      const reason = FAILURE_CODE_MESSAGES.get(errorCodeFrom(data, ""));
       const message = data.status === "conflict" ? PRICING_SELECTION_STALE_MESSAGE
         : state.pricingDraftVersion === false ? "Reference price could not be confirmed. Reopen the saved quote before trying again."
+        : reason ? `Reference price could not be confirmed. ${reason}`
         : "Reference price could not be confirmed. Review this row before exporting.";
       renderOutputValidationMessages([withErrorCode(message, data.status === "conflict" ? "BASIS_STALE"
         : errorCodeFrom(data, "PRICING_REFERENCE_UNAVAILABLE"))]);
@@ -14563,6 +14596,7 @@ function basisSections(sections = state.quoteBasisSections) {
 }
 
 const UNRESOLVED_BASIS_LINES_MESSAGE = "Resolve all review lines before confirming quotation basis.";
+const EVERY_ROW_DELETED_MESSAGE = "Every row was deleted in Output, so there is nothing to confirm. To bring a row back, change its line on Quote Basis, or X the line and tick it again.";
 // Confirm stopped by rows staff still have to settle, not by the AI analysis. The wording waits for the owner.
 const BASIS_ROWS_NEED_DECISION_TITLE = "Rows need a decision.";
 
@@ -14840,11 +14874,12 @@ function copiedCatalogueMatches(draftState) {
   const snapshot = draftState.originalAnalysisSnapshot;
   const [output, lineItems, analysed] = [draftState.outputRows, draftState.lineItems, snapshot?.line_items].map(copiedSourceRows);
   const matches = new Map((snapshot?.copied_matches || []).map((note) => [note.source_basis_line_id, note]));
+  const analysedText = new Map((snapshot?.quote_basis_sections || []).flatMap((section) => section.lines || []).map((line) => [line.id, line.text]));
   (draftState.quoteBasisSections || []).forEach((section) => (section.lines || []).forEach((line) => {
     const ids = [line.id, line.source_line_item_id].filter(Boolean).map((id) => ({ source_basis_line_id: id }));
     const own = (ids.map((id) => output(id) || lineItems(id)).find(Boolean) || ids.map(analysed).find(Boolean))?.pricing_authority;
     if (line.id && own?.variant === "catalog" && own.catalog_item_id === line.pricing_keyword) {
-      matches.set(line.id, { source_basis_line_id: line.id, match: copiedMatchKey(line, own.price) });
+      matches.set(line.id, { source_basis_line_id: line.id, match: copiedMatchKey({ ...line, text: analysedText.get(line.id) ?? line.text }, own.price) });
     }
   }));
   return [...matches.values()];
@@ -14903,7 +14938,7 @@ function withoutEndedPrices(rows, sections, ended) {
   if (!lineItems.length) return rows;
   const snapshot = state.originalAnalysisSnapshot;
   state.originalAnalysisSnapshot = { ...snapshot,
-    copied_matches: copiedCatalogueMatches({ originalAnalysisSnapshot: { copied_matches: snapshot?.copied_matches }, quoteBasisSections: sections, lineItems }) };
+    copied_matches: copiedCatalogueMatches({ originalAnalysisSnapshot: { copied_matches: snapshot?.copied_matches, quote_basis_sections: snapshot?.quote_basis_sections }, quoteBasisSections: sections, lineItems }) };
   return rows.map((row) => (isEnded(row) ? copiedQuotePricingRow(row) : row));
 }
 
@@ -16270,8 +16305,10 @@ function detachedBasisChatAuthorityValue(value, depth = 0, budget = { nodes: 0 }
   const maxDepth = typeof BASIS_CHAT_AUTHORITY_MAX_DEPTH === "number" ? BASIS_CHAT_AUTHORITY_MAX_DEPTH : 40;
   const maxNodes = typeof BASIS_CHAT_AUTHORITY_MAX_NODES === "number" ? BASIS_CHAT_AUTHORITY_MAX_NODES : 20000;
   if (depth > maxDepth) throw new TypeError("Basis authority exceeds its admission limits.");
-  if (budget.nodes >= maxNodes) throw new QuoteBasisTooLarge("Basis authority exceeds its admission limits.");
-  budget.nodes += 1;
+  const frozen = value && typeof value === "object" ? BASIS_CHAT_FROZEN_RECORDS.get(value) || 0 : 0;
+  budget.nodes += frozen || 1;
+  if (budget.nodes > maxNodes) throw new QuoteBasisTooLarge("Basis authority exceeds its admission limits.");
+  if (frozen) return value;
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number") {
     if (!Number.isFinite(value)) throw new TypeError("Basis authority contains a non-finite number.");
@@ -16332,13 +16369,24 @@ function detachedBasisChatAuthorityValue(value, depth = 0, budget = { nodes: 0 }
   return copy;
 }
 
+// A record frozen here, and every record in it, cannot change any more, so it is walked once: later checks take it as it
+// is, by its counted size. The quote on the page can change, so it is walked every time.
+const BASIS_CHAT_FROZEN_RECORDS = new WeakMap();
+const BASIS_CHAT_ORIGINS = new WeakSet();
+
 function recursivelyFreezeBasisChatAuthority(value) {
-  if (!value || typeof value !== "object" || Object.isFrozen(value)) return value;
-  Reflect.ownKeys(value).forEach((key) => {
-    const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    if (descriptor && "value" in descriptor) recursivelyFreezeBasisChatAuthority(descriptor.value);
-  });
-  return Object.freeze(value);
+  freezeBasisChatRecord(value);
+  return value;
+}
+
+function freezeBasisChatRecord(value) {
+  if (!value || typeof value !== "object") return 1;
+  let nodes = BASIS_CHAT_FROZEN_RECORDS.get(value) || 0;
+  if (nodes) return nodes;
+  nodes = 1;
+  Object.keys(value).forEach((key) => { nodes += freezeBasisChatRecord(value[key]); });
+  BASIS_CHAT_FROZEN_RECORDS.set(Object.freeze(value), nodes);
+  return nodes;
 }
 
 function basisChatAuthorityStrictEqual(left, right) {
@@ -16427,6 +16475,7 @@ function rawBasisChatTarget(sections = state.quoteBasisSections, selector = stat
 }
 
 function canonicalBasisChatProposalOrigin(origin) {
+  if (BASIS_CHAT_ORIGINS.has(origin)) return origin;
   const supplied = detachedBasisChatAuthorityValue(origin);
   basisChatRequireExactKeys(supplied, ["_originVersion", "quoteSessionId", "outputRevision", "quoteBasisSections", "quoteBasis", "selector", "selectedLine"], "Basis origin");
   if (supplied._originVersion !== BASIS_CHAT_PROPOSAL_ORIGIN_VERSION
@@ -16450,6 +16499,7 @@ function canonicalBasisChatProposalOrigin(origin) {
     ["selector", selector],
     ["selectedLine", selectedLine],
   ].forEach(([key, value]) => Object.defineProperty(canonical, key, { value, enumerable: true, configurable: true, writable: true }));
+  BASIS_CHAT_ORIGINS.add(canonical);
   return recursivelyFreezeBasisChatAuthority(canonical);
 }
 
@@ -16521,9 +16571,9 @@ function canonicalBasisChatAuthorityOwner(owner) {
   const supplied = detachedBasisChatAuthorityValue(owner);
   basisChatRequireExactKeys(supplied, ["status", "origin", "lineage"], "Basis authority owner");
   if (!["running", "proposal"].includes(supplied.status)) throw new TypeError("Basis authority owner status is invalid.");
-  supplied.origin = canonicalBasisChatProposalOrigin(supplied.origin);
-  supplied.lineage = canonicalBasisChatLineage(supplied.lineage);
-  return recursivelyFreezeBasisChatAuthority(supplied);
+  return recursivelyFreezeBasisChatAuthority({
+    ...supplied, origin: canonicalBasisChatProposalOrigin(supplied.origin), lineage: canonicalBasisChatLineage(supplied.lineage),
+  });
 }
 
 function basisChatIsoTimestamp(value) {
@@ -16565,9 +16615,7 @@ function canonicalBasisChatOperation(operation, options = {}) {
       throw new TypeError("Saved basis operation is stale.");
     }
   }
-  supplied.proposalOrigin = origin;
-  supplied.lineage = lineage;
-  return recursivelyFreezeBasisChatAuthority(supplied);
+  return recursivelyFreezeBasisChatAuthority({ ...supplied, proposalOrigin: origin, lineage });
 }
 
 function basisChatOperationIsCurrent(operation, token) {
@@ -16768,14 +16816,13 @@ function canonicalTargetOnlyBasisChatProposal(proposal, authoritativeOrigin, aut
     });
   });
   const admitted = Object.create(null);
-  Reflect.ownKeys(supplied).filter((key) => !["quote_basis", "quote_basis_sections", "line_items", "_origin", "_lineage"].includes(key)).forEach((key) => {
+  Reflect.ownKeys(supplied).filter((key) => !["quote_basis", "quote_basis_sections", "lineItems", "line_items", "_origin", "_lineage"].includes(key)).forEach((key) => {
     Object.defineProperty(admitted, key, { value: supplied[key], enumerable: true, configurable: true, writable: true });
   });
   Object.defineProperties(admitted, {
     message: { value: typeof supplied.message === "string" && supplied.message.trim() ? supplied.message.trim() : "AI drafted a proposed quote basis update.", enumerable: true },
     quoteBasis: { value: nextBasis, enumerable: true },
     quoteBasisSections: { value: nextSections, enumerable: true },
-    lineItems: { value: detachedBasisChatAuthorityValue(state.lineItems), enumerable: true },
     _origin: { value: origin, enumerable: true },
     _lineage: { value: lineage, enumerable: true },
   });
@@ -16964,10 +17011,6 @@ function basisChatFriendlyError(messages = []) {
     return genericFailureMessage(messages, "ANALYSIS_FAILED");
   }
   return genericFailureMessage({}, "ANALYSIS_FAILED");
-}
-
-function basisChatTooLongMessage() {
-  return withErrorCode(quoteBasisIsTooLong(state.quoteBasisSections) ? QUOTE_TOO_LONG_MESSAGE : BASIS_CHAT_QUOTE_TOO_LONG_MESSAGE, "NEEDS_INPUT");
 }
 
 function renderBasisChatBusyControls(isBusy) {
@@ -17178,10 +17221,12 @@ async function buildAiBasisChatResponse(text, options = {}) {
   if (!operation) {
     let origin;
     try {
+      // Refused before the AI is asked: a change to a quote that cannot be saved could not be kept.
+      if (quoteBasisIsTooLong(state.quoteBasisSections)) throw new QuoteBasisTooLarge("Basis authority exceeds its admission limits.");
       origin = basisChatProposalOrigin();
     } catch (error) {
       if (!(error instanceof QuoteBasisTooLarge)) throw error;
-      appendBasisChatMessage("assistant", basisChatTooLongMessage());
+      appendBasisChatMessage("assistant", withErrorCode(QUOTE_TOO_LONG_MESSAGE, "NEEDS_INPUT"));
       return { errorDisplayed: true };
     }
     invalidateBasisChatAuthority();
@@ -17292,7 +17337,7 @@ async function buildAiBasisChatResponse(text, options = {}) {
     return answer ? { answer, noticeDisplayed: true } : { errorDisplayed: true };
   } catch (error) {
     if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
-    finishBasisChatNotice(operation, "error", error instanceof QuoteBasisTooLarge ? basisChatTooLongMessage() : basisChatFriendlyError(),
+    finishBasisChatNotice(operation, "error", error instanceof QuoteBasisTooLarge ? withErrorCode(QUOTE_TOO_LONG_MESSAGE, "NEEDS_INPUT") : basisChatFriendlyError(),
       typingMessage, token, continuation);
     return { errorDisplayed: true };
   } finally {
@@ -17459,10 +17504,12 @@ function revisedQuoteRowForApply(row, before, line) {
   // Confirm restores the price only while the mark matches the line (dropUnusableReinclusions, the server).
   // A waiting row whose price staff took away (deleted or retyped in Output) stays that way whatever Re
   // changes, so Confirm still drops it and Output asks for a price; only a new tick or Reset Output undoes it.
-  const released = !authority && Boolean(row.reincluded_catalog_selection) && row.pricing_authority?.variant === "historical";
+  // So does a row whose catalogue price waits for the next Confirm (on a copy, or put back by Reset Draft).
+  const waiting = !authority && row.pricing_authority?.variant === "historical"
+    && (Boolean(row.reincluded_catalog_selection) || copiedCatalogueMatchHolds(line));
   return {
-    ...normalizeLineItem({ ...next, pricing_authority: authority || buildPricingAuthority(released ? "historical" : "none", next) }),
-    ...((released || !unitChanged) && row.reincluded_catalog_selection ? { reincluded_catalog_selection: row.reincluded_catalog_selection } : {}),
+    ...normalizeLineItem({ ...next, pricing_authority: authority || buildPricingAuthority(waiting ? "historical" : "none", next) }),
+    ...((waiting || !unitChanged) && row.reincluded_catalog_selection ? { reincluded_catalog_selection: row.reincluded_catalog_selection } : {}),
   };
 }
 
@@ -17649,6 +17696,7 @@ function pricingSelectionAcknowledgement(data, sessionId, submittedVersion, requ
 function rememberPricingSelectionAcknowledgement({ session }, draftKey) {
   state.pricingLedgerRevisions = { [session.session_id]: session.pricing_ledger.rows };
   state.pricingDraftVersion = session.draft_version;
+  state.quoteSaveUnanswered = "";
   if (draftKey) rememberConfirmedQuoteSessionDraft(session.session_id, draftKey);
   rememberSavedDraftAsAcknowledged(session.session_id, session.draft_version, draftKey);
 }
@@ -17660,8 +17708,9 @@ function rememberSavedDraftAsAcknowledged(sessionId, version, draftKey) {
   else rememberRecoveryAcknowledgedDraft(sessionId, version, draftKey);
 }
 
-function requireQuoteDraftReopen() {
-  if (state.pricingDraftVersion !== false) state.quoteSaveConflictAnnounced = false;
+// unanswered: the code of a request on its way, whose answer this page may never read. "" when the quote is held for good.
+function requireQuoteDraftReopen(unanswered = "") {
+  if (state.pricingDraftVersion !== false) Object.assign(state, { quoteSaveConflictAnnounced: false, quoteSaveUnanswered: unanswered });
   state.pricingDraftVersion = false;
   saveSessionState();
 }
@@ -17717,6 +17766,18 @@ async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices =
 }
 
 // One request of the above. `asks` says which rows may ask for a catalogue price; those sent are added to `asked`.
+// What the answer to a request that saves the quote with its prices says about the quote, held since it was sent
+// (requireQuoteDraftReopen). Refused before anything was saved: the draft is still the one the server holds, so staff go
+// on with it, and the refusal keeps its own words. No answer, a server failure or one the page cannot read: saved or not.
+function settlePricingSelection(result, expectedVersion) {
+  const { status, data } = result;
+  const refused = !result.ok && (data?.basis_undecided === true || (status >= 400 && status < 500 && status !== 409 && data?.status !== "conflict")
+    || Boolean(serverQuoteCommercialReviewFromResponse(data)) || data?.reason_code === "exchange_rate_invalid");
+  if (refused) state.pricingDraftVersion = expectedVersion;
+  state.quoteSaveUnanswered = refused ? "" : data?.fetch_failed ? "CONNECTION_LOST" : result.ok || status >= 500 ? "INTERNAL_ERROR" : "";
+  return refused;
+}
+
 async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = false, asks, asked }) {
   const conflict = (requestSuperseded = false) => ({
     ok: false,
@@ -17780,7 +17841,7 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
         const expectedVersion = state.pricingDraftVersion;
         if (!validQuoteDraftVersion(expectedVersion)) return requireReopen();
         // A reload during the request cannot tell whether it committed.
-        requireQuoteDraftReopen();
+        requireQuoteDraftReopen("CONNECTION_LOST");
         // Confirm is the one request that saves a line ticked back in as included, with its price.
         const payload = { ...buildLineItemNormalizePayload({ admitReinclusions: true }), ...keepRows };
         const selectionDraft = payload.quote_session?.draft_state;
@@ -17793,6 +17854,7 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
           expected_draft_version: expectedVersion,
         }, { isCurrent, sessionId, persistSession: false });
         if (!isCurrent()) return conflict(true);
+        const refusedUnsaved = settlePricingSelection(result, expectedVersion);
         if (result.ok) {
           if (!pricedRowsAreComplete(payload.line_items)(result.data || {})) return conflict();
           acknowledgedRows = result.data.line_items.map(normalizeLineItem);
@@ -17800,24 +17862,10 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
           if (!acknowledgement) return conflict();
           rememberPricingSelectionAcknowledgement(acknowledgement, draftKey);
         } else {
-          if (result?.data?.basis_undecided === true) {
-            // The server found a line undecided and saved nothing (#334): the draft is still the one it holds.
-            state.pricingDraftVersion = expectedVersion;
+          if (refusedUnsaved) {
             saveSessionState();
-            return result;
-          }
-          if (result.status === 413) {
-            // Over a size limit (the quote, the request, PDF pages): refused before anything was saved.
-            state.pricingDraftVersion = expectedVersion;
-            saveSessionState();
-            return { ...result, data: { ...result.data, quote_session_save_failure: quoteSessionSaveFailureFrom(result) } };
-          }
-          if (serverQuoteCommercialReviewFromResponse(result?.data) || result?.data?.reason_code === "exchange_rate_invalid") {
-            // Refused for the pricing reference or the exchange rate, before anything was saved: staff put it right and
-            // confirm this same draft again (#250).
-            state.pricingDraftVersion = expectedVersion;
-            saveSessionState();
-            return result;
+            // Over a size limit: the quote, the request or PDF pages.
+            return result.status === 413 ? { ...result, data: { ...result.data, quote_session_save_failure: quoteSessionSaveFailureFrom(result) } } : result;
           }
           const refused = refusedReinclusions(result, selections);
           if (refused.length) {
@@ -17834,6 +17882,7 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
             saveSessionState();
             return { ...result, data: { ...result.data, refused_reinclusions: refused } };
           }
+          saveSessionState();
         }
       }
     }
@@ -18211,6 +18260,16 @@ async function resetOutputDraft() {
 // had deleted or changed (before: Output as it was). Those are asked for again in place, so the rows hold in the saved
 // quote and in its Excel; a row the server gives no price asks staff for one (#445). Nothing is sent when every catalogue
 // row was still at its price.
+// Why the rows Reset Draft put back have no price. A quote changed elsewhere is said in the "Quote not saved" dialog.
+function resetPricesNotGiven(answer) {
+  if (!answer || (answer.data?.status === "conflict" && !state.quoteSaveUnanswered)) return [];
+  const notGiven = "The prices of the rows Reset Draft put back were not given.";
+  if (state.quoteSaveUnanswered) return [withErrorCode(`${notGiven} The server did not answer. Reopen the quote, then press Reset Draft again.`, state.quoteSaveUnanswered)];
+  if (answer.status === 429) return [withErrorCode(`${notGiven} Too many requests in a short time. Wait a minute, then press Reset Draft again.`, errorCodeFrom(answer.data))];
+  const review = serverQuoteCommercialReviewFromResponse(answer.data);
+  return [`${notGiven} ${review ? quoteCommercialReviewText(review) : genericFailureMessage(answer.data)}`];
+}
+
 async function askEndedOutputPrices(before) {
   const rows = state.outputRows;
   const { idOf } = HeldOutput;
@@ -18234,6 +18293,7 @@ async function askEndedOutputPrices(before) {
   const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
   const recoveryEpoch = browserRecoveryEpoch;
   const isCurrent = () => browserRecoveryEpoch === recoveryEpoch && safeQuoteSessionId(state.quoteSessionId || "") === sessionId;
+  const failure = {};
   state.isPreparingOutput = true;
   syncControlStates();
   try {
@@ -18243,7 +18303,7 @@ async function askEndedOutputPrices(before) {
     state.lineItems = state.lineItems.map((row) => (ended.has(idOf(row)) ? copiedQuotePricingRow(row) : row));
     const wanted = new Set(catalogue.map(idOf));
     const priced = quoteCommercialReviewRequired() ? null
-      : await rowsPricedByServer(rows.map((row) => (wanted.has(idOf(row)) ? unpriced(row) : row)), rows, wanted, isCurrent);
+      : await rowsPricedByServer(rows.map((row) => (wanted.has(idOf(row)) ? unpriced(row) : row)), rows, wanted, isCurrent, failure);
     if (!isCurrent()) return;
     state.outputRows = priced || withoutAnswer;
     state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
@@ -18254,7 +18314,7 @@ async function askEndedOutputPrices(before) {
   }
   renderPricingMatches(state.outputRows);
   renderMatchSummary({ pricing_matches: state.outputRows });
-  renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
+  renderOutputValidationMessages([...resetPricesNotGiven(failure.answer), ...outputRowsValid(state.outputRows, { messages: true }).errors]);
   keepQuoteChange({ quoteGenerated: true });
 }
 
@@ -18958,6 +19018,7 @@ function quoteDraftShouldPersistToDashboard() {
 // The quote draft as saved to the server, from the page or from a stored browser copy (snapshot).
 function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot = buildSessionSnapshot() } = {}) {
   const savedBasis = admitReinclusions ? snapshot : pendingReinclusionDraftBasis(snapshot);
+  const heldOutput = HeldOutput.besideOutput(snapshot.heldOutput, snapshot.originalOutputRows);
   return {
     version: snapshot.version,
     savedAt: snapshot.savedAt,
@@ -18980,7 +19041,7 @@ function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot = b
     outputRows: snapshot.outputRows,
     originalOutputRows: snapshot.originalOutputRows,
     outputErrors: snapshot.outputErrors,
-    ...(snapshot.heldOutput ? { heldOutput: snapshot.heldOutput } : {}),
+    ...(heldOutput ? { heldOutput } : {}),
     outputSortMode: snapshot.outputSortMode,
     analysisFindings: snapshot.analysisFindings,
     blockingClarificationQuestions: snapshot.blockingClarificationQuestions,
@@ -18998,7 +19059,8 @@ function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot = b
     outputRevision: snapshot.outputRevision,
     downloadFileRevision: snapshot.downloadFileRevision,
     pdfFileRevision: snapshot.pdfFileRevision,
-    pricingMatches: snapshot.pricingMatches,
+    // The rows on Output again, read only for a quote without any: not sent twice, so the longest quote's Confirm fits a request.
+    pricingMatches: snapshot.outputRows?.length ? [] : snapshot.pricingMatches,
   };
 }
 
@@ -19411,6 +19473,7 @@ function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
     message = "Quote could not be saved. Check your permission to save quotes and try again.";
   } else if (failure?.limit_message) {
     message = `Quote could not be saved. ${failure.limit_message}`;
+    if (failure.quote_too_long && quoteSaveConflict.onlyOnThisPage) message += " It is also too long for this browser to keep: refreshing or closing this page loses it.";
   } else if (failure?.status === 413) {
     message = "Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files, or split a very long quote into two, and try again.";
   } else if (failure?.status === 429) {
@@ -20665,7 +20728,7 @@ function restampCopiedCustomerStepCheckpoint() {
 // Asks the server, as Confirm does, for the catalogue price of these lines (wanted), without rebuilding a row: a row
 // (rows) with an answer becomes its row in sourceRows at that price, any other stays as given. state.lineItems then holds
 // the server's rows. Null, with nothing changed, when the server did not answer.
-async function rowsPricedByServer(rows, sourceRows, wanted, isCurrent) {
+async function rowsPricedByServer(rows, sourceRows, wanted, isCurrent, failure = {}) {
   const { lineItems } = state;
   const { idOf } = HeldOutput;
   const lines = includedBasisLines();
@@ -20678,6 +20741,7 @@ async function rowsPricedByServer(rows, sourceRows, wanted, isCurrent) {
   if (!isCurrent()) return null;
   if (!refreshed.ok) {
     state.lineItems = lineItems;
+    failure.answer = refreshed;
     return null;
   }
   const answerFor = copiedSourceRows(state.lineItems);
@@ -22207,7 +22271,10 @@ async function handleDraftBasis(options = {}) {
     showQuoteBeforeAnalysis("ready_to_analyze");
     // Nothing was analysed or charged; a quote changed elsewhere is the "Quote not saved" dialog, not an analysis failure.
     if (quoteSaveConflict.report()) clearAiFailureBanner();
-    else showAiFailureBanner(quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure));
+    else if (saveFailure.failure?.quote_too_long) {
+      clearAiFailureBanner();
+      showQuoteNotSavedModal(`The AI was not asked, so nothing was analysed. ${quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)}`);
+    } else showAiFailureBanner(quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure));
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_reference_save_failed" });
     syncControlStates();
     return;
@@ -22413,12 +22480,22 @@ class HeldOutput {
     return { section, description, unit, quantity: numberOrNull(row.quantity) };
   }
 
-  // Output with every row deleted holds nothing: the next Confirm gives all of them again.
+  // Output with every row deleted holds that too: a deleted row stays out until staff touch its line.
   static hold() {
-    if (state.outputRows.length && state.originalOutputRows.length) {
+    if (state.originalOutputRows.length) {
       state.heldOutput = HeldOutput.withLinesOut(state.heldOutput,
         { rows: [...state.outputRows], confirmedRows: [...state.originalOutputRows], lines: HeldOutput.lines() });
     } else if (state.outputRows.length && state.heldOutput) state.heldOutput = HeldOutput.withTypedSince(state.heldOutput);
+  }
+
+  // What a saved draft holds beside the last Confirm's rows, which it has already: hold() reads those from Output, and from
+  // here only the lines out of it and the ones tagged since. So no row is in a request twice.
+  static besideOutput(held, confirmedRows) {
+    if (!held || !confirmedRows?.length) return held;
+    if (!held.out?.length && !held.again?.length) return null;
+    const isOut = (id) => Boolean(held.out?.includes(id));
+    const rowsOut = (rows) => rows.filter((row) => isOut(HeldOutput.idOf(row)));
+    return { ...held, rows: rowsOut(held.rows), confirmedRows: rowsOut(held.confirmedRows), lines: held.lines.filter((line) => line.ids.some(isOut)) };
   }
 
   // Before staff first change a row of an older Output (outputIsOlder) that nothing is held for. A line that is still the
@@ -22592,8 +22669,10 @@ class HeldOutput {
   }
 
   // A row out of Output is not sent as the line's: nothing would put back what staff typed in it, beside its price.
+  // A line without a row gets one, so Confirm asks its price as any other line's; a row staff deleted is dropped after it.
   basisRows(rows) {
-    return rows.map((row) => {
+    this.made = new Set(outputRowsToLineItems(includedBasisOutputRows(rows)).map(normalizeLineItem));
+    return [...rows, ...this.made].map((row) => {
       const typed = row.reincluded_catalog_selection || this.linesOut.has(HeldOutput.idOf(row)) ? null : this.typedIn(row);
       const next = typed && this.basisRow(row, typed);
       if (next) this.sent.set(next, row);
@@ -22621,7 +22700,7 @@ class HeldOutput {
 
   // After a refused Confirm the quote has its own rows again.
   ownRows(rows) {
-    return rows.map((row) => this.sent.get(row) || row);
+    return rows.map((row) => this.sent.get(row) || row).filter((row) => !this.made.has(row));
   }
 
   // What goes on past this Confirm: the rows staff typed in of the lines it leaves out.
@@ -22655,6 +22734,12 @@ class HeldOutput {
   isDeleted(built) {
     const id = HeldOutput.idOf(built);
     return Boolean(this.confirmedOf(built)) && !this.ownIds.has(id) && !this.held.again?.includes(id);
+  }
+
+  // Whether a Confirm now would leave Output empty: every line in the quote is one whose row staff deleted, unchanged since.
+  static everyRowDeleted() {
+    const [held, rows] = [new HeldOutput(state.heldOutput), includedBasisOutputRows()];
+    return rows.length > 0 && rows.every((row) => held.isDeleted(row) && !held.deletedRow(row).row);
   }
 
   // Any change of the line brings the row back, also words of it that Output does not show. Reset Draft on Output has it.
@@ -22737,9 +22822,18 @@ async function confirmBasis(options = {}) {
     if (restoredOperation) clearActiveJob();
     return;
   }
-  if (!state.lineItems.length) {
+  const nothingToQuote = () => !state.lineItems.length && !basisOutputLineCount();
+  if (nothingToQuote()) {
     setWorkflowStage("basis_review");
-    showBlockedBasisAction(() => (state.lineItems.length ? "" : "Quote basis has no line items ready for output. Re-run analysis or resolve the quote basis before confirming."));
+    showBlockedBasisAction(() => (!nothingToQuote() ? "" : "Quote basis has no line items ready for output. Re-run analysis or resolve the quote basis before confirming."));
+    syncControlStates();
+    if (restoredOperation) clearActiveJob();
+    return;
+  }
+  HeldOutput.hold();
+  if (HeldOutput.everyRowDeleted()) {
+    setWorkflowStage("basis_review");
+    showBlockedBasisAction(() => (HeldOutput.everyRowDeleted() ? EVERY_ROW_DELETED_MESSAGE : ""));
     syncControlStates();
     if (restoredOperation) clearActiveJob();
     return;
@@ -22766,7 +22860,6 @@ async function confirmBasis(options = {}) {
   // "AI analysis blocked." banner (#209).
   let saveConflict = false;
   const { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues, originalAnalysisSnapshot } = state;
-  HeldOutput.hold();
   const { heldOutput } = state;
   const typed = new HeldOutput(heldOutput);
   try {
@@ -22807,7 +22900,7 @@ async function confirmBasis(options = {}) {
       const refusedSave = refreshed.data?.quote_session_save_failure;
       saveConflict = quoteSaveConflict.held() && (refusedSave !== undefined
         ? Boolean(refusedSave?.draft_stale || refusedSave?.draft_reopen)
-        : refreshed.data?.status === "conflict" && message === PRICING_SELECTION_STALE_MESSAGE);
+        : Boolean(state.quoteSaveUnanswered) || (refreshed.data?.status === "conflict" && message === PRICING_SELECTION_STALE_MESSAGE));
       if (!saveConflict) showBlockedBasisAction(reasonNow, title, code);
       return;
     }
@@ -23067,6 +23160,8 @@ async function handleGenerate(options = {}) {
   const resultRunId = data.generation_run_id || polled.data.generation_run_id
     || (previousContext.session_id === resultSessionId ? previousContext.run_id : "");
   transitionGenerationContext(resultSessionId, resultRunId);
+  // Also after a failed Excel: its run saved the quote, so the next save is checked against that version.
+  acknowledgeGeneratedQuoteDraft(data.quote_session, generationDraftVersion);
   if (!polled.ok || ["blocked", "failed"].includes(polled.data.status) || data.status === "blocked" || data.status === "failed") {
     setWorkflowStage(state.activeSidePanel === "output" ? "completed" : "details_review");
     setResultStatus(data.status || "Failed", "is-bad");
@@ -23078,7 +23173,6 @@ async function handleGenerate(options = {}) {
     return;
   }
 
-  acknowledgeGeneratedQuoteDraft(data.quote_session, generationDraftVersion);
   const needsPricingReview = polled.data.status === "needs_review"
     || data.status === "needs_confirmation";
   if (needsPricingReview) {
@@ -23357,6 +23451,8 @@ async function resumeSavedJob() {
     const resultRunId = data.generation_run_id || polled.data.generation_run_id
       || (previousContext.session_id === resultSessionId ? previousContext.run_id : "");
     transitionGenerationContext(resultSessionId, resultRunId);
+    // Also after a failed Excel: its run saved the quote, so the next save is checked against that version.
+    acknowledgeGeneratedQuoteDraft(data.quote_session, resumedJob.submittedDraftVersion);
     if (!polled.ok || ["blocked", "failed"].includes(polled.data.status) || data.status === "blocked" || data.status === "failed") {
       state.isGenerating = false;
       clearActiveJob();
@@ -23371,7 +23467,6 @@ async function resumeSavedJob() {
       return;
     }
 
-    acknowledgeGeneratedQuoteDraft(data.quote_session, resumedJob.submittedDraftVersion);
     const needsPricingReview = polled.data.status === "needs_review"
       || data.status === "needs_confirmation";
     showExcelGeneratingModal(generationFinalizingModalOptions(viewPdf));
@@ -24284,6 +24379,8 @@ class QuoteSaveConflict {
     this.reopenButton = reopenButton;
     // What found the quote too long when staff were told: its "size", or a refused "save".
     this.tooLongSaid = "";
+    // The browser had no room for this page's copy, so a refresh loses what is not saved.
+    this.onlyOnThisPage = false;
   }
 
   bind() {
@@ -24323,9 +24420,10 @@ class QuoteSaveConflict {
   }
 
   // Shows the dialog when this page holds work it cannot save; once: only if staff have not been told since the refusal.
-  report({ once = false, message = QUOTE_SAVE_CONFLICT_MESSAGE, title } = {}) {
+  report({ once = false, message = "", title } = {}) {
     if (!this.canAsk() || (once && state.quoteSaveConflictAnnounced)) return false;
-    showQuoteNotSavedModal(withErrorCode(message || QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE"), title);
+    const unanswered = state.quoteSaveUnanswered;
+    showQuoteNotSavedModal(withErrorCode(message || (unanswered ? QUOTE_SAVE_UNANSWERED_MESSAGE : QUOTE_SAVE_CONFLICT_MESSAGE), unanswered || "BASIS_STALE"), title);
     return true;
   }
 

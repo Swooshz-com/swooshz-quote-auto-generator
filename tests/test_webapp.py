@@ -25334,7 +25334,7 @@ function quoteBasisPersistenceProjection() {
   return { quote_basis: state.quoteBasis, quote_basis_sections: state.quoteBasisSections };
 }
 function saveWorkspaceViewState() {}
-const quoteSaveConflict = { noteSize() {} };
+const BASIS_CHAT_FROZEN_RECORDS = new WeakMap(); const quoteSaveConflict = { noteSize() {} };
 
 eval([
   "safeQuoteSessionId",
@@ -28303,7 +28303,14 @@ assert.deepStrictEqual(normalizeQuoteCommercialReview(durableReview), durableRev
   assert.strictEqual(state.quoteCommercialReview.blocked_identity.id, savedBasis.id);
   assert.strictEqual(state.quoteCommercialReview.blocked_identity.source, savedBasis.source);
   assert.notStrictEqual(state.quoteCommercialReview.blocked_identity.id, "active-reference");
-})();
+  // After a refresh this tab still knows that a request that may have saved the quote got no answer (#445). Any other value
+  // and another tab's copy say nothing of it.
+  for (const [copy, why] of [[{ quoteSaveUnanswered: "CONNECTION_LOST" }, "CONNECTION_LOST"], [{ quoteSaveUnanswered: "ERR-SYNTHETIC" }, ""], [{}, ""],
+    [{ quoteSaveUnanswered: "CONNECTION_LOST", browserRecoveryScope: "another" }, ""]]) {
+    await applyQuoteSessionSnapshot({ ...saved, ...copy }, { forceQuoteView: true });
+    assert.strictEqual(state.quoteSaveUnanswered, why, JSON.stringify(copy));
+  }
+})().catch((error) => { console.error(error); process.exitCode = 1; });
 """
         completed = subprocess.run(
             [node, "-e", script],
@@ -32981,7 +32988,7 @@ function extractFunction(name) {
 const EMPTY_BASIS = { surfaces: "", counters: "", platform: "", graphics: "", furniture: "", electrical: "" };
 const BASIS_CHAT_PROPOSAL_ORIGIN_VERSION = 1;
 const BASIS_CHAT_AUTHORITY_MAX_DEPTH = 40;
-const BASIS_CHAT_AUTHORITY_MAX_NODES = 20000;
+const BASIS_CHAT_AUTHORITY_MAX_NODES = eval(source.match(/const BASIS_CHAT_AUTHORITY_MAX_NODES = ([^;]+);/)[1]); const BASIS_CHAT_FROZEN_RECORDS = new WeakMap(), BASIS_CHAT_ORIGINS = new WeakSet();
 const BASIS_CHAT_LINEAGE_VERSION = 1;
 let basisChatRuntimeAuthority = null;
 const state = {
@@ -33110,7 +33117,7 @@ eval([
   "selectedBasisLine",
   "rawBasisChatTarget",
   "detachedBasisChatAuthorityValue",
-  "recursivelyFreezeBasisChatAuthority",
+  "freezeBasisChatRecord", "recursivelyFreezeBasisChatAuthority",
   "canonicalBasisChatProposalOrigin",
   "currentBasisChatAuthority",
   "basisChatProposalOrigin",
@@ -33284,7 +33291,7 @@ const BASIS_CHAT_PROPOSAL_ORIGIN_VERSION = 1;
 const BASIS_CHAT_LINEAGE_VERSION = 1;
 const BASIS_CHAT_OPERATION_VERSION = 1;
 const BASIS_CHAT_AUTHORITY_MAX_DEPTH = 40;
-const BASIS_CHAT_AUTHORITY_MAX_NODES = 20000;
+const BASIS_CHAT_AUTHORITY_MAX_NODES = eval(source.match(/const BASIS_CHAT_AUTHORITY_MAX_NODES = ([^;]+);/)[1]); const BASIS_CHAT_FROZEN_RECORDS = new WeakMap(), BASIS_CHAT_ORIGINS = new WeakSet();
 const ACTIVE_JOB_CLOCK_SKEW_MS = 60000;
 const FINAL_JOB_STATUSES = new Set(["completed", "degraded", "needs_review", "blocked", "failed"]);
 let basisChatRuntimeAuthority = null;
@@ -33333,7 +33340,7 @@ eval([
   "basisChatRuntimeToken", "basisChatRuntimeTokenIsCurrent", "basisChatRuntimeAuthorityMatches",
   "mintBasisChatRuntimeAuthority", "basisChatRuntimeOperationIsOwned", "bindBasisChatRuntimeOperation",
   "revokeBasisChatRuntimeAuthority", "renderBasisChatBusyControls",
-  "basisChatAuthorityRecordKeys", "detachedBasisChatAuthorityValue", "recursivelyFreezeBasisChatAuthority",
+  "basisChatAuthorityRecordKeys", "detachedBasisChatAuthorityValue", "freezeBasisChatRecord", "recursivelyFreezeBasisChatAuthority",
   "basisChatAuthorityStrictEqual", "basisChatRequireExactKeys", "admittedBasisChatSections",
   "admittedBasisChatMap", "canonicalBasisChatSelector", "rawBasisChatTarget",
   "canonicalBasisChatProposalOrigin", "currentBasisChatAuthority", "basisChatProposalOrigin",
@@ -34051,7 +34058,7 @@ assert.strictEqual(formatOutputTotalValue(invalidOverrideStats), "SGD 0.00 + ???
         self.assertNotIn("Pricing refresh unavailable", confirm_body)
         missing_branch = confirm_body.split("if (missing.length)", 1)[1].split("state.isPreparingOutput", 1)[0]
         confirm_block_branch = confirm_body.split("if (confirmBlockReason)", 1)[1].split("if (state.aiFailed)", 1)[0]
-        empty_items_branch = confirm_body.split("if (!state.lineItems.length)", 1)[1].split("const missing", 1)[0]
+        empty_items_branch = confirm_body.split("if (nothingToQuote())", 1)[1].split("const missing", 1)[0]
         self.assertIn("showBlockedBasisAction(() => basisConfirmBlockReason());", confirm_block_branch)
         self.assertIn("showBlockedBasisAction(", empty_items_branch)
         self.assertIn("await saveQuoteSessionDraftState({ quoteGenerated: false });", missing_branch)

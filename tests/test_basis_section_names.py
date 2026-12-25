@@ -72,6 +72,33 @@ class BasisSectionNamesTest(unittest.TestCase):
         self.assertEqual([self.server(payload) for payload in payloads], expected)
         self.assertEqual(self.page(payloads)["answers"], expected)
 
+    def test_an_analysis_gives_a_section_of_any_name_an_id_the_quote_can_hold(self):
+        # A name the page's own language uses, two over the length of an id, and names without a letter an id can hold.
+        tiles, lights = "\u5730\u677f", "\u706f\u5149"
+        long_names = [f"{'Reception counter and storage behind it ' * 3}{side}" for side in ("left", "right")]
+        fixture = existing.WebappServerTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        for names in (["Prototype"], ["Constructor", "Prototype", "Section Prototype"], long_names, ["Section 2", tiles, "Flooring", lights]):
+            with self.subTest(names=names):
+                _request, draft = fixture._ledger_analysis(
+                    [(f"row-{number}", name, f"nos. synthetic item {number}", 1, "nos", None) for number, name in enumerate(names)])
+                payload = {key: draft[key] for key in ("quote_basis_sections", "quote_basis")}
+                held = self.server(payload)
+                self.assertIsInstance(held, list, held)
+                self.assertEqual(held, self.page([payload])["answers"][0])
+                self.assertEqual([(section["title"], section["lines"][0]["id"]) for section in held],
+                                 [(name, f"row-{number}") for number, name in enumerate(names)])
+                self.assertEqual(len({section["id"] for section in held}), len(names))
+                self.assertEqual([(row["source_basis_line_id"], row["section"]) for row in draft["line_items"]],
+                                 [(f"row-{number}", name) for number, name in enumerate(names)])
+                # The same analysis again gives the same ids, so a reopened quote and its rows still find each other.
+                self.assertEqual(webapp.normalize_quote_basis_sections({"quote_basis_sections": [
+                    {**section, "id": ""} for section in held]}), held)
+        # Ids quotes already have are not changed.
+        self.assertEqual([webapp.quote_basis_section_id(name) for name in ("Coffee Counter", "section", "flooring-2")],
+                         ["coffee-counter", "section", "flooring-2"])
+
     def test_a_name_no_quote_can_hold_is_still_refused(self):
         payloads = [with_text([section(name)]) for name in ("Prototype", "Constructor")]
         payloads += [{"quote_basis_sections": [section("Counter")], "quote_basis": json.loads('{"%s": "x"}' % name)} for name in ("__proto__", "constructor", "prototype")]

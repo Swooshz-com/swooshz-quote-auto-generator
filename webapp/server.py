@@ -29,6 +29,7 @@ import importlib.util
 import io
 import ipaddress
 import json
+import marshal
 import math
 import mimetypes
 import os
@@ -338,8 +339,8 @@ PROMPT_IMAGE_PIL_FORMAT_BY_MIME = {
 }
 MAX_DRAFT_SOURCE_BYTES = 128 * 1024 * 1024
 MAX_JOB_REQUEST_BYTES = 4 * ((MAX_DRAFT_SOURCE_BYTES + 2) // 3) + 2 * 1024 * 1024
-# The rows and Quote Basis one Excel run may keep as evidence; the run's record holds as much. Far above what a quote needs
-# at the limits of its Quote Basis (AUTHORITATIVE_BASIS_MAX_NODES and _TEXT_BYTES), so a very long quote meets those first.
+# The rows and Quote Basis one Excel run may keep as evidence; the run's record holds as much. Above what a quote needs at
+# the limits of its Quote Basis (AUTHORITATIVE_BASIS_*, kept choices included), so a very long quote meets those first.
 MAX_FORENSIC_REQUEST_EVIDENCE_BYTES = MAX_GENERATION_MANIFEST_BYTES
 MAX_PRICING_REFERENCE_BYTES = 10 * 1024 * 1024
 MAX_PROFILE_LAYOUT_BYTES = 10 * 1024 * 1024
@@ -6467,6 +6468,13 @@ AUTHORITATIVE_BASIS_MAX_KEY_BYTES = 256
 AUTHORITATIVE_BASIS_MAX_STRING_BYTES = 262144
 AUTHORITATIVE_BASIS_MAX_NODES = 20000
 AUTHORITATIVE_BASIS_MAX_TEXT_BYTES = 1048576
+# The choices a line keeps from the price list are counted apart from the lines, so they never use up the quote's size.
+# A Confirm sends the lines about ten times (as text, as rows and as they were) and the choices three times, so lines and
+# choices together are held to what one request can carry (under MAX_REQUEST_BYTES). Lines alone always fit.
+AUTHORITATIVE_BASIS_CHOICE_FIELDS = ("possible_pricing_matches", "possible_catalog_matches")
+AUTHORITATIVE_BASIS_MAX_CHOICE_NODES = 100000
+AUTHORITATIVE_BASIS_MAX_CHOICE_TEXT_BYTES = 4194304
+AUTHORITATIVE_BASIS_MAX_CONFIRM_BYTES = 23068672
 AUTHORITATIVE_BASIS_SAFE_INTEGER = 9007199254740991
 AUTHORITATIVE_BASIS_BLOCKED_KEYS = {
     "__proto__", "constructor", "prototype", "auth_code", "authorization_code",
@@ -6510,13 +6518,15 @@ def admit_authoritative_basis_value(value: Any, *, text_by_section: bool = False
     No field may be named like a secret or like the app's own state. text_by_section: the value's quote_basis is the text
     of the sections beside it, so its keys are section ids, made from names such as Cookie Counter, and no field names.
     Only for a caller that then holds that text to its sections and keeps nothing of it."""
-    budget = {"nodes": 0, "bytes": 0}
+    lines = {"nodes": 0, "bytes": 0, "escaped": 0, "max_nodes": AUTHORITATIVE_BASIS_MAX_NODES, "max_bytes": AUTHORITATIVE_BASIS_MAX_TEXT_BYTES}
+    choices = {"nodes": 0, "bytes": 0, "escaped": 0, "max_nodes": AUTHORITATIVE_BASIS_MAX_CHOICE_NODES,
+               "max_bytes": AUTHORITATIVE_BASIS_MAX_CHOICE_TEXT_BYTES}
 
-    def admit(current: Any, depth: int, section_ids: bool = False) -> Any:
+    def admit(current: Any, depth: int, budget: dict[str, int], section_ids: bool = False) -> Any:
         if depth > AUTHORITATIVE_BASIS_MAX_DEPTH:
             raise ValueError("Quote basis exceeds the maximum depth.")
         budget["nodes"] += 1
-        if budget["nodes"] > AUTHORITATIVE_BASIS_MAX_NODES:
+        if budget["nodes"] > budget["max_nodes"]:
             raise QuoteBasisTooLarge("Quote basis exceeds the aggregate node limit.")
         if current is None or isinstance(current, bool):
             return current
@@ -6540,13 +6550,14 @@ def admit_authoritative_basis_value(value: Any, *, text_by_section: bool = False
             if length > AUTHORITATIVE_BASIS_MAX_STRING_BYTES:
                 raise QuoteBasisTooLarge("Quote basis contains an oversized string.")
             budget["bytes"] += length
-            if budget["bytes"] > AUTHORITATIVE_BASIS_MAX_TEXT_BYTES:
+            budget["escaped"] += current.count('"') + current.count("\\") + current.count("\n")
+            if budget["bytes"] > budget["max_bytes"]:
                 raise QuoteBasisTooLarge("Quote basis exceeds the aggregate text limit.")
             return current
         if isinstance(current, list):
             if len(current) > AUTHORITATIVE_BASIS_MAX_ARRAY_ELEMENTS:
                 raise QuoteBasisTooLarge("Quote basis contains an oversized array.")
-            return [admit(item, depth + 1) for item in current]
+            return [admit(item, depth + 1, budget) for item in current]
         if isinstance(current, dict):
             if len(current) > AUTHORITATIVE_BASIS_MAX_OBJECT_KEYS:
                 raise ValueError("Quote basis contains an oversized object.")
@@ -6558,15 +6569,21 @@ def admit_authoritative_basis_value(value: Any, *, text_by_section: bool = False
                 if key_length > AUTHORITATIVE_BASIS_MAX_KEY_BYTES:
                     raise ValueError("Quote basis contains an oversized key.")
                 budget["bytes"] += key_length
-                if budget["bytes"] > AUTHORITATIVE_BASIS_MAX_TEXT_BYTES:
+                if budget["bytes"] > budget["max_bytes"]:
                     raise QuoteBasisTooLarge("Quote basis exceeds the aggregate text limit.")
                 if (key in QUOTE_BASIS_UNSAFE_KEYS) if section_ids else authoritative_basis_key_is_unsafe(key):
                     raise ValueError("Quote basis contains unsafe metadata.")
-                admitted[key] = admit(item, depth + 1, text_by_section and depth == 0 and key == "quote_basis")
+                admitted[key] = admit(item, depth + 1, choices if key in AUTHORITATIVE_BASIS_CHOICE_FIELDS else budget,
+                                      text_by_section and depth == 0 and key == "quote_basis")
             return admitted
         raise ValueError("Quote basis contains an unsupported runtime value.")
 
-    return admit(value, 0)
+    admitted_value = admit(value, 0, lines)
+    confirm_bytes = (400 * lines["nodes"] + 10 * (lines["bytes"] + lines["escaped"])
+                     + 20 * choices["nodes"] + 3 * (choices["bytes"] + choices["escaped"]))
+    if choices["nodes"] and confirm_bytes > AUTHORITATIVE_BASIS_MAX_CONFIRM_BYTES:
+        raise QuoteBasisTooLarge("Quote basis exceeds the size of one Confirm.")
+    return admitted_value
 
 
 def _canonical_basis_alias_text(value: dict[str, Any], aliases: tuple[str, ...], *, default: str = "") -> str:
@@ -6604,7 +6621,45 @@ def canonical_basis_section_line(value: Any) -> dict[str, Any] | None:
     return line
 
 
+class CheckedQuoteBases:
+    """The Quote Bases one Excel run has checked: a run asks for the same one over 100 times, which took half its time on
+    a long quote (#445). Only a basis that is the same to the last value and type gets its answer again, as a copy of its
+    own; a refused one is checked, and refused, every time. A run's answers go when the run ends."""
+
+    CURRENT: contextvars.ContextVar["CheckedQuoteBases | None"] = contextvars.ContextVar("checked_quote_bases", default=None)
+    # Plain values only, without the references between equal parts that later versions write: equal bases, equal bytes.
+    MARSHAL_VERSION = 2
+
+    def __init__(self) -> None:
+        self._answers: dict[bytes, bytes] = {}
+
+    @classmethod
+    @contextlib.contextmanager
+    def of_one_run(cls) -> Iterable[None]:
+        token = cls.CURRENT.set(cls())
+        try:
+            yield
+        finally:
+            cls.CURRENT.reset(token)
+
+    def sections(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        try:
+            asked = marshal.dumps([(key, payload[key]) for key in ("quote_basis_sections", "quote_basis") if key in payload], self.MARSHAL_VERSION)
+        except (TypeError, ValueError):  # not a payload, or a value JSON has no word for: its check says so
+            return check_quote_basis_sections(payload)
+        basis = hashlib.sha256(asked).digest()
+        if basis not in self._answers:
+            self._answers[basis] = marshal.dumps(check_quote_basis_sections(payload), self.MARSHAL_VERSION)
+        return marshal.loads(self._answers[basis])
+
+
 def canonical_quote_basis_sections(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """The checked sections of a request's Quote Basis; ValueError when it is damaged, unsafe or too long."""
+    checked = CheckedQuoteBases.CURRENT.get()
+    return checked.sections(payload) if checked else check_quote_basis_sections(payload)
+
+
+def check_quote_basis_sections(payload: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(payload, dict):
         raise ValueError("Quote basis payload must be an object.")
     raw_payload = admit_authoritative_basis_value({
@@ -6687,6 +6742,22 @@ def canonical_quote_basis_sections(payload: dict[str, Any]) -> list[dict[str, An
     return admit_authoritative_basis_value(sections)
 
 
+def quote_basis_section_id(value: Any, fallback: str = "") -> str:
+    """The id of a Quote Basis section made from its id or name: one every quote can hold (canonical_quote_basis).
+
+    A name the page's own language uses, such as Prototype, one over the length limit and one without a letter or digit an
+    id can hold end in a short digest, so the same name always gives the same id and two such names never share one. The
+    title keeps the name. fallback is for a section without any name."""
+    name = clean_text(value)
+    section_id = safe_section_id(name, "")
+    if section_id and section_id not in QUOTE_BASIS_UNSAFE_KEYS and len(section_id) <= QUOTE_BASIS_KEY_CHARS:
+        return section_id
+    if not name:
+        return fallback
+    digest = hashlib.sha256((section_id or name.lower()).encode("utf-8")).hexdigest()[:8]
+    return f"{(section_id or 'section')[:QUOTE_BASIS_KEY_CHARS - 9].rstrip('-')}-{digest}"
+
+
 def normalize_quote_basis_sections(
     payload: dict[str, Any],
     pricing_reference_sections: list[str] | None = None,
@@ -6701,12 +6772,9 @@ def normalize_quote_basis_sections(
             admitted_section = canonicalize_order_fields(raw_section, QUOTE_BASIS_SECTION_ORDER_FIELDS)
             raw_title = clean_basis_section_title(admitted_section.get("title"))
             title = normalize_quote_basis_section_title(raw_title, pricing_reference_sections)
-            section_id = (
-                clean_text(admitted_section.get("id"))
-                if re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", clean_text(admitted_section.get("id")))
-                else safe_section_id(title)
-            )
-            section_id = section_id or f"section-{index}"
+            given_id = clean_text(admitted_section.get("id"))
+            section_id = quote_basis_section_id(
+                given_id if re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", given_id) else title, f"section-{index}")
             if section_id in used_ids:
                 raise ValueError("Quote basis sections contain colliding identities.")
             used_ids.add(section_id)
@@ -6726,7 +6794,7 @@ def normalize_quote_basis_sections(
     ordered_keys = [key for key in QUOTE_BASIS_KEYS if key in raw_basis]
     ordered_keys.extend(key for key in raw_basis.keys() if key not in ordered_keys)
     for key in ordered_keys:
-        section_id = safe_section_id(key, f"section-{len(sections) + 1}")
+        section_id = quote_basis_section_id(key, f"section-{len(sections) + 1}")
         value = clean_multiline(raw_basis.get(key))
         if not value:
             continue
@@ -24818,12 +24886,12 @@ def quote_basis_sections_with_catalog_exact_lines(
             if not isinstance(section, dict):
                 continue
             title = clean_basis_section_title(section.get("title"))
-            key = safe_section_id(normalize_catalog_section(title) or title, "section")
+            key = quote_basis_section_id(normalize_catalog_section(title) or title, "section")
             target = by_key.get(key)
             if target is None:
                 target = {
                     **section,
-                    "id": safe_section_id(section.get("id") or title, f"section-{len(merged_sections) + 1}"),
+                    "id": quote_basis_section_id(section.get("id") or title, f"section-{len(merged_sections) + 1}"),
                     "title": title or "Quote Basis",
                     "lines": [],
                 }
@@ -24936,7 +25004,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             if section_matches_item(section, item):
                 return section
         title = clean_basis_section_title(item.get("reference_section") or item.get("section")) or "Quote Basis"
-        section = {"id": safe_section_id(title, f"section-{len(next_sections) + 1}"), "title": title, "lines": []}
+        section = {"id": quote_basis_section_id(title, f"section-{len(next_sections) + 1}"), "title": title, "lines": []}
         next_sections.append(section)
         return section
 
@@ -26127,6 +26195,9 @@ def line_items_aligned_to_quote_basis(
                 if provider_result and not pricing_keyword and not existing:
                     next_item["status"] = "unmatched"
                     next_item["pricing_authority"] = build_pricing_authority("none", next_item)
+            if approved_only and not existing and "pricing_authority" not in next_item:
+                # Confirm made this row itself: it holds no price until the quote's own grant gives it one.
+                next_item["pricing_authority"] = build_pricing_authority("none", next_item)
             for order_key in ("category_order", "item_order"):
                 order_value = (
                     catalogue_order_number(line.get(order_key))
@@ -32728,6 +32799,7 @@ QUOTE_BASIS_LEGACY_ORDER = (
     "electrical",
 )
 QUOTE_BASIS_UNSAFE_KEYS = {"__proto__", "constructor", "prototype"}
+QUOTE_BASIS_KEY_CHARS = 80
 PRIMARY_ORDER_FIELDS = ("basis_order", "category_order", "item_order")
 QUOTE_BASIS_SECTION_ORDER_FIELDS = (*PRIMARY_ORDER_FIELDS, "section_order")
 PRIMARY_ORDER_MAX = 9007199254740991
@@ -32743,7 +32815,7 @@ def canonical_quote_basis(value: Any) -> dict[str, str]:
     for key, raw_text in value.items():
         if (
             not isinstance(key, str)
-            or not 1 <= len(key) <= 80
+            or not 1 <= len(key) <= QUOTE_BASIS_KEY_CHARS
             or not all(part and part.isascii() and part.isalnum() and part == part.lower() for part in key.split("-"))
             or key in QUOTE_BASIS_UNSAFE_KEYS
         ):
@@ -36306,10 +36378,15 @@ def minimal_forensic_request_summary(
     assessment = assessment if isinstance(assessment, dict) else {}
     snapshot = pricing_reference_snapshot_for_payload(payload)
     snapshot_detail = snapshot.detail() if snapshot is not None else {}
+    rows, version = payload.get("line_items"), clean_text(payload.get("expected_draft_version"))
     return {
         "schema": "swooshz.sqag.generation-request-evidence.v2",
         "image_count": len(image_entries(payload)),
         "has_quote_session": isinstance(payload.get("quote_session"), dict),
+        # Which saved quote, and which rows of it, were asked for: the rows themselves are kept only once accepted.
+        "expected_draft_version": version if re.fullmatch(r"[0-9a-f]{64}", version) else "",
+        "output_rows_sha256": hashlib.sha256(json.dumps(
+            rows, ensure_ascii=True, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest() if rows else "",
         "profile_id": safe_resource_id(profile_id_from_payload(payload), ""),
         "pricing_reference_id": safe_resource_id(
             snapshot.reference_id if snapshot else pricing_reference_id_from_payload(payload), ""
@@ -36455,6 +36532,23 @@ def forensic_result_summary(result: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
+# The start of a message about one row, as validate_generation_payload and refused_quote_line_message word it.
+REFUSED_ROW_MESSAGE_RE = re.compile(r"(?:Line item|Row) (\d{1,6}) ")
+MAX_REFUSED_ROWS_KEPT = 20
+
+
+def forensic_refusal(result: dict[str, Any], error_category: str) -> dict[str, Any]:
+    """Why a run made no Excel: the code staff were given and the numbers of the rows named, never a word of the quote."""
+    errors = result.get("errors") if isinstance(result.get("errors"), list) else []
+    named = [match for error in errors if isinstance(error, str) and (match := REFUSED_ROW_MESSAGE_RE.match(error))]
+    rows = sorted({int(match.group(1)) for match in named})
+    code = clean_text(result.get("error_code")) or error_codes.reason_code(result.get("reason_code"), error_category)
+    return {
+        **({"error_code": code[:64]} if code else {}),
+        **({"refused_rows": rows[:MAX_REFUSED_ROWS_KEPT], "refused_row_count": len(rows)} if rows else {}),
+    }
+
+
 def pre_generator_terminal_manifest(
     job_id: str,
     payload: dict[str, Any],
@@ -36596,17 +36690,15 @@ def begin_generation_forensics(
     job_id: str = "",
     claim_status: str = "",
     validated_session_id: str = "",
-    request_summary_override: dict[str, Any] | None = None,
+    evidence_assessment: dict[str, Any] | None = None,
 ) -> str:
+    """Record the run with a short request record. Its rows follow once the request has passed every check
+    (record_admitted_request_rows), so a refused request keeps none."""
     try:
         with forensic_store_for_auth_session(auth_session) as store:
             run_id = store.new_id("run")
             app_revision = runtime_application_revision()
-            request_summary = (
-                dict(request_summary_override)
-                if request_summary_override is not None
-                else forensic_request_summary(payload)
-            )
+            request_summary = minimal_forensic_request_summary(payload, evidence_assessment)
             request_summary.update({
                 "job_id": safe_resource_id(job_id, ""),
                 "run_id": run_id,
@@ -36646,6 +36738,20 @@ def begin_generation_forensics(
                 reason="forensic_persistence_unavailable",
             ) from exc
         return ""
+
+
+def record_admitted_request_rows(run_id: str, payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> None:
+    """The Quote Basis and rows the file generator is about to be given, kept also when it then fails or the server stops."""
+    if not run_id:
+        return
+    try:
+        with forensic_store_for_auth_session(auth_session) as store:
+            store.append_evidence(run_id, "request_rows", forensic_request_summary(payload))
+    except Exception as exc:
+        write_local_log("forensic_persistence_failed", unexpected_error_log_details(new_error_reference(), exc))
+        if configured_app_mode() == "deploy":
+            raise SqagStorageAccessError("Generation evidence storage is unavailable.", status=503,
+                                         reason="forensic_persistence_unavailable") from exc
 
 
 def finish_generation_forensics(
@@ -36727,7 +36833,10 @@ def finish_generation_forensics(
                     clean_text(enriched.get("status")) or "failed",
                     error_category=error_category,
                     quote_session_id=effective_session,
-                    result_summary=forensic_result_summary(enriched),
+                    result_summary={
+                        **forensic_result_summary(enriched),
+                        **({} if clean_text(enriched.get("status")) == "completed" else forensic_refusal(enriched, error_category)),
+                    },
                     canonical_manifest=canonical_manifest,
                     publication_authority=kept_publication_authority,
                     commit=not atomic_publication and not has_post_commit_projection_failure,
@@ -37254,8 +37363,7 @@ def quote_job_preflight(
 
 
 def with_refusal_code(result: dict[str, Any], category: str) -> dict[str, Any]:
-    """The finished refusal with the code of its category. Added after the run's evidence is stored, which keeps the
-    category itself."""
+    """The refusal with the code of its category."""
     code = error_codes.reason_code(category)
     return {**result, "error_code": code} if code and result.get("status") == "blocked" else result
 
@@ -37458,9 +37566,7 @@ def create_job(
                 job_id=job_id,
                 claim_status="queued",
                 validated_session_id=validated_session_id,
-                request_summary_override=minimal_forensic_request_summary(
-                    payload, evidence_assessment
-                ),
+                evidence_assessment=evidence_assessment,
             )
         except GenerationRunReplay as replay:
             return {
@@ -37495,6 +37601,7 @@ def create_job(
                 job_id=job_id,
                 claim_status="queued",
                 validated_session_id=validated_session_id,
+                evidence_assessment=evidence_assessment,
             )
         except GenerationRunReplay as replay:
             return {
@@ -37546,7 +37653,6 @@ def create_job(
                 job_id=job_id,
                 claim_status="queued",
                 validated_session_id=validated_session_id,
-                request_summary_override=minimal_forensic_request_summary(payload),
             )
         except GenerationRunReplay:
             return blocked(["Job request could not be resumed."], "job_resume_invalid")
@@ -38045,9 +38151,7 @@ def _run_quote_job(
                     job_id=job_id,
                     validated_session_id=validated_session_id,
                     claim_status="running",
-                    request_summary_override=minimal_forensic_request_summary(
-                        payload, evidence_assessment
-                    ),
+                    evidence_assessment=evidence_assessment,
                 )
             except GenerationRunReplay as replay:
                 return {
@@ -38088,6 +38192,7 @@ def _run_quote_job(
                 job_id=job_id,
                 claim_status="running",
                 validated_session_id=validated_session_id,
+                evidence_assessment=evidence_assessment,
             )
         except GenerationRunReplay as replay:
             return {
@@ -38142,6 +38247,7 @@ def _run_quote_job(
         category: str,
         *,
         pricing_reference_rejected: bool = False,
+        cause: str = "",
     ) -> dict[str, Any]:
         result = {"job_id": job_id, "status": "blocked", "errors": errors}
         if pricing_reference_rejected:
@@ -38151,15 +38257,17 @@ def _run_quote_job(
                 auth_session=auth_session,
                 job_id=job_id,
             )
-        return with_refusal_code(finish_generation_forensics(
+        # The run's evidence keeps one category; staff see the code of what stopped it, which its record names too.
+        return finish_generation_forensics(
             generation_run_id,
-            result,
+            with_refusal_code(result, cause or category),
             auth_session,
             canonical_manifest=terminal_manifest("blocked", category),
             error_category=category,
             validated_session_id=validated_session_id,
-        ), category)
+        )
 
+    requested = payload
     payload = generation_payload_with_profile_defaults(payload, auth_session=auth_session)
     errors = validate_generation_payload(payload, auth_session=auth_session)
     try:
@@ -38185,15 +38293,12 @@ def _run_quote_job(
         if PROFILE_SELECTION_ERROR_MESSAGE in errors:
             log_database_profile_resolution_block(payload)
         review = pricing_reference_authority_review(payload, auth_session=auth_session)
-        # The run's evidence keeps one category; staff see the code of what stopped it.
         cause = (
             "profile_invalid" if PROFILE_SELECTION_ERROR_MESSAGE in errors
             else "pricing_reference_invalid" if review or PRICING_REFERENCE_SELECTION_ERROR_MESSAGE in errors
             else "generation_validation_failed"
         )
-        return with_refusal_code(
-            blocked(errors, "generation_validation_failed", pricing_reference_rejected=bool(review)), cause,
-        )
+        return blocked(errors, "generation_validation_failed", pricing_reference_rejected=bool(review), cause=cause)
     resolved_payload = payload_with_database_pricing_reference_detail(payload, auth_session=auth_session)
     if resolved_payload is None:
         log_database_pricing_reference_resolution_block(payload)
@@ -38310,6 +38415,10 @@ def _run_quote_job(
     else:
         job_tmp.mkdir(parents=True, exist_ok=True)
         output_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        record_admitted_request_rows(generation_run_id, requested, auth_session)
+    except SqagStorageAccessError as exc:
+        return storage_block(exc)
     render = render_quote_files(
         payload, job_id=job_id, job_tmp=job_tmp, output_dir=output_dir, pdf_mode=pdf_mode, auth_session=auth_session,
     )
@@ -38763,16 +38872,17 @@ def run_quote_job(
         )
 
     try:
-        result = _run_quote_job(
-            payload,
-            output_root=resolved_output_root,
-            tmp_root=resolved_tmp_root,
-            job_id=resolved_job_id,
-            pdf_mode=pdf_mode,
-            auth_session=auth_session,
-            scratch_ownership=scratch_ownership,
-            publication_identity_capture=publication_identity_capture,
-        )
+        with CheckedQuoteBases.of_one_run():
+            result = _run_quote_job(
+                payload,
+                output_root=resolved_output_root,
+                tmp_root=resolved_tmp_root,
+                job_id=resolved_job_id,
+                pdf_mode=pdf_mode,
+                auth_session=auth_session,
+                scratch_ownership=scratch_ownership,
+                publication_identity_capture=publication_identity_capture,
+            )
     except BaseException:
         try:
             cleanup_owned_scratch()
@@ -39567,7 +39677,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if not allowed:
                 self.send_json(error, status=403)
                 return
-            # An analysis or a chat message does not save the quote, so one too long can still be analysed again.
+            # An analysis or a chat message does not save the quote, so its size is not checked here. The page saves the
+            # quote before it asks for one, so on the page a quote too long to save is refused first.
             if self.refuse_save_over_limit(job_payload, saves_quote=job_type.strip().lower() in {"generate", "generate_pdf"}):
                 return
             try:

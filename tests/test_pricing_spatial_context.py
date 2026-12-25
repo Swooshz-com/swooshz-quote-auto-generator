@@ -850,6 +850,33 @@ function setup(count, ordinary = 0, version = baseline) {
   assert.equal((await refreshLineItemsFromServer()).data.quote_session_save_failure.limit_message, "Too long.");
   assert.equal(state.pricingDraftVersion, baseline);
   assert(state.lineItems[1].reincluded_catalog_selection);
+  // Too many requests in a short time: refused before anything was saved too, so the same press works a minute later (#445).
+  for (const [ordinary, saves] of [[2, 1], [1, 0]]) {
+    setup(2, ordinary);
+    response = {ok: false, status: 429, data: {status: "blocked", error_code: "RATE_LIMITED"}};
+    const kept = structuredClone(state.lineItems);
+    autosaves = 0;
+    assert.equal((await refreshLineItemsFromServer()).status, 429);
+    assert.equal(state.pricingDraftVersion, baseline, "a rate limit does not stop the page saving the quote");
+    assert.equal(recoveryCopies.at(-1).pricingDraftVersion, baseline);
+    assert.deepEqual(state.lineItems, kept);
+    assert.equal(autosaves, saves);
+    autosaves = null;
+  }
+  // No answer, or a server that failed: nobody can tell whether the quote was saved. The page stops saving it, and knows
+  // why, also after a refresh while the request is still on its way. A quote changed elsewhere keeps its own words.
+  for (const [name, answer, why] of [["no answer", {ok: false, data: {fetch_failed: true}}, "CONNECTION_LOST"],
+    ["server failure", {ok: false, status: 503, data: {status: "failed"}}, "INTERNAL_ERROR"],
+    ["changed elsewhere", {ok: false, status: 409, data: {status: "conflict"}}, ""]]) {
+    setup(2, 1);
+    let onItsWay;
+    response = () => { onItsWay = recoveryCopies.at(-1).quoteSaveUnanswered; return answer; };
+    assert(!(await refreshLineItemsFromServer()).ok, name);
+    assert.equal(onItsWay, "CONNECTION_LOST", name);
+    assert.equal(state.pricingDraftVersion, false, name);
+    assert.equal(state.quoteSaveUnanswered, why, name);
+    assert.equal(recoveryCopies.at(-1).quoteSaveUnanswered, why, name);
+  }
   // A draft that cannot be saved holds Confirm with that reason; nothing is sent and the lines stay.
   setup(2, 1);
   draftSaveAnswer = { session: null, failure: { status: 0, fetch_failed: true } };

@@ -5,10 +5,13 @@ const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
 // Names this slice adds may be missing on an older app.js; the scenarios then fail on behaviour, not on a name.
-const ADDED = new Set(["canonicalBasisChatContinuation", "currentBasisChatContinuation", "BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE"]);
+const ADDED = new Set(["canonicalBasisChatContinuation", "currentBasisChatContinuation", "BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE",
+  "freezeBasisChatRecord", "BASIS_CHAT_FROZEN_RECORDS", "BASIS_CHAT_ORIGINS"]);
+// The app.js before #445 has these two instead, so that its long quotes also fail on what it does.
+const EARLIER = new Set(["basisChatTooLongMessage", "BASIS_CHAT_QUOTE_TOO_LONG_MESSAGE"]);
 function extract(name) {
   let start = source.indexOf(`function ${name}(`);
-  if (start < 0 && ADDED.has(name)) return "";
+  if (start < 0 && (ADDED.has(name) || EARLIER.has(name))) return "";
   assert.ok(start >= 0, `Missing function ${name}`);
   if (source.slice(start - 6, start) === "async ") start -= 6;
   const body = source.indexOf(") {", start) + 2;
@@ -21,6 +24,7 @@ function extract(name) {
 }
 function extractConst(name) {
   const start = source.indexOf(`const ${name} =`);
+  if (start < 0 && (EARLIER.has(name) || (ADDED.has(name) && !name.endsWith("_MESSAGE")))) return "";
   if (start < 0 && ADDED.has(name)) return `const ${name} = "I could not use that question any more. Please send the full change in one message.";`;
   assert.ok(start >= 0, `Missing const ${name}`);
   return source.slice(start, source.indexOf(";\n", start) + 1);
@@ -64,10 +68,14 @@ state.quoteBasis = quoteBasisFromSections(state.quoteBasisSections);
 function selectedBasisLine() { return state.quoteBasisSections[0].lines[state.basisChat.lineIndex]; }
 function currentBrowserRecoveryScope() { return state.browserRecoveryScope; }
 function activeJobMaxAgeMs() { return 600000; }
+// What a quote can hold is checked elsewhere (tests/test_long_quotes.py); here a quote is too long over this many lines.
+let mostLines = Infinity;
+function quoteBasisIsTooLong(sections) { return sections.flatMap((section) => section.lines).length > mostLines; }
 function syncControlStates() {}
 function renderMessages() {}
 function saveSessionState() {}
-function appendBasisChatMessage() {}
+const shown = [];
+function appendBasisChatMessage(_role, text) { shown.push(text); }
 function appendBasisChatTyping() { return null; }
 function startElapsedTimer() {}
 function stopElapsedTimer() {}
@@ -106,8 +114,8 @@ async function getJson(url) {
 
 eval([
   "ACTIVE_JOB_CLOCK_SKEW_MS", "BASIS_CHAT_PROPOSAL_ORIGIN_VERSION", "BASIS_CHAT_LINEAGE_VERSION", "BASIS_CHAT_OPERATION_VERSION",
-  "BASIS_CHAT_AUTHORITY_MAX_DEPTH", "BASIS_CHAT_AUTHORITY_MAX_NODES", "FINAL_JOB_STATUSES", "GENERIC_FAILURE_MESSAGE", "FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE", "ERROR_CODES",
-  "BASIS_CHAT_REPLY_UNUSABLE_CODE", "BASIS_CHAT_REPLY_UNUSABLE_MESSAGE", "BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE", "QUOTE_TOO_LONG_MESSAGE",
+  "BASIS_CHAT_AUTHORITY_MAX_DEPTH", "BASIS_CHAT_AUTHORITY_MAX_NODES", "BASIS_CHAT_FROZEN_RECORDS", "BASIS_CHAT_ORIGINS", "FINAL_JOB_STATUSES", "GENERIC_FAILURE_MESSAGE", "FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE", "ERROR_CODES",
+  "BASIS_CHAT_REPLY_UNUSABLE_CODE", "BASIS_CHAT_REPLY_UNUSABLE_MESSAGE", "BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE", "QUOTE_TOO_LONG_MESSAGE", "BASIS_CHAT_QUOTE_TOO_LONG_MESSAGE",
 ].map(extractConst).join("\n").replace(/^const /gm, "var "));
 var QuoteBasisTooLarge = eval("(" + /\nclass (QuoteBasisTooLarge [^\n]+)/.exec(source)[1].replace(/^/, "class ") + ")");
 eval(source.slice(source.indexOf("const BASIS_CHAT_ADMISSION_MESSAGES"), source.indexOf("]);", source.indexOf("const BASIS_CHAT_ADMISSION_MESSAGES")) + 3).replace(/^const /, "var "));
@@ -115,7 +123,7 @@ eval([
   "basisChatRuntimeToken", "basisChatRuntimeTokenIsCurrent", "basisChatRuntimeAuthorityMatches",
   "mintBasisChatRuntimeAuthority", "basisChatRuntimeOperationIsOwned", "bindBasisChatRuntimeOperation",
   "revokeBasisChatRuntimeAuthority", "renderBasisChatBusyControls",
-  "basisChatAuthorityRecordKeys", "detachedBasisChatAuthorityValue", "recursivelyFreezeBasisChatAuthority",
+  "basisChatAuthorityRecordKeys", "detachedBasisChatAuthorityValue", "recursivelyFreezeBasisChatAuthority", "freezeBasisChatRecord", "basisChatTooLongMessage",
   "basisChatAuthorityStrictEqual", "basisChatRequireExactKeys", "admittedBasisChatSections",
   "admittedBasisChatMap", "canonicalBasisChatSelector", "rawBasisChatTarget",
   "canonicalBasisChatProposalOrigin", "currentBasisChatAuthority", "basisChatProposalOrigin",
@@ -194,7 +202,66 @@ function resetBasis() {
   invalidateBasisChatAuthority();
 }
 
+// A quote of this many catalogue-priced lines, each with a row, or of lines with this many possible matches each.
+function useLongQuote(count, choices = 0) {
+  const possible = Array.from({ length: choices }, (_, index) => ({
+    pricing_keyword: `synthetic-stool-${index}`, description: `nos. stool ${index + 1}`, section: "Synthetic Walls",
+    unit: "nos", score: 56, reference_section: "Synthetic Walls",
+  }));
+  const price = { pricing_keyword: "synthetic-panel", catalog_unit_price: 14.4, catalog_description: "sqm synthetic panel",
+    pricing_reference_description: "sqm synthetic panel" };
+  const numbers = Array.from({ length: count }, (_, index) => index);
+  state.quoteBasisSections = [{ id: "walls", title: "Walls", lines: numbers.map((index) => ({
+    id: `long-${index}`, source_line_item_id: `long-${index}`, text: `Synthetic panel ${index}`, quantity: index + 1, unit: "sqm", confidence: 95,
+    ...(choices ? { tag: "Custom", custom_pricing: true, possible_pricing_matches: structuredClone(possible) } : { tag: "Include", ...price }),
+  })) }];
+  state.lineItems = numbers.map((index) => ({
+    source_basis_line_id: `long-${index}`, section: "Walls", description: `Synthetic panel ${index}`, quantity: index + 1, unit: "sqm",
+    price_mode: "Priced", status: "priced", display_price: "", unit_price_override: "", ...price,
+    pricing_authority: { version: 1, variant: "catalog", pricing_reference_id: "synthetic", pricing_reference_revision: "one",
+      catalog_item_id: "synthetic-panel", unit: "sqm", currency: "SGD", price: 14.4 },
+  }));
+  state.quoteBasis = quoteBasisFromSections(state.quoteBasisSections);
+  invalidateBasisChatAuthority();
+  const [line] = state.quoteBasisSections[0].lines;
+  Object.assign(state.basisChat, { line: `${line.tag}: ${line.text}`, quantity: 1, unit: "sqm", quantityLabel: "1 sqm" });
+}
+
+// #445: Re holds the change of a line on a quote of any size that can be saved: one message to the AI, and its change is
+// shown, kept in the browser copy and ready for Apply.
+async function longQuotes() {
+  const answers = [];
+  for (const [count, choices] of [[1000, 0], [80, 40]]) {
+    useLongQuote(count, choices);
+    const changed = structuredClone(state.quoteBasisSections);
+    changed[0].lines[0].text = "Synthetic panel in blue";
+    const before = sent.length;
+    await send("make it blue", { result: { status: "answered", type: "proposal", source: "synthetic", ai_used: true, proposal: {
+      message: "Made it blue.", quote_basis: quoteBasisFromSections(changed), quote_basis_sections: changed } } });
+    const copy = basisChatBrowserSnapshot();
+    const proposal = state.basisChat.proposal && detachedBasisChatAuthorityValue(state.basisChat.proposal);
+    answers.push({
+      messages: sent.length - before, notice: state.basisChat.completionNotice,
+      held: proposal?.quoteBasisSections?.[0].lines[0].text, kept: copy.proposal?.quoteBasisSections?.[0].lines[0].text,
+      lines: proposal?.quoteBasisSections?.[0].lines.length,
+      canApply: Boolean(proposal && canonicalTargetOnlyBasisChatProposal(proposal, proposal._origin, proposal._lineage, basisChatRuntimeToken())),
+    });
+  }
+  // One line over what a quote can hold: refused before the AI is asked, so nothing is charged for a change that cannot be kept.
+  useLongQuote(80);
+  mostLines = 79;
+  const before = sent.length;
+  elements.basisChatPrompt.value = "make it blue";
+  await handleBasisChatSubmit({ preventDefault() {} });
+  answers.push({ messages: sent.length - before, said: shown.at(-1) });
+  return answers;
+}
+
 (async () => {
+  if (process.argv[2] === "long-quotes") {
+    process.stdout.write(JSON.stringify(await longQuotes()));
+    return;
+  }
   // 1. A question back keeps its server job; the next message replies to it; an answer ends it.
   let request = await send("size not correct", { result: QUESTION });
   assert.ok(!("continues_job_id" in request));

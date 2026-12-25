@@ -5,6 +5,8 @@
 // basis: a copy made at Quote Basis shows each line in the group its source does, until a decision or a Confirm changes it,
 //   whatever the ids the AI gave its lines.
 // deleted: so does a copy of a quote whose row was deleted in Output, at Output, at Quote Basis and after its Confirm.
+// emptied: with every row deleted in Output, Confirm says that nothing is left; a line ticked back in or given another size
+//   brings back its own row only, through to the Excel. After an Excel that failed, the next Confirm saves the quote.
 // reset: after Reset Draft on Output, the next Confirm gives each row its catalogue price again.
 // included: Included rows saved without their price record stop the Excel of a quote made without Load; Output names each
 //   row and says what to choose until that row is put right, and then the Excel is made.
@@ -29,7 +31,7 @@ import { fileURLToPath } from "node:url";
 
 // Parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
 const PARTS = ["waitingLoaded", "waitingUnloaded", "basisLoaded", "basisUnloaded", "deletedLoaded", "deletedUnloaded", "resetLoaded", "resetUnloaded", "includedUnloaded",
-  "againLoaded", "againUnloaded", "droppedLoaded", "droppedUnloaded", "resizedLoaded", "resizedUnloaded", "putBackLoaded", "putBackUnloaded", "manyLoaded", "manyUnloaded"];
+  "againLoaded", "againUnloaded", "droppedLoaded", "droppedUnloaded", "resizedLoaded", "resizedUnloaded", "putBackLoaded", "putBackUnloaded", "manyLoaded", "manyUnloaded", "emptiedLoaded", "emptiedUnloaded"];
 const part = process.argv[2];
 assert(PARTS.includes(part), "name a part: " + PARTS.join(", "), part);
 const loadCompany = part.endsWith("Loaded");
@@ -212,6 +214,8 @@ async function basis() {
   same(await groups(again), shown, "a copy of the copy shows its lines in other groups than the first");
   await tagAll(again, ["plant"], "Exclude");
   same(await groups(again), shown, "an X moved a line to another group");
+  await reviseLine(again, "table", "[ nos. synthetic round table ] - white colour");
+  same(await groups(again), shown, "Re's change of a line's details moved it to another group on a copy");
   const { rows, asks } = await confirmAgain(again);
   assert(rows.chair[5] === "catalog" && rows.table[6] === 15 && !rows.plant && !rows.spotlight && asks.every((text) => !/different/.test(text)), "the copy is not priced by its Confirm", { rows, asks });
   await run.openPanel(again, "basis");
@@ -240,7 +244,78 @@ async function deleted() {
   assert(!own.rows.chair && !own.rows.table, "a row deleted in Output or a line X'd is back in Output", Object.keys(own.rows));
   same(await confirmAgain(copy), own, "Confirm on the copy does not give what it gives on its source");
   same(await basisGroups(copy), await basisGroups(page), "Confirm moved the line of a deleted row to another group than its source's");
+  // The line of the deleted row gets another size: one Confirm gives the row back, sized and at its catalogue price, through to the Excel.
+  await (await run.basisControl(page, "chair", "[data-basis-quantity-edit]")).click();
+  const size = page.locator("#basisReviewSurface .basis-quantity-input").first();
+  await size.fill("5");
+  await size.press("Enter");
+  await idle(page);
+  const { rows: { chair } } = await confirmAgain(page);
+  assert(chair && chair[1] === 5 && chair[5] === "catalog" && chair[6] > 0, "a changed line does not get its deleted row and price back at one Confirm", chair);
+  const excel = await workbookText(page, "sized.xlsx");
+  assert(excel.some(([words, quantity]) => words.includes("cafe chair") && Number(quantity) === 5), "the Excel misses the row that came back", excel);
   result.deleted = shown;
+}
+
+// Every row deleted in Output: they stay out until staff touch their line, through to the Excel.
+async function emptied() {
+  const { page } = await build(PRICED_LINES);
+  await toOutput(page);
+  const deleteEvery = async () => {
+    for (const id of await page.evaluate(() => state.outputRows.map((row) => row.source_basis_line_id))) await deleteRow(page, id);
+    await idle(page);
+  };
+  await deleteEvery();
+  // Nothing changed since: there is nothing to confirm, and the page says what to do.
+  await run.openPanel(page, "basis");
+  const asked = watchPrices(page);
+  await run.confirm(page);
+  const nothingLeft = page.getByText("Every row was deleted in Output, so there is nothing to confirm. To bring a row back, change its line on Quote Basis, or X the line and tick it again.");
+  await nothingLeft.first().waitFor({ state: "visible", timeout: 15000 });
+  await idle(page);
+  same([asked, await page.evaluate(() => [state.outputRows.length, state.activeSidePanel])], [[], [0, "basis"]], "a Confirm with every row deleted did more than say so");
+  // One line taken out and ticked back in: only its row is back.
+  await tagAll(page, ["chair"], "Exclude");
+  await tagAll(page, ["chair"]);
+  same(await nothingLeft.count(), 0, "the page still says that nothing can be confirmed");
+  const ticked = await pricedByOneConfirm(page, ["chair"], "the row of a line ticked back in has no catalogue price");
+  same(Object.keys(ticked.rows), ["chair"], "rows staff deleted are back after one line was ticked again");
+  const itemsOf = async (name) => (await workbookText(page, name)).filter(([, quantity]) => Number(quantity) > 0).map(([words, quantity]) => [words, Number(quantity)]);
+  const first = await itemsOf("ticked.xlsx");
+  assert(first.length === 1 && first[0][0].includes("cafe chair") && first[0][1] === 4, "the Excel does not hold only the row that came back", first);
+  await deleteEvery();
+  await run.openPanel(page, "basis");
+  await (await run.basisControl(page, "chair", "[data-basis-quantity-edit]")).click();
+  const size = page.locator("#basisReviewSurface .basis-quantity-input").first();
+  await size.fill("5");
+  await size.press("Enter");
+  await idle(page);
+  const sized = await confirmAgain(page);
+  same(Object.entries(sized.rows).map(([id, row]) => [id, row[1], row[5]]), [["chair", 5, "catalog"]], "one line with another size brought back more than its own row, or it has no price");
+  const second = await itemsOf("sized-only.xlsx");
+  assert(second.length === 1 && second[0][0].includes("cafe chair") && second[0][1] === 5, "the Excel does not hold only the row whose line changed", second);
+  // The next Excel ends in a failure after its run saved the quote: the quote was changed by this page only, so the next
+  // Confirm saves it and nothing says that another tab did.
+  await typeInOutput(page, "chair", "quantity", "6");
+  const ended = [];
+  await page.route("**/api/jobs/*", async (route) => {
+    const response = await route.fetch();
+    const job = await response.json();
+    if (job.result?.quote_session) {
+      ended.push(job.result.quote_session.draft_version);
+      Object.assign(job, { status: "failed", result: { ...job.result, status: "failed" } });
+    }
+    await route.fulfill({ response, json: job });
+  });
+  await page.locator("#sideDownloadButton").click();
+  await page.waitForFunction(() => !appIsBusy() && elements.resultStatus.textContent === "failed", null, { timeout: 60000 });
+  await page.unroute("**/api/jobs/*");
+  assert(ended.length && /^[0-9a-f]{64}$/.test(ended[0]), "the run did not save the quote before it failed", ended);
+  await tagAll(page, ["table"], "Exclude");
+  const after = await confirmAgain(page);
+  same([Object.keys(after.rows), await page.evaluate(() => [quoteSaveConflict.held(), elements.excelGeneratingModal.classList.contains("is-open")])], [["chair"], [false, false]],
+    "after a failed Excel the page takes its own change for one in another tab");
+  result.emptied = { first, second };
 }
 
 async function reset() {
@@ -485,14 +560,28 @@ async function putBack() {
   await idle(other);
   same([during, await outputOf(other)], [[false, "quote", true], first], "Output could be changed or left while Reset Draft waited for a price");
   await other.unroute("**" + PRICES);
-  // No answer: the row is back and asks for its price, as after a Confirm that could not price it.
+  // Too many requests in a short time: Output says to wait, and the same press gives the price after that.
+  await other.route("**" + PRICES, (route) => route.fulfill({ status: 429, contentType: "application/json",
+    body: JSON.stringify({ status: "blocked", errors: ["Too many requests. Please wait and try again."], error_code: "RATE_LIMITED" }) }));
+  await deleteRow(other, "chair");
+  await idle(other);
+  await resetDraft(other, "Output");
+  const NOT_GIVEN = "The prices of the rows Reset Draft put back were not given. ";
+  const asksFor = async () => [`Row ${await staff.outputIndex(other, "chair") + 1}: Unit price is required.`];
+  same(await says(other), [NOT_GIVEN + "Too many requests in a short time. Wait a minute, then press Reset Draft again. Code: RATE_LIMITED.", ...await asksFor()],
+    "Output does not say to wait after too many requests");
+  await other.unroute("**" + PRICES);
+  await resetDraft(other, "Output");
+  same([await outputOf(other), await says(other)], [first, []], "Reset Draft does not give the price after the wait");
+  // No answer: the row is back and asks for its price, as after a Confirm that could not price it, and Output says what to press.
   await other.route("**" + PRICES, (route) => route.fulfill({ status: 503, contentType: "application/json", body: "{}" }));
   await deleteRow(other, "chair");
   await idle(other);
   await resetDraft(other, "Output");
   const row = await staff.outputIndex(other, "chair");
   assert(row >= 0 && (await outputOf(other)).chair[2] === null, "a row put back without an answer shows a price the server does not hold", (await outputOf(other)).chair);
-  same(await says(other), [`Row ${row + 1}: Unit price is required.`], "Output does not ask for the price of a row put back without an answer");
+  same(await says(other), [NOT_GIVEN + "The server did not answer. Reopen the quote, then press Reset Draft again. Code: INTERNAL_ERROR.", ...await asksFor()],
+    "Output does not ask for the price of a row put back without an answer, or does not say what to press");
   // The page is refreshed before the answer: the page holds no price the server ended, and Reset Draft gives it again.
   const left = await onQuote(sourceId);
   await run.openPanel(left, "output");
@@ -546,7 +635,7 @@ async function many() {
 }
 
 try {
-  await ({ waiting, basis, deleted, reset, included, again, dropped, resized, putBack, many })[part.replace(/(?:Unl|L)oaded$/, "")]();
+  await ({ waiting, basis, deleted, reset, included, again, dropped, resized, putBack, many, emptied })[part.replace(/(?:Unl|L)oaded$/, "")]();
   run.finish(result);
 } catch (error) {
   run.fail(error);

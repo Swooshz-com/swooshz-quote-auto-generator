@@ -315,6 +315,32 @@ class GenerationAdmissionCases:
                 with self.subTest(mode=mode, row=title), self.case(mode):
                     self.check_model_row(steps, expect)
 
+    def test_a_failed_excel_names_the_version_of_the_quote_it_left(self):
+        """The page's next save names that version, or the one it sent when the answer names none, as a failed publication
+        leaves the quote as it was. With another version the save is refused as a change in another tab (#445)."""
+        for mode in self.modes:
+            for stops_at in ("generator", "publication", "publication after a save elsewhere"):
+                if mode in {"file", "local"} and stops_at != "generator":
+                    continue  # file and local-artifact storage stage and publish in one step
+                with self.subTest(mode=mode, stops_at=stops_at), self.case(mode):
+                    sent = self.draft_version()
+                    # The page sends its draft with the run, here with a title that is not saved yet.
+                    self.payload["quote_session"]["draft_state"]["quoteDetails"]["project"]["title"] = "Synthetic title typed last"
+                    run = AdmissionRun(self, "fails").admit()
+                    if stops_at == "generator":
+                        finished = run.finish(fail=True)
+                    else:
+                        run.stage()
+                        if stops_at != "publication":
+                            self.save("Synthetic save in another tab")
+                        with mock.patch.object(s.DatabaseSqagStorage, "publish_quote_session_forensic_transaction",
+                                               side_effect=RuntimeError("synthetic storage failure")):
+                            finished = run.finish()
+                    self.assertEqual(finished["status"], "failed", finished)
+                    known = (finished["result"].get("quote_session") or {}).get("draft_version") or sent
+                    check = self.assertNotEqual if stops_at.endswith("elsewhere") else self.assertEqual
+                    check(known, self.draft_version())
+
     def test_superseded_pdf_run_publishes_nothing_and_says_so(self):
         for mode in self.modes:
             with self.subTest(mode=mode), self.case(mode):
