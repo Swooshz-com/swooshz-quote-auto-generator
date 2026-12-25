@@ -105,12 +105,14 @@ vm.runInContext(`
       heldOutput: null, basisConfirmed: true, quoteSessionId: "quote-synthetic", quoteSessionDraftSaveStarted: true, boothDimensions: {}, images: [], analysisFindings: [] });
     captureOriginalAnalysisSnapshot({ quote_basis_sections: quoteBasisSections });
     // The booth size card still waits for Apply or Discard: the whole draft it would give is in the quote as well.
-    state.knownDetailsSize = { decision: null, proposal: normalizeKnownDetailsSizeProposal({ booth_size: "7m x 6m", applied: { quote_basis_sections: quoteBasisSections,
+    state.knownDetailsSize = { decision: null, proposal: normalizeKnownDetailsSizeProposal({ booth_size: "7m x 6m", floor_checked: true, applied: { quote_basis_sections: quoteBasisSections,
       quote_basis: state.quoteBasis, line_items: rows, project: {}, analysis_findings: [] } }) };
     state.pricingMatches = state.outputRows;
     HeldOutput.hold();
     const request = buildLineItemNormalizePayload({ admitReinclusions: true }), draft = request.quote_session.draft_state;
-    return [unescape(encodeURIComponent(JSON.stringify(request))).length, rows.length, [draft.lineItems, draft.outputRows, draft.originalOutputRows].map((list) => list.length)];
+    return [unescape(encodeURIComponent(JSON.stringify(request))).length, rows.length, [draft.lineItems, draft.outputRows, draft.originalOutputRows].map((list) => list.length),
+      // The card as Confirm sends it: 0 lines and rows when the page dropped it.
+      [draft.knownDetailsSize?.proposal?.applied.quote_basis_sections.flatMap((section) => section.lines), draft.knownDetailsSize?.proposal?.applied.line_items].map((list) => list?.length || 0)];
   };
   if (input.biggest) {
     // The rows are as the server gave them; what the page checks and rounds on its way is not what is measured.

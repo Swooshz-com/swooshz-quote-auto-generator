@@ -362,12 +362,13 @@ process.stdout.write(JSON.stringify([QUOTE_TOO_LONG_MESSAGE, quotes.map((quote) 
                               encoding="utf-8", check=False, input=json.dumps({"reference": {"id": "synthetic", "source": "company", "items": []}, "biggest": quotes}))
         self.assertEqual(done.returncode, 0, done.stderr)
         sent = dict(zip(shapes, json.loads(done.stdout)["biggest"]))
-        for name, (size, lines, rows) in sent.items():
+        for name, (size, lines, rows, card) in sent.items():
             with self.subTest(quote=name):
                 self.assertEqual(rows, [lines] * 3, "every line is a row of the quote, of Output and of the last Confirm")
+                self.assertEqual(card, [lines] * 2, "the waiting size card is in the request, with every line and row")
                 self.assertLess(size, webapp.MAX_REQUEST_BYTES)
         # The test is of quotes near the limit, not of small ones.
-        self.assertGreater(max(size for size, _, _ in sent.values()), webapp.MAX_REQUEST_BYTES // 2)
+        self.assertGreater(max(size for size, *_ in sent.values()), webapp.MAX_REQUEST_BYTES // 2)
 
     def test_staff_are_told_when_a_quote_too_long_to_save_would_not_survive_a_refresh(self):
         """The page's own save to the browser, with and without room in it, and the words it then shows."""
