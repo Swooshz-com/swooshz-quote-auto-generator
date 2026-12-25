@@ -42,6 +42,20 @@ def bracketed_reply(words, unit, tag, keyword):
                         line_fields={"tag": tag, "pricing_keyword": keyword})
 
 
+def reply_without_ids(*lines, tag="Confirm", no_id=None, rows=False):
+    """The platform and these lines (words, quantity, unit), none of them with an id; `rows`: each has a row that names no line."""
+    reply = canned_reply(PLATFORM, *((f"n{number}", *line) for number, line in enumerate(lines)))
+    for line in reply["quote_basis_sections"][0]["lines"][1:]:
+        del line["id"]
+        line.update(tag=tag, **(no_id or {}))
+    for row in reply["line_items"][1:]:
+        del row["source_basis_line_id"]
+    if not rows:
+        del reply["line_items"][1:]
+    return reply
+
+
+TAGS = ("Confirm", "Include", "Custom", "Exclude", None)  # What the AI may write; `None`: a line without a tag.
 SIGN, BRACKETED_SIGN = "Hanging ring sign", "[ Hanging ring sign ] - Two sided"
 CARPET = "Booth floor area 6m x 6m needle punch carpet"
 UNKNOWN = {"pricing_keyword": "no-such-row"}  # A pricing keyword the reference does not hold.
@@ -96,11 +110,15 @@ class ServiceUnsureLinesTest(unittest.TestCase):
             self.printed = {row["source_basis_line_id"]: row for row in csv.DictReader(stream)}
         return done
 
-    def quote(self, reply, *, sends=1):
+    def quote(self, reply, *, sends=1, sizes=None):
         """One straight-through request on this reply: its record and the caller's estimate money by line id. A line with
-        no size makes the draft ask the AI once more (`sends`)."""
+        no size makes the draft ask the AI once more (`sends`), which answers with `sizes` (words: quantity, unit)."""
         def answer(request):
-            return FixtureHttpResponse(responses_envelope(json.loads(request.data)["model"], json.dumps(reply)))
+            body = json.loads(request.data)
+            asked = body["input"][0]["content"][0]["text"].split("Context JSON: ", 1)
+            said = reply if sizes is None or not asked[0].startswith("Quantity prediction") else {"quantities": [
+                {"id": line["id"], "quantity": sizes[line["text"]][0], "unit": sizes[line["text"]][1]} for line in json.loads(asked[1])["lines"]]}
+            return FixtureHttpResponse(responses_envelope(body["model"], json.dumps(said)))
 
         self.printed = {}
         with sup.real_provider_path(self.world, answer) as opener:
@@ -189,28 +207,111 @@ class ServiceUnsureLinesTest(unittest.TestCase):
         row = next(row for row in record.json("priced_json")["line_items"] if row["source_basis_line_id"] == "floor")
         self.assertEqual((row["description"], row["quantity"], row["unit"]), (CARPET, 1, "nos"))
 
+    @staticmethod
+    def with_a_price(row):
+        """The service grants no catalogue price yet (#334), so a test gives this row one."""
+        row = {**{key: value for key, value in row.items() if key != "deferred_pricing"}, "unit_price_override": 100, "status": "manual-price"}
+        return {**row, "pricing_authority": s.build_pricing_authority("manual", row, price=100)}
+
+    def export(self, record, priced):
+        """The real export step and generator on these priced rows: how it ended, and the amounts it printed by line id."""
+        self.printed = {}
+        done = self.world.steps._export(dataclasses.replace(record, priced_json=json.dumps(priced)), ("xlsx",), None)
+        return done.status, done.error_code, {line_id: row["amount"] for line_id, row in self.printed.items()}
+
     def test_a_quote_with_a_priced_line_is_never_made_without_the_others(self):
-        # The service grants no catalogue price yet (#334), so the platform's price is given here; the export step and
-        # the generator are the real ones. Without a row for the line, the quote would complete and leave it out.
+        # Without a row for the line, the quote would complete and leave it out.
         record, _, _ = self.quote(reply_with(LEFT_OUT_LINES, "Custom"))
         priced = record.json("priced_json")
         rows = {row["source_basis_line_id"]: row for row in priced["line_items"]}
-        platform = {key: value for key, value in rows["platform"].items() if key != "deferred_pricing"}
-        platform.update(unit_price_override=100, status="manual-price")
-        platform["pricing_authority"] = s.build_pricing_authority("manual", platform, price=100)
+        platform = self.with_a_price(rows["platform"])
         status = {line_id: line_status for line_id, *_, line_status in LEFT_OUT_LINES}
         later = [line_id for line_id in status if status[line_id] == "deferred"]
         for line_ids in (later, *([line_id] for line_id in status if line_id not in later)):
             with self.subTest(lines=line_ids):
-                self.printed = {}
-                with_price = {**priced, "line_items": [platform, *(rows[line_id] for line_id in line_ids)]}
-                done = self.world.steps._export(dataclasses.replace(record, priced_json=json.dumps(with_price)), ("xlsx",), None)
+                status, error, printed = self.export(record, {**priced, "line_items": [platform, *(rows[line_id] for line_id in line_ids)]})
                 if line_ids == later:
-                    self.assertEqual(done.status, "ok")
-                    self.assertEqual({line_id: row["amount"] for line_id, row in self.printed.items()},
-                                     {"platform": "3,600.00", **dict.fromkeys(later, "Price to be discussed")})
+                    self.assertEqual((status, printed), ("ok", {"platform": "3,600.00", **dict.fromkeys(later, "Price to be discussed")}))
                 else:
-                    self.assertEqual((done.status, done.error_code), ("needs_input", "NEEDS_INPUT"))
+                    self.assertEqual((status, error), ("needs_input", "NEEDS_INPUT"))
+
+    def test_a_line_without_an_id_that_cannot_be_priced_later_stops_a_quote_with_a_priced_line(self):
+        # The quote was made without these lines, and nothing said so. The same lines with an id already stop it.
+        for tag, line in (("Confirm", ("Glass shelf", 5, None)), ("Exclude", (SIGN, None, None))):
+            with self.subTest(tag=tag):
+                record, _, _ = self.quote(reply_without_ids(line, tag=tag))
+                priced = record.json("priced_json")
+                [platform] = [row for row in priced["line_items"] if row["source_basis_line_id"] == "platform"]
+                with_price = {**priced, "line_items": [self.with_a_price(platform), *(
+                    row for row in priced["line_items"] if row is not platform)]}
+                self.assertEqual(self.export(record, with_price)[:2], ("needs_input", "NEEDS_INPUT"))
+
+    def said(self, reply, **options):
+        """What the caller reads of every line but the platform, and how many lines wait for a price."""
+        record, money, lines = self.quote(reply, **options)
+        rows = [row for row in record.json("priced_json")["line_items"] if row["source_basis_line_id"] != "platform"]
+        return sorted((row["description"], row["quantity"], row.get("unit"), lines[row["source_basis_line_id"]]["price_status"])
+                      for row in rows), money["totals"]["unresolved_line_count"]
+
+    def test_a_line_the_analysis_gives_no_id_is_in_the_estimate(self):
+        # Row 29: every step finds a line by its id. Lines without one were missing, and two in the same words became one.
+        lines = ((SIGN, 4, "nos"), (SIGN, 9, "nos"), ("Glass shelf", 5, None))
+        want = [("Glass shelf", 5, None, "unresolved"), (SIGN, 4, "nos", "deferred"), (SIGN, 9, "nos", "deferred")]
+        for tag, no_id in (*((tag, None) for tag in TAGS), *(("Confirm", {"id": value}) for value in (None, "", "  "))):
+            with self.subTest(tag=tag, no_id=no_id):
+                self.assertEqual(self.said(reply_without_ids(*lines, tag=tag, no_id=no_id)), (want, 4))
+        self.quote(reply_without_ids((SIGN, 4, "nos")))
+        self.assertEqual(sorted((row["description"], row["amount"]) for row in self.printed.values()),
+                         [(SIGN, "Price to be discussed"), (PLATFORM[1], "Price to be discussed")])
+
+    def test_a_row_that_names_no_line_still_stops_the_draft_when_its_line_has_no_id(self):
+        # The server never ties the two together by the id it gave the line, and the caller is told.
+        other = {**canned_reply(PLATFORM, ("x", "Glass shelf", 5, "nos"))["line_items"][1]}
+        for rows in ([], [other]):
+            reply = reply_without_ids((SIGN, 4, "nos"), rows=True)
+            reply["line_items"] += rows
+            with self.subTest(rows=len(rows)):
+                with sup.real_provider_path(self.world, lambda request: FixtureHttpResponse(
+                        responses_envelope(json.loads(request.data)["model"], json.dumps(reply)))):
+                    accepted = self.world.create(self.world.straight())
+                    self.world.runner.run_once()
+                self.assertEqual(self.world.request(accepted.request_id).state, "failed")
+
+    def test_an_id_the_server_gives_a_line_is_never_one_the_reply_uses(self):
+        reply = reply_without_ids((SIGN, 4, "nos"), ("Glass shelf", 5, "nos"))
+        reply["quote_basis_sections"][0]["lines"][2]["id"] = "line-1"
+        record, _, _ = self.quote(reply)
+        self.assertEqual({row["source_basis_line_id"]: row["description"] for row in record.json("priced_json")["line_items"]},
+                         {"platform": PLATFORM[1], "line-1": "Glass shelf", "line-2": SIGN})
+        # A row that names a line the reply does not hold is still refused, never tied to the line without an id.
+        reply = reply_without_ids((SIGN, 4, "nos"))
+        reply["line_items"].append({**reply["line_items"][0], "source_basis_line_id": "line-1", "quantity": 7})
+        named = s.with_an_id_on_every_line(copy.deepcopy(reply))
+        self.assertEqual(named["quote_basis_sections"][0]["lines"][1]["id"], "line-2")
+        with self.assertRaises(s.OpenAIAnalysisError) as refused:
+            s.admit_provider_quote_draft(named, require_confidence=True)
+        self.assertEqual(refused.exception.diagnostics["response_contract_reason"], "item_identity_unresolved")
+
+    def test_lines_without_an_id_each_get_the_size_the_ai_gives_them(self):
+        # Each was asked for under an empty id, and all took the size of the first. So did lines with only the other id.
+        sizes = {SIGN: (4, "nos"), "Lounge carpet": (30, "sqm"), "Glass shelf": (7, "nos")}
+        for fields in ({}, {"source_line_item_id": True}):
+            with self.subTest(fields=fields):
+                reply = reply_without_ids(*((words, None, None) for words in sizes))
+                for number, line in enumerate(reply["quote_basis_sections"][0]["lines"][1:]):
+                    line.update({key: f"own-{number}" for key in fields})
+                self.assertEqual(self.said(reply, sends=2, sizes=sizes), (sorted(
+                    (words, quantity, unit, "deferred") for words, (quantity, unit) in sizes.items()), 4))
+
+    def test_the_tag_the_ai_gives_a_line_decides_nothing(self):
+        # Rows 30 and 32: the same line was priced later on one tag and stopped the quote on another.
+        lines = (("carpet", "[ Floor area carpet ] - 6m x 6m needle punch", 40, "sqm"), ("plain", CARPET, 37, "sqm"),
+                 ("arch", "[ Lit arch ] - 28 nos two sided", 28, None), ("wall", "[ Straight timber wall ] - Curved run", 6, "m"))
+        for tag in TAGS:
+            with self.subTest(tag=tag):
+                self.assertEqual(self.said(canned_reply(PLATFORM, *lines, line_fields={"tag": tag})), ([
+                    (CARPET, 37, "sqm", "deferred"), ("Floor area carpet - 6m x 6m needle punch", 40, "sqm", "deferred"),
+                    ("Lit arch - two sided", 28, "nos", "deferred"), ("Straight timber wall - Curved run", 6, "m", "deferred")], 5))
 
     def test_the_booths_own_facts_and_notes_are_no_lines_of_the_estimate(self):
         reply = canned_reply(PLATFORM, ("size", "Booth floor area 6m x 6m", 36, "sqm"),
@@ -287,13 +388,35 @@ class ServiceUnsureLinesTest(unittest.TestCase):
 
     def test_a_unit_beside_the_count_goes_to_a_line_that_has_none(self):
         # The words lose the count they state twice, so the line and its row keep the unit that stood beside it.
-        for unit in ("nos", "sqm"):
-            with self.subTest(unit=unit):
-                _, _, lines = self.quote(canned_reply(PLATFORM, ("arch", f"[ Lit arch ] - 28 {unit} two sided", 28, None),
-                                                      line_fields={"tag": "Confirm"}))
-                row = self.printed["arch"]
-                self.assertEqual((lines["arch"]["price_status"], row["description"], row["quantity"]),
-                                 ("deferred", "Lit arch - two sided", f"28 {unit}"))
+        for tag in TAGS:
+            for unit in ("nos", "sqm"):
+                with self.subTest(tag=tag, unit=unit):
+                    _, _, lines = self.quote(canned_reply(PLATFORM, ("arch", f"[ Lit arch ] - 28 {unit} two sided", 28, None),
+                                                          line_fields={"tag": tag}))
+                    row = self.printed["arch"]
+                    self.assertEqual((lines["arch"]["price_status"], row["description"], row["quantity"]),
+                                     ("deferred", "Lit arch - two sided", f"28 {unit}"))
+            # A count that is not the line's own, or that has no unit beside it, gives none.
+            for words in ("5 nos two sided", "28 two sided"):
+                with self.subTest(tag=tag, words=words):
+                    self.assertEqual(self.said(canned_reply(PLATFORM, ("arch", f"[ Lit arch ] - {words}", 28, None), line_fields={"tag": tag})),
+                                     ([(f"Lit arch - {words}", 28, None, "unresolved")], 2))
+
+    def test_a_unit_counts_when_only_the_count_follows_the_name(self):
+        # The words lost "28 nos" as the count they state twice, and the unit went with it: the quote stopped.
+        for tag in TAGS:
+            for said, unit in (("28 nos", "nos"), ("28 sqm", "sqm"), ("28 pcs.", "nos")):
+                with self.subTest(tag=tag, said=said):
+                    _, _, lines = self.quote(canned_reply(PLATFORM, ("arch", f"[ Cane arch ] - {said}", 28, None),
+                                                          line_fields={"tag": tag}))
+                    self.assertEqual(lines["arch"]["price_status"], "deferred")
+                    row = self.printed["arch"]
+                    self.assertEqual((row["description"], row["quantity"]), ("Cane arch", f"28 {unit}"))
+        # A count that is not the line's own gives none, nor does one at the end of a line without brackets.
+        for words, shown in (("[ Cane arch ] - 5 nos", "Cane arch - 5 nos"), ("Cane arch - 28 nos", "Cane arch - 28 nos")):
+            with self.subTest(words=words):
+                self.assertEqual(self.said(canned_reply(PLATFORM, ("arch", words, 28, None))),
+                                 ([(shown, 28, None, "unresolved")], 2))
 
     def test_the_name_stays_when_the_row_holds_only_the_name(self):
         # The AI may give the row the name alone. That name was then taken for a listed one, and off the line.
