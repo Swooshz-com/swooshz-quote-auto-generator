@@ -35,6 +35,7 @@ const open = new Function("pageFiles", "sent", `
   const sessionFileRecordsFromDraft = () => pageFiles;
   const commitActiveOutputEditor = () => "", quoteSessionDraftStateCanSave = () => true, saveSessionState = () => {};
   const ensureClientQuoteSessionId = () => state.quoteSessionId, refusedQuoteSave = { say() {} };
+  const ownQuoteSaves = { unanswered: () => null };
   const saveCurrentQuoteSession = async (options) => {
     sent.push(options.includeDraftFiles ? options.draftFiles.map((file) => file.name) : "no file list");
     return { session_id: state.quoteSessionId };

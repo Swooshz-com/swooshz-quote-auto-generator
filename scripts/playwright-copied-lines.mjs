@@ -450,12 +450,23 @@ async function lost() {
     await page.waitForFunction(() => !quoteSaveConflict.held() && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 60000 });
     await idle(page);
   };
-  // The request that gives Reset Draft's rows their prices gets no answer.
+  // The request that gives Reset Draft's rows their prices gets no answer: Output says so, and the quote stays open for
+  // changes, as the next save tells whether that one was this page's own (#209).
   await typeInOutput(page, "chair", "unit", "sets");
   await page.route("**" + PRICES, (route) => route.abort("connectionreset"));
+  await resetDraft(page, "Output");
+  await page.unroute("**" + PRICES);
+  same([await page.evaluate(() => [quoteSaveConflict.held(), elements.excelGeneratingModal.hidden]), (await says(page))[0]],
+    [[false, true], "The prices of the rows Reset Draft put back were not given. The server did not answer. Press Reset Draft again. Code: CONNECTION_LOST."],
+    "Reset Draft without an answer closes the quote for changes, or does not say what to press");
+  const before = await saved();
+  await typeInOutput(page, "chair", "unit", "sets");
+  assert(await saved() !== before && !await page.evaluate(() => quoteSaveConflict.held()), "a change after an unanswered Reset Draft is not saved");
+  // Its answer is one the page cannot read.
+  await page.route("**" + PRICES, (route) => route.fulfill({ status: 200, contentType: "application/json", body: '{"status":"saved"}' }));
   await page.locator("#resetOutputButton").click();
   await page.locator("#confirmResetDraftButton").click();
-  await stepsSay("The server did not answer, so this page cannot tell whether your last change was saved.", "CONNECTION_LOST", "no answer");
+  await stepsSay("The server did not answer, so this page cannot tell whether your last change was saved.", "INTERNAL_ERROR", "an answer the page cannot read");
   // A save is answered without the quote.
   await run.openPanel(page, "output");
   await page.route("**/api/quote-sessions", (route) => (route.request().method() === "POST" ? route.fulfill({ status: 200, contentType: "application/json", body: '{"status":"saved"}' }) : route.continue()));
@@ -732,7 +743,7 @@ async function putBack() {
   await resetDraft(other, "Output");
   const row = await staff.outputIndex(other, "chair");
   assert(row >= 0 && (await outputOf(other)).chair[2] === null, "a row put back without an answer shows a price the server does not hold", (await outputOf(other)).chair);
-  same(await says(other), [NOT_GIVEN + "The server did not answer. Reopen the quote, then press Reset Draft again. Code: INTERNAL_ERROR.", ...await asksFor()],
+  same(await says(other), [NOT_GIVEN + "The server did not answer. Press Reset Draft again. Code: INTERNAL_ERROR.", ...await asksFor()],
     "Output does not ask for the price of a row put back without an answer, or does not say what to press");
   // The page is refreshed before the answer: the page holds no price the server ended, and Reset Draft gives it again.
   const left = await onQuote(sourceId);

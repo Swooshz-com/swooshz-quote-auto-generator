@@ -13,6 +13,8 @@ CHECKS = (
     'whatBackSaysWaitsForARefusedSave',
     'aHeldBackLogoIsSaidWhenStaffOnlyTick',
     'anAmountStillTypedIsNotCalledSaved',
+    'anAmountJustEnteredIsNotCalledSaved',
+    'filesReadMeanwhileAreNotCalledUnread',
     'aRefusedConfirmIsNotCalledSaved',
     'aRefusedOldPriceIsNotCalledSaved',
     'aConfirmWithoutAnAnswerIsNotCalledSaved',

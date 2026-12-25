@@ -12,6 +12,7 @@ import { chromium } from "playwright";
 import { SyntheticBrowserBoundary, freshBrowserRun } from "./synthetic-browser-boundary.mjs";
 import { TEST_REFERENCE_FILE_NAME, seedQuoteDraftFromTestFixture } from "./playwright-test-seeded-setup.mjs";
 import { verifyOwnerUatChecks } from "./playwright-owner-uat-checks.mjs";
+import { plantBrowserCopy } from "./lib/browser-copy.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const args = process.argv.slice(2);
@@ -3545,7 +3546,9 @@ async function verifyConcurrentInitialDraftSaveUsesSingleSession(page) {
     const afterIds = (afterData.quote_sessions || []).map((session) => session.session_id);
     const createdIds = afterIds.filter((sessionId) => !beforeIds.has(sessionId));
     await Promise.all(createdIds.map((sessionId) => deleteQuoteSessionRecord(sessionId)));
-    window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
+    // As on the Dashboard: a page left with the quote open keeps its copy.
+    clearSessionState();
+    state.activeAppView = "dashboard";
     return {
       createdIds,
       responseIds: responses.map((session) => session?.session_id || ""),
@@ -3605,7 +3608,7 @@ async function verifyInitialDraftSaveReservesSessionIdBeforeNetwork(page) {
   const quoteUrl = baseUrl + "/api/quote-sessions/" + reservation.quoteSessionId;
   if ((await page.request.get(quoteUrl)).status() !== 404) throw new Error("Interrupted first save reached the server.");
   delete reservation.pricingDraftVersion;
-  await page.evaluate((snapshot) => localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(snapshot)), reservation);
+  await plantBrowserCopy(page, reservation);
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => !state.isBooting && !appIsBusy());
   const retriedSave = page.waitForResponse((response) => response.request().method() === "POST"
@@ -3624,7 +3627,9 @@ async function verifyInitialDraftSaveReservesSessionIdBeforeNetwork(page) {
   }
   await page.evaluate(async (sessionId) => {
     await deleteQuoteSessionRecord(sessionId);
-    localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
+    // As on the Dashboard: a page left with the quote open keeps its copy.
+    clearSessionState();
+    state.activeAppView = "dashboard";
   }, reservation.quoteSessionId);
   await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
@@ -3684,7 +3689,9 @@ async function verifyDashboardNewQuoteDoesNotSaveHiddenDraft(page) {
     const afterIds = (afterData.quote_sessions || []).map((session) => session.session_id);
     const createdIds = afterIds.filter((sessionId) => !beforeSet.has(sessionId));
     await Promise.all(createdIds.map((sessionId) => deleteQuoteSessionRecord(sessionId)));
-    window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
+    // As on the Dashboard: a page left with the quote open keeps its copy.
+    clearSessionState();
+    state.activeAppView = "dashboard";
     return { createdIds, afterIds };
   }, beforeIds);
   if (result.createdIds.length !== 1) {

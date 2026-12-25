@@ -67,6 +67,7 @@ const cases = {
     ].map(extract).join("\n");
     const run = new Function("state", "quoteSessionDraftComparisonKey", `
       let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "", draft: "" };
+      const ownQuoteSaves = { page: "page-1" }, entryNotKept = null;
       ${program}
       const draftKey = JSON.stringify({ quoteBasisSections: [], lineItems: [] });
       rememberRecoveryAcknowledgedDraft(state.quoteSessionId, state.pricingDraftVersion, draftKey);
@@ -96,13 +97,20 @@ const cases = {
   idleCleanup() {
     const now = Date.UTC(2026, 11, 15);
     const day = 24 * 60 * 60 * 1000;
-    const ids = { held: "a".repeat(32), clean: "b".repeat(32), viewOnly: "c".repeat(32), recent: "d".repeat(32), self: "e".repeat(32) };
+    const ids = { held: "a".repeat(32), clean: "b".repeat(32), viewOnly: "c".repeat(32), recent: "d".repeat(32), self: "e".repeat(32),
+      closedUnsaved: "1".repeat(32), closedEntry: "2".repeat(32) };
     const copy = (fields) => JSON.stringify({ version: 1, browserRecoveryScope: "scope-1", quoteSessionId: "quote-synthetic-1", ...fields });
     const entries = {
       [`swooshz_quote_session_v2:${ids.held}`]: copy({ pricingDraftVersion: false }),
       [`swooshz_workspace_view_v2:${ids.held}`]: "{}",
       [`swooshz_tab_seen_v1:${ids.held}`]: String(now - 2 * day),
-      [`swooshz_quote_session_v2:${ids.clean}`]: copy({ pricingDraftVersion: "f".repeat(64) }),
+      // Closed before its last change was saved, or while a box held something the quote could not take (#209).
+      [`swooshz_quote_session_v2:${ids.closedUnsaved}`]: copy({ quoteSessionDraftSaveStarted: true, pricingDraftVersion: "f".repeat(64), draftFingerprint: "changed", cleanAt: { version: "f".repeat(64), draft: "saved" } }),
+      [`swooshz_tab_seen_v1:${ids.closedUnsaved}`]: String(now - 2 * day),
+      [`swooshz_quote_session_v2:${ids.closedEntry}`]: copy({ quoteSessionDraftSaveStarted: true, pricingDraftVersion: "f".repeat(64), draftFingerprint: "saved", cleanAt: { version: "f".repeat(64), draft: "saved" },
+        entryNotKept: { text: "abc", sessionId: "quote-synthetic-1" } }),
+      [`swooshz_tab_seen_v1:${ids.closedEntry}`]: String(now - 2 * day),
+      [`swooshz_quote_session_v2:${ids.clean}`]: copy({ quoteSessionDraftSaveStarted: true, pricingDraftVersion: "f".repeat(64), draftFingerprint: "saved", cleanAt: { version: "f".repeat(64), draft: "saved" } }),
       [`swooshz_tab_seen_v1:${ids.clean}`]: String(now - 2 * day),
       [`swooshz_quote_session_v2:${ids.viewOnly}`]: copy({ pricingDraftVersion: false, quoteViewOnly: true }),
       [`swooshz_tab_seen_v1:${ids.viewOnly}`]: String(now - 2 * day),
@@ -112,10 +120,13 @@ const cases = {
     const localStorage = syntheticStorage(entries);
     const window = { localStorage, sessionStorage: syntheticStorage() };
     const declarations = ["isPlainObject", "safeQuoteSessionId", "BrowserTabRecovery",
-      ...(source.includes("function recoveryRecordIsHeld(") ? ["recoveryRecordIsHeld"] : [])].map(extract).join("\n");
+      ...["recoveryRecordIsHeld", "recoveryRecordHasUnsavedDraft", "savedQuoteCopyIsUnsaved", "recoveryEntryNotKept", "recoveryCopyFingerprint"]
+        .filter((name) => source.includes(`function ${name}(`))].map(extract).join("\n");
     const run = new Function("window", "now", "selfId", `
+      const currentBrowserRecoveryScope = () => "scope-1";
       ${["QUOTE_SESSION_STORAGE_KEY", "WORKSPACE_VIEW_STORAGE_KEY", "DASHBOARD_OPERATION_STORAGE_KEY", "AUTH_RECOVERY_STORAGE_KEY",
-        "TAB_SEEN_STORAGE_KEY", "TAB_RECORD_MAX_IDLE_MS"].map(constant).join("\n")}
+        "TAB_SEEN_STORAGE_KEY", "TAB_RECORD_MAX_IDLE_MS",
+        ...(source.includes("const OWN_SAVES_STORAGE_KEY =") ? ["OWN_SAVES_STORAGE_KEY"] : [])].map(constant).join("\n")}
       ${extract("LEGACY_TAB_RECORD_KEYS")}
       ${declarations}
       // The app's own wiring of its tab records, with this synthetic window and clock.
@@ -262,7 +273,7 @@ const cases = {
         const currentGenerationContext = () => ({ session_id: state.quoteSessionId, run_id: "" });
         const validPricingLedgerReceipt = () => true, unchangedDraftLedgerMatches = () => true;
         const ensureClientQuoteSessionId = () => state.quoteSessionId;
-        const refuseQuoteSessionSave = () => null, refusedQuoteSave = { clear() {}, noteFiles() {}, say() {} }, quoteSavePace = new (${quoteSavePaceSource})();
+        const refuseQuoteSessionSave = () => null, refusedQuoteSave = { clear() {}, noteFiles() {}, say() {} }, ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null }, quoteSavePace = new (${quoteSavePaceSource})();
         const quoteBasisIsTooLong = () => false, quoteSaveConflict = {};
         const currentQuoteSessionDraftState = () => ({ title: state.title, images: state.images.map((image) => image.session_file_key), logo: state.headerLogo?.session_file_key || "", ...state.rows });
         const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url).map((entry) => ({ ...entry }));

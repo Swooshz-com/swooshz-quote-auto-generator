@@ -627,6 +627,8 @@ const quoteSessionSaveFailureFrom = ({status, data}) => ({status, limit_message:
 let autosaves = null; // Counted where one is safe.
 let notedUnsaved = 0; // A refused request leaves work unsaved, so no message may say that the rest is saved (#209).
 const refusedQuoteSave = { hold() { notedUnsaved += 1; } };
+// Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null };
 const queueQuoteSessionDraftStateSave = () => (autosaves === null ? assert.fail("unsafe autosave") : autosaves += 1);
 const commitActiveOutputEditor = () => "idle";
 const recordSavedExclusions = () => {};
@@ -647,7 +649,8 @@ const postJson = async (path, payload) => {
   return typeof response === "function" ? response(payload) : response;
 };
 // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
-function rememberRecoveryAcknowledgedDraft() {}
+function setRecoveryAcknowledgedDraft() {}
+function recoveryDraftFingerprint() { return ""; }
 const draftFileContents = { listIsOwed: () => false };
 function extract(start, end) {
   const first = app.indexOf(start);
@@ -688,7 +691,8 @@ function setup(count, ordinary = 0, version = baseline) {
     assert.equal(calls[0].pricing_selections.length, count);
     assert.equal(calls[0].pricing_selections.filter((entry) => entry.reinclude).length, count - ordinary);
     assert.equal(state.pricingDraftVersion, acknowledged);
-    assert.equal(recoveryCopies[0].pricingDraftVersion, false);
+    // The copy written as the request goes out keeps the version, for a refresh meanwhile (#209).
+    assert.equal(recoveryCopies[0].pricingDraftVersion, baseline);
   }
   // One Confirm asks for every catalogue price, however many (#445). The server here prices what it was asked
   // for so far; `held` rows come back without the price the page sent them with until they are asked for.
@@ -758,9 +762,12 @@ function setup(count, ordinary = 0, version = baseline) {
   state.originalOutputRows = state.lineItems;
   state.outputRows = [{source_basis_line_id: "synthetic-row-0"}];
   answering({ held: ["synthetic-row-1"], failAt: 2 });
+  autosaves = 0;
   assert(!(await refreshLineItemsFromServer()).ok);
+  autosaves = null;
   assert.deepEqual(asked(), [1, 1]);
-  assert.equal(state.pricingDraftVersion, false);
+  // It got no answer: the quote stays open at the version of the request before it (#209).
+  assert.equal(state.pricingDraftVersion, "1".repeat(64));
   assert.deepEqual(state.outputRows, [{source_basis_line_id: "synthetic-row-0"}]);
   setup(2, 1);
   Object.assign(response.data.selections[0], {status: "refused", reason: "unit_review_required"});
@@ -797,12 +804,16 @@ function setup(count, ordinary = 0, version = baseline) {
       ...(failure === "refused-with-unknown-row" ? [{source_basis_line_id: "synthetic-row-9", status: "refused", reason: "ineligible"}] : [])]}};
     if (failure === "network") response = {ok: false, data: {fetch_failed: true}};
     const before = structuredClone(state.lineItems);
+    // No answer: the quote stays open, and staff can press Confirm again (#209).
+    const open = failure === "network";
+    autosaves = open ? 0 : null;
     assert(!(await refreshLineItemsFromServer()).ok);
-    assert.equal(state.pricingDraftVersion, false);
+    assert.equal(state.pricingDraftVersion, open ? baseline : false, failure);
     assert.deepEqual(state.pricingLedgerRevisions[sessionId], {});
     assert.deepEqual(state.lineItems, before);
     assert(!(await refreshLineItemsFromServer()).ok);
-    assert.equal(calls.length, failure === "no-baseline" ? 0 : 1);
+    assert.equal(calls.length, failure === "no-baseline" ? 0 : open ? 2 : 1, failure);
+    autosaves = null;
   }
   // Refused before anything was saved: the version and every line stay, only the refused row loses its selection.
   // An older Output that still holds them keeps the others' prices only.
@@ -867,19 +878,26 @@ function setup(count, ordinary = 0, version = baseline) {
     assert.equal(autosaves, saves);
     autosaves = null;
   }
-  // No answer, or a server that failed: nobody can tell whether the quote was saved. The page stops saving it, and knows
-  // why, also after a refresh while the request is still on its way. A quote changed elsewhere keeps its own words.
-  for (const [name, answer, why] of [["no answer", {ok: false, data: {fetch_failed: true}}, "CONNECTION_LOST"],
-    ["server failure", {ok: false, status: 503, data: {status: "failed"}}, "INTERNAL_ERROR"],
-    ["changed elsewhere", {ok: false, status: 409, data: {status: "conflict"}}, ""]]) {
+  // No answer, or a server that failed: nobody can tell whether the quote was saved, so the page goes on from the version
+  // it has, and the next save goes on from this request when it did save (#209). A quote changed elsewhere is held, and an
+  // answer the page cannot use keeps its own reason (#445).
+  for (const [name, answer, version, why] of [["no answer", {ok: false, data: {fetch_failed: true}}, baseline, ""],
+    ["server failure", {ok: false, status: 503, data: {status: "failed"}}, baseline, ""],
+    ["changed elsewhere", {ok: false, status: 409, data: {status: "conflict"}}, false, ""],
+    ["unusable answer", {ok: true, status: 200, data: {}}, false, "INTERNAL_ERROR"]]) {
     setup(2, 1);
     let onItsWay;
-    response = () => { onItsWay = recoveryCopies.at(-1).quoteSaveUnanswered; return answer; };
+    response = () => { onItsWay = recoveryCopies.at(-1); return answer; };
+    notedUnsaved = 0;
+    autosaves = version ? 0 : null;
     assert(!(await refreshLineItemsFromServer()).ok, name);
-    assert.equal(onItsWay, "CONNECTION_LOST", name);
-    assert.equal(state.pricingDraftVersion, false, name);
-    assert.equal(state.quoteSaveUnanswered, why, name);
-    assert.equal(recoveryCopies.at(-1).quoteSaveUnanswered, why, name);
+    autosaves = null;
+    assert.equal(onItsWay.pricingDraftVersion, baseline, name);
+    assert.equal(state.pricingDraftVersion, version, name);
+    assert.equal(state.quoteSaveUnanswered || "", why, name);
+    assert.equal(recoveryCopies.at(-1).pricingDraftVersion, version, name);
+    assert.equal(recoveryCopies.at(-1).quoteSaveUnanswered || "", why, name);
+    if (version) assert.equal(notedUnsaved, 1, name + " leaves work that may not be saved");
   }
   // A draft that cannot be saved holds Confirm with that reason; nothing is sent and the lines stay.
   setup(2, 1);

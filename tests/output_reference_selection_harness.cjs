@@ -66,10 +66,12 @@ async function run(test = {}) {
     renderOutputValidationMessages:value=>{if(value.length) messages.push(value);},
     queueQuoteSessionDraftStateSave:()=>calls.push('save'),resumeBlockedOutputDraftSave:()=>{},
     saveSessionState:()=>{}, refusedQuoteSave:{hold(){}},
+    // Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
+    ownQuoteSaves:{ page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null },
     quoteSessionDraftComparisonKey:JSON.stringify,
     rememberConfirmedQuoteSessionDraft:(id,key)=>checkpoints.push({id,key}),
     // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
-    rememberRecoveryAcknowledgedDraft:()=>{},draftFileContents:{listIsOwed:()=>false},
+    setRecoveryAcknowledgedDraft:()=>{},recoveryDraftFingerprint:()=>'',draftFileContents:{listIsOwed:()=>false},
     quoteSessionSaveFailureFrom:()=>({}),
     PRICING_SELECTION_STALE_MESSAGE:'Synthetic stale selection',
     genericFailureMessage:()=> 'Synthetic safe failure',
@@ -204,10 +206,13 @@ async function run(test = {}) {
   // A 401 or 403 is an answer: nothing was saved, so the quote is still the one this page last saved.
   const answered=[401,403].includes(test.httpFailure);
   if(answered) assert.equal(state.pricingDraftVersion,savedVersion,'A refusal that saved nothing leaves the quote as it was');
-  // Only a change elsewhere (409) is one: a server failure or an answer the page cannot read says so (#445).
-  if(!test.changeAt && shouldSelect) assert.equal(state.quoteSaveUnanswered || '',test.lostAnswer?'CONNECTION_LOST':test.httpFailure===500||test.malformed?'INTERNAL_ERROR':'',"Why this page may not save: 'another tab' only when it was one");
+  // No answer or a server failure: saved or not, the next save goes on from it (#209).
+  const unknown=test.lostAnswer||test.httpFailure===500;
+  if(unknown) assert.equal(state.pricingDraftVersion,savedVersion,'An answer that never came leaves the quote open at its version');
+  // Only a change elsewhere (409) is one: an answer the page cannot read says so (#445).
+  if(!test.changeAt && shouldSelect) assert.equal(state.quoteSaveUnanswered || '',test.malformed?'INTERNAL_ERROR':'',"Why this page may not save: 'another tab' only when it was one");
+  if(test.malformed || test.httpFailure===409) assert.equal(state.pricingDraftVersion,false,'A conflict or an answer the page cannot read requires a reopen');
   if(test.malformed || (test.httpFailure && !answered) || test.lostAnswer || test.changeAt==='selection' || test.changeAt==='refresh') {
-    assert.equal(state.pricingDraftVersion,false,'Unknown commits require an authoritative reopen');
     assert.equal(checkpoints.length,0,'Unusable acknowledgement must not cache a draft');
   }
   if(test.refused || (success && !test.existingGrant)) {

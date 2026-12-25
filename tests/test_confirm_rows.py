@@ -87,8 +87,10 @@ class ConfirmRowsTest(unittest.TestCase):
         found = dict(zip(answers, self.page(answers=list(answers.values()))["answers"]))
         for name in ("400", "401", "404", "413", "429", "undecided"):  # nothing was saved: the draft is still the one the server holds
             self.assertEqual(found[name][:3], [True, "saved-version", ""], name)
-        self.assertEqual({name: found[name][:3] for name in ("elsewhere", "lost", "failed", "unreadable")}, {
-            "elsewhere": [False, False, ""], "lost": [False, False, "CONNECTION_LOST"], "failed": [False, False, "INTERNAL_ERROR"], "unreadable": [False, False, "INTERNAL_ERROR"]})
+        # Whether it was saved is not known: staff go on, and the next save goes on from it when it was (test_quote_page_saves).
+        for name in ("lost", "failed"):
+            self.assertEqual(found[name][:3], [False, "saved-version", ""], name)
+        self.assertEqual({name: found[name][:3] for name in ("elsewhere", "unreadable")}, {"elsewhere": [False, False, ""], "unreadable": [False, False, "INTERNAL_ERROR"]})
         said = {name: " ".join(messages) for name, (_, _, _, messages, _) in found.items()}
         start = "The prices of the rows Reset Draft put back were not given. "
         self.assertEqual({name: said[name] for name in ("401", "413", "429", "elsewhere", "lost")}, {
@@ -96,7 +98,7 @@ class ConfirmRowsTest(unittest.TestCase):
             "413": start + "Too long. Code: NEEDS_INPUT.",
             "429": start + "Too many requests in a short time. Wait a minute, then press Reset Draft again. Code: RATE_LIMITED.",
             "elsewhere": "",  # the "Quote not saved" dialog says it
-            "lost": start + "The server did not answer. Reopen the quote, then press Reset Draft again. Code: CONNECTION_LOST."})
+            "lost": start + "The server did not answer. Press Reset Draft again. Code: CONNECTION_LOST."})
         self.assertFalse([name for name, words in said.items() if "another tab" in words])
         self.assertEqual({after for *_, after in found.values()}, {""}, "the mark of one quote followed staff to the next")
 

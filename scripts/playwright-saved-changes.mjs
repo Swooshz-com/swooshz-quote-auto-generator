@@ -311,7 +311,7 @@ async function refusals() {
   await answerNext((route) => route.abort());
   await run.tag(page, "line-05", "Include");
   await page.waitForTimeout(4000);
-  assert((await dialog(page)).startsWith("Quote not saved: Quote could not be saved because the connection was interrupted."), "a lost connection is not said", await dialog(page));
+  assert((await dialog(page)).startsWith("Quote not saved: The connection was interrupted, so this page cannot tell whether your last change was saved."), "a lost connection is not said", await dialog(page));
   await close();
   await run.openPanel(page, "quote_company");
   await changes.idle(page);
@@ -322,7 +322,7 @@ async function refusals() {
   await answerNext(async (route) => { await route.fetch(); await route.abort(); });
   await run.tag(page, "line-06", "Include");
   await page.waitForTimeout(4000);
-  assert((await dialog(page)).startsWith("Quote not saved: Quote could not be saved because the connection was interrupted."), "a lost answer is not said", await dialog(page));
+  assert((await dialog(page)).startsWith("Quote not saved: The connection was interrupted, so this page cannot tell whether your last change was saved."), "a lost answer is not said", await dialog(page));
   same(await savedTags(quoteId, "line-06"), { "line-06": "Include" }, "the server did not hold the tick");
   await quiet(4000);
 }
@@ -681,7 +681,7 @@ async function confirmAtOnce() {
   same(await confirmAfterX("line-01"), ["/api/quote-sessions"], "an X and Confirm at once saved the quote more than once");
   same([await dialog(page), await savedTags(quoteId, "line-01")], ["", { "line-01": "Exclude" }], "Confirm did not save the X before it");
   same(await confirmAfterX("line-00", true), ["/api/quote-sessions"], "a save whose answer was lost was sent again by itself");
-  assert((await dialog(page)).startsWith("Quote not saved: Quote could not be saved because the connection was interrupted."), "a lost answer is not said", await dialog(page));
+  assert((await dialog(page)).startsWith("Quote not saved: The connection was interrupted, so this page cannot tell whether your last change was saved."), "a lost answer is not said", await dialog(page));
 }
 
 // The limit refuses the save of a Confirm: its Output still reaches the server, by itself after the wait. Before it did, a
@@ -758,18 +758,19 @@ async function refreshes() {
   same((await output(page)).find(([id]) => id === "deck")?.[3], "77", "what was typed in Output is gone");
 }
 
-// A tick the server never got, then a refresh: the page still shows it, so the next save takes it along, even when that is
-// only a tick on another line. After a refresh with everything saved, a tick is still sent alone.
+// A tick the server never got, then a refresh: the page still shows it and the server gets it without another change, so
+// the next tick is sent alone, as it is after a refresh with everything saved.
 async function unsentRefresh() {
   let page = await opened(priceList.slice(0, 6));
   const quoteId = await reopenHere(page, "basis");
   const tagsShown = (...ids) => page.evaluate((wanted) => Object.fromEntries(state.quoteBasisSections.flatMap((entry) => entry.lines)
     .filter((line) => wanted.includes(line.id)).map((line) => [line.id, normalizeBasisTag(line.tag)])), ids);
-  const refreshThenTick = async (unsent, next, routes, what) => {
+  const refreshThenTick = async (unsent, next, what) => {
     await page.reload();
     await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 30000 });
     await changes.idle(page);
     same([await dialog(page), await tagsShown(unsent, next)], ["", { [unsent]: "Include", [next]: "Confirm" }], what + ": the page after the refresh");
+    same(await savedTags(quoteId, unsent), { [unsent]: "Include" }, what + ": the server after the refresh");
     changes.saves.length = 0;
     await run.tag(page, next, "Include");
     await page.waitForTimeout(1500);
@@ -779,23 +780,23 @@ async function unsentRefresh() {
     page = await changes.inNewTab(page, quoteId, "basis");
     const both = { [unsent]: "Include", [next]: "Include" };
     same([await savedTags(quoteId, unsent, next), await tagsShown(unsent, next)], [both, both], what + ": a tick is not in the quote after the tab closed");
-    same(sentTo, routes.map((route) => [route, 200]), what + ": the saves sent");
+    same(sentTo, [["/api/quote-sessions/line-decisions", 200]], what + ": the saves sent");
   };
 
   await page.route(LINE_ROUTE, (route) => route.fulfill({ status: 500, json: { status: "failed", errors: ["Synthetic server error."] } }), { times: 1 });
   await run.tag(page, "line-00", "Include");
   await page.locator("#excelGeneratingCloseButton").click();
-  await refreshThenTick("line-00", "line-01", ["/api/quote-sessions"], "a tick refused by a server error");
+  await refreshThenTick("line-00", "line-01", "a tick refused by a server error");
 
   // As after many saves in this minute, so the next one waits a few seconds.
   await page.evaluate(() => { while (!quoteSavePace.waitMs()) quoteSavePace.sent(); });
   await run.tag(page, "line-02", "Include");
   assert(await page.evaluate(() => Boolean(quoteSessionDraftSaveTimer)), "the tick was not waiting when the page was refreshed");
-  await refreshThenTick("line-02", "line-03", ["/api/quote-sessions"], "a tick waiting for its turn");
+  await refreshThenTick("line-02", "line-03", "a tick waiting for its turn");
 
   await run.tag(page, "line-04", "Include");
   await changes.idle(page);
-  await refreshThenTick("line-04", "line-05", ["/api/quote-sessions/line-decisions"], "a saved tick");
+  await refreshThenTick("line-04", "line-05", "a saved tick");
 }
 
 // 450 lines: a block tick is over what one line save takes, a single tick is not.
