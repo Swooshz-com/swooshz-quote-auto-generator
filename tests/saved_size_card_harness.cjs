@@ -82,6 +82,10 @@ const steps = {
     return look();
   },
   async decide(action) { const before = saves.length; await decideKnownDetailsSize(action); return { ...look(), saves: saves.slice(before) }; },
+  // Staff X the line on Quote Basis.
+  async exclude(id) { state.quoteBasisSections = state.quoteBasisSections.map((section) => ({ ...section, lines: section.lines.map((line) => (line.id === id ? { ...line, tag: "Exclude" } : line)) })); return look(); },
+  // Where Quote Basis shows each line.
+  async groups() { return Object.fromEntries(state.quoteBasisSections.flatMap((section) => section.lines.map((line) => [line.id, basisPricingGroup(line, section)]))); },
   async duplicate([id, copyId]) { return { copied: await duplicateDashboardQuote(id, { targetSessionId: copyId }) }; },
   // Staff choose the matches of a long quote: its lines no longer hold their price choices.
   async shorten() { state.quoteBasisSections = state.quoteBasisSections.map((section) => ({ ...section, lines: section.lines.map(({ possible_pricing_matches, ...line }) => line) })); return quoteBasisIsTooLong(state.quoteBasisSections); },

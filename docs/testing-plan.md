@@ -346,7 +346,7 @@ commit SHA of the same action, so Dependabot updates still pass).
   one needs its time from its first CI run.
 - The end-to-end quote flow runs in two legs: `scripts/e2e-quote-flow.mjs --shard N
   --of 2` deals the scenarios by each one's `seconds` (longest first into the
-  lightest leg, `scripts/lib/scenario-legs.mjs`), counting the two other suites
+  lightest leg, then evened out by whole scenarios, `scripts/lib/scenario-legs.mjs`), counting the two other suites
   of leg 1 by name with their measured seconds (`otherSuites` in the script: 21 s
   and 76 s, the slowest of 24 green runs). `--list` prints a leg's scenarios and
   starts nothing.

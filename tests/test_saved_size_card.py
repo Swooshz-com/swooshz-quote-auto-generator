@@ -36,7 +36,10 @@ class SavedSizeCardTest(unittest.TestCase):
         reply["quote_basis_sections"][0]["lines"].append(
             {"id": "sculpture", "tag": "Confirm", "text": "bespoke kinetic sculpture plinth", "quantity": 1, "unit": "nos", "confidence_pct": 70})
         reply["line_items"].append({"source_basis_line_id": "sculpture", "section": "Flooring", "description": "bespoke kinetic sculpture plinth", "quantity": 1, "unit": "nos"})
-        if mosaic:  # In no pricing reference either, but as large as the booth: 36 sqm, and 42 sqm in the card.
+        if mosaic:  # Two more in no pricing reference either: one of 2 nos, and one as large as the booth, 36 sqm, and 42 sqm in the card.
+            pair = {"quantity": 2, "unit": "nos"}
+            reply["quote_basis_sections"][0]["lines"].append({"id": "sundial", "tag": "Confirm", "text": "bespoke brass sundial", "confidence_pct": 70, **pair})
+            reply["line_items"].append({"source_basis_line_id": "sundial", "section": "Flooring", "description": "bespoke brass sundial", **pair})
             words = {"quantity": 36, "unit": "sqm"}
             reply["quote_basis_sections"][0]["lines"].append({"id": "mosaic", "tag": "Confirm", "text": "bespoke hand laid pebble mosaic to full floor", "confidence_pct": 70, **words})
             reply["line_items"].append({"source_basis_line_id": "mosaic", "section": "Flooring", "description": "bespoke hand laid pebble mosaic to full floor", **words})
@@ -111,6 +114,21 @@ class SavedSizeCardTest(unittest.TestCase):
         # A receipt is signed for its quantity, so the one of 36 sqm is no receipt for the card's 42 sqm.
         self.assertEqual(seen, {("source", "quote"): (36, True, True), ("source", "card"): (42, True, True),
                                 ("copy", "quote"): (36, True, True), ("copy", "card"): (42, False, True)})
+
+    def test_apply_on_a_copy_leaves_its_lines_in_their_groups(self):
+        with line_decisions.LocalBackend(self).running() as backend:
+            self.page(backend, ["analysed", ["quote-card-groups", self.analysis("quote-card-groups", mosaic=True)]], ["save", None],
+                      ["duplicate", ["quote-card-groups", "quote-card-groups-copy"]])
+            source = self.page(backend, ["open", "quote-card-groups"], ["exclude", "graphic"], ["groups", None], ["decide", "apply"], ["groups", None])
+            copied = self.page(backend, ["open", "quote-card-groups-copy"], ["exclude", "graphic"], ["groups", None], ["decide", "apply"], ["groups", None])
+        # The plinth and the sundial are for "Price to be discussed", and the graphic is X'd. A copy has no prices of its own yet.
+        expected = {"carpet": "Matched", "graphic": "Matched", "sculpture": "Unmatched", "sundial": "Unmatched"}
+        for name, shown in (("source", source), ("copy", copied)):
+            for when, groups in (("before", shown[2]), ("after", shown[4])):
+                with self.subTest(quote=name, apply=when):
+                    self.assertEqual({line: groups[line] for line in expected}, expected)
+        # The mosaic's 42 sqm has no receipt in the copy, so there it waits for staff until the next Confirm.
+        self.assertEqual([(shown[2]["mosaic"], shown[4]["mosaic"]) for shown in (source, copied)], [("Unmatched", "Unmatched"), ("Unmatched", "Review")])
 
     def test_the_cards_line_can_be_priced_later_after_its_pricing_reference_changed(self):
         # The receipt of the applied 42 sqm is signed for the reference the card was made against, which the applied draft names.
