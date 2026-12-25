@@ -1,0 +1,101 @@
+// Runs the page's own code in a VM against the app's own local server, for the booth size card of a saved quote (#260):
+// save, open from the Dashboard as another browser does, Apply, Discard and Duplicate. Only screen effects and the
+// Customer fields, which it takes from the input, are stand-ins. Reads {base_url, headers, details, reference,
+// profile_id, steps} as JSON from stdin and prints what each step gives.
+const fs = require("node:fs"), vm = require("node:vm");
+const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const inputText = fs.readFileSync(0, "utf8"), input = JSON.parse(inputText);
+const top = (pattern) => [...source.matchAll(pattern)];
+const funcs = top(/^(?:async )?function ([A-Za-z0-9_]+)\([^]*?^}/gm).map((m) => m[0]);
+const declarations = top(/^(?:const|let) ([A-Za-z0-9_]+)[^]*?(?=^(?:async function|function|const|let|class|boot\(\))\b)/gm)
+  .filter((m) => m[1] !== "state" && m[1] !== "elements").map((m) => m[0]);
+const classes = top(/^class [A-Za-z0-9_]+ [^]*?^}/gm).map((m) => m[0]);
+const ignored = new Proxy(function () {}, {
+  get: (target, key) => (key === Symbol.toPrimitive ? () => "" : key === "length" ? 0 : key === "then" ? undefined : ignored),
+  apply: () => ignored, set: () => true,
+});
+const store = new Map();
+const storage = { get length() { return store.size; }, key: (index) => [...store.keys()][index] ?? null,
+  getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, String(value)), removeItem: (key) => store.delete(key) };
+const saves = [];
+const http = async (method, url, body) => {
+  const response = await fetch(input.base_url + url, { method, headers: { ...input.headers, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  if (method === "POST" && url === "/api/quote-sessions") saves.push(response.status);
+  return JSON.stringify({ ok: response.ok, status: response.status, data: JSON.parse(await response.text()) });
+};
+const knownDetails = { value: input.details.project.known_details };
+const ctx = { inputText, console, http, saves, URL, URLSearchParams, TextEncoder, structuredClone, setTimeout, clearTimeout, AbortSignal, crypto: globalThis.crypto,
+  CSS: { escape: String }, MutationObserver: function () { return { observe() {} }; }, localStorage: storage, document: ignored,
+  window: { localStorage: storage, sessionStorage: storage, setTimeout: () => 0, clearTimeout() {}, crypto: globalThis.crypto, location: { origin: input.base_url }, addEventListener() {} },
+  elements: new Proxy({}, { get: (target, key) => (key === "knownDetails" ? knownDetails : ignored), set: () => true }),
+  quoteTemplatesSettings: ignored, pricingReferenceTemplateTag: ignored, finish: (value) => process.stdout.write(JSON.stringify(value)) };
+vm.createContext(ctx);
+vm.runInContext([...classes, ...declarations, ...funcs].join("\n"), ctx);
+vm.runInContext(`
+const input = JSON.parse(inputText);
+var state = ${source.match(/^const state = (\{[^]*?^\});/m)[1]};
+const emptyPage = JSON.stringify(state);
+let details = input.details;
+collectQuoteDetails = () => JSON.parse(JSON.stringify(details));
+applyQuoteDetails = (value) => { details = JSON.parse(JSON.stringify(value)); };
+quoteDetailsWithSessionLogoMetadata = (value) => value;
+quoteDetailsWithFallbackDefaults = (defaults, value) => value;
+restoreQuoteDetailsLogo = async (value) => value;
+collectQuoteCurrency = () => "SGD"; collectQuoteExchangeRate = () => 1; collectTaxDetails = () => ({ label: "GST", rate: 0.09 });
+quoteCommercialReviewRequired = () => false; quoteCommercialRestorationReviewReason = () => "";
+appIsBusy = () => false; commitActiveOutputEditor = () => "committed"; missingDetailFields = () => [];
+customerStepCheckpointIsCurrent = () => true; restampCopiedCustomerStepCheckpoint = () => true;
+persistSessionFiles = async () => {}; loadSessionFileMap = async () => new Map();
+hydrateProfileLogoFingerprints = async ({ profiles, companyProfiles }) => ({ profiles, companyProfiles });
+["setDownloadFiles", "updateDownloadButton", "syncControlStates", "renderMatchSummary", "renderPricingMatches", "setResultStatus", "showBlockedAction", "showAiRunningBanner",
+ "clearAiFailureBanner", "renderQuoteDashboard", "scrollDashboardSessionIntoView", "renderMessages", "setDashboardLoadingState", "renderFiles", "renderProfileOptions", "renderPresetOptions",
+ "showQuoteFlow", "setSidePanel", "renderQuoteCommercialReviewState", "logClientEvent", "clearPricingReviewMessages", "forgetQuoteErrors", "saveWorkspaceViewState", "saySavedQuoteDiffers",
+ "waitForUiPaint", "showQuoteNotSavedModal"].forEach((name) => { globalThis[name] = () => {}; });
+let basisHtml = "";
+updateQuoteBasisCard = () => { basisHtml = renderQuoteBasisMessage(state.quoteBasis, state.draftSource || "restored"); };
+postJson = async (url, body) => JSON.parse(await http("POST", url, body));
+getJson = async (url) => JSON.parse(await http("GET", url));
+const look = () => {
+  updateQuoteBasisCard();
+  const lines = state.quoteBasisSections.flatMap((section) => section.lines);
+  return { card: (/Booth size from Known details: ([^<]+)</.exec(basisHtml) || [])[1] || "", decision: state.knownDetailsSize.decision, booth: state.boothDimensions.booth_size,
+    carpet: [Number(lines.find((line) => line.id === "carpet").quantity), state.lineItems.find((row) => row.source_basis_line_id === "carpet")?.approved_quote_amount ?? null] };
+};
+const steps = {
+  // A new quote with its analysis on Quote Basis.
+  async analysed([id, draft]) {
+    Object.assign(state, { quoteSessionId: id, pricingDraftVersion: "create", quoteSessionDraftSaveStarted: true, images: [{ name: "synthetic.png", type: "image/png", size: 1, session_file_key: "k1" }],
+      profileId: input.profile_id, pricingReferenceId: input.reference.id, pricingReferenceSource: input.reference.source, quoteCommercialLifecycle: "NEW_UNINITIALISED" });
+    applyAnalysedDraft(draft);
+    state.boothDimensions = normalizeBoothDimensions(draft.project);
+    state.knownDetailsSize = { proposal: normalizeKnownDetailsSizeProposal(draft.known_details_size_proposal), decision: null };
+    captureOriginalAnalysisSnapshot(draft);
+    setWorkflowStage("basis_review");
+    return look();
+  },
+  async save() { const failure = {}; const saved = await saveCurrentQuoteSession({ includeDraftState: true, saveFailure: failure }); return { saved: Boolean(saved), status: failure.failure?.status || 200 }; },
+  // Another browser: nothing of this page is left, only the saved quote.
+  async open(id) {
+    state = JSON.parse(emptyPage); Object.assign(state, { browserRecoveryScope: "another-browser", isBooting: false }); store.clear();
+    await loadProfiles();
+    await modifyDashboardQuote(id);
+    return look();
+  },
+  async decide(action) { const before = saves.length; await decideKnownDetailsSize(action); return { ...look(), saves: saves.slice(before) }; },
+  // Staff X the line on Quote Basis.
+  async exclude(id) { state.quoteBasisSections = state.quoteBasisSections.map((section) => ({ ...section, lines: section.lines.map((line) => (line.id === id ? { ...line, tag: "Exclude" } : line)) })); return look(); },
+  // Where Quote Basis shows each line.
+  async groups() { return Object.fromEntries(state.quoteBasisSections.flatMap((section) => section.lines.map((line) => [line.id, basisPricingGroup(line, section)]))); },
+  async duplicate([id, copyId]) { return { copied: await duplicateDashboardQuote(id, { targetSessionId: copyId }) }; },
+  // Staff choose the matches of a long quote: its lines no longer hold their price choices.
+  async shorten() { state.quoteBasisSections = state.quoteBasisSections.map((section) => ({ ...section, lines: section.lines.map(({ possible_pricing_matches, ...line }) => line) })); return quoteBasisIsTooLong(state.quoteBasisSections); },
+  async draft() { return currentQuoteSessionDraftState(); },
+};
+(async () => {
+  Object.assign(state, { browserRecoveryScope: "first-browser", isBooting: false });
+  await loadProfiles();
+  const results = [];
+  for (const [name, value] of input.steps) results.push(await steps[name](value));
+  return results;
+})().then(finish);
+`, Object.assign(ctx, { store }));

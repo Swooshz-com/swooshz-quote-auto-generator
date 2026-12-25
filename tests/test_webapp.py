@@ -3513,6 +3513,7 @@ class WebappServerTest(unittest.TestCase):
         return persist_as_pre_ledger_quote(payload)
 
     def test_owned_quote_currency_manual_fx_generation_and_session_totals(self):
+        # SGD is the currency of the reference, so the 2 it was saved with does not count.
         cases = (
             ("AUD", 2, 1, 3, 3, 0.27, 3.27),
             ("SGD", 2, 1, 3, 3, 0.27, 3.27),
@@ -3541,7 +3542,7 @@ class WebappServerTest(unittest.TestCase):
                             self.assertEqual(brief["line_items"][0]["pricing_authority"]["price_currency"], currency)
                             summary = webapp.quote_session_commercials(payload, payload["quote_session"])
                             self.assertEqual(summary, {
-                                "currency": currency, "exchange_rate": rate,
+                                "currency": currency, "exchange_rate": 1 if currency == "SGD" else rate,
                                 "tax_label": "GST", "tax_rate": 0.09,
                                 "subtotal": amount, "tax_amount": tax, "grand_total": total,
                             })
@@ -3907,7 +3908,7 @@ class WebappServerTest(unittest.TestCase):
         self.assertEqual(review_item["pricing_basis_amount"], 154)
         self.assertEqual(review_item["approved_quote_amount"], 154)
 
-        fx_payload = {**payload, "quote_exchange_rate": 1.37}
+        fx_payload = {**payload, "quote_currency": "USD", "quote_exchange_rate": 1.37}
         [fx_item] = webapp.normalize_line_items(fx_payload)
         self.assertEqual(fx_item["approved_quote_amount"], 210.98)
 
@@ -4401,6 +4402,7 @@ const elements = {
   richTextEditors: [{ dataset: { richTextSource: "headerDetails" }, innerHTML: "<div><strong>Saved header</strong></div>" }],
 };
 const state = {
+  leftExchangeRates: {},
   quoteCommercialLifecycle: "RECOVERED",
   quoteCommercialTouched: { quoteCurrency: false, quoteExchangeRate: false, quoteTaxLabel: false, quoteTaxRate: false },
   quoteCommercialSnapshot: {
@@ -4489,6 +4491,7 @@ function renderPresetStatus() {}
 function syncQuoteCommercialContextPills() {}
 
 eval([
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage",
   "hasOwnValue", "hasMeaningfulQuoteDetailValue", "normalizeTaxLabel", "normalizeTaxRate", "taxRatePercentText", "commercialTaxRateOrNull",
   "normalizeCurrencyLabel", "isStandardCurrencyCode", "normalizedCustomCurrencyInput", "customCurrencyInputIsValid",
   "setQuoteCurrencyControls", "syncQuoteCurrencyCustomInput", "quoteCurrencyControlValue", "emptyQuoteCommercialTouched",
@@ -24365,7 +24368,7 @@ eval([
         script = r"""
 function commitActiveOutputEditor(){return "unchanged";}
 const loadProfiles = async () => true;
-function sayPricingReferenceTaxChanged() {}
+function saySavedQuoteDiffers() {}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -24519,7 +24522,7 @@ eval([
         script = r"""
 function commitActiveOutputEditor(){return "unchanged";}
 const loadProfiles = async () => true;
-function sayPricingReferenceTaxChanged() {}
+function saySavedQuoteDiffers() {}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -27148,6 +27151,8 @@ assert.strictEqual(elements.sideDownloadButton.href, "#");
         script = r"""
 function quoteCurrencyControlValue(){return elements.quoteCurrency.value;}
 function collectQuoteCurrency(){return "SGD";}
+function selectedPricingReferenceCurrency(){return "SGD";}
+function currentPricingReference(){return {};}
 let committedOutputCurrency="";
 function commitActiveOutputEditor(){return "unchanged";}
 function outputPriceAuthority(row){return row.pricing_authority || null;}
@@ -27190,6 +27195,7 @@ const elements = {
   quoteExchangeRate: {},
 };
 const state = {
+  leftExchangeRates: {},
   lineItems: [],
   outputRows: [{ description: "Generated row", amount: 100 }],
   outputRevision: 0,
@@ -27210,6 +27216,7 @@ function quoteSessionDraftStateCanSave() { return false; }
 function queueQuoteSessionDraftStateSave() { saved = true; }
 
 eval([
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "revisionNumber",
   "markOutputRowsDirty",
   "emptyQuoteCommercialTouched",
@@ -27297,6 +27304,7 @@ const elements = {
   selectedPricingReferenceTax: { textContent: "" },
 };
 const state = {
+  leftExchangeRates: {},
   lineItems: [],
   pricingReferenceId: "sgd-ref",
   pricingReferenceSource: "bundled",
@@ -27329,6 +27337,7 @@ function normalizeBoothDimensions(project = {}) { return project; }
 function linesValue(value) { return Array.isArray(value) ? value.join("\n") : String(value || ""); }
 
 eval([
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27394,16 +27403,17 @@ assert.strictEqual(elements.quoteExchangeRate.value, "2");
 assert.strictEqual(elements.quoteTaxLabel.value, "VAT");
 assert.strictEqual(elements.quoteTaxRate.value, "8");
 
+// The typed 2 was for prices in SGD: with prices in AUD the AUD quote has a rate of 1.
 state.pricingReferenceId = "aud-ref";
 state.pricingReferenceSource = "local";
 renderSelectedPricingReferenceSummary();
 assert.strictEqual(elements.quoteCurrency.value, "AUD");
-assert.strictEqual(elements.quoteExchangeRate.value, "2");
+assert.strictEqual(elements.quoteExchangeRate.value, "1");
 assert.strictEqual(elements.quoteTaxLabel.value, "VAT");
 assert.strictEqual(elements.quoteTaxRate.value, "8");
 assert.deepStrictEqual(collectTaxDetails(), { label: "VAT", rate: 0.08 });
 assert.strictEqual(collectQuoteCurrency(), "AUD");
-assert.strictEqual(collectQuoteExchangeRate(), 2);
+assert.strictEqual(collectQuoteExchangeRate(), 1);
 
 assert.deepStrictEqual(state.quoteCommercialTouched, {
   quoteCurrency: true,
@@ -27511,6 +27521,7 @@ const elements = {
   selectedPricingReferenceTax: { textContent: "" },
 };
 const state = {
+  leftExchangeRates: {},
   pricingReferenceId: "koncept-eq",
   pricingReferenceSource: "local",
   pricingReferences: [
@@ -27547,6 +27558,7 @@ function applyQuoteDateFormatFromHtml() {}
 function setInputValue(element, value = "") { if (element) element.value = String(value || ""); }
 
 eval([
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27680,6 +27692,7 @@ const elements = {
   sideWorkspace: { setAttribute() {} },
 };
 const state = {
+  leftExchangeRates: {},
   activeSidePanel: "images",
   profileId: "",
   defaultPricingReferenceId: "",
@@ -27725,6 +27738,7 @@ function updatePricingReferenceDeleteButton() {}
 function setInputValue(element, value = "") { if (element) element.value = String(value || ""); }
 
 eval([
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27928,6 +27942,7 @@ const elements = {
   dateLabel: { value: "" },
 };
 const state = {
+  leftExchangeRates: {},
   lineItems: [],
   pricingReferenceId: "sgd-ref",
   pricingReferenceSource: "bundled",
@@ -27973,6 +27988,7 @@ function linesValue(value) { return Array.isArray(value) ? value.join("\n") : St
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
 
 eval([
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -43968,7 +43984,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 # The pre-commercial review shape reads the same server grant for the same quote.
                 fresh = {key: value for key, value in copy.deepcopy(payload).items() if key != "quote_session"}
                 fresh["quote_session"] = {"session_id": request["quote_session"]["session_id"]}
-                fresh["quote_exchange_rate"] = 0.7391
+                fresh.update({"quote_currency": "USD", "quote_exchange_rate": 0.7391})
                 [converted] = webapp.normalize_line_items_for_quote_basis_review(fresh)
                 self.assertEqual(converted["pricing_basis_amount"], 28.80)
                 self.assertEqual(converted["approved_quote_amount"], 21.29)  # 28.80 x 0.7391 = 21.28608
