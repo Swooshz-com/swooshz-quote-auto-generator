@@ -418,6 +418,8 @@ class SameAnswers(StoredQuoteCases):
             execute = ReadOnlyConnection.execute
             asked = mock.patch.object(s.DatabaseSqagStorage, "_live_authority_as_owner", lambda storage, *args: live.append(args) or real(storage, *args))
 
+            changed_part = ""
+
             def answered(connection, sql, params=()):
                 cursor = execute(connection, sql, params)
                 if "from sqag_generation_evidence" not in sql:
@@ -425,9 +427,11 @@ class SameAnswers(StoredQuoteCases):
                 rows = [dict(zip(row.keys(), tuple(row))) if hasattr(row, "keys") else dict(row) for row in cursor.fetchall()]
                 for row in rows:
                     if row.get("run_id", params[-1]) == run and row["evidence_type"] == "generation_manifest":
-                        if "current_sha256" in row:
+                        if changed_part == "recorded fingerprint":
+                            row["evidence_sha256"] = "f" * 64
+                        elif "current_sha256" in row:
                             row["current_sha256"] = "f" * 64
-                        if "evidence_json" in row:
+                        else:
                             row["evidence_json"] += " "
                 return SimpleNamespace(fetchall=lambda: rows)
             def listed_with_the_live_check():
@@ -439,8 +443,9 @@ class SameAnswers(StoredQuoteCases):
             with asked:
                 self.listed(fixture)
                 self.assertEqual(live, [], "a saved profile that proves the quote needs no live check")
-            with self.subTest("evidence that is not the recorded one"), mock.patch.object(ReadOnlyConnection, "execute", answered):
-                listed_with_the_live_check()
+            for changed_part in ("text", "recorded fingerprint"):
+                with self.subTest(evidence=changed_part), mock.patch.object(ReadOnlyConnection, "execute", answered):
+                    listed_with_the_live_check()
             for table, column, value in (("sqag_generation_runs", "completed_at", lambda old: None), ("sqag_generation_runs", "job_id", lambda old: "job-other"),
                                          ("sqag_quote_publication_versions", "metadata_json", lambda old: old.replace('"output_revision"', '"other_revision"'))):
                 with self.subTest(f"another {column}"):
@@ -464,15 +469,15 @@ class SameAnswers(StoredQuoteCases):
             reference["items"][0]["description"] = "Synthetic changed item"
             return json.dumps(reference)
 
-        def unproved(text):
+        def without_pdf(text):
             version = json.loads(text)
-            version["exports"]["pdf"]["sha256"] = version["publication"]["proof"]["output_revision"] = "0" * 64
+            del version["exports"]["pdf"]
             return json.dumps(version)
         with self.saved_quotes(1) as (fixture, quotes, _meter):
             workspace, execute = quotes.storage.workspace_id, ReadOnlyConnection.execute
             before = self.listed(fixture)
             for table, column, change in (("sqag_quote_sessions", "metadata_json", renamed), ("sqag_pricing_references", "payload_json", repriced),
-                                          ("sqag_quote_publication_versions", "metadata_json", unproved)):
+                                          ("sqag_quote_publication_versions", "metadata_json", without_pdf)):
                 with self.subTest(table=table):
                     with quotes.storage.connection() as connection:
                         old = connection.execute(f"select {column} as text from {table} where workspace_id = ?", (workspace,)).fetchone()["text"]
@@ -678,9 +683,11 @@ class ProfileListTest(StoredQuoteCases, unittest.TestCase):
     def test_a_person_who_may_not_make_quotes_gets_their_profiles_as_before(self):
         with self.saved_quotes(1) as (fixture, _quotes, _meter):
             viewer = fixture.fixture.platform_auth_session(fixture.storage.workspace_id, "viewer", "platform-user-viewer")
+            fixture.set_profile_access({"version": 1, "owner_user_id": fixture.storage.user_id, "visibility": "shared"})
             answer = self.get(fixture, "/api/profiles", viewer)
             self.assertEqual((answer["company_profiles"], answer["profiles"]),
                              ([], json.loads(json.dumps(s.app_storage_for_auth_session(viewer).list_profiles()))))
+            self.assertIn("defaults", answer["profiles"][0])
 
 
 class SqliteListCountsTest(ListCounts, unittest.TestCase):
