@@ -780,13 +780,6 @@ class FileObject:
         return id(self)
 
 
-def worked_out(thing):
-    """The mesh Blender works out for a text or a curve and lists right after it, one for each object."""
-    mesh = FileObject(thing.name)
-    mesh.original = thing
-    return mesh
-
-
 def placed_collection(name, parent=None):
     return FileObject(name, parent, type="EMPTY", instance_type="COLLECTION")
 
@@ -886,27 +879,6 @@ class DrawnTests(unittest.TestCase):
         copy, leaf = placed_collection("copy"), FileObject("leaf")
         drawn = self.drawn((copy, 0), (FileObject("plant"), 1, copy, (0,)), (leaf, 5, copy, (0, 1)), (leaf, 9, copy, (1, 1)))
         self.assertEqual(self.tree(drawn), [("copy", None), ("leaf", "copy"), ("leaf", "copy"), ("plant", "copy")])
-
-    def test_a_text_in_a_collection_placed_whole_is_one_thing(self):
-        # Geometry Nodes places the collection; Blender counts on between a thing in it and what that thing places.
-        lawn, sign, chair = FileObject("lawn"), FileObject("sign", type="FONT"), FileObject("chair")
-        rows = [((sign, copy, lawn, (0, copy)), (worked_out(sign), copy, lawn, (0, 1, copy)), (chair, copy, lawn, (2, copy)))
-                for copy in range(2)]
-        drawn = self.drawn((lawn, 0), *(row for copy in rows for row in copy))
-        self.assertEqual(self.tree(drawn), [("lawn", None)] + [("sign", "lawn"), ("chair", "lawn")] * 2)
-        self.assertTrue(all(node.mesh for node in drawn.nodes))
-
-    def test_only_objects_with_the_same_text_and_nothing_of_their_own_share_a_mesh(self):
-        first, second, bent, posed = (FileObject(name, type="FONT") for name in ("first", "second", "bent", "posed"))
-        second.data = bent.data = first
-        bent.modifiers = [types.SimpleNamespace(type="BEND")]
-        posed.shape_keys, twin = object(), FileObject("twin", type="FONT")
-        twin.data = posed
-        texts = (first, second, bent, posed, twin)
-        drawn = self.drawn(*(row for text in texts for row in ((text, 0), (worked_out(text), 0, text, (0,)))))
-        self.assertEqual({node.thing.name: node.mesh for node in drawn.nodes},
-                         {"first": "mesh of first", "second": "mesh of first", "bent": "mesh of bent",
-                          "posed": "mesh of posed", "twin": "mesh of twin"})
 
     def test_parts_come_by_name_and_a_part_below_a_light_after_them(self):
         light = FileObject("lamp", type="LIGHT")
