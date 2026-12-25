@@ -28,6 +28,11 @@ from webapp.stored_quote_reads import FilesAhead, ReadOnlyConnection, ReadOnlyVi
 LIST = "/api/quote-sessions"
 
 
+def fields(row) -> dict:
+    """A stored row by column name, as either engine's driver hands it over."""
+    return {key: row[key] for key in row.keys()}
+
+
 class SavedQuotes:
     """One really published quote, and copies of its rows under ids of their own: a real publication takes a second."""
 
@@ -44,7 +49,7 @@ class SavedQuotes:
         self.source = {"session": fixture.session_id, "run": publication["run_id"], "job": publication["job_id"]}
         self.runs = {fixture.session_id: publication["run_id"]}
         with self.storage.connection() as connection:
-            self.rows = {table: [dict(zip(row.keys(), tuple(row))) if hasattr(row, "keys") else dict(row) for row in connection.execute(
+            self.rows = {table: [fields(row) for row in connection.execute(
                 f"select * from {table} where workspace_id = ? and {column} = ?",
                 (self.storage.workspace_id, self.source["session" if column == "session_id" else "run"])).fetchall()]
                 for table, column in self.ROWS.items()}
@@ -429,7 +434,7 @@ class SameAnswers(StoredQuoteCases):
                 cursor = execute(connection, sql, params)
                 if "from sqag_generation_evidence" not in sql:
                     return cursor
-                rows = [dict(zip(row.keys(), tuple(row))) if hasattr(row, "keys") else dict(row) for row in cursor.fetchall()]
+                rows = [fields(row) for row in cursor.fetchall()]
                 for row in rows:
                     if row.get("run_id", params[-1]) == run and row["evidence_type"] == "generation_manifest":
                         if changed_part == "recorded fingerprint":
