@@ -327,6 +327,155 @@ async function refusals() {
   await quiet(4000);
 }
 
+// "Quote not saved" while another box is open (#209 row 52): it waits, and is shown with the focus once the last box is
+// closed. Every fault is listed, so one run names them all.
+async function boxes() {
+  const page = await opened(priceList.slice(0, 1));
+  await reopenHere(page, "quote_company");
+  const wrong = [];
+  const check = (actual, expected, what) => { if (JSON.stringify(actual) !== JSON.stringify(expected)) wrong.push({ what, actual, expected }); };
+  // The boxes on screen, whether "Quote not saved" is one of them, and whether it has the focus.
+  const screen = () => page.evaluate(() => ({ boxes: [...document.querySelectorAll(".modal-overlay")].filter((box) => box.getClientRects().length)
+    .map((box) => (box === elements.excelGeneratingModal ? elements.excelGeneratingTitle.textContent.trim() : box.id)),
+  focused: elements.excelGeneratingModal.contains(document.activeElement) }));
+  const only = (box, focused = false) => ({ boxes: box ? [box] : [], focused });
+  const notSaved = only("Quote not saved", true);
+  const settled = () => page.waitForTimeout(150);
+  const press = async (key) => { await page.keyboard.press(key); await settled(); };
+  let typed = 0;
+  // Staff type in a Quote Company box, and open another box before the save is answered.
+  const change = async (answer, openBox = async () => {}) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    // This part types faster than staff do; its own saves would wait for their turn.
+    await page.evaluate(() => { quoteSavePace.times = []; });
+    await page.route("**/api/quote-sessions", async (route) => {
+      await held;
+      return route.fulfill(answer);
+    }, { times: 1 });
+    const asked = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/api/quote-sessions"), { timeout: 10000 });
+    typed += 1;
+    await page.locator("#companyTitleEditor").fill("Synthetic Title " + typed);
+    await openBox();
+    await asked;
+    release();
+    await changes.idle(page);
+    await settled();
+  };
+  const failed = { status: 500, json: { status: "failed", errors: ["Synthetic server error."] } };
+  const nameBox = async () => {
+    await page.locator("#savePresetButton").click();
+    await page.locator("#profileNameInput").waitFor({ state: "visible", timeout: 5000 });
+  };
+  // Back to a page with no box, everything saved.
+  const tidy = async () => {
+    await page.evaluate(() => { hideProfileNameModal(); hideExcelGeneratingModal(); });
+    await settled();
+    await page.evaluate(() => { hideExcelGeneratingModal(); quoteSavePace.times = []; keepQuoteChange({ delay: 0 }); });
+    await changes.idle(page);
+  };
+
+  // The box staff meet most: saving the company as a profile.
+  await change(failed, nameBox);
+  check(await screen(), only("profileNameModal"), "a save refused beside the name box");
+  await press("Escape");
+  check(await screen(), notSaved, "after the first Esc");
+  assert(wrong.length || (await dialog(page)).startsWith("Quote not saved: Quote could not be saved."), "other words", await dialog(page));
+  await press("Escape");
+  check(await screen(), only(""), "after the second Esc");
+  await tidy();
+
+  // Two boxes, one over the other.
+  await change(failed, async () => {
+    await nameBox();
+    await page.evaluate(() => { state.profileOverwriteConfirmLabel = "Synthetic"; state.profileOverwriteConfirmOptions = {}; renderProfileOverwriteModal(); });
+  });
+  await press("Escape");
+  check(await screen(), only("profileNameModal"), "two boxes, one Esc");
+  await press("Escape");
+  check(await screen(), notSaved, "two boxes, two Esc");
+  await tidy();
+
+  // Every other box of the page, closed the way the page closes it.
+  const closers = {
+    profileOverwriteModal: "hideProfileOverwriteModal()", profileLoadModal: "hideProfileLoadModal({ focusButton: true })", profileDeleteModal: "hideProfileDeleteModal()",
+    pricingReferenceTableOverlay: "closePricingReferenceTableOverlay()", pricingReferenceModal: "closePricingReferenceModal()", qtDeleteModal: "quoteTemplatesSettings.closeDelete()",
+    quoteDependencyConfirmModal: "hideQuoteDependencyConfirmModal({ focusButton: true })", outputDeleteModal: "hideOutputDeleteModal()",
+    quoteSessionDeleteModal: "hideQuoteSessionDeleteModal()", analysisConfirmModal: "closeAnalysisConfirmModal()", resetDraftConfirmModal: "resetDraftConfirm.cancel()",
+    feedbackModal: "hideFeedbackModal()", dashboardLoadingModal: "setDashboardLoadingState(false)",
+  };
+  const known = [...Object.keys(closers), "profileNameModal", "excelGeneratingModal"].sort();
+  check(await page.evaluate(() => [...document.querySelectorAll(".modal-overlay")].map((box) => box.id).sort()), known, "a box this check does not know");
+  for (const [id, close] of Object.entries(closers)) {
+    await change(failed, () => page.evaluate((box) => {
+      if (box === "resetDraftConfirmModal") resetDraftConfirm.open({}, null, {});
+      document.getElementById(box).hidden = false;
+      document.getElementById(box).classList.add("is-open");
+    }, id));
+    check((await screen()).boxes, [id], "a save refused beside " + id);
+    await page.evaluate((code) => { (0, eval)(code); }, close);
+    await settled();
+    check(await screen(), notSaved, "after closing " + id);
+    await tidy();
+  }
+
+  // No longer true, or about another view, by the time the box is closed.
+  await change(failed, nameBox);
+  await page.evaluate(() => { quoteSavePace.times = []; keepQuoteChange(); });
+  await changes.idle(page);
+  await press("Escape");
+  check(await screen(), only(""), "a later save went through");
+  await tidy();
+  await change(failed, nameBox);
+  await page.evaluate(() => { hideProfileNameModal(); showDashboard({ load: false }); });
+  await settled();
+  check((await screen()).boxes, [], "the Dashboard is on screen by then");
+  await page.evaluate(() => showQuoteFlow());
+  await tidy();
+
+  // The other way round: a box that opens over the message is closed first.
+  await change(failed);
+  check(await screen(), notSaved, "no other box");
+  await page.evaluate(() => { state.profileNameMode = "save"; renderProfileNameModal(); });
+  await press("Escape");
+  check((await screen()).boxes, ["Quote not saved"], "a box opened over the message, one Esc");
+  await tidy();
+
+  // Another tab saved the quote first: the same, with the two ways out.
+  await change({ status: 409, json: { status: "conflict", reason_code: "quote_draft_stale", errors: ["Synthetic conflict."] } }, nameBox);
+  check((await screen()).boxes, ["profileNameModal"], "changed elsewhere, beside the name box");
+  await press("Escape");
+  check(await screen(), notSaved, "changed elsewhere, after Esc");
+  check(await page.evaluate(() => document.activeElement?.id), "saveAsNewQuoteButton", "changed elsewhere, the focus");
+  await page.locator("#reopenQuoteButton").click();
+  await changes.idle(page);
+  await page.locator('button[data-side-panel="quote_company"]').click();
+  await changes.idle(page);
+
+  // Several messages wait: a save that goes through ends only the ones about a save, and a later one takes no place.
+  await nameBox();
+  await page.evaluate(() => {
+    showQuoteNotSavedModal("Synthetic refusal.");
+    showQuoteNotSavedModal("Synthetic message one.", "Quote not saved", { isTrue: () => true });
+    showQuoteNotSavedModal("Synthetic message that ends.", "Quote not saved", { isTrue: () => !window.syntheticEnd });
+    showQuoteNotSavedModal("Synthetic message one.", "Quote not saved", { isTrue: () => true });
+    window.syntheticEnd = true;
+    quoteSavePace.times = [];
+    keepQuoteChange({ delay: 0 });
+  });
+  await changes.idle(page);
+  await settled();
+  check(await screen(), only("profileNameModal"), "messages waiting beside the name box");
+  await change({ status: 409, json: { status: "conflict", reason_code: "quote_draft_stale", errors: ["Synthetic conflict."] } });
+  const said = [];
+  for (let turn = 0; turn < 4; turn += 1) {
+    await press("Escape");
+    said.push(await page.evaluate(() => (elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingMessage.textContent.trim().split(".")[0])));
+  }
+  check(said, ["Synthetic message one", "This quote changed in another tab or session", "", ""], "the messages that waited, one after another");
+  assert(!wrong.length, wrong.length + " faults", wrong);
+}
+
 // One person ticking through a quote, a line a second: every tick arrives and the minute's allowance is never used up.
 async function pace() {
   const page = await opened(priceList);
@@ -661,7 +810,7 @@ async function long() {
   await on("one size on 450 lines", (p) => changes.typeSize(p, "many-7", "77"), lines("many-7"));
 }
 
-const PARTS = { ticks, edits, outputs, details, resets, emptied, answers, refusals, pace, sizes, quiet, busy, busyRows, confirmAtOnce, confirmRefused, refreshes, unsentRefresh, long };
+const PARTS = { ticks, edits, outputs, details, resets, emptied, answers, refusals, boxes, pace, sizes, quiet, busy, busyRows, confirmAtOnce, confirmRefused, refreshes, unsentRefresh, long };
 try {
   const part = process.argv[2];
   assert(PARTS[part], "name a part", Object.keys(PARTS));

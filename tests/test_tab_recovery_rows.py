@@ -197,6 +197,25 @@ class TabRecoveryRowsTest(unittest.TestCase):
         self.assertEqual(result["lateWhileBusy"], {"answered": True, "savesStarted": 0, "owed": True})
         self.assertEqual(result["outdated"], {"used": False, "held": False})
 
+    def test_a_read_that_never_answers_is_waited_for_a_minute_at_most(self):
+        # #209 row 24: "Save as a new quote" waited for the whole read, up to 8 minutes, and every later press for the same one.
+        result = run_case(self, "stalledRead")
+        self.assertEqual(result["save"], {"seconds": 8})
+        self.assertEqual(result["copy"], {"value": False, "seconds": 60})
+        self.assertEqual(result["copyAgain"], {"value": True, "seconds": 0})
+        # A slow line still gets twice the time after each read stopped at its limit; the read beside it has the first limit.
+        self.assertEqual(result["reads"], [60, 120, 240, 480, 60])
+        self.assertEqual(result["asked"], {"early": 1, "afterAMinute": 2})
+        # Staff who only go on changing the quote get the file list saved within a minute or so of the server being well.
+        self.assertTrue(all(seconds <= 60 for seconds in result["savedAfter"].values()), result["savedAfter"])
+        # The first answer counts for what waits on either read, so nothing waits on with the files already here.
+        for wait in ("copy", "save"):
+            with self.subTest(wait):
+                self.assertEqual({key: result["eitherRead"][wait][key] for key in ("seconds", "reads", "held", "told")},
+                                 {"seconds": 2, "reads": 2, "held": False, "told": []})
+        # #209 row 34: the page can say that the change is not saved once the read ends without an answer.
+        self.assertEqual(result["told"], {"unanswered": [60], "late": [], "lateHeld": False})
+
     def test_the_servers_logo_stays_while_the_new_one_has_no_content(self):
         self.assertEqual(run_case(self, "keptLogo"), {
             "newLogoLost": ["image-1", "old-logo"], "logoSet": ["image-1", "third-logo"], "logoRemoved": ["image-1"],

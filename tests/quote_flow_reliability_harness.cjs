@@ -355,6 +355,8 @@ function fixture(names) {
     syncControlStates() {}, waitForUiPaint: async () => { calls.push("paint"); },
     showExcelGeneratingModal() { elements.excelGeneratingModal.hidden = false; elements.excelGeneratingSpinner.hidden = false; calls.push("show"); },
     hideExcelGeneratingModal() { elements.excelGeneratingModal.hidden = true; calls.push("hide"); },
+    // A message that waits for another box (#209 row 52) is covered by the rendered saved-changes test.
+    otherBoxIsOpen: () => false, queueActionButtonFocus: (button) => button?.focus(),
     commitActiveOutputEditor: () => "none", activeSidePanelIndex: () => 1,
     quoteDependencyChangesForNext: () => [], quoteHasDerivedResults: () => false,
     applyPendingPricingReferenceSelection() {}, advanceCustomerStep: async () => true,

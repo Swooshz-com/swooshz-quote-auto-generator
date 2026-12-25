@@ -28,6 +28,7 @@ CHECKS = (
     'aQuoteOpenedWithoutItsFileListKeepsTheFiles',
     'noCopyIsMadeWithoutTheFiles',
     'noNewQuoteIsSavedWithoutTheFiles',
+    'aStalledReadDoesNotHoldANewQuote',
 )
 
 
