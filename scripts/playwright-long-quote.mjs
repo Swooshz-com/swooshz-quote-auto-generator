@@ -39,7 +39,7 @@ const tickAll = async (page, action) => {
 };
 
 async function kept() {
-  await run.start(scenario);
+  await run.start({ ...scenario, basis_chat_reply: true });
   const page = await run.signedInPage();
   const refused = [];
   page.on("response", (response) => { if (response.status() >= 400 && response.url().includes("/api/")) refused.push(response.status() + " " + response.url()); });
@@ -72,6 +72,20 @@ async function kept() {
   await timed("duplicate", async () => { copyId = await staff.duplicate(page, sourceId); });
   await run.openDashboardQuote(page, copyId);
   await whole(page, "the copy");
+  // Re changes the size of a line of a quote this long, keeping its words, and one Confirm gives its price.
+  await run.openPanel(page, "basis");
+  await timed("re", async () => {
+    const text = await page.evaluate((id) => state.quoteBasisSections.flatMap((section) => section.lines).find((line) => line.id === id).text, LATE);
+    await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ text, tag: null, quantity: 460, unit: "sqm" }));
+    await page.locator(`#basisReviewSurface li[data-basis-key="${LATE}"] .basis-line-tool`).click();
+    await page.locator("#basisChatPrompt").fill("Make it 460 sqm");
+    await page.locator("#basisChatSendButton").click();
+    await page.locator("#basisChatApplyButton:not([disabled])").waitFor({ state: "visible", timeout: 60000 });
+    await page.locator("#basisChatApplyButton").click();
+    await toOutput(page);
+  });
+  const { output } = await staff.quoteOnScreen(page);
+  assert(output[LATE]?.[1] === "catalog" && output[LATE][2] === 14.4 && output[LATE][3] === 460, "Re's change is not in Output with its price", output[LATE]);
   assert(!refused.length, "staff's work was refused", refused);
   return { rows: await page.evaluate(() => state.outputRows.length), seconds };
 }
@@ -146,21 +160,20 @@ const logoutSays = async (page) => {
   assert(logout.asks(asked, "Your last changes to this quote are not saved and will be lost.", TOO_LONG + " Code: NEEDS_INPUT."), "Logout does not say why", asked);
   return logout;
 };
-const TOO_LONG_FOR_RE = "This quote is too long for Re to change a line. Change its quantity on Quote Basis, or its wording in Output.";
 
 // The analysis itself is over the limit: its lines are shown, and choosing their prices makes the quote short enough.
 async function analysed() {
-  await run.start(analysisOf(stools(80)), { catalogueItems: CHOICES });
+  await run.start(analysisOf(stools(360)), { catalogueItems: CHOICES });
   const page = await run.signedInPage();
   await analyse(page);
   const shown = await readDialog(page, "after the analysis");
-  assert(shown.lines === 83, "the analysis is not shown", shown);
+  assert(shown.lines === 363, "the analysis is not shown", shown);
   same(await savedLines(page), { lines: 0, ticked: 0 }, "the refused analysis was saved");
 
   await page.reload();
   await page.waitForFunction(() => !state.isBooting && !appIsBusy(), null, { timeout: 60000 });
   const refreshed = await readDialog(page, "after a refresh");
-  assert(refreshed.lines === 83 && refreshed.step === "basis", "a refresh lost the analysis", refreshed);
+  assert(refreshed.lines === 363 && refreshed.step === "basis", "a refresh lost the analysis", refreshed);
   await reSays(page, "stool-0", "This quote is too long to save");
   await page.locator("#backToDashboardButton").click();
   await readDialog(page, "at Back to Dashboard");
@@ -168,9 +181,10 @@ async function analysed() {
   const logout = await logoutSays(page);
   await logout.cancel();
   const kept = { ...await logout.stays(), lines: (await onPage(page)).lines };
-  assert(kept.signedIn && kept.view === "quote" && !kept.busy && !kept.dialog && kept.lines === 83, "Cancel at Logout lost the quote", kept);
+  assert(kept.signedIn && kept.view === "quote" && !kept.busy && !kept.dialog && kept.lines === 363, "Cancel at Logout lost the quote", kept);
 
-  for (let index = 0; index < 14; index++) {
+  for (let index = 0; await page.evaluate(() => quoteBasisIsTooLong(state.quoteBasisSections)); index++) {
+    assert(index < 20, "choosing prices does not make the quote short enough", index);
     await (await run.basisControl(page, "stool-" + index, '[data-basis-possible-match-index="0"]')).click();
     await idle(page);
   }
@@ -180,16 +194,25 @@ async function analysed() {
   const shorter = await onPage(page);
   assert(shorter.step === "output" && !shorter.dialog && !shorter.popup.includes("too long") && !shorter.upload.includes("too long"),
     "the shorter quote still reads as refused", shorter);
-  same((await savedLines(page)).lines, 83, "the shorter quote was not saved");
+  same((await savedLines(page)).lines, 363, "the shorter quote was not saved");
   return { lines: shown.lines };
 }
 
+const tickPart = async (page, part) => {
+  await page.locator(`#basisReviewSurface [data-basis-section="bespoke-works-${part}"][data-basis-section-action="Include"]`).last().click();
+  await idle(page);
+};
+
 // The analysis fits and is saved; staff's ticks take it over the limit. Reset Draft gives the quote that fits back.
 async function ticked() {
-  const priced = Array.from({ length: 200 }, (_, n) => ({ id: "tile-" + n, text: "Synthetic carpet tile flooring, part " + (n + 1), quantity: n + 1,
-    unit: "sqm", pricing_keyword: "synthetic-floors-synthetic-carpet-tile" }));
-  await run.start({ ...analysisOf([...priced, ...stools(60)]), basis_chat_reply: true }, { catalogueItems: CHOICES });
-  await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ text: "Blue carpet tile", tag: null, quantity: null, unit: null }));
+  // Wording fills it, in three parts as one part holds 256 KiB: under 1,000 bytes are left, and the ticks of one part add 1,440.
+  const murals = (part) => Array.from({ length: 90 }, (_, n) => ({ id: "mural-" + part + "-" + n, section: "Bespoke Works " + part, quantity: 1, unit: "nos",
+    text: ("Hand painted synthetic mural, part " + (n + 1) + ", " + "synthetic wording ".repeat(110)).slice(0, 1901) }));
+  const parts = ["A", "B", "C"].map((part) => ({ id: "bespoke-works-" + part.toLowerCase(), title: "Bespoke Works " + part, lines: murals(part) }));
+  const analysis = analysisOf([{ id: "tile-0", text: "Synthetic carpet tile flooring", quantity: 36, unit: "sqm", pricing_keyword: "synthetic-floors-synthetic-carpet-tile" }]);
+  analysis.raw.quote_basis_sections.push(...parts.map(({ lines, ...part }) => ({ ...part, lines: lines.map(({ section, ...line }) => ({ ...line, tag: "Review", confidence_pct: 95 })) })));
+  analysis.raw.line_items.push(...parts.flatMap(({ lines }) => lines.map(({ id, text, ...line }) => ({ ...line, source_basis_line_id: id, description: text }))));
+  await run.start(analysis);
   const page = await run.signedInPage();
   await analyse(page);
   await idle(page);
@@ -197,17 +220,15 @@ async function ticked() {
   assert(!before.dialog && !before.popup, "an analysis that fits is refused", before);
   const fits = await savedLines(page);
   assert(fits.lines === before.lines && !fits.ticked, "the analysis was not saved", { before, fits });
-  await reSays(page, "tile-0", TOO_LONG_FOR_RE);
-  await tickAll(page, "Include");
+  await tickPart(page, "a");
   await readDialog(page, "after the ticks");
   same(await savedLines(page), fits, "refused ticks were saved");
   await run.openPanel(page, "customer");
   await readDialog(page, "at a change of step");
   await run.openPanel(page, "basis");
   await readDialog(page, "back at Quote Basis");
-  // The lines with choices are in a block of their own.
-  await page.locator('#basisReviewSurface [data-basis-section="section-0"][data-basis-section-action="Include"]').last().click();
-  await staff.idle(page);
+  await tickPart(page, "b");
+  await tickPart(page, "c");
   await run.tickOpenLines(page);
   await confirmSays(page, "with the ticks");
   same(await savedLines(page), fits, "a refused Confirm was saved");

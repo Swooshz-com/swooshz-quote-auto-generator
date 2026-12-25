@@ -435,7 +435,7 @@ async function lifecycleCases() {
     c.outputRowsValid = () => ({ errors: [] });
     c.renderOutputValidationMessages = () => {};
     // What staff typed in Output staying through Confirm is covered by the rendered confirm-again test.
-    c.HeldOutput = class { static hold() {} basisRows(rows) { return rows; } ownRows(rows) { return rows; } keptIn(rows) { return { rows, confirmedRows: rows, messages: [] }; } };
+    c.HeldOutput = class { static hold() {} static everyRowDeleted() { return false; } basisRows(rows) { return rows; } ownRows(rows) { return rows; } keptIn(rows) { return { rows, confirmedRows: rows, messages: [] }; } };
     let release, requests = 0;
     const gate = new Promise(resolve => { release = resolve; });
     async function operation() {

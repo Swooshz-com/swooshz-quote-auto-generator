@@ -2031,6 +2031,8 @@ class Pr140RegressionTest(unittest.TestCase):
                 ),
                 mock.patch.object(webapp, "validate_generation_payload", return_value=[]),
                 mock.patch.object(webapp, "append_runtime_telemetry"),
+                # No evidence store behind this run either; here only its last record is what fails.
+                mock.patch.object(webapp, "record_admitted_request_rows"),
                 mock.patch.object(
                     webapp,
                     "payload_with_database_pricing_reference_detail",

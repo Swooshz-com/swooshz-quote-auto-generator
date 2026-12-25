@@ -135,6 +135,18 @@ class ReviewedLineWordsTest(unittest.TestCase):
         self.assertEqual((line["text"], line["tag"]), (text, "Include"))
         self.assertEqual([row["source_basis_line_id"] for row in rows], ["surface-row"])
 
+    def test_a_row_confirm_makes_for_a_line_without_one_says_it_has_no_price_yet(self):
+        # The line's row was deleted in Output and its size changed since (#445). A row without a record of its price was
+        # shown at the catalogue price, and its Excel failed without naming it.
+        line = {"id": "surface-row", "tag": "Include", "text": "sqm Synthetic surface", "quantity": 5, "unit": "sqm", "confidence": 95,
+                "pricing_keyword": "synthetic-surface", "catalog_description": "sqm Synthetic surface",
+                "pricing_reference_description": "sqm Synthetic surface"}
+        rows = webapp.line_items_aligned_to_quote_basis([], [{"id": "surfaces", "title": "Surfaces", "lines": [line]}],
+                                                        {item["id"]: item for item in CATALOG}, approved_only=True,
+                                                        exchange_rate=1, quote_currency="SGD")
+        self.assertEqual([(row["source_basis_line_id"], row["quantity"], row["pricing_authority"]["variant"]) for row in rows],
+                         [("surface-row", 5, "none")])
+
 
 class ProviderSourceSelectionTest(unittest.TestCase):
     def setUp(self):

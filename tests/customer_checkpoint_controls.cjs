@@ -33,6 +33,8 @@ const QUOTE_COMMERCIAL_REVIEW_STATUS = "review_required";
 const MISSING_PRICING_REFERENCES_MESSAGE = "No synthetic pricing references available";
 const ANALYSIS_MODE_STANDARD = "standard";
 const EMPTY_BASIS = {};
+// These quotes have no Output rows, so none is held.
+const HeldOutput = { besideOutput: (held) => held };
 const PRICING_REFERENCE_SOURCES = new Set(["company", "local", "bundled"]);
 const controls = [];
 let state = {};

@@ -529,7 +529,7 @@ try {
   // 6. Once staff take a waiting row's price away, no later edit of the line brings it back: Re's new words or
   // size, before or after a reopen, still leave Confirm without a price for Output to ask for. Only a new tick
   // or Reset Output does. Controls: Re without the delete keeps the price the row held (R1), and Re on an
-  // ordinary line whose row was deleted asks.
+  // ordinary line whose row was deleted brings it back with its price (#445 row 32).
   await fs.writeFile(run.scenarioPath, JSON.stringify({ ...scenario, basis_chat_reply: true }));
   await run.restartServer();
   const RELEASED = [
@@ -538,7 +538,7 @@ try {
     { route: "own row deleted, reopened, then Re new words", id: "graphic", waits: true, del: true, re: "words", reopened: true, ends: "asks" },
     { route: "own row deleted, then X and tick again", id: "banner", waits: true, del: true, retick: true, ends: "price" },
     { route: "control: Re new words without the delete", id: "spotlight6", waits: true, re: "words", ends: "price" },
-    { route: "control: an ordinary line's row deleted, then Re new words", id: "spotlight3", del: true, re: "words", ends: "asks" },
+    { route: "control: an ordinary line's row deleted, then Re new words", id: "spotlight3", del: true, re: "words", ends: "price" },
   ];
   const reviseLine = async ({ id, re }) => {
     const { text } = await lineAt(page, id);
@@ -637,17 +637,20 @@ try {
   await run.openPanel(page, "basis");
   await confirmOnce("edited size, row deleted", page);
   await expectPriced(page, [{ route: "edited size, row deleted", id: "chair", ends: "out" }]);
-  // A new size on its line brings the deleted row back, without its price.
+  // A new size on its line brings the deleted row back with its price, at one Confirm (#445 row 32).
   await run.openPanel(page, "basis");
   const newSize = await sizeBox("chair");
   await newSize.fill("6");
   await newSize.press("Enter");
   await idle(page);
   await confirmOnce("row deleted, then a new size", page);
-  await expectPriced(page, [{ route: "row deleted, then a new size", id: "chair", ends: "asks" }]);
+  await expectPriced(page, [{ route: "row deleted, then a new size", id: "chair", ends: "price" }]);
+  for (const unit of ["sets", "nos"]) await editRow("chair", "unit", unit);
+  await idle(page);
+  await expectPriced(page, [{ route: "its unit changed and back in Output", id: "chair", ends: "asks" }]);
   const asked = await outputMessages();
   const chairRow = `Row ${(await rowAt("chair")) + 1}: `;
-  if (!asked.some((text) => text.startsWith(chairRow))) broken.push("edited size, row deleted: Output shows no price but asks nothing: " + asked.join(" | "));
+  if (!asked.some((text) => text.startsWith(chairRow))) broken.push("unit changed and back: Output shows no price but asks nothing: " + asked.join(" | "));
   await page.locator(`tr[data-output-row="${await rowAt("chair")}"] [data-output-edit-field="unit_price_override"][data-output-denomination="quote"]`).click();
   await page.locator(`button[data-output-reference-action][data-output-row="${await rowAt("chair")}"]`).click();
   await idle(page);
