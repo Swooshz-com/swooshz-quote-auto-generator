@@ -1052,7 +1052,14 @@ the owner-approved CI lane.
   exactly the DOM a full render gives. A burst saves the quote once, without
   files the server already has, and a tick or X saves only its lines
   (`POST /api/quote-sessions/line-decisions`, at most 32 KB posted; the job
-  prints the largest as `lineSaveBytes`), never the whole quote. Serialised bytes, text encoding, long frames and
+  prints the largest as `lineSaveBytes`), never the whole quote, but for the one
+  tick that sets Output aside on a confirmed quote: that one may save it whole,
+  once. On a reopened quote the byte budgets are its own sizes plus an allowance
+  read from its own lines and Output rows (what a tick writes on a line, a line's
+  entry in the save, a row's price checks), never as large as the quote, so one extra
+  copy fails whatever its size; the job confirms its quote and measures what the
+  price checks cost.
+  Serialised bytes, text encoding, long frames and
   input-to-paint have budgets. The build before this check was added fails it.
   The quote is then grown, reopened from the dashboard and probed as Pass A
   probes a real one (`probeOpenQuote`): at least 440,528 characters of browser
@@ -1060,7 +1067,8 @@ the owner-approved CI lane.
   before the clicks (the browser copy once per click, the draft six times and the
   copy once per save). Each size a budget adds is bounded by something the page
   does not set (`judgeQuoteSizes`): the draft by a constant here and by the quote
-  as the server holds it in Pass A, the rest by that draft or a constant. Last,
+  as the server holds it in Pass A (without the rendered Output rows a quote saved
+  by an older version also holds), the rest by that draft or a constant. Last,
   faults put into that page before its sizes are read must each fail their own
   check: a second copy of the quote or of the draft in a click, a second browser
   copy written, a second copy of the draft in a save, a tick or X that saves the
