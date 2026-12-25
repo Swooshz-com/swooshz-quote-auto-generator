@@ -759,6 +759,41 @@ def load_convert():
         return load("convert")
 
 
+class FileObject:
+    """An object of a made-up file. Asked for its parent without end, it fails the test instead of hanging it."""
+
+    def __init__(self, name, parent=None):
+        self.name, self.above, self.asked = name, parent, 0
+
+    @property
+    def parent(self):
+        self.asked += 1
+        if self.asked > 1000:
+            raise AssertionError("the walk up the parents does not end")
+        return self.above
+
+
+class ParentLoopTests(unittest.TestCase):
+    def added(self, part):
+        """What the converter adds to a placed copy that draws this part, which the exporter did not reach."""
+        convert = load_convert()
+        hook = convert.ExportAsDrawn.__new__(convert.ExportAsDrawn)
+        hook._children, hook._mark = dict, lambda *_: None
+        added, node = [], types.SimpleNamespace(matrix_world=None, children=["part"])
+        tree = types.SimpleNamespace(nodes={"copy": node}, recursive_filter_tag=lambda *_: None,
+                                     recursive_node_traverse=lambda thing, *_, **__: added.append(thing.name))
+        hook._add_parts_with_outside_parents(tree, "copy", None, {part}, set())
+        return added
+
+    def test_the_walk_up_a_loop_of_parents_ends(self):
+        # A part hangs from two empties outside the placed collection, which hang from each other. Blender makes no such
+        # file, but a damaged or hostile one can hold it.
+        self.assertEqual(self.added(FileObject("part", FileObject("holder"))), ["part"])
+        first, second = FileObject("first"), FileObject("second")
+        first.above, second.above = second, first
+        self.assertEqual(self.added(FileObject("part", first)), ["part"])
+
+
 class FactsCapTests(unittest.TestCase):
     """convert.py keeps its facts within the service's cap instead of losing the whole conversion."""
 
