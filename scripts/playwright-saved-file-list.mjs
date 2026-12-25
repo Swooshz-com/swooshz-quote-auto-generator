@@ -1474,12 +1474,14 @@ try {
   });
   // How the server takes this page's whole-quote saves: "accept", "refuse", "limit", or a promise to wait for and then refuse.
   const saves = async (page) => {
-    const taken = { answer: "accept", count: 0 };
+    const taken = { answer: "accept", count: 0, letGo: null };
+    const released = new Promise((resolve) => { taken.letGo = resolve; });
     await page.route("**/api/quote-sessions", async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       const { answer } = taken;
       taken.count += 1;
-      if (answer === "accept") return route.fallback();
+      if (answer === "hold") await released;
+      if (answer === "accept" || answer === "hold") return route.fallback();
       if (answer === "limit") return route.fulfill(OVER_A_LIMIT);
       if (answer !== "refuse") await answer;
       return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Synthetic server error."] }) }).catch(() => {});
@@ -1681,13 +1683,15 @@ try {
     await page.waitForTimeout(600);
     out.refused = await wordsSeen(page);
     await closeBox(page);
-    taken.answer = "accept";
+    taken.answer = "hold";
     await openTab(page, "basis");
     await (await run.basisControl(page, line.id, "[data-basis-quantity-edit]")).click();
     const size = page.locator("#basisReviewSurface .basis-quantity-input").first();
     await size.fill("44");
     // The save of the amount goes through while the quantity is still open.
     await page.evaluate(() => keepQuoteChange());
+    taken.answer = "accept";
+    taken.letGo();
     await page.waitForFunction(() => !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
     await page.waitForTimeout(400);
     out.whileOpen = await wordsSeen(page);

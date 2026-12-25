@@ -134,7 +134,10 @@ async function checkSaveCompletionBoundary() {
         basisConfirmed: true, lineItems: [], outputRows: [], quoteBasisSections: [], quoteCommercialReview: null },
       targetId: 'synthetic-session', scope: 'synthetic-scope', fault: 'unavailable',
       QUOTE_SESSION_STORAGE_KEY: 'quote', WORKSPACE_VIEW_STORAGE_KEY: 'workspace', tabRecordKey: name => name,
-      performance: { now: () => 0 }, window: { clearTimeout: () => { cleared++; } },
+      performance: { now: () => 0 },
+      // The page is left as soon as the driver listens for that: what is kept then is the baseline.
+      window: { clearTimeout: () => { cleared++; }, addEventListener: (_type, left) => left() },
+      sessionStorage: { setItem: (_name, text) => { captured = JSON.parse(text); } },
       localStorage: { getItem: key => storage.get(key) || null },
       currentBrowserRecoveryScope: () => c.scope,
       commitActiveOutputEditor: () => null, quoteSessionDraftStateCanSave: () => true,
@@ -157,11 +160,7 @@ async function checkSaveCompletionBoundary() {
       },
     };
     c.saveSessionState();
-    c.page = { evaluate: async (callback, argument) => {
-      const result = await callback(argument);
-      if (result && Object.prototype.hasOwnProperty.call(result, 'quote') && Object.prototype.hasOwnProperty.call(result, 'workspace')) captured = result;
-      return result;
-    } };
+    c.page = { evaluate: async (callback, argument) => callback(argument) };
     vm.createContext(c);
     vm.runInContext('let quoteSessionDraftSaveTimer = null, quoteSessionDraftSavePromise = null;\n' + owner + '\n' + helper, c);
     const saves = [];
@@ -171,7 +170,7 @@ async function checkSaveCompletionBoundary() {
     }
     if (mode.startsWith('timer-')) vm.runInContext('quoteSessionDraftSaveTimer = { kind: "timer", id: 7, options: {} };', c);
     if (mode === 'wrong-target') c.state.quoteSessionId = 'different-session';
-    const completionResult = vm.runInContext('(async () => {' + (corrected ? boundary : priorBoundary) + '\n return storageBeforeOutage; })()', c)
+    const completionResult = vm.runInContext('(async () => {' + (corrected ? boundary : priorBoundary) + '\n })()', c)
       .then(value => ({ value }), error => ({ error }));
     await turn();
     const beforeRelease = captured !== null;

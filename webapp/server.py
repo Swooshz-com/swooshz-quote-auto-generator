@@ -36804,7 +36804,7 @@ def forensic_request_summary(payload: dict[str, Any]) -> dict[str, Any]:
         "profile_id": safe_resource_id(profile_id_from_payload(payload), ""),
         "pricing_reference_id": safe_resource_id(pricing_reference_id_from_payload(payload), ""),
         "payload_shape_sha256": hashlib.sha256(
-            json.dumps(sorted(str(key) for key in payload.keys()), separators=(",", ":")).encode("utf-8")
+            json.dumps(sorted(str(key) for key in payload.keys() if key != PAGE_SAVES.PAYLOAD_KEY), separators=(",", ":")).encode("utf-8")
         ).hexdigest(),
     }
 
@@ -36953,7 +36953,7 @@ def pre_generator_terminal_manifest(
             "image_count": len(image_entries(payload)),
             "has_quote_session": isinstance(payload.get("quote_session"), dict),
             "payload_shape_sha256": hashlib.sha256(
-                json.dumps(sorted(str(key) for key in payload.keys()), separators=(",", ":")).encode("utf-8")
+                json.dumps(sorted(str(key) for key in payload.keys() if key != PAGE_SAVES.PAYLOAD_KEY), separators=(",", ":")).encode("utf-8")
             ).hexdigest(),
         },
         "inputs": inputs,
