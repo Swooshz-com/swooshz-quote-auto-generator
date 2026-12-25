@@ -477,7 +477,7 @@ const dialogs = [];
 const context = vm.createContext({
   state: { pricingDraftVersion: "v1", quoteSessionId: "quote-synthetic", activeAppView: "quote", quoteViewOnly: false },
   saveSessionState() {},
-  safeQuoteSessionId: value => value,
+  safeQuoteSessionId: value => value, otherBoxIsOpen: () => false, queueActionButtonFocus: button => button.focus(),
   showExcelGeneratingModal: options => dialogs.push({ ...options }),
   elements: {
     excelGeneratingSpinner: {}, excelGeneratingActions: { prepend() {} }, excelGeneratingActionButton: {},

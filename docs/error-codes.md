@@ -138,6 +138,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Output | Made, but the session view could not refresh | Message only | RESULT_NOT_READY |
 | Output, Dashboard | A saved Excel or PDF cannot be downloaded: its link is refused or its file is gone | Unmapped (an Excel link said nothing; the PDF tab showed the raw answer) | NOT_FOUND, SCOPE_DENIED, CAPACITY_UNAVAILABLE, CONNECTION_LOST, in the popup; a View PDF tab reads the same words |
 | Any step | Quote could not be saved (Next, Dashboard, Download), offline included | Message only | By cause: CONNECTION_LOST, BASIS_STALE, NEEDS_INPUT, UPLOAD_LIMIT_EXCEEDED and the rest of the list |
+| Any step | A save went through without the files or logo staff changed, because the quote's saved files could not be read | Unmapped (nothing was said until Dashboard or Logout, and then only that the quote could not be saved) | By cause: CONNECTION_LOST, INTERNAL_ERROR and the rest of the list |
 | Upload, Customer, Quote Company | Next not saved over a slow, lost connection while an autosave waits | Unmapped ("Preparing Output" closed and nothing was said) | CONNECTION_LOST |
 | Any step | Quote changed elsewhere ("Quote not saved"), or its Save as a new quote not done | Message only | BASIS_STALE, STATE_CONFLICT; PRICING_REFERENCE_UNAVAILABLE when the pricing references could not be read |
 | Dashboard | List or quote could not be opened, copied or read | Message only | By answer, STATE_CONFLICT, INTERNAL_ERROR; PRICING_REFERENCE_UNAVAILABLE for a copy when its pricing reference changed currency, is gone or could not be read; the message says which |
@@ -192,6 +193,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `AI analysis failed. ...` | 1 | Its code is added where it is shown |
 | `AI failed` | 1 | A title, step state or short label; the message beside it has the code |
 | `Add JPG, PNG, WebP or PDF files only.` | 1 | Its code is added where it is shown |
+| `Any files or logo you added, replaced or removed may not be saved yet, because the files already saved with this quote could not be read. Your other changes are saved. Keep this page open and try again.` | 1 | Its code is added where it is shown |
 | `Built in, so it cannot be changed. Copy it to make your own.` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `Cannot delete "..."` | 1 | A title, step state or short label; the message beside it has the code |
 | `Connection interrupted` | 1 | A title, step state or short label; the message beside it has the code |

@@ -686,11 +686,16 @@ try {
       && same(out.server, [...original, "new-render.png=new-render"]), out);
   }));
 
+  const FILES_MAY_NOT_BE_SAVED = "Quote not saved: Any files or logo you added, replaced or removed may not be saved yet, because the files already saved with this quote could not be read. "
+    + "Your other changes are saved. Keep this page open and try again. ";
+  const saidNow = (page) => page.evaluate(() => (elements.excelGeneratingModal.hidden ? ""
+    : elements.excelGeneratingTitle.textContent.trim() + ": " + elements.excelGeneratingMessage.textContent.trim()));
+
   // #209 row 34: a save that goes through without the changed files says so, once; Back to Dashboard gives the same reason.
   // The message closes by itself when the files are saved. The server refuses the reads here.
   await scenarioStep("aFileListHeldBackIsSaidOnce", () => inBrowser(async (page) => {
     const outage = await refreshWithoutFiles(page, { lost: allLost });
-    const said = () => page.evaluate(() => (elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingTitle.textContent.trim() + ": " + elements.excelGeneratingMessage.textContent.trim()));
+    const said = () => saidNow(page);
     const close = async () => { if (await said()) await page.locator("#excelGeneratingCloseButton").click(); };
     const out = result.heldBackList = {};
     await stepTab(page, "customer");
@@ -711,10 +716,49 @@ try {
     await idle(page);
     out.saved = await said();
     out.server = await serverFiles(page);
-    const words = "Quote not saved: Files or a logo you added, replaced or removed are not saved yet, because the files already saved with this quote could not be read. "
-      + "Your other changes are saved. Keep this page open and try again. Code: INTERNAL_ERROR.";
+    const words = FILES_MAY_NOT_BE_SAVED + "Code: INTERNAL_ERROR.";
     check("aFileListHeldBackIsSaidOnce", out.wordsOnly === "" && out.first === words && out.again === "" && same(out.midway, original) && out.back === words
       && out.saved === "" && same(out.server, [...original, "new-render.png=new-render"]), out);
+  }));
+
+  // The same when only words changed, just before a refresh: this page then cannot tell which files the server has, so the
+  // message does not claim that a file changed.
+  await scenarioStep("wordsChangedBeforeARefreshAreNotCalledAFile", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost });
+    await stepTab(page, "customer");
+    await page.locator("#projectTitleEditor").fill("Synthetic words before a refresh");
+    await page.reload();
+    await idle(page);
+    const out = result.wordsBeforeARefresh = { atOnce: await saidNow(page) };
+    await stepTab(page, "customer");
+    out.said = await saidNow(page);
+    out.title = (await serverQuote(page)).customer_summary.project_name;
+    out.server = await serverFiles(page);
+    check("wordsChangedBeforeARefreshAreNotCalledAFile", out.atOnce === "" && out.said === FILES_MAY_NOT_BE_SAVED + "Code: INTERNAL_ERROR."
+      && out.title === "Synthetic words before a refresh" && same(out.server, original), out);
+  }));
+
+  // The message says that everything else is saved. A read that ends without an answer while a slow save is still on its
+  // way waits with it until that save is through. The limits are shortened here.
+  await scenarioStep("aHeldBackListIsSaidOnlyOnceTheRestIsSaved", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost, reads: 1 });
+    await page.evaluate(() => { draftFileContents.readLimitMs = 6000; draftFileContents.saveWaitMs = 100; });
+    await page.route("**/api/quote-sessions/" + quote, (route) => (route.request().method() === "GET" ? undefined : route.fallback()));
+    await addFile(page, "new-render", 41);
+    await stepTab(page, "customer");
+    let release = null;
+    const held = new Promise((resolve) => { release = resolve; });
+    await page.route("**/api/quote-sessions", async (route) => { if (route.request().method() === "POST") await held; await route.fallback(); });
+    await page.locator("#projectTitleEditor").fill("Synthetic words on their way");
+    const out = result.saidOnceSaved = { reading: await page.evaluate(() => Boolean(draftFileContents.reading)) };
+    await page.waitForFunction(() => !draftFileContents.reading, null, { timeout: 30000 });
+    out.onTheWay = await saidNow(page);
+    release();
+    await page.waitForFunction(() => !elements.excelGeneratingModal.hidden, null, { timeout: 30000 });
+    out.saved = await saidNow(page);
+    out.title = (await (await page.context().request.get(run.server.baseUrl + "/api/quote-sessions/" + quote)).json()).quote_session.customer_summary.project_name;
+    check("aHeldBackListIsSaidOnlyOnceTheRestIsSaved", out.reading && out.onTheWay === "" && out.saved.startsWith(FILES_MAY_NOT_BE_SAVED)
+      && out.title === "Synthetic words on their way", out);
   }));
 
   // The longer time is for the quote whose reads were stopped: the next quote opened in this tab starts at the first limit
@@ -1411,7 +1455,7 @@ try {
     out.left = await logout.leftBehind();
     outage.restored();
     out.server = await signedInAgain(page, logout);
-    check("anUnsavedFileAsksAtLogout", logout.asks(out.pressed, LAST_CHANGES, /^Quote could not be saved\. /) && out.cancelled.signedIn
+    check("anUnsavedFileAsksAtLogout", logout.asks(out.pressed, LAST_CHANGES, /^Any files or logo you added, replaced or removed may not be saved yet, because the files already saved with this quote could not be read\. /) && out.cancelled.signedIn
       && out.cancelled.logo === "new-logo" && !out.left.length && same(out.server, original), out);
   }));
 
