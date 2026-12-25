@@ -93,6 +93,24 @@ class ContentFactsTest(unittest.TestCase):
         self.assertEqual([key[:3] for key in self.facts._entries],
                          [("version", "w", "run-2"), ("price-list", "w", "list"), ("quote", "other", "q1")])
 
+    def test_a_result_read_before_a_quote_was_deleted_is_not_kept_after_it(self):
+        before = self.facts.deletions
+        self.facts.keep("quote", "w", "q2", FIRST, "kept before", quote_id="q2", deletions_seen=before)
+        self.facts.forget_quote("w", "q1")
+        for kind, record, lasting in (("quote", "q1", False), ("version", "run-1", False), ("run-profile", "run-1", True)):
+            self.facts.keep(kind, "w", record, FIRST, "late", quote_id="q1", deletions_seen=before, lasting=lasting)
+        self.facts.keep("price-list", "w", "list", FIRST, "digest", lasting=True)  # of no quote
+        self.facts.keep("quote", "w", "q3", FIRST, "read after it", quote_id="q3", deletions_seen=self.facts.deletions)
+        self.assertEqual([key[2] for key in self.facts._entries], ["q2", "list", "q3"])
+        self.assertEqual(self.facts.get("quote", "w", "q2", FIRST), "kept before")
+
+    def test_what_was_not_used_for_the_time_limit_goes_without_a_question(self):
+        self.facts.keep("quote", "w", "q", FIRST, "words")
+        self.facts.keep("price-list", "w", "list", FIRST, "digest", lasting=True)
+        for self.now, left in ((60, 2), (61, 1)):
+            self.facts.drop_unused()
+            self.assertEqual(len(self.facts), left)
+
     def test_clear_and_use_by_several_threads_leave_the_size_right(self):
         failures = []
 

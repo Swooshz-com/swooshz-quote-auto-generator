@@ -21,6 +21,9 @@ from webapp.content_facts import MISSING, ContentFacts
 QUOTE_TEXTS_AT_ONCE = 50
 EVIDENCE_RUNS_AT_ONCE = 8
 FILES_AT_ONCE = 8
+# Bytes of files held at once, the one in use included. Eight PDFs of up to 2 MB each still come side by side. A larger
+# file is held alone, as every file was before files were read ahead, so a list holds at most this much more than then.
+FILES_AHEAD_BYTES = 16 * 1024 * 1024
 IDS_PER_QUESTION = 5000
 SQLITE_TEXT_FINGERPRINT = "sqag_text_sha256"
 OBJECT_FILE_COLUMNS = (
@@ -102,6 +105,7 @@ class StoredQuoteReads:
         self._family = database_family
         self._read_block = read_block
         self._memory = memory
+        self._deletions_seen = memory.deletions  # before any text is read
         self._rules = rules
         self._older_files = older_files  # quotes published before version records keep their files under the quote
         self._versions: dict[str, dict[str, Any] | None] = {}
@@ -143,7 +147,8 @@ class StoredQuoteReads:
         if may_keep:
             # Under the fingerprint of the text that came, not of the one asked about: it may have changed since.
             self._memory.keep("quote", self._workspace_id, row["session_id"], self._quote_fingerprint(
-                text_fingerprint(row["metadata_json"]), text_fingerprint(row["draft_files_json"])), facts, quote_id=row["session_id"])
+                text_fingerprint(row["metadata_json"]), text_fingerprint(row["draft_files_json"])), facts,
+                quote_id=row["session_id"], deletions_seen=self._deletions_seen)
         return facts
 
     # --- the published files of the quotes that name some ---
@@ -212,7 +217,7 @@ class StoredQuoteReads:
                     continue
                 self._versions[run_id]["metadata_json"] = text = self._rules.version(texts[run_id])
                 self._memory.keep("version", self._workspace_id, run_id, text_fingerprint(texts[run_id]) or "", text,
-                                  quote_id=self._versions[run_id]["session_id"])
+                                  quote_id=self._versions[run_id]["session_id"], deletions_seen=self._deletions_seen)
 
     def _read_runs(self, connection: Any, runs: tuple[str, ...]) -> None:
         self._runs.update(dict.fromkeys(runs))
@@ -259,7 +264,8 @@ class StoredQuoteReads:
                 current = [(row["evidence_type"], text_fingerprint(row["evidence_json"])) for row in evidence]
                 if current and all(row["evidence_sha256"] == sha for row, (_kind, sha) in zip(evidence, current)):
                     self._memory.keep("run-profile", self._workspace_id, run_id, self._evidence_fingerprint(run_id, current), facts,
-                                      quote_id=self._runs[run_id]["quote_session_id"], lasting=True)
+                                      quote_id=self._runs[run_id]["quote_session_id"], deletions_seen=self._deletions_seen,
+                                      lasting=True)
 
     def _evidence_fingerprint(self, run_id: str, texts: Iterable[tuple[str, str | None]]) -> str:
         """One fingerprint for all of a run's evidence texts, with the job the rule compares them to."""
@@ -329,14 +335,19 @@ class StoredQuoteReads:
 class FilesAhead:
     """Reads files side by side while the caller takes them one by one, in order.
 
-    At most `limit` are read at once and at most `limit` wait to be taken, so memory does not grow with the list.
-    A worker only reads: what a file's bytes prove is the taker's check, and a failed read fails there. Files that
+    At most `limit` are read at once or wait to be taken, and together with the file the caller took last they stay
+    within `max_bytes` by their recorded sizes, so memory does not grow with the list. One larger than that is held
+    alone: it is started when nothing else is held, and nothing beside it. A worker only reads: what a file's bytes prove is the taker's check, and a failed read fails there. Files that
     were not named are read when they are taken.
     """
 
-    def __init__(self, read: Callable[[Any], bytes], files: Iterable[Any], *, limit: int = FILES_AT_ONCE) -> None:
+    def __init__(self, read: Callable[[Any], bytes], files: Iterable[Any], *, size: Callable[[Any], int],
+                 limit: int = FILES_AT_ONCE, max_bytes: int | None = None) -> None:
         self._read = read
+        self._size = size
         self._limit = limit
+        self._max_bytes = FILES_AHEAD_BYTES if max_bytes is None else max_bytes
+        self._in_use = 0  # bytes of the file the caller took last
         self._waiting = list(dict.fromkeys(files))
         self._started: dict[Any, Future[bytes]] = {}
         self._pool: ThreadPoolExecutor | None = None
@@ -354,21 +365,24 @@ class FilesAhead:
 
     def take(self, file: Any) -> bytes:
         started = self._started.pop(file, None)
-        if started is None:
-            if file in self._waiting:
-                self._waiting.remove(file)
-            return self._read(file)
+        self._in_use = self._size(file)
+        if started is None and file in self._waiting:
+            self._waiting.remove(file)
         try:
-            return started.result()
+            return self._read(file) if started is None else started.result()
         finally:
             self._start()
 
     def leave(self, file: Any | None) -> None:
-        """The caller is past this file, taken or not."""
-        if self._started.pop(file, None) is not None:
-            self._start()
+        """The caller is past this file, taken or not, and holds none."""
+        self._started.pop(file, None)
+        self._in_use = 0
+        self._start()
 
     def _start(self) -> None:
         while self._pool is not None and self._waiting and len(self._started) < self._limit:
+            held = self._in_use + sum(map(self._size, self._started))
+            if held and held + self._size(self._waiting[0]) > self._max_bytes:
+                return  # in order: a smaller file behind it waits too
             file = self._waiting.pop(0)
             self._started[file] = self._pool.submit(self._read, file)

@@ -694,6 +694,11 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
         if quote_api is not None:
             quote_api.start()  # Only once the port is bound.
 
+    def service_actions(self):
+        """The standard server's own loop calls this about twice a second, with or without requests."""
+        super().service_actions()
+        CONTENT_FACTS.drop_unused()
+
     def server_close(self):
         super().server_close()
         if self.quote_api is not None:
@@ -2192,6 +2197,10 @@ class SharedObjectStorageClient:
     """The ordinary storage client of this process, kept while its settings stay the same: a new client per file
     set up its connection again for each one. A client may be used by several threads at once."""
 
+    # Eight quote lists at once, each reading FILES_AT_ONCE files. With fewer the SDK closes the connections above its
+    # number after every read and logs a warning for each.
+    CONNECTIONS_KEPT = 8 * FILES_AT_ONCE
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._settings: tuple[Any, ...] | None = None
@@ -2201,7 +2210,7 @@ class SharedObjectStorageClient:
         settings = (make_client, tuple(sorted(options.items())))
         with self._lock:
             if self._settings != settings:
-                self._client = make_client("s3", **options, config=s3_client_config())
+                self._client = make_client("s3", **options, config=s3_client_config(connections_kept=self.CONNECTIONS_KEPT))
                 self._settings = settings
             return self._client
 
@@ -16144,7 +16153,7 @@ class DatabaseSqagStorage:
             return {}
         files = {kind: self._object_metadata_from_row(row) for kind, row in rows.items()}
         contents: dict[str, bytes] = {}
-        with FilesAhead(self._retrieve_object, files.values()) as ahead:
+        with FilesAhead(self._retrieve_object, files.values(), size=stored_file_size) as ahead:
             for kind, object_metadata in files.items():
                 try:
                     content = ahead.take(object_metadata)
@@ -19285,6 +19294,11 @@ def publication_version_file_owner(version: Any, session_id: str, run_id: str) -
     return "generated_quote_version", run_id
 
 
+def stored_file_size(file: ObjectArtifactMetadata) -> int:
+    """A stored file's bytes as its record gives them, known before it is read."""
+    return max(0, file.size_bytes)
+
+
 def publication_version_rule_text(raw: Any) -> str:
     """A version's stored text with only what the version rules read: its proof and its files."""
     try:
@@ -19294,8 +19308,10 @@ def publication_version_rule_text(raw: Any) -> str:
     if not isinstance(metadata, dict):
         return "{}"
     kept: dict[str, Any] = {key: metadata[key] for key in ("exports",) if key in metadata}
-    if isinstance(metadata.get("publication"), dict):
-        kept["publication"] = {"proof": metadata["publication"].get("proof")}
+    if "publication" in metadata:
+        publication = metadata["publication"]
+        # Anything but an object stays as it is: the rules refuse the quote for it.
+        kept["publication"] = {"proof": publication.get("proof")} if isinstance(publication, dict) else publication
     return json.dumps(kept, ensure_ascii=True, separators=(",", ":"))
 
 
@@ -19404,7 +19420,7 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
         self._publications_to_read[:] = [quote["metadata"] for quote in quotes if quote["identities"]]
         pdfs = [self._pdf_to_check(quote) for quote in quotes]
         self._older_files_to_check = []
-        with FilesAhead(super()._retrieve_object, [pdf for pdf in pdfs if pdf is not None], limit=FILES_AT_ONCE) as ahead:
+        with FilesAhead(super()._retrieve_object, [pdf for pdf in pdfs if pdf is not None], size=stored_file_size) as ahead:
             self._files_ahead = ahead
             try:
                 sessions = []

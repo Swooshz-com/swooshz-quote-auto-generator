@@ -8,6 +8,7 @@ quote read alone by the plain storage. Everything goes through the HTTP routes. 
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import copy
 import hashlib
@@ -15,6 +16,7 @@ import json
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest import mock
 
@@ -23,7 +25,10 @@ from tests.publication_storage_support import s
 from tests.test_request_work_budget import Meter, publication_fixture
 from webapp.forensics import PUBLICATION_AUTHORITY_EVIDENCE_TYPE
 from webapp.internal_password_auth import InternalAuthPolicy
-from webapp.stored_quote_reads import FilesAhead, ReadOnlyConnection, ReadOnlyViolation, text_fingerprint, text_fingerprint_sql
+from webapp import stored_quote_reads
+from webapp.stored_quote_reads import (
+    NOT_READ, FilesAhead, PublicationWanted, ReadOnlyConnection, ReadOnlyViolation, text_fingerprint, text_fingerprint_sql,
+)
 
 LIST = "/api/quote-sessions"
 
@@ -258,14 +263,36 @@ class ListCounts(StoredQuoteCases):
             self.assertEqual(counts, {6: self.AGAIN_WITH_LIVE_PROFILE, 25: self.AGAIN_WITH_LIVE_PROFILE})
 
     def test_after_a_quiet_half_hour_only_texts_with_customer_words_are_read_again(self):
-        with self.saved_quotes(12) as (fixture, _quotes, meter), mock.patch.object(s.CONTENT_FACTS, "_clock") as clock:
-            clock.return_value = 1000.0
+        now = [1000.0]
+        with self.saved_quotes(12) as (fixture, _quotes, meter), mock.patch.object(s.CONTENT_FACTS, "_clock", lambda: now[0]):
             first = self.listed(fixture)
-            clock.return_value += 31 * 60
+            now[0] += 31 * 60
             again, count = self.measured(meter, lambda: self.listed(fixture))
             # The texts of the quotes and of their versions; not the evidence, the largest of all, nor the price list.
             self.assertEqual((again, count["statements"], sum("evidence_json, evidence" in question for question in meter.questions)),
                              (first, self.AGAIN + 2, 0))
+
+    def test_after_a_quiet_half_hour_customer_words_are_gone_without_another_request(self):
+        now = [1000.0]
+        with self.saved_quotes(2) as (fixture, _quotes, _meter), mock.patch.object(s.CONTENT_FACTS, "_clock", lambda: now[0]):
+            self.listed(fixture)
+            kinds = lambda: {key[0] for key in list(s.CONTENT_FACTS._entries)}
+            self.assertEqual(kinds(), {"quote", "version", "run-profile", "price-list"})
+            now[0] += 31 * 60
+            deadline = time.monotonic() + 10
+            while "quote" in kinds() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertEqual(kinds(), {"run-profile", "price-list"})
+
+    def test_pdfs_are_read_ahead_within_a_number_of_bytes(self):
+        with self.saved_quotes(8) as (fixture, quotes, meter):
+            meter.file_seconds = 0.03
+            size = len(fixture.backend._objects[quotes.file_key(fixture.session_id, "pdf")])
+            for name, limit, most in (("room for three", 3 * size, 3), ("each larger than the limit", size - 1, 1)):
+                with self.subTest(name), mock.patch.object(stored_quote_reads, "FILES_AHEAD_BYTES", limit):
+                    listed, count = self.measured(meter, lambda: self.listed(fixture))
+                    self.assertEqual((self.offered(listed), count["object_reads"]), (sorted(quotes.runs), 8))
+                    self.assertEqual(meter.files_at_once, most)
 
     def test_opening_a_finished_quote_reads_each_record_once(self):
         with self.saved_quotes(3) as (fixture, quotes, meter):
@@ -417,6 +444,99 @@ class SameAnswers(StoredQuoteCases):
                     self.assertTrue(opened["exports"])
                 quotes.store_text(damaged, kept)
 
+    def test_a_damaged_version_text_never_offers_a_link(self):
+        """A `publication` that is no object is refused as the storage refuses it: the list and the quote do not open.
+        A text that is no object at all proves nothing, so that quote alone has no link."""
+        with self.saved_quotes(2) as (fixture, quotes, _meter):
+            session, other = quotes.runs
+            versions, key = "sqag_quote_publication_versions", (quotes.storage.workspace_id, quotes.runs[session])
+            with quotes.storage.connection() as connection:
+                whole = connection.execute(f"select metadata_json from {versions} where workspace_id = ? and run_id = ?", key).fetchone()["metadata_json"]
+            for name, text in {**{f"publication {value!r}": json.dumps({**json.loads(whole), "publication": value}) for value in ("word", None, [], 0)},
+                               "a list": json.dumps([json.loads(whole)]), "a word": '"word"'}.items():
+                quotes.change(f"update {versions} set metadata_json = ? where workspace_id = ? and run_id = ?", text, *key)
+                for remembered in (False, True):
+                    with self.subTest(name, remembered=remembered):
+                        listed, opened = fixture.request(LIST), fixture.request(f"{LIST}/{session}")
+                        if name.startswith("publication"):
+                            self.assertEqual((listed[0], opened[0]), (500, 503))
+                            with self.assertRaises(AttributeError):
+                                self.alone(fixture, only=(session,))
+                        else:
+                            self.assertEqual((listed[0], opened[0]), (200, 200))
+                            self.assertEqual(self.offered(json.loads(listed[1])["quote_sessions"]), [other])
+                            self.assertEqual({kind: export["url"] for kind, export in json.loads(opened[1])["quote_session"]["exports"].items()},
+                                             {"xlsx": None, "pdf": None})
+            quotes.change(f"update {versions} set metadata_json = ? where workspace_id = ? and run_id = ?", whole, *key)
+            self.assertEqual(self.offered(self.listed(fixture)), sorted(quotes.runs))
+
+    def test_the_same_ids_in_another_workspace_change_nothing(self):
+        """Rows with this workspace's own ids in workspaces before and after it, each saying something else."""
+        def differing(table, row):
+            if table == "sqag_quote_publication_versions":
+                return {**row, "state": "superseded", "metadata_json": "{}"}
+            if table == "sqag_object_artifacts":
+                return {**row, "checksum_sha256": "0" * 64}
+            if table == "sqag_pricing_references":
+                return {**row, "payload_json": json.dumps({**json.loads(row["payload_json"]), "name": "Synthetic other list"})}
+            return {**row, "metadata_json": "{"}
+        with self.saved_quotes(2) as (fixture, quotes, _meter):
+            alone = self.alone(fixture)
+            self.assertEqual(self.offered(alone), sorted(quotes.runs))
+            with quotes.storage.connection() as connection:
+                for table in ("sqag_quote_sessions", "sqag_quote_publication_versions", "sqag_object_artifacts", "sqag_pricing_references"):
+                    rows = [fields(row) for row in connection.execute(f"select * from {table} where workspace_id = ?", (quotes.storage.workspace_id,)).fetchall()]
+                    for number, row in enumerate(rows):
+                        for workspace in ("a-workspace-before", "z-workspace-after"):
+                            foreign = {**differing(table, row), "workspace_id": workspace}
+                            if table == "sqag_object_artifacts":
+                                foreign["artifact_id"] = f"obj-{workspace}-{number}"
+                            connection.execute(f"insert into {table} ({', '.join(foreign)}) values ({', '.join('?' * len(foreign))})", tuple(foreign.values()))
+                connection.commit()
+            for remembered in (False, True):
+                with self.subTest(remembered=remembered):
+                    if not remembered:
+                        s.CONTENT_FACTS.clear()
+                    self.assertEqual(sorted(self.listed(fixture), key=lambda item: item["session_id"]), alone)
+                    for session in quotes.runs:
+                        opened = self.get(fixture, f"{LIST}/{session}")["quote_session"]
+                        self.assertTrue(opened["exports"]["xlsx"]["url"] and opened["exports"]["pdf"]["url"])
+
+    def test_a_quotes_own_proof_is_judged_from_its_own_text(self):
+        """Other checks refuse these quotes as well; this one alone must too, as the storage's own reading does."""
+        with self.saved_quotes(4) as (fixture, quotes, _meter):
+            whole, row, revision, owner = quotes.runs
+            damaged = {row: quotes.text(row), revision: quotes.text(revision), owner: quotes.text(owner)}
+            damaged[row]["draft_state"]["outputRows"][0]["description"] = "Synthetic changed row"
+            damaged[revision]["publication"]["proof"]["output_revision"] = "0" * 64
+            damaged[owner]["publication"]["proof"]["subject"]["owner_id"] = "platform-user-other"
+            for session, text in damaged.items():
+                quotes.store_text(session, text)
+            storage = fixture.reopen()
+            reads = storage.one_answer_reads()
+            for quote in reads.listed_quotes():
+                session = quote["metadata"]["session_id"]
+                with self.subTest(session=session):
+                    proof = reads._current_publication_proof(quote["metadata"])
+                    self.assertEqual(proof, storage._current_publication_proof(quotes.text(session)))
+                    self.assertEqual(proof is not None, session == whole)
+
+    def test_a_run_given_another_job_keeps_no_result_of_the_job_before(self):
+        """The rule compares the evidence to the run's job, so the job is a part of what a kept result is found with."""
+        with self.saved_quotes(1) as (fixture, quotes, _meter):
+            run, storage = quotes.runs[fixture.session_id], fixture.storage
+
+            def recorded(job):
+                reads = storage.one_answer_reads()
+                reads._stored.read_publications([PublicationWanted(session_id=fixture.session_id, run_id=run, price_list_id="")])
+                self.assertIsNot(reads._stored.profile_authority(run), NOT_READ)
+                self.assertEqual(reads._recorded_profile_authority(run, job), storage._recorded_profile_authority(run, job))
+                return reads._recorded_profile_authority(run, job)
+            for _ in range(2):  # read, then remembered
+                self.assertTrue(recorded(quotes.source["job"]))
+            quotes.change("update sqag_generation_runs set job_id = 'job-other' where workspace_id = ? and run_id = ?", storage.workspace_id, run)
+            self.assertEqual(recorded("job-other"), {})
+
     def test_evidence_that_is_no_longer_the_recorded_one_proves_nothing_and_the_live_check_decides(self):
         """Evidence rows cannot be changed in place, so the changed text is given to the reads as the database's answer."""
         with self.saved_quotes(3) as (fixture, quotes, _meter):
@@ -550,15 +670,47 @@ class SameAnswers(StoredQuoteCases):
                     self.assertEqual({session: item["created_by"] for session, item in listed.items()},
                                      {session: "" if session in (ownerless, ownerless_draft) else "owner@example.test" for session in quotes.runs})
 
+    @staticmethod
+    def kept():
+        """The records something is kept about: quotes, runs and price lists."""
+        return {key[2] for key in s.CONTENT_FACTS._entries}
+
     def test_a_deleted_quotes_facts_go_with_it(self):
         with self.saved_quotes(3) as (fixture, quotes, _meter):
             self.listed(fixture)
-            session = list(quotes.runs)[1]
-            kept = lambda: {key[2] for key in s.CONTENT_FACTS._entries}
-            before = kept()
-            self.assertLessEqual({session, quotes.runs[session]}, before)
-            self.assertTrue(fixture.reopen().delete_quote_session(session))
-            self.assertEqual(kept(), before - {session, quotes.runs[session]})
+            storage = fixture.reopen()
+            storage.role = "admin"  # the retention delete runs as one
+            for name, delete, session in zip(("a person's", "the retention's"),
+                                             (storage.delete_quote_session, storage.delete_quote_session_for_retention), list(quotes.runs)[1:]):
+                with self.subTest(name):
+                    before = self.kept()
+                    self.assertLessEqual({session, quotes.runs[session]}, before)
+                    self.assertTrue(delete(session))
+                    self.assertEqual(self.kept(), before - {session, quotes.runs[session]})
+
+    def test_a_quote_deleted_while_another_request_reads_it_is_not_kept_again(self):
+        """The list has a text in hand, the quote is deleted, then the list works out its result."""
+        with self.saved_quotes(4) as (fixture, quotes, _meter):
+            execute = ReadOnlyConnection.execute
+            for session, question in zip(list(quotes.runs)[1:], (
+                    "select session_id, metadata_json", "select run_id, metadata_json", "select run_id, evidence_type, evidence_json")):
+                deleted = []
+
+                def meanwhile(connection, sql, params=()):
+                    cursor = execute(connection, sql, params)
+                    if deleted or not sql.startswith(question):
+                        return cursor
+                    rows = cursor.fetchall()
+                    deleted.append(fixture.reopen().delete_quote_session(session))
+                    return SimpleNamespace(fetchall=lambda: rows)
+                with self.subTest(question):
+                    s.CONTENT_FACTS.clear()
+                    with mock.patch.object(ReadOnlyConnection, "execute", meanwhile):
+                        self.listed(fixture)
+                    self.assertEqual(deleted, [True])
+                    self.assertEqual(self.kept() & {session, quotes.runs[session]}, set())
+                    self.assertNotIn(session, [item["session_id"] for item in self.listed(fixture)])
+                    self.assertLessEqual({fixture.session_id, quotes.runs[fixture.session_id]}, self.kept(), "the quotes left are kept again")
 
     def test_a_failed_save_after_a_read_block_leaves_nothing_written(self):
         """Whatever became of the read block, and also when the driver could not be set back."""
@@ -634,23 +786,60 @@ class SameAnswers(StoredQuoteCases):
             self.assertEqual([item.get("dashboard_summary_only") for item in listed], [True])
             self.assertEqual((count["statements"], count["object_reads"]), (2, 0))
 
-    def test_an_older_file_replaced_while_it_is_read_is_checked_again(self):
-        with self.saved_quotes(3) as (fixture, quotes, _meter):
-            session = list(quotes.runs)[1]
-            quotes.older(session)
-            retrieve, key = fixture.backend.retrieve_artifact, quotes.file_key(session, "pdf")
-            replaced = []
+    @contextlib.contextmanager
+    def changed_while_read(self, fixture, quotes, key, change, *params):
+        """The stored file's record changes once, when its bytes are on their way."""
+        retrieve, changed = fixture.backend.retrieve_artifact, []
 
-            def replace_meanwhile(metadata, **kwargs):
-                content = retrieve(metadata, **kwargs)
-                if metadata.storage_key == key and not replaced:
-                    replaced.append(True)
-                    quotes.change("update sqag_object_artifacts set artifact_id = 'obj-replaced', checksum_sha256 = ? where object_key_ref = ?", "0" * 64, key)
-                return content
-            with mock.patch.object(fixture.backend, "retrieve_artifact", replace_meanwhile):
-                listed = self.listed(fixture)
-            self.assertTrue(replaced)
-            self.assertEqual(self.offered(listed), sorted(set(quotes.runs) - {session}))
+        def meanwhile(metadata, **kwargs):
+            content = retrieve(metadata, **kwargs)
+            if metadata.storage_key == key and not changed:
+                changed.append(True)
+                quotes.change(f"{change} where object_key_ref = ?", *params, key)
+            return content
+        with mock.patch.object(fixture.backend, "retrieve_artifact", meanwhile):
+            yield
+        self.assertTrue(changed)
+
+    FILE_CHANGES = {"replaced": ("update sqag_object_artifacts set artifact_id = 'replaced-' || artifact_id, checksum_sha256 = ?", "0" * 64),
+                    "deleted": ("update sqag_object_artifacts set status = ?", "deleted"), "gone": ("delete from sqag_object_artifacts",)}
+
+    def test_an_older_file_changed_while_it_is_read_is_checked_again(self):
+        with self.saved_quotes(1 + 2 * len(self.FILE_CHANGES)) as (fixture, quotes, _meter):
+            sessions, gone = iter(list(quotes.runs)[1:]), set()
+            for name, change in self.FILE_CHANGES.items():
+                for shown in ("in the list", "opened"):
+                    session = next(sessions)
+                    quotes.older(session)
+                    with self.subTest(name, shown=shown):
+                        with self.changed_while_read(fixture, quotes, quotes.file_key(session, "pdf"), *change):
+                            if shown == "opened":
+                                exports = self.get(fixture, f"{LIST}/{session}")["quote_session"]["exports"]
+                                self.assertIsNone(exports["pdf"]["url"])
+                            else:
+                                self.assertEqual(self.offered(self.listed(fixture)), sorted(set(quotes.runs) - gone - {session}))
+                        gone.add(session)
+
+    def test_a_drafts_picture_changed_while_the_draft_opens_is_not_shown(self):
+        with self.saved_quotes(1) as (fixture, quotes, _meter):
+            pictures = [b"synthetic picture " + bytes([65 + number]) for number in range(3)]
+            for name, change in {"nothing": None, **self.FILE_CHANGES}.items():
+                session = f"quote-pictures-{name}"
+                fixture.storage.create_or_update_quote_session({"quote_session": {"session_id": session, "draft_files": [
+                    {"session_file_key": f"picture-{number}", "name": f"picture-{number}.png", "type": "image/png", "size": len(content),
+                     "data_url": "data:image/png;base64," + base64.b64encode(content).decode("ascii")} for number, content in enumerate(pictures)]}})
+                with quotes.storage.connection() as connection:
+                    keys = [row["object_key_ref"] for row in connection.execute(
+                        "select object_key_ref from sqag_object_artifacts where workspace_id = ? and owner_type = 'uploaded_reference' and owner_id = ? "
+                        "order by artifact_kind", (quotes.storage.workspace_id, session)).fetchall()]
+                self.assertEqual(len(keys), len(pictures))
+                with self.subTest(name), contextlib.ExitStack() as stack:
+                    if change:
+                        stack.enter_context(self.changed_while_read(fixture, quotes, keys[1], *change))
+                    status, body = fixture.request(f"{LIST}/{session}")
+                    self.assertEqual(status, 503 if change else 200, body[:400])
+                    for content in pictures if not change else ():
+                        self.assertIn(base64.b64encode(content), body)
 
     def test_a_kept_result_reads_no_clock_setting_or_other_row(self):
         """The facts of a quote follow from its text, its workspace and its id alone."""
@@ -727,6 +916,8 @@ class PostgresListCountsTest(PostgresCases, ListCounts, unittest.TestCase):
     # Nothing in these depends on the database engine.
     test_every_pdf_is_read_several_at_once_and_never_more_than_eight = None
     test_after_a_quiet_half_hour_only_texts_with_customer_words_are_read_again = None
+    test_after_a_quiet_half_hour_customer_words_are_gone_without_another_request = None
+    test_pdfs_are_read_ahead_within_a_number_of_bytes = None
 
     def test_the_database_works_out_the_same_fingerprint_and_how_long_it_takes_for_large_texts(self):
         """Printed, not asserted: the plan's limit is 0.3 s for a list of 50 quotes. A real one has 9.1 MB of text at 12
@@ -764,8 +955,14 @@ class PostgresSameAnswersTest(PostgresCases, SameAnswers, unittest.TestCase):
     # Nothing in these depends on the database engine.
     test_a_kept_result_reads_no_clock_setting_or_other_row = None
     test_a_quote_whose_text_carries_another_quotes_id_changes_nothing_for_that_quote = None
+    test_a_damaged_version_text_never_offers_a_link = None
     test_a_deleted_quotes_facts_go_with_it = None
-    test_an_older_file_replaced_while_it_is_read_is_checked_again = None
+    test_a_quote_deleted_while_another_request_reads_it_is_not_kept_again = None
+    test_a_quotes_own_proof_is_judged_from_its_own_text = None
+    test_a_run_given_another_job_keeps_no_result_of_the_job_before = None
+    test_an_older_file_changed_while_it_is_read_is_checked_again = None
+    test_a_drafts_picture_changed_while_the_draft_opens_is_not_shown = None
+    test_the_same_ids_in_another_workspace_change_nothing = None
     test_no_file_or_record_is_read_for_an_admins_short_rows = None
 
 
@@ -809,7 +1006,7 @@ class FilesAheadTest(unittest.TestCase):
 
     def test_files_come_in_order_each_read_once_and_at_most_the_limit_wait(self):
         files = [f"file-{number}" for number in range(20)]
-        with FilesAhead(self.read, files, limit=4) as ahead:
+        with FilesAhead(self.read, files, size=len, limit=4) as ahead:
             for index, file in enumerate(files):
                 self.assertEqual(ahead.take(file), f"bytes of {file}".encode())
                 self.assertLessEqual(len(self.started), index + 1 + 4)
@@ -817,7 +1014,7 @@ class FilesAheadTest(unittest.TestCase):
 
     def test_a_failed_read_fails_where_it_is_taken_and_the_others_still_come_side_by_side(self):
         files = ["first", "broken", *(f"file-{number}" for number in range(6))]
-        with FilesAhead(self.read, files, limit=3) as ahead:
+        with FilesAhead(self.read, files, size=len, limit=3) as ahead:
             self.assertEqual(ahead.take("first"), b"bytes of first")
             with self.assertRaises(s.ObjectStorageContractError):
                 ahead.take("broken")
@@ -827,15 +1024,41 @@ class FilesAheadTest(unittest.TestCase):
 
     def test_a_file_not_named_is_read_when_taken_and_one_left_out_holds_nothing_up(self):
         files = [f"file-{number}" for number in range(6)]
-        with FilesAhead(self.read, files, limit=2) as ahead:
+        with FilesAhead(self.read, files, size=len, limit=2) as ahead:
             self.assertEqual(ahead.take("another"), b"bytes of another")
             for file in files[:5]:
                 ahead.leave(file)
             ahead.leave(None)
             self.assertEqual(ahead.take("file-5"), b"bytes of file-5")
 
+    def test_files_held_together_stay_within_the_bytes_and_a_larger_one_is_held_alone(self):
+        sizes = {"a": 4, "b": 4, "c": 2, "large": 25, "d": 6, "e": 4, "f": 1, "last": 10, "g": 0}
+        held, now, most = {}, [0], {}
+
+        def read(file):
+            with self.lock:
+                held[file] = sizes[file]
+                most[file] = sum(held.values())
+                now[0] = max(now[0], len(held))
+            time.sleep(0.01)
+            return file.encode()
+        for leaves in (True, False):  # the list says when it is past a file; the pictures of a draft are only taken
+            most.clear()
+            with self.subTest(leaves=leaves), FilesAhead(read, sizes, size=sizes.get, limit=4, max_bytes=10) as ahead:
+                for file in sizes:
+                    self.assertEqual(ahead.take(file), file.encode())
+                    time.sleep(0.02)  # whatever may start beside it has
+                    with self.lock:
+                        self.assertLessEqual(sum(held.values()), max(10, sizes[file]), file)
+                        self.assertEqual(file == "large" and len(held) > 1, False, held)
+                        del held[file]
+                    if leaves:
+                        ahead.leave(file)
+            self.assertEqual((set(most), most["large"], max(size for file, size in most.items() if file != "large") <= 10), (set(sizes), 25, True))
+        self.assertGreater(now[0], 1, "nothing was read side by side")
+
     def test_leaving_early_starts_no_more_reads(self):
-        with self.assertRaises(RuntimeError), FilesAhead(self.read, [f"file-{number}" for number in range(30)], limit=2) as ahead:
+        with self.assertRaises(RuntimeError), FilesAhead(self.read, [f"file-{number}" for number in range(30)], size=len, limit=2) as ahead:
             ahead.take("file-0")
             raise RuntimeError("synthetic")
         self.assertLess(len(self.started), 8)
@@ -854,6 +1077,49 @@ class SharedStorageClientTest(unittest.TestCase):
         self.assertIs(shared.client(make, dict(options)), first)
         self.assertIsNot(shared.client(make, {**options, "aws_secret_access_key": "synthetic-changed"}), first)
         self.assertEqual(len(made), 2)
+
+    def test_eight_lists_at_once_reuse_its_connections_and_log_no_full_pool(self):
+        import boto3
+        connections, lock = set(), threading.Lock()
+
+        class Store(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                with lock:
+                    connections.add(self.client_address)
+                time.sleep(0.02)
+                self.send_response(200)
+                self.send_header("Content-Length", "4")
+                self.end_headers()
+                self.wfile.write(b"file")
+
+            def log_message(self, *_args):
+                pass
+        store = ThreadingHTTPServer(("127.0.0.1", 0), Store)
+        store.daemon_threads = True
+        self.addCleanup(store.server_close)
+        self.addCleanup(store.shutdown)
+        threading.Thread(target=store.serve_forever, daemon=True).start()
+        client = s.SharedObjectStorageClient().client(boto3.client, {
+            "endpoint_url": f"http://127.0.0.1:{store.server_port}", "region_name": "auto",
+            "aws_access_key_id": "synthetic", "aws_secret_access_key": "synthetic"})
+        self.addCleanup(client.close)
+        everyone, whole = threading.Barrier(8), []
+
+        def one_list():
+            files = [f"file-{number}" for number in range(24)]
+            everyone.wait(10)
+            with FilesAhead(lambda key: client.get_object(Bucket="synthetic", Key=key)["Body"].read(), files, size=len) as ahead:
+                whole.append(all(ahead.take(file) == b"file" for file in files))
+        with self.assertNoLogs("urllib3.connectionpool", "WARNING"):
+            lists = [threading.Thread(target=one_list) for _ in range(8)]
+            for thread in lists:
+                thread.start()
+            for thread in lists:
+                thread.join(30)
+        self.assertEqual(whole, [True] * 8)
+        self.assertLessEqual(len(connections), 64)
 
 
 if __name__ == "__main__":
