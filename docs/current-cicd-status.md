@@ -369,8 +369,13 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     that line. The step `Assert disposable PostgreSQL service is major version 17`
     still asks the running database for its version.
   - `tests/test_ci_coverage_matrix.py` refuses an image, a `services:` block or a
-    docker command in any workflow, besides the secret scan and the Blender helper
-    build. `tests/test_start_ci_postgres.py` tests the step with a stand-in docker.
+    docker or podman command in any workflow, also one split over lines. Three steps
+    of `ci.yml` are let through, each only as its whole text, image included, and
+    only in its own job: the secret scan (`secret-scan`), and the Blender helper's
+    build and its service tests (`blender-helper`). Any change to one of them must
+    change its copy in that test too. The guard reads the workflow text: it does not
+    follow a program name that a script puts together while it runs.
+    `tests/test_start_ci_postgres.py` tests the database step with a stand-in docker.
   - `Validate app: checks and browser smokes` (`validate-checks`): `pip-audit`,
     JavaScript and Python syntax, the three guards, the runtime privilege
     contract, then five browser smokes. When a step fails (not on cancel),
@@ -410,9 +415,18 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     the lightest leg; new files spread by the median time) and runs its own files
     in one process. Each leg uploads a JSON report of every test id it started
     and the seconds per file (artifact `python-test-report-N`, kept 30 days).
-  - `Validate app: rehearsal check` (`validate-rehearsal`): the runtime privilege
-    contract, then `npm run playwright:rehearsal-check`. Its three long walks run
-    two at a time, each on its own synthetic server.
+  - `Validate app: rehearsal check (N/2)` (`validate-rehearsal`): a matrix of two
+    legs (`fail-fast: false`). Each runs the runtime privilege contract, then its
+    share of the rehearsal check
+    (`npm run playwright:rehearsal-check -- --shard N --of 2`): leg 1 the walk on
+    database storage, leg 2 the walks on file storage and on another login's quotes
+    side by side, with the live-data and live feature run tests. Each walk has its
+    own synthetic server. As one job it took 557 to 622 s over 18 green runs of 24
+    Dec 2026, against its 600-second budget (`.github/ci-checkup.json`); three walks
+    at once in one job would still plan at 621 s. The plan is in
+    `scripts/lib/rehearsal-legs.mjs`, and how to refresh it in `docs/testing-plan.md`
+    (CI layout and time budgets); `tests/test_ci_coverage_matrix.py` proves every
+    walk and test file is in exactly one leg and every leg is planned within budget.
   - `Validate app` (`validate`): a required check on `main` (see Required
     Checks below). It waits for the four work jobs with
     `if: ${{ always() }}`, so it runs even when one failed or was skipped or the
@@ -803,7 +817,7 @@ default-branch rulesets and in `.github/toolkit-programme.json`'s
 
 Last run 2026-12-14 on the waiting-check change (`ci-checkup.cjs --base main`, with `.github/ci-checkup.json`: 20-minute job budget, 10-minute unsharded test job limit, 20 concurrent jobs): 0 GAP, 1 CHECK. What stays open:
 
-- CHECK `speed.slots`: one CI run starts 24 jobs (18 until the seventh Python leg on 19 Dec 2026, 19 until the second quote flow leg on 23 Dec 2026, 20 until the tenth Python leg on 24 Dec 2026, 23 until the eleventh on 25 Dec 2026), over the 20-job limit, but never all at once: 6 start first, 17 run together once the secret scan and the dependency audit pass (one of them is the Blender helper, still going from the first 6), and the two waiting checks take a runner only at the end. The same push starts up to 7 more: `personal-data`, `personal-data-push`, `plain-text`, the programme sweep gate and 3 code scanning jobs, most of them over before the 17 start. The limit is 20 jobs at once. Eleven pull request runs read on 19 Dec 2026, with six legs, peaked at 10 to 15 jobs, other workflows included, so eleven Python legs and two quote flow legs should peak at 16 to 20 (worked out, not measured). Two full runs side by side still share the 20 runners, and then some legs start later; the concurrency group cancels an older run of the same pull request before the new one starts.
+- CHECK `speed.slots`: one CI run starts 25 jobs (18 until the seventh Python leg on 19 Dec 2026, 19 until the second quote flow leg on 23 Dec 2026, 20 until the tenth Python leg and 23 until the second rehearsal check leg, both on 24 Dec 2026, 24 until the eleventh Python leg on 25 Dec 2026), over the 20-job limit, but never all at once: 6 start first, 18 run together once the secret scan and the dependency audit pass (one of them is the Blender helper, still going from the first 6), and the two waiting checks take a runner only at the end. The same push starts up to 7 more: `personal-data`, `personal-data-push`, `plain-text`, the programme sweep gate and 3 code scanning jobs, most of them over before the 18 start. The limit is 20 jobs at once. Eleven pull request runs read on 19 Dec 2026, with six legs, peaked at 10 to 15 jobs, other workflows included, so eleven Python legs, two quote flow legs and two rehearsal check legs should peak at 17 to 22 (worked out, not measured); past 20 a leg waits for a free runner. Two full runs side by side still share the 20 runners, and then some legs start later; the concurrency group cancels an older run of the same pull request before the new one starts.
 
 The findings the 2026-12-13 run still showed (GAP `speed.shards` from `main`'s old single-job runs, CHECK `speed.concurrency` on the Toolkit-managed `plain-text.yml` and `personal-data-guard.yml`, CHECK `hygiene.masked` on `toolkit-programme-sweep.yml`, CHECK `scripts.untested` on three manual operator browser scripts) no longer appear.
 
