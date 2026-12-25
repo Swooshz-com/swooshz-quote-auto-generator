@@ -21,8 +21,10 @@ MISSING = object()
 class ContentFacts:
     """One result per kind, workspace and record: a newer text's result takes the older one's place.
 
-    Bounded by size (least recently used out first) and by time unused, so the words of a deleted quote do not
-    stay. Results are held as JSON text: every caller gets a copy of its own.
+    Bounded by size, least recently used out first. A result that can hold a customer's words is also dropped
+    when it was not used for a while, and with the quote it names when this process deletes that. A `lasting`
+    result holds none (a digest, the short names and digests of a profile) and stays until the size limit.
+    Results are held as JSON text: every caller gets a copy of its own.
     """
 
     def __init__(self, *, max_bytes: int = 16 * 1024 * 1024, idle_seconds: float = 30 * 60,
@@ -31,7 +33,8 @@ class ContentFacts:
         self._idle_seconds = idle_seconds
         self._clock = clock
         self._lock = threading.Lock()
-        self._entries: OrderedDict[tuple[str, str, str], tuple[str, str, int, float]] = OrderedDict()
+        self._entries: OrderedDict[tuple[str, str, str], tuple[str, str, int, str]] = OrderedDict()
+        self._words_used: OrderedDict[tuple[str, str, str], float] = OrderedDict()  # the ones the time limit is for
         self._bytes = 0
 
     def get(self, kind: str, workspace_id: str, record_id: str, fingerprint: str) -> Any:
@@ -43,31 +46,43 @@ class ContentFacts:
             entry = self._entries.get(key)
             if entry is None or not fingerprint or entry[0] != fingerprint:
                 return MISSING
-            self._entries[key] = (entry[0], entry[1], entry[2], now)
             self._entries.move_to_end(key)
+            if key in self._words_used:
+                self._words_used[key] = now
+                self._words_used.move_to_end(key)
             text = entry[1]
         return json.loads(text)
 
-    def keep(self, kind: str, workspace_id: str, record_id: str, fingerprint: str, result: Any) -> None:
+    def keep(self, kind: str, workspace_id: str, record_id: str, fingerprint: str, result: Any, *,
+             quote_id: str = "", lasting: bool = False) -> None:
         if not fingerprint:
             return
         key = (kind, workspace_id, record_id)
         text = json.dumps(result, ensure_ascii=True, separators=(",", ":"))
-        size = len(text) + sum(map(len, key)) + len(fingerprint)
+        size = len(text) + sum(map(len, key)) + len(fingerprint) + len(quote_id)
         with self._lock:
             now = self._clock()
             self._drop_unused(now)
             self._drop(key)
             if size > self._max_bytes:
                 return
-            self._entries[key] = (fingerprint, text, size, now)
+            self._entries[key] = (fingerprint, text, size, quote_id)
+            if not lasting:
+                self._words_used[key] = now
             self._bytes += size
             while self._bytes > self._max_bytes:
                 self._drop(next(iter(self._entries)))
 
+    def forget_quote(self, workspace_id: str, quote_id: str) -> None:
+        """Drop everything kept about a quote that was deleted."""
+        with self._lock:
+            for key in [key for key, entry in self._entries.items() if key[1] == workspace_id and entry[3] == quote_id]:
+                self._drop(key)
+
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+            self._words_used.clear()
             self._bytes = 0
 
     @property
@@ -80,13 +95,14 @@ class ContentFacts:
             return len(self._entries)
 
     def _drop_unused(self, now: float) -> None:
-        while self._entries:
-            key, entry = next(iter(self._entries.items()))
-            if now - entry[3] <= self._idle_seconds:
+        while self._words_used:
+            key, used = next(iter(self._words_used.items()))
+            if now - used <= self._idle_seconds:
                 return
             self._drop(key)
 
     def _drop(self, key: tuple[str, str, str]) -> None:
+        self._words_used.pop(key, None)
         entry = self._entries.pop(key, None)
         if entry is not None:
             self._bytes -= entry[2]

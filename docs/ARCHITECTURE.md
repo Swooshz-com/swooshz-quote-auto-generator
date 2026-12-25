@@ -282,7 +282,9 @@ is not repeated in the same request or stage; a failed one is. On PostgreSQL the
 columns of every table and the forensic objects are asked for once per request,
 and each check judges its own list. A block that only reads takes
 `read_connection()`: the same connections, plain selects only, and no
-transaction, so ending it costs no round trip. A block that writes, locks or
+transaction, so ending it costs no round trip. A connection that could not be set
+back after such a block is thrown away, never handed to one that writes. A reader
+that is handed an open connection keeps using it. A block that writes, locks or
 uses a savepoint takes `connection()`. A job closes its
 idle connections before the generator runs, and publication is a new stage.
 Only the thread that started the request sees its `RequestWork`. Deletes,
@@ -305,8 +307,10 @@ answer. `StoredQuoteReads` (`webapp/stored_quote_reads.py`) asks for the rows of
 all the quotes in a fixed number of grouped questions. `ContentFacts`
 (`webapp/content_facts.py`) is the only thing kept between requests: small
 results worked out from one stored text, found again only with the SHA-256 the
-database reports for that text in the request that asks. It holds at most 16 MB
-and drops what was unused for 30 minutes. Files are delivered (download and
+database reports for that text in the request that asks. It holds at most 16 MB.
+Results that can hold a customer's words are also dropped after 30 minutes
+unused, and with their quote when this process deletes it; digests and the short
+profile values of a run stay until the size limit. Files are delivered (download and
 view) by the plain storage, with fresh reads.
 
 What each read protects, and what does it now:
@@ -318,11 +322,11 @@ What each read protects, and what does it now:
 | A quote's own proof matches its text | Judged once when its text is read, for the workspace and quote it is stored under; one changed letter judges it again. |
 | The version is published, active and of this quote; the run is completed, active and of this job | These columns are read in this request for every quote. |
 | An evidence text is the recorded one | The database's fingerprint of the text now is compared with the recorded one in this request. A mismatch proves nothing, and the profile and pricing reference of now decide, as the owner would see them. |
-| The pricing reference and profile are those of the proof | The reference's digest comes from the text of now. Without a saved profile, the live profile is read once per answer, and who may read it is decided each time. |
+| The pricing reference and profile are those of the proof | The reference's digest comes from the text of now. Without a saved profile, the live profile's text and layout file are read once per answer, and each quote is judged with its own owner's rights. |
 | Every PDF shown in the list is whole | Read and checked (size and SHA-256) in every list before its link shows, at most eight at once. That it was checked is never kept. |
 | A file is still the quote's after its bytes came | A version's file never changes. For a file in the older place, one more question after the files; a changed record answers that quote again with its own check. |
 | The quote did not change between two reads of one answer | There is one read of it. A link names the exact publication, and delivery proves it again. |
-| An admin's short rows of other people's drafts | Made from the quote's own text. No draft, file or record is read for them. |
+| An admin's short rows of other people's drafts | Kept apart from the full row; which of the two an admin gets is decided in every request from the owner, whether the quote was generated and its step. No draft, file or record is read for them. |
 
 ## Access and protected data
 

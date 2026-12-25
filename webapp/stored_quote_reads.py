@@ -143,7 +143,7 @@ class StoredQuoteReads:
         if may_keep:
             # Under the fingerprint of the text that came, not of the one asked about: it may have changed since.
             self._memory.keep("quote", self._workspace_id, row["session_id"], self._quote_fingerprint(
-                text_fingerprint(row["metadata_json"]), text_fingerprint(row["draft_files_json"])), facts)
+                text_fingerprint(row["metadata_json"]), text_fingerprint(row["draft_files_json"])), facts, quote_id=row["session_id"])
         return facts
 
     # --- the published files of the quotes that name some ---
@@ -211,7 +211,8 @@ class StoredQuoteReads:
                     self._versions[run_id] = None
                     continue
                 self._versions[run_id]["metadata_json"] = text = self._rules.version(texts[run_id])
-                self._memory.keep("version", self._workspace_id, run_id, text_fingerprint(texts[run_id]) or "", text)
+                self._memory.keep("version", self._workspace_id, run_id, text_fingerprint(texts[run_id]) or "", text,
+                                  quote_id=self._versions[run_id]["session_id"])
 
     def _read_runs(self, connection: Any, runs: tuple[str, ...]) -> None:
         self._runs.update(dict.fromkeys(runs))
@@ -257,7 +258,8 @@ class StoredQuoteReads:
                 self._profiles[run_id] = facts
                 current = [(row["evidence_type"], text_fingerprint(row["evidence_json"])) for row in evidence]
                 if current and all(row["evidence_sha256"] == sha for row, (_kind, sha) in zip(evidence, current)):
-                    self._memory.keep("run-profile", self._workspace_id, run_id, self._evidence_fingerprint(run_id, current), facts)
+                    self._memory.keep("run-profile", self._workspace_id, run_id, self._evidence_fingerprint(run_id, current), facts,
+                                      quote_id=self._runs[run_id]["quote_session_id"], lasting=True)
 
     def _evidence_fingerprint(self, run_id: str, texts: Iterable[tuple[str, str | None]]) -> str:
         """One fingerprint for all of a run's evidence texts, with the job the rule compares them to."""
@@ -320,7 +322,8 @@ class StoredQuoteReads:
             except Exception:
                 continue  # NOT_READ: the storage's own read refuses it where the answer needs it, with its own error
             self._price_lists[reference_id] = digest
-            self._memory.keep("price-list", self._workspace_id, reference_id, text_fingerprint(row["payload_json"]) or "", digest)
+            self._memory.keep("price-list", self._workspace_id, reference_id, text_fingerprint(row["payload_json"]) or "", digest,
+                              lasting=True)
 
 
 class FilesAhead:

@@ -12510,6 +12510,10 @@ class PostgresConnectionAdapter:
         driver's setting, not the database session's: nothing is sent for it."""
         self._connection.autocommit = alone
 
+    @property
+    def commits_each_statement(self) -> bool:
+        return getattr(self._connection, "autocommit", False) is True
+
     def commit(self) -> None:
         self._connection.commit()
 
@@ -13501,7 +13505,8 @@ class RequestWork:
         now = self._clock()
         while idle:
             held = idle.pop()
-            if now - held.returned_at <= self.IDLE_REUSE_SECONDS:
+            # One still committing each statement by itself would leave a failed save half written.
+            if now - held.returned_at <= self.IDLE_REUSE_SECONDS and not getattr(held.connection, "commits_each_statement", False):
                 return held
             self._discard(held)
         manager = opener()
@@ -18665,12 +18670,8 @@ class DatabaseSqagStorage:
                     continue
                 if "failure" in quote:
                     raise quote["failure"]
-                public = quote["saved"].get("public")
-                if public:
-                    listed.append((quote, {**{key: public[key] for key in (
-                        "session_id", "created_at", "updated_at", "customer_summary",
-                        "quote_company_profile", "pricing_reference", "commercials",
-                    )}, "draft_progress": public.get("draft_progress", {}), "dashboard_summary_only": True}))
+                if quote["short_row"]:
+                    listed.append((quote, quote["short_row"]))
         sessions: list[dict[str, Any]] = []
         for quote, session in listed:
             if session:
@@ -19075,10 +19076,13 @@ class DatabaseSqagStorage:
                 )
             )
 
-        return self._delete_quote_session_with_publications(
+        deleted = self._delete_quote_session_with_publications(
             safe_id,
             authorize=authorize,
         )
+        if deleted:
+            CONTENT_FACTS.forget_quote(self.workspace_id, safe_id)
+        return deleted
 
     def quote_publication_version_is_current(
         self, run_id: str, session_id: str = ""
@@ -19236,12 +19240,15 @@ class DatabaseSqagStorage:
                 )
             )
 
-        return self._delete_quote_session_with_publications(
+        deleted = self._delete_quote_session_with_publications(
             safe_id,
             authorize=authorize,
             finalize_graph=finalize_graph,
             already_absent_is_success=True,
         )
+        if deleted:
+            CONTENT_FACTS.forget_quote(self.workspace_id, safe_id)
+        return deleted
 
     def quote_session_export_file_path(self, session_id: str, kind: str) -> Path | None:
         _ = session_id, kind
@@ -19366,10 +19373,16 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
                 **{key: metadata[key] for key in self._LISTED_KEYS if key in metadata},
                 "draft_state": {"activeSidePanel": progress["active_side_panel"], "workflowStage": progress["workflow_stage"]} if progress else {},
             },
-            "readable": readable, "saved": {}, "identities": {}, "own_proof": False,
+            "readable": readable, "saved": {}, "short_row": {}, "identities": {}, "own_proof": False,
         }
         try:
             quote["saved"] = saved_quote_projection(normalized_quote_session_metadata(metadata))
+            if public := quote["saved"].get("public"):
+                # What an admin gets of other people's drafts, apart from the full row; who gets which is asked each time.
+                quote["short_row"] = {**{key: public[key] for key in (
+                    "session_id", "created_at", "updated_at", "customer_summary",
+                    "quote_company_profile", "pricing_reference", "commercials",
+                )}, "draft_progress": public.get("draft_progress", {}), "dashboard_summary_only": True}
             if readable:
                 quote["identities"] = {kind: identity for kind in QUOTE_SESSION_EXPORT_KINDS
                                        if (identity := quote_publication_projection_identity(metadata, self, kind)) is not None}

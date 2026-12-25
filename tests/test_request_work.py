@@ -444,6 +444,25 @@ class DriverRowsTest(unittest.TestCase):
             self.blocks(1)
         return {"closed_at_stage": closed_at_stage, "open_at_stage": open_at_stage, "physical": len(self.driver.raw)}
 
+    def row_connection_the_driver_did_not_set_back_is_not_used_again(self):
+        """Left as a read block had it, every statement of a save would be final by itself."""
+        seen = []
+        for fault in (None, OSError("synthetic driver fault")):
+            self.driver.raw.clear()
+            real = s.PostgresConnectionAdapter.statements_stand_alone
+
+            def stuck(adapter, alone):
+                if alone:
+                    real(adapter, True)
+                elif fault:
+                    raise fault
+            with mock.patch.object(s.PostgresConnectionAdapter, "statements_stand_alone", stuck), s.RequestWork.scope():
+                with self.storage.read_connection() as connection:
+                    connection.execute("select 1")
+                self.blocks(1)
+            seen.append([getattr(raw, "autocommit", False) for raw in self.driver.raw])
+        return seen
+
     def row_nested_scope_reuses_the_outer_work(self):
         with s.RequestWork.scope() as outer:
             with s.RequestWork.scope() as inner:
@@ -464,6 +483,7 @@ class DriverRowsTest(unittest.TestCase):
         ("row_idle_too_long_is_replaced",
          {"reused_at_limit": 1, "first_closed_at_limit": False, "physical": 2, "first_closed": True, "all_closed": True}),
         ("row_end_stage_closes_idle_connections", {"closed_at_stage": True, "open_at_stage": 0, "physical": 2}),
+        ("row_connection_the_driver_did_not_set_back_is_not_used_again", [[True, False], [True, False]]),
         ("row_nested_scope_reuses_the_outer_work", {"same": True, "still_active": True, "physical": 1, "after": None}),
     )
 

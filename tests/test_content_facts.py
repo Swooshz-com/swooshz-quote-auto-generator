@@ -68,6 +68,31 @@ class ContentFactsTest(unittest.TestCase):
         self.assertIs(self.facts.get("quote", "w", "new", FIRST), MISSING)
         self.assertEqual((len(self.facts), self.facts.size_bytes), (0, 0))
 
+    def test_a_lasting_result_stays_without_use_but_not_past_the_size_limit(self):
+        self.facts.keep("price-list", "w", "list", FIRST, "digest", lasting=True)
+        self.facts.keep("quote", "w", "q", FIRST, "words")
+        self.now = 10_000
+        self.assertEqual((self.facts.get("quote", "w", "q", FIRST), self.facts.get("price-list", "w", "list", FIRST)), (MISSING, "digest"))
+        for record in ("a", "b", "c", "d"):
+            self.facts.keep("quote", "w", record, FIRST, "x" * 500)
+        self.assertIs(self.facts.get("price-list", "w", "list", FIRST), MISSING)
+        self.assertLessEqual(self.facts.size_bytes, 2000)
+
+    def test_a_result_that_took_the_place_of_a_lasting_one_follows_its_own_limit(self):
+        self.facts.keep("quote", "w", "q", FIRST, "first", lasting=True)
+        self.facts.keep("quote", "w", "q", SECOND, "second")
+        self.now = 61
+        self.assertIs(self.facts.get("quote", "w", "q", SECOND), MISSING)
+
+    def test_a_deleted_quote_takes_everything_kept_about_it_along(self):
+        for workspace, kind, record, quote, lasting in (("w", "quote", "q1", "q1", False), ("w", "version", "run-1", "q1", False),
+                                                        ("w", "run-profile", "run-1", "q1", True), ("w", "version", "run-2", "q2", False),
+                                                        ("w", "price-list", "list", "", True), ("other", "quote", "q1", "q1", False)):
+            self.facts.keep(kind, workspace, record, FIRST, "x", quote_id=quote, lasting=lasting)
+        self.facts.forget_quote("w", "q1")
+        self.assertEqual([key[:3] for key in self.facts._entries],
+                         [("version", "w", "run-2"), ("price-list", "w", "list"), ("quote", "other", "q1")])
+
     def test_clear_and_use_by_several_threads_leave_the_size_right(self):
         failures = []
 

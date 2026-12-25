@@ -1,9 +1,10 @@
 """The quote list and one quote's proofs are read once, and answer what reading each quote alone answers (#429).
 
-Counts: the list asks the database the same number of questions for 12 and for 500 saved quotes, reads every PDF it
-offers, several at once, and no question twice. Answers: after each change to what is stored, the list and an opened
-quote are compared three ways: with what the process remembers, with nothing remembered, and with every quote read
-alone by the plain storage. Everything goes through the HTTP routes. All data is synthetic.
+Counts (`ListCounts`, `ProfileListTest`; they fail on the code before #429): the list asks the database the same
+number of questions for 12 and for 500 saved quotes, reads every PDF it offers, several at once, and no question twice.
+Answers (`SameAnswers`; guards, the code before #429 already answered so): after each change to what is stored, the list
+and an opened quote are compared three ways: with what the process remembers, with nothing remembered, and with every
+quote read alone by the plain storage. Everything goes through the HTTP routes. All data is synthetic.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from unittest import mock
 from tests import test_runtime_privilege_contract as runtime
 from tests.publication_storage_support import s
 from tests.test_request_work_budget import Meter, publication_fixture
+from webapp.forensics import PUBLICATION_AUTHORITY_EVIDENCE_TYPE
 from webapp.internal_password_auth import InternalAuthPolicy
 from webapp.stored_quote_reads import FilesAhead, ReadOnlyConnection, ReadOnlyViolation, text_fingerprint, text_fingerprint_sql
 
@@ -47,8 +49,9 @@ class SavedQuotes:
                 (self.storage.workspace_id, self.source["session" if column == "session_id" else "run"])).fetchall()]
                 for table, column in self.ROWS.items()}
 
-    def add(self, count: int) -> list[str]:
-        """More finished quotes, each with its own records, evidence and stored files."""
+    def add(self, count: int, *, saved_profile: bool = True, owner: str = "") -> list[str]:
+        """More finished quotes, each with its own records, evidence and stored files. Without a saved profile they are
+        as quotes made before runs kept one: the profile of now has to prove them."""
         made = []
         with self.storage.connection() as connection:
             for _ in range(count):
@@ -56,14 +59,22 @@ class SavedQuotes:
                 session, run, job = f"quote-copy-{number}", "run-" + hashlib.sha256(str(number).encode()).hexdigest()[:24], f"job-copy-{number}"
                 for table, rows in self.rows.items():
                     for row in rows:
-                        self._insert(connection, table, row, session, run, job)
+                        if not saved_profile and row.get("evidence_type") == PUBLICATION_AUTHORITY_EVIDENCE_TYPE:
+                            continue
+                        if not saved_profile and row.get("evidence_type") == "generation_manifest":
+                            manifest = json.loads(row["evidence_json"])
+                            manifest["profile"]["snapshot"] = {"snapshot_compacted": True}
+                            row = {**row, "evidence_json": json.dumps(manifest)}
+                        self._insert(connection, table, row, session, run, job, owner)
                 self.runs[session] = run
                 made.append(session)
             connection.commit()
         return made
 
-    def _insert(self, connection, table, source, session, run, job) -> None:
+    def _insert(self, connection, table, source, session, run, job, owner) -> None:
         row = {key: self._renamed(value, session, run, job) for key, value in source.items()}
+        if owner:
+            row = {key: value.replace(self.storage.user_id, owner) if isinstance(value, str) else value for key, value in row.items()}
         unique = hashlib.sha256(f"{table}{session}{source.get('artifact_id') or source.get('evidence_id')}".encode()).hexdigest()[:24]
         if table == "sqag_generation_evidence":
             row.update(evidence_id="evidence-" + unique, evidence_sha256=text_fingerprint(row["evidence_json"]))
@@ -171,6 +182,7 @@ class ListCounts(StoredQuoteCases):
     # Also the older place's records once more, after the files arrived. These quotes have no saved profile, so theirs is
     # read as it is now: its row, and its layout file's record before and after the file.
     AGAIN_WITH_OLDER_PLACE = 10
+    AGAIN_WITH_LIVE_PROFILE = 9
     SIZES = (12, 50, 100, 500)
 
     @staticmethod
@@ -223,6 +235,32 @@ class ListCounts(StoredQuoteCases):
                     again, count = self.measured(meter, lambda: self.listed(fixture))
                     self.assertEqual((again, count["statements"], count["object_reads"], meter.repeated()[1:]),
                                      (first, self.AGAIN_WITH_OLDER_PLACE, 5 + 1, []))
+
+    def test_quotes_without_a_saved_profile_ask_the_same_questions_for_any_number_of_them(self):
+        """Most real finished quotes are such ones. Besides the PDFs only the layout file is read, in every list again."""
+        with self.saved_quotes(3) as (fixture, quotes, meter):
+            counts, older = {}, 0
+            for size in (6, 25):
+                quotes.add(size - older, saved_profile=False)
+                older = size
+                with self.subTest(older=size):
+                    s.CONTENT_FACTS.clear()
+                    first, count = self.measured(meter, lambda: self.listed(fixture))
+                    self.assertEqual((self.offered(first), count["object_reads"], meter.repeated()[1:]), (sorted(quotes.runs), 3 + size + 1, []))
+                    again, count = self.measured(meter, lambda: self.listed(fixture))
+                    self.assertEqual((again, count["object_reads"], meter.repeated()[1:]), (first, 3 + size + 1, []))
+                    counts[size] = count["statements"]
+            self.assertEqual(counts, {6: self.AGAIN_WITH_LIVE_PROFILE, 25: self.AGAIN_WITH_LIVE_PROFILE})
+
+    def test_after_a_quiet_half_hour_only_texts_with_customer_words_are_read_again(self):
+        with self.saved_quotes(12) as (fixture, _quotes, meter), mock.patch.object(s.CONTENT_FACTS, "_clock") as clock:
+            clock.return_value = 1000.0
+            first = self.listed(fixture)
+            clock.return_value += 31 * 60
+            again, count = self.measured(meter, lambda: self.listed(fixture))
+            # The texts of the quotes and of their versions; not the evidence, the largest of all, nor the price list.
+            self.assertEqual((again, count["statements"], sum("evidence_json, evidence" in question for question in meter.questions)),
+                             (first, self.AGAIN + 2, 0))
 
     def test_opening_a_finished_quote_reads_each_record_once(self):
         with self.saved_quotes(3) as (fixture, quotes, meter):
@@ -373,10 +411,12 @@ class SameAnswers(StoredQuoteCases):
         """Evidence rows cannot be changed in place, so the changed text is given to the reads as the database's answer."""
         with self.saved_quotes(3) as (fixture, quotes, _meter):
             self.assertEqual(len(self.offered(self.listed(fixture))), 3)
-            run = quotes.runs[list(quotes.runs)[1]]
+            middle = list(quotes.runs)[1]
+            run, workspace = quotes.runs[middle], quotes.storage.workspace_id
             live = []
             real = s.DatabaseSqagStorage._live_authority_as_owner
             execute = ReadOnlyConnection.execute
+            asked = mock.patch.object(s.DatabaseSqagStorage, "_live_authority_as_owner", lambda storage, *args: live.append(args) or real(storage, *args))
 
             def answered(connection, sql, params=()):
                 cursor = execute(connection, sql, params)
@@ -390,11 +430,150 @@ class SameAnswers(StoredQuoteCases):
                         if "evidence_json" in row:
                             row["evidence_json"] += " "
                 return SimpleNamespace(fetchall=lambda: rows)
-            with mock.patch.object(ReadOnlyConnection, "execute", answered), mock.patch.object(
-                    s.DatabaseSqagStorage, "_live_authority_as_owner", lambda storage, *args: live.append(args) or real(storage, *args)):
-                listed = self.assert_same_everywhere(fixture)
-                self.assertEqual(len(self.offered(listed)), 3, "the live profile and price list still prove the quote")
-                self.assertTrue(live, "the live check was not asked")
+            def listed_with_the_live_check():
+                live.clear()
+                with asked:
+                    self.assertEqual(len(self.offered(self.listed(fixture))), 3, "the live profile and price list still prove the quote")
+                    self.assertTrue(live, "the live check was not asked")
+                    self.assert_same_everywhere(fixture)
+            with asked:
+                self.listed(fixture)
+                self.assertEqual(live, [], "a saved profile that proves the quote needs no live check")
+            with self.subTest("evidence that is not the recorded one"), mock.patch.object(ReadOnlyConnection, "execute", answered):
+                listed_with_the_live_check()
+            for table, column, value in (("sqag_generation_runs", "completed_at", lambda old: None), ("sqag_generation_runs", "job_id", lambda old: "job-other"),
+                                         ("sqag_quote_publication_versions", "metadata_json", lambda old: old.replace('"output_revision"', '"other_revision"'))):
+                with self.subTest(f"another {column}"):
+                    if self.database_url and table == "sqag_generation_runs":
+                        continue  # the runtime role may not change a finished run
+                    with quotes.storage.connection() as connection:
+                        old = connection.execute(f"select {column} as value from {table} where workspace_id = ? and run_id = ?", (workspace, run)).fetchone()["value"]
+                    quotes.change(f"update {table} set {column} = ? where workspace_id = ? and run_id = ?", value(old), workspace, run)
+                    listed_with_the_live_check()
+                    quotes.change(f"update {table} set {column} = ? where workspace_id = ? and run_id = ?", old, workspace, run)
+
+    def test_a_text_that_changes_between_its_fingerprint_and_its_reading_is_never_mistaken_for_the_old_one(self):
+        """The list asks for fingerprints, then for the texts it does not know. The row changes in between, then back."""
+        def renamed(text):
+            metadata = json.loads(text)
+            metadata["updated_at"] = "2030-01-01T00:00:00Z"
+            return json.dumps(metadata)
+
+        def repriced(text):
+            reference = json.loads(text)
+            reference["items"][0]["description"] = "Synthetic changed item"
+            return json.dumps(reference)
+
+        def unproved(text):
+            version = json.loads(text)
+            version["exports"]["pdf"]["sha256"] = version["publication"]["proof"]["output_revision"] = "0" * 64
+            return json.dumps(version)
+        with self.saved_quotes(1) as (fixture, quotes, _meter):
+            workspace, execute = quotes.storage.workspace_id, ReadOnlyConnection.execute
+            before = self.listed(fixture)
+            for table, column, change in (("sqag_quote_sessions", "metadata_json", renamed), ("sqag_pricing_references", "payload_json", repriced),
+                                          ("sqag_quote_publication_versions", "metadata_json", unproved)):
+                with self.subTest(table=table):
+                    with quotes.storage.connection() as connection:
+                        old = connection.execute(f"select {column} as text from {table} where workspace_id = ?", (workspace,)).fetchone()["text"]
+                    new, changed = change(old), []
+
+                    def meanwhile(connection, sql, params=()):
+                        cursor = execute(connection, sql, params)
+                        if changed or f"from {table}" not in sql or "sha256" not in sql:
+                            return cursor
+                        rows = cursor.fetchall()
+                        changed.append(True)
+                        quotes.change(f"update {table} set {column} = ? where workspace_id = ?", new, workspace)
+                        return SimpleNamespace(fetchall=lambda: rows)
+                    s.CONTENT_FACTS.clear()
+                    with mock.patch.object(ReadOnlyConnection, "execute", meanwhile):
+                        during = self.listed(fixture)
+                    self.assertTrue(changed)
+                    quotes.change(f"update {table} set {column} = ? where workspace_id = ?", old, workspace)
+                    self.assertEqual(self.listed(fixture), before, "the new text's result was kept as the old text's")
+                    quotes.change(f"update {table} set {column} = ? where workspace_id = ?", new, workspace)
+                    s.CONTENT_FACTS.clear()
+                    self.assertEqual(during, self.listed(fixture), "the list did not use the new text")
+                    quotes.change(f"update {table} set {column} = ? where workspace_id = ?", old, workspace)
+
+    def test_a_quote_without_a_saved_profile_is_judged_with_its_owners_rights(self):
+        """Two owners, one profile, seen by an admin: the profile's text is read once, who may use it is asked per quote."""
+        with self.saved_quotes(1) as (fixture, quotes, _meter):
+            owner = quotes.storage.user_id
+            quotes.add(1, saved_profile=False, owner="platform-user-other")
+            [mine] = quotes.add(1, saved_profile=False)
+            quotes.add(1, saved_profile=False, owner="platform-user-other")
+            admin = fixture.fixture.platform_auth_session(quotes.storage.workspace_id, "admin", "platform-user-admin")
+            every = sorted(quotes.runs)
+            for visibility, offered in (("shared", every), ("user", sorted([fixture.session_id, mine])), ("shared", every)):
+                with self.subTest(visibility=visibility):
+                    fixture.set_profile_access({"version": 1, "owner_user_id": owner, "visibility": visibility})
+                    listed = self.assert_same_everywhere(fixture, admin)
+                    self.assertEqual((len(listed), self.offered(listed)), (4, offered))
+
+    def test_an_admin_on_the_staff_dashboard_gets_the_row_each_quote_is_due_now(self):
+        early, basis = {"activeSidePanel": "customer", "workflowStage": "customer_review"}, {"activeSidePanel": "basis", "workflowStage": "basis_review"}
+        with self.saved_quotes(4) as (fixture, quotes, _meter):
+            workspace = quotes.storage.workspace_id
+            admin = fixture.fixture.platform_auth_session(workspace, "admin", "platform-user-admin")
+            policy = InternalAuthPolicy(workspace, (SimpleNamespace(user_id="platform-user-123", email="owner@example.test"),), "synthetic", {})
+            _generated, draft, ownerless, ownerless_draft = quotes.runs
+            finished = {session: quotes.text(session) for session in quotes.runs}
+            at = lambda session, step, generated: {
+                **finished[session], "draft_state": step, "status": {**finished[session]["status"], "quote_generated": generated}}
+            quotes.store_text(ownerless, {**finished[ownerless], "owner": {}})
+            quotes.store_text(ownerless_draft, {**at(ownerless_draft, early, False), "owner": {}})
+            for step, generated in ((early, False), (basis, False), (early, True), (early, False)):
+                draft_is_short = step is early and not generated
+                with self.subTest(step=step["activeSidePanel"], generated=generated), self.staff_dashboard(fixture):
+                    quotes.store_text(draft, at(draft, step, generated))
+                    listed = {item["session_id"]: item for item in self.assert_same_everywhere(fixture, admin, policy)}
+                    self.assertEqual({session for session, item in listed.items() if item.get("dashboard_summary_only")},
+                                     {ownerless_draft, draft} if draft_is_short else {ownerless_draft})
+                    self.assertEqual({session: item["created_by"] for session, item in listed.items()},
+                                     {session: "" if session in (ownerless, ownerless_draft) else "owner@example.test" for session in quotes.runs})
+
+    def test_a_deleted_quotes_facts_go_with_it(self):
+        with self.saved_quotes(3) as (fixture, quotes, _meter):
+            self.listed(fixture)
+            session = list(quotes.runs)[1]
+            kept = lambda: {key[2] for key in s.CONTENT_FACTS._entries}
+            before = kept()
+            self.assertLessEqual({session, quotes.runs[session]}, before)
+            self.assertTrue(fixture.reopen().delete_quote_session(session))
+            self.assertEqual(kept(), before - {session, quotes.runs[session]})
+
+    def test_a_failed_save_after_a_read_block_leaves_nothing_written(self):
+        """Whatever became of the read block, and also when the driver could not be set back."""
+        real = s.PostgresConnectionAdapter.statements_stand_alone
+
+        def stuck(raises):
+            def statements_stand_alone(adapter, alone):
+                if alone:
+                    return real(adapter, True)
+                if raises:
+                    raise OSError("synthetic driver fault")
+            return statements_stand_alone
+        with self.saved_quotes(1) as (fixture, _quotes, _meter):
+            storage = fixture.storage
+            for name, sql, setting in (("a read that failed", "select missing_column from sqag_quote_sessions", real),
+                                       ("a read that worked", "select 1", real), ("not set back, with an error", "select 1", stuck(True)),
+                                       ("not set back, silently", "select 1", stuck(False))):
+                with self.subTest(name), mock.patch.object(s.PostgresConnectionAdapter, "statements_stand_alone", setting):
+                    with s.RequestWork.scope():
+                        with contextlib.suppress(Exception), storage.read_connection() as connection:
+                            connection.execute(sql).fetchall()
+                        with self.assertRaisesRegex(ValueError, "synthetic failed save"), storage.connection() as connection:
+                            for number in range(2):
+                                connection.execute(
+                                    "insert into sqag_quote_sessions (workspace_id, session_id, metadata_json, draft_files_json, created_at, updated_at) "
+                                    "values (?, ?, ?, '[]', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                                    (storage.workspace_id, f"quote-half-{number}", "null"))
+                            raise ValueError("synthetic failed save")
+                    with storage.connection() as connection:
+                        self.assertEqual(len(connection.execute("select session_id from sqag_quote_sessions where workspace_id = ?",
+                                                                (storage.workspace_id,)).fetchall()), 1)
 
     def test_another_person_gets_only_what_they_may_see(self):
         with self.saved_quotes(3) as (fixture, quotes, _meter):
@@ -496,6 +675,14 @@ class ProfileListTest(StoredQuoteCases, unittest.TestCase):
                                   "permissions", "revision"}, set(listed))
 
 
+    def test_a_person_who_may_not_make_quotes_gets_their_profiles_as_before(self):
+        with self.saved_quotes(1) as (fixture, _quotes, _meter):
+            viewer = fixture.fixture.platform_auth_session(fixture.storage.workspace_id, "viewer", "platform-user-viewer")
+            answer = self.get(fixture, "/api/profiles", viewer)
+            self.assertEqual((answer["company_profiles"], answer["profiles"]),
+                             ([], json.loads(json.dumps(s.app_storage_for_auth_session(viewer).list_profiles()))))
+
+
 class SqliteListCountsTest(ListCounts, unittest.TestCase):
     pass
 
@@ -521,26 +708,31 @@ class PostgresListCountsTest(PostgresCases, ListCounts, unittest.TestCase):
     SIZES = (12, 50)
 
     def test_the_database_works_out_the_same_fingerprint_and_how_long_it_takes_for_large_texts(self):
-        """Printed, not asserted: the plan's limit is 0.3 s for 50 quotes of over 1 MB each."""
+        """Printed, not asserted: the plan's limit is 0.3 s for a list of 50 quotes. A real one has 9.1 MB of text at 12
+        quotes and 37.6 MB at 50 (18 finished ones of over 1 MB); the last row is 50 finished ones."""
         with self.saved_quotes(1) as (_fixture, quotes, _meter):
-            text = json.dumps({"synthetic": "Caf\u00e9 \u5c55\u793a " + "0123456789abcdef" * 85_000}, ensure_ascii=False)
-            with quotes.storage.connection() as connection:
-                for number in range(50):
-                    connection.execute("insert into sqag_quote_sessions (workspace_id, session_id, metadata_json, draft_files_json, created_at, updated_at) "
-                                       "values (?, ?, ?, '[]', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
-                                       ("workspace-large-texts", f"quote-large-{number}", text))
-                connection.commit()
             column = text_fingerprint_sql("postgres_compatible", "metadata_json")
-            seconds = []
-            for _ in range(5):
-                with quotes.storage.read_connection() as connection:
-                    started = time.perf_counter()
-                    rows = connection.execute(f"select {column} as sha from sqag_quote_sessions where workspace_id = ?", ("workspace-large-texts",)).fetchall()
-                    seconds.append(time.perf_counter() - started)
-            self.assertEqual({row["sha"] for row in rows}, {text_fingerprint(text)})
-            self.assertEqual(len(rows), 50)
-            print(f"[stored-quote-reads] PostgreSQL fingerprints of 50 texts of {len(text.encode()) / 1e6:.2f} MB: "
-                  f"{min(seconds):.3f} s fastest, {sorted(seconds)[2]:.3f} s middle, {max(seconds):.3f} s slowest of 5")
+            for texts, megabytes in ((12, 9.1), (50, 37.6), (50, 68.0)):
+                workspace, length = f"workspace-large-{texts}-{int(megabytes)}", int(megabytes * 1e6 / texts)
+                # Text of its own in every row, which the database can compress about as far as real evidence.
+                stored = {f"quote-large-{number}": "Caf\u00e9 \u5c55\u793a " + "".join(
+                    f'{{"line":{line},"note":"{hashlib.sha256(f"{number}-{line}".encode()).hexdigest()}","unit":"sqm","included":true}},'
+                    for line in range(length // 116)) for number in range(texts)}
+                with quotes.storage.connection() as connection:
+                    for session, text in stored.items():
+                        connection.execute(
+                            "insert into sqag_quote_sessions (workspace_id, session_id, metadata_json, draft_files_json, created_at, updated_at) "
+                            "values (?, ?, ?, '[]', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')", (workspace, session, text))
+                    connection.commit()
+                seconds = []
+                for _ in range(5):
+                    with quotes.storage.read_connection() as connection:
+                        started = time.perf_counter()
+                        rows = connection.execute(f"select session_id, {column} as sha from sqag_quote_sessions where workspace_id = ?", (workspace,)).fetchall()
+                        seconds.append(time.perf_counter() - started)
+                self.assertEqual({row["session_id"]: row["sha"] for row in rows}, {session: text_fingerprint(text) for session, text in stored.items()})
+                print(f"[stored-quote-reads] PostgreSQL fingerprints of {texts} texts, {sum(len(text.encode()) for text in stored.values()) / 1e6:.1f} MB: "
+                      f"{min(seconds):.3f} s fastest, {sorted(seconds)[2]:.3f} s middle, {max(seconds):.3f} s slowest of 5")
 
 
 @unittest.skipUnless(runtime.postgres_test_enabled(), "real disposable PostgreSQL-17 service is not configured")
