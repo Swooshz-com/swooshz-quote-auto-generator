@@ -6,7 +6,7 @@
       "title": "Exchange rate fix, safer saving and better copies",
       "points": [
         "Customer: a quote in its pricing reference's own currency now always has an exchange rate of 1. If one was saved with another rate, a message says so when you open it: check the prices in any Excel or PDF you already sent.",
-        "Booth size update: Apply now lists the lines it resized or left, under Analysis Findings, and a ticked line it resized needs one more tick. Where you already pressed Apply, check each sqm line: a wall may be charged at the new floor size.",
+        "Booth size update: Apply now names the lines it resized and the ones to check, under Analysis Findings. In any quote where you already pressed Apply, check each sqm line: a wall may be charged at the new floor size.",
         "Duplicate Quote: with the pricing reference unchanged, a copy of a finished quote opens at Output with the same rows and prices. It still has the old client and quote date: change them on Customer before you make its Excel or PDF.",
         "On a saved quote, ticks, sizes and files now save by themselves. A tick on a finished quote puts its Excel and PDF out of date: to try things out, duplicate it first. Logout saves first, and asks if it cannot. Each tab keeps its own quote.",
         "Output: change a line in Quote Basis and Confirm again, and what you typed in Output now stays. A message names any row where the change replaced it. \"Total excl. 2 lines\" means 2 lines left to price later are not in that total.",
