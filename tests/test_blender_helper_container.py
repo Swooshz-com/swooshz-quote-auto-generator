@@ -485,15 +485,15 @@ class BlenderHelperContainerTests(unittest.TestCase):
         answer, evidence = self.quick(name)
         facts = answer["facts"]
         measured = {item["name"]: item["size"] for item in facts["objects"]}
-        with self.subTest("no note"):
+        with self.subTest("no note", file=name):
             self.assertEqual(facts["notes"], [])
-        with self.subTest("each part is measured as it is exported"):
+        with self.subTest("each part is measured as it is exported", file=name):
             self.assertEqual({f"comp__{part.index}__{part.type}" for part in evidence.parts}, set(measured))
             for part in evidence.parts:
                 self.assert_sizes((part.width, part.depth, part.height), measured[f"comp__{part.index}__{part.type}"],
                                   part.type)
             self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), shapes)
-        with self.subTest("the app takes it"):
+        with self.subTest("the app takes it", file=name):
             self.assertEqual(app_reads("blend", self.fixture(name), answer).booth, evidence.booth)
         return measured
 

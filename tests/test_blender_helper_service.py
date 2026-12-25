@@ -26,6 +26,8 @@ import types
 import unittest
 import unittest.mock
 
+from webapp import model_intake
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -762,8 +764,10 @@ def load_convert():
 class FileObject:
     """An object of a made-up file. Asked for its parent without end, it fails the test instead of hanging it."""
 
-    def __init__(self, name, parent=None):
-        self.name, self.above, self.asked = name, parent, 0
+    def __init__(self, name, parent=None, type="MESH", instance_type="NONE"):
+        self.name, self.above, self.type, self.instance_type = name, parent, type, instance_type
+        self.original = self.data = self
+        self.modifiers, self.loop_triangles, self.asked = [], [0], 0
 
     @property
     def parent(self):
@@ -772,26 +776,141 @@ class FileObject:
             raise AssertionError("the walk up the parents does not end")
         return self.above
 
+    def as_pointer(self):
+        return id(self)
 
-class ParentLoopTests(unittest.TestCase):
-    def added(self, part):
-        """What the converter adds to a placed copy that draws this part, which the exporter did not reach."""
-        convert = load_convert()
-        hook = convert.ExportAsDrawn.__new__(convert.ExportAsDrawn)
-        hook._children, hook._mark = dict, lambda *_: None
-        added, node = [], types.SimpleNamespace(matrix_world=None, children=["part"])
-        tree = types.SimpleNamespace(nodes={"copy": node}, recursive_filter_tag=lambda *_: None,
-                                     recursive_node_traverse=lambda thing, *_, **__: added.append(thing.name))
-        hook._add_parts_with_outside_parents(tree, "copy", None, {part}, set())
-        return added
+
+def placed_collection(name, parent=None):
+    return FileObject(name, parent, type="EMPTY", instance_type="COLLECTION")
+
+
+class Along:
+    """A place so many metres along x."""
+
+    def __init__(self, metres):
+        self.metres = metres
+
+    def copy(self):
+        return self
+
+    def __matmul__(self, corner):
+        return (corner[0] + self.metres, corner[1], corner[2])
+
+
+class DrawnTests(unittest.TestCase):
+    """What convert.py makes of the list Blender draws, for files too odd or too large to build a fixture of."""
+
+    def drawn(self, *instances, most=20_000):
+        """Drawn from (object, metres along x[, what places it, copy number]); all are 1 m cubes."""
+        self.convert, unused = load_convert(), 2 ** 31 - 1
+        self.convert.face_corners = lambda mesh: [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+        self.convert.standing = lambda place: (place,)
+        self.convert.MAX_NODES = most
+        listed = [types.SimpleNamespace(object=thing, matrix_world=Along(metres), is_instance=bool(placed),
+                                        parent=placed[0] if placed else None, particle_system=None, show_self=True,
+                                        show_particles=False,
+                                        persistent_id=((placed[1] if placed else ()) + (unused,) * 8)[:8])
+                  for thing, metres, *placed in instances]
+        self.convert.bpy.context = types.SimpleNamespace(
+            evaluated_depsgraph_get=lambda: types.SimpleNamespace(object_instances=listed))
+        self.convert.bpy.data = types.SimpleNamespace(
+            meshes=types.SimpleNamespace(new_from_object=lambda obj: f"mesh of {obj.name}"))
+        return self.convert.Drawn()
+
+    def tree(self, drawn):
+        """(name, what it hangs from) in the order of the .glb."""
+        found, waiting = [], list(reversed(drawn.top()))
+        while waiting:
+            node = waiting.pop()
+            found.append((node.thing.name, node.above and node.above.thing.name))
+            waiting.extend(reversed(node.below))
+        return found
 
     def test_the_walk_up_a_loop_of_parents_ends(self):
-        # A part hangs from two empties outside the placed collection, which hang from each other. Blender makes no such
+        # In a placed copy hangs a part from two empties outside it, which hang from each other. Blender makes no such
         # file, but a damaged or hostile one can hold it.
-        self.assertEqual(self.added(FileObject("part", FileObject("holder"))), ["part"])
+        first, second = FileObject("first", type="EMPTY"), FileObject("second", type="EMPTY")
+        first.above, second.above = second, first
+        copy = placed_collection("copy")
+        drawn = self.drawn((copy, 0), (FileObject("part", first), 3, copy, (0,)))
+        self.assertEqual(self.tree(drawn), [("copy", None), ("part", "copy")])
+
+    def test_parts_that_hang_from_each_other_are_all_kept(self):
         first, second = FileObject("first"), FileObject("second")
         first.above, second.above = second, first
-        self.assertEqual(self.added(FileObject("part", first)), ["part"])
+        drawn = self.drawn((first, 0), (second, 2))
+        self.assertEqual(self.tree(drawn), [("second", None), ("first", "second")])
+        self.assertEqual([node.mesh for node in drawn.nodes], ["mesh of first", "mesh of second"])
+
+    def test_a_copy_keeps_what_an_unlisted_object_in_it_places(self):
+        # The copy places a cube that does not show itself and places a ball: only the ball is listed, two levels down.
+        copy, empty_copy = placed_collection("copy"), placed_collection("empty_copy")
+        drawn = self.drawn((copy, 0), (FileObject("ball"), 3, copy, (4, 0)), (empty_copy, 0),
+                           (FileObject("tag", empty_copy), 1))
+        self.assertEqual(self.tree(drawn), [("copy", None), ("ball", "copy"), ("tag", None)])  # a copy of nothing is out
+
+    def test_two_things_on_the_same_corner_each_keep_what_they_place(self):
+        # Blender gives the copies of both on one corner the same number: only its order tells whose the parts are.
+        stand = FileObject("stand", instance_type="VERTS")
+        chair, table, nothing = (placed_collection(name, stand) for name in ("chair", "table", "nothing"))
+        seat, top, leg = FileObject("seat"), FileObject("top"), FileObject("leg")
+        listed = [(stand, 0)]
+        for thing, parts in ((nothing, ()), (chair, (seat,)), (table, (top, leg))):
+            for corner in range(2):
+                listed.append((thing, corner, stand, (corner,)))
+                listed.extend((part, corner, stand, (index, corner)) for index, part in enumerate(parts))
+        chairs, tables = [("chair", "stand"), ("seat", "chair")], [("table", "stand"), ("leg", "table"), ("top", "table")]
+        self.assertEqual(self.tree(self.drawn(*listed)), [("stand", None)] + chairs * 2 + tables * 2)
+
+    def test_parts_come_by_name_and_a_part_below_a_light_after_them(self):
+        light = FileObject("lamp", type="LIGHT")
+        things = [FileObject(name) for name in ("comp__10__b", "COMP__2__a", "comp__1__c")]
+        drawn = self.drawn((FileObject("a_shade", light), 0), (light, 0), (FileObject("eye", type="CAMERA"), 0),
+                           *((thing, 0) for thing in things))
+        self.assertEqual([name for name, _ in self.tree(drawn)], ["comp__1__c", "COMP__2__a", "comp__10__b", "a_shade"])
+
+    def test_the_limits_are_what_the_app_reads(self):
+        convert = load_convert()
+        self.assertEqual((convert.MAX_NODES, convert.MAX_DESCRIPTION),
+                         (model_intake.LIMITS["nodes"], model_intake.LIMITS["json_bytes"]))
+
+    def test_a_crowd_is_cut_before_any_placed_part(self):
+        lawn, blade, copy = FileObject("lawn"), FileObject("blade"), placed_collection("counter")
+        parts = [(FileObject(name), 1, copy, (index,)) for index, name in enumerate(("base", "top"))]
+        drawn = self.drawn((lawn, 0), *((blade, 2 + index, lawn, (index,)) for index in range(100)), (copy, 1), *parts,
+                           most=20)  # more than four times over: cut while Blender still lists, too
+        self.assertTrue(drawn.cut(len(drawn.nodes) - 20))
+        counter = [("counter", None), ("base", "counter"), ("top", "counter")]
+        self.assertEqual(self.tree(drawn), counter + [("lawn", None)] + [("blade", "lawn")] * 16)
+        self.assertEqual((drawn.missing, drawn.box[1][0]), (True, 101.5))  # what is cut is measured and noted
+        self.assertEqual([node.places[0].metres for node in drawn.nodes if node.thing is blade], list(range(2, 18)))
+
+    def test_a_cut_counts_only_what_the_glb_loses(self):
+        lawn, blade, nothing = FileObject("lawn"), FileObject("blade"), placed_collection("nothing")
+        drawn = self.drawn((lawn, 0), *((blade, 0, lawn, (index,)) for index in range(3)), (nothing, 0, lawn, (3,)))
+        self.assertFalse(drawn.missing)
+        self.assertTrue(drawn.cut(1))  # the copy of nothing is not in the .glb: a blade goes as well
+        self.assertEqual((self.tree(drawn), drawn.missing), ([("lawn", None)] + [("blade", "lawn")] * 2, True))
+
+    def test_many_placed_chairs_are_all_kept(self):
+        chairs = [placed_collection(f"chair{index}") for index in range(20)]
+        pieces = [FileObject(f"piece{index}") for index in range(45)]
+        drawn = self.drawn(*(row for chair in chairs for row in
+                             [(chair, 0), *((piece, 0, chair, (index,)) for index, piece in enumerate(pieces))]))
+        self.assertEqual((len(drawn.nodes), drawn.missing), (20 * 46, False))
+
+    def test_the_scenes_own_parts_are_never_cut(self):
+        # Too many of them for the app: written as they are, once, and the app refuses the file.
+        drawn = self.drawn(*((FileObject(f"part{index}"), 0) for index in range(30)), most=20)
+        self.assertFalse(drawn.cut(10))
+        self.assertEqual((len(drawn.nodes), drawn.missing), (30, False))
+        written = []
+        self.convert.bpy.data.scenes = types.SimpleNamespace(remove=lambda scene: None)
+        self.convert.ExportScene = lambda drawn, metres: types.SimpleNamespace(
+            scene=None, names=drawn.nodes, shapes=len(drawn.nodes), write=written.append)
+        self.convert.described = lambda path: ([{"mesh": 0}] * 30, 5)
+        self.assertFalse(self.convert.export_glb("out", drawn, 1.0))
+        self.assertEqual(len(written), 1)
 
 
 class FactsCapTests(unittest.TestCase):
