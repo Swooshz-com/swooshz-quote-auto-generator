@@ -80,7 +80,7 @@
   "tests/test_customer_file_check.py": 5.9,
   "tests/test_customer_summary.py": 22.9,
   "tests/test_database_backup_restore_verifier.py": 0.8,
-  "tests/test_deleted_rows_again_browser.py": 90.0,
+  "tests/test_deleted_rows_again_browser.py": 150.0,
   "tests/test_design_converter.py": 22.4,
   "tests/test_disposable_database_mode.py": 0.0,
   "tests/test_draft_batch_parallelism.py": 0.3,

@@ -27042,6 +27042,8 @@ eval([
   "confirmOutputRowDelete",
 ].map(extractFunction).join("\n"));
 
+// What a deletion means for the next Confirm has its own tests (tests.test_deleted_rows_again_browser).
+const HeldOutput = { deleted() {} };
 let downloadButtonState = {};
 const elements = {
   sideDownloadButton: {
@@ -29195,7 +29197,7 @@ function extractFunction(name) {
   }
   throw new Error(`Unclosed production function ${name}`);
 }
-const constantNames = ["CSRF_HEADER_NAME", "ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_LEAD", "PRICING_SELECTION_STALE_MESSAGE", "QUOTE_SAVE_CONFLICT_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_SCHEMA",
+const constantNames = ["CSRF_HEADER_NAME", "ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_LEAD", "PRICING_SELECTION_STALE_MESSAGE", "QUOTE_SAVE_CONFLICT_MESSAGE", "QUOTE_SAVE_UNANSWERED_MESSAGE", "QUOTE_SAVE_UNVERIFIED_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_SCHEMA",
   "QUOTE_COMMERCIAL_REVIEW_VERSION", "QUOTE_COMMERCIAL_REVIEW_STATUS", "QUOTE_COMMERCIAL_REVIEW_MESSAGE",
   "QUOTE_COMMERCIAL_REVIEW_REASONS", "PRICING_REFERENCE_ID_RE", "PRICING_REFERENCE_SOURCES",
   "PRICING_REFERENCE_ORDER_FIELDS",
@@ -29501,7 +29503,7 @@ const draftFileContentsSource = source.slice(source.indexOf("class DraftFileCont
 const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "quoteCommercialReviewIdentity",
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
   "adoptServerQuoteCommercialReview", "quoteCommercialReviewText", "newQuoteNotMadeMessage", "blockedAnalysisReason", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
-  "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage", "quoteSessionSaveFailureCode",
+  "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage", "quoteSessionSaveFailureCode", "quoteHeldCode", "quoteHeldMessage",
   "newClientErrorReference", "stringifyPricingReferenceJson", "replyWasCut", "jsonFromResponse", "fetchPostJsonResponse", "postJsonFetchFailure",
   "refreshSessionToken", "postJson", "logClientEvent", "ensureClientQuoteSessionId", "mergeDashboardQuoteSession",
   "currentQuoteSessionPayload", "currentQuoteSessionDraftState", "quoteSessionDraftComparisonKey",

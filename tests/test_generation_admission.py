@@ -517,8 +517,8 @@ const context = vm.createContext({
   withErrorCode: (text) => text, withErrorCodes: (texts) => texts, errorCodeFrom: () => "INTERNAL_ERROR",
 });
 vm.runInContext([
-  constant("QUOTE_SAVE_CONFLICT_MESSAGE"), constant("GENERATION_SUPERSEDED_MESSAGE"),
-  block("function requireQuoteDraftReopen("), block("function showQuoteNotSavedModal("),
+  constant("QUOTE_SAVE_CONFLICT_MESSAGE"), constant("QUOTE_SAVE_UNANSWERED_MESSAGE"), constant("QUOTE_SAVE_UNVERIFIED_MESSAGE"), constant("GENERATION_SUPERSEDED_MESSAGE"),
+  block("function requireQuoteDraftReopen("), block("function quoteHeldCode("), block("function quoteHeldMessage("), block("function showQuoteNotSavedModal("),
   block("function generationFailureMessages("), block("class QuoteSaveConflict {"),
   "const quoteSaveConflict = new QuoteSaveConflict({ saveAsNewButton: elements.saveAsNewQuoteButton, reopenButton: elements.reopenQuoteButton });",
   "globalThis.run = (data, version) => generationFailureMessages(data, version, false);",
