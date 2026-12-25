@@ -10,6 +10,7 @@ mocked HTTPS opener; no network and no paid calls.
 """
 import copy
 import csv
+import itertools
 import json
 import os
 import re
@@ -2132,9 +2133,12 @@ class KnownDetailsDraftTest(unittest.TestCase):
         passed = {"lot": ("lot lighting package for booths up to 72 sqm", "lot", 1), "pieces": ("nos. installer crew for a booth of 50 - 90 sqm", "nos", 4),
                   "patch": ("sqm felt patch up to 72 sqm", "sqm", 10), "feet": ("lot rigging plan up to 775 sqft", "lot", 1),
                   # PR 731 second review, M2: a size written as width x depth counts as its area.
-                  "sides": ("lot truss package for booths up to 8m x 9m", "lot", 1), "canopy": ("nos. canopy 8m x 9m", "nos", 1)}
+                  "sides": ("lot truss package for booths up to 8m x 9m", "lot", 1), "canopy": ("nos. canopy 8m x 9m", "nos", 1),
+                  # Third review, M3: a size said twice, which the booth jumps past.
+                  "twice": ("lot sound package for booths up to 8m x 10m - 80 sqm", "lot", 1), "again": ("nos. host team for booths up to 80 sqm - 8m x 10m", "nos", 3)}
         kept = {"height": ("nos. printed panel 3000 mm high, 2.5 sqm", "nos", 3), "sheet": ("lot plywood sheet 18 mm", "lot", 1),
-                "wide": ("lot cleaning plan up to 100 sqm", "lot", 1), "banner": ("nos. banner 3m x 2.4m", "nos", 1), "longer": ("lot cable plan up to 8m x 12m", "lot", 1)}
+                "wide": ("lot cleaning plan up to 100 sqm", "lot", 1), "banner": ("nos. banner 3m x 2.4m", "nos", 1), "longer": ("lot cable plan up to 8m x 12m", "lot", 1),
+                "range": ("lot storage plan, 8m x 9m to 8m x 12m - 96 sqm", "lot", 1)}
         for item, (name, unit, _quantity) in {**passed, **kept}.items():
             self.add_item_with_a_size_in_its_name(f"item-{item}", name, unit)
         lines = {line: (name.split(" ", 1)[1], quantity, unit, f"item-{line}") for line, (name, unit, quantity) in {**passed, **kept}.items()}
@@ -2185,6 +2189,37 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 ("nos. panel 3m high, 18 mm", 2, 20, False)):
             with self.subTest(name=name, old=old, new=new):
                 self.assertIs(webapp.booth_passes_an_area_in(name, old, new), passed)
+
+    def test_a_booth_passes_each_size_in_an_items_name_by_itself(self):
+        # PR 731 third review, M3: two sizes were read as one range whatever joined them, so a booth that jumped past both kept the price.
+        for name, sizes in (
+                *((f"lot plan up to {said}", [72]) for said in (
+                    "8m x 9m - 72 sqm", "72 sqm - 8m x 9m", "8m x 9m (72 sqm)", "8m x 9m to 72 sqm", "72 sqm / 775 sqft", "8m (W) x 9m (D) x 4m (H) = 72 m2", "8 x 9 - 72 sqm",
+                    # Each way of writing it.
+                    "8 x 9", "8mx9m", "8m-x-9m", "8m/9m", "8mtr x 9mtrs", "8 metres by 9 metres", "8m \u00d7 9m", "8000 x 9000", "8000 x 9000 x 2400mm", "8m wide, 9m deep", "8m-wide x 9m-deep", "W8m D9m", "W8mxD9m", "W8000xD9000xH4000mm", "8mx9mxH4m", "8mt x 9mt",
+                    "72-sqm", "72 (sqm)", "72 metres squared", "72 sq mtr", "72 sq. mt", "72 sqrm", "72\u33a1", "72m 2", "26.25' x 29.5'", "8m x 9m W", "8 x 9W x 4H", "8 x 9 w/ underlay")),
+                ("lot plan for 6m x 6m - 3m x 3m store", [36, 9]), ("Truss 290 - 8m x 9m", [72]), ("Type B2 - 72 sqm", [72]), ("Hall 80 - 72 sqm", [80, 72]), ("Truss 40 with carpet, 72 sqm", [72]),
+                ("lot kit for 36 or 72 sqm", [36, 72]), ("lot kit for 36 + 72 sqm", [36, 72]), ("lot kit for 36, 54 or 72 sqm", [36, 54, 72]), ("lot kit for 36 - 54 - 72 sqm", [36, 54, 72]), ("nos. panel 1m x 2.4m - 72 sqm booth", [2.4, 72]),
+                # The first number may be a count or a height, so the next two are read as well. A third side is a height.
+                ("nos. deck, 2 x 6m x 6m", [12, 36]), ("lot fascia H4m x 8m x 9m", [32, 72]), ("lot truss 6m x 6m x 4m", [36]), ("lot deck 6m x 6m x 100mm", [36]),
+                # Third review, L6: feet, also with the unit on one side only.
+                ("lot plan up to 20ft x 20ft", [37.16]), ("lot plan up to 20 x 20 ft", [37.16]), ("lot plan up to 20 x 20 x 8 ft", [37.16, 14.86]), ("lot plan up to 400 sq. ft.", [37.16]),
+                # Third review, L7: a height, watts and weights are no side of a booth, and a length or a share is no area.
+                ("nos. backdrop 10m x 4m H", []), ("nos. backdrop 10m L x 4m high, white", []), ("nos. backdrop W10m x H4m", []), ("nos. spotlight 4 x 18W", []), ("nos. weight 8 x 9kg", []),
+                ("nos. socket 13A x 4", []), ("nos. panel 2440 x 1220 x 18 mm", [2.98]), ("nos. table 1.2m, 2 chairs", []), ("nos. paint tin, 10 L or 5 L", []), ("nos. guard, 12/7 shift", []),
+                ("nos. 72 smart tags", []), ("sqm deck for 72 sqm x 2 days", [72]), ("sqm carpet roll 30m, 72 sqm", [72]), ("sqm felt 30%, 72 sqm", [72]), ("nos. lamp 12 W, 72 sqm", [72])):
+            with self.subTest(name=name):
+                moves = itertools.permutations((9, 12, 18, 24, 30, 36, 40, 54, 60, 72, 80, 96, 160), 2)
+                self.assertEqual([(old, new) for old, new in moves if webapp.booth_passes_an_area_in(name, old, new) != any(
+                    size == old or min(old, new) < size < max(old, new) for size in sizes)], [])
+
+    def test_a_booth_that_stays_in_the_range_an_items_name_gives_passes_nothing(self):
+        for name in ("36 - 72 sqm", "36 sqm \u2013 72 sqm", "36 sqm to 72 sqm", "36 up to 72 m2", "36~72sqm", "between 36 and 72 sqm", "min 36 max 72 sqm", "36 to max. 72 sqm", "36 till 72 sqm",
+                     "6m x 6m - 8m x 9m", "6m x 6m to 8m x 9m - 72 sqm", "6m x 6m (36 sqm) - 8m x 9m (72 sqm)", "36 - 72 sqm (388 - 775 sqft)"):
+            with self.subTest(name=name):
+                self.assertEqual([webapp.booth_passes_an_area_in(f"Deck {name}", old, new) for old, new in ((36, 60), (72, 40), (40, 60), (36, 72), (40, 72))], [False] * 5)
+                # Out of it, over it and into it: past one of its ends.
+                self.assertEqual([webapp.booth_passes_an_area_in(f"Deck {name}", old, new) for old, new in ((40, 96), (60, 20), (20, 96), (96, 20), (36, 20), (72, 96), (20, 40))], [True] * 7)
 
     def test_a_refused_line_that_says_only_its_size_keeps_its_name(self):
         # #385 row 41: the line and its row read "72 sqm", or only "sqm", with nothing to say of what. Staff see it under

@@ -267,8 +267,13 @@ class SavedSizeCardTest(unittest.TestCase):
                  "patch": ("sqm felt patch up to 36 sqm", 10, "sqm"), "feet": ("lot rigging plan up to 400 sqft", 1, "lot"),
                  # Second review, M2: a size written as width x depth counts as its area.
                  "sides": ("lot truss package for booths up to 6m x 6m", 1, "lot"), "canopy": ("nos. canopy 6m x 6m", 2, "nos"),
-                 "panel": ("nos. printed panel 3000 mm high, 2.5 sqm", 3, "nos"), "sheet": ("lot plywood sheet 18 mm", 1, "lot")}
-        passed = ("lot", "crew", "patch", "feet", "sides", "canopy")
+                 # Third review, M3 and L6: a size said twice, which the booth jumps past, and one in feet.
+                 "twice": ("lot sound package for booths up to 8m x 5m - 40 sqm", 1, "lot"), "again": ("nos. host team for booths up to 40 sqm - 8m x 5m", 3, "nos"),
+                 "foot": ("lot power plan up to 20ft x 20ft", 1, "lot"),
+                 "panel": ("nos. printed panel 3000 mm high, 2.5 sqm", 3, "nos"), "sheet": ("lot plywood sheet 18 mm", 1, "lot"),
+                 # Within its range, and L7: watts and a height are no side of a booth.
+                 "range": ("lot storage plan, 6m x 6m to 8m x 6m - 48 sqm", 1, "lot"), "lamp": ("nos. spotlight 4 x 10W", 5, "nos"), "wall": ("nos. backdrop 10m x 4m H", 2, "nos")}
+        passed = ("lot", "crew", "patch", "feet", "sides", "canopy", "twice", "again", "foot")
         with line_decisions.LocalBackend(self).running() as backend:
             for item, (name, _quantity, unit) in items.items():
                 self.drafts.add_item_with_a_size_in_its_name(f"item-{item}", name, unit)
@@ -290,7 +295,8 @@ class SavedSizeCardTest(unittest.TestCase):
                     billed = self.billed(request)
                     self.assertEqual({line: billed[line] for line in items if line != "feet"},
                                      {"lot": ("1 lot", "14.40"), "crew": ("4 nos", "57.60"), "patch": ("10 sqm", "144.00"), "panel": ("3 nos", "43.20"), "sheet": ("1 lot", "14.40"),
-                                      "sides": ("1 lot", "14.40"), "canopy": ("2 nos", "28.80")})
+                                      "sides": ("1 lot", "14.40"), "canopy": ("2 nos", "28.80"), "twice": ("1 lot", "14.40"), "again": ("3 nos", "43.20"), "foot": ("1 lot", "14.40"),
+                                      "range": ("1 lot", "14.40"), "lamp": ("5 nos", "72.00"), "wall": ("2 nos", "28.80")})
             # Only ticked again, such a line has no price. One staff typed a price for keeps it, and one staff X'd stays left out, without its item.
             # A detail staff gave a line with Re stays behind the item's name (second review, L5).
             _, _, _, _, _, _, _, lines, _, _, done, *_, chosen, _, request = self.page(
@@ -305,7 +311,7 @@ class SavedSizeCardTest(unittest.TestCase):
             self.assertIn(detailed, self.printed)
             self.assertEqual((lines["lot"][:2], lines["crew"][0]), (["open", 1], "left out"))
             self.assertNotIn("installer crew", " ".join(lines["findings"]))
-            self.assertEqual({line: done["prices"][line] for line in items}, {**dict.fromkeys(passed), "lot": 500, "panel": 14.4, "sheet": 14.4})
+            self.assertEqual({line: done["prices"][line] for line in items}, {**dict.fromkeys(items, 14.4), **dict.fromkeys(passed), "lot": 500})
 
     def test_an_item_staff_chose_before_apply_goes_as_the_analysis_own_does(self):
         # PR 731 review L2: the item staff chose themselves kept its price at the passed size, and no note named the line.

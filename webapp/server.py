@@ -5540,6 +5540,8 @@ def booth_length_in_metres(value: str, unit: str) -> float | None:
         return round(number / 1000, 4)
     if unit.startswith("cm") or unit.startswith("centi"):
         return round(number / 100, 4)
+    if unit.startswith(("f", "'", "\u2019", "\u2032")):  # Only an item's name is read in feet (`booth_sizes_in`).
+        return round(number * 0.3048, 4)
     return number
 
 
@@ -28838,31 +28840,86 @@ def states_only_a_size(value: str) -> bool:
     return rest != value and BOOTH_SIZE_WORDS.issuperset(words)
 
 
-# An area in an item's name, with the smaller one where the name gives two: "72 sqm", "50 - 100 sqm", "50 sqm to 100 sqm", "775 sqft".
-SQUARE_FEET = r"(?:sq\.?\s*(?:ft|feet|foot)\b|square\s+(?:feet|foot)\b|(?:ft|feet)\s*\^?\s*[2\u00b2](?!\w))"
-SQM_IN_A_SQUARE_FOOT = 0.09290304
-NAMED_AREA_RE = re.compile(
-    rf"(?:{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}\s*(?:{BOOTH_AREA_UNIT}|{SQUARE_FEET})?\s*(?:[\-\u2010-\u2015\u2212]|(?:and|to)\b)\s*)?"
-    rf"{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}\s*(?:{BOOTH_AREA_UNIT}|(?P<feet>{SQUARE_FEET}))", re.IGNORECASE)
+# The numbers of a price list item's name, each with what it measures ("72 sqm", "775 sq. ft.", "8m (W)", "D 9m", "20'", "8000"), and what
+# joins two of them. A name is only read here, so they take more ways of writing than the readers that write a line's words anew.
+NAMED_SIDE = r"(?:w(?:ide|idth)?|d(?:eep|epth)?|l(?:ong|ength)?)"
+NAMED_WORD_END = rf"(?:(?![a-z\d%])|(?=x\W*(?:(?:{NAMED_SIDE}|h)\W*)?\d))"  # The "m" of "8mx9mxH4m" ends before the "x".
+NAMED_NUMBER_RE = re.compile(
+    rf"(?:(?<![a-wyz\d])(?P<before>{NAMED_SIDE})\W*|(?P<code>[a-wyz]))?{BOOTH_SIZE_NUMBER_START}(?P<number>{BOOTH_SIZE_NUMBER})"
+    r"(?:[\s+\-()]*(?P<square>s(?:q(?:uare|r)?)?[\s.\-]*)?"
+    r"(?P<unit>mm|millimet(?:re|er)s?|cm|centimet(?:re|er)s?|m(?:s|tr?s?|et(?:re|er)s?)?|f(?:t|eet|oot)?|['\u2019\u2032])"
+    rf"(?P<squared>\^?2|\s+\^?2(?!\.\d|\s*\w)|[\s.]*sq(?:uared)?)?(?={NAMED_SIDE}?{NAMED_WORD_END}))?"
+    # "10m x 4m H" gives a height, "6m x 6m high gloss" does not. "10kg" and "10%" measure something else.
+    rf"(?:(?:[\s(\[]*|-)(?P<side>{NAMED_SIDE}){NAMED_WORD_END}(?!/)|(?P<other>(?!{NAMED_WORD_END}).|[\s(\[]*h(?:igh|eight)?(?=[)\],;]|\s*(?:$|x\b))))?")
+NAMED_JOINER_RE = re.compile(
+    r"\W*(?:(?P<x>x|by|[\u00d7\u2715*])|(?P<to>(?:up\s*)?to(?:\W*max)?|(?:un)?till?|max(?:imum)?)"
+    r"|(?P<dash>[~\-\u2010-\u2015\u2212])|(?P<slash>/)|(?P<list>[,;&+]|and|or))\W*")
+
+
+def booth_sizes_in(name: str) -> tuple[list[float], list[tuple[float, float]]]:
+    """Every size that name, a price list item's, gives, each by itself in sqm, and the pairs of them that are the two ends of a range.
+
+    A width x depth counts as its area, in metres or feet. A bare number is an area where it is joined to one ("36, 54 or 72
+    sqm"). Two sizes are a range only where "to" or a dash is all that joins them and the smaller one stands first. A dash
+    between a width x depth and an area makes none ("panel 1m x 2m - 72 sqm"), unless the name says a size both ways ("6m x 6m
+    (36 sqm) - 8m x 9m")."""
+    text = clean_customer_quote_line_text(unicodedata.normalize("NFKC", name)).lower()
+    text = re.sub(r"\bbetween\b(.+?)\band\b", r"\1to", text)
+    numbers = list(NAMED_NUMBER_RE.finditer(text))
+    joiners = [joiner.lastgroup if (joiner := NAMED_JOINER_RE.fullmatch(text, one.end(), two.start())) else ""
+               for one, two in itertools.pairwise(numbers)] + ["", ""]
+
+    def length(number: re.Match[str], unit: str) -> float:
+        return booth_length_in_metres(number["number"], number["unit"] or unit)
+
+    sizes, sides, height = [], set(), None  # A size: the place of its first and its last number, and its area.
+    for place, (one, two) in enumerate(itertools.pairwise(numbers)):
+        named = sum(map(bool, (one["before"], one["side"], two["before"], two["side"])))
+        beside = joiners[place] == "x" or one["unit"] and two["unit"] and (joiners[place] == "slash" or named > 1)
+        lamps = two["side"] == "w" and named == 1 and not (one["unit"] or two["unit"]) and joiners[place + 1] != "x"  # "4 x 10W"
+        if not beside or lamps or place == height or one["square"] or one["squared"] or one["other"] or two["other"] or two["code"]:
+            continue
+        sides |= {place, place + 1}
+        # Two sides without a unit have the one that makes them a booth: "20 x 20 x 8 ft", "6 x 6 x 100mm", "8000 x 9000".
+        third = numbers[place + 2]["unit"] if joiners[place + 1] == "x" else None
+        units = (one["unit"] or two["unit"],) if one["unit"] or two["unit"] else (third or "m", "m", "mm")
+        areas = (length(one, unit) * length(two, unit) for unit in units)
+        if area := next((area for area in areas if BOOTH_AREA_MIN_SQM <= area <= BOOTH_AREA_MAX_SQM), None):
+            sizes.append((place, place + 1, area))
+            # The third side of "8m x 9m x 4m" is a height. In "2 x 6m x 6m" and "H4m x 8m x 9m" the first may be no side, so the next two count too.
+            if joiners[place] == "x" and (one["unit"] or length(one, "m") >= 100) and not one["code"]:
+                height = place + 1
+    unit = ""
+    for place, number in reversed(list(enumerate(numbers))):
+        if number["square"] or number["squared"]:
+            unit = number["unit"]
+        elif place in sides or joiners[place] in ("", "x") or any(number[part] for part in ("code", "unit", "side", "other")):
+            unit = ""
+        if unit:
+            sizes.append((place, place, length(number, unit) * booth_length_in_metres("1", unit)))
+
+    def said_as(size: tuple[int, int, float]) -> set[bool]:  # An area, a width x depth, or both: "6m x 6m (36 sqm)".
+        return {first == last for first, last, area in sizes if footprint_quantity_matches(area, size[2])}
+
+    joined = [(one, two) for one in sizes for two in sizes if one[1] + 1 == two[0] and one[2] < two[2]
+              and (joiners[one[1]] == "to" or joiners[one[1]] == "dash" and said_as(one) & said_as(two))]
+    ranges = [both for both in joined if sum(one in both or two in both for one, two in joined) == 1]  # "36 - 54 - 72 sqm" is a list.
+    return [area for *_places, area in sizes], [(one[2], two[2]) for one, two in ranges]
 
 
 def booth_passes_an_area_in(name: str, old_area: float, new_area: float) -> bool:
-    """Whether a booth that goes from old_area to new_area passes an area that name, a price list item's, gives: 72 to 96 sqm
-    for "up to 72 sqm", "up to 775 sqft" and "50 - 90 sqm". A width x depth counts as its area: "8m x 9m" is 72 sqm.
+    """Whether a booth that goes from old_area to new_area passes a size that name, a price list item's, gives: 60 to 96 sqm for
+    "up to 72 sqm", "up to 8m x 9m" and "36 - 72 sqm".
 
-    The words round the area are not read, so a booth that leaves just that area has passed it whichever way it goes ("up to
-    72 sqm", "from 72 sqm"), and one that comes to it has not."""
-    text = clean_customer_quote_line_text(name)
-    for start, end, area in reversed(stated_booth_size_pairs(text)):
-        text = f"{text[:start]}{area:.2f} sqm {text[end:]}"
-    for match in NAMED_AREA_RE.finditer(text):
-        sizes = (None if number is None else float(number.replace(",", "")) * (SQM_IN_A_SQUARE_FOOT if match.group("feet") else 1)
-                 for number in match.group(1, 2))
-        least, area = (old_area if size is not None and footprint_quantity_matches(size, old_area) else size for size in sizes)
-        if (least <= old_area <= area) != (least <= new_area <= area) if least is not None else (
-                old_area <= area < new_area or new_area < area <= old_area):
-            return True
-    return False
+    It passes each size between the two, and the size it had, unless that is one end of a range that holds the new one too. It
+    has not passed a size it only comes to. The words round a size are not read, so "up to 72 sqm" and "from 72 sqm" are both
+    left whichever way the booth goes."""
+    def settled(size: float) -> float:  # 388 sqft is 36.05 sqm: a tenth is no other size.
+        return old_area if footprint_quantity_matches(size, old_area) else new_area if abs(size - new_area) <= 0.1 else size
+
+    sizes, ranges = booth_sizes_in(name)
+    stays = any(old_area in ends and min(ends) <= new_area <= max(ends) for ends in (tuple(map(settled, both)) for both in ranges))
+    return any(size == old_area and not stays or min(old_area, new_area) < size < max(old_area, new_area) for size in map(settled, sizes))
 
 
 def items_a_booth_passes(catalog_lookup: Mapping[str, dict[str, Any]], old_area: float, new_area: float) -> list[str]:
