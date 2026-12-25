@@ -625,6 +625,8 @@ const clearQuoteSessionDraftSaveTimer = () => ({});
 const saveSessionState = () => recoveryCopies.push(structuredClone(state));
 const quoteSessionSaveFailureFrom = ({status, data}) => ({status, limit_message: data.limit_message || ""});
 let autosaves = null; // Counted where one is safe.
+let notedUnsaved = 0; // A refused request leaves work unsaved, so no message may say that the rest is saved (#209).
+const refusedQuoteSave = { hold() { notedUnsaved += 1; } };
 const queueQuoteSessionDraftStateSave = () => (autosaves === null ? assert.fail("unsafe autosave") : autosaves += 1);
 const commitActiveOutputEditor = () => "idle";
 const recordSavedExclusions = () => {};
@@ -856,8 +858,9 @@ function setup(count, ordinary = 0, version = baseline) {
     setup(2, ordinary);
     response = {ok: false, status, data: {status: "blocked"}};
     const kept = structuredClone(state.lineItems);
-    autosaves = 0;
+    autosaves = notedUnsaved = 0;
     assert.equal((await refreshLineItemsFromServer()).status, status);
+    assert.equal(notedUnsaved, 1, status + " leaves work that is not saved");
     assert.equal(state.pricingDraftVersion, baseline, status + " does not stop the page saving the quote");
     assert.equal(recoveryCopies.at(-1).pricingDraftVersion, baseline);
     assert.deepEqual(state.lineItems, kept);

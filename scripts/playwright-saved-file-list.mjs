@@ -1464,7 +1464,10 @@ try {
   });
   const wordsSeen = async (page) => (await page.evaluate(() => window.wordsSeen.filter(Boolean)))
     .map((words) => (words.startsWith(FILES_MAY_NOT_BE_SAVED) ? "files" : words.startsWith("Quote not saved: Quote could not be saved.") ? "refused" : words));
-  // How the server takes this page's whole-quote saves: "accept", "refuse", or a promise to wait for and then refuse.
+  // The server's refusal of a save over a limit, with its own words.
+  const OVER_A_LIMIT = { status: 413, contentType: "application/json", body: JSON.stringify({ status: "blocked", limit_message: "Synthetic limit reached.", error_code: "UPLOAD_LIMIT_EXCEEDED" }) };
+  const LIMIT_WORDS = "Quote could not be saved. Synthetic limit reached.";
+  // How the server takes this page's whole-quote saves: "accept", "refuse", "limit", or a promise to wait for and then refuse.
   const saves = async (page) => {
     const taken = { answer: "accept", count: 0 };
     await page.route("**/api/quote-sessions", async (route) => {
@@ -1472,11 +1475,13 @@ try {
       const { answer } = taken;
       taken.count += 1;
       if (answer === "accept") return route.fallback();
+      if (answer === "limit") return route.fulfill(OVER_A_LIMIT);
       if (answer !== "refuse") await answer;
       return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Synthetic server error."] }) }).catch(() => {});
     });
     return taken;
   };
+  const boxNow = (page) => page.evaluate(() => elements.excelGeneratingMessage.textContent.trim());
   const closeBox = async (page) => { await page.keyboard.press("Escape"); await page.waitForTimeout(400); };
   const signatoryIsSaved = async (page, name) => JSON.stringify((await serverQuote(page)).draft_state).includes(name);
 
@@ -1531,6 +1536,37 @@ try {
     }));
   }
 
+  // A save refused for a reason of its own: Back to Dashboard gives that reason, never the words about files, which come
+  // once the server takes the change.
+  await scenarioStep("aStatedReasonIsKeptBesideHeldBackFiles", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost });
+    const out = result.statedReason = {};
+    await stepTab(page, "customer");
+    await watchWords(page);
+    const server = await saves(page);
+    server.answer = "limit";
+    await page.locator("#projectTitleEditor").fill("Synthetic words over a limit");
+    await idle(page);
+    await addFile(page, "new-render", 41);
+    await idle(page);
+    out.beforeBack = await wordsSeen(page);
+    await page.locator("#backToDashboardButton").click();
+    await page.waitForFunction(() => !appIsBusy() && !elements.excelGeneratingModal.hidden, null, { timeout: 40000 });
+    out.back = await wordsSeen(page);
+    out.reason = await boxNow(page);
+    await closeBox(page);
+    out.closed = await wordsSeen(page);
+    server.answer = "accept";
+    await stepTab(page, "customer");
+    await page.locator("#projectTitleEditor").fill("Synthetic words within it");
+    await idle(page);
+    await page.waitForTimeout(400);
+    out.afterTheRest = await wordsSeen(page);
+    out.title = (await serverQuote(page)).customer_summary.project_name;
+    check("aStatedReasonIsKeptBesideHeldBackFiles", !out.beforeBack.length && out.back.join() === "refused" && out.reason.startsWith(LIMIT_WORDS)
+      && out.closed.join() === "refused" && out.afterTheRest.join() === "refused,files" && out.title === "Synthetic words within it", out);
+  }));
+
   // Back to Dashboard found the files not saved, but another box was open. Words typed after that are refused: the files
   // message Back left waits until they are saved too.
   await scenarioStep("whatBackSaysWaitsForARefusedSave", () => inBrowser(async (page) => {
@@ -1584,11 +1620,9 @@ try {
       && same(out.atTheEnd, ["files"]) && same(out.server, original), out);
   }));
 
-  // Staff confirm the quote while the read of the files runs: they are told at its end, as after any other save. An amount
-  // typed in Output and not entered yet is not saved either: the message waits until staff enter it or press Escape. The
+  // A quote of the case's own, analysed with the file it has and so ready for Confirm, whose files are then not read. The
   // limits are shortened here.
-  await scenarioStep("anAmountStillTypedIsNotCalledSaved", () => inBrowser(async (page) => {
-    // Its own quote, analysed with the file it has, so it can be confirmed.
+  const ownQuoteReadyToConfirm = async (page) => {
     await run.buildToBasis(page, { knownDetails: "Synthetic quote" });
     await run.tickOpenLines(page);
     await idle(page);
@@ -1596,8 +1630,15 @@ try {
     await toDashboard(page);
     await refreshWithoutFiles(page, { lost: [own.file], reads: 1, id: own.id });
     await page.route("**/api/quote-sessions/" + own.id, (route) => (route.request().method() === "GET" ? undefined : route.fallback()));
-    const out = result.stillTyped = {};
     await page.evaluate(() => { Object.assign(draftFileContents, { readLimitMs: 12000, saveWaitMs: 300 }); });
+    return own;
+  };
+
+  // Staff confirm the quote while the read of the files runs: they are told at its end, as after any other save. An amount
+  // typed in Output and not entered yet is not saved either: the message waits until staff enter it or press Escape.
+  await scenarioStep("anAmountStillTypedIsNotCalledSaved", () => inBrowser(async (page) => {
+    await ownQuoteReadyToConfirm(page);
+    const out = result.stillTyped = {};
     await setLogo(page, "new-logo", 99);
     await openTab(page, "basis");
     await run.confirm(page);
@@ -1615,6 +1656,61 @@ try {
     out.afterEscape = await wordsSeen(page);
     check("anAmountStillTypedIsNotCalledSaved", out.reading && same(out.whileTyping, []) && same(out.afterEscape, ["files"]), out);
   }));
+
+  // Confirm sends the quote with its prices, and the read of the files ends while it is on its way. Refused for a stated
+  // reason, staff read that reason and not that the rest is saved; without an answer the page cannot tell, and says so
+  // from then on. The files message comes only once the server has the rest.
+  const OLD_PRICE_REFUSED = { status: 409, contentType: "application/json", body: JSON.stringify({ status: "conflict",
+    selections: [{ source_basis_line_id: line.id, status: "refused", reason: "not_in_catalogue" }] }) };
+  for (const [name, answered, reason] of [["aRefusedConfirmIsNotCalledSaved", OVER_A_LIMIT, LIMIT_WORDS],
+    ["aRefusedOldPriceIsNotCalledSaved", OLD_PRICE_REFUSED, "The old price could not be restored for"], ["aConfirmWithoutAnAnswerIsNotCalledSaved", null, ""]]) {
+    await scenarioStep(name, () => inBrowser(async (page) => {
+      const own = await ownQuoteReadyToConfirm(page);
+      const out = result[name] = {};
+      await setLogo(page, "new-logo", 99);
+      await openTab(page, "basis");
+      // A line X'd and ticked again asks for its price at Confirm.
+      for (const tag of ["Exclude", "Include"]) {
+        await (await run.basisControl(page, line.id, `.basis-line-tag-button[data-basis-tag="${tag}"]`)).click();
+        await idle(page);
+      }
+      await watchWords(page);
+      let answer = null;
+      await page.route("**/api/quote-sessions/pricing-selections", async (route) => {
+        if (answer) return route.fallback();
+        await new Promise((resolve) => { answer = resolve; });
+        return answered ? route.fulfill(answered) : route.abort();
+      });
+      await run.confirm(page);
+      const asked = Date.now();
+      while (!answer && Date.now() - asked < 30000) await page.waitForTimeout(50);
+      if (!answer) throw new Error("Confirm did not ask for the prices");
+      out.reading = await page.evaluate(() => Boolean(draftFileContents.reading));
+      await page.waitForFunction(() => !draftFileContents.reading, null, { timeout: 30000 });
+      answer();
+      await idle(page);
+      await page.waitForTimeout(600);
+      const quoteWords = async () => (await wordsSeen(page)).filter((words) => !words.startsWith("Preparing Output"));
+      out.step = await page.evaluate(() => (stepMessagePopup.isOpen() ? stepMessagePopup.popup.textContent.replace(/\s+/g, " ").trim() : ""));
+      out.confirm = await quoteWords();
+      await closeBox(page);
+      if (answered) {
+        await stepTab(page, "customer");
+        await page.locator("#projectTitleEditor").fill("Synthetic words after a Confirm");
+        await idle(page);
+        await page.waitForTimeout(400);
+        out.title = (await serverQuote(page, own.id)).customer_summary.project_name;
+      } else {
+        await page.locator("#backToDashboardButton").click();
+        await page.waitForFunction(() => !appIsBusy() && !elements.excelGeneratingModal.hidden, null, { timeout: 40000 });
+      }
+      out.afterwards = await quoteWords();
+      const cannotTell = (words) => words.startsWith("Quote not saved: The server did not answer, so this page cannot tell whether your last change was saved.");
+      check(name, out.reading && (answered
+        ? out.step.includes(reason) && !out.confirm.length && out.afterwards.join() === "files" && out.title === "Synthetic words after a Confirm"
+        : out.confirm.length === 1 && out.afterwards.length === 2 && out.afterwards.every(cannotTell)), out);
+    }));
+  }
 
   stepGroup = "logout";
   // Logout is one more way off the quote (#209 row 11): a file change the server lacks is saved first, or asked about.

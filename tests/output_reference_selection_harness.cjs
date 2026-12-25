@@ -65,7 +65,7 @@ async function run(test = {}) {
     syncControlStates:()=>{},renderPricingMatches:()=>{},renderMatchSummary:()=>{},
     renderOutputValidationMessages:value=>{if(value.length) messages.push(value);},
     queueQuoteSessionDraftStateSave:()=>calls.push('save'),resumeBlockedOutputDraftSave:()=>{},
-    saveSessionState:()=>{},
+    saveSessionState:()=>{}, refusedQuoteSave:{hold(){}},
     quoteSessionDraftComparisonKey:JSON.stringify,
     rememberConfirmedQuoteSessionDraft:(id,key)=>checkpoints.push({id,key}),
     // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.

@@ -9,9 +9,13 @@ CHECKS = (
     'quotesAreSavedWithTheirFiles',
     'aRefusedSaveIsNotCalledSaved',
     'aSaveOnItsWayIsNotCalledSaved',
+    'aStatedReasonIsKeptBesideHeldBackFiles',
     'whatBackSaysWaitsForARefusedSave',
     'aHeldBackLogoIsSaidWhenStaffOnlyTick',
     'anAmountStillTypedIsNotCalledSaved',
+    'aRefusedConfirmIsNotCalledSaved',
+    'aRefusedOldPriceIsNotCalledSaved',
+    'aConfirmWithoutAnAnswerIsNotCalledSaved',
 )
 
 

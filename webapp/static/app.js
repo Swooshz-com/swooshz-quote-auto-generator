@@ -17939,12 +17939,16 @@ async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices =
 
 // What the answer to a request that saves the quote with its prices says about the quote, held since it was sent
 // (requireQuoteDraftReopen). Refused before anything was saved: the draft is still the one the server holds, so staff go
-// on with it, and the refusal keeps its own words. No answer, a server failure or one the page cannot read: saved or not.
+// on with it, and the refusal keeps its own words; the next save sends the whole quote, and until the server takes one
+// nothing says that the rest is saved. No answer, a server failure or one the page cannot read: saved or not.
 function settlePricingSelection(result, expectedVersion) {
   const { status, data } = result;
   const refused = !result.ok && (data?.basis_undecided === true || (status >= 400 && status < 500 && status !== 409 && data?.status !== "conflict")
     || Boolean(serverQuoteCommercialReviewFromResponse(data)) || data?.reason_code === "exchange_rate_invalid");
-  if (refused) state.pricingDraftVersion = expectedVersion;
+  if (refused) {
+    state.pricingDraftVersion = expectedVersion;
+    refusedQuoteSave.hold({});
+  }
   state.quoteSaveUnanswered = refused ? "" : data?.fetch_failed ? "CONNECTION_LOST" : result.ok || status >= 500 ? "INTERNAL_ERROR" : "";
   return refused;
 }
@@ -18044,6 +18048,7 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
             // Refused before anything was saved: the draft is still the one on the server, so staff
             // go on editing it. The refused lines stay ticked without a price for Output to ask for.
             state.pricingDraftVersion = expectedVersion;
+            refusedQuoteSave.hold({});
             const ids = new Set(refused.map((entry) => entry.source_basis_line_id));
             state.lineItems = state.lineItems.map((row) => (ids.has(row.source_basis_line_id) ? withoutReincludedSelection(row) : row));
             // An older Output may still hold the line: the price the server refused is not one to put back or ask for.
