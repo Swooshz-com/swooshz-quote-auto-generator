@@ -34,7 +34,7 @@ const open = new Function("pageFiles", "sent", `
   const currentQuoteSessionDraftState = () => ({ quoteDetails: { clientName: "Synthetic Customer" } });
   const sessionFileRecordsFromDraft = () => pageFiles;
   const commitActiveOutputEditor = () => "", quoteSessionDraftStateCanSave = () => true, saveSessionState = () => {};
-  const ensureClientQuoteSessionId = () => state.quoteSessionId;
+  const ensureClientQuoteSessionId = () => state.quoteSessionId, refusedQuoteSave = { say() {} };
   const saveCurrentQuoteSession = async (options) => {
     sent.push(options.includeDraftFiles ? options.draftFiles.map((file) => file.name) : "no file list");
     return { session_id: state.quoteSessionId };

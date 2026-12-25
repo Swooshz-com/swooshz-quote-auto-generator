@@ -32,7 +32,7 @@ function noop() {}
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
 const quoteSaveConflict={held(){return false;},report(){return false;},offerChoices(){return false;}};
 // A refused save (#209 row 30) is covered by the rendered saved-changes test.
-const refusedQuoteSave={waitMs(){return 0;},joined(options){return options;}};
+const refusedQuoteSave={hold(){},waitMs(){return 0;},joined(options){return options;},say(){}};
 const QuoteSavePace = eval("(" + source.match(/^class QuoteSavePace \{[^]*?^\}/m)[0] + ")");
 const markOutputRowsDirty=noop,renderOutputValidationMessages=noop,renderPricingMatches=noop,renderMatchSummary=noop,syncControlStates=noop,keepQuoteChange=noop,queueQuoteSessionDraftStateSave=noop,updateQuoteBasisCard=noop,setDownloadFiles=noop;
 const resetOutputSortModeToPricingReference=noop,updateDashboardSummary=noop,ensureDashboardCustomDateDefaults=noop,syncDashboardCustomDateRangeControls=noop,renderDashboardPageControls=noop,pruneDashboardSelection=noop;

@@ -33,6 +33,7 @@ const given = {
   buildSessionSnapshot: "() => ({ ...state })",
   currentGenerationContext: "() => ({ session_id: state.quoteSessionId, run_id: '' })",
   elements: "{}",
+  refusedQuoteSave: "{ hold() {} }",
 };
 Object.entries(given).forEach(([name, body]) => vm.runInContext(`var ${name} = ${body};`, page));
 vm.runInContext("var state = {}, dialogs = [], DEFAULT_TAX_RATE = 0.09;", page);
