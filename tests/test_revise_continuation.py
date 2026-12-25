@@ -264,6 +264,15 @@ class ReviseContinuationBrowserTest(unittest.TestCase):
         # Every message is sent exactly once: 23 before the reload rows, 28 more with them (#430 L1).
         self.assertEqual(json.loads(completed.stdout), {"ok": True, "sends": 51})
 
+    def test_a_change_is_held_on_a_long_quote_and_on_one_full_of_price_choices(self):
+        completed = subprocess.run([require_node(self), "tests/revise_continuation_browser_harness.cjs", "long-quotes"],
+                                   cwd=str(ROOT), text=True, capture_output=True, check=False)
+        self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
+        blue = "Synthetic panel in blue"
+        self.assertEqual(json.loads(completed.stdout), [
+            {"messages": 1, "notice": None, "held": blue, "kept": blue, "lines": lines, "canApply": True} for lines in (1000, 80)]
+            + [{"messages": 0, "said": f"{webapp.QUOTE_TOO_LONG_MESSAGE} Code: NEEDS_INPUT."}])
+
     def test_browser_shows_the_server_refusal_text(self):
         source = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
         match = re.search(r'const BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE = "([^"]+)";', source)

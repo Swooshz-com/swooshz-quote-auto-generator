@@ -75,6 +75,18 @@ def basis_of(count, words=0):
         {"id": row_id, "tag": "Include", "text": "Panel" + " wording" * words, "quantity": 1, "unit": "nos"} for row_id in row_ids(count)]}]
 
 
+CHOICES = 40  # possible matches kept on each line of a quote made for its choices
+
+
+def basis_with_choices(count, choices=CHOICES, words=0):
+    """A Quote Basis of this many lines still to price, each with this many possible matches of this much wording."""
+    possible = [{"pricing_keyword": f"synthetic-stool-{number}", "description": f"nos. stool {number}" + " wording" * words, "section": "Floors",
+                 "unit": "nos", "score": 56, "reference_section": "Floors"} for number in range(choices)]
+    return [{"id": "floors", "title": "Floors", "lines": [
+        {"id": row_id, "tag": "Custom", "custom_pricing": True, "text": f"Synthetic stool {row_id}", "quantity": 1, "unit": "nos",
+         "possible_pricing_matches": copy.deepcopy(possible)} for row_id in row_ids(count)]}]
+
+
 def most_that_fits(highest, sections):
     """The largest number whose Quote Basis is not too large to save."""
     return bisect.bisect_left(range(highest), True, key=lambda size: webapp.quote_basis_is_too_large({"quote_basis_sections": sections(size)})) - 1
@@ -150,6 +162,24 @@ class SavedRowsTest(FixtureCase):
         self.assertEqual(status, 200, second)
         lengths = saved_lists(backend.metadata("quote-long")["draft_state"])
         self.assertEqual(lengths, dict.fromkeys(lengths, ROWS))
+
+    @on_each_storage
+    def test_possible_matches_do_not_count_as_lines_and_have_a_limit_of_their_own(self, backend):
+        payload = self.quote(backend, "quote-choices", 3)
+        draft = payload["draft_state"]
+        draft["quoteBasisSections"] = basis_with_choices(250)  # a quote of 80 such lines was refused after a paid analysis
+        draft["originalAnalysisSnapshot"]["quote_basis_sections"] = basis_with_choices(250)
+        status, saved = self.save(backend, payload)
+        self.assertEqual(status, 200, saved)
+        status, opened = backend.call("GET", f"{SAVE}/quote-choices")
+        self.assertEqual(status, 200, opened)
+        lines = opened["quote_session"]["draft_state"]["quoteBasisSections"][0]["lines"]
+        self.assertEqual([(line["id"], len(line["possible_pricing_matches"])) for line in lines], [(row_id, CHOICES) for row_id in row_ids(250)])
+        before = backend.raw("quote-choices")
+        draft["quoteBasisSections"] = basis_with_choices(400)
+        status, answer = self.save(backend, payload, saved["quote_session"]["draft_version"])
+        self.assertEqual((status, answer.get("errors"), answer.get("limit_message")), (413, [TOO_LONG], TOO_LONG))
+        self.assertEqual(backend.raw("quote-choices"), before, "a refused save changed the quote")
 
     def too_long(self, backend, session_id, words=30):
         """A long quote whose Quote Basis lines fit the 1 MiB of text one can hold, but not with their copy as text."""
@@ -235,13 +265,58 @@ class SavedRowsTest(FixtureCase):
             self.assertNotEqual(first["commercial_state_digest"], second["commercial_state_digest"])
 
 
+class CheckedQuoteBasesTest(unittest.TestCase):
+    def test_a_run_or_request_gets_the_answer_of_each_check_and_every_refusal_again(self):
+        sections = basis_with_choices(2, choices=2)
+        payload = {"quote_basis_sections": sections, "quote_basis": webapp.quote_basis_from_sections(sections)}
+
+        def quantity(value):
+            held = copy.deepcopy(payload)
+            held["quote_basis_sections"][0]["lines"][0]["quantity"] = value
+            return held
+
+        def secret():
+            held = quantity(1)
+            held["quote_basis_sections"][0]["lines"][0]["api-token"] = "synthetic-value"
+            return held
+
+        asked = [payload, copy.deepcopy(payload), quantity(2), quantity(2.5), quantity(True), quantity("2"), quantity(None), secret(), secret(), payload,
+                 {"quote_basis": payload["quote_basis"]}, {}, None, {"quote_basis_sections": (1, 2)}, {"quote_basis_sections": [{"title": object()}]}]
+
+        def answers():
+            found = []
+            for each in asked:
+                try:
+                    found.append(webapp.canonical_quote_basis_sections(each))
+                    kept = copy.deepcopy(found[-1])
+                    found[-1].append("changed by its caller")
+                    found[-1] = kept
+                except ValueError as error:
+                    found.append(str(error))
+            return repr(found)  # tells 2, 2.0 and True apart
+
+        alone = answers()
+        self.assertEqual(alone.count("unsafe metadata"), 2)
+        with mock.patch.object(webapp, "check_quote_basis_sections", side_effect=webapp.check_quote_basis_sections) as check:
+            with webapp.CheckedQuoteBases.scope():
+                self.assertEqual(answers(), alone)
+                self.assertEqual(check.call_count, len(asked) - 2)  # the copy of the first and the first again
+            webapp.canonical_quote_basis_sections(payload)
+            self.assertEqual(check.call_count, len(asked) - 1)  # nothing is kept after it
+
+
 class PageSizeCheckTest(unittest.TestCase):
     def test_the_page_refuses_what_the_server_refuses_in_the_same_words(self):
         """The page does not send a quote it finds too long, so its count and its words are the server's."""
-        most_lines = most_that_fits(webapp.AUTHORITATIVE_BASIS_MAX_ARRAY_ELEMENTS, basis_of)
-        most_words = most_that_fits(webapp.AUTHORITATIVE_BASIS_MAX_STRING_BYTES // 800, lambda words: basis_of(100, words))
-        quotes = [basis_of(most_lines), basis_of(most_lines + 1), basis_of(100, most_words), basis_of(100, most_words + 1)]
-        self.assertEqual([webapp.quote_basis_is_too_large({"quote_basis_sections": quote}) for quote in quotes], [False, True, False, True])
+        limits = [(webapp.AUTHORITATIVE_BASIS_MAX_ARRAY_ELEMENTS, basis_of),
+                  (webapp.AUTHORITATIVE_BASIS_MAX_STRING_BYTES // 800, lambda words: basis_of(100, words)),
+                  # The possible matches kept on lines: how many, and how much they say.
+                  (1000, basis_with_choices), (400, lambda words: basis_with_choices(50, words=words))]
+        most = [most_that_fits(highest, sections) for highest, sections in limits]
+        quotes = [sections(size + more) for size, (_, sections) in zip(most, limits) for more in (0, 1)]
+        self.assertEqual([webapp.quote_basis_is_too_large({"quote_basis_sections": quote}) for quote in quotes], [False, True] * len(limits))
+        # A possible match does not count towards the limit for the lines themselves (#445).
+        self.assertGreaterEqual(most[2], 250)
         script = known_details.PAGE_APPLY_SCRIPT.split("// The Known details Apply family")[0] + """
 eval(withDependencies(["quoteBasisIsTooLong", "canonicalQuoteBasisSections", "QUOTE_TOO_LONG_MESSAGE"], ["QuoteBasisTooLarge", "state", "elements", "source"]));
 var QuoteBasisTooLarge = eval("(" + /\\nclass QuoteBasisTooLarge [^\\n]+/.exec(source)[0].trim() + ")");
@@ -251,7 +326,62 @@ process.stdout.write(JSON.stringify([QUOTE_TOO_LONG_MESSAGE, quotes.map((quote) 
         done = subprocess.run([existing.require_node(self), "-e", script], cwd=existing.ROOT, input=json.dumps(quotes),
                               text=True, encoding="utf-8", capture_output=True, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(json.loads(done.stdout), [TOO_LONG, [False, True, False, True]])
+        self.assertEqual(json.loads(done.stdout), [TOO_LONG, [False, True] * len(limits)])
+
+    def test_the_biggest_quotes_the_page_accepts_can_be_confirmed(self):
+        """Confirm sends a quote's lines, rows and price choices more than once. The page's own request for the biggest
+        quotes of each shape, with every row on Output and in the last Confirm, is one the server takes."""
+        priced = {"tag": "Include", "custom_pricing": False}
+        plain = "steel frame with a matt finish "
+        inches = 'frame 6" x 4" x 2" '
+        shapes = {
+            # name: fields of each line, characters a line, how many lines keep choices, characters a choice, wording
+            "many short lines": ({}, 40, 0, 0, plain), "priced lines": (priced, 180, 0, 0, inches), "long lines": ({}, 1430, 0, 0, inches),
+            "long lines with choices": ({}, 1430, None, 200, inches), "short lines with choices": ({}, 60, None, 30, plain),
+            "priced lines, some with choices": (priced, 400, 300, 60, inches),
+        }
+        quotes = []
+        for fields, characters, with_choices, choice_characters, words in shapes.values():
+            def sections(count, fields=fields, characters=characters, kept=with_choices, said=choice_characters, words=words):
+                basis = basis_with_choices(count, choices=0)
+                possible = basis_with_choices(1, CHOICES if kept != 0 else 0)[0]["lines"][0]["possible_pricing_matches"]
+                possible = [{**match, "description": (match["description"] + " " + words * said)[:said].strip()} for match in possible]
+                for number, line in enumerate(basis[0]["lines"]):
+                    line["text"] = (line["text"] + " " + words * characters)[:characters].strip()
+                    if fields:
+                        line.update(fields, pricing_keyword=f"synthetic-item-{number}", catalog_description=line["text"], pricing_reference_description=line["text"])
+                    if possible and (kept is None or number < kept):
+                        line["possible_pricing_matches"] = possible
+                    else:
+                        line.pop("possible_pricing_matches")
+                # A section's text is one string with a limit of its own.
+                lines, parts = basis[0]["lines"], count * characters // 200000 + 1
+                return [{"id": f"floors-{part}", "title": f"Floors {part}", "lines": lines[part::parts]} for part in range(parts)]
+            quotes.append(sections(most_that_fits(3000, sections)))
+        done = subprocess.run([existing.require_node(self), "tests/confirm_rows_harness.cjs"], cwd=existing.ROOT, capture_output=True, text=True,
+                              encoding="utf-8", check=False, input=json.dumps({"reference": {"id": "synthetic", "source": "company", "items": []}, "biggest": quotes}))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        sent = dict(zip(shapes, json.loads(done.stdout)["biggest"]))
+        for name, (size, lines, rows, card) in sent.items():
+            with self.subTest(quote=name):
+                self.assertEqual(rows, [lines] * 3, "every line is a row of the quote, of Output and of the last Confirm")
+                self.assertEqual(card, [lines] * 2, "the waiting size card is in the request, with every line and row")
+                self.assertLess(size, webapp.MAX_REQUEST_BYTES)
+        # The test is of quotes near the limit, not of small ones.
+        self.assertGreater(max(size for size, *_ in sent.values()), webapp.MAX_REQUEST_BYTES // 2)
+
+    def test_staff_are_told_when_a_quote_too_long_to_save_would_not_survive_a_refresh(self):
+        """The page's own save to the browser, with and without room in it, and the words it then shows."""
+        script = known_details.PAGE_APPLY_SCRIPT.split("// The Known details Apply family")[0] + PAGE_ROOM_SCRIPT
+        most = most_that_fits(webapp.AUTHORITATIVE_BASIS_MAX_ARRAY_ELEMENTS, basis_of)
+        cases = [[basis_of(size), room] for size in (most, most + 1) for room in (True, False)]
+        done = subprocess.run([existing.require_node(self), "-e", script], cwd=existing.ROOT, input=json.dumps(cases),
+                              text=True, encoding="utf-8", capture_output=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        said = f"Quote could not be saved. {TOO_LONG}"
+        lost = " It is also too long for this browser to keep: refreshing or closing this page loses it."
+        # The server has the quote that fits, so a full browser loses nothing of it.
+        self.assertEqual(json.loads(done.stdout), [[], [], [f"{said} Code: NEEDS_INPUT."], [f"{said}{lost} Code: NEEDS_INPUT."]])
 
 
 class PricedRowsTest(FixtureCase):
@@ -353,6 +483,30 @@ class PricedRowsTest(FixtureCase):
             self.assertEqual(list(webapp.copied_pricing_offers(copied)), [token])
 
 
+PAGE_ROOM_SCRIPT = r"""
+const [cases, dialogs] = [JSON.parse(fs.readFileSync(0, "utf8")), []];
+let room = true;
+eval(withDependencies(["saveSessionState", "canonicalQuoteBasisSections"], ["QuoteBasisTooLarge", "state", "elements", "source", "quoteSaveConflict", "QuoteSaveConflict",
+  "commitActiveOutputEditor", "currentBrowserRecoveryScope", "browserTabRecovery", "tabRecordKey", "buildRecoverySnapshot", "sessionFileRecordsFromDraft",
+  "acknowledgePricingReviewInDraft", "saveWorkspaceViewState", "persistSessionFiles", "window", "quoteDraftShouldPersistToDashboard"]));
+eval(withDependencies(["QUOTE_TOO_LONG_ANSWER", "quoteSessionDraftSynchronizationFailureMessage", "quoteSessionSaveFailureFrom", "quoteBasisIsTooLong"],
+  ["QuoteBasisTooLarge", "state", "elements", "source", "quoteSaveConflict", "canonicalQuoteBasisSections", "showQuoteNotSavedModal"]));
+var QuoteBasisTooLarge = eval("(" + /\nclass QuoteBasisTooLarge [^\n]+/.exec(source)[0].trim() + ")");
+var QuoteSaveConflict = eval("(" + /\nclass QuoteSaveConflict \{[^]*?\n\}/.exec(source)[0].trim() + ")");
+var commitActiveOutputEditor = () => "idle", currentBrowserRecoveryScope = () => "synthetic", browserTabRecovery = { touch() {} }, tabRecordKey = (key) => key;
+var buildRecoverySnapshot = () => ({}), sessionFileRecordsFromDraft = () => [], acknowledgePricingReviewInDraft = () => {}, saveWorkspaceViewState = () => {};
+var persistSessionFiles = async () => {}, showQuoteNotSavedModal = (message) => dialogs.at(-1).push(message);
+var window = { localStorage: { setItem() { if (!room) throw new Error("the browser is full"); } } };
+var state = { activeAppView: "quote", quoteSessionId: "quote-synthetic", pricingDraftVersion: "", quoteBasisSections: [] }, elements = {};
+for (const [sections, hasRoom] of cases) {
+  room = hasRoom; dialogs.push([]); state.quoteBasisSections = sections;
+  var quoteSaveConflict = new QuoteSaveConflict({});
+  saveSessionState(); saveSessionState(); // Said once, not at every save.
+}
+process.stdout.write(JSON.stringify(dialogs));
+"""
+
+
 class LongQuoteFilesTest(FixtureCase):
     """The customer's files of a long quote, made by the real generator from the reopened quote and its copy."""
 
@@ -416,8 +570,12 @@ class LongQuoteFilesTest(FixtureCase):
 
     def workbook(self, name):
         words = lambda number: f"Synthetic carpet tile flooring across the full booth footprint, part {number}"  # noqa: E731
-        result = self.generate(self.saved_and_reopened(self.request(name, words)))
+        request = self.saved_and_reopened(self.request(name, words))
+        # A run asks for the same Quote Basis over 100 times and checks it a few times only: each check of a long one takes long.
+        with mock.patch.object(webapp, "check_quote_basis_sections", side_effect=webapp.check_quote_basis_sections) as check:
+            result = self.generate(request)
         self.assertEqual(result["status"], "completed", result)
+        self.assertLessEqual(check.call_count, 12)
         return Path(result["output_dir"]) / "quotation.xlsx"
 
     def test_the_excel_of_a_reopened_quote_has_every_row_and_the_right_totals(self):
@@ -438,6 +596,39 @@ class LongQuoteFilesTest(FixtureCase):
         record = json.loads(body)
         self.assertEqual(ids(record["output_rows"]), row_ids(ROWS))
         self.assertEqual([line["id"] for line in record["approved_basis"][0]["lines"]], row_ids(ROWS))
+
+    def evidence(self, session_id):
+        with webapp.app_storage_for_auth_session(self.owner).connection() as connection:
+            return {kind: body for kind, body in connection.execute(
+                "select e.evidence_type, e.evidence_json from sqag_generation_evidence e join sqag_generation_runs r on r.run_id = e.run_id "
+                "where r.quote_session_id = ?", (session_id,))}
+
+    def test_an_excel_that_is_not_made_keeps_a_short_record_until_its_rows_are_accepted(self):
+        words = lambda number: f"Synthetic carpet tile flooring, part {number}"  # noqa: E731
+        request = self.saved_and_reopened(self.request("quote-long-refused", words))
+        refused = {**copy.deepcopy(request), "expected_draft_version": "a" * 64}
+        for number in (3, 700):
+            refused["line_items"][number - 1]["quantity"] = 0
+        told = self.generate(refused)
+        self.assertEqual((told["status"], told["errors"]), ("blocked", [f"Line item {number} needs a positive quantity and a unit." for number in (3, 700)]))
+        kept = self.evidence("quote-long-refused")
+        self.assertLess(sum(map(len, kept.values())), 4096, {kind: len(body) for kind, body in kept.items()})
+        self.assertNotIn("Synthetic carpet tile", "".join(kept.values()))
+        # Counts and sizes still say what was asked for.
+        asked, why = json.loads(kept["request_manifest"]), json.loads(kept["result_summary"])
+        self.assertEqual(asked["request_evidence"]["output_row_count"], ROWS)
+        # Why it was refused, and which rows of which saved quote it was about.
+        self.assertEqual((why["error_code"], why["refused_rows"], why["refused_row_count"]), (told["error_code"], [3, 700], 2))
+        self.assertEqual(asked["expected_draft_version"], "a" * 64)
+        fingerprint = webapp.minimal_forensic_request_summary(refused)["output_rows_sha256"]
+        self.assertEqual(asked["output_rows_sha256"], fingerprint)
+        self.assertNotEqual(webapp.minimal_forensic_request_summary(request)["output_rows_sha256"], fingerprint)
+        # A run whose rows the checks accepted and whose Excel then failed keeps those rows, to find out why.
+        with mock.patch.object(webapp.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "synthetic failure")):
+            self.assertNotEqual(self.generate(request)["status"], "completed")
+        kept = self.evidence("quote-long-refused")
+        self.assertLess(len(kept["request_manifest"]), 4096)
+        self.assertEqual(ids(json.loads(kept["request_rows"])["output_rows"]), row_ids(ROWS))
 
     @NEEDS_LIBREOFFICE
     def test_the_pdf_has_every_row_and_the_right_total(self):

@@ -191,7 +191,7 @@ class SavedSizeCardTest(unittest.TestCase):
             for number in range(700):
                 line = {"id": f"long-{number}", "quantity": 1, "unit": "nos", "text": f"Synthetic long line {number}"}
                 draft["quote_basis_sections"][0]["lines"].append({**line, "tag": "Confirm", "confidence_pct": 60, "possible_pricing_matches": [
-                    {**match, "pricing_keyword": f"synthetic-item-{item}", "description": f"Synthetic item number {item}"} for item in range(6)]})
+                    {**match, "pricing_keyword": f"synthetic-item-{item}", "description": f"Synthetic item number {item}"} for item in range(24)]})
                 draft["line_items"].append({"source_basis_line_id": line["id"], "section": "Flooring", "description": line["text"], "quantity": 1, "unit": "nos"})
             draft["quote_basis"] = webapp.quote_basis_from_sections(draft["quote_basis_sections"])
 
