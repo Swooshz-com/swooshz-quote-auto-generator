@@ -131,7 +131,8 @@ export async function verifyOwnerUatChecks(page, sessionId, outputDir) {
   assert.equal(currencyGuard.select,'AUD');assert.equal(currencyGuard.custom,'AUD');assert.equal(currencyGuard.amount,'2.00');
   assert.equal(currencyGuard.before,currencyGuard.after);
   // R04: consume the exact C17 producer's immutable untagged manual authority in
-  // the browser under its original reference context, then restore the carrier.
+  // the browser under its original reference context, then restore the carrier. It is in its reference's own currency, so
+  // the 2 in the box does not count (#260).
   const legacy=await page.evaluate(payload=>{
     const prior={id:state.pricingReferenceId,source:state.pricingReferenceSource,references:state.pricingReferences,currency:collectQuoteCurrency(),fx:elements.quoteExchangeRate.value};
     try {
@@ -142,7 +143,7 @@ export async function verifyOwnerUatChecks(page, sessionId, outputDir) {
       return {mode:outputPriceDenomination(row),tag:row.pricing_authority.price_currency,price:outputPriceAuthority(row)?.price,amount:outputCellDisplayValue(row,'amount')};
     } finally {state.pricingReferenceId=prior.id;state.pricingReferenceSource=prior.source;state.pricingReferences=prior.references;setQuoteCurrencyControls(prior.currency);elements.quoteExchangeRate.value=prior.fx;}
   },predecessor);
-  assert.equal(legacy.mode,'reference');assert.equal(legacy.tag,undefined);assert.equal(legacy.price,1);assert.equal(legacy.amount,'4.00');
+  assert.equal(legacy.mode,'reference');assert.equal(legacy.tag,undefined);assert.equal(legacy.price,1);assert.equal(legacy.amount,'2.00');
   // R08 uses actual production math, line first; 0.1 x 1.15 is exactly half a cent and rounds up.
   const math=await page.evaluate(()=>({line:quoteAmountValue(roundCommercialCents(3,1.01),1.37),unit:quoteAmountValue(1.01,1.37),edge:roundCommercialCents(.1,1.15)}));
   assert.deepEqual(math,{line:4.15,unit:1.38,edge:.12});
@@ -527,7 +528,7 @@ async function verifyCatalogueBaselineDisplay(page,index,fixture,outputDir) {
         assert.equal(await reference.getAttribute('tabindex'),null);
         assert.match(await reference.ariaSnapshot(),/Catalogue reference \(read-only\)/);
         if(!['missing-digest','missing-reference','changed-source','missing-currency'].includes(name)) {
-          assert.equal(await tr.locator('.output-fx-cell').innerText(),'Not used\nRate: 3');
+          assert.equal(await tr.locator('.output-fx-cell').innerText(),'Not used\nRate: '+(name==='same-currency'?1:3));
           assert.equal(await tr.locator('[data-output-edit-field="unit_price_override"]').count(),1);
         }
         await reference.locator('.output-cell-text').click();assert.equal(await page.locator('[data-output-editor-field]').count(),0);

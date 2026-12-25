@@ -734,7 +734,7 @@ const scenarios = {
   // card, the price columns and the Excel agree, and no other currency is left beside them. Opening Output saves nothing.
   // The price staff typed stays as it is through all of it (#209).
   "commercials-on-output": {
-    seconds: 34, // 30 at the slowest of its first four CI runs, with room for a slow one
+    seconds: 40, // 38 in its first CI run with the steps of #260, with room for a slow one
     draft: cannedDraft([carpet(36)]),
     async steps(flow) {
       const quote = (rate, tax, total) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", "25.00", "900.00"], MANAGEMENT, WASTE],
@@ -755,15 +755,19 @@ const scenarios = {
       await flow.run.tickOpenLines(flow.page);
       await flow.confirmPricing();
 
-      // Another currency at a rate typed on Customer, and back: prices, amounts and totals change together.
-      const inCurrency = (currency, rate) => onCustomer(async () => {
-        await flow.page.locator("#quoteCurrency").selectOption(currency);
-        await type("#quoteExchangeRate", rate);
-      });
+      // Another currency at a rate typed on Customer, and back: prices, amounts and totals change together. Back in the
+      // currency of its pricing reference the rate is 1 without staff typing it, in the files too, and the rate typed for
+      // the other currency is there again when they choose that one again (#260).
+      const inCurrency = (currency) => onCustomer(() => flow.page.locator("#quoteCurrency").selectOption(currency));
       const priced = (price, subtotal, total, currency) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", price, subtotal], MANAGEMENT, WASTE], subtotal, total, currency });
-      await inCurrency("AUD", "3");
+      await inCurrency("AUD");
+      await onCustomer(() => type("#quoteExchangeRate", "3"));
       await flow.checkOutput(priced("43.20", "1,555.20", "1,695.17", "AUD"));
-      await inCurrency("SGD", "1");
+      await inCurrency("SGD");
+      await flow.checkQuote({ ...priced("14.40", "518.40", "565.06", "SGD"), tax: "46.66", details: DETAILS, pages: 2 });
+      await inCurrency("AUD");
+      await flow.checkOutput(priced("43.20", "1,555.20", "1,695.17", "AUD"));
+      await inCurrency("SGD");
       await flow.checkOutput(priced("14.40", "518.40", "565.06", "SGD"));
 
       await flow.typePrice("sqm synthetic carpet tile", "25");
@@ -811,7 +815,7 @@ const scenarios = {
   // a refresh. Nothing else happens: its totals, its Excel and its saved state stay as they are. A tax staff typed, the same
   // tax, and another user's quote opened for reading say nothing (#209).
   "opened-after-tax-change": {
-    seconds: 39, // 27 at the slowest of its first four CI runs, 9 for the read that gets no answer, and room for a slow one
+    seconds: 42, // 31 in its first CI run with the steps of #260, 9 for the read that gets no answer (#209), and room for a slow one
     draft: cannedDraft([carpet(36)]),
     async steps(flow) {
       const quote = (rate, tax, total) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", "14.40", "518.40"], MANAGEMENT, WASTE],
@@ -882,6 +886,40 @@ const scenarios = {
       assert(await flow.page.evaluate(() => state.quoteViewOnly), "another user's quote is not opened for reading");
       await flow.toDashboard();
       await operator.page.context().close();
+
+      // The first quote as a page from before #260 saved it: staff typed 1.35 in the currency of its own reference, so its
+      // carpet, still at its catalogue price, was 518.40 x 1.35 = 699.84. It opens at a rate of 1, says so beside the tax
+      // and saves nothing; its files are then made at 1.
+      await flow.page.route("**/api/quote-sessions", (route) => {
+        const body = route.request().method() === "POST" ? route.request().postDataJSON() : null;
+        const draft = body?.draft_state;
+        if (!draft) return route.fallback();
+        draft.quoteDetails.exchange_rate = 1.35;
+        Object.assign(draft.quoteCommercialTouched, { quoteCurrency: true, quoteExchangeRate: true });
+        for (const row of draft.outputRows) if (row.approved_quote_amount === 518.4) row.approved_quote_amount = 699.84;
+        Object.assign(body.commercials, { exchange_rate: 1.35, subtotal: 699.84, tax_amount: 62.99, grand_total: 762.83 });
+        return route.fallback({ postData: JSON.stringify(body) });
+      });
+      await open(flow, ownId);
+      await flow.run.openPanel(flow.page, "customer");
+      await flow.page.locator("#projectNumberEditor").fill("SQ-E2E-EARLIER");
+      await flow.page.locator("#projectNumberEditor").press("Tab");
+      await flow.page.locator("#sideNextButton").click();
+      await flow.page.waitForFunction(() => state.activeSidePanel !== "customer" && !appIsBusy(), null, { timeout: 60000 });
+      await flow.toDashboard();
+      const { body } = await flow.run.api(flow.page, "GET", `/api/quote-sessions/${ownId}`);
+      const { quoteDetails, quoteCommercialTouched, outputRows } = body.quote_session.draft_state;
+      same([quoteDetails.currency, quoteDetails.exchange_rate, quoteCommercialTouched.quoteExchangeRate, outputRows[0].pricing_authority.variant, outputRows[0].approved_quote_amount],
+        ["SGD", 1.35, true, "catalog", 699.84], "the quote is not saved as the earlier page saved it");
+      await flow.openBrowser();
+      const openSaves = await flow.savesOf(async () => {
+        const words = await open(flow, ownId);
+        assert(words.includes("This quote is in SGD, the currency of its pricing reference, so its exchange rate is 1. It was saved with 1.35.") && words.includes(NOW_8),
+          "a quote saved at another rate in its reference's currency does not say so", words);
+      });
+      same(openSaves, [], "opening the quote saved it");
+      await flow.run.openPanel(flow.page, "output");
+      await flow.checkQuote({ ...finished, details: { ...DETAILS, projectNumber: "SQ-E2E-EARLIER" } });
     },
   },
 

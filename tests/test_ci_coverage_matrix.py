@@ -823,6 +823,20 @@ class CoverageMatrixTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn('SQAG_TEST_POSTGRES_HOST', result.stderr)
 
+    def test_quote_flow_legs_are_evened_out_by_whole_scenarios(self):
+        """Longest first alone gives 7 and 5 s where 6 and 6 is possible: a leg then passes its limit with room in the other."""
+        module = json.dumps((ROOT / 'scripts/lib/scenario-legs.mjs').as_uri())
+        for seconds, of, first, expected in (({'a': 3, 'b': 3, 'c': 2, 'd': 2, 'e': 2}, 2, 0, [6, 6]), ({'a': 5, 'b': 1}, 2, 0, [5, 1]),
+                                             ({'a': 3, 'b': 3, 'c': 2, 'd': 2}, 2, 2, [6, 6]), ({'a': 4, 'b': 4, 'c': 4}, 3, 1, [5, 4, 4])):
+            code = f'import {{ planLegs }} from {module}; console.log(JSON.stringify(planLegs({json.dumps(seconds)}, {of}, {first})));'
+            result = subprocess.run(['node', '--input-type=module', '-e', code], cwd=ROOT, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            legs = json.loads(result.stdout)
+            with self.subTest(seconds=seconds, of=of, first=first):
+                self.assertEqual([leg['seconds'] for leg in legs], expected)
+                self.assertEqual(sorted(name for leg in legs for name in leg['scenarios']), sorted(seconds))
+                self.assertEqual([sum(seconds[name] for name in leg['scenarios']) for leg in legs], [expected[0] - first, *expected[1:]])
+
     def test_a_scenario_without_its_measured_seconds_is_refused(self):
         module = json.dumps((ROOT / 'scripts/lib/scenario-legs.mjs').as_uri())
         for seconds, accepted in (('{ a: 3, b: 2, c: 1 }', True), ('{ a: 3, b: undefined, c: 1 }', False),

@@ -69,7 +69,7 @@ async function check(mode) {
     restoreRestorableOverlay: () => calls.push(['overlay']),
     withErrorCode: (text) => text,
     showOlderRecoveryCopyHoldNotice: () => calls.push(['older-copy-notice']),
-    stepMessagePopup: { isOpen: () => false }, sayPricingReferenceTaxChanged: () => calls.push(['reference-tax-notice']),
+    stepMessagePopup: { isOpen: () => false }, saySavedQuoteDiffers: () => calls.push(['reference-tax-notice']),
     // A restored quote this page cannot save says so once at the end of boot (#209).
     quoteSaveConflict: { held: () => false, report: (options) => { calls.push(['held-notice', options?.once === true]); return false; },
       noteSize() {} },

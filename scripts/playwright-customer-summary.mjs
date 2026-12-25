@@ -306,9 +306,10 @@ const cases = [
     await fixture.assertCommercials({ ...references[1], tax: typed ? { label: references[1].tax.label, rate: 0.07 } : { label: "VAT", rate: 0.115 } });
     await fixture.assertAsks(typed);
   }]),
-  // The same, now in another currency: the quote's currency goes with its prices, at rate 1, except what staff typed.
+  // The same, now in another currency: the quote's currency goes with its prices, except what staff typed. In the currency of
+  // its prices the rate is 1, whatever staff typed before.
   ...[["reselected-currency", null, { currency: "EUR" }], ["reselected-currency-typed", "#quoteCurrency", { currency: "GBP", basis: "EUR" }],
-    ["reselected-currency-rate-typed", "#quoteExchangeRate", { currency: "EUR", exchangeRate: 1.5 }]].map(([name, typed, expected]) => [name, 1, async (fixture) => {
+    ["reselected-currency-rate-typed", "#quoteExchangeRate", { currency: "EUR" }]].map(([name, typed, expected]) => [name, 1, async (fixture) => {
     if (typed === "#quoteCurrency") await fixture.page.locator(typed).selectOption("GBP");
     else if (typed) await fixture.type(typed, "1.5");
     await fixture.referenceChanged(1, { currency: "EUR" });
@@ -321,7 +322,7 @@ const cases = [
     await fixture.type("#quoteExchangeRate", "1.5");
     await fixture.referenceChanged(1, { currency: "EUR" });
     await fixture.applySelection(0);
-    await fixture.assertCommercials({ ...references[0], exchangeRate: 1.5 });
+    await fixture.assertCommercials(references[0]);
     await fixture.assertAsks(true);
   }],
   // A draft saved before its reference's tax changed, opened again: its tax is the reference's once staff go on with it.
