@@ -735,7 +735,7 @@ const scenarios = {
   // card, the price columns and the Excel agree, and no other currency is left beside them. Opening Output saves nothing.
   // The price staff typed stays as it is through all of it (#209).
   "commercials-on-output": {
-    seconds: 34, // 30 at the slowest of its first four CI runs, with room for a slow one
+    seconds: 42, // 38 in its first CI run with the steps of #260, with room for a slow one
     draft: cannedDraft([carpet(36)]),
     async steps(flow) {
       const quote = (rate, tax, total) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", "25.00", "900.00"], MANAGEMENT, WASTE],
@@ -816,7 +816,7 @@ const scenarios = {
   // a refresh. Nothing else happens: its totals, its Excel and its saved state stay as they are. A tax staff typed, the same
   // tax, and another user's quote opened for reading say nothing (#209).
   "opened-after-tax-change": {
-    seconds: 31, // 27 at the slowest of its first four CI runs, with room for a slow one
+    seconds: 35, // 31 in its first CI run with the steps of #260, with room for a slow one
     draft: cannedDraft([carpet(36)]),
     async steps(flow) {
       const quote = (rate, tax, total) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", "14.40", "518.40"], MANAGEMENT, WASTE],
