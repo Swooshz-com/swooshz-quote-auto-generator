@@ -615,11 +615,12 @@ test("the page checks catch a block without its own tick and X, an empty booth b
 });
 
 // The two largest real quotes' sizes and clicks on the copy of live (#390 hold 8), then the CI job's
-// reopened quote with its real saves: character counts only.
+// reopened quote with its real saves: character counts only. The first two did not have their lines counted: 100 is a
+// round number.
 const measuredQuotes = [
-  { sizes: { quote_bytes: 145344, quote_as_text_bytes: 157700, browser_copy_bytes: 305149, restored_key_bytes: 157538, sections_bytes: 26872, basis_bytes: 7860, view_bytes: 668 }, clicks: [350222, 350686, 351609, 352076, 352073], idle: 27336, burst: [4, 1, 1431126] },
-  { sizes: { quote_bytes: 209210, quote_as_text_bytes: 229500, browser_copy_bytes: 440527, restored_key_bytes: 229332, sections_bytes: 29071, basis_bytes: 8248, view_bytes: 668 }, clicks: [486763], idle: 29071, burst: [5, 0, 2435538] },
-  { sizes: { quote_bytes: 224430, quote_as_text_bytes: 247640, browser_copy_bytes: 473873, restored_key_bytes: 247551, sections_bytes: 23372, basis_bytes: 3596, view_bytes: 668 }, clicks: [505105, 505158], idle: 23372, burst: [5, 0, 2526786], savingClicks: [2339189, 2342143, 2342829, 2343234] },
+  { sizes: { quote_bytes: 145344, quote_as_text_bytes: 157700, browser_copy_bytes: 305149, restored_key_bytes: 157538, sections_bytes: 26872, basis_bytes: 7860, view_bytes: 668, basis_lines: 100, price_checked_rows: 0 }, clicks: [350222, 350686, 351609, 352076, 352073], idle: 27336, burst: [4, 1, 1431126] },
+  { sizes: { quote_bytes: 209210, quote_as_text_bytes: 229500, browser_copy_bytes: 440527, restored_key_bytes: 229332, sections_bytes: 29071, basis_bytes: 8248, view_bytes: 668, basis_lines: 100, price_checked_rows: 0 }, clicks: [486763], idle: 29071, burst: [5, 0, 2435538] },
+  { sizes: { quote_bytes: 224430, quote_as_text_bytes: 247640, browser_copy_bytes: 473873, restored_key_bytes: 247551, sections_bytes: 23372, basis_bytes: 3596, view_bytes: 668, basis_lines: 60, price_checked_rows: 0 }, clicks: [505105, 505158], idle: 23372, burst: [5, 0, 2526786], savingClicks: [2339189, 2342143, 2342829, 2343234] },
 ];
 // `saves`: how many line saves (#429) the sample sent, or the saves themselves.
 function judged(sample, saves, budget) {
@@ -673,6 +674,55 @@ test("the click budget follows the browser copy a click writes, and fails on a s
   }
 });
 
+// Clicks with their line save, measured on 25 Dec 2026 on made-up quotes from one line to 103 (#260 row 26): characters
+// only. `setsAside`: a tick on an X'd Unmatched line of a quote in Output, with its whole-quote save and the sizes the
+// quote has after it.
+const lineSaveQuotes = [
+  { name: "1 line, not confirmed", clicks: [63263, 63371, 63262],
+    sizes: { quote_bytes: 13520, browser_copy_bytes: 29417, sections_bytes: 1062, basis_bytes: 330, basis_lines: 1, price_checked_rows: 0 } },
+  { name: "1 line in Output", clicks: [100382, 100491, 100383],
+    sizes: { quote_bytes: 21957, browser_copy_bytes: 47283, sections_bytes: 1062, basis_bytes: 330, basis_lines: 1, price_checked_rows: 1 } },
+  { name: "5 lines in Output", clicks: [190821, 190928, 191290, 191605],
+    sizes: { quote_bytes: 42160, browser_copy_bytes: 89871, sections_bytes: 2478, basis_bytes: 548, basis_lines: 5, price_checked_rows: 3 },
+    setsAside: { serialisedBytes: 459732, after: { quote_bytes: 44260, browser_copy_bytes: 94303, sections_bytes: 2474, basis_bytes: 546, basis_lines: 5, price_checked_rows: 0 } } },
+  { name: "49 lines, 8 priced rows", clicks: [778321, 778430, 779253, 779772, 780993],
+    sizes: { quote_bytes: 171858, browser_copy_bytes: 364978, sections_bytes: 21238, basis_bytes: 3229, basis_lines: 49, price_checked_rows: 8 } },
+  { name: "41 lines, 24 priced rows", clicks: [1095395, 1095505, 1096328, 1096845],
+    sizes: { quote_bytes: 244321, browser_copy_bytes: 515383, sections_bytes: 16257, basis_bytes: 2458, basis_lines: 41, price_checked_rows: 24 },
+    setsAside: { serialisedBytes: 2624529, after: { quote_bytes: 254716, browser_copy_bytes: 537349, sections_bytes: 16245, basis_bytes: 2452, basis_lines: 41, price_checked_rows: 0 } } },
+  { name: "103 lines, 100 priced rows", clicks: [3704631, 3704739, 3709088, 3711174],
+    sizes: { quote_bytes: 829396, browser_copy_bytes: 1742329, sections_bytes: 41482, basis_bytes: 6081, basis_lines: 103, price_checked_rows: 100 },
+    setsAside: { serialisedBytes: 8784995, after: { quote_bytes: 856174, browser_copy_bytes: 1798733, sections_bytes: 41480, basis_bytes: 6080, basis_lines: 103, price_checked_rows: 0 } } },
+];
+
+test("the click budget follows the Output rows, and one extra copy of the quote fails at every size", () => {
+  const tooMuch = ["serialised too much data"];
+  for (const { name, sizes, clicks } of lineSaveQuotes) {
+    const budget = clickProbe.quoteClickBudget(sizes);
+    for (const serialisedBytes of clicks) {
+      assert.deepEqual(judged({ serialisedBytes }, 1, budget), [], name);
+      assert.deepEqual(judged({ serialisedBytes: serialisedBytes + sizes.quote_bytes }, 1, budget), tooMuch, name + ": a second draft copy");
+      assert.deepEqual(judged({ serialisedBytes: serialisedBytes + sizes.browser_copy_bytes }, 1, budget), tooMuch, name + ": a second browser copy");
+    }
+    // Five fast clicks and their one save: the click with its save, then four clicks more.
+    const burst = clicks[0] + 4 * (sizes.browser_copy_bytes + sizes.sections_bytes + 2 * sizes.basis_bytes);
+    assert.deepEqual(judged({ clicks: 5, serialisedBytes: burst + sizes.quote_bytes * 5 }, 1, budget), tooMuch, name + ": a second draft copy in each click of a burst");
+  }
+});
+
+test("only a click that sets Output aside may save the whole quote, and only once", () => {
+  const wholeQuote = "saved the whole quote instead of only its lines";
+  for (const { name, sizes, setsAside } of lineSaveQuotes.filter((quote) => quote.setsAside)) {
+    const { serialisedBytes, after } = setsAside;
+    const budget = clickProbe.quoteClickBudget({ ...after, price_checked_rows: sizes.price_checked_rows });
+    const whole = [{ files: 0, lineSave: false, bytes: after.quote_bytes }];
+    assert.deepEqual(judged({ serialisedBytes, outputSetAside: 1 }, whole, budget), [], name);
+    assert.deepEqual(judged({ serialisedBytes, outputSetAside: 0 }, whole, budget), [wholeQuote], name + ": any other tick");
+    assert.deepEqual(judged({ serialisedBytes: serialisedBytes + after.quote_bytes, outputSetAside: 1 }, whole, budget), ["serialised too much data"], name + ": an extra draft copy");
+    assert.deepEqual(judged({ serialisedBytes, outputSetAside: 1 }, [...whole, ...whole], budget), ["saved the quote more than once"], name + ": two saves");
+  }
+});
+
 test("a click that changed nothing must have had nothing to change, and a change must be written", () => {
   const budget = clickProbe.quoteClickBudget(measuredQuotes[0].sizes);
   const idle = { changingClicks: 0, serialisedBytes: 1 };
@@ -698,7 +748,7 @@ test("a quote save sent after the click window fails, whenever it is answered", 
 test("every size a byte budget adds is bounded by something the page cannot raise", () => {
   const over = (sizes, limit) => {
     const failures = [];
-    clickProbe.judgeQuoteSizes(sizes, limit, (ok, message) => { if (!ok) failures.push(message); });
+    clickProbe.judgeQuoteSizes({ rendered_rows_bytes: 0, output_rows_bytes: 0, ...sizes }, limit, (ok, message) => { if (!ok) failures.push(message); });
     return failures;
   };
   const inDraft = "the draft is larger than the quote it was opened from allows";
@@ -706,7 +756,7 @@ test("every size a byte budget adds is bounded by something the page cannot rais
   const inKey = "the browser copy's restore key is larger than one copy of the quote";
   const inView = "the workspace view holds more than ids and dashboard choices";
   // The small seeded CI quote too: no allowance is as large as its draft.
-  const small = { quote_bytes: 18570, quote_as_text_bytes: 20450, browser_copy_bytes: 39834, restored_key_bytes: 20344, sections_bytes: 505, basis_bytes: 122, view_bytes: 668 };
+  const small = { quote_bytes: 18570, quote_as_text_bytes: 20450, browser_copy_bytes: 39834, restored_key_bytes: 20344, sections_bytes: 505, basis_bytes: 122, view_bytes: 668, basis_lines: 1, price_checked_rows: 0 };
   for (const sizes of [...measuredQuotes.map((quote) => quote.sizes), small]) {
     const limit = Math.floor(1.75 * sizes.quote_bytes);
     const more = (name, amount) => ({ ...sizes, [name]: sizes[name] + amount });
@@ -718,6 +768,17 @@ test("every size a byte budget adds is bounded by something the page cannot rais
     assert.deepEqual(over({ ...more("view_bytes", sizes.restored_key_bytes) }, limit), [inView], "the restore key in the view");
     assert.deepEqual(over({ ...sizes, quote_bytes: 2 * sizes.quote_bytes, quote_as_text_bytes: 2 * sizes.quote_as_text_bytes, browser_copy_bytes: sizes.browser_copy_bytes + sizes.quote_bytes }, limit), [inDraft], "a second draft in the draft");
   }
+  // The copy also keeps the rendered Output rows: counted in full, never more than the draft's own.
+  const confirmed = { ...small, quote_bytes: 332153, quote_as_text_bytes: 368191, browser_copy_bytes: 749582, restored_key_bytes: 368092, rendered_rows_bytes: 47422, output_rows_bytes: 46000, price_checked_rows: 55 };
+  const inRows = "the browser copy's rendered Output rows are larger than the quote's Output rows";
+  assert.deepEqual(over(confirmed, 420000), []);
+  assert.deepEqual(over({ ...confirmed, rendered_rows_bytes: 0 }, 420000), [inCopy]);
+  assert.deepEqual(over({ ...confirmed, browser_copy_bytes: 749582 + 332153 }, 420000), [inCopy], "a second draft in the copy");
+  assert.deepEqual(over({ ...confirmed, browser_copy_bytes: 749582 + 332153, rendered_rows_bytes: 47422 + 332153 }, 420000), [inRows], "a second draft among the rendered rows");
+  // Rows and lines cannot be counted up until their allowance hides a copy of the quote.
+  const hides = "the allowances for rows and lines are as large as the quote";
+  for (const name of ["price_checked_rows", "basis_lines"]) assert.deepEqual(over({ ...small, [name]: 1000 }, small.quote_bytes), [hides]);
+  for (const { sizes } of lineSaveQuotes) assert.equal(clickProbe.rowAndLineAllowance(sizes) < sizes.quote_bytes, true);
   // A missing or unreadable limit fails; it never means no limit.
   for (const limit of [undefined, Number.NaN, 0]) assert.deepEqual(over(small, limit), [inDraft]);
 });

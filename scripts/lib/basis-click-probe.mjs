@@ -14,8 +14,9 @@ export const CLICK_PHASE_MS = 400;
 // Quote Basis once; it never rewrites reference files to IndexedDB, rebuilds unchanged rows or saves
 // more than once per burst. A click on a line already in that state changes and writes nothing.
 // A click on one line sends only that line (#429): a line save of at most postedBytesPerLineSave, never the
-// whole quote. A block's X or tick sends its lines, or the whole quote when they are too many for one line save
-// or one of them has no id (#209).
+// whole quote, but for the one click that sets Output aside (its rows leave Output until the next Confirm), which
+// may save the whole quote. A block's X or tick sends its lines, or the whole quote when they are too many for one
+// line save or one of them has no id (#209).
 // The byte budgets here are the CI job's first pass, on its never-reopened synthetic quote (about
 // 215 KB per click, 1.3 MB per whole-quote save); any other quote gets its own (see quoteClickBudget).
 export const CLICK_COUNT_BUDGET = Object.freeze({
@@ -40,7 +41,9 @@ export function quoteSavePost(request) {
 }
 
 // The sizes of the open quote, measured before the first measured click, so nothing the clicks do can
-// raise a budget. A reopened quote's browser copy also holds the dashboard-restore key (a JSON string
+// raise a budget. Only a click that sets Output aside has them measured again: the quote then also holds
+// the rows it set aside (see probeOpenQuote).
+// A reopened quote's browser copy also holds the dashboard-restore key (a JSON string
 // of the whole draft), so it is about twice the draft; a quote never reopened holds the draft once.
 export function measureQuoteSizes(page) {
   return page.evaluate(() => {
@@ -50,13 +53,27 @@ export function measureQuoteSizes(page) {
     return {
       quote_bytes: chars(draft), quote_as_text_bytes: chars(JSON.stringify(draft)), sections_bytes: chars(draft.quoteBasisSections), basis_bytes: chars(draft.quoteBasis),
       browser_copy_bytes: chars(snapshot), restored_key_bytes: chars(snapshot.quoteSessionRestoredDraftKey), view_bytes: chars(buildWorkspaceViewSnapshot()),
+      // The rendered copy of the Output rows, which the browser copy keeps and a saved draft leaves out.
+      rendered_rows_bytes: Math.max(0, chars(snapshot.pricingMatches) - chars(draft.pricingMatches)), output_rows_bytes: chars(draft.outputRows),
+      // Counted in the draft itself, which its own limit bounds. The page checks the price of every row that says how
+      // it was priced, a row still without a price too.
+      basis_lines: (draft.quoteBasisSections || []).reduce((total, section) => total + (section.lines || []).length, 0),
+      price_checked_rows: (draft.outputRows || []).filter((row) => row?.pricing_authority).length,
     };
   });
 }
 
-// The small calls of one click or save (the view, per-row pricing checks, file keys, the post's own
-// fields): at most 4,400 characters a click on the two largest real quotes and 3,400 a save in CI.
-export const SMALL_CALLS_BYTES = 16 * 1024;
+// The small calls of one click or save that no size below covers: the view, the browser copy's own fields and
+// the fixed part of a line save, 800 to 1,250 characters.
+export const SMALL_CALLS_BYTES = 2 * 1024;
+// Each browser copy a click or a save writes checks the price of every Output row that says how it was priced:
+// two checks of two short texts, 660 to 760 characters a row on made-up quotes (25 Dec 2026); long words cost more.
+// The click-budget job measures what a row costs and fails if this no longer covers it.
+export const PRICE_CHECK_BYTES_PER_ROW = 1536;
+// What one line of the quote adds: its new tag in the browser copy a click writes, and in a line save also its
+// entry in the request (up to 70 characters).
+export const LINE_BYTES_PER_CLICK = 32;
+export const LINE_BYTES_PER_SAVE = 128;
 // What the browser copy holds besides the draft and the restore key (ledger revisions, ids): 920 to 2,270.
 export const COPY_EXTRA_BYTES = 8 * 1024;
 // The workspace view holds ids and dashboard choices, no quote data: 668 characters.
@@ -64,18 +81,24 @@ export const VIEW_BYTES = 4 * 1024;
 // One save copies the draft, builds two comparison keys (two serialisations each) and posts it.
 const DRAFT_SERIALISATIONS_PER_SAVE = 6;
 
+const clickAllowance = (sizes) => SMALL_CALLS_BYTES + sizes.basis_lines * LINE_BYTES_PER_CLICK + sizes.price_checked_rows * PRICE_CHECK_BYTES_PER_ROW;
+const saveAllowance = (sizes) => SMALL_CALLS_BYTES + sizes.basis_lines * LINE_BYTES_PER_SAVE + sizes.price_checked_rows * PRICE_CHECK_BYTES_PER_ROW;
+// All that one click and its save may serialise beyond exact copies.
+export const rowAndLineAllowance = (sizes) => clickAllowance(sizes) + saveAllowance(sizes);
+
 // The byte budgets of a measured quote. A changing click: one browser copy, the section clone and two
 // basis projections. A click with nothing to change: the section clone alone. A whole-quote save: the
 // draft six times, one browser copy and four basis projections. A line save: its own small request
-// and the browser copy its acknowledgement writes. Each is exact but for SMALL_CALLS_BYTES, so a
-// second copy of a quote larger than that, in a click or a save, goes over.
+// and the browser copy and two basis projections its acknowledgement writes. Each is exact but for the
+// allowances above. Together they are smaller than one copy of the quote (judgeQuoteSizes), so one extra
+// copy, in a click or its save, goes over whatever the quote's size.
 export function quoteClickBudget(sizes) {
   return {
     ...CLICK_COUNT_BUDGET,
-    serialisedBytesPerClick: sizes.browser_copy_bytes + sizes.sections_bytes + 2 * sizes.basis_bytes + SMALL_CALLS_BYTES,
+    serialisedBytesPerClick: sizes.browser_copy_bytes + sizes.sections_bytes + 2 * sizes.basis_bytes + clickAllowance(sizes),
     serialisedBytesPerIdleClick: sizes.sections_bytes + SMALL_CALLS_BYTES,
-    serialisedBytesPerQuoteSave: DRAFT_SERIALISATIONS_PER_SAVE * sizes.quote_bytes + sizes.browser_copy_bytes + 4 * sizes.basis_bytes + SMALL_CALLS_BYTES,
-    serialisedBytesPerLineSave: sizes.browser_copy_bytes + SMALL_CALLS_BYTES,
+    serialisedBytesPerQuoteSave: DRAFT_SERIALISATIONS_PER_SAVE * sizes.quote_bytes + sizes.browser_copy_bytes + 4 * sizes.basis_bytes + saveAllowance(sizes),
+    serialisedBytesPerLineSave: sizes.browser_copy_bytes + 2 * sizes.basis_bytes + saveAllowance(sizes),
   };
 }
 
@@ -84,13 +107,17 @@ export function quoteClickBudget(sizes) {
 // - the draft by the caller's limit, which the page does not set (Pass A: the quote as live saved it;
 //   CI: a constant of its synthetic quote);
 // - the sections and the basis by the draft they are read from;
-// - the restore key by that draft as a JSON string, and the browser copy by the draft, the key and
-//   COPY_EXTRA_BYTES;
+// - the restore key by that draft as a JSON string, and the browser copy by the draft, the key, the rendered
+//   Output rows and COPY_EXTRA_BYTES;
+// - the rendered Output rows by the draft's own Output rows;
+// - the rows and lines, counted in that draft, by one copy of it: their allowance never reaches its size;
 // - the view by VIEW_BYTES; no budget adds its size.
 export function judgeQuoteSizes(sizes, draftLimit, check) {
   check(Number.isSafeInteger(draftLimit) && sizes.quote_bytes <= draftLimit, "the draft is larger than the quote it was opened from allows", { ...sizes, draft_limit: draftLimit });
   check(sizes.restored_key_bytes <= sizes.quote_as_text_bytes + COPY_EXTRA_BYTES, "the browser copy's restore key is larger than one copy of the quote", sizes);
-  check(sizes.browser_copy_bytes - sizes.restored_key_bytes <= sizes.quote_bytes + COPY_EXTRA_BYTES, "the browser copy holds the quote more than once beside its restore key", sizes);
+  check(sizes.browser_copy_bytes - sizes.restored_key_bytes <= sizes.quote_bytes + sizes.rendered_rows_bytes + COPY_EXTRA_BYTES, "the browser copy holds the quote more than once beside its restore key", sizes);
+  check(sizes.rendered_rows_bytes <= sizes.output_rows_bytes + COPY_EXTRA_BYTES, "the browser copy's rendered Output rows are larger than the quote's Output rows", sizes);
+  check(rowAndLineAllowance(sizes) < sizes.quote_bytes, "the allowances for rows and lines are as large as the quote", sizes);
   check(sizes.view_bytes <= VIEW_BYTES, "the workspace view holds more than ids and dashboard choices", sizes);
 }
 
@@ -148,11 +175,13 @@ export function installClickProbe(page) {
     document.addEventListener("click", (event) => {
       log("click");
       if (!probe.armed) return;
-      const entry = { changed: null, linesToChange: 0 };
+      const entry = { changed: null, linesToChange: 0, outputSetAside: false };
       probe.clickStates.push(entry);
       const before = quoteNow();
+      const outputRows = state.outputRows.length;
       setTimeout(() => {
         entry.changed = quoteNow() !== before;
+        entry.outputSetAside = outputRows > 0 && state.outputRows.length === 0;
         if (entry.changed) return;
         // The app's own functions, read while nothing is counted.
         const armed = probe.armed;
@@ -211,6 +240,7 @@ export function readClickProbe(page, phaseMs = CLICK_PHASE_MS) {
       // Nothing to change: the lines were already in the clicked state. Ignored: they were not.
       idleClicks: probe.clickStates.filter((entry) => entry.changed === false && entry.linesToChange === 0).length,
       ignoredClicks: probe.clickStates.filter((entry) => entry.changed === false && entry.linesToChange > 0).length,
+      outputSetAside: probe.clickStates.filter((entry) => entry.outputSetAside).length,
       clickQuoteLocalStorageWrites: sum("quoteLocalStorageWrite", true),
       quoteLocalStorageWrites: sum("quoteLocalStorageWrite"),
       indexedDbPuts: sum("indexedDbPut"),
@@ -253,7 +283,7 @@ export function judgeClickCounts(sample, posts, budget, check) {
   check(sample.lateSaves === 0, label + " sent a quote save after the " + CLICK_WINDOW_MS + " ms click window", sample.lateSaves);
   check(posts.every((post) => post.files === 0), label + " sent reference files the server already has", posts.map((post) => post.files));
   const block = sample.action.startsWith("block_");
-  check(block || posts.every((post) => post.lineSave), label + " saved the whole quote instead of only its lines", posts.length);
+  check(block || sample.outputSetAside > 0 || posts.every((post) => post.lineSave), label + " saved the whole quote instead of only its lines", posts.length);
   check(block || posts.every((post) => !post.lineSave || post.bytes <= budget.postedBytesPerLineSave), label + " sent a line save larger than its lines need",
     posts.map((post) => post.bytes));
 }
@@ -296,7 +326,7 @@ export function linesIn(page, group, prefix = "") {
 const finishQuoteSaves = (page) => page.waitForFunction(() => !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise && !appIsBusy(), null, { timeout: 30000 });
 
 // One sample: arm, click, wait out the click window and the answer to a save sent in it, read and judge.
-// `quotePosts` is the caller's live list of quote saves; `judge(sample, posts)` adds the caller's checks.
+// `quotePosts` is the caller's live list of quote saves; `judge(sample, posts)`, awaited, adds the caller's checks.
 export async function measureClicks(page, { group, action, clicks, expectedClicks = 1, touched = [], quotePosts, judge }) {
   // The page spaces its saves once there are many in a minute (#209); a click then would be sent later than the click window.
   await page.waitForFunction(() => quoteSavePace.waitMs() === 0, null, { timeout: 10000 });
@@ -314,7 +344,7 @@ export async function measureClicks(page, { group, action, clicks, expectedClick
   sample.quoteSaves = posts.length;
   sample.savedRequestBytes = posts.map((post) => post.bytes);
   sample.lateSaves = quotePosts.length - postsInWindow;
-  judge(sample, posts);
+  await judge(sample, posts);
   return sample;
 }
 
@@ -333,6 +363,7 @@ export function groupActions(page, lineId) {
 export const clickFacts = (sample) => ({
   group: sample.group, action: sample.action, clicks: sample.clicks,
   clicks_that_changed: sample.changingClicks, clicks_with_nothing_to_change: sample.idleClicks, clicks_ignored: sample.ignoredClicks,
+  output_set_aside: sample.outputSetAside,
   quote_local_storage_writes: sample.quoteLocalStorageWrites, indexed_db_puts: sample.indexedDbPuts, basis_renders: sample.basisRenders,
   rebuilt_rows: sample.rebuiltRows, kept_rows: sample.keptRows, matches_full_render: sample.matchesFullRender,
   serialised_bytes: sample.serialisedBytes, encoded_bytes: sample.encodedBytes, quote_saves: sample.quoteSaves, late_saves: sample.lateSaves,
@@ -342,19 +373,31 @@ export const clickFacts = (sample) => ({
 
 // The whole probe of the quote shown in Quote Basis: its own size and budgets, the four clicks in
 // every group, then five fast clicks on three lines of the largest group and of Unmatched, whose
-// clicks save: five clicks arm one save, not five. `draftLimit` is the largest draft this quote may
+// clicks save: five clicks arm one save, not five. A click that sets Output aside leaves a larger quote that
+// holds the rows it set aside: its sizes are measured and held to the same limits again, and it and the clicks
+// after it are judged on them. `draftLimit` is the largest draft this quote may
 // have (see judgeQuoteSizes). `facts` is filled as it goes, so a probe that stops half way keeps what
 // it measured.
 export async function probeOpenQuote(page, { quotePosts, facts, check, draftLimit }) {
   // Any save that opening Quote Basis armed finishes before the first measured click.
   await page.waitForTimeout(CLICK_WINDOW_MS);
   await finishQuoteSaves(page);
-  const sizes = await measureQuoteSizes(page);
-  const budget = quoteClickBudget(sizes);
+  let sizes = await measureQuoteSizes(page);
+  let budget = quoteClickBudget(sizes);
   Object.assign(facts, { ...sizes, draft_limit: draftLimit, budget, groups: {}, samples: [], bursts: [] });
   judgeQuoteSizes(sizes, draftLimit, check);
   await installClickProbe(page);
-  const measure = async (options) => clickFacts(await measureClicks(page, { ...options, quotePosts, judge: (sample, posts) => judgeClickCounts(sample, posts, budget, check) }));
+  const judge = async (sample, posts) => {
+    if (!sample.outputSetAside) return judgeClickCounts(sample, posts, budget, check);
+    const checkedRows = sizes.price_checked_rows;
+    sizes = await measureQuoteSizes(page);
+    judgeQuoteSizes(sizes, draftLimit, check);
+    budget = quoteClickBudget(sizes);
+    facts.after_output_set_aside = { ...sizes, budget };
+    // Until this click those rows were in Output, and clicks before it in the same sample checked them.
+    return judgeClickCounts(sample, posts, quoteClickBudget({ ...sizes, price_checked_rows: checkedRows }), check);
+  };
+  const measure = async (options) => clickFacts(await measureClicks(page, { ...options, quotePosts, judge }));
   for (const group of ["Matched", "Review", "Unmatched"]) {
     const lines = await linesIn(page, group);
     facts.groups[group] = lines.length;

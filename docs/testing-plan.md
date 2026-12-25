@@ -1046,7 +1046,12 @@ the owner-approved CI lane.
   exactly the DOM a full render gives. A burst saves the quote once, without
   files the server already has, and a tick or X saves only its lines
   (`POST /api/quote-sessions/line-decisions`, at most 32 KB posted; the job
-  prints the largest as `lineSaveBytes`), never the whole quote. Serialised bytes, text encoding, long frames and
+  prints the largest as `lineSaveBytes`), never the whole quote, but for the one
+  tick that sets Output aside on a confirmed quote: that one may save it whole,
+  once. On a reopened quote the byte budgets are its own sizes plus an allowance
+  for each line and each Output row, never as large as the quote, so one extra copy
+  fails whatever its size; the job confirms its quote and measures what a row costs.
+  Serialised bytes, text encoding, long frames and
   input-to-paint have budgets. The build before this check was added fails it.
   The quote is then grown, reopened from the dashboard and probed as Pass A
   probes a real one (`probeOpenQuote`): at least 440,528 characters of browser
