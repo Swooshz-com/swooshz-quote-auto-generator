@@ -209,12 +209,12 @@ async function signInDuringAnAnalysis() {
       if (again) await cases.reAnalyse(page);
       else await cases.start(page);
       await page.waitForFunction(() => state.activeJob?.phase === "running" && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
-      await page.context().clearCookies();
-      // The page goes to sign-in by itself; a refresh gets the server's own "Sign in required" page.
-      if (refresh) {
-        await page.reload();
-        await page.getByText("Sign in required").waitFor({ timeout: 30000 });
-      } else await page.waitForURL((url) => url.pathname === "/login", { timeout: 30000 });
+      if (refresh) await cases.refreshSignedOut(page);
+      else {
+        // The page goes to sign-in by itself.
+        await page.context().clearCookies();
+        await page.waitForURL((url) => url.pathname === "/login", { timeout: 30000 });
+      }
       await signInAgain(page);
       const resumed = await outcome(page);
       release();
@@ -386,11 +386,11 @@ async function reMessages() {
       const release = await cases.holdStatus(page);
       await page.locator("#basisChatSendButton").click();
       await running(page);
-      await page.context().clearCookies();
-      if (refresh) {
-        await page.reload();
-        await page.getByText("Sign in required").waitFor({ timeout: 30000 });
-      } else await toSignIn(page);
+      if (refresh) await cases.refreshSignedOut(page);
+      else {
+        await page.context().clearCookies();
+        await toSignIn(page);
+      }
       await signInAgain(page);
       const resumed = await chat(page);
       release();

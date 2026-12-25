@@ -369,12 +369,23 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     that line. The step `Assert disposable PostgreSQL service is major version 17`
     still asks the running database for its version.
   - `tests/test_ci_coverage_matrix.py` refuses an image, a `services:` block or a
-    docker or podman command in any workflow, also one split over lines. Three steps
+    docker, podman, buildah, skopeo or nerdctl command in any workflow, also one split
+    over lines, and any action or called workflow that is not GitHub's own (`actions/`)
+    or Dependabot's (a new owner needs a place in `OTHER_ACTION` there). Three steps
     of `ci.yml` are let through, each only as its whole text, image included, and
     only in its own job: the secret scan (`secret-scan`), and the Blender helper's
     build and its service tests (`blender-helper`). Any change to one of them must
-    change its copy in that test too. The guard reads the workflow text: it does not
-    follow a program name that a script puts together while it runs.
+    change its copy in that test too. The guard reads the workflow's text only, so
+    it does not see:
+    - a container started by a script, test or npm script that a step calls. Today
+      `scripts/start_ci_postgres.py` and `tests/test_blender_helper_container.py`
+      start one. The same goes for a script a step downloads, or takes from another
+      repository, as the programme sweep does with Toolkit's;
+    - an action of GitHub's own that starts a container;
+    - a tool that starts containers by itself (kind, minikube, nixpacks), or a
+      low-level one (ctr, crictl);
+    - a program name put together while the step runs;
+    - a key in YAML's `? container` form.
     `tests/test_start_ci_postgres.py` tests the database step with a stand-in docker.
   - `Validate app: checks and browser smokes` (`validate-checks`): `pip-audit`,
     JavaScript and Python syntax, the three guards, the runtime privilege

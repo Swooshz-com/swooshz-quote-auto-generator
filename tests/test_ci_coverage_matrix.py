@@ -119,8 +119,11 @@ HELPER_TEST_STEP = """      - name: Run helper service tests in the image's own 
           sqag-blender-helper:ci -m unittest tests.test_blender_helper_service
 """
 DOCKER_STEPS = {'secret-scan': (SECRET_SCAN_STEP,), 'blender-helper': (HELPER_BUILD_STEP, HELPER_TEST_STEP)}
-CONTAINER_KEY = re.compile(r"""(?<![\w-])["']?(?:image|container|services)["']?\s*:(?=\s|$)""")
-CONTAINER_COMMAND = re.compile(r'\b(?:docker|podman)\b', re.I)
+# A quoted key needs no space after its colon ({"container":"node:22"}).
+CONTAINER_KEY = re.compile(r"""(?<![\w-])["']?(?:image|container|services)(?:["']\s*:|\s*:(?=\s|$))""")
+CONTAINER_COMMAND = re.compile(r'\b(?:docker|podman|buildah|skopeo|nerdctl)\b', re.I)
+# An action, or a called workflow, of anyone but GitHub (actions/) or Dependabot may start a container unseen.
+OTHER_ACTION = re.compile(r"""(?<![\w-])["']?uses["']?\s*:(?!\s*["']?(?:actions|dependabot)/)""")
 COMMON_STEPS = (
     'Check out repository', 'Set up Python', 'Start PostgreSQL 17', 'Set up Node.js', "Drop the runner's Microsoft apt source",
     'Name the system package cache', 'Restore fetched system packages', 'Provision hosted LibreOffice and fonts',
@@ -190,11 +193,13 @@ def unpinned(text):
 
 
 def check_containers(workflow, known=DOCKER_STEPS):
-    """No workflow names a container image or runs docker or podman, besides the whole steps known for a job.
+    """No workflow names a container image, runs docker or a program like it, or uses another owner's action,
+    besides the whole steps known for a job.
 
     The test database's image comes from scripts/start_ci_postgres.py: a job's own image line takes
     one registry, and the job fails before any step when that registry refuses it. This stops a command
-    added by habit or mistake; it does not follow a program name put together while the step runs.
+    added by habit or mistake. It reads the workflow's text only: docs/current-cicd-status.md lists what it does
+    not see, such as a container that a called script starts.
     """
     rest = []
     for part in re.split(r'^(?=  [\w-]+:$)', workflow, flags=re.M):
@@ -206,7 +211,9 @@ def check_containers(workflow, known=DOCKER_STEPS):
     for line in lines + joined:
         texts = (line, re.sub(r"""["'\\]""", '', line))
         if CONTAINER_KEY.search(line) or any(CONTAINER_COMMAND.search(text) for text in texts):
-            raise ValueError(f'A workflow may not name a container image or run docker or podman itself: {line.strip()[:80]}')
+            raise ValueError(f'A workflow may not name a container image or run docker or a program like it: {line.strip()[:80]}')
+        if OTHER_ACTION.search(line):
+            raise ValueError(f'A workflow may use only actions of GitHub (actions/) and Dependabot: {line.strip()[:80]}')
 
 
 def job_parts(job):
@@ -632,10 +639,26 @@ class CoverageMatrixTests(unittest.TestCase):
                      '        uses: docker://alpine:3', '        run: docker pull postgres:17', '          docker compose up',
                      '        run: python scripts/start_ci_postgres.py || docker run postgres:17',
                      '        run: podman run postgres:17', '          sudo podman pull alpine', '        run: Docker run alpine',
+                     '        run: sudo buildah from alpine', '        run: skopeo copy oci:x dir:y', '        run: nerdctl run alpine',
+                     '    {"container":"node:22"}', '    {"services":{"db":{}}}',
                      '          dock\\\n          er run alpine', '          pod\\\n            man run alpine',
                      '          sudo \\\n          docker \\\n          run alpine', '          doc"k"er run alpine',
                      '''        run: python -c 'import os; os.system(f"docker run alpine")' '''):
             with self.subTest(refused=line), self.assertRaisesRegex(ValueError, 'container image or run docker'):
+                check_containers(line + '\n')
+
+    def test_no_workflow_uses_another_owners_action(self):
+        """Such an action, or a called workflow, can start a container that no line of the workflow names (PR 721 G2 L2)."""
+        sha = '0' * 40
+        for line in (f'        uses: actions/checkout@{sha} # v7.0.1', f'      - uses: "dependabot/fetch-metadata@{sha}"',
+                     '  permission-statuses: read'):
+            with self.subTest(accepted=line):
+                check_containers(line + '\n')
+        for line in (f'        uses: someone/setup-database@{sha} # v1.0.0', f'      - {{"uses":"someone/setup-database@{sha}"}}',
+                     f'        uses: github/codeql-action/init@{sha}', f'        uses: actions-like/checkout@{sha}',
+                     f'    uses: someone/flows/.github/workflows/tests.yml@{sha}', '        uses: ./.github/actions/database',
+                     '        uses:'):
+            with self.subTest(refused=line), self.assertRaisesRegex(ValueError, 'only actions of GitHub'):
                 check_containers(line + '\n')
 
     def test_each_docker_exception_is_its_whole_command_in_its_own_job(self):

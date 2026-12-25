@@ -123,6 +123,17 @@ export class AnalysisCases {
     return () => { held.open = true; };
   }
 
+  // The sign-in ends and staff refresh the page: the server's own "Sign in required" page. The page's own job read gets no
+  // answer from here on: its refusal takes the page to /login, and that cancels a refresh which is answered late.
+  async refreshSignedOut(page) {
+    const unanswered = () => {};
+    await page.route(JOB_STATUS, unanswered);
+    await page.context().clearCookies();
+    await page.reload();
+    await page.getByText("Sign in required").waitFor({ timeout: 30000 });
+    await page.unroute(JOB_STATUS, unanswered);
+  }
+
   // The status answers stay bad until the page stops asking: the analysis is kept, unread.
   async toLimit(page) {
     await page.waitForFunction(() => !state.isAnalysisRunning, null, { timeout: 60000 });
