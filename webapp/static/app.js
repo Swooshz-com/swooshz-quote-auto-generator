@@ -412,6 +412,9 @@ const state = {
   // The pricing reference's tax (pricingReferenceTaxKey) that staff typed the quote's own beside, or were last asked to
   // check it against. Not saved: a quote opened again asks once.
   typedTaxCheckedWith: "",
+  // The typed prices Confirm last held for, as they no longer count (uncountedTypedRows). Not saved: a quote opened again
+  // is told once more.
+  uncountedPricesSaid: [],
   pendingPricingReference: null,
   editingPricingReferenceId: "",
   editingPricingReferenceSource: "",
@@ -3487,8 +3490,11 @@ function normalizePricingAuthority(raw, row = {}, options = {}) {
   // from it, so they are still there if it comes back (#250).
   const basis = pricingReferenceAuthorityBasis(options.reference || currentPricingReference())
     || (variant === "catalog" ? null : quoteCommercialSnapshotPricingBasis());
-  if (!basis || typeof raw.currency !== "string" || raw.currency !== basis.currency) return null;
-  const currency = raw.currency;
+  // Included has no currency, and a price typed in the quote's currency names it (price_currency): only a price in the
+  // reference's own currency ends when that changes (#209).
+  const inReferenceCurrency = variant === "catalog" || (variant === "manual" && !Object.hasOwn(raw, "price_currency"));
+  if (!basis || typeof raw.currency !== "string" || (inReferenceCurrency && raw.currency !== basis.currency)) return null;
+  const currency = basis.currency;
   normalized.price = variant === "included" ? 0 : price;
   normalized.currency = currency;
   if (variant === "manual" && Object.prototype.hasOwnProperty.call(raw, "price_currency")) {
@@ -3516,6 +3522,35 @@ function normalizePricingAuthority(raw, row = {}, options = {}) {
   normalized.catalog_description = pricingAuthorityCatalogDescription(item);
   normalized.catalog_unit = canonicalPricingAuthorityUnit(item.unit || item.unit_hint || "");
   return normalized;
+}
+
+// A price staff typed that only its currency stops from counting, as the pricing reference changed currency (an older one
+// names no currency of its own and is in the reference's). It reads "???", but its row keeps it, so staff are told of it
+// by name and no Confirm prices the row over it.
+function typedPriceInOtherCurrency(row = {}) {
+  const typed = row?.pricing_authority;
+  if (typed?.variant !== "manual" || !typedPriceCurrency(typed) || normalizePricingAuthority(typed, row)) return null;
+  // The basis normalizePricingAuthority reads it by, so a price is not lost while the reference is deleted.
+  const basis = pricingReferenceAuthorityBasis(currentPricingReference()) || quoteCommercialSnapshotPricingBasis();
+  const now = { ...typed, currency: basis?.currency,
+    ...(Object.hasOwn(typed, "price_currency") ? { price_currency: collectQuoteCurrency() } : {}) };
+  return normalizePricingAuthority(now, row) ? typed : null;
+}
+
+function typedPriceCurrency(typed) {
+  const currency = Object.hasOwn(typed, "price_currency") ? typed.price_currency : typed.currency;
+  return typeof currency === "string" ? currency : "";
+}
+
+// The server knows no use for such a price and answers its row without one, or with the reference's: the row keeps what
+// staff typed on it until they price it themselves.
+function withTypedPricesInOtherCurrency(rows, before) {
+  const typedOf = copiedSourceRows(before.filter(typedPriceInOtherCurrency));
+  return rows.map((row) => {
+    const { effective_unit_price, unit_price_override, pricing_basis_amount, approved_quote_amount, display_price, ...unpriced } = row;
+    const kept = { ...unpriced, price_mode: "Priced", pricing_authority: typedOf(row)?.pricing_authority };
+    return typedPriceInOtherCurrency(kept) ? normalizeLineItem(kept) : row;
+  });
 }
 
 function pricingAuthorityPresentationRow(raw = {}, row = {}, catalogItem = null) {
@@ -3843,6 +3878,7 @@ function normalizeQuoteCommercialTouched(touched = {}) {
 function resetQuoteCommercialTouched() {
   state.quoteCommercialTouched = emptyQuoteCommercialTouched();
   state.typedTaxCheckedWith = "";
+  state.uncountedPricesSaid = [];
 }
 
 function quoteCommercialFieldKeyForElement(target = null) {
@@ -4369,7 +4405,7 @@ function normalizeLineItem(item = {}) {
       ? normalizeOutputPricingAuthority(item.pricing_authority, normalized, { reference, catalogItem })
       : null;
     const fallbackAuthority = typeof buildPricingAuthority === "function"
-      ? buildPricingAuthority("historical", normalized)
+      ? typedPriceInOtherCurrency({ ...normalized, pricing_authority: item.pricing_authority }) || buildPricingAuthority("historical", normalized)
       : null;
     if (authority || fallbackAuthority) {
       normalized.pricing_authority = authority || fallbackAuthority;
@@ -6915,6 +6951,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     restoredState.quoteCommercialTouched || quoteDetailsCommercialTouched(savedQuoteDetails)
   );
   state.typedTaxCheckedWith = "";
+  state.uncountedPricesSaid = [];
   syncSelectedPricingReference();
   renderProfileOptions();
   renderPresetOptions();
@@ -10359,7 +10396,8 @@ function normalizeOutputRow(row = {}) {
     const reference = currentPricingReference();
     const catalogItem = pricingReferenceCatalogItem(reference, row.pricing_authority?.catalog_item_id || normalized.pricing_keyword || "");
     const authority = normalizeOutputPricingAuthority(row.pricing_authority, normalized, { reference, catalogItem });
-    normalized.pricing_authority = authority || buildPricingAuthority("historical", normalized);
+    normalized.pricing_authority = authority || typedPriceInOtherCurrency({ ...normalized, pricing_authority: row.pricing_authority })
+      || buildPricingAuthority("historical", normalized);
     if (authority) applyPricingAuthorityProjection(normalized, authority);
   }
   if (normalized.price_mode !== "Included" && normalized.effective_unit_price == null) {
@@ -12148,6 +12186,7 @@ function applyPendingPricingReferenceSelection() {
     }
     state.quoteCommercialSnapshot = normalizedSnapshot;
     state.quoteCommercialRecoveryError = "";
+    keepTypedPricesWithReference();
     persistLastPricingReferenceSelection();
     renderProfileOptions();
     syncControlStates();
@@ -12170,6 +12209,15 @@ function applyPendingPricingReferenceSelection() {
   syncControlStates();
   if (typedTaxStays || typedCurrencyStays) askToCheckTypedCommercials();
   return true;
+}
+
+// A typed price and Included are not the pricing reference's, so their rows go on with it as it is now. The others keep
+// what they had from it until Confirm prices them again.
+function keepTypedPricesWithReference() {
+  const goOn = (normalizer) => (row) => (["manual", "included"].includes(row.pricing_authority?.variant)
+    ? normalizeRestoredPricingRow(row, normalizer) : row);
+  state.lineItems = state.lineItems.map(goOn(normalizeLineItem));
+  state.outputRows = state.outputRows.map(goOn(normalizeOutputRow));
 }
 
 function handleProfileSelectionChange() {
@@ -12547,11 +12595,12 @@ function pricesWaitForConfirm() {
   if (state.quoteViewOnly || quoteCommercialReviewRequired()) return false;
   const confirmed = new Map((state.originalOutputRows || []).map((row) => [row.source_basis_line_id, row]));
   const chosenAgain = state.quoteCommercialSnapshot?.origin === "explicit_reselection";
+  // A typed price that no longer counts is staff's to give again: Confirm brings in none for its row (#209).
   const lostItsPrice = (row) => pricedFromOldReference(row) || Boolean(chosenAgain && row?.pricing_authority?.variant === "historical"
     && pricingReferenceCatalogItem(currentPricingReference(), row.pricing_keyword));
   return state.outputRows.some((row) => pricedFromOldReference(row)
     || (row.price_mode !== "Included" && !outputPricingIsDeferred(row) && effectiveOutputUnitPrice(row) === null
-      && lostItsPrice(confirmed.get(row.source_basis_line_id))));
+      && !typedPriceInOtherCurrency(row) && lostItsPrice(confirmed.get(row.source_basis_line_id))));
 }
 
 // Hover text saying why Download Excel or View PDF is greyed out; "" when nothing blocks it.
@@ -14725,7 +14774,7 @@ function hasPricingReferenceDescription(line = {}) {
 function basisLinePillLabel(line = {}, pricingRow = basisPricingRow(line)) {
   const tag = normalizeBasisTag(line.tag);
   const variant = pricingRow?.pricing_authority?.variant;
-  if (tag !== "Exclude" && variant === "manual") return "Manual price";
+  if (tag !== "Exclude" && variant === "manual" && !typedPriceInOtherCurrency(pricingRow)) return "Manual price";
   // An undecided standard row asks for a decision (owner, 25 Nov 2026); a tick makes it Included.
   if (tag !== "Exclude" && variant === "included"
     && (tag !== "Confirm" || !STANDARD_SERVICE_ROWS.some((row) => row.id === line.id))) return "Included";
@@ -14866,13 +14915,18 @@ function basisAnalysisReferenceIsCurrentForPass() {
 
 function basisUnmatchedOffer(line, row, section) {
   if (!row || row.pricing_authority?.variant !== "none" || line.pricing_keyword
-    || line.possible_pricing_matches?.length || !basisAnalysisReferenceIsCurrentForPass()) return "";
+    || line.possible_pricing_matches?.length) return "";
   const quantity = numberOrNull(line.quantity);
   const unit = normalizeUnit(line.unit);
   if (!(quantity > 0) || !unit) return "";
   if (canonicalPricingAuthorityText(row.section) !== canonicalPricingAuthorityText(section.title)
     || cleanCustomerQuoteLineText(line.text) !== row.description
     || quantity !== numberOrNull(row.quantity) || unit !== normalizeUnit(row.unit)) return "";
+  // The receipt is for the pricing reference the quote was analysed with, also after an admin changed it: at Confirm the
+  // server checks the line against it as it is then (#209). Another reference takes none.
+  const analysed = analysisPricingReference(state.originalAnalysisSnapshot);
+  const now = pricingReferenceAuthorityBasis(currentPricingReference());
+  if (!analysed || !now || analysed.source !== now.source || analysed.id !== now.id) return "";
   const receipt = row.unmatched_pricing_offer || row.deferred_pricing || "";
   if (!/^[0-9a-f]{64}$/.test(receipt)) return "";
   const ids = new Set([line.id, line.source_line_item_id].filter(Boolean));
@@ -14962,7 +15016,7 @@ function basisPricingGroup(line, section) {
   const row = basisPricingRow(line, section);
   const quantity = numberOrNull(line.quantity ?? row?.quantity);
   const unit = normalizeUnit(line.unit || row?.unit || "");
-  const variant = row?.pricing_authority?.variant;
+  const variant = typedPriceInOtherCurrency(row) ? "" : row?.pricing_authority?.variant;
   if (variant === "included" || (quantity > 0 && unit && (["catalog", "manual"].includes(variant)
     || (variant === "historical" && copiedCatalogueMatchHolds(line))))) return "Matched";
   return basisUnmatchedOffer(line, row, section) ? "Unmatched" : "Review";
@@ -17474,8 +17528,15 @@ function applyRevisedRow(admitted) {
 function typedPriceAuthority(held, row, { reference = currentPricingReference(), unitChanged = false } = {}) {
   if (held?.variant === "included") return buildPricingAuthority("included", row, { reference });
   if (held?.variant !== "manual" || unitChanged) return null;
+  const kept = { ...held, context: pricingAuthorityContext(row) };
+  if (typedPriceInOtherCurrency({ ...row, pricing_authority: kept })) return kept;
   return buildPricingAuthority("manual", row, { reference, price: held.price,
     ...(Object.prototype.hasOwnProperty.call(held, "price_currency") ? { priceCurrency: held.price_currency } : {}) });
+}
+
+// The price a row holds: one that counts, or one typed in a currency the quote no longer has.
+function heldPriceAuthority(row, reference = currentPricingReference()) {
+  return normalizeOutputPricingAuthority(row.pricing_authority, row, { reference }) || typedPriceInOtherCurrency(row);
 }
 
 // The row keeps only a price it already held, checked against the row before the change: a typed
@@ -17483,7 +17544,7 @@ function typedPriceAuthority(held, row, { reference = currentPricingReference(),
 // price to be discussed (its receipt names the old line) ask again. Nothing comes from the proposal.
 function revisedQuoteRowForApply(row, before, line) {
   const reference = currentPricingReference();
-  const held = normalizeOutputPricingAuthority(row.pricing_authority, row, { reference });
+  const held = heldPriceAuthority(row, reference);
   const { pricing_authority, deferred_pricing, unmatched_pricing_offer, ...rest } = row;
   const next = {
     ...rest,
@@ -17525,7 +17586,7 @@ function revisedQuoteRowForApply(row, before, line) {
 // A catalogue line Re turns into another item loses its catalogue price (a typed price and Included stay).
 function revisedLineDropsCataloguePrice(before, after, row = null) {
   if (!before?.pricing_keyword || String(after?.pricing_keyword || "") === String(before.pricing_keyword)) return false;
-  const held = row ? normalizeOutputPricingAuthority(row.pricing_authority, row) : null;
+  const held = row ? heldPriceAuthority(row) : null;
   return !["manual", "included"].includes(held?.variant);
 }
 
@@ -17625,10 +17686,11 @@ function applyDraftBasis(basis = {}) {
 }
 
 function applyDraftLineItems(lineItems = []) {
+  const before = state.outputRows.length && !outputIsOlder() ? state.outputRows : state.lineItems;
   state.basisConfirmed = false;
-  state.lineItems = lineItems.map((item) => (
+  state.lineItems = withTypedPricesInOtherCurrency(lineItems.map((item) => (
     typeof canonicalizePrimaryOrderFields === "function" ? canonicalizePrimaryOrderFields(item) : item
-  )).map(normalizeLineItem);
+  )).map(normalizeLineItem), before);
   state.outputRows = [];
   state.originalOutputRows = [];
   state.heldOutput = null;
@@ -17915,7 +17977,8 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
   state.pricingIssues = (Array.isArray(result.data.selections) ? result.data.selections : [])
     .filter((entry) => entry?.status === "refused" && typeof entry.source_basis_line_id === "string" && pricingSelectionRefusalReason(entry.reason))
     .map((entry) => ({ source_basis_line_id: entry.source_basis_line_id, reason: entry.reason }));
-  state.lineItems = retainExcludedBasisPricingRows(acknowledgedRows || result.data.line_items.map(normalizeLineItem), { confirmed: true });
+  state.lineItems = retainExcludedBasisPricingRows(
+    withTypedPricesInOtherCurrency(acknowledgedRows || result.data.line_items.map(normalizeLineItem), state.lineItems), { confirmed: true });
   state.outputRows = [];
   state.outputErrors = [];
   if (hold) saveSessionState();
@@ -20642,6 +20705,18 @@ async function resumeDashboardOperation(operation = restoredDashboardOperation()
   return modifyDashboardQuote(normalized.sourceSessionId, { resume: true, operation: normalized });
 }
 
+// The pricing references as the server has them now, for a quote being opened: false when they were not read. A read that
+// gets no answer is waited for 8 seconds and counts for nothing after that (#209).
+async function readReferencesToOpenQuote() {
+  let timer = 0;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => { invalidateAuthorityProfileRequests(); resolve(false); }, 8000);
+  });
+  const read = await Promise.race([loadProfiles().catch(() => false), late]);
+  clearTimeout(timer);
+  return read;
+}
+
 async function modifyDashboardQuote(sessionId, options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   const safeSessionId = safeQuoteSessionId(sessionId || "");
@@ -20657,7 +20732,7 @@ async function modifyDashboardQuote(sessionId, options = {}) {
   try {
     // A browser left open may hold the pricing references as they were. Once the quote is on the page their answer no longer
     // counts, so it is waited for; unread, the quote opens with those the page has.
-    const [detailedSession, referencesRead] = await Promise.all([loadQuoteSessionDetail(safeSessionId), loadProfiles().catch(() => false)]);
+    const [detailedSession, referencesRead] = await Promise.all([loadQuoteSessionDetail(safeSessionId), readReferencesToOpenQuote()]);
     if (!detailedSession) {
       finishDashboardOperation();
       return false;
@@ -20815,8 +20890,9 @@ function withCopiedPricingOffers(rows, sourceRows, offers) {
   const sourceOf = copiedSourceRows(sourceRows);
   return (Array.isArray(rows) ? rows : []).map((row) => {
     const source = sourceOf(row);
+    const offer = offers[String(row?.source_basis_line_id || "")];
     const own = Object.fromEntries(["unmatched_pricing_offer", "deferred_pricing"]
-      .filter((key) => source?.[key] && Object.hasOwn(offers, source[key])).map((key) => [key, offers[source[key]]]));
+      .filter((key) => offer && source?.[key]).map((key) => [key, offer]));
     return Object.keys(own).length && row.pricing_authority?.variant === "none" ? { ...row, ...own } : row;
   });
 }
@@ -20996,8 +21072,12 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   if (!sameLineItemSourceOrder(normalized.data?.line_items, normalizePayload.line_items)) {
     return { error: copiedRowsMissingMessage(normalized.data?.line_items, normalizePayload.line_items), neverSaved: true };
   }
-  const offers = isPlainObject(normalized.data.copied_pricing_offers) ? normalized.data.copied_pricing_offers : {};
-  state.lineItems = withCopiedPricingOffers(normalized.data.line_items.map(normalizeLineItem), sourceRows, offers);
+  // By line: a Confirm after the reference changed gave the source's row a newer receipt than its analysis' one (#209).
+  const answered = isPlainObject(normalized.data.copied_pricing_offers) ? normalized.data.copied_pricing_offers : {};
+  const offersFor = (rows) => Object.fromEntries((rows || []).map((row) => [
+    idOf(row), answered[row.unmatched_pricing_offer] || answered[row.deferred_pricing] || ""]).filter(([id, offer]) => id && offer));
+  const offers = offersFor(normalizePayload.copied_pricing_offers?.line_items);
+  state.lineItems = withCopiedPricingOffers(withTypedPricesInOtherCurrency(normalized.data.line_items.map(normalizeLineItem), sourceRows), sourceRows, offers);
   state.originalOutputRows = withCopiedPricingOffers(state.originalOutputRows, source.originalOutputRows, offers);
   state.pricingMatches = withCopiedPricingOffers(state.pricingMatches, source.pricingMatches, offers);
   if (state.heldOutput) {
@@ -21005,13 +21085,17 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
       .map((list) => [list, withCopiedPricingOffers(state.heldOutput[list], source.heldOutput[list], offers)])) };
   }
   if (isPlainObject(state.originalAnalysisSnapshot)) {
+    // The copy's own receipts are for the reference as it is now, so that is the one its analysis is noted with.
     state.originalAnalysisSnapshot = { ...state.originalAnalysisSnapshot,
+      ...(Object.keys(offers).length ? { pricing_reference: pricingReferenceAuthorityBasis(currentPricingReference()) } : {}),
       line_items: withCopiedPricingOffers(state.originalAnalysisSnapshot.line_items, source.originalAnalysisSnapshot?.line_items, offers) };
   }
   const size = state.knownDetailsSize?.proposal;
   if (size) {
+    // The card's rows by their own receipts: one that the card gives another quantity has another receipt than its line.
+    const sizeRows = source.knownDetailsSize.proposal.applied.line_items;
     state.knownDetailsSize = { ...state.knownDetailsSize, proposal: { ...size, applied: { ...size.applied,
-      line_items: withCopiedPricingOffers(size.applied.line_items, source.knownDetailsSize.proposal.applied.line_items, offers) } } };
+      line_items: withCopiedPricingOffers(size.applied.line_items, sizeRows, offersFor(sizeRows)) } } };
   }
   // A source without Output rows gives a copy without them, so the copy stops where its source did. Otherwise the copy
   // is saved with its source's Output and Reset rows, catalogue rows without the source's prices (rows deleted in
@@ -22700,7 +22784,7 @@ class HeldOutput {
     const { pricing_authority, deferred_pricing, ...rest } = row;
     const next = { ...rest, quantity, ...Object.fromEntries(words.map((field) => [field, confirmed[field]])) };
     if (!words.length && !(confirmed.deferred_pricing && pricing_authority?.variant === "none")) return normalizeLineItem({ ...next, pricing_authority });
-    const authority = typedPriceAuthority(normalizeOutputPricingAuthority(pricing_authority, row, { reference: currentPricingReference() }), next);
+    const authority = typedPriceAuthority(heldPriceAuthority(row), next);
     if (authority) return normalizeLineItem({ ...next, pricing_authority: authority });
     // Its price ended with the words it was given for: a line left for later is left for later again, any other asks afresh.
     if (!changed.size && confirmed.pricing_authority?.variant === "none") {
@@ -22766,12 +22850,15 @@ class HeldOutput {
     // For another item, the change in Quote Basis has already settled which price its row keeps.
     const source = changed.has("pricing_keyword") ? built : own;
     const next = { ...source, ...kept, ...order };
-    const held = normalizeOutputPricingAuthority(source.pricing_authority, source, { reference: currentPricingReference() });
-    const authority = typedPriceAuthority(held, next, { unitChanged: source === own && unitChanged });
+    const authority = typedPriceAuthority(heldPriceAuthority(source), next, { unitChanged: source === own && unitChanged });
     const asBuilt = JSON.stringify(pricingAuthorityContext(built)) === JSON.stringify(pricingAuthorityContext({ ...built, ...kept }));
     let row;
-    if (authority) row = copiedOutputRow(next, { ...source, pricing_authority: authority });
-    else if (HeldOutput.includedWithoutRecord(own)) {
+    if (authority) {
+      // The row goes on with the reference as it is now, so Use reference price can give it that one's price.
+      const now = pricingReferenceAuthorityBasis(currentPricingReference());
+      row = copiedOutputRow(next, { ...source, ...(source.pricing_basis_digest && now ? { pricing_basis_currency: now.currency,
+        pricing_reference_source: now.source, pricing_reference_id: now.id, pricing_basis_digest: now.digest } : {}), pricing_authority: authority });
+    } else if (HeldOutput.includedWithoutRecord(own)) {
       row = copiedOutputRow({ ...built, ...kept }, { price_mode: "Included", pricing_authority: { variant: "historical" } });
     } else if (asBuilt) {
       row = copiedOutputRow({ ...built, ...kept }, built);
@@ -22841,6 +22928,15 @@ async function confirmBasis(options = {}) {
     showBlockedBasisAction(() => missingDetailsReason("Complete Customer and Quote Company details before confirming quotation basis"));
     syncControlStates();
     if (restoredOperation) clearActiveJob();
+    return;
+  }
+  const uncounted = uncountedTypedRows().map(uncountedPriceKey);
+  const allSaid = uncounted.every((key) => state.uncountedPricesSaid.includes(key));
+  state.uncountedPricesSaid = uncounted;
+  if (!allSaid && !restoredOperation) {
+    setWorkflowStage("basis_review");
+    showBlockedBasisAction(uncountedTypedPricesMessage, BASIS_ROWS_NEED_DECISION_TITLE, "NEEDS_INPUT");
+    syncControlStates();
     return;
   }
   state.activeJob = operation;
@@ -22941,6 +23037,36 @@ async function confirmBasis(options = {}) {
     syncControlStates();
     if (saveConflict) quoteSaveConflict.report();
   }
+}
+
+// The rows whose typed price no longer counts, one for each line that is still in the quote. An X'd line has none to say,
+// and a line with a price staff gave it since, or with another item staff chose for it, has its price.
+function uncountedTypedRows() {
+  const rows = state.outputRows.length && !outputIsOlder() ? state.outputRows : [...(state.heldOutput?.rows || []), ...state.lineItems];
+  const lines = HeldOutput.byId((state.quoteBasisSections || []).flatMap((section) => (section.lines || []).filter(basisLineAllowsOutput))
+    .map((line) => ({ ids: [line.id, line.source_line_item_id].filter(Boolean).map(String), keyword: String(line.pricing_keyword || "") })));
+  const settled = new Set(rows.filter((row) => ["manual", "included"].includes(normalizePricingAuthority(row.pricing_authority, row)?.variant)).map(HeldOutput.idOf));
+  return [...new Map(rows.filter((row) => {
+    const id = HeldOutput.idOf(row), chosen = lines.get(id)?.keyword;
+    return typedPriceInOtherCurrency(row) && lines.has(id) && !settled.has(id) && (!chosen || chosen === String(row.pricing_keyword || ""));
+  }).map((row) => [HeldOutput.idOf(row), row])).values()];
+}
+
+function uncountedPriceKey(row) {
+  return [HeldOutput.idOf(row), typedPriceCurrency(row.pricing_authority), row.pricing_authority.price].join("\u001f");
+}
+
+// Confirm says them once and goes on when it is pressed again; "" when every typed price counts. The box is small, with its X
+// at the top: it names 20 rows, with long words cut short.
+function uncountedTypedPricesMessage() {
+  const rows = uncountedTypedRows();
+  if (!rows.length) return "";
+  const names = rows.slice(0, 20).map(({ description, pricing_authority: typed }) => (
+    `"${description.length > 40 ? `${description.slice(0, 37).trim()}...` : description}" (${typedPriceCurrency(typed)} ${formatAmount(typed.price)})`)).join(", ")
+    + (rows.length > 20 ? ` and ${rows.length - 20} more` : "");
+  return rows.length === 1
+    ? `This quote no longer uses the currency of the price typed in Output for ${names}, so it no longer counts. Confirm again to go on, then enter its price in Output.`
+    : `This quote no longer uses the currency of the prices typed in Output for ${names}, so they no longer count. Confirm again to go on, then enter their prices in Output.`;
 }
 
 // The refused lines that are still in, or "" once each is excluded.

@@ -85,7 +85,7 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
         ):
             for life, seen in self.walks(cases).items():
                 with self.subTest(name, life=life):
-                    self.assertEqual(seen, [expected])
+                    self.assertEqual([{key: step[key] for key in expected} for step in seen], [expected])
 
     def test_after_a_refresh_only_a_quote_opened_for_reading_says_it_again(self):
         # Its Excel at 1.35 stays on offer there. One opened to work on no longer offers its Excel, so nothing is left to say.
@@ -106,6 +106,17 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
             for life, [seen] in self.walks(self.opened(rate=1.35, **saved)).items():
                 with self.subTest(name, life=life):
                     self.assertEqual((seen["box"], seen["rate"], seen["said"]), expected)
+
+    def test_a_typed_price_stays_when_the_rate_is_corrected_and_confirm_names_it_once_it_no_longer_counts(self):
+        """Typed at 15.00 in SGD: 540.00 for 36 sqm, whatever the rate was. An older price has no currency of its own: 14.40."""
+        named = 'This quote no longer uses the currency of the price typed in Output for "Synthetic carpet" (SGD {}), so it no longer counts. Confirm again to go on, then enter its price in Output.'
+        saved = {"currency": "SGD", "rate": 1.35, "prices": "ref-sgd", "currencyTyped": False}
+        for name, typed, price, total in (("names its currency", [["typed", 15]], "15.00", 540), ("older", [], "14.40", 518.4)):
+            for currency, after in (("SGD", (price, total, "")), ("EUR", ("???", 0, named.format(price)))):
+                walk = [*typed, ["open", saved], ["changedReference", currency]]
+                for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
+                    with self.subTest(name, reference_now_in=currency, life=life):
+                        self.assertEqual([(step["rate"], step["price"], step["total"], step["uncounted"]) for step in seen[-2:]], [(1, price, total, ""), (1, *after)])
 
     def test_a_duplicate_says_that_its_rate_is_1(self):
         expected = {"SGD": (1, 518.4, [SAVED_WITH]), "USD": (1.35, 699.84, [])}

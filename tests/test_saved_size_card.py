@@ -27,7 +27,7 @@ class SavedSizeCardTest(unittest.TestCase):
         self.drafts.setUp()
         self.addCleanup(self.drafts.doCleanups)
 
-    def analysis(self, session_id, known=KNOWN, longer=None):
+    def analysis(self, session_id, known=KNOWN, longer=None, mosaic=False):
         """The draft of an analysis that found no booth size, 36 sqm of carpet and the size in Known details, if any."""
         payload = self.drafts.payload(known)
         payload["quote_session"] = {"session_id": session_id}
@@ -36,6 +36,10 @@ class SavedSizeCardTest(unittest.TestCase):
         reply["quote_basis_sections"][0]["lines"].append(
             {"id": "sculpture", "tag": "Confirm", "text": "bespoke kinetic sculpture plinth", "quantity": 1, "unit": "nos", "confidence_pct": 70})
         reply["line_items"].append({"source_basis_line_id": "sculpture", "section": "Flooring", "description": "bespoke kinetic sculpture plinth", "quantity": 1, "unit": "nos"})
+        if mosaic:  # In no pricing reference either, but as large as the booth: 36 sqm, and 42 sqm in the card.
+            words = {"quantity": 36, "unit": "sqm"}
+            reply["quote_basis_sections"][0]["lines"].append({"id": "mosaic", "tag": "Confirm", "text": "bespoke hand laid pebble mosaic to full floor", "confidence_pct": 70, **words})
+            reply["line_items"].append({"source_basis_line_id": "mosaic", "section": "Flooring", "description": "bespoke hand laid pebble mosaic to full floor", **words})
         draft, _ = self.drafts.run_draft(payload, reply)
         for part in (draft, draft.get("known_details_size_proposal", {}).get("applied")) if longer else ():
             longer(part)
@@ -95,6 +99,37 @@ class SavedSizeCardTest(unittest.TestCase):
         self.assertEqual([[note["source_basis_line_id"] for note in part.get("copied_matches", [])] for part in (of_source, of_copy)], [[], ["carpet", "graphic"]])
         # A copy has no catalogue price until its own Confirm.
         self.assertEqual([opened, applied], [{**WAITING, "carpet": [36, None]}, {**APPLIED, "carpet": [42, None], "saves": [200]}])
+
+    def test_a_copys_card_has_no_receipt_for_another_quantity(self):
+        with line_decisions.LocalBackend(self).running() as backend:
+            self.page(backend, ["analysed", ["quote-card-mosaic", self.analysis("quote-card-mosaic", mosaic=True)]], ["save", None],
+                      ["duplicate", ["quote-card-mosaic", "quote-card-mosaic-copy"]])
+            pair = [backend.call("GET", f"/api/quote-sessions/{name}")[1]["quote_session"]["draft_state"] for name in ("quote-card-mosaic", "quote-card-mosaic-copy")]
+        rows = {(whose, place): {row["source_basis_line_id"]: row for row in held["line_items"]} for whose, draft in zip(("source", "copy"), pair)
+                for place, held in (("quote", draft["originalAnalysisSnapshot"]), ("card", draft["knownDetailsSize"]["proposal"]["applied"]))}
+        seen = {key: (own["mosaic"]["quantity"], bool(own["mosaic"].get("unmatched_pricing_offer")), bool(own["sculpture"].get("unmatched_pricing_offer"))) for key, own in rows.items()}
+        # A receipt is signed for its quantity, so the one of 36 sqm is no receipt for the card's 42 sqm.
+        self.assertEqual(seen, {("source", "quote"): (36, True, True), ("source", "card"): (42, True, True),
+                                ("copy", "quote"): (36, True, True), ("copy", "card"): (42, False, True)})
+
+    def test_the_cards_line_can_be_priced_later_after_its_pricing_reference_changed(self):
+        # The receipt of the applied 42 sqm is signed for the reference the card was made against, which the applied draft names.
+        with line_decisions.LocalBackend(self).running() as backend:
+            self.page(backend, ["analysed", ["quote-card-later", self.analysis("quote-card-later", mosaic=True)]], ["save", None],
+                      ["open", "quote-card-later"], ["decide", "apply"])
+            draft = backend.call("GET", "/api/quote-sessions/quote-card-later")[1]["quote_session"]["draft_state"]
+        payload = {**self.drafts.payload(KNOWN), "quote_session": {"session_id": "quote-card-later", "draft_state": draft}}
+        [row] = [copy.deepcopy(row) for row in draft["lineItems"] if row["source_basis_line_id"] == "mosaic"]
+        self.assertEqual(row["quantity"], 42)
+        payload["line_items"] = [{**row, "deferred_pricing": row["unmatched_pricing_offer"]}]
+        payload["quote_basis_sections"] = copy.deepcopy(draft["quoteBasisSections"])
+        for line in (line for section in payload["quote_basis_sections"] for line in section["lines"] if line.get("id") == "mosaic"):
+            line.update(tag="Custom", custom_confirmed=True)
+        detail = webapp.exact_pricing_reference_authority(payload)["detail"]
+        for name, reader in (("as it was", {}), ("changed", {"reference_reader": lambda *_args, **_kwargs: {**copy.deepcopy(detail), "currency": "USD"}})):
+            with self.subTest(name):
+                [later] = webapp.project_deferred_pricing(payload, payload["line_items"], **reader)
+                self.assertRegex(later.get("deferred_pricing") or "", "^[0-9a-f]{64}$")
 
     def test_a_damaged_card_is_no_card(self):
         damages = {

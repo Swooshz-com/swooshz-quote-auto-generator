@@ -59,7 +59,7 @@ const steps = {
   rate(text) { fields.quoteExchangeRate.value = text; changed(fields.quoteExchangeRate); },
   reference(id) { state.quoteCommercialSnapshot = null; state.pricingReferenceSelectionIntent = { id, source: "local" }; applyPendingPricingReferenceSelection(); },
   // The quote as a page saved it in this currency at this rate, opened from the Dashboard. prices: the reference its own
-  // record of its prices names, if it has one. gone: its pricing reference was deleted since.
+  // record of its prices names, if it has one. gone: its pricing reference was deleted since. currencyTyped: staff chose the currency.
   async open(saved) {
     const draft = savedQuote(saved), asSaved = JSON.stringify(draft);
     await applyQuoteSessionSnapshot(draft, { sessionId: "quote-synthetic", forceQuoteView: true, restoreFurthestPanel: true, serverDraftVersion: "", serverFiles: [], viewOnly: saved.viewOnly === true });
@@ -70,6 +70,19 @@ const steps = {
     loadQuoteSessionDetail = async () => ({ draft_state: savedQuote(saved), draft_files: [] });
     if (!await duplicateDashboardQuote("quote-synthetic", { targetSessionId: "quote-copy" })) throw new Error("the quote was not duplicated");
   },
+  // Staff type the line's price in Output, in the quote's own currency.
+  typed(price) {
+    const { source_basis_line_id, section, description, quantity, unit } = state.outputRows[0], row = { source_basis_line_id, section, description, quantity, unit, price_mode: "Priced" };
+    state.outputRows = [normalizeOutputRow({ ...row, pricing_authority: buildPricingAuthority("manual", row, { price, priceCurrency: collectQuoteCurrency() }) })];
+  },
+  // An admin changed the currency of the quote's pricing reference, and staff choose it again.
+  changedReference(currency) {
+    const before = state.pricingReferences.find((entry) => entry.id === state.pricingReferenceId);
+    state.pricingReferences = [{ ...before, currency, digest_sha256: "sha256:" + "e".repeat(64) }];
+    if (!quoteCommercialReviewRequired()) setQuoteCommercialReview("pricing_reference_digest_mismatch", before.id, before.source);
+    state.pricingReferenceSelectionIntent = { id: before.id, source: "local" };
+    applyPendingPricingReferenceSelection();
+  },
   // The tab is refreshed: the page starts again with nothing but the tab's own copy of the quote.
   async refresh() {
     const copy = JSON.parse(JSON.stringify(buildSessionSnapshot())), pricingReferences = state.pricingReferences;
@@ -79,14 +92,14 @@ const steps = {
     saySavedQuoteDiffers();
   },
 };
-const savedQuote = ({ currency, rate, prices = "", gone = false }) => {
+const savedQuote = ({ currency, rate, prices = "", gone = false, currencyTyped = true }) => {
   const details = { ...JSON.parse(JSON.stringify(collectQuoteDetails())), currency, exchange_rate: rate };
   delete details.commercial_snapshot;
   if (gone) state.pricingReferences = [];
   if (prices) details.commercial_snapshot = { ...quoteCommercialSnapshotForDetails(details, { lifecycle: state.quoteCommercialLifecycle }), pricing_basis: priceRecord(prices) };
   return JSON.parse(JSON.stringify({ version: QUOTE_SESSION_STATE_VERSION, quoteCommercialLifecycle: state.quoteCommercialLifecycle, pricingReferenceId: state.pricingReferenceId, pricingReferenceSource: "local",
-    quoteDetails: details, outputRows: [{ ...state.outputRows[0], approved_quote_amount: quoteAmountValue(518.4, rate) }], lineItems: [], quoteBasisSections: [], basisConfirmed: true, quoteSessionId: "quote-synthetic",
-    quoteCommercialTouched: { quoteCurrency: true, quoteExchangeRate: true, quoteTaxLabel: false, quoteTaxRate: false }, outputRevision: 5, downloadFileRevision: 5, downloadFile: state.downloadFile }));
+    quoteDetails: details, outputRows: [{ ...state.outputRows[0], approved_quote_amount: quoteAmountValue(518.4, rate) }], lineItems: [], quoteBasisSections: [{ id: "floors", title: "Floors", lines: [{ id: "line-1", tag: "Include", text: "Synthetic carpet", quantity: 36, unit: "sqm" }] }], basisConfirmed: true, quoteSessionId: "quote-synthetic",
+    quoteCommercialTouched: { quoteCurrency: currencyTyped, quoteExchangeRate: true, quoteTaxLabel: false, quoteTaxRate: false }, outputRevision: 5, downloadFileRevision: 5, downloadFile: state.downloadFile }));
 };
 // The server's part of Duplicate; what the page makes of the copy it opens for that is its own.
 loadProfiles = async () => true;
@@ -95,7 +108,7 @@ saveDraftAsNewQuote = async (draft, files, sourceId, targetId) => {
   return { session: { session_id: targetId } };
 };
 ["renderQuoteDashboard", "scrollDashboardSessionIntoView", "setDashboardLoadingState"].forEach((name) => { globalThis[name] = () => {}; });
-const shown = () => { const messages = said; said = []; return { box: fields.quoteExchangeRate.value, rate: collectQuoteDetails().exchange_rate, total: matchSummaryStats(state.outputRows).total, excel: downloadFileIsFresh(), said: messages }; };
+const shown = () => { const messages = said; said = []; return { box: fields.quoteExchangeRate.value, rate: collectQuoteDetails().exchange_rate, total: matchSummaryStats(state.outputRows).total, price: outputCellDisplayValue(state.outputRows[0], "quoted_unit_price"), uncounted: uncountedTypedPricesMessage(), excel: downloadFileIsFresh(), said: messages }; };
 (async () => {
   const results = {};
   for (const [name, { life, currency, walk }] of Object.entries(JSON.parse(input))) {

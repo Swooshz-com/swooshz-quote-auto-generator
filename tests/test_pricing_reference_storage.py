@@ -461,6 +461,76 @@ class PricingReferenceStorageCases:
                 self.assertEqual(other.pricing_reference_detail(REFERENCE_ID)["items"][0]["internal_cost"], 20)
                 self.assertEqual(first.pricing_reference_detail(REFERENCE_ID)["items"][0]["internal_cost"], 30)
 
+    def stored_pictures(self, storage, mode):
+        """The pictures the workspace's artifact storage holds for the reference, by kind."""
+        _, artifacts, _ = self.stored_state(storage, mode)
+        if mode == "object":
+            artifacts = [entry for entry in artifacts if entry["status"] == "active" and not entry["deleted_at"]]
+            return {entry["artifact_kind"]: storage._read_object_file_artifact(*OWNER, entry["artifact_kind"])["content"] for entry in artifacts}
+        return {entry["artifact_kind"]: bytes(entry["content_blob"]) for entry in artifacts}
+
+    def row_pictures(self, storage, mode):
+        """Each row's own pictures, as its saved paths find them."""
+        stored = self.stored_pictures(storage, mode)
+        return {item["description"]: [stored[ref["path"].split("/")[4]] for ref in item.get("visual_references", [])]
+                for item in storage.pricing_reference_detail(REFERENCE_ID)["items"]}
+
+    def test_saving_a_change_keeps_the_pictures_and_drops_only_removed_ones(self):
+        """#209 row 58: the editor sends back what it opened, with one thing changed."""
+        picture = lambda width: highly_compressible_rgb_png(width, 2)
+        for mode in (mode for mode in self.artifact_modes if mode != "local"):
+            with (
+                self.subTest(mode=mode),
+                mock.patch.object(server, "configured_artifact_storage_mode", return_value=mode),
+                mock.patch.object(server, "configured_object_storage_backend", return_value=server.InMemoryObjectStorageBackend()),
+            ):
+                storage = self.storage(WORKSPACE_ID + "-pictures-" + mode)
+
+                def save(change):
+                    opened = storage.pricing_reference_detail(REFERENCE_ID)
+                    change(opened)
+                    storage.save_pricing_reference(server.normalize_pricing_reference_payload(opened),
+                                                   before_save=storage.pricing_reference_save_snapshot(REFERENCE_ID, "company"))
+                    return storage.pricing_reference_detail(REFERENCE_ID)
+
+                first = pricing_reference(10, width=2)
+                other = pricing_reference(20, width=3)["items"][0]
+                first["items"].append({**other, "id": "banner", "description": "Synthetic banner", "aliases": [], "item_order": 2})
+                storage.save_pricing_reference(server.normalize_pricing_reference_payload(first))
+                saved = storage.pricing_reference_detail(REFERENCE_ID)
+                both = {"Synthetic panel": [picture(2)], "Synthetic banner": [picture(3)]}
+                self.assertEqual(self.row_pictures(storage, mode), both)
+
+                # Only the tax: the same catalogue, so no quote that uses it asks for a pricing review.
+                taxed = save(lambda opened: opened.update(tax={"label": "GST", "rate": 0.2}))
+                self.assertEqual((taxed["tax"]["rate"], taxed["digest_sha256"]), (0.2, saved["digest_sha256"]))
+                self.assertEqual(self.row_pictures(storage, mode), both)
+                save(lambda opened: opened["items"][0].update(internal_cost=11))
+                self.assertEqual(self.row_pictures(storage, mode), both)
+
+                # The first row goes, and a new row with a picture of its own takes its place.
+                def replace_first(opened):
+                    opened["items"][0].update(id="arch", description="Synthetic arch", aliases=[],
+                                              visual_references=[{"source": "xl/media/panel.png", "data_url": "data:image/png;base64," + base64.b64encode(picture(4)).decode("ascii")}])
+                save(replace_first)
+                now = {"Synthetic arch": [picture(4)], "Synthetic banner": [picture(3)]}
+                self.assertEqual(self.row_pictures(storage, mode), now)
+                self.assertEqual(sorted(self.stored_pictures(storage, mode).values()), sorted([picture(3), picture(4)]))
+
+                # The arch goes, so the banner is now the first row, as its picture's kind does not say. A new second row's
+                # picture never takes the place of the banner's.
+                def move_up(opened):
+                    opened["items"] = [opened["items"][1], {**opened["items"][0], "id": "sign", "description": "Synthetic sign", "aliases": [], "item_order": 3,
+                        "visual_references": [{"source": "xl/media/panel.png", "data_url": "data:image/png;base64," + base64.b64encode(picture(5)).decode("ascii")}]}]
+                save(move_up)
+                self.assertEqual(self.row_pictures(storage, mode), {"Synthetic banner": [picture(3)], "Synthetic sign": [picture(5)]})
+
+                # Only a picture the admin took off goes, and another reference's picture never comes in.
+                foreign = "artifact://pricing-reference/another-reference/visual_1_1/panel.png"
+                save(lambda opened: opened["items"][1].update(visual_references=[{"source": "xl/media/panel.png", "path": foreign}]))
+                self.assertEqual(self.row_pictures(storage, mode), {"Synthetic banner": [picture(3)], "Synthetic sign": []})
+                self.assertEqual(list(self.stored_pictures(storage, mode).values()), [picture(3)])
+
     def test_corrupt_pricing_record_never_admits_a_save(self):
         corrupt_payloads = ["{", "null", "[]", "{}", '{"items":false}', '{"id":"other","items":[]}']
         for mode in self.artifact_modes:
