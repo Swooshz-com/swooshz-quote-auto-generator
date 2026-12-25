@@ -185,6 +185,20 @@ class StaffLinesReachExcelTest(unittest.TestCase):
                 self.assertEqual((row["quantity"], row["unit"], row["status"], row["effective_unit_price"], row["pricing_basis_amount"]),
                                  (72, "sqm", "matched", 20, 1440))
 
+    def test_an_api_quotes_draft_takes_off_an_item_for_another_size(self):
+        # PR 731 second review, M2: "up to 6m x 6m" kept its price in an API draft of a 42 sqm booth.
+        storage, reference = self.world.fixture.storage, self.world.authority.pricing_reference_id
+        saved = storage.pricing_reference_detail(reference, source="company")
+        name = "Truss package for booths up to 6m x 6m"
+        storage.save_pricing_reference({**saved, "items": [*saved["items"], {**saved["items"][0], "id": "truss-row", "description": name, "unit_hint": "lot", "match_terms": []}]})
+        self.world.details["project"].update(booth_width="7", booth_depth="6", booth_size="7m x 6m", booth_area_sqm="42", dimension_source="staff")
+        record = self.answered({"truss": (name, 1, "lot")}, self.world.straight(), items={"truss": "truss-row"}, known="Booth is 7m x 6m",
+                               staff_size={"booth_width": 7, "booth_depth": 6, "booth_area_sqm": None, "stated": "clear"})
+        basis = record.json("basis_json")
+        self.assertEqual(basis["project"]["booth_area_sqm"], 42)
+        [row] = [row for row in basis["line_items"] if row["source_basis_line_id"] == "truss"]
+        self.assertEqual((row["status"], row.get("catalog_unit_price")), ("unmatched", None))
+
     def test_a_small_item_with_a_size_or_an_image_of_the_floor_is_never_taken_for_the_booth(self):
         # #446 M1: "600mmW" was read as a size and a side on every line, and the 3 of "3D" as the booth's size.
         lines = {"exhibit": ("Exhibit stand, size 600mmW x 600mmD x 900mmH", 2, "nos"),

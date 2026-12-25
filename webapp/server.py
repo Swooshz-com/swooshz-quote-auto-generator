@@ -28848,12 +28848,14 @@ NAMED_AREA_RE = re.compile(
 
 def booth_passes_an_area_in(name: str, old_area: float, new_area: float) -> bool:
     """Whether a booth that goes from old_area to new_area passes an area that name, a price list item's, gives: 72 to 96 sqm
-    for "up to 72 sqm", "up to 775 sqft" and "50 - 90 sqm". A width x depth is not read: "6m x 6m canopy" is the item's own
-    size, and only words could tell it from a limit.
+    for "up to 72 sqm", "up to 775 sqft" and "50 - 90 sqm". A width x depth counts as its area: "8m x 9m" is 72 sqm.
 
     The words round the area are not read, so a booth that leaves just that area has passed it whichever way it goes ("up to
     72 sqm", "from 72 sqm"), and one that comes to it has not."""
-    for match in NAMED_AREA_RE.finditer(clean_customer_quote_line_text(name)):
+    text = clean_customer_quote_line_text(name)
+    for start, end, area in reversed(stated_booth_size_pairs(text)):
+        text = f"{text[:start]}{area:.2f} sqm {text[end:]}"
+    for match in NAMED_AREA_RE.finditer(text):
         sizes = (None if number is None else float(number.replace(",", "")) * (SQM_IN_A_SQUARE_FOOT if match.group("feet") else 1)
                  for number in match.group(1, 2))
         least, area = (old_area if size is not None and footprint_quantity_matches(size, old_area) else size for size in sizes)

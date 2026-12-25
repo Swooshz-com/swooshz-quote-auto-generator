@@ -15783,9 +15783,11 @@ function knownDetailsLineWithoutItem(line, item, before = {}, after = {}) {
     ...knownDetailsMergedFields(line, before, after), unit: line.unit,
     ...(knownDetailsQuantityIsStaffs(line, before) ? { quantity: line.quantity } : {}) };
   if (line.text !== before.text) {
-    // Choosing an item writes its name in front of the line's words.
-    const words = bracketedCatalogReferenceParts(line.text)?.detail || line.text;
-    open.text = after.text && words === possibleMatchBasisDetailText(before) ? after.text : words;
+    // Choosing an item writes its name in front of the line's words. Where Re changed those words, the name stays: they can be a detail of it.
+    const named = bracketedCatalogReferenceParts(line.text);
+    if (!named?.detail) open.text = named?.reference || line.text;
+    else if (named.detail !== possibleMatchBasisDetailText(before)) open.text = `${named.reference} - ${named.detail}`;
+    else open.text = after.text || named.detail;
   }
   const others = normalizePossiblePricingMatches(after.possible_pricing_matches).filter((match) => match.pricing_keyword !== item.pricing_keyword);
   return { ...open, tag: normalizeBasisTag(line.tag) === "Exclude" ? line.tag : "Custom", custom_pricing: true, possible_pricing_matches: [item, ...others] };
@@ -16202,7 +16204,9 @@ function possibleMatchBasisDetailText(line = {}) {
 
 function catalogBackedPossibleMatchText(line = {}, match = {}) {
   const reference = pricingReferenceLineText(match.description || match.pricing_reference_description || match.catalog_description || "");
-  const detail = possibleMatchBasisDetailText(line) || reference;
+  const said = possibleMatchBasisDetailText(line);
+  // A line whose item Apply took off still says that item's name in front of its detail.
+  const detail = (said.startsWith(`${reference} - `) ? said.slice(reference.length + 3) : said) || reference;
   return `[ ${reference} ] - ${detail}`;
 }
 

@@ -13,6 +13,7 @@ from pathlib import Path
 from tests import test_known_details as known_details
 from tests import test_quote_line_decisions as line_decisions
 from tests import test_webapp as existing
+from tests.test_libreoffice_workbook_values import workbook_cells
 
 webapp = existing.webapp
 KNOWN = "Booth is 7 m x 6 m"
@@ -166,12 +167,13 @@ class SavedSizeCardTest(unittest.TestCase):
                                      {"carpet": ("42 sqm", "604.80"), "mosaic": ("42 sqm", "Price to be discussed"), "platform": ("42 sqm", "Price to be discussed")})
 
     def billed(self, request):
-        """What the Excel of this request bills: {line id: (quantity, amount)}. Its customer fields are the drafts' own."""
+        """What the Excel of this request bills: {line id: (quantity, amount)}; self.printed has the words of its cells. Its customer fields are the drafts' own."""
         details = self.drafts.payload(KNOWN)
         request = {**details, **{key: request[key] for key in ("line_items", "quote_basis", "quote_basis_sections", "pricing_analysis_seal", "quote_session") if key in request}}
         with tempfile.TemporaryDirectory() as folder:
             made = webapp.run_quote_job(request, output_root=Path(folder) / "out", tmp_root=Path(folder) / "tmp")
             self.assertEqual(made["status"], "completed", made)
+            self.printed = [text for text, _kind in workbook_cells((Path(made["output_dir"]) / "quotation.xlsx").read_bytes()).values()]
             with (Path(made["output_dir"]) / "pricing_matches.csv").open(encoding="utf-8-sig", newline="") as matches:
                 return {row["source_basis_line_id"]: (row["quantity"], row["amount"]) for row in csv.DictReader(matches)}
 
@@ -263,8 +265,10 @@ class SavedSizeCardTest(unittest.TestCase):
         # PR 731 review M1: the ticked lot and pieces kept their tick and went out at a price listed for the old booth, without a word.
         items = {"lot": ("lot lighting package for booths up to 36 sqm", 1, "lot"), "crew": ("nos. installer crew for a booth of 20 - 40 sqm", 4, "nos"),
                  "patch": ("sqm felt patch up to 36 sqm", 10, "sqm"), "feet": ("lot rigging plan up to 400 sqft", 1, "lot"),
+                 # Second review, M2: a size written as width x depth counts as its area.
+                 "sides": ("lot truss package for booths up to 6m x 6m", 1, "lot"), "canopy": ("nos. canopy 6m x 6m", 2, "nos"),
                  "panel": ("nos. printed panel 3000 mm high, 2.5 sqm", 3, "nos"), "sheet": ("lot plywood sheet 18 mm", 1, "lot")}
-        passed = ("lot", "crew", "patch", "feet")
+        passed = ("lot", "crew", "patch", "feet", "sides", "canopy")
         with line_decisions.LocalBackend(self).running() as backend:
             for item, (name, _quantity, unit) in items.items():
                 self.drafts.add_item_with_a_size_in_its_name(f"item-{item}", name, unit)
@@ -284,15 +288,24 @@ class SavedSizeCardTest(unittest.TestCase):
                     self.assertEqual(refused["confirmed"], False)
                     self.assertEqual((confirmed["confirmed"], confirmed["errors"]), (True, []))
                     billed = self.billed(request)
-                    self.assertEqual({line: billed[line] for line in ("lot", "crew", "patch", "panel", "sheet")},
-                                     {"lot": ("1 lot", "14.40"), "crew": ("4 nos", "57.60"), "patch": ("10 sqm", "144.00"), "panel": ("3 nos", "43.20"), "sheet": ("1 lot", "14.40")})
+                    self.assertEqual({line: billed[line] for line in items if line != "feet"},
+                                     {"lot": ("1 lot", "14.40"), "crew": ("4 nos", "57.60"), "patch": ("10 sqm", "144.00"), "panel": ("3 nos", "43.20"), "sheet": ("1 lot", "14.40"),
+                                      "sides": ("1 lot", "14.40"), "canopy": ("2 nos", "28.80")})
             # Only ticked again, such a line has no price. One staff typed a price for keeps it, and one staff X'd stays left out, without its item.
-            _, _, _, _, _, lines, _, _, done = self.page(
-                backend, ["open", "quote-card-lot-three"], ["price", ["lot", 500]], ["tick", None], ["tag", ["crew", "Exclude"]], ["decide", "apply"], ["lines", None],
-                ["tag", ["crew", "Include"]], ["tick", None], ["confirm", None])
+            # A detail staff gave a line with Re stays behind the item's name (second review, L5).
+            _, _, _, _, _, _, _, lines, _, _, done, *_, chosen, _, request = self.page(
+                backend, ["open", "quote-card-lot-three"], ["revise", ["lot", {"text": f"[ {items['lot'][0]} ] - warm white"}]],
+                ["revise", ["sides", {"text": f"[ {items['sides'][0]} ] - black"}]], ["price", ["lot", 500]], ["tick", None],
+                ["tag", ["crew", "Exclude"]], ["decide", "apply"], ["lines", None], ["tag", ["crew", "Include"]], ["tick", None], ["confirm", None],
+                *(["choose", [line, f"item-{line}"]] for line in passed if line != "lot"), ["lines", None], ["confirm", None], ["request", None])
+            detailed = items["lot"][0] + " - warm white"
+            self.assertEqual((lines["lot"][2], chosen["sides"][2]), (detailed, f"[ {items['sides'][0]} ] - black"))
+            self.assertIn(f'"{detailed}" (Synthetic Floors)', " ".join(lines["findings"]))
+            self.assertEqual(self.billed(request)["lot"], ("1 lot", "500.00"))
+            self.assertIn(detailed, self.printed)
             self.assertEqual((lines["lot"][:2], lines["crew"][0]), (["open", 1], "left out"))
             self.assertNotIn("installer crew", " ".join(lines["findings"]))
-            self.assertEqual({line: done["prices"][line] for line in items}, {"lot": 500, "crew": None, "patch": None, "feet": None, "panel": 14.4, "sheet": 14.4})
+            self.assertEqual({line: done["prices"][line] for line in items}, {**dict.fromkeys(passed), "lot": 500, "panel": 14.4, "sheet": 14.4})
 
     def test_an_item_staff_chose_before_apply_goes_as_the_analysis_own_does(self):
         # PR 731 review L2: the item staff chose themselves kept its price at the passed size, and no note named the line.

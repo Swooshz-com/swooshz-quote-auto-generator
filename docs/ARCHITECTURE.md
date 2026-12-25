@@ -59,11 +59,11 @@ wall can be as large by chance, so every other such line stays as drafted.
 without it, which an earlier build made and this browser or a finished analysis
 still held, so that Re-Analyse makes a new one.
 
-A price list item whose own name gives an area that the booth passes
-(`items_a_booth_passes`) is priced for another size, so the applied draft takes it
-off every line that has it and offers it again. Staff can choose such an item
-before they answer the card, so the card carries those items (`passed_items`), and
-the page takes them off by the same rule and names the lines.
+A price list item whose own name gives a size that the booth passes, an area or a
+width x depth (`items_a_booth_passes`), is priced for another size, so the applied
+draft takes it off every line that has it and offers it again. Staff can choose
+such an item before they answer the card, so the card carries those items
+(`passed_items`), and the page takes them off by the same rule and names the lines.
 
 Only a row of the selected pricing reference can grant a price, so a draft row
 whose `pricing_keyword` names any other id is already unmatched. The completion

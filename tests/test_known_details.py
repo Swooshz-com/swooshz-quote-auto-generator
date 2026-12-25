@@ -2130,9 +2130,11 @@ class KnownDetailsDraftTest(unittest.TestCase):
     def test_an_item_for_another_size_is_taken_off_whatever_it_is_sold_by(self):
         # #385 row 38, PR 731 review M1: only lines as large as the booth lost the price, so a lot or a piece kept one listed for the old booth.
         passed = {"lot": ("lot lighting package for booths up to 72 sqm", "lot", 1), "pieces": ("nos. installer crew for a booth of 50 - 90 sqm", "nos", 4),
-                  "patch": ("sqm felt patch up to 72 sqm", "sqm", 10), "feet": ("lot rigging plan up to 775 sqft", "lot", 1)}
+                  "patch": ("sqm felt patch up to 72 sqm", "sqm", 10), "feet": ("lot rigging plan up to 775 sqft", "lot", 1),
+                  # PR 731 second review, M2: a size written as width x depth counts as its area.
+                  "sides": ("lot truss package for booths up to 8m x 9m", "lot", 1), "canopy": ("nos. canopy 8m x 9m", "nos", 1)}
         kept = {"height": ("nos. printed panel 3000 mm high, 2.5 sqm", "nos", 3), "sheet": ("lot plywood sheet 18 mm", "lot", 1),
-                "wide": ("lot cleaning plan up to 100 sqm", "lot", 1), "canopy": ("nos. canopy 8m x 9m", "nos", 1)}
+                "wide": ("lot cleaning plan up to 100 sqm", "lot", 1), "banner": ("nos. banner 3m x 2.4m", "nos", 1), "longer": ("lot cable plan up to 8m x 12m", "lot", 1)}
         for item, (name, unit, _quantity) in {**passed, **kept}.items():
             self.add_item_with_a_size_in_its_name(f"item-{item}", name, unit)
         lines = {line: (name.split(" ", 1)[1], quantity, unit, f"item-{line}") for line, (name, unit, quantity) in {**passed, **kept}.items()}
@@ -2158,6 +2160,17 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 with self.subTest(item=item["description"], time=time):
                     self.assertEqual(prepared_items(copy.deepcopy(item)), prepared_items.prepare(copy.deepcopy(item)))
 
+    def test_an_item_for_another_size_is_taken_off_when_analysed_again_at_an_applied_size(self):
+        # PR 731 second review, M2: Re-Analyse at the size already applied kept the price too, here a smaller booth.
+        self.add_item_with_a_size_in_its_name("item-sides", "lot truss package for booths up to 8m x 9m", "lot")
+        reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=60)}, carpet_quantity=72)
+        for entry, words in ((reply["quote_basis_sections"][0]["lines"][1], "text"), (reply["line_items"][1], "description")):
+            entry.update({words: "truss package for booths up to 8m x 9m", "quantity": 1, "unit": "lot", "pricing_keyword": "item-sides"})
+        draft, _prompt = self.run_draft(self.applied_payload("Booth is 60 sqm", "60 sqm", "60"), reply)
+        [line] = [line for line in self.basis_lines(draft) if line.get("id") == "graphic"]
+        self.assertEqual((line["text"], line.get("pricing_keyword"), line["possible_pricing_matches"][0]["pricing_keyword"]), ("truss package for booths up to 8m x 9m", None, "item-sides"))
+        self.assertIn("The booth is now 60 sqm and was 72 sqm, past a size in the item's name, so this line lost its price", draft["analysis_findings"][-1]["text"])
+
     def test_which_sizes_in_an_items_name_a_booth_passes(self):
         for name, old, new, passed in (
                 ("sqm linoleum sheet up to 72 sqm", 72, 96, True), ("sqm linoleum sheet up to 80 sqm", 72, 96, True), ("Deck for booths over 80 sqm", 96, 72, True),
@@ -2166,8 +2179,10 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 ("Hall deck up to 1,072 sqm", 72, 96, False), ("72 sqm carpet kit", 72, 96, True), ("1 sqm carpet tile", 72, 96, False), ("sqm carpet tile", 72, 96, False),
                 # Square feet read as the area they are: 775 sqft is 72 sqm, 1,000 sqft 92.9 sqm.
                 ("lot plan up to 775 sqft", 72, 96, True), ("lot plan, 500 - 775 sq. ft.", 72, 96, True), ("lot plan up to 1,000 square feet", 72, 90, False), ("lot plan up to 1,000 ft2", 72, 96, True),
-                # A width x depth is the item's own size as often as a limit, and a length is no area.
-                ("Platform 8m x 9m", 72, 96, False), ("nos. panel 3m high, 18 mm", 2, 20, False)):
+                # A width x depth reads as its area, also in a range or with a height behind it. A length is no area.
+                ("Platform 8m x 9m", 72, 96, True), ("Platform 8m x 9m x 100mm", 72, 60, True), ("Platform 8m x 9m", 96, 72, False), ("Platform 8m x 9m2", 72, 96, True),
+                ("Plan for 6m x 6m to 8m x 9m", 40, 60, False), ("Plan for 6m x 6m to 8m x 9m", 40, 96, True), ("Panel 2440 x 1220 mm", 72, 96, False),
+                ("nos. panel 3m high, 18 mm", 2, 20, False)):
             with self.subTest(name=name, old=old, new=new):
                 self.assertIs(webapp.booth_passes_an_area_in(name, old, new), passed)
 
