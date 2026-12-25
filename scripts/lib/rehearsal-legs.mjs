@@ -1,11 +1,12 @@
 // What the rehearsal check runs, and how CI shares it between its legs (scripts/rehearsal-check-tests.mjs).
-// Seconds are each part's slowest over about ten recent green CI runs: docs/testing-plan.md, CI layout and time budgets.
+// Seconds are each part's slowest over the ten newest green CI runs of these two legs, 51759228347 to 51812929118 (25 Dec 2026):
+// docs/testing-plan.md, CI layout and time budgets.
 
 // Each walk has its own server, folders and browser, and only the database one uses PostgreSQL.
 export const WALKS_AT_ONCE = 2;
 export const WALK_FILE = "tests/test_rehearsal_check.mjs";
-export const walks = { file: 252, database: 336, "view-only": 308 };
-export const files = { "tests/test_live_e2e.mjs": 4, "tests/test_live_feature_run.mjs": 129, "tests/test_live_feature_run_app.mjs": 227 };
+export const walks = { file: 248, database: 369, "view-only": 328 };
+export const files = { "tests/test_live_e2e.mjs": 2, "tests/test_live_feature_run.mjs": 131, "tests/test_live_feature_run_app.mjs": 226 };
 
 const everything = { walks: Object.keys(walks), files: Object.keys(files) };
 // The database walk is the longest, so it has a leg to itself.
