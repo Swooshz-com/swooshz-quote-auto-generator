@@ -24779,6 +24779,21 @@ def raw_basis_chat_target(
     return sections, section_index, line_index, admitted
 
 
+def possible_pricing_match_from_item(item: dict[str, Any], score: int) -> dict[str, Any]:
+    """A price list item as one of the matches a line offers staff."""
+    match = {
+        "pricing_keyword": clean_text(item.get("id")),
+        "description": clean_customer_quote_line_text(item.get("pricing_reference_description") or item.get("catalog_description") or item.get("description")),
+        "section": normalize_catalog_section(item.get("section")),
+        "unit": catalog_item_unit_hint(item),
+        "score": score,
+    }
+    reference_section = clean_basis_section_title(item.get("reference_section"))
+    if reference_section:
+        match["reference_section"] = reference_section
+    return {key: value for key, value in match.items() if value not in (None, "")}
+
+
 def quote_basis_sections_with_catalog_exact_lines(
     sections: list[dict[str, Any]],
     line_items: list[dict[str, Any]],
@@ -25051,19 +25066,6 @@ def quote_basis_sections_with_catalog_exact_lines(
         if provider_result:
             return None
         return best_catalog_item_for_basis_line(line, section, exact_catalog_items)
-
-    def possible_pricing_match_from_item(item: dict[str, Any], score: int) -> dict[str, Any]:
-        match = {
-            "pricing_keyword": clean_text(item.get("id")),
-            "description": clean_customer_quote_line_text(item.get("pricing_reference_description") or item.get("catalog_description") or item.get("description")),
-            "section": normalize_catalog_section(item.get("section")),
-            "unit": catalog_item_unit_hint(item),
-            "score": score,
-        }
-        reference_section = clean_basis_section_title(item.get("reference_section"))
-        if reference_section:
-            match["reference_section"] = reference_section
-        return {key: value for key, value in match.items() if value not in (None, "")}
 
     # Candidate eligibility uses the same evidence as Confirm. Stable IDs prevent repeated text
     # from borrowing another row's measured unit or detail; missing rows use the basis itself.
@@ -28836,27 +28838,35 @@ def states_only_a_size(value: str) -> bool:
     return rest != value and BOOTH_SIZE_WORDS.issuperset(words)
 
 
-# An area in an item's name, with the smaller one where the name gives two: "72 sqm", "50 - 100 sqm", "50 sqm to 100 sqm".
+# An area in an item's name, with the smaller one where the name gives two: "72 sqm", "50 - 100 sqm", "50 sqm to 100 sqm", "775 sqft".
+SQUARE_FEET = r"(?:sq\.?\s*(?:ft|feet|foot)\b|square\s+(?:feet|foot)\b|(?:ft|feet)\s*\^?\s*[2\u00b2](?!\w))"
+SQM_IN_A_SQUARE_FOOT = 0.09290304
 NAMED_AREA_RE = re.compile(
-    rf"(?:{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}\s*(?:{BOOTH_AREA_UNIT})?\s*(?:[\-\u2010-\u2015\u2212]|(?:and|to)\b)\s*)?"
-    rf"{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT}", re.IGNORECASE)
+    rf"(?:{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}\s*(?:{BOOTH_AREA_UNIT}|{SQUARE_FEET})?\s*(?:[\-\u2010-\u2015\u2212]|(?:and|to)\b)\s*)?"
+    rf"{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}\s*(?:{BOOTH_AREA_UNIT}|(?P<feet>{SQUARE_FEET}))", re.IGNORECASE)
 
 
 def booth_passes_an_area_in(name: str, old_area: float, new_area: float) -> bool:
     """Whether a booth that goes from old_area to new_area passes an area that name, a price list item's, gives: 72 to 96 sqm
-    for "up to 72 sqm" and for "50 - 90 sqm". An area that opens the name, or a width x depth, is the item's own size.
+    for "up to 72 sqm", "up to 775 sqft" and "50 - 90 sqm". A width x depth is not read: "6m x 6m canopy" is the item's own
+    size, and only words could tell it from a limit.
 
     The words round the area are not read, so a booth that leaves just that area has passed it whichever way it goes ("up to
     72 sqm", "from 72 sqm"), and one that comes to it has not."""
-    name = clean_customer_quote_line_text(name)
-    counted = leading_quantity_prefix(name)
-    for match in NAMED_AREA_RE.finditer(counted["text"] if counted else name):
-        least, area = (None if number is None else old_area if footprint_quantity_matches(number.replace(",", ""), old_area)
-                       else float(number.replace(",", "")) for number in match.groups())
+    for match in NAMED_AREA_RE.finditer(clean_customer_quote_line_text(name)):
+        sizes = (None if number is None else float(number.replace(",", "")) * (SQM_IN_A_SQUARE_FOOT if match.group("feet") else 1)
+                 for number in match.group(1, 2))
+        least, area = (old_area if size is not None and footprint_quantity_matches(size, old_area) else size for size in sizes)
         if (least <= old_area <= area) != (least <= new_area <= area) if least is not None else (
                 old_area <= area < new_area or new_area < area <= old_area):
             return True
     return False
+
+
+def items_a_booth_passes(catalog_lookup: Mapping[str, dict[str, Any]], old_area: float, new_area: float) -> list[str]:
+    """The price list items whose own name gives a size that a booth going from old_area to new_area passes."""
+    return [item_id for item_id, item in catalog_lookup.items()
+            if any(booth_passes_an_area_in(name, old_area, new_area) for name in catalog_reference_values(item))]
 
 
 def with_stated_area_replaced(value: str, old_area: float, new_area: float, names: tuple[str, ...] = ()) -> str:
@@ -29523,16 +29533,15 @@ class LinesAsDrafted:
         shown_in = {basis_line_id_of(line): clean_text(section.get("title")) for section in sections
                     for line in basis_lines_of({"quote_basis_sections": [section]})}
         self.refused_floor = [line_id for line_id in self.refused if reads_as_the_booth_floor(self.said[line_id], shown_in[line_id], booth)]
+        # {line id: its item} of every line that has one, whatever it is sold by and however large it is.
+        self.item_of = {line_id: item for line in (*basis_lines_of({"quote_basis_sections": sections}), *line_items)
+                        if (line_id := basis_line_id_of(line)) and (item := clean_text(line.get("pricing_keyword")))}
         self.other_size: dict[str, str] = {}  # {line id: its item, whose name gives a size the booth passed}
 
-    def take_other_size_items(self, parsed: dict[str, Any], rescale: dict[str, Any]) -> None:
-        """Take the item off each line of the resized draft where the booth passed an area in the item's name: the price is
+    def take_other_size_items(self, parsed: dict[str, Any], rescale: dict[str, Any], passed_items: Container[str]) -> None:
+        """Take the item off each line of the applied draft where the booth passed a size in the item's name: the price is
         listed for another size, so staff choose. The draft still offers them the item (owner, INT-SQAG-202612250013)."""
-        self.other_size = {
-            line_id: item for line_id, (item, _line, _row) in self.drafted.items()
-            if line_id in rescale["resized_line_ids"] and any(
-                booth_passes_an_area_in(name, rescale["ai_area_sqm"], rescale["staff_area_sqm"])
-                for name in catalog_reference_values(self.catalog_lookup.get(item) or {}))}
+        self.other_size = {line_id: item for line_id, item in self.item_of.items() if item in passed_items}
         for entry in (*basis_lines_of(parsed), *(parsed.get("line_items") or [])):
             if basis_line_id_of(entry) in self.other_size:
                 entry["pricing_keyword"] = ""
@@ -29626,6 +29635,16 @@ def names_that_fit(intro: str, names: list[str]) -> str:
     return f"{intro}{'; '.join(names[:shown])}; and {len(names) - shown} more"
 
 
+OTHER_SIZE_FINDING_ID = "booth-size-items-for-another-size"
+
+
+def other_size_finding_intro(rescale: dict[str, Any], count: int) -> str:
+    """What the note says before it names the lines whose item was taken off because the booth passed a size in its name."""
+    old, new = (f"{format_dimension(rescale[key])} sqm" for key in ("ai_area_sqm", "staff_area_sqm"))
+    return (f"The booth is now {new} and was {old}, past a size in the item's name, so {'this line' if count == 1 else 'each of these lines'} "
+            f"lost its price, unless staff had typed one. Choose the item again or type a price: ")
+
+
 def staff_booth_rescale_findings(rescale: Any, sections: list[dict[str, Any]]) -> list[dict[str, str]]:
     """The notes that name the lines as large as the AI's booth: those left for staff to check, those resized, and the items
     taken off a line because the booth passed a size in their name.
@@ -29656,11 +29675,7 @@ def staff_booth_rescale_findings(rescale: Any, sections: list[dict[str, Any]]) -
             f"{'This line was' if one else 'These lines were'} read as the whole floor and set to the booth's {new}, unless staff had "
             f"already changed the quantity. Check that {'it' if one else 'each one'} is the whole floor: ", resized)})
     if other_size := [named[line_id] for line_id in rescale.get("other_size_items") or {} if line_id in named]:
-        one = len(other_size) == 1
-        findings.append({"id": "booth-size-items-for-another-size", "text": names_that_fit(
-            f"The booth is now {new} and was {old}, past a size in the item's name, so {'this line' if one else 'each of these lines'} "
-            f"lost its price, unless staff had already changed the quantity or typed a price. "
-            f"Choose the item again or type a price: ", other_size)})
+        findings.append({"id": OTHER_SIZE_FINDING_ID, "text": names_that_fit(other_size_finding_intro(rescale, len(other_size)), other_size)})
     return findings
 
 
@@ -29828,7 +29843,10 @@ def normalize_ai_draft(
             return staff_footprint_rescale(draft, held_dimensions, dimensions, catalog_lookup, leave, floor, drafted_dimensions)
 
         reply, (parsed, staff_rescale) = parsed, at_staff_size(parsed)
-        if booth_lines := staff_rescale and [*staff_rescale["resized_line_ids"], *staff_rescale["unresized_line_ids"]]:
+        booth_lines = [*staff_rescale["resized_line_ids"], *staff_rescale["unresized_line_ids"]] if staff_rescale else []
+        passed_items = items_a_booth_passes(catalog_lookup, staff_rescale["ai_area_sqm"], staff_rescale["staff_area_sqm"]) if staff_rescale else []
+        if booth_lines or any(clean_text(entry.get("pricing_keyword")) in passed_items
+                              for entry in (*basis_lines_of(reply), *(reply.get("line_items") or []))):
             project = payload.get("project") if isinstance(payload.get("project"), dict) else {}
             own_size_payload = {**payload, "project": {
                 key: value for key, value in project.items() if key not in {*AI_PROJECT_SIZE_KEYS, "dimension_source"}}}
@@ -29840,7 +29858,7 @@ def normalize_ai_draft(
                                         booth_size_the_draft_used(dimensions, drafted_dimensions))
             if as_drafted.refused:
                 parsed, staff_rescale = at_staff_size(reply, as_drafted.refused)
-            as_drafted.take_other_size_items(parsed, staff_rescale)
+            as_drafted.take_other_size_items(parsed, staff_rescale, passed_items)
     raw_line_items = parsed.get("line_items") if isinstance(parsed.get("line_items"), list) else []
     pricing_reference_sections = (
         pricing_reference_section_names_for_payload(payload, auth_session=auth_session)
@@ -29928,7 +29946,9 @@ def normalize_ai_draft(
         # The notes' only carrier: finalized_remote_draft_result hands them to the page as the draft's findings.
         result["_duplicate_row_findings"] = duplicate_findings
     if staff_rescale:
-        result["_staff_booth_rescale"] = staff_rescale_of_final_draft(staff_rescale, sections)
+        result["_staff_booth_rescale"] = {
+            **staff_rescale_of_final_draft(staff_rescale, sections),
+            "passed_items": [possible_pricing_match_from_item(catalog_lookup[item_id], 1) for item_id in passed_items]}
     if staff_dimensions:
         result["_staff_booth_size"] = staff_dimensions
     elif staff_problem:
@@ -31662,6 +31682,11 @@ def with_known_details_size_proposal(
         "line_ids": rescale["resized_line_ids"],
         "notes": [clean_text(staff_booth_rescale_note(rescale, kept)) for kept in range(rescale["resized_line_count"] + 1)],
     } if isinstance(rescale, dict) and rescale.get("resized_line_count") else None
+    # Staff can give a line one of these items before Apply, so the page takes them off too, and names those lines.
+    passed = {
+        "items": rescale["passed_items"], "finding_id": OTHER_SIZE_FINDING_ID,
+        "notes": [other_size_finding_intro(rescale, count) for count in (1, 2)],
+    } if isinstance(rescale, dict) and rescale.get("passed_items") else None
     return {**result, "known_details_size_proposal": {
         "booth_width": dims.get("booth_width"),
         "booth_depth": dims.get("booth_depth"),
@@ -31671,6 +31696,7 @@ def with_known_details_size_proposal(
         # Only lines that read as the floor were resized. The page drops a card without this, which an earlier build made.
         "floor_checked": True,
         **({"resized_lines": resized} if resized else {}),
+        **({"passed_items": passed} if passed else {}),
     }}
 
 

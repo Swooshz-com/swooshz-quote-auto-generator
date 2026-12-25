@@ -1469,12 +1469,12 @@ class KnownDetailsDraftTest(unittest.TestCase):
                               "remarks": [], "visual_references": [], "item_order": 90})
         catalogue.write_text(json.dumps(data), encoding="utf-8")
 
-    def add_item_with_a_size_in_its_name(self, item_id, description):
-        """A floor item of the price list whose name gives a size, priced as the carpet is."""
+    def add_item_with_a_size_in_its_name(self, item_id, description, unit="sqm"):
+        """A floor item of the price list whose name gives a size, sold by `unit` at the carpet's price."""
         path = webapp.pricing_references_root() / "synthetic-exhibition-fixture-pricing" / "pricing-catalog.json"
         catalog = json.loads(path.read_text(encoding="utf-8"))
         carpet = next(entry for entry in catalog["items"] if entry["id"] == CARPET)
-        catalog["items"].append({**carpet, "id": item_id, "description": description, "item_order": 90 + len(catalog["items"]),
+        catalog["items"].append({**carpet, "id": item_id, "description": description, "unit_hint": unit, "item_order": 90 + len(catalog["items"]),
                                  **dict.fromkeys(("aliases", "match_terms", "object_families", "remarks", "visual_references"), [])})
         path.write_text(json.dumps(catalog), encoding="utf-8")
 
@@ -2101,15 +2101,42 @@ class KnownDetailsDraftTest(unittest.TestCase):
         self.assertEqual(len({match["pricing_keyword"] for match in line["possible_pricing_matches"]}), len(line["possible_pricing_matches"]))
         [note] = [note["text"] for note in applied["analysis_findings"] if note["id"] == "booth-size-items-for-another-size"]
         self.assertTrue(note.startswith("The booth is now 96 sqm and was 72 sqm, past a size in the item's name, so this line lost its price, unless staff had "
-                                        "already changed the quantity or typed a price. Choose the item again or type a price: "), note)
+                                        "typed one. Choose the item again or type a price: "), note)
         self.assertNotIn("limited", [row["pricing_keyword"] for row in applied["line_items"]])
+
+    def test_an_item_for_another_size_is_taken_off_whatever_it_is_sold_by(self):
+        # #385 row 38, PR 731 review M1: only lines as large as the booth lost the price, so a lot or a piece kept one listed for the old booth.
+        passed = {"lot": ("lot lighting package for booths up to 72 sqm", "lot", 1), "pieces": ("nos. installer crew for a booth of 50 - 90 sqm", "nos", 4),
+                  "patch": ("sqm felt patch up to 72 sqm", "sqm", 10), "feet": ("lot rigging plan up to 775 sqft", "lot", 1)}
+        kept = {"height": ("nos. printed panel 3000 mm high, 2.5 sqm", "nos", 3), "sheet": ("lot plywood sheet 18 mm", "lot", 1),
+                "wide": ("lot cleaning plan up to 100 sqm", "lot", 1), "canopy": ("nos. canopy 8m x 9m", "nos", 1)}
+        for item, (name, unit, _quantity) in {**passed, **kept}.items():
+            self.add_item_with_a_size_in_its_name(f"item-{item}", name, unit)
+        lines = {line: (name.split(" ", 1)[1], quantity, unit, f"item-{line}") for line, (name, unit, quantity) in {**passed, **kept}.items()}
+        for rows in (True, False):
+            _payload, (drafted, applied) = self.drafted_lines(lines, rows=rows)
+            before, after = ({line["id"]: line for line in self.basis_lines(draft) if line.get("id") in lines} for draft in (drafted, applied))
+            prices = {row["source_basis_line_id"]: row.get("catalog_unit_price") for row in applied["line_items"]}
+            for line, (_text, quantity, unit, item) in lines.items():
+                with self.subTest(rows=rows, line=line):
+                    self.assertEqual((before[line]["pricing_keyword"], float(before[line]["quantity"])), (item, quantity))
+                    self.assertEqual((float(after[line]["quantity"]), after[line]["unit"]), (quantity, unit))
+                    offered = [match["pricing_keyword"] for match in after[line].get("possible_pricing_matches", [])][:1]
+                    self.assertEqual((after[line].get("pricing_keyword"), prices[line], offered), (None, None, [item]) if line in passed else (item, 14.4, []))
+            [note] = [note["text"] for note in applied["analysis_findings"] if note["id"] == "booth-size-items-for-another-size"]
+            self.assertTrue(note.startswith("The booth is now 96 sqm and was 72 sqm, past a size in the item's name, so each of these lines lost its price"), note)
+            self.assertEqual(note.count('" ('), len(passed), note)
 
     def test_which_sizes_in_an_items_name_a_booth_passes(self):
         for name, old, new, passed in (
                 ("sqm linoleum sheet up to 72 sqm", 72, 96, True), ("sqm linoleum sheet up to 80 sqm", 72, 96, True), ("Deck for booths over 80 sqm", 96, 72, True),
                 ("sqm linoleum sheet up to 72 sqm", 60, 72, False), ("sqm linoleum sheet up to 100 sqm", 72, 96, False), ("sqm linoleum sheet up to 60 sqm", 72, 96, False),
                 ("Deck, 50 - 90 sqm", 72, 96, True), ("Deck, 50 sqm to 90 m2", 72, 96, True), ("Deck, 50 - 100 sqm", 72, 96, False), ("Deck, 80 to 100 sqm", 72, 96, True),
-                ("Hall deck up to 1,072 sqm", 72, 96, False), ("72 sqm carpet kit", 72, 96, False), ("Platform 8m x 9m", 72, 96, False), ("sqm carpet tile", 72, 96, False)):
+                ("Hall deck up to 1,072 sqm", 72, 96, False), ("72 sqm carpet kit", 72, 96, True), ("1 sqm carpet tile", 72, 96, False), ("sqm carpet tile", 72, 96, False),
+                # Square feet read as the area they are: 775 sqft is 72 sqm, 1,000 sqft 92.9 sqm.
+                ("lot plan up to 775 sqft", 72, 96, True), ("lot plan, 500 - 775 sq. ft.", 72, 96, True), ("lot plan up to 1,000 square feet", 72, 90, False), ("lot plan up to 1,000 ft2", 72, 96, True),
+                # A width x depth is the item's own size as often as a limit, and a length is no area.
+                ("Platform 8m x 9m", 72, 96, False), ("nos. panel 3m high, 18 mm", 2, 20, False)):
             with self.subTest(name=name, old=old, new=new):
                 self.assertIs(webapp.booth_passes_an_area_in(name, old, new), passed)
 

@@ -306,6 +306,8 @@ ITEMS = {
     "area-sqm": ("36 sqm booth floor kit", "sqm"),
     "min-sqm": ("sqm carpet (min 36 sqm)", "sqm"),
 }
+# The items whose name gives an area, 36 sqm, that a booth going from 36 sqm to 72 or 93 passes, and the words their lines keep.
+NAMED_FOR_THE_OLD_BOOTH = {"area-nos": "36 sqm booth package", "area-sqm": "booth floor kit", "min-sqm": "sqm carpet (min 36 sqm)"}
 MEASURES = (("nos", 2), ("lot", 1), ("sets", 1), ("sqm", 12), ("sqm", 36))
 # How the line starts, and where else it states a size.
 SHAPES = ("6m x 6m booth {name}", "6 x 6 stand {name}, white", "{name} for the booth footprint 6m x 6m", "[ {name} ] - 6m x 6m booth detail")
@@ -409,9 +411,9 @@ class AppliedSizeKeepsWhatTheServerReadsTest(unittest.TestCase):
                             # the line's quantity.
                             expected["text"] = re.sub(r"(?<![\d.])6m? x 6m?\b", size["project"]["booth_size"], expected["text"])
                             expected["text"] = re.sub(rf"(^|^system structure - ){size['area']:g} sqm ", r"\1", expected["text"])
-                    if line["quantity"] == 36 and line["pricing_keyword"] == "min-sqm":
-                        # The booth went past the 36 sqm in this item's name: staff choose its price again (#385 row 38).
-                        expected.update(item=None, status="unmatched", price=None, variant="none", text="sqm carpet (min 36 sqm)")
+                    if line["pricing_keyword"] in NAMED_FOR_THE_OLD_BOOTH:
+                        # Staff choose its price again, whatever the line is counted in and however large it is (#385 row 38).
+                        expected.update(item=None, status="unmatched", price=None, variant="none", text=NAMED_FOR_THE_OLD_BOOTH[line["pricing_keyword"]])
                         after["text"] = expected["text"] if expected["text"] in after["text"] else after["text"]
                     elif line["quantity"] == 36:
                         # Words of a resized row follow its size, as before; its catalogue reference stays.

@@ -31,7 +31,7 @@ class SavedSizeCardTest(unittest.TestCase):
         self.drafts.setUp()
         self.addCleanup(self.drafts.doCleanups)
 
-    def analysis(self, session_id, known=KNOWN, longer=None, mosaic=False, carpet=None):
+    def analysis(self, session_id, known=KNOWN, longer=None, mosaic=False, carpet=None, more=()):
         """The draft of an analysis that found no booth size, 36 sqm of carpet and the size in Known details, if any."""
         payload = self.drafts.payload(known)
         payload["quote_session"] = {"session_id": session_id}
@@ -53,6 +53,12 @@ class SavedSizeCardTest(unittest.TestCase):
             platform = "Kinetic mirrored platform 6m x 6m x 100mm H"  # Its words state the size, so Apply changes them.
             reply["quote_basis_sections"][0]["lines"].append({"id": "platform", "tag": "Confirm", "text": platform, "confidence_pct": 70, **words})
             reply["line_items"].append({"source_basis_line_id": "platform", "section": "Flooring", "description": platform, **words})
+        if more:  # Under the price list's own heading, so its items are offered for these lines.
+            reply["quote_basis_sections"].append({"id": "synthetic-floors", "title": "Synthetic Floors", "lines": []})
+        for line_id, (text, quantity, unit, item) in dict(more).items():
+            said = {"quantity": quantity, "unit": unit, "pricing_keyword": item}
+            reply["quote_basis_sections"][-1]["lines"].append({"id": line_id, "tag": "Confirm", "text": text, "confidence_pct": 70, **said})
+            reply["line_items"].append({"source_basis_line_id": line_id, "section": "Synthetic Floors", "description": text, **said})
         draft, _ = self.drafts.run_draft(payload, reply)
         for part in (draft, draft.get("known_details_size_proposal", {}).get("applied")) if longer else ():
             longer(part)
@@ -223,8 +229,8 @@ class SavedSizeCardTest(unittest.TestCase):
 
     def test_an_item_for_another_size_is_taken_off_and_offered_again(self):
         # #385 row 38 (owner, INT-SQAG-202612250013): an item "up to 36 sqm" kept its price on a 42 sqm floor.
-        note = ("The booth is now 42 sqm and was 36 sqm, past a size in the item's name, so this line lost its price, unless staff had already changed "
-                'the quantity or typed a price. Choose the item again or type a price: "sqm felt sheet up to 36 sqm" (Flooring)')
+        note = ("The booth is now 42 sqm and was 36 sqm, past a size in the item's name, so this line lost its price, unless staff had typed one. "
+                'Choose the item again or type a price: "sqm felt sheet up to 36 sqm" (Synthetic Floors)')
         with line_decisions.LocalBackend(self).running() as backend:
             self.drafts.add_item_with_a_size_in_its_name("limited", "sqm felt sheet up to 36 sqm")
             carpet = {"description": "sqm felt sheet up to 36 sqm", "pricing_keyword": "limited"}
@@ -242,15 +248,71 @@ class SavedSizeCardTest(unittest.TestCase):
             *_, unpriced = self.page(backend, ["open", "quote-card-limit-two"], ["decide", "apply"], ["tick", None], ["confirm", None])
             self.assertEqual((unpriced["prices"]["carpet"], unpriced["later"]["carpet"]), (None, [42, False]))
             self.assertIn("Row 1: Unit price is required.", unpriced["errors"])
-            # A line whose quantity staff changed is not at the new size, so it keeps its item, its price and its tick.
+            # A quantity staff changed stays, and the price comes off all the same: the booth has passed the size its item names.
             self.page(backend, ["analysed", ["quote-card-limit-four", self.analysis("quote-card-limit-four", carpet=carpet)]], ["save", None])
-            _, _, _, _, kept, confirmed = self.page(backend, ["open", "quote-card-limit-four"], ["revise", ["carpet", {"quantity": 30}]], ["tick", None],
-                                                    ["decide", "apply"], ["lines", None], ["confirm", None])
-            self.assertEqual((kept["carpet"][:2], confirmed["later"]["carpet"], confirmed["prices"]["carpet"], confirmed["errors"]), (["ticked", 30], [30, False], 14.4, []))
+            _, _, _, _, kept, _, confirmed = self.page(backend, ["open", "quote-card-limit-four"], ["revise", ["carpet", {"quantity": 30}]], ["tick", None],
+                                                       ["decide", "apply"], ["lines", None], ["choose", ["carpet", "limited"]], ["confirm", None])
+            self.assertEqual((kept["carpet"], kept["findings"][-1]), (["open", 30, "sqm felt sheet up to 36 sqm", "limited"], note))
+            self.assertEqual((confirmed["later"]["carpet"], confirmed["prices"]["carpet"], confirmed["errors"]), ([30, False], 14.4, []))
             # A price staff typed stays.
             self.page(backend, ["analysed", ["quote-card-limit-three", self.analysis("quote-card-limit-three", carpet=carpet)]], ["save", None])
             *_, typed = self.page(backend, ["open", "quote-card-limit-three"], ["price", ["carpet", 20]], ["decide", "apply"], ["tick", None], ["confirm", None])
             self.assertEqual((typed["prices"]["carpet"], typed["later"]["carpet"]), (20, [42, False]))
+
+    def test_an_item_for_another_size_sold_by_the_lot_or_piece_is_taken_off_to_the_excel(self):
+        # PR 731 review M1: the ticked lot and pieces kept their tick and went out at a price listed for the old booth, without a word.
+        items = {"lot": ("lot lighting package for booths up to 36 sqm", 1, "lot"), "crew": ("nos. installer crew for a booth of 20 - 40 sqm", 4, "nos"),
+                 "patch": ("sqm felt patch up to 36 sqm", 10, "sqm"), "feet": ("lot rigging plan up to 400 sqft", 1, "lot"),
+                 "panel": ("nos. printed panel 3000 mm high, 2.5 sqm", 3, "nos"), "sheet": ("lot plywood sheet 18 mm", 1, "lot")}
+        passed = ("lot", "crew", "patch", "feet")
+        with line_decisions.LocalBackend(self).running() as backend:
+            for item, (name, _quantity, unit) in items.items():
+                self.drafts.add_item_with_a_size_in_its_name(f"item-{item}", name, unit)
+            more = {line: (name.split(" ", 1)[1], quantity, unit, f"item-{line}") for line, (name, quantity, unit) in items.items()}
+            self.page(backend, ["analysed", ["quote-card-lot", self.analysis("quote-card-lot", more=more)]], ["save", None],
+                      *(["duplicate", ["quote-card-lot", f"quote-card-lot-{copied}"]] for copied in ("copy", "two", "three")))
+            for name, confirmed_first in (("quote-card-lot-copy", False), ("quote-card-lot-two", True), ("quote-card-lot", True)):
+                with self.subTest(quote=name, confirmed_first=confirmed_first):
+                    first = (["tick", None], ["confirm", None]) if confirmed_first else (["tick", None], ["lines", None])
+                    shown = self.page(backend, ["open", name], *first, ["decide", "apply"], ["lines", None], ["tag", ["carpet", "Include"]], ["confirm", None],
+                                      *(["choose", [line, f"item-{line}"]] for line in passed), ["confirm", None], ["request", None])
+                    after, refused, confirmed, request = shown[4], shown[6], shown[-2], shown[-1]
+                    self.assertEqual({line: (*after[line][:2], after[line][3]) for line in items},
+                                     {line: ("open", quantity, f"item-{line}") if line in passed else ("ticked", quantity, "") for line, (_name, quantity, _unit) in items.items()})
+                    [said] = [finding for finding in after["findings"] if finding.startswith("The booth is now 42 sqm and was 36 sqm")]
+                    self.assertEqual(said.partition("type a price: ")[2], "; ".join(f'"{after[line][2]}" (Synthetic Floors)' for line in passed))
+                    self.assertEqual(refused["confirmed"], False)
+                    self.assertEqual((confirmed["confirmed"], confirmed["errors"]), (True, []))
+                    billed = self.billed(request)
+                    self.assertEqual({line: billed[line] for line in ("lot", "crew", "patch", "panel", "sheet")},
+                                     {"lot": ("1 lot", "14.40"), "crew": ("4 nos", "57.60"), "patch": ("10 sqm", "144.00"), "panel": ("3 nos", "43.20"), "sheet": ("1 lot", "14.40")})
+            # Only ticked again, such a line has no price. One staff typed a price for keeps it, and one staff X'd stays left out, without its item.
+            _, _, _, _, _, lines, _, _, done = self.page(
+                backend, ["open", "quote-card-lot-three"], ["price", ["lot", 500]], ["tick", None], ["tag", ["crew", "Exclude"]], ["decide", "apply"], ["lines", None],
+                ["tag", ["crew", "Include"]], ["tick", None], ["confirm", None])
+            self.assertEqual((lines["lot"][:2], lines["crew"][0]), (["open", 1], "left out"))
+            self.assertNotIn("installer crew", " ".join(lines["findings"]))
+            self.assertEqual({line: done["prices"][line] for line in items}, {"lot": 500, "crew": None, "patch": None, "feet": None, "panel": 14.4, "sheet": 14.4})
+
+    def test_an_item_staff_chose_before_apply_goes_as_the_analysis_own_does(self):
+        # PR 731 review L2: the item staff chose themselves kept its price at the passed size, and no note named the line.
+        more = {"floor": ("felt sheet to full floor", 36, "sqm", ""), "store": ("felt sheet to the store", 10, "sqm", ""), "bar": ("felt sheet to the bar", 5, "sqm", "")}
+        chosen = [["choose", [line, "limited"]] for line in ("floor", "store")]
+        with line_decisions.LocalBackend(self).running() as backend:
+            self.drafts.add_item_with_a_size_in_its_name("limited", "sqm felt sheet up to 36 sqm")
+            self.page(backend, ["analysed", ["quote-card-own", self.analysis("quote-card-own", more=more)]], ["save", None], ["duplicate", ["quote-card-own", "quote-card-own-copy"]])
+            for name, before in (("quote-card-own-copy", ()), ("quote-card-own", (["tick", None], ["confirm", None], ["save", None], ["open", "quote-card-own"]))):
+                with self.subTest(quote=name):
+                    opened, *shown = self.page(backend, ["open", name], *chosen, ["tick", None], *before, ["decide", "apply"], ["lines", None], ["choose", ["bar", "limited"]], ["tick", None],
+                                               ["confirm", None], ["choose", ["floor", "limited"]], ["confirm", None], ["request", None], ["open", name], ["lines", None])
+                    after, asked, confirmed, request, kept = shown[-9], shown[-6], shown[-4], shown[-3], shown[-1]
+                    self.assertEqual((after["floor"], after["store"]), (["open", 42, "felt sheet to full floor", "limited"], ["open", 10, "felt sheet to the store", "limited"]))
+                    self.assertTrue(after["findings"][-1].endswith('lost its price, unless staff had typed one. Choose the item again or type a price: '
+                                                                   '"felt sheet to full floor" (Synthetic Floors); "felt sheet to the store" (Synthetic Floors)'), after["findings"])
+                    # The one chosen after Apply stays as chosen, and so does the floor's once staff choose it again.
+                    self.assertEqual({line: asked["prices"][line] for line in more}, {"floor": None, "store": None, "bar": 14.4})
+                    self.assertEqual({line: confirmed["prices"][line] for line in more}, {"floor": 14.4, "store": None, "bar": 14.4})
+                    self.assertEqual({line: kept[line][0] for line in more}, dict.fromkeys(more, "ticked"))
 
     def test_the_cards_line_can_be_priced_later_after_its_pricing_reference_changed(self):
         # The receipt of the applied 42 sqm is signed for the reference the card was made against, which the applied draft names.

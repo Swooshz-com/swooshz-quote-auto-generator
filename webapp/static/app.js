@@ -15620,11 +15620,17 @@ function normalizeKnownDetailsSizeProposal(value) {
     && resized.notes.length === resized.line_ids.length + 1
     ? { line_ids: resized.line_ids.map(String), notes: resized.notes.map(String) }
     : null;
+  // The price list items whose name holds a size the booth passes, and how the note about their lines starts, for one line and for more.
+  const passed = value.passed_items;
+  const passedItems = isPlainObject(passed) && Array.isArray(passed.notes) && passed.notes.length === 2 && passed.finding_id
+    ? { items: normalizePossiblePricingMatches(passed.items), finding_id: String(passed.finding_id), notes: passed.notes.map((note) => String(note).trim()) }
+    : null;
   return {
     booth_width: size("booth_width"), booth_depth: size("booth_depth"), booth_area_sqm: size("booth_area_sqm"), booth_size: boothSize,
     floor_checked: true,
     applied: { ...applied, quote_basis_sections: savedAnalysisSections(applied.quote_basis_sections) },
     ...(resizedLines ? { resized_lines: resizedLines } : {}),
+    ...(passedItems?.items.length ? { passed_items: passedItems } : {}),
   };
 }
 
@@ -15672,7 +15678,7 @@ function knownDetailsSizeProposalHtml() {
 // Apply merges the applied draft into the current basis (G2 round 3 B1/B2). The applied draft differs
 // from the analysis only where the Known details size changes it (resized area lines, size notes), so
 // those differences go in; staff edits stay, and so do lines staff or standard service rows added. A tick
-// stays unless Apply changed that line's quantity: staff tick it once more at its new quantity (#385).
+// stays unless Apply changed that line's quantity or took its item off: staff tick it once more (#385).
 // A line the applied draft no longer has is a note about the old size and is removed.
 function knownDetailsLineKey(sectionId, line = {}) {
   const id = String(line?.id || "").trim();
@@ -15733,7 +15739,22 @@ function knownDetailsMergedLine(line, before, after) {
   return { ...rest, tag: after.tag, ...(after.custom_pricing ? { custom_pricing: true } : {}) };
 }
 
-function knownDetailsMergedSections(currentSections = [], baseSections = [], appliedSections = []) {
+// The booth passed a size in the name of the line's item, so its price is listed for another size (owner, INT-SQAG-202612250013).
+// The line loses the item, whatever it is sold by and whoever chose it, and offers it again first. Staff's words and quantity stay.
+function knownDetailsLineWithoutItem(line, item, before = {}, after = {}) {
+  const { pricing_keyword, catalog_description, pricing_reference_description, catalog_unit_price, custom_confirmed, ...open } = {
+    ...knownDetailsMergedFields(line, before, after), unit: line.unit,
+    ...(knownDetailsQuantityIsStaffs(line, before) ? { quantity: line.quantity } : {}) };
+  if (line.text !== before.text) {
+    // Choosing an item writes its name in front of the line's words.
+    const words = bracketedCatalogReferenceParts(line.text)?.detail || line.text;
+    open.text = after.text && words === possibleMatchBasisDetailText(before) ? after.text : words;
+  }
+  const others = normalizePossiblePricingMatches(after.possible_pricing_matches).filter((match) => match.pricing_keyword !== item.pricing_keyword);
+  return { ...open, tag: normalizeBasisTag(line.tag) === "Exclude" ? line.tag : "Custom", custom_pricing: true, possible_pricing_matches: [item, ...others] };
+}
+
+function knownDetailsMergedSections(currentSections = [], baseSections = [], appliedSections = [], passedItems = new Map()) {
   const flatten = (sections) => sections.flatMap((section) => (section.lines || []).map((line) => ({ section, line })));
   const lineKey = ({ section, line }) => knownDetailsLineKey(section.id, line);
   const base = knownDetailsEntriesByKey(flatten(baseSections), lineKey);
@@ -15745,8 +15766,10 @@ function knownDetailsMergedSections(currentSections = [], baseSections = [], app
       const key = knownDetailsLineKey(section.id, line);
       kept.add(key);
       const before = base.get(key);
-      if (!before) return [line];
       const after = applied.get(key);
+      const passed = passedItems.get(line.pricing_keyword);
+      if (passed) return [knownDetailsLineWithoutItem(line, passed, before?.line, after?.line)];
+      if (!before) return [line];
       if (after === undefined) return [];
       return after ? [knownDetailsMergedLine(line, before.line, after.line)] : [line];
     }),
@@ -15788,8 +15811,8 @@ function knownDetailsMergedRow(row, before, after, lineIsOpen) {
 }
 
 // Each row follows its line in linesBefore and linesAfter, { line id: the line }: where the line keeps the quantity staff
-// gave it, the row keeps its own quantity and price.
-function knownDetailsMergedRows(currentRows = [], baseRows = [], appliedRows = [], linesBefore = new Map(), linesAfter = new Map()) {
+// gave it, the row keeps its own quantity and price, and where Apply took the line's item off, the row loses that price.
+function knownDetailsMergedRows(currentRows = [], baseRows = [], appliedRows = [], linesBefore = new Map(), linesAfter = new Map(), passedItems = new Map()) {
   const base = knownDetailsEntriesByKey(baseRows, knownDetailsRowKey);
   const applied = knownDetailsEntriesByKey(appliedRows, knownDetailsRowKey);
   const kept = new Set();
@@ -15797,11 +15820,14 @@ function knownDetailsMergedRows(currentRows = [], baseRows = [], appliedRows = [
     const key = knownDetailsRowKey(row);
     kept.add(key);
     const before = base.get(key);
+    const [lineBefore, lineAfter] = [linesBefore, linesAfter].map((lines) => lines.get(row.source_basis_line_id));
+    if (lineAfter && passedItems.has(lineBefore?.pricing_keyword)) {
+      return [withoutReincludedSelection(revisedQuoteRowForApply(row, lineBefore, lineAfter))];
+    }
     if (!before) return [row];
     const after = applied.get(key);
     if (after === undefined) return knownDetailsSameValue(row, before) ? [] : [row];
     if (!after) return [row];
-    const [lineBefore, lineAfter] = [linesBefore, linesAfter].map((lines) => lines.get(row.source_basis_line_id));
     if (lineBefore && lineAfter && lineBefore.quantity === lineAfter.quantity && !knownDetailsSameValue(before.quantity, after.quantity)) {
       return [revisedQuoteRowForApply(row, lineBefore, lineAfter)];
     }
@@ -15835,6 +15861,21 @@ function knownDetailsCountedResizeNote(sections, currentSections = [], resized =
   }));
 }
 
+// The note that names the lines whose item Apply took off. The applied draft names those the analysis gave such an item;
+// staff can have chosen one for another line, or another item for one of these.
+function knownDetailsPassedItemFindings(findings, linesBefore, sections, passed) {
+  if (!passed) return findings;
+  const items = new Set(passed.items.map((item) => item.pricing_keyword));
+  const names = sections.flatMap((section) => section.lines
+    .filter((line) => items.has(linesBefore.get(line.id)?.pricing_keyword) && normalizeBasisTag(line.tag) !== "Exclude")
+    .map((line) => `"${line.text.length <= 120 ? line.text : `${line.text.slice(0, 117).trimEnd()}...`}"${section.title ? ` (${section.title})` : ""}`));
+  // As many names as a saved quote keeps of one text (SAVED_DRAFT_TEXT_MAX_CHARS on the server), then how many more there are.
+  let shown = names.length;
+  const text = () => `${passed.notes[names.length === 1 ? 0 : 1]} ${names.slice(0, shown).join("; ")}${shown < names.length ? `; and ${names.length - shown} more` : ""}`;
+  while (text().length > 5000) shown -= 1;
+  return [...findings.filter((finding) => finding.id !== passed.finding_id), ...(names.length ? [{ id: passed.finding_id, text: text() }] : [])];
+}
+
 function applyKnownDetailsSize(proposal) {
   const snapshot = isPlainObject(state.originalAnalysisSnapshot) ? state.originalAnalysisSnapshot : null;
   const applied = proposal.applied;
@@ -15848,15 +15889,17 @@ function applyKnownDetailsSize(proposal) {
   // Without an analysis snapshot there is nothing staff changed to keep.
   const baseSections = snapshot ? confirmOnlyQuoteBasisSections(snapshot.quote_basis_sections || []) : state.quoteBasisSections;
   const baseRows = snapshot && Array.isArray(snapshot.line_items) ? snapshot.line_items : state.lineItems;
+  const passedItems = new Map((proposal.passed_items?.items || []).map((item) => [item.pricing_keyword, item]));
   const sections = canonicalQuoteBasisSections(knownDetailsCountedResizeNote(
-    knownDetailsMergedSections(state.quoteBasisSections, baseSections, appliedSections), state.quoteBasisSections, proposal.resized_lines));
+    knownDetailsMergedSections(state.quoteBasisSections, baseSections, appliedSections, passedItems), state.quoteBasisSections, proposal.resized_lines));
   const linesById = (list) => new Map(list.flatMap((section) => section.lines || []).filter((line) => line.id).map((line) => [line.id, line]));
-  state.lineItems = knownDetailsMergedRows(state.lineItems, baseRows, appliedRows, linesById(state.quoteBasisSections), linesById(sections));
+  const linesBefore = linesById(state.quoteBasisSections);
+  state.lineItems = knownDetailsMergedRows(state.lineItems, baseRows, appliedRows, linesBefore, linesById(sections), passedItems);
   state.quoteBasisSections = sections;
   state.quoteBasis = { ...state.quoteBasis, ...quoteBasisFromSections(sections) };
   applyStandardServiceRows(standardDecisions, onScreen);
   state.boothDimensions = normalizeBoothDimensions(applied.project);
-  state.analysisFindings = applied.analysis_findings || [];
+  state.analysisFindings = knownDetailsPassedItemFindings(applied.analysis_findings || [], linesBefore, sections, proposal.passed_items);
   captureOriginalAnalysisSnapshot({
     ...applied, source: snapshot?.source, analysis_mode: snapshot?.analysis_mode, warnings: snapshot?.warnings,
   }, appliedRows);
