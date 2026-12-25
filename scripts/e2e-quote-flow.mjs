@@ -553,15 +553,14 @@ const scenarios = {
       const currencies = totals.map((row) => row.currency);
       assert(JSON.stringify(currencies) === JSON.stringify(["EUR", "EUR", "EUR"]), "the Excel file is not in the reference's currency", totals);
 
-      // From EUR to USD on a quote with its lines at Output, the page still holding the reference as it was: choosing it
-      // again works at once, with no refresh (PR 656 G2 L6). Its carpet takes the new price in USD; its Included rows stay
+      // From EUR to USD on a quote with its lines at Output, the page still holding the reference as it was: Download Excel
+      // is refused, and choosing it again works at once, with no refresh (PR 656 G2 L6). Its carpet takes the new price in USD; its Included rows stay
       // Included, as they hold no price of any currency (row 55).
       await flow.openBrowser();
       await flow.run.buildToBasis(flow.page, { details: DETAILS });
       await toOutput();
       await flow.changeReference({ currency: "USD" });
-      await flow.run.openPanel(flow.page, "customer");
-      await flow.page.locator("#sideNextButton").click({ force: true }); // greyed once a save was refused, it still says why
+      await flow.page.locator("#sideDownloadButton").click();
       await flow.chooseReferenceAgain();
       const withLines = await flow.page.evaluate(() => ({ currency: elements.quoteCurrency.value, review: quoteCommercialReviewRequired(), lines: state.lineItems.length }));
       assert(withLines.currency === "USD" && !withLines.review && withLines.lines > 0, "choosing the changed reference again on a quote with lines needs a refresh", withLines);

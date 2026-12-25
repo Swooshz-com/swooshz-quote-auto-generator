@@ -190,8 +190,9 @@ class RouteBudget:
         # clear one the reference cannot resolve (PR 516 G2 L1). Briefs without such a row read nothing more.
         # 123 statements and 62 ends, was 117 and 61 before #209 row 6: the worker admits its run on the saved quote
         # in one new transaction (draft version check, admission upsert and read back), and staging and promotion
-        # read the admission inside the transactions they already run.
-        "job worker, both stages": (None, 3, 5, 123, 62, 4),
+        # read the admission inside the transactions they already run. One statement and one end more since #445 row 25:
+        # the request's rows are kept once it has passed every check, not with the run's first record.
+        "job worker, both stages": (None, 3, 5, 124, 63, 4),
         "job poll": (200, 1, 2, 19, 15, 1),
         # A tick or X (#429) sends a few hundred bytes, not the whole quote; the server reads the saved draft under the
         # version check and saves it as "save draft" does, with the same database work.

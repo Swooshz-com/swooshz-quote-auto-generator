@@ -116,8 +116,7 @@ try {
     }, { expectedStarts: 2, expectedCalls: 1 });
   }
 
-  // A finished result the page cannot show (a section named with a word no quote can hold) is a failed analysis like any
-  // other: it says so, the quote stays as it was, and nothing starts it again, after another refresh either.
+  // A finished result the page cannot show (a section under an id no quote can hold) is a failed analysis like any other: it says so, the quote stays as it was, and nothing starts it again, after another refresh either.
   for (const refresh of [false, true]) {
     await testCase(`unusableResultFails:${refresh ? "afterRefresh" : "noRefresh"}`, async (page, starts) => {
       await run.setScenario(reply());
@@ -128,13 +127,15 @@ try {
         state.lastAnalysisMode, state.boothDimensions, state.blockingClarificationQuestions], (_key, value) => (isPlainObject(value) ? Object.fromEntries(Object.entries(value).sort()) : value)));
       const before = await quote();
       await run.setScenario(reply({
-        quote_basis_sections: [{ id: "prototype", title: "Prototype", lines: [{ id: "stand", tag: "Include", text: "synthetic display stand", quantity: 1, unit: "nos", confidence_pct: 95 }] }],
-        line_items: [{ source_basis_line_id: "stand", section: "Prototype", description: "synthetic display stand", quantity: 1, unit: "nos" }],
+        quote_basis_sections: [{ id: "stands", title: "Stands", lines: [{ id: "stand", tag: "Include", text: "synthetic display stand", quantity: 1, unit: "nos", confidence_pct: 95 }] }],
+        line_items: [{ source_basis_line_id: "stand", section: "Stands", description: "synthetic display stand", quantity: 1, unit: "nos" }],
       }));
       const logged = [];
       page.on("request", (request) => { if (new URL(request.url()).pathname === "/api/log") logged.push(request.postData() || ""); });
       // Its notes and size are fine: they must not reach the quote without its lines.
-      const release = await holdStatus(page, (job) => ({ ...job, result: { ...job.result, analysis_findings: findings, project: { ...job.result.project, booth_width: 9 } } }));
+      // The server gives every section an id a quote can hold (#445 row 30), so the bad one is put in on its way to the page.
+      const release = await holdStatus(page, (job) => ({ ...job, result: { ...job.result, analysis_findings: findings, project: { ...job.result.project, booth_width: 9 },
+        quote_basis_sections: job.result.quote_basis_sections.map((section) => (section.title === "Stands" ? { ...section, id: "prototype" } : section)) } }));
       await cases.reAnalyse(page);
       await page.waitForFunction(() => state.activeJob?.phase === "running", null, { timeout: 30000 });
       if (refresh) {

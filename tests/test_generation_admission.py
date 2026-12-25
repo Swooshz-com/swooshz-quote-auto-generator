@@ -124,6 +124,8 @@ class GenerationAdmissionCases:
                 env.update(fixture.hosted_storage_env(SQAG_DATABASE_URL=database_url, SQAG_ARTIFACT_STORAGE_MODE=mode))
             stack.enter_context(mock.patch.dict(os.environ, env, clear=True))
             stack.enter_context(mock.patch.dict(s.JOBS, {}, clear=True))
+            # A quote's folder may get the inode of one a test before it deleted, and its admission with that.
+            stack.enter_context(mock.patch.dict(s.LOCAL_GENERATION_ADMISSIONS, {}, clear=True))
             stack.enter_context(mock.patch.object(s, "read_dotenv_value", side_effect=existing.env_only_dotenv_value))
             stack.enter_context(mock.patch.object(s, "configured_object_storage_backend", return_value=s.InMemoryObjectStorageBackend()))
             stack.enter_context(mock.patch.object(s, "validated_platform_auth_session", side_effect=lambda value: value))
