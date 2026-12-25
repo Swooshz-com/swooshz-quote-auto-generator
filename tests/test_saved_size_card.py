@@ -140,20 +140,24 @@ class SavedSizeCardTest(unittest.TestCase):
                     self.assertEqual({line: groups[line] for line in expected}, expected)
 
     def test_a_resized_line_can_be_priced_later_after_apply_in_a_copy_and_after_reopening(self):
-        # #385 row 40: Confirm asked for a price: a copy had no receipt of the card's size, and a quote from the store has its
-        # fields in another order, which was taken for a change staff made to the line whose words state the size.
+        # #385 row 40, #445 row 42: Confirm asked for a price: a copy had no receipt of the card's size, a line already confirmed
+        # as "Price to be discussed" kept the old size's, and a quote from the store has its fields in another order, which was taken for a change staff made to the line whose words state the size.
         later = {"sculpture": [1, True], "sundial": [2, True], "mosaic": [42, True], "platform": [42, True]}
-        end = (["decide", "apply"], ["tick", None], ["confirm", None])
+        end = (["decide", "apply"], ["tick", None], ["confirm", None], ["request", None])
         with line_decisions.LocalBackend(self).running() as backend:
             self.page(backend, ["analysed", ["quote-card-end", self.analysis("quote-card-end", mosaic=True)]], ["save", None],
                       *(["duplicate", ["quote-card-end", f"quote-card-end-{copied}"]] for copied in ("copy", "two")))
             for name, steps in (("the quote opened again", (["open", "quote-card-end"], *end)), ("its copy", (["open", "quote-card-end-copy"], *end)),
-                                ("a copy confirmed before Apply", (["open", "quote-card-end-two"], ["tick", None], ["confirm", None], *end))):
+                                ("a copy confirmed before Apply", (["open", "quote-card-end-two"], ["tick", None], ["confirm", None], *end)),
+                                ("the quote confirmed before Apply", (["open", "quote-card-end"], ["tick", None], ["confirm", None], *end))):
                 with self.subTest(name):
-                    done = self.page(backend, *steps)[-1]
+                    *_, done, request = self.page(backend, *steps)
                     self.assertEqual({line: done["later"][line] for line in later}, later)
                     self.assertEqual((done["confirmed"], done["errors"]), (True, []))
                     self.assertEqual(done["prices"]["carpet"], 14.4)
+                    billed = self.billed(request)
+                    self.assertEqual({line: billed[line] for line in ("carpet", "mosaic", "platform")},
+                                     {"carpet": ("42 sqm", "604.80"), "mosaic": ("42 sqm", "Price to be discussed"), "platform": ("42 sqm", "Price to be discussed")})
 
     def billed(self, request):
         """What the Excel of this request bills: {line id: (quantity, amount)}. Its customer fields are the drafts' own."""
