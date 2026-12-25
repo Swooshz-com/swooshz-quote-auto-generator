@@ -402,6 +402,22 @@ class ServiceUnsureLinesTest(unittest.TestCase):
                     self.assertEqual(self.said(canned_reply(PLATFORM, ("arch", f"[ Lit arch ] - {words}", 28, None), line_fields={"tag": tag})),
                                      ([(f"Lit arch - {words}", 28, None, "unresolved")], 2))
 
+    def test_a_unit_counts_when_only_the_count_follows_the_name(self):
+        # The words lost "28 nos" as the count they state twice, and the unit went with it: the quote stopped.
+        for tag in TAGS:
+            for said, unit in (("28 nos", "nos"), ("28 sqm", "sqm"), ("28 pcs.", "nos")):
+                with self.subTest(tag=tag, said=said):
+                    _, _, lines = self.quote(canned_reply(PLATFORM, ("arch", f"[ Cane arch ] - {said}", 28, None),
+                                                          line_fields={"tag": tag}))
+                    self.assertEqual(lines["arch"]["price_status"], "deferred")
+                    row = self.printed["arch"]
+                    self.assertEqual((row["description"], row["quantity"]), ("Cane arch", f"28 {unit}"))
+        # A count that is not the line's own gives none, nor does one at the end of a line without brackets.
+        for words, shown in (("[ Cane arch ] - 5 nos", "Cane arch - 5 nos"), ("Cane arch - 28 nos", "Cane arch - 28 nos")):
+            with self.subTest(words=words):
+                self.assertEqual(self.said(canned_reply(PLATFORM, ("arch", words, 28, None))),
+                                 ([(shown, 28, None, "unresolved")], 2))
+
     def test_the_name_stays_when_the_row_holds_only_the_name(self):
         # The AI may give the row the name alone. That name was then taken for a listed one, and off the line.
         for tag in ("Custom", "Confirm"):

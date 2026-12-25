@@ -65,6 +65,14 @@ class StaffBracketedLinesTest(unittest.TestCase):
         return bool(row.get("unmatched_pricing_offer") and not line.get("pricing_keyword")
                     and not line.get("possible_pricing_matches") and line["text"] == row["description"])
 
+    def test_a_count_cut_from_the_words_leaves_its_unit(self):
+        # "28 nos" went from the words and nothing kept the unit.
+        for tag in ("Confirm", "Include", "Exclude"):
+            with self.subTest(tag=tag):
+                line, row = self.draft({"arch": ("[ Cane arch ] - 28 nos", 28, None)}, tag=tag)["arch"]
+                self.assertEqual((line["text"], line["unit"], row["description"], row["unit"]),
+                                 ("Cane arch", "nos", "Cane arch", "nos"))
+
     def test_the_name_is_shown_where_the_line_stays_the_line_it_was(self):
         lines = {"sofa": ("[ Two seater sofa ] - grey", 4, "nos"), "ring": ("[ Hanging ring sign ] - Two sided", 5, "nos"),
                  "shelf": ("[ Glass shelf ] - 3 nos per cabinet", 12, "nos")}

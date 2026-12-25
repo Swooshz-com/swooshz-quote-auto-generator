@@ -24463,6 +24463,16 @@ def unbracketed_catalog_reference_text(reference: Any, detail: Any = "") -> str:
     return f"{cleaned_reference} - {cleaned_detail}" if cleaned_detail else cleaned_reference
 
 
+def bracketed_detail_parts(name: str, detail: str, quantity: Any, unit: Any) -> tuple[str, str]:
+    """The detail of `[ name ] - detail` without a count at its start that repeats the line's own `quantity`, and the
+    line's unit, which that count may give. A detail that is only the count is read with the name after it."""
+    whole = normalized_line_text_quantity_parts(f"{detail} {name}", quantity, unit)
+    if whole["text"] == name:
+        return "", whole["unit"]
+    parts = normalized_line_text_quantity_parts(detail, quantity, unit)
+    return parts["text"], parts["unit"]
+
+
 def basis_line_wording(
     value: Any, quantity: Any = None, unit: Any = "", *, refused_items: Iterable[dict[str, Any]] = (),
 ) -> Any:
@@ -24483,9 +24493,7 @@ def basis_line_wording(
         if said or states_only_a_size(name) or any(bracketed_reference_matches_catalog_item(value, item) for item in refused_items):
             return detail
         if pricing_ledger_quantity(quantity) is not None:
-            if normalized_line_text_quantity_parts(f"{detail} {name}", quantity, unit)["text"] == name:
-                return name
-            detail = normalized_line_text_quantity_parts(detail, quantity, unit)["text"]
+            detail = bracketed_detail_parts(name, detail, quantity, unit)[0]
     return unbracketed_catalog_reference_text(name, detail)
 
 
@@ -24510,18 +24518,18 @@ class BasisLineWords:
         bracketed = bracketed_catalog_reference_parts(text)
         if not bracketed or not bracketed[1] or words == bracketed[1]:
             return words, unit
-        detail, named_unit = bracketed[1], unit
+        (name, detail), named_unit = bracketed, unit
         if not clean_text(unit) and not keeps_count and pricing_ledger_quantity(quantity) is not None:
-            named_unit = normalized_line_text_quantity_parts(detail, quantity, unit)["unit"]
+            named_unit = bracketed_detail_parts(name, detail, quantity, unit)[1]
 
         def size(said: Any, said_unit: Any) -> tuple[Any, Any]:
             read = normalized_line_text_quantity_parts(said, quantity, said_unit)
             return read["quantity"], read["unit"] or infer_unit_prefix(said)
 
         # "Floor area carpet - 6m x 6m by others" with no quantity reads as the booth's size. A detail that only states
-        # that size says nothing of the item without its name.
+        # that size, or only the line's own count, says nothing of the item without its name.
         if self.keeps_every_name or (not is_informational_dimension_basis_line({"text": words, "quantity": quantity}) and (
-                names_only_the_booth(detail) or size(words, named_unit) == size(detail, unit))):
+                words == name or names_only_the_booth(detail) or size(words, named_unit) == size(detail, unit))):
             return words, named_unit
         return detail, unit
 

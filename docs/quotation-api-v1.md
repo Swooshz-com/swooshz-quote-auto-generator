@@ -591,8 +591,10 @@ analysis wrote it, the line gets an id the reply does not use, so two such lines
 two, each with its own size. The export therefore stops with `NEEDS_INPUT` on such a line where nothing
 can price it, as on a line with an id: a line with a quantity but no unit, such as "Glass shelf", 5, or
 one the analysis excludes and gives no size. Before this, that quote was made without the line and
-nothing said so. A unit written only in a line's words, beside its own quantity, is the line's unit on
-every tag, so "[ Lit arch ] - 28 nos two sided", 28, is 28 nos.
+nothing said so. A unit written only in a line's words is the line's unit, on every tag, where it stands
+beside the line's own quantity at the start of the words or right after a name in brackets: "28 nos lit arch",
+"[ Lit arch ] - 28 nos" and "[ Lit arch ] - 28 nos two sided", each 28, are 28 nos. Anywhere else it is not
+read: "Lit arch - 28 nos", 28, has no unit, so the export stops.
 
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,
