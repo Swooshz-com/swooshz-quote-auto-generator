@@ -45,7 +45,25 @@ const labels = new Map();
 const label = (dataUrl) => labels.get(contentOf(dataUrl)) || (dataUrl ? "unknown" : "none");
 const idle = (page) => page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy()
   && !state.quoteSessionRestoreBusy && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
-const stepTab = async (page, panel) => { await run.openPanel(page, panel); await idle(page); };
+// What the message box says now, or "" with none open.
+const saidNow = (page) => page.evaluate(() => (elements.excelGeneratingModal.hidden ? ""
+  : elements.excelGeneratingTitle.textContent.trim() + ": " + elements.excelGeneratingMessage.textContent.trim()));
+// Said once while a changed file waits for the server's files (#209 row 34).
+const FILES_MAY_NOT_BE_SAVED = "Quote not saved: Any files or logo you added, replaced or removed may not be saved yet, because the files already saved with this quote could not be read. "
+  + "Your other changes are saved. Keep this page open and try again. ";
+// Staff close that message before they go on. Any other message stays, so a case that does not expect it fails.
+const closeFilesNotice = async (page) => { if ((await saidNow(page)).startsWith(FILES_MAY_NOT_BE_SAVED)) await page.locator("#excelGeneratingCloseButton").click(); };
+// Presses a button on the page. That message can also open just as it is pressed, when a save made meanwhile ends.
+const press = async (page, selector) => {
+  await closeFilesNotice(page);
+  const button = page.locator(selector).first();
+  await button.click({ timeout: 2000 }).catch(async () => { await closeFilesNotice(page); await button.click(); });
+};
+const openTab = async (page, panel) => {
+  await press(page, `button[data-side-panel="${panel}"]`);
+  await page.waitForFunction((name) => state.activeSidePanel === name && !appIsBusy(), panel, { timeout: 30000 });
+};
+const stepTab = async (page, panel) => { await openTab(page, panel); await idle(page); };
 // What the page shows: each file by its name and whose content it has, and whether Quote Basis can be opened.
 const view = async (page) => {
   const seen = await page.evaluate(() => ({ quote: state.quoteSessionId, files: state.images.map((image) => [image.name, image.data_url || ""]),
@@ -72,7 +90,7 @@ const addFile = async (page, name, seed) => {
 const removeFile = async (page, name) => {
   if (await page.evaluate(() => state.activeSidePanel) !== "images") await stepTab(page, "images");
   const index = await page.evaluate((name) => state.images.findIndex((image) => image.name === name), name);
-  await page.locator(`#fileList [data-remove-image="${index}"]`).click();
+  await press(page, `#fileList [data-remove-image="${index}"]`);
   await page.waitForFunction((name) => !state.images.some((image) => image.name === name) && !appIsBusy(), name, { timeout: 30000 });
 };
 const setLogo = async (page, name, seed) => {
@@ -83,7 +101,7 @@ const setLogo = async (page, name, seed) => {
 };
 const toDashboard = async (page) => {
   await idle(page);
-  await page.locator("#backToDashboardButton").click();
+  await press(page, "#backToDashboardButton");
   await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 60000 });
 };
 const dialogTitle = (page) => page.evaluate(() => (document.querySelector("#excelGeneratingModal")?.classList.contains("is-open")
@@ -92,7 +110,7 @@ const dialogTitle = (page) => page.evaluate(() => (document.querySelector("#exce
 // atOnce: without waiting for the save a change has just queued.
 const pressBack = async (page, { atOnce = false } = {}) => {
   if (!atOnce) await idle(page);
-  await page.locator("#backToDashboardButton").click();
+  await press(page, "#backToDashboardButton");
   await page.waitForFunction(() => !appIsBusy() && (document.querySelector("#excelGeneratingModal")?.classList.contains("is-open")
     || state.activeAppView === "dashboard"), null, { timeout: 40000 });
   const title = await dialogTitle(page);
@@ -370,7 +388,7 @@ try {
     const version = (await serverQuote(page)).draft_version;
     await removeFile(page, "a-first.png");
     await addFile(page, "new-render", 41);
-    await run.openPanel(page, "customer").catch(() => {});
+    await openTab(page, "customer").catch(() => {});
     await page.waitForFunction(() => document.querySelector("#excelGeneratingTitle")?.innerText.trim() === "Quote not saved"
       && document.querySelector("#excelGeneratingModal")?.classList.contains("is-open"), null, { timeout: 30000 });
     out.afterRefusal = await serverFiles(page);
@@ -467,7 +485,7 @@ try {
     await page.reload();
     await idle(page);
     const out = result.proxyRestart = { opened: await view(page) };
-    await run.openPanel(page, "customer").catch(() => {});
+    await openTab(page, "customer").catch(() => {});
     await idle(page);
     if (await dialogTitle(page)) await page.locator("#excelGeneratingCloseButton").click();
     down = false;
@@ -686,11 +704,6 @@ try {
       && same(out.server, [...original, "new-render.png=new-render"]), out);
   }));
 
-  const FILES_MAY_NOT_BE_SAVED = "Quote not saved: Any files or logo you added, replaced or removed may not be saved yet, because the files already saved with this quote could not be read. "
-    + "Your other changes are saved. Keep this page open and try again. ";
-  const saidNow = (page) => page.evaluate(() => (elements.excelGeneratingModal.hidden ? ""
-    : elements.excelGeneratingTitle.textContent.trim() + ": " + elements.excelGeneratingMessage.textContent.trim()));
-
   // #209 row 34: a save that goes through without the changed files says so, once; Back to Dashboard gives the same reason.
   // The message closes by itself when the files are saved. The server refuses the reads here.
   await scenarioStep("aFileListHeldBackIsSaidOnce", () => inBrowser(async (page) => {
@@ -896,7 +909,7 @@ try {
     out.deleted = (await run.api(other, "DELETE", "/api/quote-sessions/" + quote)).body.status;
     await other.context().close();
     await addFile(page, "new-render", 41);
-    await run.openPanel(page, "customer").catch(() => {});
+    await openTab(page, "customer").catch(() => {});
     await page.waitForFunction(() => document.querySelector("#excelGeneratingModal")?.classList.contains("is-open"), null, { timeout: 30000 });
     outage.restored();
     await page.locator("#saveAsNewQuoteButton").click();
@@ -991,7 +1004,7 @@ try {
     await idle(page);
     outage.restored();
     const release = await hangServer(page);
-    await run.openPanel(page, "customer");
+    await openTab(page, "customer");
     setTimeout(release, 9000);
     await new Promise((resolve) => setTimeout(resolve, 9000));
     const out = result.byItself = { server: await serverFilesOnceSaved(page, withNewRender) };
@@ -1023,10 +1036,10 @@ try {
     await idle(page);
     outage.restored();
     await slowed(page, { read: 13000, save: 1500 });
-    await run.openPanel(page, "customer");
+    await openTab(page, "customer");
     const listSent = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/api/quote-sessions")
       && Boolean(request.postDataJSON().draft_files), { timeout: 30000 });
-    await run.openPanel(page, "images");
+    await openTab(page, "images");
     const sent = (await listSent).postDataJSON().draft_files.length;
     await page.locator("#fileList [data-remove-image='0']").click();
     const out = result.duringASave = { sent, savingWhileRemoved: await page.evaluate(() => Boolean(quoteSessionDraftSavePromise) && state.images.length === 2) };
@@ -1136,7 +1149,7 @@ try {
       await page.locator("#headerLogoInput").setInputFiles(await picture(page, "new-logo", 99, 200, 80));
       await saving;
       await readSlowly(page, 3000);
-      await run.openPanel(page, "images");
+      await openTab(page, "images");
       await page.locator("#imageInput").setInputFiles(await picture(page, "new-render", 41));
       await page.locator("#backToDashboardButton").click();
       out.waiting = await page.evaluate(() => state.images.length === 0 || !state.images.some((image) => image.name === "new-render.png"));
@@ -1186,7 +1199,7 @@ try {
     await removeFile(page, "a-second.png");
     await readSlowly(page, readMs);
     await page.locator("#imageInput").setInputFiles(await picture(page, "new-render", 41));
-    await run.openPanel(page, "customer").catch(() => {});
+    await openTab(page, "customer").catch(() => {});
     await page.waitForFunction(() => document.querySelector("#saveAsNewQuoteButton")?.offsetParent, null, { timeout: 30000 });
     return page.evaluate(() => state.images.length === 1 && state.browserRecoveryFileOperations === 1);
   };
@@ -1326,7 +1339,7 @@ try {
     const conflict = () => page.waitForFunction(() => !appIsBusy() && document.querySelector("#excelGeneratingModal")?.classList.contains("is-open")
       && ["Quote not saved", "Saved as a new quote"].includes(document.querySelector("#excelGeneratingTitle")?.innerText.trim()), null, { timeout: 90000 });
     await addFile(page, "new-render", 41);
-    await run.openPanel(page, "customer").catch(() => {});
+    await openTab(page, "customer").catch(() => {});
     await conflict();
     outage.restored();
     const saved = await serverQuote(page);
@@ -1386,17 +1399,17 @@ try {
     };
     await page.locator("#projectTitleEditor").fill("Synthetic work to keep");
     await asked(Date.now());
-    const press = async () => {
+    const saveAsNew = async () => {
       const pressed = Date.now();
       await page.locator("#saveAsNewQuoteButton").click();
       return asked(pressed);
     };
-    const out = result.stalledRead = { unanswered: await press() };
+    const out = result.stalledRead = { unanswered: await saveAsNew() };
     await page.unroute(oneQuote, neverAnswered);
     await page.route("**/api/profiles", () => undefined);
-    out.references = await press();
+    out.references = await saveAsNew();
     await page.unroute("**/api/profiles");
-    out.well = await press();
+    out.well = await saveAsNew();
     out.copy = await serverFiles(page, await page.evaluate(() => state.quoteSessionId));
     check("aStalledReadDoesNotHoldANewQuote", out.unanswered.seconds < 4 && out.unanswered.choices
       && out.unanswered.said.startsWith("Quote not saved: Your work could not be saved as a new quote. Please try again.")
@@ -1447,6 +1460,7 @@ try {
     const logout = new LogoutPage(page);
     const outage = await refreshWithoutFiles(page, { lost: allLost });
     await setLogo(page, "new-logo", 99);
+    await closeFilesNotice(page);
     const out = result.unsavedLogo = { pressed: await logout.press() };
     await logout.cancel();
     out.cancelled = { ...await logout.stays(), logo: (await view(page)).logo };
