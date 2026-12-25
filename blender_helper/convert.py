@@ -23,6 +23,7 @@ each view in VIEWS.
 Exit codes: 0 done; 3 the file could not be read (any uncaught error); 4 nothing measurable to show.
 """
 import heapq
+import itertools
 import json
 import math
 import os
@@ -437,6 +438,7 @@ class ExportScene:
     from a part of what it places. It never sees them: only plain meshes and empties made here. Its own extension point
     (glTF2ExportUserExtension) gives each one the file's name for it, which Blender lets only one object have."""
     is_critical = True  # an error in here stops the export; the exporter only logs it otherwise
+    numbers = itertools.count()
 
     def __init__(self, drawn, metres):
         self.scene = bpy.data.scenes.new("sqag_export")
@@ -465,8 +467,9 @@ class ExportScene:
 
     def _add(self, name, above, place=None, node=None):
         """An empty, or an object with the node's shape."""
-        # The exporter sorts by the objects' names in Blender: numbered, they stay in this order.
-        made = bpy.data.objects.new(str(len(self.names)), node and node.mesh)
+        # The exporter sorts by the objects' names in Blender: numbered, they stay in this order. Blender keeps all objects
+        # sorted by name and looks from the end where a new one goes: 20,000 that each come last take no time.
+        made = bpy.data.objects.new(f"~{next(self.numbers):09}", node and node.mesh)
         self.names[made] = name
         made.parent = above
         if place is not None:
