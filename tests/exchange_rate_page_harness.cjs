@@ -1,0 +1,108 @@
+// Runs the page's own code in a VM for the exchange rate of a quote (#260): staff change the Customer fields, take another
+// pricing reference, open or duplicate a saved quote or refresh the tab. Only screen effects and the server are left out. The
+// number field keeps nothing but a number, as in a browser. Reads named cases as JSON from stdin and prints what each step shows.
+const fs = require("node:fs"), vm = require("node:vm");
+const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const top = (pattern) => [...source.matchAll(pattern)];
+const funcs = top(/^(?:async )?function ([A-Za-z0-9_]+)\([^]*?^}/gm).map((m) => m[0]);
+const declarations = top(/^(?:const|let) ([A-Za-z0-9_]+)[^]*?(?=^(?:async function|function|const|let|class|boot\(\))\b)/gm)
+  .filter((m) => m[1] !== "state" && m[1] !== "elements").map((m) => m[0]);
+const classes = top(/^class [A-Za-z0-9_]+ [^]*?^}/gm).map((m) => m[0]);
+const ignored = new Proxy(function () {}, {
+  get: (target, key) => (key === Symbol.toPrimitive ? () => "" : key === "length" ? 0 : key === Symbol.iterator ? function* () {} : ignored),
+  apply: () => ignored, set: () => true,
+});
+const field = (value, kept = (next) => next) => ({ kept: value, get value() { return this.kept; }, set value(next) { this.kept = kept(String(next ?? "")); }, setCustomValidity() {}, reportValidity() {}, setAttribute() {} });
+const CODES = ["SGD", "AUD", "CNY", "EUR", "GBP", "IDR", "MYR", "THB", "USD", "__CUSTOM__"];
+const fields = {
+  quoteCurrency: field("SGD", (next) => (CODES.includes(next) ? next : "")), quoteCurrencyCustom: field(""), quoteExchangeRateField: field(""),
+  quoteExchangeRate: field("1", (next) => (/^-?\d*\.?\d+(?:e[-+]?\d+)?$/i.test(next) ? next : "")),
+  quoteTaxLabel: field("GST"), quoteTaxRate: field("9"), taxLabel: field("GST"), taxRate: field("9"), pricingMatchesBody: null,
+};
+for (const id of ["quoteDate", "projectNumber", "clientName", "clientAttention", "clientTitle", "clientAddress", "projectTitle", "showName", "knownDetails", "quoteCompanyName", "headerDetails",
+  "termsHeading", "paymentTerms", "notesHeading", "standardNotes", "acceptanceText", "personLabel", "stampLabel", "dateLabel", "companySignatory", "companyTitle", "companyDateLabel"]) fields[id] = field("Synthetic");
+const ctx = { console, TextEncoder, fields, input: fs.readFileSync(0, "utf8"), finish: (value) => process.stdout.write(JSON.stringify(value)),
+  elements: new Proxy({}, { get: (target, key) => (key in fields ? fields[key] : ignored) }), document: { querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
+  window: { localStorage: { setItem() {}, getItem: () => null, removeItem() {} } }, navigator: {}, quoteTemplatesSettings: ignored, pricingReferenceTemplateTag: ignored };
+vm.createContext(ctx);
+vm.runInContext([...classes, ...declarations, ...funcs].join("\n"), ctx);
+vm.runInContext(`
+var state = ${source.match(/^const state = (\{[^]*?^\});/m)[1]};
+const emptyPage = JSON.stringify(state);
+["syncControlStates", "updateDownloadButton", "renderPresetStatus", "renderHeaderLogoPreview", "syncRichTextSources", "restoreRichTextDetails", "applyDefaultQuoteDate", "queueQuoteSessionDraftStateSave",
+  "renderProfileOptions", "renderQuoteCommercialReviewState", "persistLastPricingReferenceSelection", "clearGeneratedQuoteState", "setWorkflowStage", "applyQuoteDateFormatFromHtml",
+  "syncPricingReferenceContextPills", "saveSessionState", "renderFiles", "renderMatchSummary", "clearPricingReviewMessages", "renderBasisEmptyState", "updateQuoteBasisCard", "setResultStatus",
+  "forgetQuoteErrors", "clearAiFailureBanner", "setSidePanel", "renderPresetOptions", "renderPricingMatches", "renderMatchedOutput", "loadDefaultProfilePreset", "updateOutputHeader",
+  "rememberRecoveryAcknowledgedDraft", "confirmServerLoadedQuoteSessionDraft"].forEach((name) => { globalThis[name] = () => {}; });
+persistSessionFiles = async () => {}; restoreSessionImages = async () => []; restoreQuoteDetailsLogo = async (details) => details;
+commitActiveOutputEditor = () => "committed"; collectRichTextDetails = () => ({}); quoteSessionDraftStateCanSave = () => false; canStartAnalysis = () => false;
+let said = [];
+renderMessages = (messages) => { said.push(...messages); };
+const reference = (id) => ({ id, source: "local", label: id, currency: id.slice(4, 7).toUpperCase(), digest_sha256: "sha256:" + id.charCodeAt(4).toString(16).repeat(32), tax: { label: "GST", rate: 0.09 }, items: [] });
+const references = ["ref-sgd", "ref-sgd-other", "ref-aud", "ref-usd"].map(reference);
+const priceRecord = (id) => { const { currency, source, digest_sha256: digest } = references.find((entry) => entry.id === id); return { currency, source, id, digest }; };
+const changed = (target) => ["input", "change"].forEach((type) => handleQuoteDetailFieldChange({ type, target }));
+// A finished new quote with one line, 36 sqm at a typed price of 14.40, and its Excel.
+const newQuote = (life, currency) => {
+  Object.assign(state, JSON.parse(emptyPage), { browserRecoveryScope: "synthetic", pricingReferences: references, pricingReferenceId: "ref-" + currency.toLowerCase(), pricingReferenceSource: "local",
+    quoteCommercialLifecycle: life, activeAppView: "quote", outputRevision: 5, downloadFileRevision: 5, downloadFile: { url: "/synthetic.xlsx", name: "quotation.xlsx" } });
+  resetQuoteCommercialTouched();
+  applyQuoteDetails({ currency, exchange_rate: 1, tax: { label: "GST", rate: 0.09 } });
+  setQuoteCurrencyControls(currency); fields.quoteExchangeRate.value = "1"; fields.quoteTaxLabel.value = "GST"; fields.quoteTaxRate.value = "9";
+  const row = { source_basis_line_id: "line-1", section: "Floors", description: "Synthetic carpet", quantity: 36, unit: "sqm", price_mode: "Priced", unit_price_override: 14.4 };
+  row.pricing_authority = buildPricingAuthority("manual", row, { price: 14.4 });
+  state.outputRows = [normalizeOutputRow(row)];
+};
+const steps = {
+  currency(code) { fields.quoteCurrency.value = code; changed(fields.quoteCurrency); },
+  custom(text) { steps.currency("__CUSTOM__"); fields.quoteCurrencyCustom.value = text; changed(fields.quoteCurrencyCustom); },
+  rate(text) { fields.quoteExchangeRate.value = text; changed(fields.quoteExchangeRate); },
+  reference(id) { state.quoteCommercialSnapshot = null; state.pricingReferenceSelectionIntent = { id, source: "local" }; applyPendingPricingReferenceSelection(); },
+  // The quote as a page saved it in this currency at this rate, opened from the Dashboard. prices: the reference its own
+  // record of its prices names, if it has one. gone: its pricing reference was deleted since.
+  async open(saved) {
+    const draft = savedQuote(saved), asSaved = JSON.stringify(draft);
+    await applyQuoteSessionSnapshot(draft, { sessionId: "quote-synthetic", forceQuoteView: true, restoreFurthestPanel: true, serverDraftVersion: "", serverFiles: [], viewOnly: saved.viewOnly === true });
+    saySavedQuoteDiffers();
+    if (JSON.stringify(draft) !== asSaved) throw new Error("opening the quote changed what is saved");
+  },
+  async duplicate(saved) {
+    loadQuoteSessionDetail = async () => ({ draft_state: savedQuote(saved), draft_files: [] });
+    if (!await duplicateDashboardQuote("quote-synthetic", { targetSessionId: "quote-copy" })) throw new Error("the quote was not duplicated");
+  },
+  // The tab is refreshed: the page starts again with nothing but the tab's own copy of the quote.
+  async refresh() {
+    const copy = JSON.parse(JSON.stringify(buildSessionSnapshot())), pricingReferences = state.pricingReferences;
+    Object.assign(state, JSON.parse(emptyPage), { browserRecoveryScope: "synthetic", pricingReferences });
+    committedOutputCurrency = "";
+    await applyQuoteSessionSnapshot(copy, {});
+    saySavedQuoteDiffers();
+  },
+};
+const savedQuote = ({ currency, rate, prices = "", gone = false }) => {
+  const details = { ...JSON.parse(JSON.stringify(collectQuoteDetails())), currency, exchange_rate: rate };
+  delete details.commercial_snapshot;
+  if (gone) state.pricingReferences = [];
+  if (prices) details.commercial_snapshot = { ...quoteCommercialSnapshotForDetails(details, { lifecycle: state.quoteCommercialLifecycle }), pricing_basis: priceRecord(prices) };
+  return JSON.parse(JSON.stringify({ version: QUOTE_SESSION_STATE_VERSION, quoteCommercialLifecycle: state.quoteCommercialLifecycle, pricingReferenceId: state.pricingReferenceId, pricingReferenceSource: "local",
+    quoteDetails: details, outputRows: [{ ...state.outputRows[0], approved_quote_amount: quoteAmountValue(518.4, rate) }], lineItems: [], quoteBasisSections: [], basisConfirmed: true, quoteSessionId: "quote-synthetic",
+    quoteCommercialTouched: { quoteCurrency: true, quoteExchangeRate: true, quoteTaxLabel: false, quoteTaxRate: false }, outputRevision: 5, downloadFileRevision: 5, downloadFile: state.downloadFile }));
+};
+// The server's part of Duplicate; what the page makes of the copy it opens for that is its own.
+loadProfiles = async () => true;
+saveDraftAsNewQuote = async (draft, files, sourceId, targetId) => {
+  await applyQuoteSessionSnapshot({ ...draft, quoteSessionId: targetId, downloadFile: null, pdfFile: null }, { sessionId: targetId, forceQuoteView: false, createDraft: true });
+  return { session: { session_id: targetId } };
+};
+["renderQuoteDashboard", "scrollDashboardSessionIntoView", "setDashboardLoadingState"].forEach((name) => { globalThis[name] = () => {}; });
+const shown = () => { const messages = said; said = []; return { box: fields.quoteExchangeRate.value, rate: collectQuoteDetails().exchange_rate, total: matchSummaryStats(state.outputRows).total, excel: downloadFileIsFresh(), said: messages }; };
+(async () => {
+  const results = {};
+  for (const [name, { life, currency, walk }] of Object.entries(JSON.parse(input))) {
+    newQuote(life, currency); said = [];
+    results[name] = [];
+    for (const [step, value] of walk) { await steps[step](value); results[name].push(shown()); }
+  }
+  return results;
+})().then(finish);
+`, ctx);

@@ -46,7 +46,7 @@ const catalogue = [...new Map(input.steps.flatMap((step) => [...(step.adopt?.lin
 const reference = { id: "standard-rows-reference", source: "local", currency: "SGD", digest_sha256: "sha256:" + "a".repeat(64), ...input.reference, items: catalogue };
 currentPricingReference = () => reference;
 appIsBusy = () => false;
-collectQuoteCurrency = () => "SGD";
+collectQuoteCurrency = () => committedOutputCurrency || "SGD"; // an opened quote's own, as on the page
 collectQuoteExchangeRate = () => 1;
 collectTaxDetails = () => ({ label: "GST", rate: 0.09 });
 commitActiveOutputEditor = () => "committed";

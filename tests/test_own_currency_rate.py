@@ -1,0 +1,171 @@
+"""A quote in the currency of its pricing reference always has an exchange rate of 1, on the page and on the server, also
+when it was saved with another one, and a rate typed for another currency stays (#260). Synthetic data, no network."""
+import copy
+import json
+import subprocess
+import unittest
+
+from tests import test_webapp as fixtures
+
+webapp = fixtures.webapp
+LIVES = ("NEW_UNINITIALISED", "EXISTING", "RECOVERED")
+OWN = "This quote is in SGD, the currency of its pricing reference, so its exchange rate is 1."
+CHOOSE_FIRST = OWN + " For another currency, choose the currency first, then type its rate."
+SAVED_WITH = OWN + " It was saved with 1.35."
+FILES = " The files made before (Excel) may still have the prices at 1.35"
+
+
+class OwnCurrencyRateOnThePageTest(unittest.TestCase):
+    """The page's own code. Every quote has one line of 36 sqm at 14.40: 518.40 at a rate of 1, 699.84 at 1.35."""
+
+    def walks(self, cases):
+        done = subprocess.run([fixtures.require_node(self), "tests/exchange_rate_page_harness.cjs"], input=json.dumps(cases), text=True,
+                              encoding="utf-8", capture_output=True, timeout=60, cwd=fixtures.ROOT)
+        self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+        return json.loads(done.stdout)
+
+    def assert_each_life(self, currency, walk, expected):
+        """The same steps on a new, a saved and a recovered quote; expected is (box, rate used, total, messages) after each."""
+        cases = {life: {"life": life, "currency": currency, "walk": walk} for life in LIVES}
+        for life, seen in self.walks(cases).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["box"], step["rate"], step["total"], step["said"]) for step in seen], expected)
+
+    def test_back_in_the_references_currency_the_rate_is_1_and_the_typed_one_waits_for_its_own(self):
+        self.assert_each_life("SGD", [["currency", "USD"], ["rate", "1.35"], ["currency", "SGD"], ["currency", "USD"], ["custom", " sgd "]], [
+            ("1", 1, 518.4, []), ("1.35", 1.35, 699.84, []), ("1", 1, 518.4, []), ("1.35", 1.35, 699.84, []), ("1", 1, 518.4, [])])
+
+    def test_a_rate_typed_in_the_references_currency_does_not_count_and_staff_are_told(self):
+        self.assert_each_life("SGD", [["rate", "1.35"], ["currency", "USD"]], [("1", 1, 518.4, [CHOOSE_FIRST]), ("1", 1, 518.4, [])])
+
+    def test_each_currency_keeps_the_rate_typed_for_it_also_after_a_refresh(self):
+        def step(kind, value, rate, total):
+            return [kind, value], (str(rate), rate, total, [])
+
+        # 518.40 x 1.35 = 699.84, x 3 = 1,555.20.
+        usd, aud, sgd = (1.35, 699.84), (3, 1555.2), (1, 518.4)
+        steps = [step("currency", "USD", *sgd), step("rate", "1.35", *usd), step("currency", "SGD", *sgd), step("currency", "AUD", *sgd), step("rate", "3", *aud),
+                 step("currency", "SGD", *sgd), step("currency", "USD", *usd), step("currency", "SGD", *sgd), step("currency", "AUD", *aud),
+                 # Straight from one to the other, and with a refresh of the tab in between.
+                 step("currency", "USD", *usd), step("currency", "AUD", *aud), step("currency", "SGD", *sgd), step("refresh", None, *sgd), step("currency", "USD", *usd),
+                 step("rate", "1.4", 1.4, 725.76), step("refresh", None, 1.4, 725.76), step("currency", "SGD", *sgd), step("currency", "USD", 1.4, 725.76)]
+        self.assert_each_life("SGD", [walk for walk, _ in steps], [expected for _, expected in steps])
+
+    def test_a_kept_rate_is_for_the_prices_and_the_quote_it_was_typed_for(self):
+        def walk(*steps):
+            return {"life": "NEW_UNINITIALISED", "currency": "SGD", "walk": [["currency", "USD"], ["rate", "1.35"], *steps]}
+
+        seen = self.walks({
+            "in the reference's own currency": walk(["reference", "ref-aud"], ["reference", "ref-usd"]),
+            "other prices": walk(["currency", "SGD"], ["reference", "ref-aud"], ["currency", "USD"]),
+            "other prices in the same currency": walk(["currency", "SGD"], ["reference", "ref-sgd-other"], ["currency", "USD"]),
+            "another quote": walk(["currency", "SGD"], ["open", {"currency": "SGD", "rate": 1}], ["currency", "USD"]),
+        })
+        rates = {name: [(step["box"], step["rate"]) for step in steps[2:]] for name, steps in seen.items()}
+        self.assertEqual(rates, {
+            "in the reference's own currency": [("1.35", 1.35), ("1", 1)],
+            "other prices": [("1", 1), ("1", 1), ("1", 1)],
+            "other prices in the same currency": [("1", 1), ("1", 1), ("1.35", 1.35)],
+            "another quote": [("1", 1), ("1", 1), ("1", 1)],
+        })
+
+    def opened(self, *steps, **saved):
+        return {life: {"life": life, "currency": "SGD", "walk": [["open", saved], *steps]} for life in LIVES}
+
+    def test_a_quote_saved_with_another_rate_opens_at_1_and_its_old_excel_is_not_offered(self):
+        for name, cases, expected in (
+            ("its own currency", self.opened(currency="SGD", rate=1.35), {"box": "1", "rate": 1, "total": 518.4, "excel": False, "said": [f"{SAVED_WITH}{FILES} until you make them again."]}),
+            ("opened for reading", self.opened(currency="SGD", rate=1.35, viewOnly=True), {"box": "1", "rate": 1, "total": 518.4, "excel": True, "said": [f"{SAVED_WITH}{FILES}."]}),
+            ("at 1", self.opened(currency="SGD", rate=1), {"box": "1", "rate": 1, "total": 518.4, "excel": True, "said": []}),
+            ("another currency", self.opened(currency="USD", rate=1.35), {"box": "1.35", "rate": 1.35, "total": 699.84, "excel": True, "said": []}),
+            # 518.40 x 12000; a number field drops "12,000", so the rate was gone.
+            ("a rate in thousands", self.opened(currency="IDR", rate=12000), {"box": "12000", "rate": 12000, "total": 6220800, "excel": True, "said": []}),
+            # 518.40 x 0.73915 = 383.17536; at the four decimals once shown, 0.7392, it was 383.20.
+            ("a rate with five decimals", self.opened(currency="USD", rate=0.73915), {"box": "0.73915", "rate": 0.73915, "total": 383.18, "excel": True, "said": []}),
+        ):
+            for life, seen in self.walks(cases).items():
+                with self.subTest(name, life=life):
+                    self.assertEqual(seen, [expected])
+
+    def test_after_a_refresh_only_a_quote_opened_for_reading_says_it_again(self):
+        # Its Excel at 1.35 stays on offer there. One opened to work on no longer offers its Excel, so nothing is left to say.
+        for view_only, excel, again in ((True, True, [f"{SAVED_WITH}{FILES}."]), (False, False, [])):
+            for life, seen in self.walks(self.opened(["refresh", None], ["refresh", None], currency="SGD", rate=1.35, viewOnly=view_only)).items():
+                with self.subTest(view_only=view_only, life=life):
+                    self.assertEqual([(step["rate"], step["total"], step["excel"], step["said"]) for step in seen[1:]], [(1, 518.4, excel, again)] * 2)
+
+    def test_the_quotes_own_record_says_which_currency_its_prices_are_in(self):
+        for name, saved, expected in (
+            # The page holds the SGD list as the selected one in each.
+            ("prices in USD, quote in SGD", {"currency": "SGD", "prices": "ref-usd"}, ("1.35", 1.35, [])),
+            ("prices in USD, quote in USD", {"currency": "USD", "prices": "ref-usd"}, ("1", 1, [f"{SAVED_WITH}{FILES} until you make them again.".replace("SGD", "USD")])),
+            ("recorded and deleted since", {"currency": "SGD", "prices": "ref-sgd", "gone": True}, ("1", 1, [f"{SAVED_WITH}{FILES} until you make them again."])),
+            # Nobody knows what the prices were in, so the rate may be a real one: it stays, and the quote waits for review.
+            ("deleted and never recorded", {"currency": "SGD", "gone": True}, ("1.35", 1.35, [])),
+        ):
+            for life, [seen] in self.walks(self.opened(rate=1.35, **saved)).items():
+                with self.subTest(name, life=life):
+                    self.assertEqual((seen["box"], seen["rate"], seen["said"]), expected)
+
+    def test_a_duplicate_says_that_its_rate_is_1(self):
+        expected = {"SGD": (1, 518.4, [SAVED_WITH]), "USD": (1.35, 699.84, [])}
+        copies = self.walks({f"{currency} {life}": {"life": life, "currency": "SGD", "walk": [["duplicate", {"currency": currency, "rate": 1.35}]]}
+                             for currency in expected for life in LIVES})
+        for name, [seen] in copies.items():
+            with self.subTest(name):
+                self.assertEqual((seen["rate"], seen["total"], [text for text in seen["said"] if "exchange rate" in text]), expected[name[:3]])
+
+
+class OwnCurrencyRateOnTheServerTest(unittest.TestCase):
+    """3 sqm at 14.40 are 43.20, and 47.09 with GST. At a rate of 1.35 they were 58.32 and 63.57."""
+
+    def setUp(self):
+        self.fixture = fixtures.WebappServerTest("test_local_mutable_storage_defaults_stay_inside_repo")
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+
+    def saved(self, currency, rate, amount, **more):
+        return self.fixture.owned_quote_currency_pricing_payload(price=14.4, basis=43.2, approved=amount, currency=currency, exchange_rate=rate, tagged=False, **more)
+
+    def test_a_saved_quote_is_priced_filed_and_shown_at_1(self):
+        for currency, rate, amount, expected in (("SGD", 1.35, 58.32, (1, 43.2, 47.09)), ("SGD", 1, 43.2, (1, 43.2, 47.09)), ("USD", 1.35, 58.32, (1.35, 58.32, 63.57))):
+            for variant in ("catalog", "manual"):
+                for override in (True, False):
+                    with self.subTest(currency=currency, rate=rate, variant=variant, override=override):
+                        payload = self.saved(currency, rate, amount, variant=variant, override=override)
+                        as_sent = copy.deepcopy(payload)
+                        self.assertEqual((webapp.quote_commercial_review_preflight(payload), webapp.validate_generation_payload(payload)), (None, []))
+                        brief = webapp.payload_to_brief(payload)
+                        self.assertEqual((brief["exchange_rate"], brief["line_items"][0]["approved_quote_amount"]), expected[:2])
+                        card = webapp.quote_session_commercials(payload, payload["quote_session"])
+                        self.assertEqual((card["exchange_rate"], card["subtotal"], card["grand_total"]), expected)
+                        self.assertEqual(payload, as_sent)
+
+    def test_an_amount_the_saved_rate_does_not_give_still_waits_for_review(self):
+        for rate in (1.35, 1):
+            with self.subTest(rate=rate):
+                self.assertTrue(webapp.quote_commercial_state_errors(self.saved("SGD", rate, 99.99, variant="catalog", override=False)))
+
+    def test_a_new_quote_from_a_page_left_open_is_priced_at_1(self):
+        def new(currency, rate, subtotal, total, reference="SGD"):
+            payload = {**fixtures.valid_payload(), "quote_currency": currency, "quote_exchange_rate": rate, "quote_session": {"commercials": {
+                "currency": currency, "exchange_rate": rate, "tax_label": "GST", "tax_rate": 0.09, "subtotal": subtotal, "tax_amount": 0, "grand_total": total}}}
+            payload["pricing_reference"] = {**payload["pricing_reference"], "currency": reference}
+            payload["line_items"] = [{"section": "Floors", "quantity": "3", "unit": "sqm", "description": "Synthetic typed line", "pricing_keyword": "",
+                                      "price_mode": "Priced", "unit_price_override": 14.4, "source_basis_line_id": "line-1"}]
+            card = webapp.quote_session_commercials(payload, payload["quote_session"])
+            return (webapp.normalize_line_items(copy.deepcopy(payload))[0]["approved_quote_amount"], webapp.payload_to_brief(copy.deepcopy(payload))["exchange_rate"],
+                    card["exchange_rate"], card["grand_total"])
+
+        # The page added its total up at 1.35, so none is shown until the quote is saved again.
+        self.assertEqual(new("SGD", 1.35, 58.32, 63.57), (43.2, 1, 1, None))
+        self.assertEqual(new(" sgd ", 1.35, 58.32, 63.57), (43.2, 1, 1, None))
+        # One that names no currency is made in the reference's.
+        self.assertEqual(new("", 1.35, 58.32, 63.57), (43.2, 1, 1, None))
+        self.assertEqual(new("SGD", 1, 43.2, 47.09), (43.2, 1, 1, 47.09))
+        self.assertEqual(new("USD", 1.35, 58.32, 63.57), (58.32, 1.35, 1.35, 63.57))
+        self.assertEqual(new("SGD", 1.35, 58.32, 63.57, reference="USD"), (58.32, 1.35, 1.35, 63.57))
+
+
+if __name__ == "__main__":
+    unittest.main()
