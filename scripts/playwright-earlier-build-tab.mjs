@@ -249,6 +249,10 @@ try {
     out.afterStepTab = await serverFiles(adopting);
     check("saveWithoutContentKeepsServerFiles", out.opened.filePayloads === 0 && !out.opened.logo
       && out.versionAfter !== out.versionBefore && allFiles(out.afterStepTab), out);
+    // That save went without the files, and the page says so (#209 row 34); staff close the message and go on.
+    const message = adopting.locator("#excelGeneratingMessage");
+    await message.filter({ hasText: "Any files or logo you added, replaced or removed may not be saved yet" }).waitFor({ timeout: 15000 });
+    await adopting.locator("#excelGeneratingCloseButton").click();
     // The store answers: the open page takes the files, and from then on its saves send them all again.
     await releaseEarlierStore(earlier);
     out.loaded = await adopting.waitForFunction(() => state.images.every((image) => referenceFileHasPayload(image)) && state.headerLogo?.data_url, null, { timeout: 15000 })
