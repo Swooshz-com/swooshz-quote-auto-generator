@@ -29658,7 +29658,7 @@ def staff_booth_rescale_findings(rescale: Any, sections: list[dict[str, Any]]) -
     if other_size := [named[line_id] for line_id in rescale.get("other_size_items") or {} if line_id in named]:
         one = len(other_size) == 1
         findings.append({"id": "booth-size-items-for-another-size", "text": names_that_fit(
-            f"The booth went from {old} to {new}, past a size in the item's name, so {'this line' if one else 'each of these lines'} "
+            f"The booth is now {new} and was {old}, past a size in the item's name, so {'this line' if one else 'each of these lines'} "
             f"lost its price, unless staff had already changed the quantity or typed a price. "
             f"Choose the item again or type a price: ", other_size)})
     return findings

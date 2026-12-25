@@ -223,7 +223,7 @@ class SavedSizeCardTest(unittest.TestCase):
 
     def test_an_item_for_another_size_is_taken_off_and_offered_again(self):
         # #385 row 38 (owner, INT-SQAG-202612250013): an item "up to 36 sqm" kept its price on a 42 sqm floor.
-        note = ("The booth went from 36 sqm to 42 sqm, past a size in the item's name, so this line lost its price, unless staff had already changed "
+        note = ("The booth is now 42 sqm and was 36 sqm, past a size in the item's name, so this line lost its price, unless staff had already changed "
                 'the quantity or typed a price. Choose the item again or type a price: "sqm felt sheet up to 36 sqm" (Flooring)')
         with line_decisions.LocalBackend(self).running() as backend:
             self.drafts.add_item_with_a_size_in_its_name("limited", "sqm felt sheet up to 36 sqm")

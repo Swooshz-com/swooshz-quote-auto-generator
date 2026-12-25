@@ -2100,7 +2100,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
         self.assertEqual(line["possible_pricing_matches"][0]["pricing_keyword"], "limited")
         self.assertEqual(len({match["pricing_keyword"] for match in line["possible_pricing_matches"]}), len(line["possible_pricing_matches"]))
         [note] = [note["text"] for note in applied["analysis_findings"] if note["id"] == "booth-size-items-for-another-size"]
-        self.assertTrue(note.startswith("The booth went from 72 sqm to 96 sqm, past a size in the item's name, so this line lost its price, unless staff had "
+        self.assertTrue(note.startswith("The booth is now 96 sqm and was 72 sqm, past a size in the item's name, so this line lost its price, unless staff had "
                                         "already changed the quantity or typed a price. Choose the item again or type a price: "), note)
         self.assertNotIn("limited", [row["pricing_keyword"] for row in applied["line_items"]])
 
