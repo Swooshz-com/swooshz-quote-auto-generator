@@ -22,9 +22,9 @@ The read-only admission path is
 
 The declared set is deliberately bounded to `public.sqag_*` application objects:
 
-- eleven canonical PostgreSQL migrations and their canonical migration-ledger checksums;
-- the 20 application tables plus `sqag_schema_migrations`;
-- the 32 canonical indexes;
+- the 20 canonical PostgreSQL migrations and their canonical migration-ledger checksums;
+- the 36 application tables plus `sqag_schema_migrations`;
+- the 39 canonical indexes;
 - the four migrator-owned invoker trigger routines and two migrator-owned,
   runtime-callable security-definer hold-decision routines: historical v1 from
   migration 008 and telemetry-aware v2 from migration 009, plus the admission
@@ -115,7 +115,7 @@ verifier also observes, only for the declared namespace and roles:
 - explicit column ACL provenance from `pg_attribute.attacl`, expanded without
   a default ACL;
 - grant-option flags;
-- ownership of every declared table, index, and routine, exact `pg_proc` identity and trigger linkage for every trigger routine, and each linked trigger switched on, before the change, for each row and for the right changes;
+- ownership of every declared table, index, and routine, exact `pg_proc` identity and trigger linkage for every trigger routine, and each linked trigger switched on, without a condition, before the change, for each row and for the right changes;
 - nonsecret role attributes;
 - the complete bounded membership collection involving protected roles, matched
   exactly against the manifest role/member/grantor/ADMIN/INHERIT/SET tuples;
@@ -389,18 +389,40 @@ an error and undoes its statement, whichever role sends it. The function reads
 the job's state as the deleting role, which 020 lets maintenance do. Its body,
 properties, ACL and triggers are source-bound like those of 012's binding
 function. The table owner can still drop or disable a trigger, or make it run after
-the delete, once a statement or for replicas only; the validator, the migration
-inspection and the API's startup check each report that.
+the delete, once a statement, for replicas only or under a condition, such as one
+that is never true; the validator, the migration inspection and the API's startup
+check each report that for as long as it lasts.
 
-The guard does not bind the table owner in every way. `sqag_migrator` can empty
-either table with TRUNCATE (also through `sqag_quote_jobs` with CASCADE), change a
-record so that the rules allow its delete and then delete it, or rebuild a trigger
-with a condition that is never true. None of these is refused or leaves a trace for
-these checks. That role is used only for approved migrations; the app and the
-clean-up never use it.
+The guard does not bind the table owner in every way. `sqag_migrator` can switch a
+guard off, delete, and switch it on again; change a record so that the rules allow
+its delete and then delete it; or empty either table with TRUNCATE. Emptying
+`sqag_quote_jobs` or `sqag_quote_requests` with CASCADE also empties the send
+records, but not the events, which point at no other table. None of these is refused,
+and once the guard is back on none leaves a trace for these checks. That role is used
+only for approved migrations; the app and the clean-up never use it.
 
 The runtime role may select, insert and update quote generation admission
 records (`sqag_quote_generation_admissions`). The maintenance role has no
 direct grant on them. They hold ids, a counter, a draft version hash and a
 timestamp only. Quote deletion removes them through the composite foreign key
 after the existing quote deletion checks.
+
+### Start-up check of the older record guards
+
+The app's own start-up check, which needs no API, reads the eight guard triggers on
+the run, audit, feedback and telemetry records with the same rule. One that is
+missing, switched off or changed makes the check fail: a deployed app does not start,
+and a retention run stops before it deletes. The check does not compare the text of
+the two functions behind these triggers; the migration inspection does.
+
+An app that is already running answers these as storage that is not available: new
+analyses and Excel files, feedback, quote saves (a tick or X on a line too), saves of
+a company profile or a pricing reference, and opening or downloading a saved Excel or
+PDF. Saving a quote template, and deleting a quote, profile, template or pricing
+reference, do not run the check.
+
+A refused quote or company profile save is stored even so, because its activity record
+is written after it. The page still holds the version from before, so its next save of
+that quote is refused as changed elsewhere until staff reopen the quote or save their
+work as a new one. A pricing reference save is stored too, except when AI matching
+runs first: that step's own record is then refused and nothing is saved.

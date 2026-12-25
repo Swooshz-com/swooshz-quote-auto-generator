@@ -939,6 +939,15 @@ the owner-approved CI lane.
   refusal of missing, duplicate, unvalidated, drifted, premature, and stale
   attempt constraints on disposable PostgreSQL 17. Never point this CI test
   at a provider or production database.
+- A database guard that no longer guards (a trigger dropped, switched off, on for
+  replicas only, moved or given a condition): one rule,
+  `postgres_migrations._trigger_matches`, answers for every check. Run
+  `tests.test_runtime_privilege_contract` (the migration inspection and the
+  privilege validator), `tests.test_quote_api_service_custody_schema` (the API's
+  start check) and `tests.test_runtime_dependency_health` (the app's own start
+  check, at every step from the one live has, and a real refused start) on the
+  disposable PostgreSQL 17, and `tests.test_admission_schema_compatibility`
+  without a database. A sound database must pass each check at every step.
 
 - Browser harness startup and cleanup: run `python -m unittest tests.test_smoke_harness_lifecycle tests.test_owner_harness_lifecycle`. Preserve non-zero startup failures, handle already-exited children, and register exit listeners before signalling. Synthetic browser login must use its actual loopback origin; generated carriers must resolve shared helper imports from the maintained source.
 - Missing AI pricing import configuration: run the Markdown missing-configuration test in `tests.test_webapp` and `tests.test_pricing_import_telemetry`. Assert zero sends, unsaved/non-saveable state, a configuration-required review layout, and matching support references. Keep transport, refusal and invalid-output negative controls distinct.
