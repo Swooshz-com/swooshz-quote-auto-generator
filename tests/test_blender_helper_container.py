@@ -55,8 +55,9 @@ FORMATS = {
     "booth.3ds": ("3ds", False, None, PART_TYPES - {"display"}),
     "booth.glb": ("glb", True, 1.0, PART_TYPES),
 }
-# Converted with pictures as in service, for their size, time and memory. The others get small ones, which are quicker.
-FULL_SIZE = ("booth.blend", "booth.fbx")
+# Converted with pictures as in service, for their size, time and memory: the same scene in every format, so one file
+# tells it for all. The others get small ones, which are quicker.
+FULL_SIZE = ("booth.blend",)
 
 
 def docker(*args, timeout=900, stdin=None, check=True):
@@ -293,13 +294,11 @@ class BlenderHelperContainerTests(unittest.TestCase):
         self.assertTrue(loaded["images"]["picture.png"])
         self.assertGreater(loaded["texts"]["notes.txt"], 0)
         # The helper has no host folders: nothing linked loads, and it says so without naming the paths.
-        status, answer = self.convert(self.helper, "blend", self.fixture("linked.blend"))
-        self.assertEqual(status, 200, answer)
-        facts = answer["facts"]
+        facts = self.with_small_pictures("linked.blend")["facts"]
         self.assert_booth(facts["size"])
         self.assertNotIn("HostOnly", {item["name"] for item in facts["objects"]})
         self.assertTrue({"linked_file_missing", "image_file_missing", "text_file_missing"} <= set(facts["notes"]))
-        self.assertNotIn("/hostdata", json.dumps(answer["facts"]))
+        self.assertNotIn("/hostdata", json.dumps(facts))
 
     def test_no_network_from_the_helper(self):
         probe = ("import socket\n"
@@ -368,8 +367,7 @@ class BlenderHelperContainerTests(unittest.TestCase):
         # line no picture shows all stay out. Parts hidden only in the viewport or beside hidden ones, and the
         # copies that do render, stay in.
         data = self.fixture("visibility.blend")
-        status, answer = self.convert(self.helper, "blend", data)
-        self.assertEqual(status, 200, brief(answer))
+        answer = self.with_small_pictures("visibility.blend")
         facts = answer["facts"]
         names = {item["name"] for item in facts["objects"]}
         shown = {"comp__22__lamp", "comp__23__stool", "comp__27__planter", "comp__28__planter", "comp__36__stand",
@@ -667,7 +665,7 @@ class BlenderHelperContainerTests(unittest.TestCase):
 
     def test_shapes_that_cannot_be_exported_are_noted(self):
         for what in ("hair", "points", "smoke", "strands", "crowd", "turned_crowd", "knobs_beside_a_chair",
-                     "corners_in_a_collection_placed_whole", "keyed_switch"):
+                     "corners_in_a_collection_placed_whole", "keyed_switch", "moved_surface_of_nodes"):
             with self.subTest(what):
                 name = f"missing_{what}.blend"
                 answer, evidence = self.quick(name)
@@ -692,6 +690,42 @@ class BlenderHelperContainerTests(unittest.TestCase):
                 else:
                     self.assertTrue(any("not in its measured parts" in note
                                         for note in app_reads("blend", self.fixture(name), answer).notes))
+
+    def test_what_is_another_size_in_the_pictures_is_noted(self):
+        # First what makes the note right: measured is one thing, and the front picture shows another.
+        def converted(what):
+            answer = self.with_small_pictures(f"missing_{what}.blend")
+            sizes = {item["name"]: item["size"] for item in answer["facts"]["objects"]}
+            return answer["facts"]["notes"], sizes, self.colours(answer, f"views-{what}")["front.jpg"]
+        with self.subTest("a material that moves the surface"):
+            notes, sizes, front = converted("moved_surface")
+            self.assert_sizes(sizes["comp__170__pillar"], sizes["comp__171__post"])
+            self.assertGreater(front["green"], 2 * front["magenta"])
+            self.assertEqual(notes, ["parts_missing"])
+        with self.subTest("an object on still particles of which some show while working"):
+            notes, sizes, front = converted("some_particles")
+            self.assertLess(sizes["comp__173__some"][0] + 0.02, sizes["comp__174__all"][0])
+            self.assertAlmostEqual(front["green"], front["magenta"], delta=0.2 * front["magenta"])
+            self.assertEqual(notes, ["parts_missing"])
+        with self.subTest("nodes that ask for the camera"):
+            notes, sizes, front = converted("nodes_ask_for_camera")
+            self.assertEqual(set(sizes), {"comp__60__floor", "comp__66__wall"})
+            self.assertGreater(front["green"], 0.0005)
+            self.assertGreater(front["magenta"], 0.0005)
+            self.assertEqual(notes, ["parts_missing"])
+
+    def test_what_no_camera_sees_is_neither_measured_nor_exported(self):
+        answer, evidence = self.quick("hidden_from_camera.blend")
+        with self.subTest("pictures"):
+            for view, share in self.colours(answer, "views-hidden").items():
+                self.assertLess(share["magenta"], 0.0001, view)
+                self.assertGreater(share["green"], 0.0005, view)
+        measured = self.assert_exported("hidden_from_camera.blend", answer, evidence, shapes=2 + 1 + 1 + 1)
+        self.assertEqual(set(measured), {"comp__60__floor", "comp__66__wall", "comp__178__tag", "comp__179__chair",
+                                         "comp__182__flag"})
+        self.assertEqual(set(glb_names(base64.b64decode(answer["glb"]))), set(measured) | {"seat"})
+        self.assert_sizes(measured["comp__179__chair"], (0.4, 0.4, 0.5))
+        self.assert_sizes(answer["facts"]["size"], (6.0, 3.0, 2.55))
 
     def test_facts_over_the_cap_are_trimmed_not_refused(self):
         # big_facts.blend writes several MB of facts (non-ASCII text is escaped to 6 bytes a character).
