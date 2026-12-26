@@ -6,14 +6,15 @@
 export const WALKS_AT_ONCE = 2;
 export const WALK_FILE = "tests/test_rehearsal_check.mjs";
 export const walks = { file: 248, database: 369, "view-only": 328 };
-export const files = { "tests/test_live_e2e.mjs": 2, "tests/test_live_feature_run.mjs": 131, "tests/test_live_feature_run_app.mjs": 362,
-  "tests/test_live_feature_run_stops.mjs": 65 };
+export const files = { "tests/test_live_e2e.mjs": 2, "tests/test_live_feature_run.mjs": 131, "tests/test_live_feature_run_app.mjs": 390,
+  "tests/test_live_feature_run_stops.mjs": 128 };
 
 const everything = { walks: Object.keys(walks), files: Object.keys(files) };
-// The database walk is the longest, so it has a leg to itself.
+// The two longest parts, the database walk and the whole feature run, share a leg, so that nothing else slows them down.
+const WHOLE_RUN = "tests/test_live_feature_run_app.mjs";
 const legs = [
-  { walks: ["database"], files: [] },
-  { walks: ["file", "view-only"], files: everything.files },
+  { walks: ["database"], files: [WHOLE_RUN] },
+  { walks: ["file", "view-only"], files: everything.files.filter((name) => name !== WHOLE_RUN) },
 ];
 
 // The files of a leg run side by side, and its walks WALKS_AT_ONCE at a time, each in the first free place.
