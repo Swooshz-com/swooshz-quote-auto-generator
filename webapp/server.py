@@ -26583,7 +26583,7 @@ def line_items_aligned_to_quote_basis(
                 # standard service row keeps it at a typed price too (#445); any other line still needs a
                 # catalogue match or an accepted proposal before it can reach the quote.
                 line_ids = basis_line_ids(line)
-                kept_variants = {"included", "manual"} if STANDARD_SERVICE_ROW_IDS.intersection(line_ids) else {"included"}
+                kept_variants = {"included", "manual"} if clean_text(line.get("id")) in STANDARD_SERVICE_ROW_IDS else {"included"}
                 priced_indexes = {index for source_id in line_ids for index in by_source_id.get(source_id, [])}
                 if provider_result and len(priced_indexes) == 1:
                     [priced_index] = priced_indexes

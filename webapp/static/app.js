@@ -10582,11 +10582,15 @@ function standardServiceDuplicate(line = {}) {
   });
 }
 
+function standardServiceOwnRow(row, rows) {
+  return (Array.isArray(rows) ? rows : []).find((item) => item?.source_basis_line_id === row.id);
+}
+
 // A standard row as the quote's rows until now (before) have it. The AI is never sent these rows, so nothing else keeps what
 // staff did there (#445): a price they typed stays with the quantity and unit it is for, and a row that asks for a price
 // goes on asking, never Included without a word.
 function standardServiceRowNow(row, before) {
-  const own = (Array.isArray(before) ? before : []).find((item) => item?.source_basis_line_id === row.id);
+  const own = standardServiceOwnRow(row, before);
   const held = own && heldPriceAuthority(own);
   const asks = own?.price_mode === "Priced" && (!held || ["none", "historical"].includes(held.variant));
   return held?.variant === "manual" || asks ? { ...row, quantity: own.quantity, unit: own.unit, held, priced: true } : row;
@@ -10611,10 +10615,12 @@ function standardServiceLineItem({ held, priced = false, ...row }) {
 }
 
 // Puts the standard rows, with the given decisions, after an analysis result or a Reset. Suggested
-// lines offering the same service, and their pricing rows, are dropped so neither row is duplicated. A line whose id is
-// in onScreen, as staff have it when they apply a booth size, is no suggestion: it stays whatever its words now say (#446).
+// lines offering the same service, and their pricing rows, are dropped so neither row is duplicated. onScreen: the lines
+// as staff have them, by id, when they apply a booth size. One of those is no suggestion: it stays whatever its words now
+// say (#446). A standard row there stays as it is, its line too: a size does not change it, and a line written here from
+// what was typed in Output would count as a change staff made on Quote Basis, which ends what they typed (#445).
 // before: the rows the quote has until now, for what staff did on a standard row.
-function withStandardServiceRows(sections = [], lineItems = [], decisions = null, onScreen = new Set(), before = lineItems) {
+function withStandardServiceRows(sections = [], lineItems = [], decisions = null, onScreen = new Map(), before = lineItems) {
   if (!decisions) return { sections, lineItems };
   const reservedIds = new Set(STANDARD_SERVICE_ROWS.map((row) => row.id));
   const removedIds = new Set(reservedIds);
@@ -10627,17 +10633,17 @@ function withStandardServiceRows(sections = [], lineItems = [], decisions = null
     });
     return lines.length ? [{ ...section, lines }] : [];
   });
-  const standardRows = STANDARD_SERVICE_ROWS.map((row) => standardServiceRowNow(row, before));
+  const standardRows = STANDARD_SERVICE_ROWS.map((row) => (onScreen.has(row.id) ? row : standardServiceRowNow(row, before)));
   const standardSections = standardRows.map((row) => ({
     id: row.id,
     title: row.title,
-    lines: [{ id: row.id, tag: decisions[row.id] || "Confirm", text: row.text, quantity: row.quantity, unit: row.unit, confidence: 100 }],
+    lines: [{ ...(onScreen.get(row.id) || { id: row.id, text: row.text, quantity: row.quantity, unit: row.unit, confidence: 100 }), tag: decisions[row.id] || "Confirm" }],
   }));
   return {
     sections: canonicalQuoteBasisSections([...keptSections, ...standardSections]),
     lineItems: [
       ...(Array.isArray(lineItems) ? lineItems : []).filter((item) => !removedIds.has(String(item?.source_basis_line_id || ""))),
-      ...standardRows.map(standardServiceLineItem),
+      ...standardRows.map((row) => (onScreen.has(row.id) && standardServiceOwnRow(row, before)) || standardServiceLineItem(row)),
     ],
   };
 }
@@ -16314,7 +16320,8 @@ function applyKnownDetailsSize(proposal) {
   const snapshot = isPlainObject(state.originalAnalysisSnapshot) ? state.originalAnalysisSnapshot : null;
   const applied = proposal.applied;
   const standardDecisions = currentStandardServiceDecisions();
-  const onScreen = new Set(state.quoteBasisSections.flatMap((section) => section.lines || []).map((line) => line.id).filter(Boolean));
+  const linesById = (list) => new Map(list.flatMap((section) => section.lines || []).filter((line) => line.id).map((line) => [line.id, line]));
+  const linesBefore = linesById(state.quoteBasisSections);
   // Without an analysis snapshot there is nothing staff changed to keep.
   const baseSections = snapshot ? confirmOnlyQuoteBasisSections(snapshot.quote_basis_sections || []) : state.quoteBasisSections;
   const baseRows = snapshot && Array.isArray(snapshot.line_items) ? snapshot.line_items : state.lineItems;
@@ -16322,16 +16329,15 @@ function applyKnownDetailsSize(proposal) {
   const appliedSections = confirmOnlyQuoteBasisSections(applied.quote_basis_sections);
   const appliedRows = withStandardServiceRows(appliedSections, applied.line_items.map((item) => (
     typeof canonicalizePrimaryOrderFields === "function" ? canonicalizePrimaryOrderFields(item) : item
-  )).map(normalizeLineItem), standardDecisions, onScreen, baseRows).lineItems.map(normalizeLineItem);
+  )).map(normalizeLineItem), standardDecisions, linesBefore, baseRows).lineItems.map(normalizeLineItem);
   const passedItems = new Map((proposal.passed_items?.items || []).map((item) => [item.pricing_keyword, item]));
   const sections = canonicalQuoteBasisSections(knownDetailsCountedResizeNote(
     knownDetailsMergedSections(state.quoteBasisSections, baseSections, appliedSections, passedItems), state.quoteBasisSections, proposal.resized_lines));
-  const linesById = (list) => new Map(list.flatMap((section) => section.lines || []).filter((line) => line.id).map((line) => [line.id, line]));
-  const linesBefore = linesById(state.quoteBasisSections);
-  state.lineItems = knownDetailsMergedRows(state.lineItems, baseRows, appliedRows, linesBefore, linesById(sections), passedItems);
+  const linesAfter = linesById(sections);
+  state.lineItems = knownDetailsMergedRows(state.lineItems, baseRows, appliedRows, linesBefore, linesAfter, passedItems);
   state.quoteBasisSections = sections;
   state.quoteBasis = { ...state.quoteBasis, ...quoteBasisFromSections(sections) };
-  applyStandardServiceRows(standardDecisions, onScreen);
+  applyStandardServiceRows(standardDecisions, new Map([...linesBefore].map(([id, line]) => [id, linesAfter.get(id) || line])));
   state.boothDimensions = normalizeBoothDimensions(applied.project);
   state.analysisFindings = knownDetailsPassedItemFindings(applied.analysis_findings || [], linesBefore, sections, proposal.passed_items);
   captureOriginalAnalysisSnapshot({
@@ -18285,8 +18291,11 @@ function applyDraftLineItems(lineItems = []) {
 // A successful analysis replaces every line, so the standard rows are back at Confirm like the others (owner,
 // INT-SQAG-202612170011).
 function applyAnalysedDraft(data = {}) {
-  // Output has no row for an X'd line; the quote's own rows still do.
-  const before = [...quoteLineItems(), ...state.lineItems];
+  // Output has no row for an X'd line; the quote's own rows still do. What staff typed in an Output that a change of Quote
+  // Basis set aside is still theirs, as at the next Confirm (#445).
+  const serviceRows = () => state.lineItems.filter((item) => STANDARD_SERVICE_ROWS.some((row) => row.id === item.source_basis_line_id));
+  const setAside = state.heldOutput && (!state.outputRows.length || outputIsOlder());
+  const before = [...(setAside ? HeldOutput.typedBack(serviceRows()) : quoteLineItems()), ...state.lineItems];
   applyDraftBasis(data);
   applyDraftLineItems(data.line_items || []);
   applyStandardServiceRows(undecidedStandardServiceRows(), undefined, before);
@@ -23581,6 +23590,12 @@ class HeldOutput {
     state.outputRows = [];
     state.originalOutputRows = [];
     return cleared;
+  }
+
+  // These rows of the quote with what staff typed in the Output set aside, as the next Confirm would put it back.
+  static typedBack(rows) {
+    const held = state.outputRows.length ? HeldOutput.withTypedSince(state.heldOutput) : state.heldOutput;
+    return outputRowsToLineItems(new HeldOutput(held).keptIn(rows.map(normalizeOutputRow)).rows);
   }
 
   static restored(held) {
