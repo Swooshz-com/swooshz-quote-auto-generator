@@ -668,6 +668,7 @@ class DraftRequestContractTest(unittest.TestCase):
                     mock.patch.object(server, "default_line_items", return_value=[]),
                     mock.patch.object(server, "finalized_remote_draft_result", return_value={"status": "drafted"}) as finalize,
                     mock.patch.object(server, "write_local_log", return_value=True) as local_log,
+                    mock.patch.object(server, "require_ai_attempt_record"),
                     mock.patch.object(server, "append_ai_attempt_telemetry", return_value={}) as telemetry,
                     mock.patch.object(server, "log_ai_call_attempt", wraps=server.log_ai_call_attempt) as log_attempt,
                     server.ai_log_tracking_scope({}, auth_session={"auth_mode": server.INTERNAL_AUTH_MODE,

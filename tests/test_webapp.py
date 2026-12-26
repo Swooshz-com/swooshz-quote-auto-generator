@@ -21290,7 +21290,7 @@ assert.strictEqual(await downloadCurrentExcelFile({}), false);
         self.assertNotIn("Local server returned a non-JSON response", js)
         self.assertNotIn("error.message || String(error)", js)
         self.assertNotIn('message: data.message || "Failed to fetch"', js)
-        self.assertIn('window.addEventListener("pagehide", markPageUnloading)', js)
+        self.assertIn('window.addEventListener("pagehide", leaveQuotePage, true)', js)
         self.assertIn('window.addEventListener("beforeunload", handleBeforeUnload)', js)
         self.assertIn("pricingReferenceShouldWarnBeforeUnload", js)
 
@@ -25283,6 +25283,8 @@ const QUOTE_SESSION_STORAGE_KEY = "swooshz_quote_session_v2";
 function tabRecordKey(key) { return `${key}:${"a".repeat(32)}`; }
 const browserTabRecovery = { touch() {} };
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
+let entryNotKept = null;
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null };
 const MAX_REFERENCE_IMAGES = 8;
 const state = {
   isBooting: false,
@@ -25396,7 +25398,7 @@ eval([
   "isPlainObject", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions",
   "currentReinclusionRows",
   "withoutReincludedSelection",
-  "buildSessionSnapshot",
+  "quoteWorkflowStage", "buildSessionSnapshot",
   "detachedBasisChatAuthorityValue",
   "basisChatBrowserSnapshot",
   "activeJobBrowserSnapshot",
@@ -26765,6 +26767,7 @@ function buildPricingAuthority(variant,row,options={}){return {variant,price:var
 function selectedPricingReferenceCurrency(){return "SGD";}
 function collectQuoteCurrency(){return "SGD";}
 function queueQuoteSessionDraftStateSave(){}
+const refusedQuoteSave = { say() {} };
 function testCommitOutputEditor(editor){editor.setAttribute=()=>{};editor.setCustomValidity=()=>{};editor.closest=()=>null;activeOutputEditor={editor,row:state.outputRows[Number(editor.dataset.outputRow)],revision:state.outputRevision,denomination:"reference",staged:false};return commitOutputEditor(editor);}
 const fs = require("fs");
 const assert = require("assert");
@@ -26991,6 +26994,7 @@ function buildPricingAuthority(variant,row,options={}){return {variant,price:var
 function selectedPricingReferenceCurrency(){return "SGD";}
 function collectQuoteCurrency(){return "SGD";}
 function queueQuoteSessionDraftStateSave(){}
+const refusedQuoteSave = { say() {} };
 function testCommitOutputEditor(editor){editor.setAttribute=()=>{};editor.setCustomValidity=()=>{};editor.closest=()=>null;activeOutputEditor={editor,row:state.outputRows[Number(editor.dataset.outputRow)],revision:state.outputRevision,denomination:"reference",staged:false};return commitOutputEditor(editor);}
 const fs = require("fs");
 const assert = require("assert");
@@ -28207,6 +28211,7 @@ const elements = {};
 const document = { activeElement: null };
 const window = { localStorage: { setItem() {} } };
 function rememberRecoveryAcknowledgedDraft() {}
+function recoveryEntryNotKept() { return null; }
 function forgetRecoveryAcknowledgedDraft() {}
 function tabRecordKey(key) { return key; }
 function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
@@ -28278,6 +28283,8 @@ function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
+let entryNotKept = null;
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null };
 function currentBrowserRecoveryScope() { return "scope"; }
 function persistSessionFiles() { return Promise.resolve(); }
 
@@ -28495,6 +28502,7 @@ const elements = {
 };
 const window = { localStorage: { setItem() {} } };
 function rememberRecoveryAcknowledgedDraft() {}
+function recoveryEntryNotKept() { return null; }
 function forgetRecoveryAcknowledgedDraft() {}
 function tabRecordKey(key) { return key; }
 function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
@@ -28578,6 +28586,8 @@ function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
+let entryNotKept = null;
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null };
 function currentBrowserRecoveryScope() { return "scope"; }
 function persistSessionFiles() { return Promise.resolve(); }
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
@@ -28784,6 +28794,7 @@ const state = {
 const elements = {};
 const window = { localStorage: { setItem() {} } };
 function rememberRecoveryAcknowledgedDraft() {}
+function recoveryEntryNotKept() { return null; }
 function forgetRecoveryAcknowledgedDraft() {}
 function tabRecordKey(key) { return key; }
 function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
@@ -28856,6 +28867,8 @@ function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
+let entryNotKept = null;
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null };
 function persistSessionFiles() { return Promise.resolve(); }
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
 
@@ -29223,6 +29236,8 @@ let browserRecoveryEpoch = 0;
 // This page's tab id (#209): its recovery records and stored files carry it.
 const browserTabRecovery = { id: "b".repeat(32), touch: () => {}, key: name => `${name}:${"b".repeat(32)}` };
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
+let entryNotKept = null;
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 let quoteSessionDraftSaveTimer = null;
 let quoteSessionInitialSavePromise = null;
 let quoteSessionDraftSavePromise = null;
@@ -29490,10 +29505,12 @@ const takePricingReferenceTaxToGoOn = () => false;
 // The step message popup is a screen effect (its own browser test covers it).
 const stepMessagePopup = { show() {}, close() {} };
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; this keeps the plain dialog.
-const quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; }, noteSize() {} };
+const quoteSaveConflict = { held() { return false; }, askToLeave() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; }, noteSize() {} };
 const quoteSavePace = new (eval("(" + source.match(/^class QuoteSavePace \{[^]*?^\}/m)[0] + ")"))();
 // A refused save (#209 row 30) is covered by the rendered saved-changes test.
 const refusedQuoteSave = { hold() {}, joined(options) { return options; }, waitMs() { return 0; }, refused() {}, say() {}, clear() {}, noteFiles() {} };
+// Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
+const openClosedTabCopy = async () => false;
 // A quote too long to save has its own tests (tests.test_long_quotes, tests.test_long_quote_browser); the quotes here are short.
 const quoteBasisIsTooLong = () => false;
 // Files this page has not loaded (#209) have their own tests (tests.test_tab_recovery_rows, tests.test_earlier_build_tab_browser); here every file is loaded.
@@ -29510,7 +29527,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "referenceFileHasPayload", "fingerprintedServerFiles", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "waitForDraftFileReads",
   "draftApartFromPricingReview", "onlyPricingReviewChangedDraft", "acknowledgePricingReviewInDraft",
   "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "quoteSessionDraftStateCanSave",
-  "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "quoteHasRows", "takeChangedPricingReference", "saveQuoteSessionDraftState", "ensureQuoteSession",
+  "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "quoteHasRows", "takeChangedPricingReference", "openBoxHoldsSave", "saveQuoteSessionDraftState", "ensureQuoteSession",
   "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startJobOnce", "showQuoteBeforeAnalysis", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow", "copiedQuoteBasis", "copiedCatalogueMatches", "copiedMatchKey", "forgetConfirmedCopiedMatches",
   "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "priceDuplicatedOutput",
@@ -29529,7 +29546,7 @@ if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "sav
 // Optional only so the SAME regression executes against the unchanged baseline.
 for (const name of ["quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement",
-  "tabRecordKey", "sessionFileRecordKey", "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryAcknowledgement", "recoveryWorkIsOpen", "recoveryCleanDraftVersion", "buildRecoverySnapshot", "keptDraftJobForPage", "dropChangedDraftJob"]) {
+  "tabRecordKey", "sessionFileRecordKey", "recoveryCopyFingerprint", "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryAcknowledgement", "recoveryWorkIsOpen", "recoveryCleanDraftVersion", "buildRecoverySnapshot", "keptDraftJobForPage", "dropChangedDraftJob"]) {
   if (source.includes(`function ${name}(`)) required.push(name);
 }
 // These adapters supply only synthetic projection inputs and DOM/file effects.
@@ -29584,7 +29601,7 @@ const basisChatBrowserSnapshot = () => null;
 // Retain production validation and null handling rather than an identity adapter.
 required.push("normalizeActiveJob", "activeJobMaxAgeMs");
 if (scenario.originalBoundary) required.push("clearActiveJob", "activeJobBrowserSnapshot");
-if (scenario.originalBoundary || scenario.path === "duplicate") required.push("saveSessionState", "buildSessionSnapshot");
+if (scenario.originalBoundary || scenario.path === "duplicate") required.push("saveSessionState", "quoteWorkflowStage", "buildSessionSnapshot");
 if (scenario.path === "duplicate") required.push(
   "quoteSessionSnapshotForRestoration",
   "applyQuoteSessionSnapshot", "forgetQuoteErrors", "activeJobBrowserSnapshot", "mergeDashboardDraftImagesWithAvailablePayloads",
@@ -30502,6 +30519,7 @@ const quoteSessionDraftStateCanSave = () => true;
 const referenceFileHasPayload = (file) => Boolean(file?.data_url);
 const draftFileContents = new (eval("(" + source.slice(source.indexOf("class DraftFileContents {"), source.indexOf("\n}\n", source.indexOf("class DraftFileContents {")) + 2) + ")"))();
 const saveSessionState = () => {}, refusedQuoteSave = { say() {} };
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null };
 const currentQuoteSessionDraftState = () => ({
   version: draftVersion,
   savedAt: `time-${draftVersion}`,
@@ -30546,7 +30564,7 @@ eval([
   "clearQuoteSessionDraftSaveTimer",
   "quoteHasRows",
   "takeChangedPricingReference",
-  "saveQuoteSessionDraftState",
+  "openBoxHoldsSave", "saveQuoteSessionDraftState",
   "ensureQuoteSession",
   "validQuoteDraftVersion",
 ].map(extractFunction).join("\n"));
@@ -30707,6 +30725,7 @@ eval([
   "setPricingReferenceModalAccessState",
   "blockPricingReferenceBusyInteraction",
   "markPageUnloading",
+  "leaveQuotePage",
   "pricingReferenceShouldWarnBeforeUnload",
   "handleBeforeUnload",
 ].map(extractFunction).join("\n"));
@@ -30818,7 +30837,9 @@ assert.strictEqual(unloadPrevented, false);
 assert.strictEqual(state.isPageUnloading, false, "A stopped tentative navigation must leave the live document usable");
 const registeredPagehide = new Map();
 const window = { addEventListener: (event, handler) => registeredPagehide.set(event, handler) };
-eval(normalizedSource.split("\n").find(line => line.includes('window.addEventListener("pagehide", markPageUnloading)')));
+// What leaving keeps and sends is covered by tests/test_leaving_the_page_browser.py.
+const keepOpenEntries = () => {}, sendWaitingQuoteSave = () => {}, saveSessionState = () => {};
+eval(normalizedSource.split("\n").find(line => line.includes('window.addEventListener("pagehide", leaveQuotePage, true)')));
 registeredPagehide.get("pagehide")({ persisted: false });
 assert.strictEqual(state.isPageUnloading, true, "Actual pagehide retains the recovery fence");
 """
@@ -33721,6 +33742,7 @@ function normalizeOutputPricingAuthority(raw){return raw || null;}
 function pricingAuthorityPrice(a){return a && ["included","manual","catalog"].includes(a.variant)?a.price:null;}
 function buildPricingAuthority(variant,row,options={}){return {variant,price:variant==="included"?0:options.price};}
 function queueQuoteSessionDraftStateSave(){}
+const refusedQuoteSave = { say() {} };
 function testCommitOutputEditor(editor){editor.setAttribute=()=>{};editor.setCustomValidity=()=>{};editor.closest=()=>null;activeOutputEditor={editor,row:state.outputRows[Number(editor.dataset.outputRow)],revision:state.outputRevision,denomination:"reference",staged:false};return commitOutputEditor(editor);}
 const fs = require("fs");
 const assert = require("assert");

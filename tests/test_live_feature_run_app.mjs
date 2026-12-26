@@ -31,8 +31,17 @@ const STAFF_LINES = "SI-01 SI-02 SI-03 SI-07 PR-02 QC-04 CU-01 CU-07 UP-02 DB-12
 const pdfByExcel = process.platform === "win32";
 
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+// The shape of a real analysis of a booth: lines of the price list, most in the analysis's own words and one near enough to
+// need a typed price; lines the list does not have, which go to the customer as "Price to be discussed"; the booth's size.
+const ANALYSED = [
+  [0, " to the whole floor", 24], [2, " - rear wall, 5.6 m wide \u00d7 2.4 m high, painted in the brand's two colours", 13.44], [3, "", 1], [4, " over the counter", 5],
+].map(([at, words, quantity]) => ({ section: PRICES[at][0], text: PRICES[at][1] + words, quantity, unit: PRICES[at][2], keyword: slug(`${PRICES[at][0]}-${PRICES[at][1]}`) }));
+const NOT_LISTED = [
+  ["Structure", "Slatted timber screen beside the pantry, 1.35 m wide \u00d7 2.4 m high", 3.24, "sqm"],
+  ["Furniture", "Tall round tables with cream tops for the bar area at the open corner", 3, "nos"], ["Services", "Transport of the booth to the hall and back", 1, "lot"],
+].map(([section, text, quantity, unit]) => ({ section, text, quantity, unit }));
 const scenario = {
-  ...cannedDraft(PRICES.slice(0, 4).map(([section, text, unit], at) => ({ id: `line-${at}`, section, text, quantity: 4 + at, unit, keyword: slug(`${section}-${text}`) })), { profile: "Booth profile" }),
+  ...cannedDraft([...ANALYSED, ...NOT_LISTED].map((line, at) => ({ id: `line-${at}`, ...line })), { project: { booth_width: 6, booth_depth: 4 }, profile: "Booth footprint 6m x 4m, two open sides" }),
   pricing_import: { currency: "SGD", items: PRICES.map(([section, description, unit, cost, markup, remarks], at) => ({ section, description, unit_hint: unit, internal_cost: cost,
     markup_multiplier: markup, remarks: [remarks], aliases: [], category_order: 1, item_order: at + 1, source_row_index: at + 1, warning: null, status: null })) },
 };
@@ -182,7 +191,7 @@ function watchFiles(t) {
 const app = await StaffsApp.start();
 test.after(() => app.close());
 
-test("a whole run: every core line passes, every line has a result, and staff's items are as they were", { timeout: 280000 }, async (t) => {
+test("a whole run: every core line passes, every line has a result, and staff's items are as they were", { timeout: 360000 }, async (t) => {
   const before = await app.everything();
   const steps = path.join(app.work, "extra-steps.mjs");
   fs.writeFileSync(steps, `export default ({ step }) => [step("admin", "DB-01", "The run's quote is on the Dashboard", async (kit, app) => {
@@ -202,6 +211,10 @@ test("a whole run: every core line passes, every line has a result, and staff's 
   assert.deepEqual(failed.filter((name) => !(pdfByExcel && ["XP-02A", "XP-06A"].includes(name))), ["DB-03A"], printed.join("\n"));
   for (const line of CORE) if (!failed.includes(`${line}A`)) assert.equal(row(line, "A").result, "PASS", `${line}: ${JSON.stringify(row(line, "A"))}`);
   for (const line of [...STAFF_LINES, "DB-01"]) assert.equal(row(line, line === "DB-01" ? "A" : "S").result, "PASS", line);
+  // The quote had every kind of line a real one has. Of its ten, the booth's size needs no decision; the last row was deleted.
+  const { saw } = row("AN-03", "A").steps[0];
+  const { rows, prices_typed: typed, priced_later: later } = row("XP-01", "A").steps[0].saw;
+  assert.deepEqual([saw.lines, saw.undecided, rows, typed, later], [10, 9, 8, 1, 3]);
   assert.deepEqual([result.stopped, result.errors, result.refused, result.extra_steps.sha256.length], [null, [], [], 64]);
   assert.equal(result.ai.within_cap, true);
   assert.deepEqual(fs.readdirSync(path.join(settings.work, "ledgers")), ["ok-12345.jsonl"], "the ledger is the OK's, not the run's");

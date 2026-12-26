@@ -125,8 +125,8 @@ from webapp.object_storage import (
     make_single_attempt_s3_put_object,
     s3_client_config,
 )
-from webapp.postgres_migrations import (EXPECTED_TRIGGER_ROUTINE_LINKS, TRIGGER_SPECS_BY_KEY, _fetch_public_triggers,
-    _trigger_identity, _trigger_matches)
+from webapp.postgres_migrations import (EXPECTED_TRIGGER_ROUTINE_LINKS, TRIGGER_SPECS_BY_KEY, Migration,
+    _fetch_public_triggers, _trigger_identity, _trigger_matches, migration_manifest, trigger_routines_match)
 from webapp.quote_ai_spend import (
     OPERATIONS as QUOTE_SPEND_OPERATIONS,
     QuoteSpendBinding, QuoteSpendOperation, QuoteSpendReplay, QuoteSpendUnavailable, spend_summary,
@@ -1786,6 +1786,8 @@ def log_meaning(event: str, details: dict[str, Any], context: str) -> str:
         meaning = "Protected-mode AI quote-basis drafting was blocked because a real remote AI draft was unavailable or failed."
     elif event in {"ai_draft_fallback_used", "ai_draft_remote_unconfigured"}:
         meaning = "Remote AI analysis was unavailable or unconfigured, so the app used or offered a local fallback path."
+    elif event == "forensic_persistence_failed" and reason == "activity_record_refused":
+        meaning = "What was done stands and was answered as usual, but its activity record was not stored. Check details.cause, details.purpose and details.action_reference, then the forensic_schema line of the health check."
     elif event == "quote_artifact_storage_blocked":
         meaning = "Protected-mode quote artifact storage was blocked because local filesystem artifact storage is local-UAT only."
     elif event == "quote_session_runtime_storage_blocked":
@@ -12795,6 +12797,12 @@ def postgres_storage_connection(
         connection.close()
 
 
+@functools.lru_cache(maxsize=1)
+def bundled_migration_manifest() -> tuple[Migration, ...]:
+    """The migration files this release carries, listed once. A function's text is still read from its file at each check."""
+    return migration_manifest(PROJECT_ROOT / "migrations")
+
+
 def sqag_storage_migration_sql(*, include_telemetry: bool = True) -> str:
     sql_parts: list[str] = []
     for path in SQAG_STORAGE_MIGRATION_PATHS:
@@ -12835,7 +12843,7 @@ def apply_sqag_storage_migrations(database_url: str | None = None) -> dict[str, 
             connection.commit()
         return
     if family == "postgres_compatible":
-        from .postgres_migrations import apply_postgres_migrations, migration_manifest
+        from .postgres_migrations import apply_postgres_migrations
 
         with postgres_storage_connection(url, expected_role=SQAG_MIGRATOR_DATABASE_ROLE) as connection:
             try:
@@ -12947,10 +12955,10 @@ QUOTE_TEMPLATE_REFUSAL_REASONS = frozenset({
 })
 
 
-def storage_access_error_payload(exc: SqagStorageAccessError) -> dict[str, Any]:
+def storage_access_error_payload(exc: SqagStorageAccessError, *, job_id: str = "") -> dict[str, Any]:
     """The staff answer for a refused storage call. It also ends up inside job results, which carry no HTTP status, so
-    its code is set here."""
-    payload = _storage_access_error_answer(exc)
+    its code is set here. The job id goes to the log line only."""
+    payload = _storage_access_error_answer(exc, job_id)
     payload["error_code"] = error_codes.reason_code(exc.reason) or error_codes.status_code(exc.status)
     return payload
 
@@ -12979,9 +12987,16 @@ def settings_refusal_answer(exc: ValueError) -> dict[str, Any]:
     return {"status": "blocked", "errors": safe_error_messages([str(exc)]), **({"reason": reason} if reason else {})}
 
 
-def _storage_access_error_answer(exc: SqagStorageAccessError) -> dict[str, Any]:
+def storage_refusal_log_details(error_reference: str, exc: SqagStorageAccessError, **details: Any) -> dict[str, Any]:
+    """What a storage refusal's log line holds: the kind and the place in the code of the fault behind it, when there is
+    one, so a lost connection, a right taken away and a fault in our own code are told apart. Never the fault's words."""
+    return unexpected_error_log_details(error_reference, exc.__cause__ or exc, **details)
+
+
+def _storage_access_error_answer(exc: SqagStorageAccessError, job_id: str) -> dict[str, Any]:
     error_reference = new_error_reference()
-    write_local_log("server_error", {"error_reference": error_reference, "reason": exc.reason, "status": exc.status, "errors": safe_error_messages([str(exc)])})
+    write_local_log("server_error", storage_refusal_log_details(
+        error_reference, exc, reason=exc.reason, status=exc.status, errors=safe_error_messages([str(exc)]), job_id=job_id))
     if exc.reason in STAFF_REFUSAL_REASONS:
         # The page says what to do for these reasons (FAILURE_REASON_MESSAGES in app.js).
         return {
@@ -13451,7 +13466,7 @@ class RequestWork:
     @contextlib.contextmanager
     def end_stage_before_ai_calls(cls):
         """Within the active RequestWork, end the stage at each `before_ai_call`, so no connection
-        stays open through a paid AI call. Staff routes and jobs never ask for it."""
+        stays open through a paid AI call. Staff steps never ask for it: `require_ai_attempt_record` ends theirs."""
         work = cls.current()
         if work is None:
             yield
@@ -13939,38 +13954,8 @@ class DatabaseSqagStorage:
         ).fetchall()
         trigger_rows = _fetch_public_triggers(connection)
         routine_names = sorted(SQAG_FORENSIC_POSTGRES_REQUIRED_ROUTINES)
-        routine_placeholders = ", ".join("?" for _ in routine_names)
-        routine_rows = connection.execute(
-            "select n.nspname as schema_name, p.proname as name, p.prokind as kind, "
-            "pg_get_function_identity_arguments(p.oid) as identity_arguments, "
-            "pg_get_function_result(p.oid) as result_type, "
-            "p.prosecdef as security_definer, owner.rolname as owner "
-            "from pg_catalog.pg_proc p "
-            "join pg_catalog.pg_namespace n on n.oid = p.pronamespace "
-            "join pg_catalog.pg_roles owner on owner.oid = p.proowner "
-            f"where n.nspname = 'public' and p.proname in ({routine_placeholders}) "
-            "order by p.proname, p.oid",
-            tuple(routine_names),
-        ).fetchall()
-        routine_by_name: dict[str, list[Any]] = {}
-        for row in routine_rows:
-            routine_by_name.setdefault(clean_text(row["name"]), []).append(row)
-        canonical_routines = True
-        for routine_name in routine_names:
-            candidates = routine_by_name.get(routine_name, [])
-            if len(candidates) != 1:
-                canonical_routines = False
-                continue
-            row = candidates[0]
-            if (
-                clean_text(row["schema_name"]) != "public"
-                or clean_text(row["kind"]) != "f"
-                or clean_text(row["identity_arguments"])
-                or clean_text(row["result_type"]).lower() != "trigger"
-                or clean_text(row["owner"]) != SQAG_MIGRATOR_DATABASE_ROLE
-                or bool(row["security_definer"])
-            ):
-                canonical_routines = False
+        # The functions the guards run, text included: a guard whose function was emptied guards nothing (#306).
+        canonical_routines = trigger_routines_match(connection, routine_names, bundled_migration_manifest())
         # Runtime has no ledger access. Admission is validated by the ledger-aware
         # migrator/privilege verifier, independently of forensic readiness.
         forensic_links = {
@@ -17554,7 +17539,7 @@ class DatabaseSqagStorage:
             if existing
             else new_quote_session_metadata(session_id, now)
         )
-        metadata["updated_at"] = now
+        PAGE_SAVES.stamp(metadata, now, payload)
         if self.user_id and not self._quote_session_owner_id(metadata):
             metadata["owner"] = {"user_id": self.user_id}
         metadata["customer_summary"] = quote_session_customer_summary(payload, patch)
@@ -17946,7 +17931,7 @@ class DatabaseSqagStorage:
                 if existing
                 else new_quote_session_metadata(resolved_session_id, now)
             )
-            metadata["updated_at"] = now
+            PAGE_SAVES.stamp(metadata, now, payload)
             if self.user_id and not self._quote_session_owner_id(metadata):
                 metadata["owner"] = {"user_id": self.user_id}
             metadata["customer_summary"] = quote_session_customer_summary(
@@ -18267,7 +18252,7 @@ class DatabaseSqagStorage:
             )
         now = utc_timestamp()
         metadata = normalized_quote_session_metadata(existing) if existing else new_quote_session_metadata(resolved_session_id, now)
-        metadata["updated_at"] = now
+        PAGE_SAVES.stamp(metadata, now, payload)
         if self.user_id and not self._quote_session_owner_id(metadata):
             metadata["owner"] = {"user_id": self.user_id}
         metadata["customer_summary"] = quote_session_customer_summary(payload, patch)
@@ -21609,6 +21594,7 @@ def gateway_attempt(configuration, operation, attempt, status, duration, details
 
 
 def gateway_request(gateway: AiGateway, operation: str, body: dict[str, Any], *, send_budget=None, draft_batch=False, response_contract=None) -> dict[str, Any]:
+    require_ai_attempt_record()
     RequestWork.before_ai_call()
     try:
         return gateway.request(operation, body, **({"send_budget": send_budget} if send_budget is not None else {}),
@@ -27110,9 +27096,92 @@ def empty_pricing_ledger(origin: str) -> dict[str, Any]:
     return {"schema": PRICING_LEDGER_SCHEMA, "revision": 0, "origin": origin, "analysis": None, "analyses": [], "rows": {}}
 
 
+class PageSaves:
+    """Tells a page's own saves of a quote apart from everyone else's (#209).
+
+    Each page load has an id and numbers its saves. A request that can save the quote names, in the header, the saves
+    sent from the draft version it names whose answer never came, as `page:first-last` ranges, its own number last. The
+    quote keeps which save wrote it last and the last number each page got here. When a named save wrote it last, the
+    newer version holds nobody else's work, so the request goes on from it (QuoteDraftPrecondition.from_version); any
+    other write ends that. An earlier page sends no header and an earlier server ignores it: both work as before.
+    """
+
+    HEADER = "X-SQAG-Page-Saves"
+    # The header as a request's payload carries it to the write; set by this server only.
+    PAYLOAD_KEY = "_page_saves"
+    # In the saved quote: {"at": the updated_at of the last page save, "pages": [[page, number], ...], the last one last}.
+    # Left out of the draft version and of every answer.
+    FIELD = "page_saves"
+    MAX_NAMED = 50
+    MAX_KEPT = 50
+
+    def named(self, value: Any) -> list[tuple[str, int, int]]:
+        """The ranges a header names, or none for one that is not a list of them."""
+        entries = value.split(",") if isinstance(value, str) and value else []
+        found = [re.fullmatch(r"([0-9a-f]{32}):([1-9][0-9]{0,8})-([1-9][0-9]{0,8})", entry) for entry in entries]
+        ranges = [(match[1], int(match[2]), int(match[3])) for match in found if match]
+        if len(entries) > self.MAX_NAMED or len(ranges) != len(entries) or any(first > last for _page, first, last in ranges):
+            return []
+        return ranges
+
+    def kept(self, metadata: dict[str, Any]) -> dict[str, Any]:
+        value = metadata.get(self.FIELD)
+        pages = value.get("pages") if isinstance(value, dict) else None
+        if not isinstance(pages, list) or not pages or not all(
+            isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) and re.fullmatch(r"[0-9a-f]{32}", item[0])
+            and type(item[1]) is int and item[1] > 0 for item in pages
+        ):
+            return {}
+        return {"at": value["at"] if isinstance(value.get("at"), str) else "", "pages": [list(item) for item in pages[-self.MAX_KEPT:]]}
+
+    def stamp(self, metadata: dict[str, Any], now: str, payload: dict[str, Any]) -> None:
+        """Every write of a quote's draft: its time, and which page's save it is, if one."""
+        metadata["updated_at"] = now
+        pages = self.kept(metadata).get("pages", [])
+        named = self.named(payload.get(self.PAYLOAD_KEY))
+        if named:
+            page, _first, number = named[-1]
+            pages = [item for item in pages if item[0] != page] + [[page, number]]
+        if pages:
+            metadata[self.FIELD] = {"at": now if named else "", "pages": pages[-self.MAX_KEPT:]}
+        else:
+            metadata.pop(self.FIELD, None)
+
+    def ended(self, metadata: dict[str, Any]) -> dict[str, Any]:
+        """The quote for a write that is no page's save and leaves its time as it was: which saves got here stays known."""
+        kept = self.kept(metadata)
+        return {**metadata, self.FIELD: {**kept, "at": ""}} if kept else metadata
+
+    def wrote_last(self, metadata: dict[str, Any], header: Any) -> bool:
+        """Whether one of the named saves is the last thing written to this quote."""
+        kept = self.kept(metadata)
+        if not kept or not kept["at"] or kept["at"] != metadata.get("updated_at"):
+            return False
+        page, number = kept["pages"][-1]
+        return any(page == name and first <= number <= last for name, first, last in self.named(header))
+
+    def arrived(self, metadata: dict[str, Any], header: Any) -> bool:
+        """Whether the last named save was written to this quote, whoever wrote it since."""
+        named = self.named(header)
+        return bool(named) and any(page == named[-1][0] and number >= named[-1][2] for page, number in self.kept(metadata).get("pages", []))
+
+    def answer(self, metadata: dict[str, Any], header: Any) -> dict[str, Any]:
+        """What a page that asks for a quote and names saves is told of them; one that names none is told nothing."""
+        if not header:
+            return {}
+        return {"page_saves": {"arrived": self.arrived(metadata, header), "wrote_last": self.wrote_last(metadata, header)}}
+
+    def refusal(self, header: Any) -> dict[str, Any]:
+        """In a refusal for a changed quote: the named saves were looked for, so the change is someone else's."""
+        return {"page_saves_checked": True} if self.named(header) else {}
+
+
+PAGE_SAVES = PageSaves()
+
+
 # Fields a quote-session save writes; publication promotion keeps a newer save's copy of them.
 QUOTE_SESSION_SAVE_OWNED_METADATA_KEYS = (
-    "updated_at", "customer_summary", "quote_company_profile", "pricing_reference", "commercials",
+    "updated_at", PageSaves.FIELD, "customer_summary", "quote_company_profile", "pricing_reference", "commercials",
     "draft_state", "pricing_ledger",
 )
 PRICING_LEDGER_GRANT_FIELDS = ("catalog_item_id", "catalog_unit", "catalog_source", "catalog_digest", "reference_id")
@@ -27810,7 +27879,7 @@ def write_quote_session_pricing_ledger(storage: Any, session_id: str, expected: 
             current = json.loads(raw) if isinstance(raw, str) else None
             if not isinstance(current, dict) or normalized_quote_session_metadata(current) != expected:
                 raise PricingSelectionConflict([], public_pricing_ledger(current if isinstance(current, dict) else {}))
-            updated = normalized_quote_session_metadata({**expected, "pricing_ledger": ledger})
+            updated = normalized_quote_session_metadata(PAGE_SAVES.ended({**expected, "pricing_ledger": ledger}))
             cursor = connection.execute(
                 "update sqag_quote_sessions set metadata_json = ? where workspace_id = ? and session_id = ? and metadata_json = ?",
                 (json.dumps(updated, ensure_ascii=True, sort_keys=True), storage.workspace_id, session_id, raw),
@@ -27823,7 +27892,7 @@ def write_quote_session_pricing_ledger(storage: Any, session_id: str, expected: 
     current = read_quote_session_metadata(session_id)
     if not current or normalized_quote_session_metadata(current) != expected:
         raise PricingSelectionConflict([], public_pricing_ledger(current or {}))
-    write_quote_session_metadata({**expected, "pricing_ledger": ledger})
+    write_quote_session_metadata(PAGE_SAVES.ended({**expected, "pricing_ledger": ledger}))
 
 
 @dataclass(frozen=True)
@@ -27833,9 +27902,12 @@ class QuoteDraftPrecondition:
     expected: dict[str, Any]
 
     @classmethod
-    def from_version(cls, metadata: dict[str, Any], scope: str, expected_version: Any) -> QuoteDraftPrecondition:
+    def from_version(cls, metadata: dict[str, Any], scope: str, expected_version: Any, page_saves: Any = None) -> QuoteDraftPrecondition:
+        """page_saves: the saves this page sent from that version (PageSaves); the quote one of them wrote last counts as it."""
         expected = normalized_quote_session_metadata(metadata)
         version = quote_session_draft_version(expected, scope)
+        if version and PAGE_SAVES.wrote_last(expected, page_saves):
+            return cls(expected)
         if (not version or not isinstance(expected_version, str) or len(expected_version) != len(version)
                 or not expected_version.isascii() or not hmac.compare_digest(expected_version, version)):
             raise PricingSelectionConflict([], public_pricing_ledger(metadata))
@@ -28075,8 +28147,8 @@ def save_quote_session_from_browser(payload: dict[str, Any], storage: Any) -> di
             raise SqagStorageAccessError("You do not have permission to perform this action.", status=403, reason="quote_session_not_editable")
         # An explicit empty version means create only. Omission remains supported
         # for existing non-browser callers of this endpoint.
-        precondition = QuoteDraftPrecondition({}) if expected_version == "" else QuoteDraftPrecondition.from_version(
-            existing, pricing_ledger_scope_for_storage(storage), expected_version,
+        precondition = QuoteDraftPrecondition({}) if expected_version == "" and not existing else QuoteDraftPrecondition.from_version(
+            existing, pricing_ledger_scope_for_storage(storage), expected_version, payload.get(PAGE_SAVES.PAYLOAD_KEY),
         )
         precondition.require_current(existing)
         return storage.create_or_update_quote_session(payload, draft_precondition=precondition)
@@ -28220,7 +28292,7 @@ def save_quote_line_decisions(request: dict[str, Any], storage: Any, auth_sessio
         if not editable:
             raise SqagStorageAccessError("You do not have permission to perform this action.", status=403, reason="quote_session_not_editable")
         precondition = QuoteDraftPrecondition.from_version(
-            existing, pricing_ledger_scope_for_storage(storage), request["expected_draft_version"],
+            existing, pricing_ledger_scope_for_storage(storage), request["expected_draft_version"], request.get(PAGE_SAVES.PAYLOAD_KEY),
         )
         precondition.require_current(existing)
         # The same request a browser sends for this quote, its summaries read back from the saved quote.
@@ -28229,6 +28301,7 @@ def save_quote_line_decisions(request: dict[str, Any], storage: Any, auth_sessio
             **{key: copy.deepcopy(existing.get(key) or {})
                for key in ("customer_summary", "quote_company_profile", "pricing_reference", "commercials")},
             "status": {"quote_generated": False},
+            PAGE_SAVES.PAYLOAD_KEY: request.get(PAGE_SAVES.PAYLOAD_KEY),
             "draft_state": merge_quote_line_decisions(existing.get("draft_state"), request),
         }
         # The whole-quote route's own checks, in its order.
@@ -31726,6 +31799,9 @@ class OpenAIDraftRequest:
 
     def synthesize(self, plan, observations, budget):
         configuration = self.configuration
+        # Notes that all say no booth are refused whatever the last request would answer, so it is not sent or paid for (#250).
+        if booth_shown_in_files(None, self.payload, observations) is False:
+            require_booth_shown({"booth_shown": False})
         begin_ai_transport_operation("draft_quote_basis", AI_PROVIDER_OPENROUTER, configuration.model)
         text = plan.synthesis_prompt + json.dumps(observations, ensure_ascii=False)
         body = draft_request_body(
@@ -31743,9 +31819,7 @@ class OpenAIDraftRequest:
                 if exc.diagnostics.get("failure_boundary") == "provider_response_schema":
                     raise
                 raise DraftBatchError("synthesis_provider_failure") from exc
-            return self.normalize_response(data, fingerprint, quantity_repair=self.quantity_repair(budget),
-                                           booth_answer=lambda answer: booth_shown_by_notes(
-                                               answer, observations, has_model=model_intake.has_model(self.payload)))
+            return self.normalize_response(data, fingerprint, quantity_repair=self.quantity_repair(budget), observations=observations)
 
         budget.next_stage(synthesis=True)
         try:
@@ -31753,10 +31827,10 @@ class OpenAIDraftRequest:
         except AIModelOutputError as exc:
             return repair_draft_synthesis(exc, body, send_synthesis, budget)
 
-    def normalize_response(self, data, fingerprint, *, quantity_repair=None, booth_answer=None):
+    def normalize_response(self, data, fingerprint, *, quantity_repair=None, observations=None):
         return normalize_draft_response(
             data, fingerprint, self.payload, self.auth_session,
-            response_contract=self.configuration.response_contract, quantity_repair=quantity_repair, booth_answer=booth_answer,
+            response_contract=self.configuration.response_contract, quantity_repair=quantity_repair, observations=observations,
         )
 
     def record_usage(self, budget):
@@ -31825,7 +31899,7 @@ def draft_trade_know_how_pack() -> trade_know_how.TradeKnowHowPack:
 
 
 def normalize_draft_response(data, shape_fingerprint, payload, auth_session, *, response_contract=None, quantity_repair=None,
-                             booth_answer=None):
+                             observations=None):
     response_diagnostics = openai_response_failure_diagnostics(data)
     for key in ("provider_error_class", "provider_error_code"):
         response_diagnostics.pop(key, None)
@@ -31871,8 +31945,7 @@ def normalize_draft_response(data, shape_fingerprint, payload, auth_session, *, 
         ) from exc
     try:
         if isinstance(parsed, dict):
-            if booth_answer is not None:
-                parsed["booth_shown"] = booth_answer(parsed.get("booth_shown"))
+            parsed["booth_shown"] = booth_shown_in_files(parsed.get("booth_shown"), payload, observations)
             require_booth_shown(parsed)
             # Contract faults in the first answer keep their own repair; sizing only follows an admissible answer.
             parsed = complete_predicted_quantities(
@@ -32015,15 +32088,18 @@ def unpack_ai_draft(
     return basis, line_items, project, sections
 
 
-def booth_shown_by_notes(answer: Any, observations: list[dict[str, str]], *, has_model: bool) -> Any:
-    """booth_shown for an upload read in batches (#250). The last request saw no page, only the notes, so their labels decide:
-    one page with a booth is enough, and all pages without one is none, unless a 3D model was read too. With a label missing
-    nothing is said, whatever the answer: that request takes a note without one for a booth."""
+def booth_shown_in_files(answer: Any, payload: dict[str, Any], observations: list[dict[str, str]] | None = None) -> Any:
+    """Whether the uploaded files show a booth (#250). A 3D model that was read is the booth, whatever the AI answers. For an
+    upload read in batches (observations) the last request saw no page, only the notes, so their labels decide: one page with
+    a booth is enough, and all pages without one is none. With a label missing nothing is said, whatever the answer: that
+    request takes a note without one for a booth. Any other upload is judged by the answer."""
+    if model_intake.has_model(payload):
+        return True
+    if observations is None:
+        return answer
     labels = [BOOTH_LABEL.match(row["observation"]) for row in observations]
     if any(label and not label[1] for label in labels):
         return True
-    if has_model:
-        return answer
     return False if all(labels) else None
 
 
@@ -32034,8 +32110,9 @@ def require_booth_shown(parsed: dict[str, Any]) -> None:
     if not isinstance(shown, bool):
         write_local_log("draft_booth_shown_left_out", {})
     elif not shown:
-        raise OpenAIAnalysisError("AI analysis found no booth in the uploaded files.",
-                                  diagnostics={"normalization_rule": NO_BOOTH_SHOWN_RULE})
+        # The boundary makes it this app's refusal, never a provider failure that a local starter draft stands in for.
+        raise OpenAIAnalysisError("AI analysis found no booth in the uploaded files.", diagnostics={
+            "failure_boundary": "application_normalization", "normalization_rule": NO_BOOTH_SHOWN_RULE})
 
 
 def require_usable_ai_basis(provider: str, basis: dict[str, str], sections: list[dict[str, Any]]) -> None:
@@ -35018,6 +35095,8 @@ def normalized_quote_session_metadata(metadata: dict[str, Any]) -> dict[str, Any
     if metadata.get("ai_spend_coverage") is True:
         normalized["ai_spend_coverage"] = True
     normalized["updated_at"] = dashboard_safe_text(metadata.get("updated_at")) or created_at
+    if page_saves := PAGE_SAVES.kept(metadata):
+        normalized[PAGE_SAVES.FIELD] = page_saves
     for key in ("customer_summary", "quote_company_profile", "pricing_reference", "commercials", "status", "exports", "owner", "draft_state", "publication"):
         if isinstance(metadata.get(key), dict):
             normalized[key].update(copy.deepcopy(metadata[key]))
@@ -35078,7 +35157,9 @@ def quote_session_draft_version(normalized_metadata: dict[str, Any], scope: str)
     key = pricing_analysis_seal_key()
     if not key or not normalized_metadata:
         return ""
-    state = json.dumps([scope, normalized_metadata], ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    # Without the page saves, so a server from before them gives the same version.
+    versioned = {name: value for name, value in normalized_metadata.items() if name != PAGE_SAVES.FIELD}
+    state = json.dumps([scope, versioned], ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     return hmac.new(key, b"sqag-quote-draft-version-v1\x00" + state.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
@@ -35713,7 +35794,7 @@ def create_or_update_quote_session(
     storage = storage or LocalSqagStorage()
     now = utc_timestamp()
     metadata = normalized_quote_session_metadata(existing) if existing else new_quote_session_metadata(resolved_session_id, now)
-    metadata["updated_at"] = now
+    PAGE_SAVES.stamp(metadata, now, payload)
     metadata["customer_summary"] = quote_session_customer_summary(payload, patch)
     metadata["quote_company_profile"] = quote_session_profile_summary(payload, patch)
     metadata["pricing_reference"] = quote_session_pricing_reference_summary(payload, patch)
@@ -35855,7 +35936,8 @@ def saved_quote_projection(normalized: dict[str, Any]) -> dict[str, Any]:
     """What a saved quote's own text says of it, before any file or setting is looked at and without its draft."""
     if not normalized:
         return {}
-    public = copy.deepcopy({key: value for key, value in normalized.items() if key not in {"publication", "owner", "draft_state", "draft_files"}})
+    public = copy.deepcopy({key: value for key, value in normalized.items() if key not in {
+        "publication", "owner", "draft_state", "draft_files", PAGE_SAVES.FIELD}})
     public["pricing_ledger"] = public_pricing_ledger(normalized)
     draft = normalized.get("draft_state") if isinstance(normalized.get("draft_state"), dict) else {}
     public["has_draft_state"] = bool(draft)
@@ -36110,8 +36192,8 @@ def committed_quote_session_projection(
     if not normalized:
         return {}
     public = copy.deepcopy(normalized)
-    public.pop("publication", None)
-    public.pop("owner", None)
+    for name in ("publication", "owner", PAGE_SAVES.FIELD):
+        public.pop(name, None)
     draft_state = normalized.get("draft_state") if isinstance(normalized.get("draft_state"), dict) else {}
     public["has_draft_state"] = bool(draft_state)
     draft_progress = quote_session_draft_progress(draft_state)
@@ -36716,12 +36798,15 @@ def set_job_state(job_id: str, **updates: Any) -> None:
 
 
 def finish_draft_job(job_id: str, payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> None:
+    refusal = None
     try:
         result = draft_quote_basis(payload, auth_session=auth_session)
     except OpenAIAnalysisError as exc:
         error_reference = new_error_reference()
         result = failed_result_payload(error_reference, exception=exc)
         write_local_log("draft_failed", ai_error_log_details(error_reference, exc, job_id=job_id))
+    except SqagStorageAccessError as exc:
+        result = refusal = storage_access_error_payload(exc, job_id=job_id)
     except Exception as exc:  # pragma: no cover - defensive worker boundary
         error_reference = new_error_reference()
         result = failed_result_payload(error_reference)
@@ -36746,6 +36831,9 @@ def finish_draft_job(job_id: str, payload: dict[str, Any], auth_session: dict[st
         )
         if clean_text(result.get("status")) != "failed" or client_status == "failed":
             result["status"] = client_status
+        if refusal is not None:
+            # Closing the run can need the same refused record; staff still get this refusal and its reference (#306).
+            result = {**refusal, "generation_run_id": generation_run_id}
     result.pop("_forensic_pricing_counts", None)
     result["job_id"] = job_id
     result_status = clean_text(result.get("status"))
@@ -36829,6 +36917,9 @@ def finish_basis_chat_job(
         result = basis_chat_failed_result(error_reference, exc)
         write_local_log("basis_chat_failed", ai_error_log_details(error_reference, exc, job_id=job_id))
         set_job_state(job_id, status="failed", result=result, errors=result["errors"], error_reference=error_reference)
+    except SqagStorageAccessError as exc:
+        result = storage_access_error_payload(exc, job_id=job_id)
+        set_job_state(job_id, status="failed", result=result, errors=result["errors"], error_reference=result["error_reference"])
     except Exception as exc:  # pragma: no cover - defensive worker boundary
         error_reference = new_error_reference()
         result = failed_result_payload(error_reference)
@@ -36930,19 +37021,13 @@ def telemetry_feed_for_auth_session(
     return result
 
 
-def append_runtime_telemetry(
-    auth_session: dict[str, Any] | None,
-    event_type: str,
-    event_status: str,
-    **fields: Any,
-) -> dict[str, Any]:
+@contextlib.contextmanager
+def activity_record_store(auth_session: dict[str, Any] | None):
+    """The store an activity record goes to. Whatever stops the record is one storage refusal, the database's own error
+    included, so every caller can answer it."""
     try:
         with forensic_store_for_auth_session(auth_session) as store:
-            return store.append_telemetry_event(
-                event_type,
-                event_status,
-                **fields,
-            )
+            yield store
     except SqagStorageAccessError:
         raise
     except (TelemetryConflictError, TelemetryUnavailableError) as exc:
@@ -36957,6 +37042,50 @@ def append_runtime_telemetry(
             status=503,
             reason="telemetry_persistence_failed",
         ) from exc
+
+
+def append_runtime_telemetry(
+    auth_session: dict[str, Any] | None,
+    event_type: str,
+    event_status: str,
+    **fields: Any,
+) -> dict[str, Any]:
+    with activity_record_store(auth_session) as store:
+        return store.append_telemetry_event(event_type, event_status, **fields)
+
+
+def record_stored_change(auth_session: dict[str, Any] | None, event_type: str, event_status: str, **fields: Any) -> None:
+    """The activity record of something already done: a refused record is logged for operators and never undoes, or
+    answers as failed, what is stored. A step that must not happen without its record uses append_runtime_telemetry."""
+    try:
+        append_runtime_telemetry(auth_session, event_type, event_status, **fields)
+    except SqagStorageAccessError as exc:
+        write_local_log("forensic_persistence_failed", storage_refusal_log_details(
+            new_error_reference(), exc, reason="activity_record_refused", cause=exc.reason,
+            event_type=log_event_name(event_type),
+            **{key: fields.get(key) for key in ("purpose", "operation_route", "action_reference")},
+        ))
+
+
+def require_ai_attempt_record() -> None:
+    """Refuse an AI step before its paid call when the database would refuse the record of it (#306).
+
+    One record is stored and taken back, so a broken guard and a record the database refuses are both found. Work with
+    no staff session writes no record (log_ai_call_attempt), so it needs none here."""
+    auth_session = getattr(AI_LOG_TRACKING_CONTEXT, "auth_session", None)
+    if not isinstance(auth_session, dict):
+        return
+    try:
+        with activity_record_store(auth_session) as store:
+            store.require_telemetry_append()
+    except SqagStorageAccessError:
+        owner = current_ai_transport_owner()
+        if owner is not None:
+            # Nothing was sent and no record can be stored: the operation must not try to record itself as it ends.
+            owner.validation_recorded = True
+        raise
+    # The record after the call reads the guards again, and no connection of this check waits through the call.
+    RequestWork.end_stage()
 
 
 def append_ai_attempt_telemetry(
@@ -37079,7 +37208,7 @@ def append_ai_attempt_telemetry(
     run_reference = safe_reference(record.get("run_id"), "run-")
     session_reference = safe_telemetry_label(record.get("session_id")) or ""
     action_reference = safe_telemetry_label(record.get("error_reference")) or ""
-    with forensic_store_for_auth_session(auth_session) as store:
+    with activity_record_store(auth_session) as store:
         return store.append_telemetry_event(
             "validation" if zero_send else "ai_provider_attempt",
             "blocked" if zero_send else status,
@@ -37408,7 +37537,8 @@ def minimal_forensic_request_summary(
         "catalogue_row_count": len(snapshot_detail.get("items", [])) if isinstance(snapshot_detail.get("items"), list) else 0,
         "payload_shape_sha256": hashlib.sha256(
             json.dumps(
-                sorted(str(key) for key in payload.keys() if key not in {"_pricing_reference_snapshot", "_generation_run_id", "_forensic_quote_session_id"}),
+                sorted(str(key) for key in payload.keys() if key not in {
+                    "_pricing_reference_snapshot", "_generation_run_id", "_forensic_quote_session_id", PAGE_SAVES.PAYLOAD_KEY}),
                 separators=(",", ":"),
             ).encode("utf-8")
         ).hexdigest(),
@@ -37454,7 +37584,7 @@ def forensic_request_summary(payload: dict[str, Any]) -> dict[str, Any]:
         "profile_id": safe_resource_id(profile_id_from_payload(payload), ""),
         "pricing_reference_id": safe_resource_id(pricing_reference_id_from_payload(payload), ""),
         "payload_shape_sha256": hashlib.sha256(
-            json.dumps(sorted(str(key) for key in payload.keys()), separators=(",", ":")).encode("utf-8")
+            json.dumps(sorted(str(key) for key in payload.keys() if key != PAGE_SAVES.PAYLOAD_KEY), separators=(",", ":")).encode("utf-8")
         ).hexdigest(),
     }
 
@@ -37603,7 +37733,7 @@ def pre_generator_terminal_manifest(
             "image_count": len(image_entries(payload)),
             "has_quote_session": isinstance(payload.get("quote_session"), dict),
             "payload_shape_sha256": hashlib.sha256(
-                json.dumps(sorted(str(key) for key in payload.keys()), separators=(",", ":")).encode("utf-8")
+                json.dumps(sorted(str(key) for key in payload.keys() if key != PAGE_SAVES.PAYLOAD_KEY), separators=(",", ":")).encode("utf-8")
             ).hexdigest(),
         },
         "inputs": inputs,
@@ -38488,12 +38618,14 @@ def create_job(
     ai_tracking_context: dict[str, Any] | None = None,
     auth_session: dict[str, Any] | None = None,
     requested_job_id: str | None = None,
+    page_saves: Any = None,
 ) -> dict[str, Any]:
     normalized_type = job_type.strip().lower() if isinstance(job_type, str) else ""
     payload = dict(payload)
     payload.pop("_generation_run_id", None)
     payload.pop("_forensic_quote_session_id", None)
     payload.pop("_pricing_reference_snapshot", None)
+    payload.pop(PAGE_SAVES.PAYLOAD_KEY, None)
     payload.pop(REVISE_CONVERSATION_KEY, None)
     if normalized_type not in {"draft", "generate", "generate_pdf", "basis_chat"}:
         return {"status": "blocked", "errors": ["Job type must be draft, basis_chat, generate, or generate_pdf."]}
@@ -38678,6 +38810,8 @@ def create_job(
         payload = dict(payload)
         payload["_generation_run_id"] = generation_run_id
         payload["_forensic_quote_session_id"] = validated_session_id
+        # An Excel run saves the quote it was started from, as this page's save.
+        payload[PAGE_SAVES.PAYLOAD_KEY] = page_saves
     now = utc_timestamp()
     job = {
         "job_id": job_id,
@@ -40143,7 +40277,11 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             storage = self.current_quote_session_storage()
             if storage is None:
                 return
+            page_saves = self.headers.get(PAGE_SAVES.HEADER)
             try:
+                # Asked before the quote is read, so a save said to have arrived is in the quote sent back.
+                told = PAGE_SAVES.answer(normalized_quote_session_metadata(
+                    read_pricing_ledger_record(storage, quote_session_detail_match.group(1))[0]), page_saves) if page_saves else {}
                 session = storage.get_quote_session(quote_session_detail_match.group(1), include_draft_state=True)
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
@@ -40192,7 +40330,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if not session:
                 self.send_json({"error": "Not found"}, status=404)
                 return
-            self.send_json({"quote_session": session})
+            self.send_json({"quote_session": session, **told})
             return
         if path == "/api/profiles":
             storage = self.current_app_storage()
@@ -40491,11 +40629,16 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if not allowed:
                 self.send_json(error, status=403)
                 return
-            with ai_log_tracking_scope(
-                request_ai_tracking,
-                auth_session=auth_session,
-            ):
-                self.send_json(pricing_reference_import_preview(payload))
+            try:
+                with ai_log_tracking_scope(
+                    request_ai_tracking,
+                    auth_session=auth_session,
+                ):
+                    preview = pricing_reference_import_preview(payload)
+            except SqagStorageAccessError as exc:
+                self.send_json(storage_access_error_payload(exc), status=exc.status)
+                return
+            self.send_json(preview)
             return
 
         if parsed.path == "/api/settings/pricing-references":
@@ -40556,7 +40699,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     reference, metadata_enrichment_status = pricing_reference_with_ai_metadata_before_save(reference)
                 saved = storage.save_pricing_reference(reference, before_save=before_save)
                 save_revision = saved.pop(PRICING_REFERENCE_SAVE_REVISION_KEY)
-                append_runtime_telemetry(
+                record_stored_change(
                     auth_session,
                     "pricing_change",
                     "completed",
@@ -40564,7 +40707,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     operation_route=parsed.path,
                     purpose="pricing_reference_saved",
                 )
-                append_runtime_telemetry(
+                record_stored_change(
                     auth_session,
                     "operator_action",
                     "completed",
@@ -40628,7 +40771,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     saved = storage.change_profile_access(profile["id"], payload.get("access"), revision=revision)
                 else:
                     saved = storage.save_profile(profile, operation=operation, revision=revision, save_key=save_key)
-                append_runtime_telemetry(
+                record_stored_change(
                     auth_session,
                     "profile_change",
                     "completed",
@@ -40636,7 +40779,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     operation_route=parsed.path,
                     purpose="profile_saved",
                 )
-                append_runtime_telemetry(
+                record_stored_change(
                     auth_session,
                     "operator_action",
                     "completed",
@@ -40704,7 +40847,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if self.refuse_save_over_limit(job_payload, saves_quote=job_type.strip().lower() in {"generate", "generate_pdf"}):
                 return
             try:
-                result = create_job(job_type, job_payload, ai_tracking_context=request_ai_tracking, auth_session=self.current_auth_session(), requested_job_id=payload.get("job_id"))
+                result = create_job(job_type, job_payload, ai_tracking_context=request_ai_tracking, auth_session=self.current_auth_session(), requested_job_id=payload.get("job_id"),
+                                    page_saves=self.headers.get(PAGE_SAVES.HEADER))
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
@@ -40733,6 +40877,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({**normalized_line_items_answer(payload, pricing.line_items),
                             **({"copied_pricing_offers": pricing.copied_offers} if pricing.copied_offers is not None else {})})
             return
+
+        if parsed.path in {"/api/quote-sessions", "/api/quote-sessions/pricing-selections"}:
+            payload[PAGE_SAVES.PAYLOAD_KEY] = self.headers.get(PAGE_SAVES.HEADER)
 
         if parsed.path == "/api/quote-sessions/pricing-selections":
             self.handle_pricing_selections(payload, auth_session)
@@ -40776,7 +40923,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 if self.refuse_save_over_limit(payload):
                     return
                 session = save_quote_session_from_browser(payload, storage)
-                append_runtime_telemetry(
+                record_stored_change(
                     auth_session,
                     "configuration",
                     "completed",
@@ -40790,7 +40937,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 return
             except PricingSelectionConflict:
                 self.send_json({"status": "conflict", "reason_code": "quote_draft_stale",
-                                "errors": [PRICING_SELECTION_STALE_MESSAGE]}, status=409)
+                                "errors": [PRICING_SELECTION_STALE_MESSAGE],
+                                **PAGE_SAVES.refusal(self.headers.get(PAGE_SAVES.HEADER))}, status=409)
                 return
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
@@ -41333,13 +41481,14 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({"status": "blocked", "reason_code": "quote_line_decisions_invalid",
                             "errors": ["Quote line decisions are invalid."]}, status=400)
             return
+        request[PAGE_SAVES.PAYLOAD_KEY] = self.headers.get(PAGE_SAVES.HEADER)
         storage = self.current_quote_session_storage()
         if storage is None:
             return
         try:
             session = save_quote_line_decisions(request, storage, auth_session)
             session_id = safe_quote_session_id(session.get("session_id"), "")
-            append_runtime_telemetry(
+            record_stored_change(
                 auth_session, "configuration", "completed", action_reference=session_id, session_reference=session_id,
                 operation_route="/api/quote-sessions/line-decisions", purpose="quote_session_saved",
             )
@@ -41349,7 +41498,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             return
         except PricingSelectionConflict:
             self.send_json({"status": "conflict", "reason_code": "quote_draft_stale",
-                            "errors": [PRICING_SELECTION_STALE_MESSAGE]}, status=409)
+                            "errors": [PRICING_SELECTION_STALE_MESSAGE],
+                            **PAGE_SAVES.refusal(self.headers.get(PAGE_SAVES.HEADER))}, status=409)
             return
         except QuoteLineDecisionsReview as exc:
             self.send_json({"status": "blocked", "errors": [QUOTE_COMMERCIAL_REVIEW_MESSAGE], "quoteCommercialReview": exc.review}, status=400)
@@ -41451,7 +41601,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     "Quote templates need database storage.", status=503, reason="quote_templates_storage_unavailable",
                 )
             saved = storage.set_pricing_reference_quote_template(reference_id, choice)
-            append_runtime_telemetry(
+            record_stored_change(
                 auth_session,
                 "operator_action",
                 "completed",
@@ -41594,22 +41744,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         event_status: str,
         **fields: Any,
     ) -> None:
-        try:
-            append_runtime_telemetry(
-                self.current_auth_session(),
-                event_type,
-                event_status,
-                **fields,
-            )
-        except SqagStorageAccessError:
-            write_local_log(
-                "forensic_persistence_failed",
-                {
-                    "error_reference": new_error_reference(),
-                    "reason": "telemetry_boundary_persistence_failed",
-                    "event_type": log_event_name(event_type),
-                },
-            )
+        record_stored_change(self.current_auth_session(), event_type, event_status, **fields)
 
     def block_telemetry_feed_rate_limit(self) -> bool:
         client_id = self.client_address[0] if self.client_address else "unknown"

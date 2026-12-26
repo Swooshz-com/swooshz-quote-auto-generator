@@ -21,7 +21,7 @@ const take = (name) => {
   return source.slice(start, source.indexOf("\n}\n", start) + 3);
 };
 const names = ["confirmServerLoadedQuoteSessionDraft", "rememberConfirmedQuoteSessionDraft", "quoteSessionDraftComparisonKey",
-  "quoteCommercialReviewRequired", "onlyPricingReviewChangedDraft", "quoteSessionDraftIsConfirmed", "saveQuoteSessionDraftState"];
+  "quoteCommercialReviewRequired", "onlyPricingReviewChangedDraft", "quoteSessionDraftIsConfirmed", "openBoxHoldsSave", "saveQuoteSessionDraftState"];
 const classAt = source.indexOf("class DraftFileContents {");
 const fileOwner = source.slice(classAt, source.indexOf("\n}\n", classAt) + 3);
 const open = new Function("pageFiles", "sent", `
@@ -35,6 +35,7 @@ const open = new Function("pageFiles", "sent", `
   const sessionFileRecordsFromDraft = () => pageFiles;
   const commitActiveOutputEditor = () => "", quoteSessionDraftStateCanSave = () => true, saveSessionState = () => {};
   const ensureClientQuoteSessionId = () => state.quoteSessionId, refusedQuoteSave = { say() {} };
+  const ownQuoteSaves = { unanswered: () => null };
   const saveCurrentQuoteSession = async (options) => {
     sent.push(options.includeDraftFiles ? options.draftFiles.map((file) => file.name) : "no file list");
     return { session_id: state.quoteSessionId };

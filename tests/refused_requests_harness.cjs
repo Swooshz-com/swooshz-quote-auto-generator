@@ -85,6 +85,9 @@ const FINISHED = `
   // The same rows after the quote was opened again.
   const reopened = (list) => JSON.parse(JSON.stringify(list)).map((one) => normalizeRestoredPricingRow(one, normalizeOutputRow));
 `;
+// Staff type another size on its Quote Basis: that clears Output and the confirmation, but not the step.
+const LINE_RESIZED = `replaceChangedMarkup = () => {}; queueQuoteSessionDraftStateSave = () => {};
+  if (!applyBasisFreeQuantity("floors", 1, "12")) throw new Error("the size was not taken");`;
 const FINISHED_FACTS = ["completed", true, false, "10.40 500.00"];
 const ALL = ["pricing_reference_digest_mismatch", "pricing_reference_unavailable"];
 
@@ -102,6 +105,33 @@ async function refusedConfirm({ refuse = refusals.pricing_reference_digest_misma
   page.run(after);
   await page.run("saveQuoteBeforeLeaving({})");
   return { facts: page.json("facts()"), lines: page.json("linesHeld()"), said: page.json("[...said, ...dialogs]").at(-1) || "", saves: page.sent.filter((one) => one.url === "/api/quote-sessions").map((one) => one.body.draft_state) };
+}
+
+// Re-Analyse on that finished quote, with its picture and saved at `stage`, ending without a result: what the page then holds,
+// and each save with its draft, by the press and by Back to Dashboard. `refuseSave` and `start` are the server's answers.
+async function refusedAnalysis({ refuseSave = null, start, poll = null, stage = "completed", before = "", press = "handleDraftBasis()" }) {
+  let version = 1;
+  const page = openPage((url, body) => {
+    if (url === "/api/quote-sessions") return refuseSave || { status: 200, body: { status: "saved", quote_session: { session_id: body.session_id, draft_version: String(version += 1).repeat(64), pricing_ledger: { revision: 0, rows: {} } } } };
+    if (url === "/api/jobs") return start;
+    if (url.startsWith("/api/jobs/")) return poll || { status: 404, body: { error: "Not found", error_code: "NOT_FOUND" } };
+    return null;
+  });
+  page.run(`${FINISHED} setWorkflowStage("${stage}");
+    state.images = [{ name: "a.png", type: "image/png", data_url: "data:image/png;base64,AA==" }];
+    rememberConfirmedQuoteSessionDraft("quote-00000001", quoteSessionDraftComparisonKey());
+    draftFileContents.noteServerFiles("quote-00000001", sessionFileRecordsFromDraft());
+    rememberRecoveryAcknowledgedDraft("quote-00000001", state.pricingDraftVersion, quoteSessionDraftComparisonKey());
+    analysisInputSignature = () => ""; replaceChangedMarkup = () => {}; // The stand-in screen cannot draw the Quote Basis card.
+    const onServer = quoteSessionDraftComparisonKey(); ${before}`);
+  const saves = () => page.sent.filter((one) => one.url === "/api/quote-sessions").map(({ body }) => ({ draft: body.draft_state, generated: body.status.quote_generated }));
+  await page.run(press);
+  await page.wait();
+  const byPress = saves();
+  await page.run("saveQuoteBeforeLeaving({})");
+  const same = ({ draft }) => page.run(`quoteSessionDraftComparisonKey(${JSON.stringify(draft)}) === onServer`);
+  return { facts: page.json("facts()"), opensOutput: page.run("hasCompletedQuoteBasis()"), said: page.json("[...said, ...dialogs]").at(-1) || "", byPress, onLeaving: saves().slice(byPress.length), same,
+    asked: page.sent.some((one) => one.url === "/api/jobs") };
 }
 
 const cases = {
@@ -172,7 +202,8 @@ const cases = {
       assert.equal(page.sent.some((one) => one.url === "/api/jobs"), false, press);
     }
   },
-  // Staff changed nothing: the finished quote stays as it was and nothing is saved over it.
+  // Staff changed nothing: the finished quote stays as it was and nothing is saved over it. Only when the request that saves
+  // Confirm's prices fails may the server hold the quote half-way: leaving then saves the finished quote again, as it was (#209).
   async confirmAlone() {
     const failed = { status: 500, body: { status: "failed", errors: ["Failed."], error_code: "INTERNAL_ERROR" } };
     // The first request gives one price up and refuses one row; the second fails.
@@ -182,7 +213,7 @@ const cases = {
       ...Object.fromEntries(ALL.map((reason) => [reason, { refuse: refusals[reason] }])),
       "pressed twice": { press: "confirmBasis().then(goToNextSidePanel)" },
       "a server fault": { refuse: failed },
-      "refused at the second price request": { refuse: (body, asked) => (asked === 1 ? firstAnswer(body) : failed) },
+      "refused at the second price request": { refuse: (body, asked) => (asked === 1 ? firstAnswer(body) : failed), savedAgain: true },
       "the reference changed before the second price request": { refuse: (body, asked) => (asked === 1 ? firstAnswer(body) : refusals.pricing_reference_digest_mismatch) },
       "refreshed during Confirm": { press: resume },
       "refreshed during Confirm, the review known": { before: `setQuoteCommercialReview("pricing_reference_digest_mismatch", "synthetic-reference", "company");`, press: resume },
@@ -190,7 +221,74 @@ const cases = {
     for (const [name, how] of Object.entries(tried)) {
       const { facts, lines, said, saves } = await refusedConfirm(how);
       assert.ok(said, name + ": nothing is said");
-      assert.deepEqual([facts, lines, saves.length], [FINISHED_FACTS, ["catalog manual", 0], 0], name);
+      assert.deepEqual([facts, lines], [FINISHED_FACTS, ["catalog manual", 0]], name);
+      assert.deepEqual(saves.map((draft) => [draft.workflowStage, draft.basisConfirmed, Boolean(draft.quoteCommercialReview), draft.outputRows.map((row) => row.pricing_authority.variant).join(" "),
+        draft.lineItems.map((row) => row.pricing_authority.variant).join(" ")]), how.savedAgain ? [["completed", true, false, "catalog manual", "catalog manual"]] : [], name);
+    }
+  },
+  // Staff changed nothing and Re-Analyse ends without a result: the finished quote stays as it was. The one save before the
+  // start holds the quote as the server has it, with its Excel, and nothing is saved after it.
+  async analysisAlone() {
+    const { conflict, ...starts } = refusals;
+    const review = refusals.pricing_reference_digest_mismatch;
+    const resume = `state.activeJob = startedJob("draft"); resumeSavedJob()`;
+    const run = { job_id: "job-refused-12345678", generation_run_id: "run-00000001" };
+    const failed = { status: "failed", errors: ["Failed."], error_reference: "ERR-0000ABCD", error_code: "ANALYSIS_FAILED" };
+    const tried = {
+      ...Object.fromEntries(Object.entries(starts).map(([name, start]) => [name, { start }])),
+      ...Object.fromEntries(ALL.map((reason) => [`${reason}, refused at the save`, { refuseSave: refusals[reason], asked: false }])),
+      "changed in another tab": { refuseSave: conflict, asked: false },
+      "no answer": { start: { status: 502, body: {} }, poll: { status: 502, body: {} } },
+      "started, then failed": { start: { status: 202, body: { ...run, status: "queued" } }, poll: { status: 200, body: { ...run, ...failed, result: { ...run, ...failed } } } },
+      "refreshed before the answer": { start: review, press: resume },
+      // Download Excel leaves "generating", and an Excel that failed after a refresh "details_review".
+      ...Object.fromEntries(["generating", "details_review"].flatMap((stage) => [[`${stage}, reference changed`, { stage, start: review }], [`${stage}, too many requests`, { stage, start: starts["too many requests"] }]])),
+      // The server takes a draft that holds the review, without its prices, so that one is never sent.
+      "refreshed, the review known": { start: review, press: resume, before: `setQuoteCommercialReview("pricing_reference_digest_mismatch", "synthetic-reference", "company");`, saves: 0 },
+    };
+    for (const [name, { asked = true, saves = 1, ...how }] of Object.entries(tried)) {
+      const ended = await refusedAnalysis(how);
+      assert.ok(ended.said, name + ": nothing is said");
+      assert.deepEqual([ended.facts, ended.asked, ended.onLeaving.length], [[how.stage || "completed", ...FINISHED_FACTS.slice(1)], asked, 0], name);
+      assert.deepEqual(ended.byPress.map((save) => [ended.same(save), save.generated]), Array(saves).fill([true, true]), name);
+    }
+  },
+  // What staff did change is saved before the start, and a harmless change leaves the Excel to the server's own check.
+  async analysisAfterAChange() {
+    const { byPress, onLeaving, facts } = await refusedAnalysis({ start: refusals.pricing_reference_digest_mismatch, before: `elements.clientName.value = "Another Client";` });
+    assert.deepEqual([facts, onLeaving.length], [FINISHED_FACTS, 0]);
+    assert.deepEqual(byPress.map(({ draft, generated }) => [draft.quoteDetails.client.name, draft.workflowStage, generated]), [["Another Client", "completed", true]]);
+    // A quote that has to be confirmed again is no longer finished: Output asks for Confirm.
+    const resized = await refusedAnalysis({ start: refusals.pricing_reference_digest_mismatch, before: LINE_RESIZED });
+    assert.deepEqual([resized.facts, resized.opensOutput], [["basis_review", false, true, ""], false]);
+  },
+  // The sign-in ends while the analysis starts: the copy kept for the next sign-in, and the quote opened from it, are the
+  // finished quote, known as the one the server holds.
+  async analysisAndSignIn() {
+    const page = openPage(() => null);
+    page.run(`${FINISHED} setWorkflowStage("analyzing"); var kept = JSON.parse(JSON.stringify(buildRecoverySnapshot(authenticationRecoveryDraftSnapshot())));`);
+    assert.equal(page.run("kept.workflowStage"), "completed");
+    page.run("forgetRecoveryAcknowledgedDraft(); replaceChangedMarkup = () => {};");
+    await page.run("applyQuoteSessionSnapshot(kept, { suppressAutomaticOperations: true })");
+    assert.deepEqual(page.json("facts()"), FINISHED_FACTS);
+    assert.ok(page.run("recoveryAcknowledgement() !== null"), "the copy counts as changed");
+    const resized = openPage(() => null);
+    resized.run(FINISHED + LINE_RESIZED);
+    assert.equal(resized.run("authenticationRecoveryDraftSnapshot().workflowStage"), "basis_review");
+  },
+  // An earlier page saved "analyzing" for each first analysis. Opened after a finished quote and changed, such a quote is saved
+  // at a step of its own, never at the one of the quote before it.
+  async savedWhileAnalysing() {
+    for (const [name, keep, stage] of [["pictures only", "quoteBasisSections: [], quoteBasis: {}, ", "ready_to_analyze"], ["a basis not confirmed", "", "basis_review"]]) {
+      const page = openPage((url, body) => (url === "/api/quote-sessions" ? { status: 200, body: { status: "saved", quote_session: { session_id: body.session_id, draft_version: "3".repeat(64), pricing_ledger: { revision: 0, rows: {} } } } } : null));
+      page.run(`${FINISHED} replaceChangedMarkup = () => {}; loadSessionFileMap = async () => new Map([["picture", { name: "a.png", type: "image/png", data_url: "data:image/png;base64,AA==" }]]);
+        var earlier = JSON.parse(JSON.stringify({ ...buildSessionSnapshot(), ${keep}workflowStage: "analyzing", basisConfirmed: false, lineItems: [], outputRows: [], originalOutputRows: [], downloadFile: null,
+          images: [{ name: "a.png", type: "image/png", session_file_key: "picture" }], quoteSessionId: "quote-00000002", activeJob: null }));`);
+      await page.run(`applyQuoteSessionSnapshot(earlier, { sessionId: "quote-00000002", serverDraftVersion: "${"2".repeat(64)}", forceQuoteView: true })`);
+      page.run(`elements.clientName.value = "Another Client";`);
+      await page.run("saveQuoteBeforeLeaving({})");
+      const saved = page.sent.filter((one) => one.url === "/api/quote-sessions").map(({ body }) => [body.session_id, body.draft_state.quoteDetails.client.name, body.draft_state.workflowStage]);
+      assert.deepEqual(saved, [["quote-00000002", "Another Client", stage]], name);
     }
   },
   // What staff did change is saved with the review, before or after the refused Confirm.

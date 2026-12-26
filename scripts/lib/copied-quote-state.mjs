@@ -28,7 +28,7 @@
 // are the two ways a row without a price is saved (null and "").
 
 const SKIPPED = new Set([
-  "session_id", "owner", "created_at", "updated_at", "draft_version", "draft_state.savedAt",
+  "session_id", "owner", "created_at", "updated_at", "draft_version", "page_saves", "draft_state.savedAt",
   "draft_state.customerStepCheckpoint.recoveryScope", "draft_state.outputErrors",
   "exports", "publication", "generation_snapshot", "status.quote_generated", "status.xlsx_exported", "status.pdf_exported",
   "status.draft_modified", "draft_state.downloadFile", "draft_state.pdfFile", "draft_state.downloadFileRevision",

@@ -152,10 +152,10 @@ class Catalog:
                                 function_schema=t["routine_key"][0], function_name=t["routine_key"][1],
                                 identity_arguments=t["routine_key"][2]) for number, t in enumerate(self.triggers, 1)])
         if "from pg_catalog.pg_proc p" in sql:
-            return Cursor([dict(function_oid=r["function_oid"], schema_name="public", name=r["name"],
-                                kind=r["prokind"], identity_arguments=r["identity_arguments"],
-                                result_type=r["result_type"], security_definer=r["security_definer"], owner=r["owner"])
-                           for rows in self.routines.values() for r in rows if r["name"] in params])
+            [names] = params
+            return Cursor([dict(r, proname=r["name"], prosecdef=r["security_definer"], provolatile=r["volatility"],
+                                proparallel=r["parallel"], proleakproof=r["leakproof"])
+                           for rows in self.routines.values() for r in rows if r["name"] in names])
         if sql.startswith("select distinct workspace_id from sqag_generation_runs"):
             return Cursor([])
         raise AssertionError("Unexpected SQL: " + sql)
@@ -235,6 +235,33 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
             storage.ensure_runtime_forensic_ready()
             self.assertEqual((catalog.inspect()["blockers"], catalog.check_routines()), ([], []))
 
+    def test_an_older_guard_whose_function_was_changed_is_reported_by_every_check(self):
+        """The trigger is still there and switched on, but the function it runs no longer guards anything (#306)."""
+        catalog = Catalog(len(migrations.MIGRATION_FILE_NAMES))
+        storage = server.DatabaseSqagStorage("postgresql://sqag_runtime@localhost/synthetic", "test-workspace")
+        with mock.patch.object(server.DatabaseSqagStorage, "connection", side_effect=lambda: contextlib.nullcontext(catalog)):
+            for name in sorted(LEGACY_ROUTINES):
+                [routine] = catalog.routines[("public", name, "")]
+                body = routine["function_body"]
+                changes = [("function_body", weak) for weak in (
+                    "begin return old; end", "begin return new; end", body.replace("raise exception", "raise notice"))]
+                changes += [("language", "sql"), ("volatility", "s"), ("leakproof", True), ("proconfig", ("search_path=pg_temp",))]
+                for field, weak in changes:
+                    with self.subTest(routine=name, field=field, weak=weak), mock.patch.dict(routine, {field: weak}):
+                        self.assertEqual(catalog.inspect()["blockers"], [f"applied_prefix_drift:routine:public.{name}()"])
+                        self.assertEqual(catalog.check_routines(), [f"routine_properties_mismatch:{name}"])
+                        for check, reason in ((storage.ensure_runtime_forensic_ready, "storage_runtime_forensics_not_migrated"),
+                                              (storage.ensure_retention_ready, "storage_forensics_database_not_migrated")):
+                            with self.assertRaises(server.SqagStorageAccessError) as refused:
+                                check()
+                            self.assertEqual(refused.exception.reason, reason)
+                # The same function in other spacing, or with a remark, is the same function.
+                with self.subTest(routine=name, same=True), \
+                        mock.patch.dict(routine, function_body="\n -- a remark\n" + body + "\n\n"):
+                    storage.ensure_runtime_forensic_ready()
+                    storage.ensure_retention_ready()
+                    self.assertEqual((catalog.inspect()["blockers"], catalog.check_routines()), ([], []))
+
     def test_011_runtime_mutant_requiring_012_dependencies_fails(self):
         catalog = Catalog(10)
         links = copy.deepcopy(migrations.EXPECTED_TRIGGER_ROUTINE_LINKS)
@@ -273,13 +300,13 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
                              ("volatility", "s"), ("parallel", "s"), ("leakproof", True),
                              ("proconfig", ("search_path=public",)), ("owner", "sqag_runtime"),
                              ("security_definer", True)):
-            for routine in (DEDICATED, RECORD_GUARD):
+            for routine in (*sorted(LEGACY_ROUTINES), DEDICATED, RECORD_GUARD):
                 catalog = Catalog(len(migrations.MIGRATION_FILE_NAMES))
                 catalog.routines[("public", routine, "")][0][field] = value
                 with self.subTest(routine=routine, field=field):
                     self.assertIn("routine_properties_mismatch:" + routine, catalog.check_routines())
         for role in ("PUBLIC", "sqag_runtime", "sqag_maintenance"):
-            for routine in (DEDICATED, RECORD_GUARD):
+            for routine in (*sorted(LEGACY_ROUTINES), DEDICATED, RECORD_GUARD):
                 catalog = Catalog(len(migrations.MIGRATION_FILE_NAMES))
                 catalog.acls[("public", routine, "")] = [dict(grantee=role, privilege="EXECUTE", grantable=False)]
                 with self.subTest(routine=routine, role=role):
