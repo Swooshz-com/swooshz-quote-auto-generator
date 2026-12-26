@@ -431,7 +431,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
             ],
         }
 
-    def run_draft(self, payload, ai_reply):
+    def run_draft(self, payload, ai_reply, sends=1):
         response = json_response(existing.SYNTHETIC_DRAFT_CONFIG["OPENROUTER_DRAFT_MODEL"], ai_reply)
         with (
             mock.patch.object(webapp, "read_dotenv_value", side_effect={
@@ -440,8 +440,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
             mock.patch.object(webapp.urllib.request, "urlopen", return_value=response) as send,
         ):
             result = webapp.draft_quote_basis(payload)
-        send.assert_called_once()
-        prompt = json.loads(send.call_args.args[0].data)["input"][0]["content"][0]["text"]
+        self.assertEqual(send.call_count, sends)
+        prompt = json.loads(send.call_args_list[0].args[0].data)["input"][0]["content"][0]["text"]
         return result, prompt
 
     @staticmethod
@@ -759,7 +759,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
         self.assertTrue(notes["booth-size-lines-resized"].endswith(' whole floor: "Raised hardwood decking to the whole booth" (Flooring)'), notes)
 
     def test_a_floor_line_is_resized_or_named_whatever_unit_the_ai_wrote(self):
-        # #260 row 24: the draft showed 72 sqm, Apply left it at 72, and no note named it.
+        # #260 row 24: the draft showed 72 sqm, Apply left it at 72, and no note named it. A count is no area (#446 row 51): the
+        # line shows the 72 nos the AI wrote, without the carpet sold by the sqm, whose price Confirm always took off again.
         for unit, item, area, amount in (("SQM", CARPET, 96, 1382.4), ("sq metre", CARPET, 96, 1382.4), ("Sq. Metres", None, 96, None), ("nos", CARPET, 72, None)):
             with self.subTest(unit=unit, item=item):
                 reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=96)}, carpet_quantity=72)
@@ -769,11 +770,12 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 applied = result["known_details_size_proposal"]["applied"]
                 for draft, quantity in ((result, 72), (applied, area)):
                     [line] = [line for line in self.basis_lines(draft) if line.get("id") == "carpet"]
-                    self.assertEqual((float(line["quantity"]), line["unit"]), (quantity, "sqm"))
+                    self.assertEqual((float(line["quantity"]), line["unit"], line.get("pricing_keyword")),
+                                     (quantity, *(("sqm", item) if area == 96 else ("nos", None))))
                 [row] = [row for row in applied["line_items"] if row["source_basis_line_id"] == "carpet"]
                 if amount:
                     self.assertEqual(row["pricing_basis_amount"], amount)
-                self.assertEqual([note["id"] for note in applied["analysis_findings"]], ["booth-size-lines-resized" if area == 96 else "booth-size-lines-left"])
+                self.assertEqual([note["id"] for note in applied.get("analysis_findings", [])], ["booth-size-lines-resized"] if area == 96 else [])
 
     def test_a_note_too_long_to_save_says_how_many_more_lines_there_are(self):
         # #260 row 25: a saved quote cuts a text at 5,000 characters, and only the first lines were still named.
@@ -1705,7 +1707,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
             # The draft leaves this one in the AI's section, not in its item's.
             ("8m x 9m sqm synthetic carpet tile with ramp at 2 sides", CARPET, "8m x 9m sqm synthetic carpet tile with ramp at 2 sides", CARPET,
              "synthetic carpet tile with ramp at 2 sides"),
-            # Staff can still ask for a price later, as on the draft.
+            # Like nothing listed.
             (f"8m x 9m {sculpture}", VINYL, f"8m x 9m {sculpture}", "", sculpture),
             # A line the draft matched stays matched beside them.
             ("(8m x 9m) synthetic carpet tile, grey loop", CARPET, "synthetic carpet tile", CARPET, "[ sqm synthetic carpet tile ] - (96 sqm), grey loop")]
@@ -1726,7 +1728,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
             row = next((row for row in draft["line_items"] if row.get("source_basis_line_id") == f"floor-{index}"),
                        {"quantity": "no row", "status": "no row", "section": "no row"})
             return (line["text"], webapp.parse_float_or_none(line["quantity"]), line["quantity_estimate"]["quantity"], row["quantity"]), (
-                row["status"], row.get("catalog_unit_price"), line.get("pricing_keyword"), bool(row.get("unmatched_pricing_offer")),
+                row["status"], row.get("catalog_unit_price"), line.get("pricing_keyword"),
+                (len(line.get("possible_pricing_matches", [])), bool(row.get("unmatched_pricing_offer"))),
                 line["unit"], row["section"], row.get("category_order"), row.get("item_order"))
 
         self.assertEqual(sorted(proposal["resized_lines"]["line_ids"]), sorted(f"floor-{index}" for index in range(len(cases))))
@@ -1739,7 +1742,9 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 with self.subTest(text=text, row=row_text, step=step):
                     (_words, *sizes), answer = seen(drafted, index)
                     self.assertEqual(sizes, [72, 72, 72])
-                    self.assertEqual(answer[:4], ("matched", 14.40, CARPET, False) if after.startswith("[") else ("unmatched", None, None, sculpture in text))
+                    # Staff have the item to pick, or can price the line later where it sits in another section (#446 row 46): never neither.
+                    self.assertEqual(answer[:4], ("matched", 14.40, CARPET, (0, False)) if after.startswith("[")
+                                     else ("unmatched", None, None, (1, False) if after == "grey carpet" else (0, True)))
                     self.assertEqual(seen(draft, index), ((after, 96, 96, 96), answer))
 
     def test_a_refused_line_gets_no_price_at_an_area_or_at_a_width_and_depth(self):
@@ -1838,8 +1843,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 self.assertEqual((line["unit"], row["quantity"], row["unit"], row["status"], row["pricing_authority"]["context"]["unit"]),
                                  ("sqm", quantity, "sqm", "unmatched", "sqm"))
 
-    def test_a_line_that_keeps_its_item_shares_one_unit_with_its_row(self):
-        # Row 33 changes the unit only where the line has no item left: here only the row was refused.
+    def test_a_line_of_an_item_sold_by_piece_shares_the_measured_unit_with_its_row(self):
+        # Its row alone was refused, and 72 sqm of wall read "72 nos" on both. The item goes with its unit (#446 row 51).
         text, panel = "T&C, W8m x D9m: wall panel, charcoal", "synthetic-graphics-synthetic-printed-system-panel"
         reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=96)}, carpet_quantity=72)
         reply["quote_basis_sections"][0]["lines"][0].update(text=text, pricing_keyword=panel)
@@ -1848,7 +1853,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
         for draft in (result, result["known_details_size_proposal"]["applied"]):
             line = next(line for line in self.basis_lines(draft) if line.get("id") == "carpet")
             row = next(row for row in draft["line_items"] if row.get("source_basis_line_id") == "carpet")
-            self.assertEqual((line.get("pricing_keyword"), line["unit"], row["unit"]), (panel, "nos", "nos"))
+            self.assertEqual((line.get("pricing_keyword"), line["unit"], row["unit"], row["status"]), (None, "sqm", "sqm", "unmatched"))
 
     def test_a_matched_line_of_few_words_in_common_keeps_its_item(self):
         # Row 31, another cause: "12m" is one word more than "9m" beside the few words the line shares with its item.
@@ -1987,18 +1992,19 @@ class KnownDetailsDraftTest(unittest.TestCase):
                          {"hall": ("96 sqm", "998.40"), "lounge": ("96 sqm", "998.40"), "bar": ("96 sqm", "998.40")})
         self.assertEqual(sum(floor in text for text in texts), 3)
 
-    def drafted_lines(self, lines, rows, known="Booth is 96 sqm"):
-        """The draft and, with a known size, the applied one, of lines the reply gives a row where `rows` says so."""
+    def drafted_lines(self, lines, rows, known="Booth is 96 sqm", tag="Confirm", sends=1, row_fields=None):
+        """The draft and, with a known size, the applied one, of lines the reply gives a row where `rows` says so, with
+        `row_fields` where given. `sends` is how often the AI is asked: a second time where a line has no size."""
         reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, **({"staff_booth_size": staff_reply(area=96)} if known else {})}, carpet_quantity=71)
         section, given = reply["quote_basis_sections"][0], reply["line_items"]
         section["title"] = "Synthetic Floors"
         for line_id, (text, quantity, unit, item) in lines.items():
-            section["lines"].append({**section["lines"][0], "id": line_id, "text": text, "quantity": quantity, "unit": unit, "pricing_keyword": item})
+            section["lines"].append({**section["lines"][0], "id": line_id, "tag": tag, "text": text, "quantity": quantity, "unit": unit, "pricing_keyword": item})
             if rows:
                 given.append({**given[0], "section": "Synthetic Floors", "source_basis_line_id": line_id, "description": text,
-                              "quantity": quantity, "unit": unit, "pricing_keyword": item or ""})
+                              "quantity": quantity, "unit": unit, "pricing_keyword": item or "", **(row_fields or {})})
         payload = {**self.payload(known), "quote_session": {"session_id": "quote-without-a-row"}}
-        result, _prompt = self.run_draft(payload, reply)
+        result, _prompt = self.run_draft(payload, reply, sends)
         return payload, [result, *([result["known_details_size_proposal"]["applied"]] if known else [])]
 
     def confirmed_rows(self, payload, draft):
@@ -2012,6 +2018,17 @@ class KnownDetailsDraftTest(unittest.TestCase):
                    "quote_basis": webapp.quote_basis_from_sections(sections), "pricing_analysis_seal": draft["pricing_analysis_seal"],
                    "project": {**payload["project"], **draft["project"]}}
         return payload, webapp.normalize_line_items_for_quote_basis_review(payload)
+
+    def billed(self, payload, rows):
+        """The size and amount of each line that has a price, by id, in the files of the quote. Staff still price or put off the others."""
+        priced = {row["source_basis_line_id"]: row for row in rows if row.get("effective_unit_price") is not None}
+        sections = [{**section, "lines": [line for line in section["lines"] if line.get("id") in priced]} for section in payload["quote_basis_sections"]]
+        with tempfile.TemporaryDirectory() as folder:
+            made = webapp.run_quote_job({**payload, "line_items": list(priced.values()), "quote_basis_sections": sections,
+                                         "quote_basis": webapp.quote_basis_from_sections(sections)}, output_root=Path(folder) / "out", tmp_root=Path(folder) / "tmp")
+            self.assertEqual(made["status"], "completed", made)
+            with (Path(made["output_dir"]) / "pricing_matches.csv").open(encoding="utf-8-sig", newline="") as matches:
+                return {row["source_basis_line_id"]: (row["quantity"], row["amount"]) for row in csv.DictReader(matches)}
 
     def test_a_listed_line_without_a_row_keeps_its_price_through_confirm_to_the_excel(self):
         # #385 row 37: the draft showed 10.40, and Confirm asked for the price, at any size.
@@ -2030,6 +2047,71 @@ class KnownDetailsDraftTest(unittest.TestCase):
                     with (Path(made["output_dir"]) / "pricing_matches.csv").open(encoding="utf-8-sig", newline="") as matches:
                         billed = {row["source_basis_line_id"]: (row["quantity"], row["amount"]) for row in csv.DictReader(matches)}
                 self.assertEqual(billed["hall"], (f"{area} sqm", amount))
+
+    def test_an_item_keeps_its_price_only_where_the_line_counts_it_the_same_way(self):
+        # #446 row 51: the listed name with its unit left out lost the item, so the floor finish read "matt black" with no price.
+        # With only that put right, a panel sold by the piece read 72 nos and 2,073.60 for 72 sqm, and Confirm took it off again.
+        panel = "synthetic-graphics-synthetic-printed-system-panel"
+        lines = {"floor": ("[ synthetic vinyl floor finish ] - matt black", 72, "sqm", VINYL), "area": ("synthetic printed system panel, matt", 72, "sqm", panel),
+                 "named": ("[ synthetic printed system panel ] - gloss", 72, "sqm", panel), "sets": ("synthetic vinyl floor finish, 2 colours", 3, "sets", VINYL),
+                 "pieces": ("[ synthetic printed system panel ] - red", 4, "nos", panel)}
+        payload, [draft] = self.drafted_lines(lines, rows=True, known="")
+        shown = {line["id"]: (line["text"], row["quantity"], line["unit"], row["unit"], row.get("catalog_unit_price"), row.get("pricing_basis_amount"),
+                              bool(row.get("unmatched_pricing_offer")))
+                 for line in self.basis_lines(draft) for row in draft["line_items"] if line.get("id") == row["source_basis_line_id"] and line["id"] in lines}
+        self.assertEqual(shown, {
+            "floor": ("[ sqm synthetic vinyl floor finish ] - Matt black", 72, "sqm", "sqm", 10.40, 748.80, False),
+            "area": ("synthetic printed system panel, matt", 72, "sqm", "sqm", None, None, True),
+            "named": ("synthetic printed system panel - gloss", 72, "sqm", "sqm", None, None, True),
+            "sets": ("synthetic vinyl floor finish, 2 colours", 3, "sets", "sets", None, None, True),
+            "pieces": ("[ nos. synthetic printed system panel ] - Red", 4, "nos", "nos", 28.80, 115.20, False)})
+        payload, rows = self.confirmed_rows(payload, draft)
+        self.assertEqual({row["source_basis_line_id"]: (row["quantity"], row["unit"], row.get("effective_unit_price")) for row in rows if row["source_basis_line_id"] in lines},
+                         {"floor": (72, "sqm", 10.40), "area": (72, "sqm", None), "named": (72, "sqm", None), "sets": (3, "sets", None), "pieces": (4, "nos", 28.80)})
+        billed = self.billed(payload, rows)
+        self.assertEqual((billed["floor"], billed["pieces"]), (("72 sqm", "748.80"), ("4 nos", "115.20")))
+
+    def test_an_item_whose_unit_only_the_line_says_keeps_its_price_to_the_excel(self):
+        # #446 row 43: the AI's row left the unit out. The draft showed 10.40 in the list's unit whatever the line said, and Confirm refused it.
+        lines = {"floor": ("synthetic vinyl floor finish", 72, "sqm", VINYL), "pieces": ("synthetic vinyl floor finish", 5, "nos", VINYL)}
+        payload, [draft] = self.drafted_lines(lines, rows=True, known="", row_fields={"unit": None})
+        shown = {row["source_basis_line_id"]: (row["quantity"], row["unit"], row.get("catalog_unit_price"), bool(row.get("unmatched_pricing_offer")))
+                 for row in draft["line_items"] if row["source_basis_line_id"] in lines}
+        self.assertEqual(shown, {"floor": (72, "sqm", 10.40, False), "pieces": (5, "nos", None, True)})
+        payload, rows = self.confirmed_rows(payload, draft)
+        self.assertEqual(self.billed(payload, rows).get("floor"), ("72 sqm", "748.80"))
+
+    def test_a_lot_of_a_floor_item_is_sized_by_the_booth(self):
+        # #446 row 44: "1 lot" of an item sold by the sqm got the booth's 72 sqm while its words said 1 lot still, and the server
+        # refused its own reply for the two: no draft at all.
+        for quantity, unit in ((None, None), (1, "lot")):
+            with self.subTest(quantity=quantity):
+                payload, [draft] = self.drafted_lines({"floor": ("1 lot synthetic vinyl floor finish", quantity, unit, VINYL)}, rows=True, known="", sends=2)
+                [line] = [line for line in self.basis_lines(draft) if line.get("id") == "floor"]
+                self.assertEqual((line["text"], line["quantity_estimate"]), ("[ sqm synthetic vinyl floor finish ]", {"quantity": 72, "unit": "sqm"}))
+                self.assertEqual(self.billed(*self.confirmed_rows(payload, draft))["floor"], ("72 sqm", "748.80"))
+
+    def test_a_line_the_ai_left_out_is_sized_and_keeps_its_price_to_the_excel(self):
+        # #446 row 54: staff decide such a line, but it read "1 sqm" with no "Est.", and Confirm asked for the price the list has.
+        lines = {"floor": ("synthetic vinyl floor finish", None, None, VINYL), "desk": ("Desk, white", None, None, None)}
+        payload, [draft] = self.drafted_lines(lines, rows=True, known="", tag="Exclude", sends=2)
+        self.assertEqual({line["id"]: (line["unit"], line["quantity_estimate"]) for line in self.basis_lines(draft) if line.get("id") in lines},
+                         {"floor": ("sqm", {"quantity": 72, "unit": "sqm"}), "desk": ("nos", {"quantity": 1, "unit": "nos"})})
+        payload, rows = self.confirmed_rows(payload, draft)
+        self.assertEqual({row["source_basis_line_id"]: (row["quantity"], row["unit"], row.get("effective_unit_price")) for row in rows if row["source_basis_line_id"] in lines},
+                         {"floor": (72, "sqm", 10.40), "desk": (1, "nos", None)})
+        self.assertEqual(self.billed(payload, rows)["floor"], ("72 sqm", "748.80"))
+
+    def test_the_draft_reports_the_items_the_ai_named_also_those_it_took_off(self):
+        # scripts/measure_pricing_matches.py counts the items the server took off as those the AI named less those it kept.
+        panel = "synthetic-graphics-synthetic-printed-system-panel"
+        lines = {"kept": ("synthetic vinyl floor finish", 72, "sqm", VINYL), "area": ("synthetic printed system panel", 72, "sqm", panel),
+                 "lot": ("synthetic vinyl floor finish", 3, "nos", VINYL)}
+        _, [draft] = self.drafted_lines(lines, rows=True, known="")
+        counts = draft["_forensic_pricing_counts"]
+        self.assertEqual({key: counts[key] for key in ("rows_carrying_pricing_keyword", "exact_authoritative_selector_match_count",
+                                                       "trusted_count_after_canonicalization")}, {
+            "rows_carrying_pricing_keyword": 5, "exact_authoritative_selector_match_count": 5, "trusted_count_after_canonicalization": 3})
 
     def test_a_line_without_a_row_is_treated_as_the_same_line_with_one(self):
         lines = {"listed": ("synthetic vinyl floor finish", 72, "sqm", VINYL), "pieces": ("synthetic vinyl floor finish", 5, "nos", VINYL),
@@ -2236,13 +2318,14 @@ class KnownDetailsDraftTest(unittest.TestCase):
                     (36, 60), (72, 40), (36, 72), (36, 20), (72, 96), (40, 96), (60, 20), (20, 96), (96, 20), (20, 40))], [True] * 10)
 
     def test_a_refused_line_that_says_only_its_size_keeps_its_name(self):
-        # #385 row 41: the line and its row read "72 sqm", or only "sqm", with nothing to say of what. Staff see it under
-        # graphics, so only the words that give the booth's own width and depth make it the floor.
+        # #385 row 41: the line and its row read "72 sqm", or only "sqm", with nothing to say of what. A panel sold by the piece is
+        # not its match (#446 row 51), so staff see it in the section the AI gave it: a floor, which takes the booth's new size.
+        # A size the quantity says is not said twice.
         panel = "synthetic-graphics-synthetic-printed-system-panel"
-        for size, after, area in (("72 sqm", "72 sqm", 72), ("8m x 9m", "96 sqm", 96)):
+        for size, shown, after in (("72 sqm", "", ""), ("8m x 9m", " - 8m x 9m", " - 96 sqm")):
             with self.subTest(size=size):
                 self.assertEqual(list(self.drafted_and_applied(f"[ synthetic printed system panel ] - {size}", panel, staff_reply(area=96))), [
-                    (f"synthetic printed system panel - {words}", quantity, "unmatched", None) for words, quantity in ((size, 72), (after, area))])
+                    (f"synthetic printed system panel{words}", quantity, "unmatched", None) for words, quantity in ((shown, 72), (after, 96))])
 
     def test_a_side_letter_goes_with_its_size_before_a_height(self):
         # #385 row 42: "D - H" was read as a pair of letters, as in "Halls A - D".

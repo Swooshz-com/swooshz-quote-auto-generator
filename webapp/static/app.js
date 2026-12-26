@@ -10236,7 +10236,7 @@ function normalizeBasisLines(line = "") {
       if (quantityParts.unit) next.unit = quantityParts.unit;
       const estimate = normalizedQuantityEstimate(line.quantity_estimate);
       if (estimate && next.quantity !== undefined) next.quantity_estimate = estimate;
-      if (line.booth_profile === true) next.booth_profile = true;
+      if (typeof line.booth_profile === "boolean") next.booth_profile = line.booth_profile;
       if (line.note === true) next.note = true;
       if (confidence !== null) next.confidence = confidence;
       if (hasCustomPricing || normalizeBasisTag(parsed.tag) === "Custom") next.custom_pricing = true;
@@ -13529,9 +13529,9 @@ function isInformationalDimensionText(value = "") {
 function basisLineIsInformationalDimension(line = {}) {
   if (line.pricing_keyword || line.pricing_reference_description || line.catalog_description) return false;
   // The server marks the booth profile (#334): it shows under Detected booth and is never a quote line.
-  // Without the mark, as on the server's own size reminders, only a line with no quantity can be one.
+  // Without a mark, as on the server's own size reminders, only a line with no quantity can be one.
   return line.booth_profile === true
-    || (!(numberOrNull(line.quantity) > 0) && isInformationalDimensionText(line.text || line.description || ""));
+    || (line.booth_profile !== false && !(numberOrNull(line.quantity) > 0) && isInformationalDimensionText(line.text || line.description || ""));
 }
 
 function outputRowSectionMatchesBasis(row = {}, sectionTitle = "") {

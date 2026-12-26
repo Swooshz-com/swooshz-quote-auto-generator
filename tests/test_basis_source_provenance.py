@@ -159,7 +159,8 @@ class ProviderSourceSelectionTest(unittest.TestCase):
             "id": "surfaces", "title": "Surfaces", "lines": [
                 {"id": "physical-row", "tag": "Confirm", "text": "Synthetic surface physical installation",
                  "quantity": 12, "unit": "sqm", "confidence": 90, "pricing_keyword": "synthetic-surface"},
-                {"id": "dimension-note", "tag": "Custom", "text": DETAIL, "quantity": 12, "unit": "sqm", "confidence": 30},
+                {"id": "dimension-note", "tag": "Custom", "text": DETAIL, "quantity": 12,
+                 "unit": "" if missing_unit else "sqm", "confidence": 30},  # A unit on the line alone is the AI's own measurement (#446 row 43).
             ]}], "line_items": [
                 {"source_basis_line_id": "physical-row", "section": "Surfaces", "description": "Synthetic surface physical installation",
                  "quantity": 12, "unit": "sqm", "pricing_keyword": "synthetic-surface"},

@@ -572,8 +572,8 @@ that opens with the booth's size and names a thing, such as "Booth floor area 6m
 needle punch carpet", whatever tag the analysis gave it. And a name
 in square brackets is read the same way on a line and on its row. The document
 prints `[ name ] - detail` as `name - detail`, or the detail alone when it already
-says the name, the brackets hold only a size, or the server found the line is not
-the listed item it names.
+says the name or the brackets hold only a size. The name stays also where the server
+finds the line is not the listed item it names: that item and its price do not.
 
 Every other line of the basis with no price and no offer, such as one with no unit,
 stays in the estimate as `unresolved`, in its own words, with an unknown quantity or
@@ -582,7 +582,11 @@ counts in `unresolved_line_count`, and the export stops with `NEEDS_INPUT` inste
 of leaving it out. Only excluded lines and those the draft marked as the booth's own
 facts or as notes are no lines of the estimate. The draft marks a line that says only the
 booth's size, such as "Booth size 6m x 6m" or "Floor area 36 sqm", where its row names nothing else, and
-any line the analysis itself gives as a booth fact. A booth remark with other words and no such mark,
+any line the analysis itself gives as a booth fact. There is one booth: a line in the same words with
+another count or size, such as "Stand, 1.2m height", 3 nos, "Floor area image 4m x 3m", 1 nos, or "Booth
+layout drawings for organiser review", 1 lot, is a line. So is a booth fact with a count that the analysis did not
+mark, such as "Booth height 4m", 1 lot, or "Island booth, 4 open sides", 4 nos: it is printed "Price to be
+discussed". A booth remark with other words and no such mark,
 such as "Booth size 6m x 6m per organiser hall 5 rules", is a line like any other: it is
 priced later and printed "Price to be discussed".
 
@@ -591,10 +595,18 @@ analysis wrote it, the line gets an id the reply does not use, so two such lines
 two, each with its own size. The export therefore stops with `NEEDS_INPUT` on such a line where nothing
 can price it, as on a line with an id: a line with a quantity but no unit, such as "Glass shelf", 5, or
 one the analysis excludes and gives no size. Before this, that quote was made without the line and
-nothing said so. A unit written only in a line's words is the line's unit, on every tag, where it stands
-beside the line's own quantity at the start of the words or right after a name in brackets: "28 nos lit arch",
-"[ Lit arch ] - 28 nos" and "[ Lit arch ] - 28 nos two sided", each 28, are 28 nos. Anywhere else it is not
-read: "Lit arch - 28 nos", 28, has no unit, so the export stops.
+nothing said so. A unit written only in a line's words is the line's unit, on every tag and whatever pricing
+keyword its row has, where it stands beside the line's own quantity at the start of the words or right after a
+name in brackets: "28 nos lit arch", "[ Lit arch ] - 28 nos" and "[ Lit arch ] - 28 nos two sided", each 28, are
+28 nos. The units read there are sqm, m2 and sq m (sqm); nos, no, pc, pcs, piece, pieces, unit and units (nos);
+set and sets (sets); lot and lots (lot); each and ea (each); m length and m run (m length). There is a space
+between the count and the unit. A line that starts with sqm, sq m, m2, nos, no, lot, set, sets, m, m length or
+m run and no count, such as "Set of chairs", 28, is counted in it: 28 sets. After a count, plain metres are not
+read, as "28 m lit arch" may be a length, nor is "28nos", nor a unit anywhere else: "Lit arch - 28 nos", 28, has
+no unit, so the export stops.
+
+A listed item counted in another unit than the price list's, such as 5 nos of an item sold by the sqm, is no match: the
+line keeps its own size and is priced later. Before this, the quote stopped.
 
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,

@@ -6749,7 +6749,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertNotIn("catalog_description", line)
         self.assertNotIn("pricing_reference_description", line)
         self.assertNotIn("catalog_unit_price", line)
-        self.assertEqual(draft["line_items"][0]["pricing_keyword"], text)
+        self.assertEqual(draft["line_items"][0]["pricing_keyword"], "")
         self.assertEqual(draft["line_items"][0]["pricing_authority"]["variant"], "none")
         self.assertEqual(draft["line_items"][0]["status"], "unmatched")
         self.assertNotIn("catalog_description", draft["line_items"][0])
@@ -6800,10 +6800,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertNotIn("pricing_keyword", line)
         self.assertNotIn("catalog_description", line)
         self.assertNotIn("pricing_reference_description", line)
-        self.assertEqual(
-            draft["line_items"][0]["pricing_keyword"],
-            "furniture-rental-small-timber-side-table",
-        )
+        self.assertEqual(draft["line_items"][0]["pricing_keyword"], "")
         self.assertEqual(draft["line_items"][0]["pricing_authority"]["variant"], "none")
         self.assertEqual(draft["line_items"][0]["status"], "unmatched")
 
@@ -6980,11 +6977,11 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         lines = draft["quote_basis_sections"][0]["lines"]
         self.assertEqual(lines[0]["tag"], "Custom")
         self.assertTrue(lines[0]["custom_pricing"])
-        self.assertEqual(lines[0]["text"], "For synthetic overhead branded hanging sign")
+        self.assertEqual(lines[0]["text"], "nos. synthetic rigging point - For synthetic overhead branded hanging sign")
         self.assertNotIn("pricing_keyword", lines[0])
         self.assertEqual(lines[1]["tag"], "Custom")
         self.assertTrue(lines[1]["custom_pricing"])
-        self.assertEqual(lines[1]["text"], "For overhead sign installation")
+        self.assertEqual(lines[1]["text"], "m synthetic box truss - For overhead sign installation")
         self.assertNotIn("pricing_keyword", lines[1])
 
     def test_normalize_ai_draft_marks_unmatched_service_exclusion_wording_for_custom_review(self):
@@ -7390,7 +7387,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(mismatched_line["tag"], "Custom")
         self.assertTrue(mismatched_line["custom_pricing"])
         self.assertNotIn("pricing_keyword", mismatched_line)
-        self.assertEqual(mismatched_line["text"], "For circular overhead synthetic sign")
+        self.assertEqual(mismatched_line["text"], "nos. synthetic rigging point - For circular overhead synthetic sign")
         self.assertEqual(lines["pe-hanging"]["text"], "[ nos. synthetic rigging point ]")
 
     def test_finalized_remote_draft_reapplies_catalog_and_custom_review_rules(self):
@@ -45031,6 +45028,8 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             for row_id in ("carpet-row", "letters-row"):
                 self._ledger_line(request, row_id)["tag"] = "Include"
             self._ledger_sync(request)
+            self.assertFalse(self._ledger_line(request, "letters-row").get("pricing_keyword"))  # The draft takes the per-set item off.
+            self._ledger_click(request, "letters-row", letters)
             resaved = self._ledger_post(runner, headers, "/api/quote-sessions", request)
             selected = self._ledger_select(runner, headers, request, "letters-row", letters, self._ledger_revision(resaved, "letters-row"))
             self.assertEqual(selected["body"]["selections"],
@@ -50322,9 +50321,10 @@ class PricingDraftG3Regression(unittest.TestCase):
             }],
         }
 
+        # No listed item has that id, so the row takes the words and size of its line and holds no item (#446 row 49).
         normalized = webapp.normalize_ai_draft(provider_draft, payload)
         [normalized_row] = normalized["line_items"]
-        self.assertEqual(normalized_row["pricing_keyword"], "nonexistent-selector")
+        self.assertEqual(normalized_row["pricing_keyword"], "")
         self.assertEqual(normalized_row["pricing_authority"]["variant"], "none")
         self.assertEqual(normalized_row["status"], "unmatched")
         self.assertNotIn("effective_unit_price", normalized_row)
@@ -50338,7 +50338,7 @@ class PricingDraftG3Regression(unittest.TestCase):
             [],
         )
         [finalized_row] = finalized["line_items"]
-        self.assertEqual(finalized_row["pricing_keyword"], "nonexistent-selector")
+        self.assertEqual(finalized_row["pricing_keyword"], "")
         self.assertEqual(finalized_row["pricing_authority"]["variant"], "none")
         self.assertEqual(finalized_row["status"], "unmatched")
         self.assertNotIn("effective_unit_price", finalized_row)
@@ -50355,7 +50355,7 @@ class PricingDraftG3Regression(unittest.TestCase):
             "quote_basis_sections": review_sections,
         }
         [review_row] = webapp.normalize_line_items_for_quote_basis_review(review_payload)
-        self.assertEqual(review_row["pricing_keyword"], "nonexistent-selector")
+        self.assertEqual(review_row["pricing_keyword"], "")
         self.assertEqual(review_row["pricing_authority"]["variant"], "none")
         self.assertNotIn("effective_unit_price", review_row)
         self.assertNotIn("catalog_unit_price", review_row)
@@ -50371,7 +50371,7 @@ class PricingDraftG3Regression(unittest.TestCase):
             [],
         )
         [repeated_row] = repeated_finalized["line_items"]
-        self.assertEqual(repeated_row["pricing_keyword"], "nonexistent-selector")
+        self.assertEqual(repeated_row["pricing_keyword"], "")
         self.assertEqual(repeated_row["pricing_authority"]["variant"], "none")
         self.assertEqual(repeated_row["status"], "unmatched")
         self.assertNotIn("effective_unit_price", repeated_row)

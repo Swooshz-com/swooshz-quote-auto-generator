@@ -5466,7 +5466,7 @@ def catalog_words_beside_name(reference: str, detail: str) -> tuple[str, str]:
     bracketed = bracketed_catalog_reference_parts(detail)
     if bracketed:
         detail_reference, detail_suffix = bracketed
-        if comparable_catalog_description_key(detail_reference) == comparable_catalog_description_key(reference):
+        if comparable_catalog_description_key_without_leading_unit(detail_reference) == comparable_catalog_description_key_without_leading_unit(reference):
             return detail_suffix, ""
     reference_key = comparable_catalog_description_key(reference)
     detail_key = comparable_catalog_description_key(detail)
@@ -6214,8 +6214,9 @@ def is_informational_dimension_basis_line(line: dict[str, Any]) -> bool:
 
     The draft reads the words once and marks the booth's own facts (`separate_booth_profile_lines`). Without the mark, as
     on the server's own size reminders, only a line that opens with the booth's size and holds no quantity is one: a
-    line with a quantity is always for staff to price, whatever its words (#446)."""
-    if not isinstance(line, dict):
+    line with a quantity is always for staff to price, whatever its words (#446). So is one the draft marked as no booth
+    fact, also with no quantity."""
+    if not isinstance(line, dict) or line.get("booth_profile") is False:
         return False
     if clean_text(line.get("pricing_keyword")):
         return False
@@ -6272,7 +6273,23 @@ def names_only_the_booth(value: Any) -> bool:
                 and not names_more_than_the_booth(value))
 
 
-def separate_booth_profile_lines(parsed: Any) -> Any:
+def is_the_booth_s_own_size(text: Any, sizes: list[tuple[float, str]], booth_areas: list[float]) -> bool:
+    """Whether a line in booth words alone, with these sizes, is the booth itself. There is one booth, so its line has no
+    size, or states the booth's area as its quantity (a unit left out counts too) or in its words, and counts no more than 1
+    of it. Any other is a thing's: "Stand, 1.2m height" at 3 nos, "Stand size 0.5m x 0.5m", or 1 lot of "Booth layout
+    drawings" (#446). With no booth size known (no `booth_areas`), any area is taken for the booth's."""
+    def is_the_booth(area: float) -> bool:
+        return not booth_areas or any(footprint_quantity_matches(area, booth) for booth in booth_areas)
+
+    words = clean_text(text)
+    areas = [*(quantity for quantity, unit in sizes if is_square_metres(unit) or (not unit and booth_areas)),
+             *(area for _start, _end, area in stated_booth_size_pairs(words)),
+             *(float(match.group(1).replace(",", "")) for match in BOOTH_STATED_AREA_RE.finditer(words))]
+    counts = [quantity for quantity, unit in sizes if not is_square_metres(unit) and not (not unit and booth_areas and is_the_booth(quantity))]
+    return not sizes or (all(count == 1 for count in counts) and any(map(is_the_booth, areas)))
+
+
+def separate_booth_profile_lines(parsed: Any, payload: Any = None) -> Any:
     """Take the booth profile out of an AI draft's quote lines, before any line is sized or priced.
 
     A line or row the AI matched to the catalogue is a quote line whatever its words say.
@@ -6280,6 +6297,13 @@ def separate_booth_profile_lines(parsed: Any) -> Any:
     if not isinstance(parsed, dict):
         return parsed
     linked = raw_draft_line_items_by_basis_line(parsed)
+    # The booth is as large as the AI says, as the request holds it, or as staff typed it in Known details.
+    payload = payload if isinstance(payload, dict) else {}
+    said = ai_project_size_fields(parsed.get("project"))
+    # A booth of another shape than its width by its depth has an area of its own beside them.
+    booths = [*map(booth_dimensions_from_payload, ({"project": said}, {"project": {"booth_area_sqm": said.get("booth_area_sqm")}}, payload)),
+              known_details_booth_size(payload, parsed.get("project"))[0]]
+    booth_areas = [booth["booth_area_sqm"] for booth in booths if booth and booth["dimension_source"] != "default"]
     profile_ids: set[str] = set()
     for section in parsed.get("quote_basis_sections") if isinstance(parsed.get("quote_basis_sections"), list) else []:
         for line in section.get("lines") if isinstance(section, dict) and isinstance(section.get("lines"), list) else []:
@@ -6288,11 +6312,15 @@ def separate_booth_profile_lines(parsed: Any) -> Any:
             marked = line.pop("booth_profile", None) is True
             line_id = clean_text(line.get("id"))
             rows = linked.get(line_id, []) if line_id else []
-            if any(clean_text(entry.get("pricing_keyword")) for entry in (line, *rows)):
-                continue
+            # The draft takes a count off the start of the words: "3 nos Stand size 0.5m x 0.5m".
+            text, *row_texts = (prefix["text"] if (prefix := leading_quantity_prefix(words)) else words for words in (
+                line.get("text") or line.get("line") or line.get("description"), *(row.get("description") for row in rows)))
             # The AI may name the item on the line's row only: "Floor area 36 sqm" with the row "Raised floor with vinyl".
-            if not marked and (not names_only_the_booth(line.get("text") or line.get("description"))
-                               or any(names_more_than_the_booth(row.get("description")) for row in rows)):
+            if any(clean_text(entry.get("pricing_keyword")) for entry in (line, *rows)) or not marked and (
+                    not names_only_the_booth(text) or any(map(names_more_than_the_booth, row_texts))
+                    or not is_the_booth_s_own_size(text, raw_draft_line_sizes(line, rows), booth_areas)):
+                if is_informational_dimension_text(text):
+                    line["booth_profile"] = False  # No later step, nor the page, reads the booth in its words again.
                 continue
             for key in ("quantity", "unit", "quantity_estimated", "quantity_estimate"):
                 line.pop(key, None)
@@ -6481,8 +6509,8 @@ def normalize_basis_lines(value: Any) -> list[dict[str, Any]]:
             estimate = normalized_quantity_estimate(value.get("quantity_estimate"))
             if estimate and "quantity" in line:
                 line["quantity_estimate"] = estimate
-            if value.get("booth_profile") is True:
-                line["booth_profile"] = True
+            if isinstance(value.get("booth_profile"), bool):
+                line["booth_profile"] = value["booth_profile"]
             if value.get("note") is True:
                 line["note"] = True
             pricing_keyword = clean_text(value.get("pricing_keyword"))
@@ -23044,10 +23072,10 @@ def normalize_line_items(
                     "unit": incoming_unit,
                     "pricing_keyword": carry_keyword,
                 }
-                if (
-                    clean_text(saved_authority.get("variant")).lower() in {"manual", "included"}
-                    and pricing_authority_context_matches(saved_authority, saved_context)
-                ):
+                same_words = next((words for words in (incoming_description, basis_line_wording(incoming_description, quantity, incoming_unit))
+                                   if pricing_authority_context_matches(saved_authority, {**saved_context, "description": words})), None)
+                if clean_text(saved_authority.get("variant")).lower() in {"manual", "included"} and same_words is not None:
+                    incoming_description = same_words
                     saved_variant = clean_text(saved_authority.get("variant")).lower()
                     pricing_keyword = carry_keyword
                     raw["pricing_keyword"] = carry_keyword
@@ -25036,13 +25064,14 @@ def bracketed_detail_parts(name: str, detail: str, quantity: Any, unit: Any) -> 
 
 
 def basis_line_wording(
-    value: Any, quantity: Any = None, unit: Any = "", *, refused_items: Iterable[dict[str, Any]] = (),
+    value: Any, quantity: Any = None, unit: Any = "", *, own_item: dict[str, Any] | None = None,
 ) -> Any:
     """What a line that reads `[ name ] - detail` and has no listed row says without its brackets: `name - detail`, so
-    the quote still says what the thing is (#446). Any other text is returned as it is.
+    the quote still says what the thing is, also where the server found it is not the listed item of that name (#446). Any
+    other text is returned as it is.
 
-    The detail stands alone where the name would add nothing or mislead: the detail says it already, it is only a size,
-    or it is the name of a listed item (`refused_items`) the server has just found the line not to be. A detail that only
+    The detail stands alone where the name would add nothing: the detail says it already, it is only a size, or it is the
+    name of `own_item`, the listed item the line holds, which is written in front again. A detail that only
     states a size keeps the name all the same: alone it says nothing of the thing (#385). A count at the start of the
     detail that repeats the line's own `quantity` is left out, as it is at the start of a line; a detail that is only
     that count leaves the name alone."""
@@ -25053,8 +25082,8 @@ def basis_line_wording(
     if detail:
         key, detail_key = map(comparable_catalog_description_key_without_leading_unit, bracketed)
         said = f" {key} " in f" {detail_key} " if key else name.casefold() in detail.casefold()
-        if said or states_only_a_size(name) or not states_only_a_size(detail) and any(
-                bracketed_reference_matches_catalog_item(value, item) for item in refused_items):
+        if said or states_only_a_size(name) or (
+                own_item and not states_only_a_size(detail) and bracketed_reference_matches_catalog_item(value, own_item)):
             return detail
         if pricing_ledger_quantity(quantity) is not None:
             detail = bracketed_detail_parts(name, detail, quantity, unit)[0]
@@ -25064,38 +25093,26 @@ def basis_line_wording(
 class BasisLineWords:
     """The words and unit of one quote's lines that have no listed row, their brackets taken off (`basis_line_wording`).
 
-    The name joins its detail, and the line then reads like any line in those words: one that resembles a listed item
-    says so (#446). Only a staff line can lose its name, where that would change the line's size or hide the line."""
+    The name joins its detail, and the line then reads like any line in those words, for staff and on an API quote: one that
+    resembles a listed item says so, and one with no unit takes the unit its name starts with, as "Set of chairs" (#446)."""
 
     def __init__(self, payload: dict[str, Any] | None = None):
         snapshot = pricing_reference_snapshot_for_payload(payload or {})
-        self.keeps_every_name = snapshot is not None and (snapshot.pinned or snapshot.for_api_quote)
+        self.for_api_quote = snapshot is not None and (snapshot.pinned or snapshot.for_api_quote)
 
     def of(
-        self, line: dict[str, Any], *, refused_items: Iterable[dict[str, Any]] = (), own_row: bool = False,
+        self, line: dict[str, Any], *, own_item: dict[str, Any] | None = None, own_row: bool = False,
     ) -> tuple[Any, Any]:
         """A unit written beside the line's count goes to a line that has none, but not to one that keeps its brackets
         while only its row (`own_row`) reads without them: there the count stays in the words."""
         text, quantity, unit = line.get("text"), line.get("quantity"), line.get("unit")
         keeps_count = own_row and not clean_text(unit)
-        words = basis_line_wording(text, None if keeps_count else quantity, unit, refused_items=refused_items)
+        words = basis_line_wording(text, None if keeps_count else quantity, unit, own_item=own_item)
         bracketed = bracketed_catalog_reference_parts(text)
-        if not bracketed or not bracketed[1] or words == bracketed[1]:
+        if (not bracketed or not bracketed[1] or words == bracketed[1] or clean_text(unit) or keeps_count
+                or pricing_ledger_quantity(quantity) is None):
             return words, unit
-        (name, detail), named_unit = bracketed, unit
-        if not clean_text(unit) and not keeps_count and pricing_ledger_quantity(quantity) is not None:
-            named_unit = bracketed_detail_parts(name, detail, quantity, unit)[1]
-
-        def size(said: Any, said_unit: Any) -> tuple[Any, Any]:
-            read = normalized_line_text_quantity_parts(said, quantity, said_unit)
-            return read["quantity"], read["unit"] or infer_unit_prefix(said)
-
-        # "Floor area carpet - 6m x 6m by others" with no quantity reads as the booth's size. A detail that only states
-        # that size, or only the line's own count, says nothing of the item without its name.
-        if self.keeps_every_name or (not is_informational_dimension_basis_line({"text": words, "quantity": quantity}) and (
-                words == name or names_only_the_booth(detail) or size(words, named_unit) == size(detail, unit))):
-            return words, named_unit
-        return detail, unit
+        return words, bracketed_detail_parts(*bracketed, quantity, unit)[1]
 
 
 def basis_line_wordings(value: Any, quantity: Any = None, unit: Any = "") -> list[str]:
@@ -25318,34 +25335,13 @@ def quote_basis_sections_with_catalog_exact_lines(
                 return False
         return True
 
-    listed_item_of_line = {
-        safe_resource_id(line.get("id"), ""): item for section in sections for line in section.get("lines") or []
-        if isinstance(line, dict) and (item := catalog_item_for_pricing_keyword(line.get("pricing_keyword")))
-    }
-
-    def take_brackets_off(line: dict[str, Any], refused_items: Iterable[dict[str, Any]] = ()) -> None:
-        bracketed = bracketed_catalog_reference_parts(line.get("text"))
-        line_ids = {safe_resource_id(line.get(key), "") for key in ("id", "source_line_item_id")} - {""}
-        listed_items = [listed_item_of_line[line_id] for line_id in line_ids if line_id in listed_item_of_line]
-        if (listed_items and bracketed and bracketed[1] and not line_words.keeps_every_name and not names_only_the_booth(bracketed[1])
-                and not states_only_a_size(bracketed[1])
-                and (any(bracketed_reference_matches_catalog_item(line.get("text"), item) for item in listed_items)
-                     or any(clean_text(item.get("pricing_keyword")) and not catalog_item_for_pricing_keyword(item.get("pricing_keyword"))
-                            for item in line_items if safe_resource_id(item.get("source_basis_line_id"), "") in line_ids))):
-            # The AI named a listed item for this line. The name in brackets is that item's, which the draft wrote there itself:
-            # joined to the detail it would read as the line's own words, and cost the line its item (#446). Or the line's row
-            # names an item the list does not hold, and the listed one's name stays off the line (#334). A detail that is only
-            # a size keeps the name (`basis_line_wording`).
-            line["text"] = bracketed[1]
-            return
-        line["text"], unit = line_words.of(line, refused_items=refused_items)
+    def take_brackets_off(line: dict[str, Any], own_item: dict[str, Any] | None = None) -> None:
+        line["text"], unit = line_words.of(line, own_item=own_item)
         if clean_text(unit):
             line["unit"] = unit
 
-    def mark_line_custom_for_manual_pricing(
-        line: dict[str, Any], *, refused_items: Iterable[dict[str, Any]] = (),
-    ) -> None:
-        take_brackets_off(line, refused_items)
+    def mark_line_custom_for_manual_pricing(line: dict[str, Any]) -> None:
+        take_brackets_off(line)
         line["tag"] = "Custom"
         line["custom_pricing"] = True
         line.pop("pricing_keyword", None)
@@ -25833,8 +25829,10 @@ def quote_basis_sections_with_catalog_exact_lines(
             line["unit"] = normalize_pricing_unit(unit)
         if unit and should_clear_generic_lot_quantity_for_catalog_unit(original_quantity, original_unit, unit):
             line["quantity"] = ""
-        if replace_text and display_description and bracketed and not line_words.keeps_every_name:
-            take_brackets_off(line)
+        if replace_text and display_description and bracketed and not line_words.for_api_quote:
+            # Where only the row lost its item, the line still holds it, and the last step below writes its name in front again:
+            # joined to the AI's words here, that name would cost the line its item (#446).
+            take_brackets_off(line, catalog_item_for_pricing_keyword(line.get("pricing_keyword")))
         confidence = normalize_confidence_percent(line.get("confidence", line.get("confidence_pct")))
         if confidence is not None:
             line["confidence"] = confidence
@@ -26061,7 +26059,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             if not catalog_item:
                 continue
             if basis_line_has_catalog_conflict(line, catalog_item):
-                mark_line_custom_for_manual_pricing(line, refused_items=exact_catalog_items)
+                mark_line_custom_for_manual_pricing(line)
                 continue
             apply_catalog_item_metadata(line, catalog_item, replace_text=True)
     for source_section in list(next_sections):
@@ -26080,10 +26078,13 @@ def quote_basis_sections_with_catalog_exact_lines(
             for line in section.get("lines") or []:
                 if not isinstance(line, dict):
                     continue
-                # A line the AI tagged Custom keeps its brackets, except in an API quote where only its words hold its unit:
-                # no one is there to give it one, and without it the quote stops (#446).
-                reads_unit = line_words.keeps_every_name and not clean_text(line.get("unit"))
-                if normalize_basis_tag(line.get("tag")) not in ({"Confirm", "Custom"} if reads_unit else {"Confirm"}):
+                # A line the AI tagged Custom loses its brackets, and an id that is not in the list, as one tagged Confirm does: its
+                # row would read otherwise, and staff get no price-later offer (#446). An API quote's keeps the brackets where it
+                # holds its unit: there both are read alike.
+                keeps_brackets = line_words.for_api_quote and clean_text(line.get("unit"))
+                tag = normalize_basis_tag(line.get("tag"))
+                if tag != "Confirm" and (tag != "Custom" or keeps_brackets or not (
+                        clean_text(line.get("pricing_keyword")) or bracketed_catalog_reference_parts(line.get("text")))):
                     continue
                 if line.get("quantity") in (None, "") and not clean_text(line.get("unit")):
                     continue
@@ -26100,11 +26101,8 @@ def quote_basis_sections_with_catalog_exact_lines(
                     and (similar_rows_are_unmatched or not line_has_exclusion_scope(line.get("text")))
                     and not clean_text(line.get("pricing_keyword"))
                     and not item_has_catalog_reference(line)
-                    and (similar_rows_are_unmatched or not any(
-                        score_possible_catalog_item_for_line(line, item, section)
-                        or score_catalog_item_for_line(line, item, section) >= 3
-                        for item in exact_catalog_items
-                    ))
+                    # Owner (INT-SQAG-202612250015): staff can price a line later wherever it shows no match to pick.
+                    and (similar_rows_are_unmatched or not line.get("possible_pricing_matches"))
                 ):
                     unmatched_candidates.add(safe_resource_id(line.get("id"), ""))
     return [
@@ -26612,13 +26610,10 @@ def line_items_aligned_to_quote_basis(
                 existing_selector
                 and existing_selector not in catalog_lookup
                 and existing_variant not in {"manual", "included"}
+                and (approved_only or not provider_result)
             ):
-                own_name = bracketed_catalog_reference_parts(existing.get("description"))
-                if (provider_result and not approved_only and not line_words.keeps_every_name
-                        and not (own_name and own_name[1] == line.get("text"))):
-                    # The AI's keyword names nothing, so the draft's row reads as its line does, like one with no keyword (#446).
-                    # On Confirm its words can be staff's own, and the item may have left the price list since: they stay.
-                    existing["description"] = output_description_for_basis_line(line, None)
+                # On Confirm the row's words can be staff's own, and the item may have left the price list since: they stay.
+                # On a draft the AI's keyword names nothing, so the row reads and counts as its line does, like one with none (#446).
                 existing.setdefault("status", "unmatched")
                 aligned.append(existing)
                 continue
@@ -26937,13 +26932,40 @@ def provider_rows_with_unique_basis_ids(
     return rows
 
 
-def provider_measured_rows(raw_rows: list[Any], raw_sections: list[dict[str, Any]]) -> list[Any]:
-    """The rows of an AI reply and, for each line it gave no row, one with that line's own measurement: the draft makes its
-    row from the line. A size at the start of the line's words was read when the line was, so its words are not read again."""
+def provider_measured_rows(raw_rows: list[Any], raw_sections: list[dict[str, Any]], line_words: BasisLineWords) -> list[Any]:
+    """The rows of an AI reply as it measures them and, for each line it gave no row, one with that line's own measurement: the
+    draft makes its row from the line. A size is read as the draft reads it, from the fields or else the words, and what a row
+    leaves out is its line's (#446). A line's words lost the size at their start when the line was read, so a line's own row
+    holds none: read a second time, a second count there would refuse the whole reply."""
+    lines = {basis_line_id_of(line): line for line in basis_lines_of({"quote_basis_sections": raw_sections})}
     with_row = {basis_line_id_of(row) for row in raw_rows}
-    return [*raw_rows, *(
-        {"source_basis_line_id": basis_line_id_of(line), "description": "", **{key: line.get(key) for key in ("quantity", "unit", "pricing_keyword")}}
-        for line in basis_lines_of({"quote_basis_sections": raw_sections}) if basis_line_id_of(line) not in with_row)]
+
+    def size(entry: dict[str, Any], words: Any) -> tuple[Any, Any, str]:
+        """The quantity, the unit, and the unit the words only start with, as in "Set of chairs"."""
+        read = normalized_line_text_quantity_parts(words, entry.get("quantity"), entry.get("unit"))
+        said, unit = line_words.of({"text": words, "quantity": read["quantity"], "unit": read["unit"]})
+        return read["quantity"], unit, infer_unit_prefix(said)
+
+    def measured(row: dict[str, Any], line: dict[str, Any]) -> dict[str, Any]:
+        (quantity, unit, named), (line_quantity, line_unit, line_named) = size(row, row.get("description")), size(line, line.get("text"))
+        return {**row, "quantity": line_quantity if quantity in (None, "") else quantity, "unit": unit or line_unit or named or line_named}
+
+    return [*(measured(row, lines.get(basis_line_id_of(row), {})) if isinstance(row, dict) else row for row in raw_rows), *(
+        measured({"source_basis_line_id": line_id, "description": "", "pricing_keyword": line.get("pricing_keyword")}, line)
+        for line_id, line in lines.items() if line_id not in with_row)]
+
+
+def without_items_counted_otherwise(
+    entries: list[Any], id_key: str, source_units: Mapping[str, str], catalog_lookup: Mapping[str, dict[str, Any]],
+) -> list[Any]:
+    """An AI reply's lines or rows without each listed item that is counted in another unit than the AI measured (#446): a
+    panel sold by the piece is not the match of 72 sqm, and its price never held at Confirm. The line keeps its words and
+    size. A size with no unit is left to the check each line has."""
+    def counted_otherwise(entry: dict[str, Any]) -> bool:
+        item = catalog_lookup.get(clean_text(entry.get("pricing_keyword")))
+        measured, unit = source_units.get(safe_resource_id(entry.get(id_key), "")), catalog_item_unit_hint(item)
+        return bool(item and measured and unit and not pricing_units_share_quantity_basis(measured, unit))
+    return [{**entry, "pricing_keyword": ""} if isinstance(entry, dict) and counted_otherwise(entry) else entry for entry in entries]
 
 
 def pricing_analysis_source_units(raw_rows: Any) -> dict[str, str]:
@@ -28540,9 +28562,9 @@ def project_deferred_pricing(
     copied_from (with offer) is the (scope, session id) of the quote these rows were copied from: a row is offered
     only when it also holds the receipt this server signed for the same row of that quote.
 
-    A row that only resembles a listed item is not offered to staff, who pick or refuse the match first; nor is one worded
-    as excluded or by others, which they settle on the page. The quote service (a pinned price list) has no one to do
-    either, so there both are priced later too: no price is taken or worked out from a listed row (#446). For the same
+    A row whose line shows a listed item to pick is not offered to staff, who pick or refuse it first (INT-SQAG-202612250015);
+    nor is one worded as excluded or by others, which they settle on the page. The quote service (a pinned price list) has no
+    one to do either, so there both are priced later too: no price is taken or worked out from a listed row (#446). For the same
     reason a name in brackets is read there the same way on the line and on its row, as the draft may have taken the
     brackets off only one of them; its receipt binds the line's words without them. Staff rows are compared as
     written.
@@ -28659,6 +28681,7 @@ def project_deferred_pricing(
             or section_title != normalize_catalog_section(row.get("section"))
             or context["unit"] != canonical_pricing_authority_unit(line.get("unit"))
             or tag == "Exclude" or clean_text(line.get("pricing_keyword"))
+            or (offer and not no_one_picks_a_match and line.get("possible_pricing_matches"))
             or (not offer and not basis_line_allows_quote_output(line))
             or not raw_authority or raw_authority["variant"] != "none"
             or not isinstance(row_authority, dict) or row_authority.get("variant") != "none"
@@ -28667,7 +28690,6 @@ def project_deferred_pricing(
             or raw.get("status") == "quantity-review"
             or any(raw.get(key) not in (None, "") or row.get(key) not in (None, "") for key in no_price_fields)
             or line_item_needs_quantity_review(section_title, context["description"], quantity, context["unit"])
-            or (not no_one_picks_a_match and infer_catalog_item_for_line_item(row, catalog) is not None)
         ):
             continue
         section = sections.setdefault(section_title, {"title": section_title, "lines": []})
@@ -30406,7 +30428,7 @@ def normalize_ai_draft(
     drafted_dimensions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     parsed = admit_provider_quote_draft(parsed, require_confidence=require_confidence)
-    parsed = separate_note_lines(separate_booth_profile_lines(copy.deepcopy(parsed)))
+    parsed = separate_note_lines(separate_booth_profile_lines(copy.deepcopy(parsed), payload))
     has_payload_context = payload is not None
     payload = copy.deepcopy(payload) if isinstance(payload, dict) else {}
     if has_payload_context and pricing_reference_snapshot_for_payload(payload) is None:
@@ -30465,8 +30487,13 @@ def normalize_ai_draft(
     )
     raw_sections = confirm_only_basis_sections(normalize_quote_basis_sections(parsed, pricing_reference_sections))
     raw_line_items = provider_rows_with_unique_basis_ids(raw_line_items, raw_sections)
-    measured_rows = provider_measured_rows(raw_line_items, raw_sections)
+    measured_rows = provider_measured_rows(raw_line_items, raw_sections, BasisLineWords(payload))
     source_units = pricing_analysis_source_units(measured_rows)
+    replied_rows = raw_line_items
+    raw_sections = [{**section, "lines": without_items_counted_otherwise(section.get("lines") or [], "id", source_units, catalog_lookup)}
+                    for section in raw_sections]
+    raw_line_items, measured_rows = (without_items_counted_otherwise(rows, "source_basis_line_id", source_units, catalog_lookup)
+                                     for rows in (raw_line_items, measured_rows))
     trusted_input_authorities: dict[str, dict[str, Any]] = {}
     if has_payload_context and isinstance(payload.get("line_items"), list):
         trusted_input_items = normalize_line_items(
@@ -30558,11 +30585,10 @@ def normalize_ai_draft(
         # holds the unit the provider measured each row in, so it is carried forward internally.
         result["_pricing_analysis_source_units"] = source_units
         actual_ids = pricing_reference_canonical_ids(catalog_lookup)
-        # A row naming an id outside the reference is an unmatched row without one (#334 row 4).
+        # Every row: one whose item the draft refused can be priced later too, and one that holds its item gets no offer.
         result["_unmatched_source_measurements"] = {
             row["source_basis_line_id"]: [pricing_ledger_quantity(row.get("quantity")), canonical_pricing_authority_unit(row.get("unit"))]
-            for row in measured_rows
-            if isinstance(row, dict) and row.get("source_basis_line_id") and clean_text(row.get("pricing_keyword")) not in actual_ids
+            for row in measured_rows if isinstance(row, dict) and row.get("source_basis_line_id")
         }
         seal = issue_pricing_analysis_seal(payload, line_items, auth_session=auth_session, source_units=source_units)
         if seal is not None:
@@ -30572,12 +30598,12 @@ def normalize_ai_draft(
         result["_forensic_pricing_counts"] = {
             "raw_provider_row_count": len(raw_line_items),
             "rows_carrying_pricing_keyword": sum(
-                1 for raw in raw_line_items
+                1 for raw in replied_rows
                 if isinstance(raw, dict) and clean_text(raw.get("pricing_keyword"))
             ),
             "provider_authority_variant_counts": pricing_authority_variant_counts(raw_authorities),
             "exact_authoritative_selector_match_count": sum(
-                1 for raw in raw_line_items
+                1 for raw in replied_rows
                 if isinstance(raw, dict) and clean_text(raw.get("pricing_keyword")) in actual_ids
             ),
             "trusted_count_before_canonicalization": sum(
@@ -31383,10 +31409,15 @@ def raw_draft_line_catalog_entry(line: dict[str, Any], items: list[dict[str, Any
     return {}
 
 
+def raw_draft_line_sizes(line: dict[str, Any], items: list[dict[str, Any]]) -> list[tuple[float, str]]:
+    """Each size the AI gives a line, on the line and on its rows: the quantity field, or the count its words start with."""
+    entries = [(line, line.get("text") or line.get("line") or line.get("description")), *((item, item.get("description")) for item in items)]
+    parts = [normalized_line_text_quantity_parts(text, entry.get("quantity"), entry.get("unit")) for entry, text in entries]
+    return [(quantity, normalize_pricing_unit(part["unit"])) for part in parts if (quantity := parse_float_or_none(part["quantity"]) or 0) > 0]
+
+
 def raw_draft_line_needs_quantity(line: dict[str, Any], items: list[dict[str, Any]], catalog: dict[str, dict[str, str]]) -> bool:
-    measured = [(line.get("quantity"), line.get("unit")), *((item.get("quantity"), item.get("unit")) for item in items)]
-    positive = [(parse_float_or_none(quantity), normalize_pricing_unit(unit)) for quantity, unit in measured
-                if (parse_float_or_none(quantity) or 0) > 0]
+    positive = raw_draft_line_sizes(line, items)
     if not positive:
         return True
     # "1 lot" against a per-sqm or per-metre catalogue item is later cleared as unmeasured; size it instead.
@@ -31415,6 +31446,10 @@ def set_raw_draft_line_quantity(parsed, section, line, quantity, unit, catalog, 
     for target in (line, *linked):
         target["quantity"] = quantity
         target["unit"] = unit
+        for key in ("text", "line", "description"):
+            # The size takes the place of the "1 lot" the words start with too, or the line would state two.
+            if (stated := leading_quantity_prefix(target.get(key))) and (stated["quantity"], stated["unit"]) == (1, "lot"):
+                target[key] = stated["text"]
     # Owner (18 Nov 2026): the Quote Basis shows "Est." beside a size the server predicted, while the line
     # still holds that size; a typed or Re change to the quantity drops the tag on its own.
     line["quantity_estimate"] = {"quantity": quantity, "unit": unit}
@@ -31540,6 +31575,18 @@ def record_pending_draft_attempt(*, failed_details: dict[str, Any] | None = None
     )
 
 
+def ask_staff_about_excluded_lines(parsed: dict[str, Any], payload: Any) -> None:
+    """Staff decide a line the AI excluded as they do any other (`confirm_only_basis_sections`), so it is sized like any other
+    (#446). An API quote has no one to decide it: there one with no size stops the quote (INT-SQAG-202612240011)."""
+    snapshot = pricing_reference_snapshot_for_payload(payload if isinstance(payload, dict) else {})
+    if snapshot is not None and snapshot.for_api_quote:
+        return
+    for section in parsed.get("quote_basis_sections") if isinstance(parsed.get("quote_basis_sections"), list) else []:
+        for line in section.get("lines") if isinstance(section, dict) and isinstance(section.get("lines"), list) else []:
+            if isinstance(line, dict) and normalize_basis_tag(line.get("tag")) == "Exclude":
+                line["tag"] = "Confirm"
+
+
 def mark_ai_estimated_quantities(parsed: dict[str, Any]) -> None:
     """Turn the AI's quantity_estimated flag into the server's Est. mark; the AI cannot set the mark itself."""
     linked = raw_draft_line_items_by_basis_line(parsed)
@@ -31561,8 +31608,9 @@ def mark_ai_estimated_quantities(parsed: dict[str, Any]) -> None:
 
 def complete_predicted_quantities(parsed, payload, auth_session, quantity_repair=None, *, precheck=None):
     """Sizing guarantee: one AI re-ask for the missing sizes only, then the booth-size rule."""
-    separate_booth_profile_lines(parsed)
+    separate_booth_profile_lines(parsed, payload)
     separate_note_lines(parsed)
+    ask_staff_about_excluded_lines(parsed, payload)
     mark_ai_estimated_quantities(parsed)
     if precheck is not None:
         precheck(parsed)
