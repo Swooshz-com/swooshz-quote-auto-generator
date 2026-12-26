@@ -5279,7 +5279,9 @@ def quote_currency_from_payload(
         details = commercial_state.get("details") if isinstance(commercial_state.get("details"), dict) else {}
         currency = clean_text(details.get("currency")).upper()
         return currency if re.fullmatch(r"[A-Z]{3}", currency) else ""
-    explicit_currency = clean_text(payload.get("quote_currency"))
+    # A page opened before an update names it only in the quote it sends, as quote_exchange_rate_from_payload reads it.
+    details = commercial_state.get("details") if isinstance(commercial_state.get("details"), dict) else {}
+    explicit_currency = clean_text(payload.get("quote_currency")) or clean_text(details.get("currency"))
     if explicit_currency:
         return normalize_currency_label(explicit_currency)
     runtime_reference = runtime_pricing_reference_from_payload(payload, auth_session=auth_session)
@@ -5310,7 +5312,7 @@ def quote_exchange_rate_from_payload(payload: dict[str, Any]) -> float | None:
         return None
     details = commercial_state.get("details") if isinstance(commercial_state.get("details"), dict) else {}
     reference_currency = new_quote_reference_currency(payload, commercial_state)
-    # A request that names no currency is in the reference's, as quote_currency_from_payload reads it.
+    # A request that names no currency is in its quote's, else in the reference's, as quote_currency_from_payload reads it.
     currency = clean_text(payload.get("quote_currency")) or details.get("currency") or reference_currency
     return 1.0 if quote_is_in_reference_currency(currency, reference_currency) else value
 
@@ -26396,6 +26398,11 @@ def provider_basis_measurements_match(
     return not (line_unit and item_unit and line_unit != item_unit)
 
 
+# The rows the page adds to every quote for staff to tick or leave out (STANDARD_SERVICE_ROWS in webapp/static/app.js;
+# tests/test_standard_service_rows.py compares the two). They are in no pricing reference.
+STANDARD_SERVICE_ROW_IDS = frozenset({"standard-project-management-fee", "standard-waste-disposal"})
+
+
 def line_items_aligned_to_quote_basis(
     line_items: list[dict[str, Any]],
     sections: list[dict[str, Any]],
@@ -26572,21 +26579,21 @@ def line_items_aligned_to_quote_basis(
             catalog_item = catalog_lookup.get(pricing_keyword) if pricing_keyword else None
             is_custom = normalize_basis_tag(line.get("tag")) == "Custom" or bool(line.get("custom_pricing"))
             if not pricing_keyword and not is_custom:
-                # An approved line priced Included (zero) by the operator, such as a standard
-                # service row, keeps its one linked row; any other line still needs a catalogue
-                # match or an accepted proposal before it can reach the quote.
-                included_indexes = {
-                    index for source_id in basis_line_ids(line) for index in by_source_id.get(source_id, [])
-                }
-                if provider_result and len(included_indexes) == 1:
-                    [included_index] = included_indexes
-                    included_authority = line_items[included_index].get("pricing_authority")
+                # An approved line priced Included (zero) by the operator keeps its one linked row, and a
+                # standard service row keeps it at a typed price too (#445); any other line still needs a
+                # catalogue match or an accepted proposal before it can reach the quote.
+                line_ids = basis_line_ids(line)
+                kept_variants = {"included", "manual"} if clean_text(line.get("id")) in STANDARD_SERVICE_ROW_IDS else {"included"}
+                priced_indexes = {index for source_id in line_ids for index in by_source_id.get(source_id, [])}
+                if provider_result and len(priced_indexes) == 1:
+                    [priced_index] = priced_indexes
+                    priced_authority = line_items[priced_index].get("pricing_authority")
                     if (
-                        included_index not in used_item_indexes
-                        and isinstance(included_authority, dict)
-                        and included_authority.get("variant") == "included"
+                        priced_index not in used_item_indexes
+                        and isinstance(priced_authority, dict)
+                        and priced_authority.get("variant") in kept_variants
                     ):
-                        aligned.append(take_index([included_index]))
+                        aligned.append(take_index([priced_index]))
                 continue
             existing = existing_item_for_basis_line(line) or {}
             if provider_result and not existing:

@@ -348,6 +348,74 @@ class StandardServiceRowsTest(unittest.TestCase):
                 self.assertEqual(self.line_ids(reanalysed), ["wall-2", PM, WASTE])
                 self.assertEqual(reanalysed["saved"], {"standardServiceRows": {PM: "Confirm", WASTE: "Confirm"}})
 
+    def test_a_price_staff_typed_on_a_standard_row_stays_like_any_other_lines(self):
+        """The AI is never sent these rows, so an analysis gave them back as Included, without a word, and the first Confirm
+        took the price out of the total (#445). The row itself still goes back to Confirm. Apply of a booth size straight
+        after typing is in TypedServicePriceThroughConfirmTest: what counts is what Confirm makes of it."""
+        size = {"apply_size": {**FIRST_ANALYSIS, "project": {"booth_width": 6, "booth_depth": 6}}}
+        typed = [{"adopt": FIRST_ANALYSIS}, {"tag": {"id": PM, "tag": "Include"}}, {"tag": {"id": WASTE, "tag": "Include"}}, {"confirmed": True},
+                 {"edit": {"id": PM, "field": "unit_price_override", "value": "500"}}]
+        for name, steps, tag in (("Re-Analyse", [{"adopt": SECOND_ANALYSIS}], "Confirm"),
+                                 ("Re-Analyse picked up after a refresh", [{"analyse": {"draft": SECOND_ANALYSIS, "after_refresh": True}}], "Confirm"),
+                                 ("Re-Analyse, then Reset Draft", [{"adopt": SECOND_ANALYSIS}, {"reset": True}], "Confirm"),
+                                 ("Re-Analyse, then Apply of a booth size", [{"adopt": SECOND_ANALYSIS}, size], "Confirm"),
+                                 ("Re-Analyse, then Apply of a booth size and Reset Draft", [{"adopt": SECOND_ANALYSIS}, size, {"reset": True}], "Confirm")):
+            with self.subTest(name):
+                step = self.run_steps([*typed, *steps])["steps"][-1]
+                rows = {item["source_basis_line_id"]: (item["price_mode"], item["variant"], item["price"]) for item in step["line_items"]}
+                self.assertEqual((rows[PM], rows[WASTE]), (("Priced", "manual", 500), ("Included", "included", 0)))
+                self.assertEqual(self.tags(step)[PM], tag)
+
+    TICKED = [{"adopt": FIRST_ANALYSIS}, {"tag": {"id": PM, "tag": "Include"}}, {"confirmed": True}]
+
+    @staticmethod
+    def edit(field, value):
+        return {"edit": {"id": PM, "field": field, "value": value}}
+
+    def fee(self, step):
+        """What the fee's row holds, and the size its Quote Basis line has, which is the one Confirm goes by."""
+        [row] = [item for item in step["line_items"] if item["source_basis_line_id"] == PM]
+        [on_basis] = [line for section in step["sections"] for line in section["lines"] if line["id"] == PM]
+        return (float(row["quantity"]), row["unit"], row["price_mode"], row["variant"], row["price"]), (float(on_basis["quantity"]), on_basis["unit"])
+
+    def test_a_typed_price_keeps_the_quantity_and_unit_it_was_typed_for(self):
+        """2 x 500 is 1,000 for the customer, and stays that after any number of analyses."""
+        size = {"apply_size": {**FIRST_ANALYSIS, "project": {"booth_width": 6, "booth_depth": 6}}}
+        again = {"adopt": SECOND_ANALYSIS}
+        for name, edits, quantity, unit in (("2 x 500", [self.edit("quantity", "2")], 2, "nos"), ("a lot", [self.edit("unit", "lot")], 1, "lot"),
+                                            ("2 lots", [self.edit("quantity", "2"), self.edit("unit", "lot")], 2, "lot")):
+            for steps in ([again], [again, again], [again, {"reset": True}], [again, size]):
+                with self.subTest(name, steps=[next(iter(step)) for step in steps]):
+                    step = self.run_steps([*self.TICKED, *edits, self.edit("unit_price_override", "500"), *steps])["steps"][-1]
+                    self.assertEqual(self.fee(step), ((quantity, unit, "Priced", "manual", 500), (quantity, unit)))
+
+    def test_a_standard_row_that_asks_for_a_price_goes_on_asking(self):
+        """Its words or unit were changed after the price was typed. Included would be given to the customer without a word."""
+        typed = [*self.TICKED, self.edit("unit_price_override", "500")]
+        again = {"adopt": SECOND_ANALYSIS}
+        for name, edit, unit in (("words", self.edit("description", "Management on site"), "nos"), ("unit", self.edit("unit", "lot"), "lot")):
+            steps = self.run_steps([*typed, edit, again, again, {"reset": True}])["steps"][-3:]
+            for count, step in enumerate(steps, 1):
+                with self.subTest(name, step=count):
+                    self.assertEqual(self.fee(step), ((1, unit, "Priced", "historical", None), (1, unit)))
+
+    def test_a_price_typed_in_another_currency_waits_for_it_through_every_analysis(self):
+        again = {"adopt": SECOND_ANALYSIS}
+        typed = {"edit": {**self.edit("unit_price_override", "500")["edit"], "denomination": "quote"}}
+        steps = self.run_steps([{"currency": "USD"}, *self.TICKED, typed, {"currency": "EUR"}, again, again, {"currency": "USD"}, again])["steps"]
+        for step in (*steps[-4:-2], steps[-1]):
+            self.assertEqual(self.fee(step), ((1, "nos", "Priced", "manual", 500), (1, "nos")))
+        self.assertEqual([step["counts"][PM] for step in (steps[-3], steps[-1])], [False, True])
+
+    def test_a_typed_price_on_a_row_left_out_is_back_when_it_is_ticked_after_an_analysis(self):
+        out = [*self.TICKED, self.edit("unit_price_override", "500"), {"tag": {"id": PM, "tag": "Exclude"}}, {"confirmed": True}]
+        step = self.run_steps([*out, {"adopt": SECOND_ANALYSIS}, {"tag": {"id": PM, "tag": "Include"}}])["steps"][-1]
+        self.assertEqual(self.fee(step), ((1, "nos", "Priced", "manual", 500), (1, "nos")))
+
+    def test_included_chosen_again_leaves_no_typed_price(self):
+        again = self.run_steps([*self.TICKED, self.edit("unit_price_override", "500"), self.edit("unit_price_override", "Included"), {"adopt": SECOND_ANALYSIS}])["steps"][-1]
+        self.assert_standard_rows(again, "Confirm", "Confirm")
+
     def test_draft_started_before_the_change_is_left_as_saved(self):
         result = self.run_steps([{"adopt": FIRST_ANALYSIS}, {"reset": True}], old_draft=True)
         for step in result["steps"]:
@@ -476,6 +544,158 @@ class StandardServiceRowsServerTest(unittest.TestCase):
             [self.expected(WASTE, "Waste disposal / Recycling at production venue")],
         )
         self.assertEqual(self.reviewed("Exclude", "Exclude"), [])
+
+    def test_a_typed_price_on_a_ticked_row_is_kept_by_confirm_after_a_re_analyse(self):
+        """Only on these rows: any other line in no pricing reference still needs an accepted proposal (the test above)."""
+        payload = self.payload("Include", "Include")
+        reference = webapp.exact_pricing_reference_authority(payload)["detail"]
+        given = {key: reference[key] for key in ("id", "source", "currency", "digest_sha256")}
+        edit = lambda field, value: {"edit": {"id": PM, "field": field, "value": value}}
+        for name, edits, size in (("1 x 500", [], (1, "nos")), ("2 lots", [edit("quantity", "2"), edit("unit", "lot")], (2, "lot"))):
+            steps = [{"adopt": FIRST_ANALYSIS}, {"tag": {"id": PM, "tag": "Include"}}, {"confirmed": True}, *edits, edit("unit_price_override", "500"),
+                     {"adopt": SECOND_ANALYSIS}, {"tag": {"id": PM, "tag": "Include"}}, {"tag": {"id": WASTE, "tag": "Include"}}]
+            done = subprocess.run([existing.require_node(self), "tests/standard_service_rows_harness.cjs"], input=json.dumps({"steps": steps, "raw": True, "reference": given}),
+                                  cwd=existing.ROOT, capture_output=True, text=True, encoding="utf-8", timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+            answer = json.loads(done.stdout)
+            raw, own = answer["steps"][-1]["raw"], {PM, WASTE}
+            payload["line_items"] = [item for item in raw["line_items"] if item["source_basis_line_id"] in own]
+            payload["quote_basis_sections"] = [section for section in raw["quote_basis_sections"] if section["id"] in own]
+            with self.subTest(name), mock.patch.dict(os.environ, {"SQAG_DISABLE_DOTENV": "1"}):
+                rows = {row["source_basis_line_id"]: row for row in webapp.normalize_line_items_for_quote_basis_review(copy.deepcopy(payload))}
+                self.assertEqual({key: (row["pricing_authority"]["variant"], row["approved_quote_amount"]) for key, row in rows.items()},
+                                 {PM: ("manual", 500 * size[0]), WASTE: ("included", 0)})
+                self.assertEqual((rows[PM]["quantity"], rows[PM]["unit"]), size)
+        self.assertEqual({row["id"] for row in answer["rows"]}, set(webapp.STANDARD_SERVICE_ROW_IDS), "the page and the server name other rows")
+
+    def test_a_typed_price_is_kept_only_on_a_line_whose_own_id_is_a_service_row(self):
+        """The page never sends another line with such a second id; a forged Confirm must not get its price through."""
+        for ids, kept in (({"id": WASTE}, True), ({"id": "light", "source_line_item_id": WASTE}, False), ({"id": "light"}, False)):
+            for named in dict.fromkeys(ids.values()):
+                payload = self.payload("Exclude", "Exclude")
+                item = {"section": "Lighting", "source_basis_line_id": named, "quantity": 4, "unit": "nos", "description": "Wall light",
+                        "pricing_keyword": "", "price_mode": "Priced", "unit_price_override": 900}
+                item["pricing_authority"] = webapp.build_pricing_authority("manual", item, price=900, reference_authority=webapp.exact_pricing_reference_authority(payload))
+                payload["line_items"] = [item]
+                payload["quote_basis_sections"] = [{"id": "lighting", "title": "Lighting", "lines": [{**ids, "tag": "Include", "text": "Wall light", "quantity": 4, "unit": "nos"}]}]
+                with self.subTest(ids=ids, named=named), mock.patch.dict(os.environ, {"SQAG_DISABLE_DOTENV": "1"}):
+                    rows = webapp.normalize_line_items_for_quote_basis_review(payload)
+                    self.assertEqual([row["approved_quote_amount"] for row in rows], [3600] if kept else [])
+
+
+class TypedServicePriceThroughConfirmTest(unittest.TestCase):
+    """Prices typed on the two rows, through the page's own Confirm and the server's answer, to the amounts the Excel is made
+    from (#445). The page itself writes these rows' Quote Basis lines, which must never count as a change staff made there."""
+
+    SIZE = {"apply_size": {**FIRST_ANALYSIS, "project": {"booth_width": 6, "booth_depth": 6}}}
+    AGAIN = {"adopt": SECOND_ANALYSIS}
+    RESET = {"reset": True}
+    CONFIRM = {"confirm": True}
+
+    @staticmethod
+    def typed(line_id, **fields):
+        return [{"edit": {"id": line_id, "field": field, "value": value}} for field, value in fields.items()]
+
+    def through(self, *steps):
+        """The last step's page, and each service row that has an amount in the brief the Excel is made from."""
+        server = StandardServiceRowsServerTest()
+        reference = webapp.exact_pricing_reference_authority(server.payload("Include", "Include"))["detail"]
+        given = {key: reference[key] for key in ("id", "source", "currency", "digest_sha256")}
+        value = {"steps": [{"adopt": FIRST_ANALYSIS}, self.CONFIRM, *steps], "raw": True, "reference": given}
+
+        def sent(request):
+            payload = {**server.payload("Include", "Include"), "quote_basis": {}}
+            payload["quote_basis_sections"] = [section for section in request["quote_basis_sections"] if section["id"] in {PM, WASTE}]
+            payload["line_items"] = [item for item in request["line_items"] if item["source_basis_line_id"] in {PM, WASTE}]
+            return payload
+
+        with mock.patch.dict(os.environ, {"SQAG_DISABLE_DOTENV": "1"}), subprocess.Popen(
+                [existing.require_node(self), "tests/standard_service_rows_harness.cjs"], cwd=existing.ROOT,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8") as page:
+            self.addCleanup(page.kill)
+            page.stdin.write(json.dumps(value) + "\n")
+            page.stdin.flush()
+            answer = {}
+            while "steps" not in answer:
+                said = page.stdout.readline()
+                self.assertTrue(said, "the page stopped: " + (page.stderr.read()[-3000:] if not said else ""))
+                answer = json.loads(said)
+                if "request" in answer:
+                    rows = webapp.normalize_line_items_for_quote_basis_review(sent(answer["request"]))
+                    page.stdin.write(json.dumps(webapp.normalized_line_items_answer(answer["request"], rows)) + "\n")
+                    page.stdin.flush()
+            step = answer["steps"][-1]
+            brief = webapp.payload_to_brief(sent(step["raw"]))["line_items"]
+        return step, {item["source_basis_line_id"]: (float(item["quantity"]), item["unit"], item["approved_quote_amount"])
+                      for item in brief if "approved_quote_amount" in item}
+
+    def test_the_excel_has_the_typed_price_in_every_order_of_steps(self):
+        size, again, reset, confirm = self.SIZE, self.AGAIN, self.RESET, self.CONFIRM
+        two = [*self.typed(PM, quantity="2", unit_price_override="500"), *self.typed(WASTE, unit_price_override="120")]
+        lots = [*self.typed(PM, quantity="2", unit="lot", unit_price_override="500"), *self.typed(WASTE, unit="lot", unit_price_override="120")]
+        orders = ([confirm], [reset, confirm], [size, confirm], [size, confirm, reset, confirm], [size, reset, confirm], [size, confirm, size, confirm],
+                  [again, confirm], [again, size, confirm], [again, confirm, size, confirm], [again, size, confirm, reset, confirm], [again, confirm, reset, confirm],
+                  [size, again, confirm], [reset, again, confirm], [size, confirm, again, confirm, reset, confirm])
+        for name, typed, expected in (("2 x 500 and 120", two, {PM: (2, "nos", 1000), WASTE: (1, "nos", 120)}),
+                                      ("2 lots x 500 and 1 lot x 120", lots, {PM: (2, "lot", 1000), WASTE: (1, "lot", 120)})):
+            for order in orders:
+                with self.subTest(name, order=" > ".join({"adopt": "re-analyse"}.get(key, key) for step in order for key in step)):
+                    step, excel = self.through(*typed, *order)
+                    self.assertEqual(excel, expected)
+                    self.assertFalse([message for message in step["said"] if "replaced" in message])
+
+    def test_a_quantity_staff_change_on_quote_basis_still_wins(self):
+        size, again, confirm = self.SIZE, self.AGAIN, self.CONFIRM
+        change = {"basis_quantity": {"id": PM, "value": "3"}}
+        for order in ([change, confirm], [change, size, confirm], [size, change, confirm], [again, change, size, confirm], [change, again, confirm]):
+            with self.subTest(order=[next(iter(step)) for step in order]):
+                _, excel = self.through(*self.typed(PM, quantity="2", unit_price_override="500"), *order)
+                self.assertEqual(excel, {PM: (3, "nos", 1500), WASTE: (1, "nos", 0)})
+
+    def test_apply_leaves_the_rows_and_their_lines_as_staff_have_them(self):
+        """A size does not change them, so nothing on them can count as a change after it."""
+        typed = self.typed(PM, quantity="2", unit="lot", unit_price_override="500")
+        for change in ([], [{"reword": {"id": WASTE, "text": "Waste disposal, twice a day"}}], [{"basis_quantity": {"id": PM, "value": "3"}}]):
+            with self.subTest(change=change):
+                before, after = run_steps(self, [{"adopt": FIRST_ANALYSIS}, {"tag": {"id": PM, "tag": "Include"}}, {"confirmed": True}, *typed, *change, self.SIZE])["steps"][-2:]
+                own = lambda step: ([line for section in step["sections"] for line in section["lines"] if line["id"] in {PM, WASTE}],
+                                    [item for item in step["line_items"] if item["source_basis_line_id"] in {PM, WASTE}])
+                self.assertEqual(own(after), own(before))
+
+    def test_apply_takes_an_item_of_the_old_booth_size_off_a_service_line_as_off_any_other(self):
+        """Staff gave the line an item whose name holds the booth's size with Re, then applied another size."""
+        item = {"pricing_keyword": "frame-6x6", "description": "Booth frame 6m x 6m"}
+        passed = {"items": [item], "finding_id": "size-items", "notes": ["This line lost its item:", "These lines lost their item:"]}
+        steps = [{"adopt": FIRST_ANALYSIS}, {"tag": {"id": PM, "tag": "Include"}}, {"reword": {"id": PM, "text": "Site office", "pricing_keyword": "frame-6x6"}}]
+        value = json.dumps({"steps": [*steps, {**self.SIZE, "passed_items": passed}], "raw": True})
+        done = subprocess.run([existing.require_node(self), "tests/standard_service_rows_harness.cjs"], input=value, cwd=existing.ROOT,
+                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+        items = [line.get("pricing_keyword", "") for step in json.loads(done.stdout)["steps"][-2:]
+                 for section in step["raw"]["quote_basis_sections"] for line in section["lines"] if line["id"] == PM]
+        self.assertEqual(items, ["frame-6x6", ""])
+
+    def test_the_price_typed_last_is_the_one_a_re_analyse_keeps(self):
+        """In the older Output of a quote reopened after Reset Draft, and beside a row that is X'd with a price of its own."""
+        again, reset, confirm = self.AGAIN, self.RESET, self.CONFIRM
+        fee = self.typed(PM, quantity="2", unit_price_override="500")
+        waste = self.typed(WASTE, unit_price_override="120")
+        for name, steps, expected in (
+                ("reopened", [*fee, *waste, reset, {"reopened": True}, *self.typed(PM, unit_price_override="600"), again, confirm], {PM: (2, "nos", 1200), WASTE: (1, "nos", 120)}),
+                ("beside an X'd row", [*waste, {"tag": {"id": WASTE, "tag": "Exclude"}}, confirm, *self.typed(PM, quantity="2", unit="lot", unit_price_override="500"), again, confirm],
+                 {PM: (2, "lot", 1000), WASTE: (1, "nos", 120)})):
+            with self.subTest(name):
+                self.assertEqual(self.through(*steps)[1], expected)
+
+    def test_a_row_that_asks_for_a_price_asks_after_confirm(self):
+        size, again, reset, confirm = self.SIZE, self.AGAIN, self.RESET, self.CONFIRM
+        asks = [*self.typed(PM, unit_price_override="500"), *self.typed(PM, unit="lot")]
+        for order in ([confirm], [size, confirm], [reset, confirm], [size, confirm, reset, confirm], [again, size, confirm], [size, again, confirm], [reset, again, confirm]):
+            with self.subTest(order=[next(iter(step)) for step in order]):
+                step, excel = self.through(*asks, *order)
+                self.assertEqual(list(excel), [WASTE], "the fee has no amount until staff price it")
+                [fee] = [row for row in step["output_rows"] if row["source_basis_line_id"] == PM]
+                self.assertEqual((fee["unit"], fee["price_mode"], fee["pricing_authority"].get("price")), ("lot", "Priced", None))
 
 
 class IncludedRowInAnOlderDraftTest(unittest.TestCase):

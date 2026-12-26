@@ -127,6 +127,59 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
                 self.assertEqual((seen["rate"], seen["total"], [text for text in seen["said"] if "exchange rate" in text]), expected[name[:3]])
 
 
+class TypedPriceSentToTheServerTest(unittest.TestCase):
+    """The page's own request, answered by the server's own code. Staff type 41.50 in the quote's currency."""
+
+    walks = OwnCurrencyRateOnThePageTest.walks
+
+    def requests(self, currencies):
+        fixture = fixtures.WebappServerTest("test_local_mutable_storage_defaults_stay_inside_repo")
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        reference = webapp.exact_pricing_reference_authority(fixtures.valid_payload())["detail"]
+        self.assertEqual(reference["currency"], "SGD")
+        cases = {(currency, life): {"life": life, "currency": "SGD", "reference": reference, "walk": [["currency", currency], ["typed", 41.5], ["asked", None]]}
+                 for currency in currencies for life in LIVES}
+        seen = self.walks({" ".join(name): case for name, case in cases.items()})
+        for name in cases:
+            sent = seen[" ".join(name)][-1]["sent"]
+            self.assertEqual(sent.get("quote_currency"), name[0], "the page names another currency than its quote's")
+            # A page opened before the update names the currency only in the quote it sends (#445).
+            for page, request in (("this page", sent), ("a page left open", {key: value for key, value in sent.items() if key != "quote_currency"})):
+                yield (*name, page), request
+
+    def priced(self, request, **options):
+        return [row["pricing_authority"] for row in webapp.price_line_items(copy.deepcopy(request), **options).line_items]
+
+    def test_the_server_keeps_a_price_typed_in_any_currency_as_a_copy_or_a_confirm_sends_it(self):
+        for name, request in self.requests(("SGD", "USD", "EUR")):
+            for keep_rows, step in ((True, "a copy"), (False, "a confirm")):
+                with self.subTest(name, step=step):
+                    self.assertEqual([(one["variant"], one.get("price"), one.get("price_currency")) for one in self.priced(request, keep_rows=keep_rows)],
+                                     [("manual", 41.5, name[0])])
+
+    def test_a_price_typed_in_one_currency_never_counts_in_another(self):
+        for name, request in self.requests(("USD",)):
+            for now in ("EUR", "SGD"):
+                request["quote_session"]["draft_state"]["quoteDetails"]["currency"] = now
+                if "quote_currency" in request:
+                    request["quote_currency"] = now
+                for keep_rows in (True, False):
+                    with self.subTest(name, quote_now_in=now, keep_rows=keep_rows):
+                        self.assertEqual([(one["variant"] in ("none", "historical"), one.get("price")) for one in self.priced(request, keep_rows=keep_rows)], [(True, None)])
+
+    def test_a_request_that_names_no_currency_anywhere_is_answered_as_before(self):
+        """Without a quote it is in its price list's currency; a quote that lost its currency waits for staff to check it."""
+        for request, currency in (({"pricing_reference": {"currency": "USD"}}, "USD"), ({"pricing_reference": {}}, webapp.DEFAULT_CURRENCY_LABEL)):
+            self.assertEqual(webapp.quote_currency_from_payload(request), currency)
+        for name, request in self.requests(("USD",)):
+            request.pop("quote_currency", None)
+            for lost in ("", None):
+                request["quote_session"]["draft_state"]["quoteDetails"]["currency"] = lost
+                with self.subTest(name, lost=lost):
+                    self.assertEqual((webapp.quote_currency_from_payload(request), webapp.quote_commercial_state(request)["review_required"]), ("", True))
+
+
 class OwnCurrencyRateOnTheServerTest(unittest.TestCase):
     """3 sqm at 14.40 are 43.20, and 47.09 with GST. At a rate of 1.35 they were 58.32 and 63.57."""
 

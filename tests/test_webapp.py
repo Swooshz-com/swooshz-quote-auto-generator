@@ -29529,8 +29529,8 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "quoteSessionDraftStateCanSave",
   "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "quoteHasRows", "takeChangedPricingReference", "openBoxHoldsSave", "saveQuoteSessionDraftState", "ensureQuoteSession",
   "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startJobOnce", "showQuoteBeforeAnalysis", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
-  "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow", "copiedQuoteBasis", "copiedCatalogueMatches", "copiedMatchKey", "forgetConfirmedCopiedMatches",
-  "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "priceDuplicatedOutput",
+  "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow", "copiedQuoteBasis", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "forgetConfirmedCopiedMatches",
+  "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "customerStepTextsAsSaved", "priceDuplicatedOutput",
   "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "withTypedPricesInOtherCurrency", "typedPriceInOtherCurrency", "typedPriceCurrency", "copiedOutputRow", "copiedRowHasCataloguePrice", "includedBasisLines", "dropRefusedCopy",
   "sameLineItemSourceIdentities", "sameLineItemSourceOrder", "copiedRowsMissingMessage", "adoptGenerationOutputRows", "authenticationRecoveryNavigating"];
 if (scenario.realRefresh || scenario.kind === "excel" || scenario.kind === "dashboard-failure") required.push("getJson", "applySessionData", "renderAuthState");
@@ -32354,7 +32354,7 @@ eval([
   "retagBasisSectionConfirmLines",
   "applyBasisTag",
   "basisRowIsFromAnalysis",
-  "withoutEndedPrices", "copiedCatalogueMatches", "copiedMatchKey", "copiedSourceRows", "copiedQuotePricingRow",
+  "withoutEndedPrices", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "copiedSourceRows", "copiedQuotePricingRow",
   "commitBasisTagPlan",
   "planBasisTagChanges",
 ].map(extractFunction).join("\n"));

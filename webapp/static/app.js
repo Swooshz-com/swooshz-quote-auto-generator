@@ -10582,26 +10582,45 @@ function standardServiceDuplicate(line = {}) {
   });
 }
 
-function standardServiceLineItem(row) {
-  const item = normalizeLineItem({
+function standardServiceOwnRow(row, rows) {
+  return (Array.isArray(rows) ? rows : []).find((item) => item?.source_basis_line_id === row.id);
+}
+
+// A standard row as the quote's rows until now (before) have it. The AI is never sent these rows, so nothing else keeps what
+// staff did there (#445): a price they typed stays with the quantity and unit it is for, and a row that asks for a price
+// goes on asking, never Included without a word.
+function standardServiceRowNow(row, before) {
+  const own = standardServiceOwnRow(row, before);
+  const held = own && heldPriceAuthority(own);
+  const asks = own?.price_mode === "Priced" && (!held || ["none", "historical"].includes(held.variant));
+  return held?.variant === "manual" || asks ? { ...row, quantity: own.quantity, unit: own.unit, held, priced: true } : row;
+}
+
+function standardServiceLineItem({ held, priced = false, ...row }) {
+  const item = {
     section: row.title,
     quantity: row.quantity,
     unit: row.unit,
     description: row.text,
     pricing_keyword: "",
-    price_mode: "Included",
-    display_price: "Included",
     source_basis_line_id: row.id,
-    status: "included",
-  });
-  const authority = buildPricingAuthority("included", item);
-  return authority ? normalizeLineItem({ ...item, pricing_authority: authority }) : item;
+  };
+  if (priced) {
+    const typed = normalizeLineItem({ ...item, price_mode: "Priced" });
+    return normalizeLineItem({ ...typed, pricing_authority: typedPriceAuthority(held, typed) || buildPricingAuthority("historical", typed) });
+  }
+  const included = normalizeLineItem({ ...item, price_mode: "Included", display_price: "Included", status: "included" });
+  const authority = buildPricingAuthority("included", included);
+  return authority ? normalizeLineItem({ ...included, pricing_authority: authority }) : included;
 }
 
 // Puts the standard rows, with the given decisions, after an analysis result or a Reset. Suggested
-// lines offering the same service, and their pricing rows, are dropped so neither row is duplicated. A line whose id is
-// in onScreen, as staff have it when they apply a booth size, is no suggestion: it stays whatever its words now say (#446).
-function withStandardServiceRows(sections = [], lineItems = [], decisions = null, onScreen = new Set()) {
+// lines offering the same service, and their pricing rows, are dropped so neither row is duplicated. onScreen: the lines
+// as staff have them, by id, when they apply a booth size. One of those is no suggestion: it stays whatever its words now
+// say (#446). A standard row there stays as it is, its line too: a size does not change it, and a line written here from
+// what was typed in Output would count as a change staff made on Quote Basis, which ends what they typed (#445).
+// before: the rows the quote has until now, for what staff did on a standard row.
+function withStandardServiceRows(sections = [], lineItems = [], decisions = null, onScreen = new Map(), before = lineItems) {
   if (!decisions) return { sections, lineItems };
   const reservedIds = new Set(STANDARD_SERVICE_ROWS.map((row) => row.id));
   const removedIds = new Set(reservedIds);
@@ -10614,24 +10633,25 @@ function withStandardServiceRows(sections = [], lineItems = [], decisions = null
     });
     return lines.length ? [{ ...section, lines }] : [];
   });
-  const standardSections = STANDARD_SERVICE_ROWS.map((row) => ({
+  const standardRows = STANDARD_SERVICE_ROWS.map((row) => standardServiceRowNow(row, before));
+  const standardSections = standardRows.map((row) => ({
     id: row.id,
     title: row.title,
-    lines: [{ id: row.id, tag: decisions[row.id] || "Confirm", text: row.text, quantity: row.quantity, unit: row.unit, confidence: 100 }],
+    lines: [{ ...(onScreen.get(row.id) || { id: row.id, text: row.text, quantity: row.quantity, unit: row.unit, confidence: 100 }), tag: decisions[row.id] || "Confirm" }],
   }));
   return {
     sections: canonicalQuoteBasisSections([...keptSections, ...standardSections]),
     lineItems: [
       ...(Array.isArray(lineItems) ? lineItems : []).filter((item) => !removedIds.has(String(item?.source_basis_line_id || ""))),
-      ...STANDARD_SERVICE_ROWS.map(standardServiceLineItem),
+      ...standardRows.map((row) => (onScreen.has(row.id) && standardServiceOwnRow(row, before)) || standardServiceLineItem(row)),
     ],
   };
 }
 
-function applyStandardServiceRows(decisions, onScreen) {
+function applyStandardServiceRows(decisions, onScreen, before = state.lineItems) {
   state.standardServiceRows = normalizeStandardServiceDecisions(decisions);
   if (!state.standardServiceRows) return;
-  const merged = withStandardServiceRows(state.quoteBasisSections, state.lineItems, state.standardServiceRows, onScreen);
+  const merged = withStandardServiceRows(state.quoteBasisSections, state.lineItems, state.standardServiceRows, onScreen, before);
   state.quoteBasisSections = merged.sections;
   state.quoteBasis = quoteBasisFromSections(merged.sections);
   state.lineItems = merged.lineItems;
@@ -12769,6 +12789,7 @@ function buildLineItemNormalizePayload({ admitReinclusions = false } = {}) {
   const persistedBasis = quoteBasisPersistenceProjection();
   return {
     profile_id: profileId,
+    quote_currency: collectQuoteCurrency(),
     quote_exchange_rate: collectQuoteExchangeRate(),
     pricing_reference_id: pricingReferenceId,
     pricing_reference: pricingReference ? {
@@ -15375,22 +15396,34 @@ function basisUnmatchedOffer(line, row, section) {
 }
 
 // The lines of a quote that hold their catalogue price, noted for its copy (which has no price until its own Confirm)
-// with the words, unit and price they hold it for. A line without a row (deleted in Output) goes by its analysis' row, as
-// in basisPricingRow. A copy of a copy keeps the notes its source still goes by (#445). A list, as rows are: the server
-// keeps a saved record's fields by their names, which a line's id, the AI's own words, must never be.
+// with the words, unit and price they hold it for: match for the row the line has now, analysed for its analysis' row, which
+// a line without a row (deleted in Output) goes by, as in basisPricingRow. A copy of a copy keeps the notes its source still
+// goes by (#445). A list, as rows are: the server keeps a saved record's fields by their names, which a line's id, the AI's
+// own words, must never be.
 function copiedCatalogueMatches(draftState) {
   const snapshot = draftState.originalAnalysisSnapshot;
-  const [output, lineItems, analysed] = [draftState.outputRows, draftState.lineItems, snapshot?.line_items].map(copiedSourceRows);
+  const [output, lineItems, analysis] = [draftState.outputRows, draftState.lineItems, snapshot?.line_items].map(copiedSourceRows);
   const matches = new Map((snapshot?.copied_matches || []).map((note) => [note.source_basis_line_id, note]));
-  const analysedText = new Map((snapshot?.quote_basis_sections || []).flatMap((section) => section.lines || []).map((line) => [line.id, line.text]));
+  const analysedLines = analysedBasisLines(snapshot);
   (draftState.quoteBasisSections || []).forEach((section) => (section.lines || []).forEach((line) => {
+    if (!line.id) return;
     const ids = [line.id, line.source_line_item_id].filter(Boolean).map((id) => ({ source_basis_line_id: id }));
-    const own = (ids.map((id) => output(id) || lineItems(id)).find(Boolean) || ids.map(analysed).find(Boolean))?.pricing_authority;
-    if (line.id && own?.variant === "catalog" && own.catalog_item_id === line.pricing_keyword) {
-      matches.set(line.id, { source_basis_line_id: line.id, match: copiedMatchKey({ ...line, text: analysedText.get(line.id) ?? line.text }, own.price) });
-    }
+    const original = analysedLines.get(line.id);
+    const match = catalogueMatchKey({ ...line, text: original?.text ?? line.text }, ids.map((id) => output(id) || lineItems(id)).find(Boolean));
+    const analysed = original && catalogueMatchKey(original, ids.map(analysis).find(Boolean));
+    if (match || analysed) matches.set(line.id, { ...matches.get(line.id), source_basis_line_id: line.id, ...(match ? { match } : {}), ...(analysed ? { analysed } : {}) });
   }));
   return [...matches.values()];
+}
+
+function analysedBasisLines(snapshot) {
+  return new Map((snapshot?.quote_basis_sections || []).flatMap((section) => section.lines || []).map((line) => [line.id, line]));
+}
+
+// The note for a line whose row is at the catalogue price of the line's own item; "" for any other row.
+function catalogueMatchKey(line, row) {
+  const own = row?.pricing_authority;
+  return own?.variant === "catalog" && own.catalog_item_id === line.pricing_keyword ? copiedMatchKey(line, own.price) : "";
 }
 
 function copiedMatchKey(line, price) {
@@ -15399,54 +15432,50 @@ function copiedMatchKey(line, price) {
 
 // Whether the line is the item and unit its note is for, in the words of the note or, once a Confirm has noted the line as
 // analysed, with other details since, and the catalogue still has that item at that price. It only says where Quote Basis
-// shows the line: the row has no price until the server gives one at Confirm.
+// shows the line: the row has no price until the server gives one at Confirm. A copy an earlier release made has one note
+// (match) for either row.
 function copiedCatalogueMatchHolds(line) {
-  const note = line.pricing_keyword && state.originalAnalysisSnapshot?.copied_matches?.find((entry) => entry.source_basis_line_id === line.id);
+  const noted = line.pricing_keyword && state.originalAnalysisSnapshot?.copied_matches?.find((entry) => entry.source_basis_line_id === line.id);
+  const note = noted && ((basisRowIsFromAnalysis(line) && noted.analysed) || noted.match);
   if (!note) return false;
   const item = pricingReferenceCatalogItem(currentPricingReference(), line.pricing_keyword);
   if (!item) return false;
   const price = pricingAuthorityNumber(item.sale_unit_price ?? item.catalog_unit_price ?? item.unit_price);
-  if (note.match === copiedMatchKey(line, price)) return true;
-  const analysed = (state.originalAnalysisSnapshot.quote_basis_sections || []).flatMap((section) => section.lines || []).find((entry) => entry.id === line.id);
-  return Boolean(analysed) && note.match === copiedMatchKey({ ...line, text: analysed.text }, price);
+  if (note === copiedMatchKey(line, price)) return true;
+  const analysed = analysedBasisLines(state.originalAnalysisSnapshot).get(line.id);
+  return Boolean(analysed) && note === copiedMatchKey({ ...line, text: analysed.text }, price);
 }
 
-// Confirm answers for every included line that has a row. Where the row is at its catalogue price, the note now says so for
-// the line as the analysis has it: once its row is deleted, or Reset Draft puts the line back, it is matched as it is on a
-// quote that is no copy. Where the row has no price, a line that is still the analysis' item is matched no more. A line whose
-// row staff deleted in Output still goes by its note.
+// Confirm answers for every included line that has a row: from then on the row itself says whether its line is matched, and
+// the note only what the analysis held, for when that row is deleted or Reset Draft puts the line back. A line whose row
+// staff deleted in Output still goes by its note.
 function forgetConfirmedCopiedMatches() {
   const snapshot = state.originalAnalysisSnapshot;
   if (!snapshot?.copied_matches) return;
-  const [included, rows] = [includedBasisLines(), copiedSourceRows(state.outputRows)];
-  const analysed = new Map((snapshot.quote_basis_sections || []).flatMap((section) => section.lines || []).map((line) => [line.id, line]));
-  const itemOf = (line) => copiedMatchKey({ ...line, text: "" }, "");
+  const [included, rows, analysedLines] = [includedBasisLines(), copiedSourceRows(state.outputRows), analysedBasisLines(snapshot)];
   const confirmedNote = (note) => {
     const id = note.source_basis_line_id;
     const line = included.get(id);
     const row = line && [id, line.source_line_item_id].map((own) => rows({ source_basis_line_id: own })).find(Boolean);
     if (!row) return note;
-    const original = analysed.get(id);
-    if (!original) return null;
-    const own = row.pricing_authority;
-    if (own?.variant === "catalog" && own.catalog_item_id === original.pricing_keyword) return { ...note, match: copiedMatchKey(original, own.price) };
-    const unpriced = !own || ["none", "historical"].includes(own.variant);
-    return copiedCatalogueMatchHolds(original) && !(unpriced && itemOf(line) === itemOf(original)) ? note : null;
+    const original = analysedLines.get(id);
+    const analysed = original && (catalogueMatchKey(original, row) || note.analysed || (copiedCatalogueMatchHolds(original) && note.match));
+    return analysed ? { source_basis_line_id: id, analysed } : null;
   };
   state.originalAnalysisSnapshot = { ...snapshot, copied_matches: snapshot.copied_matches.map(confirmedNote).filter(Boolean) };
 }
 
 // Rows that Reset Draft, a tick or an X puts back, without the catalogue price the server has ended (ended: a row's
 // line id): it ends one when the line is saved as X'd or its row is deleted in Output. Each is noted as matched, as in a
-// copy, so its line stays in its group and the next Confirm asks for its price like any ticked line's (#445). Every
-// other row goes back as it is, its offer to be priced later included.
+// copy, so its line stays in its group and the next Confirm asks for its price like any ticked line's (#445). In a copy
+// the row held none already: what the analysis held is noted for it. Every other row goes back as it is, its offer to be
+// priced later included.
 function withoutEndedPrices(rows, sections, ended) {
   const isEnded = (row) => row.pricing_authority?.variant === "catalog" && ended.has(row.source_basis_line_id);
-  const lineItems = rows.filter(isEnded);
-  if (!lineItems.length) return rows;
   const snapshot = state.originalAnalysisSnapshot;
-  state.originalAnalysisSnapshot = { ...snapshot,
-    copied_matches: copiedCatalogueMatches({ originalAnalysisSnapshot: { copied_matches: snapshot?.copied_matches, quote_basis_sections: snapshot?.quote_basis_sections }, quoteBasisSections: sections, lineItems }) };
+  const notes = copiedCatalogueMatches({ originalAnalysisSnapshot: { copied_matches: snapshot?.copied_matches, quote_basis_sections: snapshot?.quote_basis_sections }, quoteBasisSections: sections, lineItems: rows.filter(isEnded) })
+    .map((note) => (note.analysed && ended.has(note.source_basis_line_id) ? { ...note, match: note.analysed } : note));
+  if (notes.length) state.originalAnalysisSnapshot = { ...snapshot, copied_matches: notes };
   return rows.map((row) => (isEnded(row) ? copiedQuotePricingRow(row) : row));
 }
 
@@ -16291,24 +16320,24 @@ function applyKnownDetailsSize(proposal) {
   const snapshot = isPlainObject(state.originalAnalysisSnapshot) ? state.originalAnalysisSnapshot : null;
   const applied = proposal.applied;
   const standardDecisions = currentStandardServiceDecisions();
-  const onScreen = new Set(state.quoteBasisSections.flatMap((section) => section.lines || []).map((line) => line.id).filter(Boolean));
-  // The applied draft as the analysis itself would have shown it: Confirm tags and standard rows.
-  const appliedSections = confirmOnlyQuoteBasisSections(applied.quote_basis_sections);
-  const appliedRows = withStandardServiceRows(appliedSections, applied.line_items.map((item) => (
-    typeof canonicalizePrimaryOrderFields === "function" ? canonicalizePrimaryOrderFields(item) : item
-  )).map(normalizeLineItem), standardDecisions, onScreen).lineItems.map(normalizeLineItem);
+  const linesById = (list) => new Map(list.flatMap((section) => section.lines || []).filter((line) => line.id).map((line) => [line.id, line]));
+  const linesBefore = linesById(state.quoteBasisSections);
   // Without an analysis snapshot there is nothing staff changed to keep.
   const baseSections = snapshot ? confirmOnlyQuoteBasisSections(snapshot.quote_basis_sections || []) : state.quoteBasisSections;
   const baseRows = snapshot && Array.isArray(snapshot.line_items) ? snapshot.line_items : state.lineItems;
+  // The applied draft as the analysis itself would have shown it: Confirm tags and standard rows, which a size does not change.
+  const appliedSections = confirmOnlyQuoteBasisSections(applied.quote_basis_sections);
+  const appliedRows = withStandardServiceRows(appliedSections, applied.line_items.map((item) => (
+    typeof canonicalizePrimaryOrderFields === "function" ? canonicalizePrimaryOrderFields(item) : item
+  )).map(normalizeLineItem), standardDecisions, linesBefore, baseRows).lineItems.map(normalizeLineItem);
   const passedItems = new Map((proposal.passed_items?.items || []).map((item) => [item.pricing_keyword, item]));
   const sections = canonicalQuoteBasisSections(knownDetailsCountedResizeNote(
     knownDetailsMergedSections(state.quoteBasisSections, baseSections, appliedSections, passedItems), state.quoteBasisSections, proposal.resized_lines));
-  const linesById = (list) => new Map(list.flatMap((section) => section.lines || []).filter((line) => line.id).map((line) => [line.id, line]));
-  const linesBefore = linesById(state.quoteBasisSections);
-  state.lineItems = knownDetailsMergedRows(state.lineItems, baseRows, appliedRows, linesBefore, linesById(sections), passedItems);
+  const linesAfter = linesById(sections);
+  state.lineItems = knownDetailsMergedRows(state.lineItems, baseRows, appliedRows, linesBefore, linesAfter, passedItems);
   state.quoteBasisSections = sections;
   state.quoteBasis = { ...state.quoteBasis, ...quoteBasisFromSections(sections) };
-  applyStandardServiceRows(standardDecisions, onScreen);
+  applyStandardServiceRows(standardDecisions, new Map([...linesBefore].map(([id, line]) => [id, linesAfter.get(id) || line])));
   state.boothDimensions = normalizeBoothDimensions(applied.project);
   state.analysisFindings = knownDetailsPassedItemFindings(applied.analysis_findings || [], linesBefore, sections, proposal.passed_items);
   captureOriginalAnalysisSnapshot({
@@ -16826,7 +16855,7 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
       && ((Boolean(line.pricing_keyword) && deleted.has(row.source_basis_line_id)) || copiedCatalogueMatchHolds(line));
     if (rowIsBack) {
       pricingChanges.set(row.source_basis_line_id, row);
-      rowsBack.add(row.source_basis_line_id);
+      [line.id, row.source_basis_line_id].filter(Boolean).forEach((id) => rowsBack.add(id));
     }
     const reincluded = !rowIsBack && rememberReincludedCatalogueSelection(line, section, resolvedTag, row);
     if (reincluded) pricingChanges.set(reincluded.source_basis_line_id, reincluded);
@@ -18262,9 +18291,13 @@ function applyDraftLineItems(lineItems = []) {
 // A successful analysis replaces every line, so the standard rows are back at Confirm like the others (owner,
 // INT-SQAG-202612170011).
 function applyAnalysedDraft(data = {}) {
+  // Output has no row for an X'd line; the quote's own rows still do. What staff typed in an Output that a change of Quote
+  // Basis set aside is still theirs, as at the next Confirm (#445).
+  const serviceRows = state.lineItems.filter((item) => STANDARD_SERVICE_ROWS.some((row) => row.id === item.source_basis_line_id));
+  const before = [...(state.heldOutput ? HeldOutput.typedBack(serviceRows) : quoteLineItems()), ...state.lineItems];
   applyDraftBasis(data);
   applyDraftLineItems(data.line_items || []);
-  applyStandardServiceRows(undecidedStandardServiceRows());
+  applyStandardServiceRows(undecidedStandardServiceRows(), undefined, before);
 }
 
 function validQuoteDraftVersion(version) {
@@ -18913,8 +18946,23 @@ async function resetOutputDraft() {
   renderMatchSummary({ pricing_matches: state.outputRows });
   renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
   setResultStatus("Output reset to confirmed basis", "is-warn");
+  const copied = noteCopiedRowsPutBack();
   keepQuoteChange();
-  if (state.basisConfirmed) await askEndedOutputPrices(before);
+  const answered = (state.basisConfirmed || copied) && await askEndedOutputPrices(before);
+  if (copied && answered) forgetConfirmedCopiedMatches();
+}
+
+// A copy's rows of its source's last Confirm come back without item or price, also while Quote Basis waits for Confirm
+// again. Until the server gives the copy's own price, which it may refuse or never do, and for a line that is X'd, each is
+// noted as its line's match, as a line the other Reset Draft puts back is (withoutEndedPrices): its line stays in its group
+// (#445). Returns whether there is such a row.
+function noteCopiedRowsPutBack() {
+  const snapshot = state.originalAnalysisSnapshot;
+  const back = new Set(state.outputRows.filter((row) => !row.pricing_keyword && row.pricing_authority?.variant === "historical").map(HeldOutput.idOf));
+  if (!snapshot?.copied_matches || !back.size) return false;
+  state.originalAnalysisSnapshot = { ...snapshot, copied_matches: snapshot.copied_matches.map((note) => (
+    note.analysed && back.has(note.source_basis_line_id) ? { ...note, match: note.analysed } : note)) };
+  return true;
 }
 
 // Why the rows Reset Draft put back have no price. A quote changed elsewhere is said in the "Quote not saved" dialog.
@@ -18931,18 +18979,27 @@ function resetPricesNotGiven(answer) {
 // Reset Draft on Output put the last Confirm's rows back, and the server may have ended the catalogue price of a row staff
 // had deleted or changed (before: Output as it was). Those are asked for again in place, so the rows hold in the saved
 // quote and in its Excel; a row the server gives no price asks staff for one (#445). Nothing is sent when every catalogue
-// row was still at its price.
+// row was still at its price. Returns whether the server answered with prices.
 async function askEndedOutputPrices(before) {
-  const rows = state.outputRows;
   const { idOf } = HeldOutput;
   const [lines, rowBefore] = [includedBasisLines(), copiedSourceRows(before)];
-  const catalogue = rows.filter((row) => row.pricing_authority?.variant === "catalog" && lines.get(idOf(row)));
+  // Until its own Confirm, a copy's Reset Draft gives its source's catalogue rows, without the item and price they had
+  // (copiedQuotePricingRow). Each is its line's item again, and asks for the copy's own price.
+  const copied = new Set();
+  const rows = state.outputRows.map((row) => {
+    const line = lines.get(idOf(row));
+    if (!line?.pricing_keyword || row.pricing_keyword || row.pricing_authority?.variant !== "historical" || row.price_mode === "Included") return row;
+    copied.add(idOf(row));
+    const { pricing_keyword, catalog_description, pricing_reference_description } = line;
+    return { ...row, pricing_keyword, catalog_description, pricing_reference_description, status: "matched" };
+  });
+  const catalogue = rows.filter((row) => copied.has(idOf(row)) || (row.pricing_authority?.variant === "catalog" && lines.get(idOf(row))));
   const unitChanged = (row, was) => normalizeUnit(was.unit || "") !== normalizeUnit(row.unit || "");
   const changed = catalogue.filter((row) => {
     const was = rowBefore(row);
-    return !was || unitChanged(row, was) || HeldOutput.price(was) !== HeldOutput.price(row);
+    return copied.has(idOf(row)) || !was || unitChanged(row, was) || HeldOutput.price(was) !== HeldOutput.price(row);
   });
-  if (!changed.length) return;
+  if (!changed.length) return false;
   // A typed or Included price leaves the catalogue's in place on the server, so only the rest is known to have ended.
   const ended = new Set(changed.filter((row) => {
     const was = rowBefore(row);
@@ -18956,17 +19013,18 @@ async function askEndedOutputPrices(before) {
   const recoveryEpoch = browserRecoveryEpoch;
   const isCurrent = () => browserRecoveryEpoch === recoveryEpoch && safeQuoteSessionId(state.quoteSessionId || "") === sessionId;
   const failure = {};
+  let priced = null;
   state.isPreparingOutput = true;
   syncControlStates();
   try {
     // A deletion on its way to the server ends its price there first.
     while (quoteSessionDraftSavePromise && isCurrent()) await quoteSessionDraftSavePromise.catch(() => null);
-    if (!isCurrent()) return;
+    if (!isCurrent()) return false;
     state.lineItems = state.lineItems.map((row) => (ended.has(idOf(row)) ? copiedQuotePricingRow(row) : row));
     const wanted = new Set(catalogue.map(idOf));
-    const priced = quoteCommercialReviewRequired() ? null
+    priced = quoteCommercialReviewRequired() ? null
       : await rowsPricedByServer(rows.map((row) => (wanted.has(idOf(row)) ? unpriced(row) : row)), rows, wanted, isCurrent, failure);
-    if (!isCurrent()) return;
+    if (!isCurrent()) return false;
     state.outputRows = priced || withoutAnswer;
     state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
     markOutputRowsDirty();
@@ -18978,6 +19036,7 @@ async function askEndedOutputPrices(before) {
   renderMatchSummary({ pricing_matches: state.outputRows });
   renderOutputValidationMessages([...resetPricesNotGiven(failure.answer), ...outputRowsValid(state.outputRows, { messages: true }).errors]);
   keepQuoteChange({ quoteGenerated: true });
+  return Boolean(priced);
 }
 
 // A DELETE and its answer; a dropped connection comes back as a failed answer, like postJson.
@@ -21675,7 +21734,7 @@ async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSes
   }
   state.outputRows = copiedRows;
   forgetConfirmedCopiedMatches();
-  // Reset Output on the copy still goes back to its source's first Output, without the source's prices.
+  // Reset Draft on the copy still goes back to its source's last Confirm, without the source's prices: it asks for the copy's own.
   state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
   state.basisConfirmed = true;
   setWorkflowStage("completed");
@@ -23532,6 +23591,12 @@ class HeldOutput {
     return cleared;
   }
 
+  // These rows of the quote with what staff typed in the Output set aside, as the next Confirm would put it back.
+  static typedBack(rows) {
+    const held = state.outputRows.length ? HeldOutput.withTypedSince(state.heldOutput) : state.heldOutput;
+    return outputRowsToLineItems(new HeldOutput(held).keptIn(rows.map(normalizeOutputRow)).rows);
+  }
+
   static restored(held) {
     if (!isPlainObject(held) || !["rows", "confirmedRows", "lines"].every((list) => Array.isArray(held[list]) && held[list].every(isPlainObject))) return null;
     const rows = (list) => list.map((row) => normalizeRestoredPricingRow(row, normalizeOutputRow));
@@ -24558,17 +24623,26 @@ function customerStepCheckpointForCurrent() {
     pricingReferenceId: state.pricingReferenceId,
     pricingReferenceSource: state.pricingReferenceSource,
     pricingReferenceDigest: digest,
-    customer: {
-      client: { ...details.client, address: canonicalPricingAuthorityText(details.client.address) },
+    customer: customerStepTextsAsSaved({
+      client: details.client,
       project: details.project,
       quote_date: details.quote_date,
       project_number: details.project_number,
-    },
+    }),
   };
 }
 
+// The Customer details as the server saves them (quote_session_draft_state_value): each white space in a text is one space,
+// so a job title or a name typed on two lines is the same one when the quote is opened again (#445). Known details keep
+// their lines.
+function customerStepTextsAsSaved(value, field = "") {
+  if (isPlainObject(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, customerStepTextsAsSaved(item, key)]));
+  return typeof value === "string" && field !== "known_details" ? canonicalPricingAuthorityText(value) : value;
+}
+
 // A quote saved before a Customer-step field existed has no value for it. Fill only those missing
-// fields with the value the older quote meant (an empty box); a saved field still compares exactly.
+// fields with the value the older quote meant (an empty box). A saved field compares exactly, its white space as the server
+// saves it: a page left open over an update still holds it as it was typed.
 function customerStepCheckpointWithAddedFieldDefaults(checkpoint) {
   let upgraded = checkpoint;
   for (const { path, value } of CUSTOMER_STEP_CHECKPOINT_ADDED_FIELDS) {
@@ -24584,7 +24658,7 @@ function customerStepCheckpointWithAddedFieldDefaults(checkpoint) {
     for (let index = path.length - 2; index >= 0; index -= 1) filled = { ...parents[index], [path[index]]: filled };
     upgraded = filled;
   }
-  return upgraded;
+  return isPlainObject(upgraded?.customer) ? { ...upgraded, customer: customerStepTextsAsSaved(upgraded.customer) } : upgraded;
 }
 
 function customerStepCheckpointIsCurrent() {
