@@ -12669,7 +12669,7 @@ function waitForUiPaint() {
 
 const PRICE_CHANGED_REASON = "The pricing reference changed. On the Quote Basis step, press Confirm Quotation Basis to bring in its new prices.";
 const OLDER_OUTPUT_REASON = "Quote Basis changed since this Output was made. On the Quote Basis step, press Confirm Quotation Basis.";
-const OPEN_QUESTION_REASON = "Answer all clarification questions before opening Output.";
+const QUESTIONS_FIRST_REASON = "On the Quote Basis step, answer all clarification questions, then press Generate final Quote Basis.";
 
 // Whether a row here has no price only because its pricing reference changed: Confirm brings in the new one (#250). A
 // quote opened again since then no longer holds the old price, only that its last confirmed row had one. On an older
@@ -12692,8 +12692,8 @@ function downloadButtonBlockReason(validation, fileReady) {
   if (state.activeSidePanel !== "output") return "";
   if (!validation.valid) {
     if (!pricesWaitForConfirm()) return "Price every row first.";
-    // Confirm refuses while a clarification question is open.
-    if (hasOpenClarificationQuestion()) return OPEN_QUESTION_REASON;
+    // An analysis that only asked left no lines for Confirm to take, also once its questions are answered.
+    if ((state.blockingClarificationQuestions || []).length) return QUESTIONS_FIRST_REASON;
     return outputIsOlder() ? OLDER_OUTPUT_REASON : PRICE_CHANGED_REASON;
   }
   if (quoteCommercialReviewRequired()) return COMMERCIAL_DETAILS_REASON;
@@ -24067,7 +24067,7 @@ function sidePanelBlockReason(panelName) {
     const missing = missingDetailFields();
     if (missing.length) return `Complete Customer and Quote Company details before opening Output: ${missing.join(", ")}.`;
     if (!hasSubmittedQuoteBasis()) return "Click Start Analysis from Quote Company before opening Output.";
-    if (hasOpenClarificationQuestion()) return OPEN_QUESTION_REASON;
+    if (hasOpenClarificationQuestion()) return "Answer all clarification questions before opening Output.";
     const confirmBlockReason = basisConfirmBlockReason();
     if (confirmBlockReason) return confirmBlockReason;
     if (!hasCompletedQuoteBasis()) return "Confirm Quotation Basis before opening Output.";

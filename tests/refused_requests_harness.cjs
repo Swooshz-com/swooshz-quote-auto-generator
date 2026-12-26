@@ -228,10 +228,15 @@ const cases = {
       [`take("a", "explicit_reselection");`, reword], [`take("a", "explicit_reselection");`, rewordedBefore],
       [`take("a", "initial_capture");`, reword],
     ]) assert.equal(reason(take, act), CONFIRM, `${take} ${act || ""}`);
-    // Confirm refuses while a question of the new analysis is open, so that is what is said, until it is answered.
-    const asked = (answer) => `state.blockingClarificationQuestions = [{ id: "q1", question: "Which floor?", status: "open", answer: "${answer}" }];`;
-    assert.equal(reason(`take("a", "initial_capture");`, reword, asked("")), "Answer all clarification questions before opening Output.");
-    assert.equal(reason(`take("a", "initial_capture");`, reword, asked("The vinyl one")), CONFIRM);
+    // A new analysis that only asked left no lines, so Confirm refuses, also once the questions are answered: the button of the
+    // questions is named. The quote is opened again, which shows the earlier Output from the rows kept beside it.
+    const asked = (answer) => `renderPricingMatches(state.outputRows);
+      openBlockingClarifications([{ id: "q1", question: "Which floor?", status: "${answer ? "answered" : "open"}", answer: "${answer}" }]);
+      renderPricingMatches(state.pricingMatches.map((row) => normalizeRestoredPricingRow(row, normalizeOutputRow)));
+      setSidePanel("output", { force: true });
+      if (state.lineItems.length || basisOutputLineCount()) throw new Error("a question and lines");`;
+    for (const answer of ["", "The vinyl one"]) assert.equal(reason(`take("a", "initial_capture");`, reword, asked(answer)),
+      "On the Quote Basis step, answer all clarification questions, then press Generate final Quote Basis.", answer);
     // Nobody can press Confirm in a quote opened to read.
     assert.equal(reason(`take("b", "explicit_reselection");`, "", "state.quoteViewOnly = true;"), "Price every row first.");
   },

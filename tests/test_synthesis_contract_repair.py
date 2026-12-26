@@ -4,6 +4,7 @@ import json
 import socket
 import threading
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from tests.gateway_test_support import responses_envelope, synthetic_configuration
@@ -93,7 +94,7 @@ class SynthesisContractRepairTest(unittest.TestCase):
             if not terminal:
                 return server.request_openai_quote_basis(payload, "synthetic", draft_configuration=config)
             with mock.patch.object(server, "capture_openai_draft_configuration", return_value=config), \
-                 mock.patch.object(server, "pricing_reference_snapshot_for_payload", return_value=object()), \
+                 mock.patch.object(server, "pricing_reference_snapshot_for_payload", return_value=SimpleNamespace(pinned=False, for_api_quote=False)), \
                  mock.patch.object(server, "pricing_reference_authority_error", return_value=""), \
                  mock.patch.object(server, "protected_ai_draft_mode_enabled", return_value=True), \
                  mock.patch.object(server, "new_error_reference", return_value="ERR-01234567"):
@@ -229,10 +230,12 @@ class SynthesisContractRepairTest(unittest.TestCase):
             ("no page has a label", (unlabelled,), {"booth_shown": False}, None, unsaid),
             ("one page has no label", (words, unlabelled, words), {"booth_shown": False}, None, unsaid),
             ("words about a booth picture are no label", ("The page asks for a booth picture.",), {"booth_shown": False}, None, unsaid),
-            ("no page has a label, a booth", (unlabelled,), {"booth_shown": True}, None, drafted),
+            ("no page has a label, a booth", (unlabelled,), {"booth_shown": True}, None, unsaid),
+            ("one page has no label, a booth", (words, unlabelled, words), {"booth_shown": True}, None, unsaid),
             # The notes say nothing of a 3D model, so the answer stands. A package without one is only its pictures.
             ("a 3D model beside pages of words", (words,), {"booth_shown": True}, with_model, drafted),
             ("a 3D model, no booth", (words,), {"booth_shown": False}, with_model, refused),
+            ("a page with a booth beside a 3D model", (words, booth, words), {"booth_shown": False}, with_model, drafted),
             ("a package of only a picture of words", (words,), {"booth_shown": True}, picture_only, refused),
         ):
             with self.subTest(name):
@@ -246,6 +249,17 @@ class SynthesisContractRepairTest(unittest.TestCase):
                 self.assertEqual((outcome, sum(event == "draft_booth_shown_left_out" for event, _ in self.logs)), expected)
                 self.assertEqual("booth_shown is true." in transport.calls[-1]["input"][0]["content"][0]["text"], evidence is with_model)
                 self.assertNotIn(CANARY, json.dumps(self.logs))
+
+    def test_a_long_upload_of_words_with_a_label_left_out_still_asks_for_booth_renders(self):
+        # The last request takes a note without a label for a booth, so its true is no booth that the AI saw.
+        transport = SynthesisTransport([{**draft(), "booth_shown": True, "quote_basis_sections": [], "line_items": []}],
+                                       ("NO BOOTH PICTURE. " + CANARY, "Blank page.", "NO BOOTH PICTURE. " + CANARY))
+        with mock.patch.object(server, "pricing_reference_section_names_for_payload", return_value=[]), \
+             mock.patch.object(server, "pricing_catalog_runtime_lookup_for_payload", return_value={}):
+            result = self.analyse(transport, batches=3, terminal=True)
+        self.assertEqual((result["status"], result.get("reason_code"), result["error_code"]), ("blocked", "no_quote_basis", "DESIGN_REQUIRED"))
+        self.assertEqual([event for event, _ in self.logs].count("draft_booth_shown_left_out"), 1)
+        self.assert_sends(transport, 3, 1)
 
     def test_budget_exhausted_prevents_repair_and_keeps_original_contract_failure(self):
         transport = SynthesisTransport([missing_confidence()])

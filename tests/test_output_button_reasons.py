@@ -61,13 +61,13 @@ const COMMERCIAL_DETAILS_REASON = textConstant("COMMERCIAL_DETAILS_REASON");
 const VIEW_ONLY_FILE_REASON = textConstant("VIEW_ONLY_FILE_REASON");
 const PRICE_CHANGED_REASON = textConstant("PRICE_CHANGED_REASON");
 const OLDER_OUTPUT_REASON = textConstant("OLDER_OUTPUT_REASON");
-const OPEN_QUESTION_REASON = textConstant("OPEN_QUESTION_REASON");
+const QUESTIONS_FIRST_REASON = textConstant("QUESTIONS_FIRST_REASON");
 let shownErrors, shownReason;
 const appIsBusy = () => false;
 const STEP_BLOCKED_TITLE = "";
 const renderOutputValidationMessages = (errors) => { shownErrors = errors; };
 const showBlockedAction = (reason) => { shownReason = reason(); };
-eval(["outputIsOlder", "hasOpenClarificationQuestion", "pricedFromOldReference", "pricesWaitForConfirm", "sayDownloadBlocked", "downloadButtonBlockReason", "pdfRowsValid", "updateDownloadButton", "outputHeaderStatus"].map(extract).join("\n"));
+eval(["outputIsOlder", "pricedFromOldReference", "pricesWaitForConfirm", "sayDownloadBlocked", "downloadButtonBlockReason", "pdfRowsValid", "updateDownloadButton", "outputHeaderStatus"].map(extract).join("\n"));
 
 function check(name, setup, expected) {
   state = { activeSidePanel: "output", isGenerating: false, isPreparingOutput: false, quoteViewOnly: false,
@@ -112,10 +112,12 @@ const OLDER = "Quote Basis changed since this Output was made. On the Quote Basi
 check("an older Output, for the press", oldPrices([redrawnRow], { originalOutputRows: [], basisConfirmed: false }), both(OLDER));
 sayDownloadBlocked();
 assert.deepStrictEqual([shownReason, shownErrors], [OLDER, ["Row 1: Unit is required."]]);
-check("an older Output with an open question, for the press", oldPrices([redrawnRow], { originalOutputRows: [], basisConfirmed: false,
-  blockingClarificationQuestions: [{ question: "Which floor?" }] }), both(OPEN_QUESTION_REASON));
-sayDownloadBlocked();
-assert.deepStrictEqual([shownReason, shownErrors], [OPEN_QUESTION_REASON, ["Row 1: Unit is required."]]);
+for (const answer of ["", "The vinyl one"]) {
+  check("an older Output with a question, for the press", oldPrices([redrawnRow], { originalOutputRows: [], basisConfirmed: false,
+    blockingClarificationQuestions: [{ question: "Which floor?", answer, status: answer ? "answered" : "open" }] }), both(QUESTIONS_FIRST_REASON));
+  sayDownloadBlocked();
+  assert.deepStrictEqual([shownReason, shownErrors], [QUESTIONS_FIRST_REASON, ["Row 1: Unit is required."]]);
+}
 check("an older Output, opened to read", oldPrices([redrawnRow], { originalOutputRows: [], basisConfirmed: false, quoteViewOnly: true }), both(PRICE));
 check("preparing", () => { state.isPreparingOutput = true; },
   { excel: ["Preparing the quote...", "true"], pdf: ["Preparing the quote...", "true"] });

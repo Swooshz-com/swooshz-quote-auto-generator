@@ -31361,16 +31361,14 @@ def unpack_ai_draft(
 
 def booth_shown_by_notes(answer: Any, observations: list[dict[str, str]], *, has_model: bool) -> Any:
     """booth_shown for an upload read in batches (#250). The last request saw no page, only the notes, so their labels decide:
-    one page with a booth is enough, and all pages without one is none, unless a 3D model was read too. A false that the
-    labels do not bear out counts as not said."""
+    one page with a booth is enough, and all pages without one is none, unless a 3D model was read too. With a label missing
+    nothing is said, whatever the answer: that request takes a note without one for a booth."""
     labels = [BOOTH_LABEL.match(row["observation"]) for row in observations]
     if any(label and not label[1] for label in labels):
         return True
     if has_model:
         return answer
-    if all(labels):
-        return False
-    return None if answer is False else answer
+    return False if all(labels) else None
 
 
 def require_booth_shown(parsed: dict[str, Any]) -> None:
