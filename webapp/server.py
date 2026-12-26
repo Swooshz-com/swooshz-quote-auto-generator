@@ -30581,7 +30581,7 @@ def normalize_ai_draft(
         "quote_basis_sections": sections,
         "line_items": line_items,
         "project": dimensions,
-        "_ai_named_lines": sorted(line_words.ai_named_lines or ()),
+        "_ai_named_lines": sorted(line_words.ai_named_lines),
     }
     if duplicate_findings:
         # The notes' only carrier: finalized_remote_draft_result hands them to the page as the draft's findings.
@@ -32099,7 +32099,7 @@ def unpack_ai_draft(
         if has_payload_context
         else {}
     )
-    line_words = BasisLineWords(payload, ai_draft.get("_ai_named_lines"))
+    line_words = BasisLineWords(payload, ai_draft.get("_ai_named_lines") or ())
     sections = quote_basis_sections_with_catalog_exact_lines(
         confirm_only_basis_sections(normalize_quote_basis_sections(ai_draft, pricing_reference_sections)),
         line_items,
@@ -32243,7 +32243,7 @@ def finalized_remote_draft_result(
         if has_payload_context
         else {}
     )
-    line_words = BasisLineWords(payload, ai_basis.get("_ai_named_lines"))
+    line_words = BasisLineWords(payload, ai_basis.get("_ai_named_lines") or ())
     source_units = ai_basis.get("_pricing_analysis_source_units")
     source_units = source_units if isinstance(source_units, dict) else pricing_analysis_source_units(ai_basis.get("line_items"))
     adjusted_sections = quote_basis_sections_with_catalog_exact_lines(
