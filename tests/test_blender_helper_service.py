@@ -963,6 +963,21 @@ class DrawnTests(unittest.TestCase):
         drawn.cut(3)  # copies too many: they still count in the rail's size, so it keeps its name
         self.assertEqual(self.tree(drawn), [("rail", None)])
 
+    def test_a_chain_of_things_without_a_face_is_out_up_to_where_something_is_drawn(self):
+        # Without the knob the lid holds nothing, and without the lid the crate. The shelf and the board hold a pot.
+        crate, shelf = FileObject("crate"), FileObject("shelf")
+        lid, board = FileObject("lid", crate), FileObject("board", shelf)
+        knob, label, hook = FileObject("knob", lid), FileObject("label", board), FileObject("hook", shelf)
+        for thing in (crate, lid, knob, shelf, board, label, hook):
+            thing.loop_triangles = []
+        chain = [(crate, 0), (lid, 0), (knob, 0), (shelf, 1), (board, 1), (label, 1), (FileObject("pot", board), 1), (hook, 1)]
+        for rows in (chain, chain[::-1]):
+            drawn = self.drawn(*rows)
+            self.assertEqual(self.tree(drawn), [("shelf", None), ("board", "shelf"), ("pot", "board")])
+            self.assertCountEqual([node.thing.name for node in drawn.nodes], ["shelf", "board", "pot"])
+            self.assertEqual({node.thing.name: [below.thing.name for below in node.below] for node in drawn.nodes},
+                             {"shelf": ["board"], "board": ["pot"], "pot": []})
+
     def test_a_part_of_a_placed_collection_keeps_its_child(self):
         copy, seat = placed_collection("copy"), FileObject("seat")
         drawn = self.drawn((copy, 0), (seat, 1, copy, (0,)), (FileObject("back", seat), 2, copy, (1,)))

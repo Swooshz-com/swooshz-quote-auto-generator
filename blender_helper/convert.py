@@ -456,12 +456,17 @@ class Drawn:
             while placer is not None and placer.out:
                 placer = placer.placer
             node.hang_from(node.closest_parent(beside) or placer)
-        # What has no shape and holds nothing: the app would list it as a part, and no picture shows one.
-        idle = {node for node in self.nodes
-                if node.thing.type in SHAPES and not node.drawn and not node.holds and not node.below}
-        self.nodes = [node for node in self.nodes if node not in idle]
+        # A shape that draws nothing stays only for what hangs from it: the app would list it as a part, and no picture
+        # shows one. So each other thing keeps itself and all that it hangs from.
+        kept = set()
         for node in self.nodes:
-            node.below = sorted((other for other in node.below if other not in idle), key=Node.order)
+            if node.drawn or node.holds or node.thing.type not in SHAPES:
+                while node is not None and node not in kept:
+                    kept.add(node)
+                    node = node.above
+        self.nodes = [node for node in self.nodes if node in kept]
+        for node in self.nodes:
+            node.below = sorted((other for other in node.below if other in kept), key=Node.order)
 
     def top(self):
         return sorted((node for node in self.nodes if node.above is None), key=Node.order)
