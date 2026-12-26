@@ -337,6 +337,8 @@ async function typing() {
   same(await price("deck"), before, "a price that is no number changed the row");
   await close(next);
 
+  await pricesBesideAnOpenBox(next, quoteId, openPrice);
+
   // One price was saved unheard, the next one never left, and a third box is open and empty as the browser drops the tab,
   // which writes nothing: both prices are there afterwards.
   const over = await unheard(next);
@@ -360,6 +362,77 @@ async function typing() {
   const savedPrice = (await run.record(quoteId)).draft_state.outputRows.find((row) => row.source_basis_line_id === "deck").unit_price_override;
   same([await dialog(next), await price("carpet"), await price("deck"), Number(savedPrice)], ["", 77, 88, 88], "a price that never left, with another box open as the tab was dropped");
 }
+
+// A price just entered, and the next price box opened with no price in it: that box holds the save back, and the save goes
+// as soon as the box is closed, however that happens and whatever the save was waiting for.
+async function pricesBesideAnOpenBox(page, quoteId, openPrice) {
+  const enter = async (id, value) => { await openPrice(id, value); await page.keyboard.press("Enter"); };
+  const onServer = async (id) => Number((await run.record(quoteId)).draft_state.outputRows.find((row) => row.source_basis_line_id === id).unit_price_override);
+  const boxHoldsBack = () => page.evaluate(() => Boolean(activeOutputEditor) && commitActiveOutputEditor({ commit: false }) === "blocked");
+  const arrives = async (id, value, what) => {
+    await page.waitForTimeout(1000);
+    await changes.idle(page);
+    same([await onServer(id), await dialog(page)], [value, ""], what);
+  };
+  // To another tab at once, and back.
+  const hideWithABoxOpen = async (value) => {
+    await enter("carpet", value);
+    await openPrice("tile", "");
+    same(await page.evaluate(() => quoteSessionDraftSaveTimer?.kind), "timer", "no save was waiting beside the box");
+    await setVisibility(page, "hidden");
+    await page.waitForTimeout(1000);
+    check(await boxHoldsBack(), "the box holds nothing back, so this checks nothing");
+  };
+  await hideWithABoxOpen("61");
+  await setVisibility(page, "visible");
+  await page.keyboard.press("Escape");
+  await arrives("carpet", 61, "a price entered before another box was opened and the tab hidden");
+
+  // The same, and Back to Dashboard straight after the box is closed.
+  await hideWithABoxOpen("62");
+  await setVisibility(page, "visible");
+  await page.keyboard.press("Escape");
+  await changes.toDashboard(page);
+  same(await onServer("carpet"), 62, "the same, and Back to Dashboard");
+  await changes.modify(page, quoteId, "output");
+
+  // The same, and the page is left from there. Read before coming back, which would save it from the browser's copy.
+  await hideWithABoxOpen("63");
+  await page.goto("about:blank");
+  for (let tries = 0; tries < 20 && await onServer("carpet") !== 63; tries += 1) await page.waitForTimeout(250);
+  same(await onServer("carpet"), 63, "the same, and the page is left");
+  await page.goBack();
+  await settled(page);
+  same(await dialog(page), "", "back on the page after that");
+
+  // The save waits behind one still on its way, and the box is opened meanwhile.
+  let arrive;
+  const held = new Promise((resolve) => { arrive = resolve; });
+  await page.context().route(SAVE_ROUTE, async (route) => { await held; return route.fallback(); }, { times: 1 });
+  await enter("carpet", "64");
+  await page.waitForFunction(() => Boolean(quoteSessionDraftSavePromise), null, { timeout: 10000 });
+  await enter("deck", "65");
+  await page.waitForTimeout(1000);
+  await openPrice("tile", "");
+  arrive();
+  await page.waitForTimeout(1500);
+  check(await boxHoldsBack(), "the box holds nothing back, so this checks nothing");
+  await page.keyboard.press("Escape");
+  await arrives("deck", 65, "a price whose save waited behind another one as a box was opened");
+
+  // The box is of an Included line, and staff press Included in it again.
+  const included = page.locator('.output-price-editor-actions button:has-text("Included")').first();
+  await openPrice("tile", "");
+  await included.click();
+  await changes.idle(page);
+  await enter("carpet", "66");
+  await page.locator(`tr[data-output-row="${await page.evaluate(() => state.outputRows.findIndex((row) => row.source_basis_line_id === "tile"))}"] :is([data-output-edit-field="unit_price_override"], [data-output-price-entry])`).first().click();
+  await page.waitForTimeout(1000);
+  check(await boxHoldsBack(), "the box holds nothing back, so this checks nothing");
+  await included.click();
+  await arrives("carpet", 66, "a price entered before Included was pressed on an Included line");
+}
+
 // Closes this tab with its saves cut off, and opens another one on the Dashboard; `tab` is the new one.
 let tab = null;
 const closeTabKeeping = async (page, undo = () => {}) => {
@@ -660,6 +733,22 @@ async function deleted() {
   await gone("Reopen on a deleted quote");
   await refresh(unaware);
   await gone("a refresh after Reopen on a deleted quote");
+  // The browser ends such a tab, and another one opens the app days later: the work and the ways out are still there. A tab
+  // nobody opens again keeps them for 30 days, not for ever.
+  const [heldId, neverOpenedId] = [await tabId(unaware), await tabId(asking)];
+  for (const each of [unaware, asking]) {
+    same(await each.evaluate(() => state.pricingDraftVersion), false, "the quote can still be saved, so this checks nothing");
+    await each.goto("about:blank");
+  }
+  const heldFiles = (await keptOf(spare, heldId)).files;
+  await daysLater(spare, heldId, 3);
+  same([(await keptOf(spare, heldId)).files, heldFiles.length > 0], [heldFiles, true], "the files of unsaved work on a deleted quote, three days later");
+  await unaware.goBack();
+  await settled(unaware);
+  await gone("unsaved work on a deleted quote, three days later");
+  check((await keptOf(spare, neverOpenedId)).copies > 0, "the other tab kept no copy, so this checks nothing");
+  await daysLater(spare, neverOpenedId, 40);
+  same(await keptOf(spare, neverOpenedId), { copies: 0, files: [] }, "unsaved work on a deleted quote, 40 days later");
   same(await back(unaware), LEAVES, "Back after Reopen on a deleted quote");
   await unaware.locator("#confirmResetDraftButton").click({ timeout: 5000 }).catch(() => {});
   await unaware.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 15000 }).catch(() => check(false, "there is no way back to the Dashboard"));

@@ -122,7 +122,7 @@ async function checkSaveCompletionBoundary() {
   assert.strictEqual(boundary.split(completion).length, 2);
   const priorBoundary = boundary.replace(completion, '');
   const helper = extract('finishPendingQuoteSaves', driver);
-  const owner = ['clearQuoteSessionDraftSaveTimer', 'ensureQuoteSession', 'quoteHasRows', 'takeChangedPricingReference', 'saveQuoteSessionDraftState'].map(name => extract(name)).join('\n');
+  const owner = ['clearQuoteSessionDraftSaveTimer', 'ensureQuoteSession', 'quoteHasRows', 'takeChangedPricingReference', 'openBoxHoldsSave', 'saveQuoteSessionDraftState'].map(name => extract(name)).join('\n');
   let cases = 0;
   const turn = () => new Promise(setImmediate);
   async function run(mode, corrected = true) {

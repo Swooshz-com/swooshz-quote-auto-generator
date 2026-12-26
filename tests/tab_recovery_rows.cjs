@@ -294,7 +294,7 @@ const cases = {
           "quoteSessionDraftComparisonKey", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "rememberPricingSelectionAcknowledgement", "confirmServerLoadedQuoteSessionDraft",
           "quoteCommercialReviewRequired", "recoveryAcknowledgement", "draftApartFromPricingReview", "onlyPricingReviewChangedDraft",
           "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "currentQuoteSessionPayload",
-          "saveCurrentQuoteSession", "clearQuoteSessionDraftSaveTimer", "ensureQuoteSession", "saveQuoteSessionDraftState"].map(extract).join("\n")}
+          "saveCurrentQuoteSession", "clearQuoteSessionDraftSaveTimer", "ensureQuoteSession", "openBoxHoldsSave", "saveQuoteSessionDraftState"].map(extract).join("\n")}
         const draftFileContents = new DraftFileContents();
         const filesAreConfirmed = () => draftFileContents.listIsConfirmed(state.quoteSessionId, sessionFileRecordsFromDraft());
         // A price confirmed for a line saves the draft without its files.

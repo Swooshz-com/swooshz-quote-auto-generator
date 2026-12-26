@@ -27,8 +27,8 @@ const TAB_CHANNEL_NAME = "swooshz_tab_identity_v1";
 const TAB_DUPLICATE_PROBE_MS = 400;
 // Copies of tabs not seen for a day are removed when another tab opens; open tabs refresh their mark meanwhile.
 const TAB_RECORD_MAX_IDLE_MS = 24 * 60 * 60 * 1000;
-// The copy of a new quote never saved is the only one there is: it is kept longer, but not for ever.
-const NEVER_SAVED_QUOTE_MAX_IDLE_MS = 30 * TAB_RECORD_MAX_IDLE_MS;
+// A copy that is all there is of some work (dropSettledIdleCopies) is kept longer, but not for ever.
+const ONLY_COPY_MAX_IDLE_MS = 30 * TAB_RECORD_MAX_IDLE_MS;
 const TAB_SEEN_INTERVAL_MS = 10 * 60 * 1000;
 const DASHBOARD_OPERATION_MAX_AGE_MS = 15 * 60 * 1000;
 // Recovery windows are deliberately phase/type specific: a request that never received a
@@ -6661,11 +6661,12 @@ function otherTabCopyWasSaved({ record }) {
 }
 
 // Copies of tabs closed for more than a day whose work reached the server, or whose quote is gone, are not kept any longer. A
-// new quote never saved is "gone" as well: its copy stays for NEVER_SAVED_QUOTE_MAX_IDLE_MS.
+// new quote never saved is "gone" as well, and staff may not have dealt with a held copy ("Quote not saved") yet: nothing else
+// has that work, so those stay for ONLY_COPY_MAX_IDLE_MS.
 async function dropSettledIdleCopies() {
   for (const copy of browserTabRecovery.otherTabCopies((record, tabId) => browserTabRecovery.isIdle(tabId) && savedQuoteCopyIsUnsaved(record, tabId))) {
     const said = await askAboutOtherTabCopy(copy);
-    const isOver = otherTabCopyWasSaved(copy) || browserTabRecovery.isIdle(copy.tabId, NEVER_SAVED_QUOTE_MAX_IDLE_MS);
+    const isOver = (otherTabCopyWasSaved(copy) && !recoveryRecordIsHeld(copy.record)) || browserTabRecovery.isIdle(copy.tabId, ONLY_COPY_MAX_IDLE_MS);
     if (said === "saved" || (said === "gone" && isOver)) removeOtherTabCopy(copy.tabId);
   }
 }
@@ -14023,6 +14024,14 @@ function admittedOutputPrice(text) {
   return normalized !== null && canonical(value) === canonical(String(normalized)) ? normalized : null;
 }
 
+// A price box in Output with no price in it, or an unfinished currency, holds this save of the page back: it goes once the box
+// is closed (resumeBlockedOutputDraftSave).
+function openBoxHoldsSave(options) {
+  if (commitActiveOutputEditor({ commit: false }) !== "blocked") return false;
+  blockedOutputDraftSaveOptions = mergedQuoteSessionSaveOptions(blockedOutputDraftSaveOptions, options);
+  return true;
+}
+
 function resumeBlockedOutputDraftSave() {
   if (!blockedOutputDraftSaveOptions || commitActiveOutputEditor() === "blocked") return;
   const options = blockedOutputDraftSaveOptions;
@@ -14739,7 +14748,11 @@ function applyOutputIncludedAction(button) {
   const row = state.outputRows[index];
   const unchanged = outputPriceAuthority(row)?.variant === "included";
   revokeOutputEditor();
-  if (unchanged) { renderPricingMatches(state.outputRows); return "unchanged"; }
+  if (unchanged) {
+    renderPricingMatches(state.outputRows);
+    resumeBlockedOutputDraftSave();
+    return "unchanged";
+  }
   const next = { ...row, price_mode: "Included", unit_price_override: "" };
   delete next.deferred_pricing;
   delete next.display_price;
@@ -18422,8 +18435,7 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
       if (state.pricingDraftVersion !== false && !reinclusions && hold.options && !result?.ok
         && (result?.data?.basis_undecided === true || (result?.status !== 409 && result?.data?.status !== "conflict"))
         && isSessionCurrent() && !state.isPageUnloading) {
-        if (commitActiveOutputEditor({ commit: false }) === "blocked") blockedOutputDraftSaveOptions = hold.options;
-        else queueQuoteSessionDraftStateSave(hold.options);
+        queueQuoteSessionDraftStateSave(hold.options);
       }
     }
   }
@@ -19889,7 +19901,7 @@ async function ensureQuoteSession(options = {}) {
 }
 
 async function saveQuoteSessionDraftState(options = {}) {
-  if (commitActiveOutputEditor({ commit: options.commitEditor !== false }) === "blocked") return null;
+  if (options.commitEditor !== false && commitActiveOutputEditor() === "blocked") return null;
   if (options.saveFailure) options.saveFailure.failure = null;
   if (!quoteSessionDraftStateCanSave()) return null;
   if (options.sessionStateSaved !== true) saveSessionState();
@@ -19932,6 +19944,8 @@ async function saveQuoteSessionDraftState(options = {}) {
     if (!(options.withOwedList && draftFileContents.listIsOwed()) && quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
       return { session_id: currentSessionId };
     }
+    // A box may have been opened while this one waited its turn.
+    if (openBoxHoldsSave({ quoteGenerated: options.quoteGenerated })) return null;
     const send = () => saveCurrentQuoteSession({
       quoteGenerated: Boolean(options.quoteGenerated ?? (state.basisConfirmed || state.outputRows.length)),
       includeDraftState: true,
@@ -20112,9 +20126,7 @@ class RefusedQuoteSave {
     this.own().refusals += 1;
     if (failure.status === 429 && this.refusals === 1) {
       this.retryAt = Date.now() + REFUSED_SAVE_RETRY_MS;
-      const options = this.unsent || {};
-      if (commitActiveOutputEditor({ commit: false }) === "blocked") blockedOutputDraftSaveOptions = options;
-      else queueQuoteSessionDraftStateSave(options);
+      queueQuoteSessionDraftStateSave(this.unsent || {});
       return;
     }
     this.retryAt = 0;
@@ -20203,7 +20215,7 @@ function filesUnreadMessage() {
 // sessionStateSaved: the caller has just written the browser copy, so it is not written twice. It is
 // not kept with the queued options, which can be replayed later.
 function queueQuoteSessionDraftStateSave({ sessionStateSaved = false, ...options } = {}) {
-  if (commitActiveOutputEditor({ commit: false }) === "blocked") return;
+  if (openBoxHoldsSave(options)) return;
   blockedOutputDraftSaveOptions = null;
   if (!quoteSessionDraftStateCanSave()) return;
   if (sessionStateSaved !== true) saveSessionState();
@@ -20229,10 +20241,6 @@ function queueQuoteSessionDraftStateSave({ sessionStateSaved = false, ...options
       queueQuoteSessionDraftStateSave({ ...options, sessionStateSaved: true });
       return;
     }
-    if (commitActiveOutputEditor({ commit: false }) === "blocked") {
-      blockedOutputDraftSaveOptions = options;
-      return;
-    }
     sendQueuedQuoteSave(options);
   }, delay);
   quoteSessionDraftSaveTimer = scheduled;
@@ -20240,8 +20248,9 @@ function queueQuoteSessionDraftStateSave({ sessionStateSaved = false, ...options
 
 // The browser copy was written when this save was queued, and is written again once the server accepts it.
 function sendQueuedQuoteSave(options) {
+  if (openBoxHoldsSave(options)) return;
   const save = options.lineDecisions ? saveQuoteSessionLineDecisions : saveQuoteSessionDraftState;
-  return save({ ...options, commitEditor: false, sessionStateSaved: true }).catch(() => {});
+  save({ ...options, commitEditor: false, sessionStateSaved: true }).catch(() => {});
 }
 
 // The page is being left, or hidden, where a phone may end it: a save still waiting for its moment goes now (#209). Only a
