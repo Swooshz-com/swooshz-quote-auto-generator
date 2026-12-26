@@ -12,9 +12,12 @@ here; the container holds nothing else to find (docs/blender-helper.md).
 Only what the file's own scene renders is measured, exported and pictured: collections the designer
 excluded from its view layer stay excluded, and objects or collections switched off for rendering stay out,
 even when they show in the viewport (and the other way round). The same holds inside placed copies of a
-collection. Loose points, loose edges and lines without thickness are not drawn, so they are not measured.
+collection, and for modifiers and other settings that a file keeps twice, once for working in it and once for
+rendering: those for rendering count. Loose points, loose edges and lines without thickness are not drawn, so they
+are not measured.
 Drawn is the one list of all this, taken from what Blender itself lists when it draws; the .glb is written from
-that list and nothing else, and the note parts_missing says when something drawn is not in it.
+that list and nothing else, and the note parts_missing says when something drawn is not in it, or may have another
+size.
 
 The file's own scene is never resized: sizes and the .glb are turned into metres on the way out.
 
@@ -58,6 +61,14 @@ NO_NUMBER = 2**31 - 1  # fills up a copy's number (object_dupli.cc)
 # crowd of copies (grass over a floor) is cut to fit; the scene's own objects never are.
 MAX_NODES = 20_000
 MAX_DESCRIPTION = 4 * 1024 * 1024
+# The settings show_only_what_renders changes, and those it takes the values from. Blender works out a key frame or
+# driver on one of them again after that, so sizes and pictures may still differ: noted (moves_what_is_kept_twice).
+KEPT_TWICE = frozenset((
+    "hide_viewport", "hide_render", "show_instancer_for_viewport", "show_instancer_for_render", "show_viewport",
+    "show_render", "levels", "render_levels", "steps", "render_steps", "viewport_resolution", "resolution",
+    "render_resolution", "update_method", "use_adaptive_subdivision", "child_percent", "rendered_child_count",
+    "display_method", "display_percentage", "resolution_u", "render_resolution_u", "resolution_v",
+    "render_resolution_v", "hide", "mute"))
 UNIT_SYSTEMS = {"METRIC", "IMPERIAL"}
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 EXIT_EMPTY = 4
@@ -87,12 +98,22 @@ def load(kind, path):
     notes = set()
     if kind == "blend":
         bpy.ops.wm.open_mainfile(filepath=path, load_ui=False, use_scripts=False)
+        active = bpy.context.view_layer.objects.active
+        if active and active.mode not in {"OBJECT", "POSE"}:
+            # Saved while someone was editing it: until that mode is left, Blender lists the parts being edited without
+            # a face, though a picture shows them. The new scene (clean_scene) has no active object to leave it by. A pose
+            # shows in both, and Blender does not let a hidden rig leave it: the file would be refused.
+            bpy.ops.object.mode_set(mode="OBJECT")
+        if any(obj.mode not in {"OBJECT", "POSE"} for obj in bpy.data.objects):
+            notes.add("parts_missing")  # one that does not leave with the active one: Blender still lists it as worked on
         switch_off_scripted_rendering()
         scene = bpy.context.scene
         units = scene.unit_settings
         scale = float(units.scale_length)
         known = units.system in UNIT_SYSTEMS and math.isfinite(scale) and 1e-4 <= scale <= 1e4
         missing_outside_files(notes)
+        if moves_what_is_kept_twice():
+            notes.add("parts_missing")
         return scene, bpy.context.view_layer, (scale if known else None), notes
     bpy.ops.wm.read_factory_settings(use_empty=True)
     if kind == "fbx":
@@ -135,6 +156,17 @@ def missing_outside_files(notes):
             notes.add("text_file_missing")
 
 
+def moves_what_is_kept_twice():
+    """Whether a key frame or driver anywhere in the file sets one of KEPT_TWICE."""
+    curves = [curve for action in bpy.data.actions for layer in action.layers for strip in layer.strips
+              for bag in strip.channelbags for curve in bag.fcurves]
+    for things in (bpy.data.objects, bpy.data.particles, bpy.data.curves, bpy.data.metaballs, bpy.data.node_groups):
+        for thing in things:
+            if thing.animation_data:
+                curves.extend(thing.animation_data.drivers)
+    return any(curve.data_path.rpartition(".")[2] in KEPT_TWICE for curve in curves)
+
+
 def clean_scene(source, view_layer):
     """A new scene holding the source scene's collections and objects, showing what the source view layer
     renders; every other scene is removed."""
@@ -165,24 +197,66 @@ def copy_exclusions(source, target):
 
 
 def show_only_what_renders():
-    """Viewport visibility made equal to render visibility, so measuring (which reads the viewport) counts
-    exactly what the pictures and the .glb show. Linked data cannot be changed and is left as it is."""
-    for item in list(bpy.data.collections) + list(bpy.data.objects):
-        if item.library is None and item.hide_viewport != item.hide_render:
-            item.hide_viewport = item.hide_render
-    for obj in bpy.data.objects:
-        if obj.library is None and obj.show_instancer_for_viewport != obj.show_instancer_for_render:
-            obj.show_instancer_for_viewport = obj.show_instancer_for_render
+    """What a file keeps twice, for working in it and for rendering, made equal to what it renders with, so measuring
+    and the .glb (which read the first) hold exactly what the pictures (which read the second) show. Settings in a linked
+    file are left as they are; when that file is not here, as is usual, the note is linked_file_missing."""
+    collections, objects, particles, curves, balls, trees = (
+        [thing for thing in things if thing.library is None]
+        for things in (bpy.data.collections, bpy.data.objects, bpy.data.particles, bpy.data.curves,
+                       bpy.data.metaballs, bpy.data.node_groups))
+    as_rendered(collections + objects, hide_viewport="hide_render")
+    as_rendered(objects, show_instancer_for_viewport="show_instancer_for_render")
+    for obj in objects:
+        if draws_nothing(obj):  # listed all the same, it keeps its name and what it places (Drawn)
+            obj.show_instancer_for_viewport = True
+    modifiers = [modifier for obj in objects for modifier in obj.modifiers]
+    as_rendered(modifiers, show_viewport="show_render",
+                levels="render_levels",  # Subdivision and Multiresolution: 0 is the same as off
+                steps="render_steps", viewport_resolution="resolution")  # Screw; Ocean
+    for modifier in modifiers:
+        if getattr(modifier, "use_adaptive_subdivision", False):  # it smooths the pictures alone, whatever the number
+            modifier.use_adaptive_subdivision = False
+    as_rendered(balls, resolution="render_resolution")
+    for ball in balls:
+        if ball.update_method == "NEVER":
+            ball.update_method = "UPDATE_ALWAYS"
+    as_rendered(particles, child_percent="rendered_child_count")
+    for settings in particles:
+        if settings.display_method != "RENDER":
+            settings.display_method = "RENDER"
+        if settings.type == "HAIR" and settings.display_percentage < 100:
+            settings.display_percentage = 100  # moving ones would start again from nothing: noted (draws_unlisted)
+    for curve in curves:  # 0 is "as while working"; a new number goes to each of its splines, which can have their own
+        if curve.render_resolution_u:
+            curve.resolution_u = curve.render_resolution_u
+        if curve.render_resolution_v:
+            curve.resolution_v = curve.render_resolution_v
+        for spline in curve.splines:
+            if spline.hide:  # a patch of a surface hidden while editing it: a render draws it all the same
+                spline.hide = False
+    for tree in trees:
+        for node in tree.nodes:
+            if node.bl_idname == "GeometryNodeIsViewport":
+                node.mute = True  # it then answers no, as it does in a render
+
+
+def as_rendered(things, **names):
+    """Sets each setting for working in the file to the one for rendering, where a thing has the two."""
+    for thing in things:
+        for working, rendering in names.items():
+            value = getattr(thing, rendering, None)
+            if value is not None and getattr(thing, working, value) != value:
+                setattr(thing, working, value)
 
 
 class Node:
     """One thing Blender lists when it draws the scene: one of the scene's own objects, or one copy of an object."""
 
-    def __init__(self, thing, owner, number, placer, group):
+    def __init__(self, thing, owner, number, placer, groups=(None,)):
         self.thing, self.owner = thing, owner  # the object, and the scene's own object that places it (or is it)
         self.number = number  # Blender's number for a copy; () for the scene's own object
         self.placer = placer  # the node of what places this copy; None for the scene's own object
-        self.group = group  # the same for all that stand together: only among those is a parent looked for
+        self.groups = groups  # the same for all that stand together, closest first: only there is a parent looked for
         self.placed = []  # the copies this one places, in Blender's order
         self.mesh, self.places = None, ()  # what it draws, as a mesh of our own, and where (standing)
         self.above, self.below = None, []  # what it hangs from in the .glb, and what hangs from it
@@ -197,6 +271,15 @@ class Node:
         own = len(self.number)
         return self.owner == owner and own < len(number) and number[len(number) - own:] == self.number
 
+    def may_place(self, owner, number):
+        """Whether a copy whose number does not say so may come from this one all the same: in a collection that
+        Geometry Nodes places whole, Blender has counted on by one between a thing and what that thing places."""
+        own = len(self.number)
+        return (self.placer is not None and len(self.placer.number) + 1 < own < len(number) and self.owner == owner
+                and number[len(number) - own:] == (self.number[0] + 1, *self.number[1:])
+                and (self.thing.instance_type != "NONE"
+                     or any(modifier.type in {"NODES", "PARTICLE_SYSTEM"} for modifier in self.thing.modifiers)))
+
     def is_drawn_as(self, thing, owner, number):
         """Whether the thing listed right after this one is its own mesh, as Blender lists a text, curve or metaball.
         Its number is this one's with one more before it; in a collection that Geometry Nodes places whole, Blender has
@@ -205,11 +288,13 @@ class Node:
                 and len(number) == len(self.number) + 1 and number[2:] == self.number[1:])
 
     def closest_parent(self, beside):
-        """The node of the closest parent listed beside this one. A damaged file can hold a loop of parents."""
+        """The node of the closest parent listed beside this one; not one of which there are several, as no one can tell
+        whose this one is then. A damaged file can hold a loop of parents."""
         parent, asked = self.thing.parent, {self.thing}
         while parent is not None and parent not in asked:
-            if (self.group, parent) in beside:
-                return beside[self.group, parent]
+            for group in self.groups:
+                if beside.get((group, parent)):
+                    return beside[group, parent]
             asked.add(parent)
             parent = parent.parent
         return None
@@ -249,7 +334,9 @@ class Drawn:
         self.triangles = 0
         self.boxes = {}  # object name: the box of what it draws, the copies it places included
         self.nodes = []  # what the .glb holds, in Blender's order
-        self.missing = False  # something drawn has no faces to export (hair, points, smoke) or was a copy too many
+        # Something drawn has no faces to export (hair, points, smoke), was a copy too many, or may not be counted with
+        # the part it belongs to.
+        self.missing = any(map(may_stand_unlisted, bpy.data.objects))
         self._path = []  # what is being listed: one of the scene's own objects, then what in it places the next ones
         self._most = 4 * MAX_NODES  # so many nodes are kept while Blender lists: export_glb cuts them to the limit
         depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -263,7 +350,7 @@ class Drawn:
                 continue  # it and what it places render only as its parent's copies; the viewport alone shows them here
             number = tuple(n for n in instance.persistent_id if n != NO_NUMBER) if instance.is_instance else ()
             node = self._listed(drawn, owner, number, instance)
-            if instance.show_particles and has_strands(drawn):
+            if instance.show_particles and draws_unlisted(drawn):
                 self.missing = True
             if not instance.show_self or obj.type not in DRAWN_AS_LISTED:
                 continue
@@ -300,18 +387,19 @@ class Drawn:
         if last and last.is_drawn_as(thing, owner, number):
             return last
         while self._path and not self._path[-1].is_inside(owner, number):
-            self._path.pop()
+            self.missing = self._path.pop().may_place(owner, number) or self.missing  # it then stands beside that one
         if number and not self._path:
-            self._keep(Node(owner, owner, (), None, None))  # it does not show itself, but what it places has its name
+            self._keep(Node(owner, owner, (), None))  # it does not show itself, but what it places has its name
         placer = self._path[-1] if self._path else None
-        group = None
-        if placer:
-            placer.holds = True
-            # A collection's parts have the same number but for the first; those on one corner or particle the same.
-            together = (placer.thing.instance_type == "COLLECTION"
-                        or len(number) > len(placer.number) + 1 and not instance.particle_system)
-            group = placer, number[1:] if together else number
-        return self._keep(Node(thing, owner, number, placer, group))
+        if placer is None:
+            return self._keep(Node(thing, owner, number, None))
+        placer.holds = True
+        # Those on one corner or particle have the same number, a collection's parts the same but for the first.
+        groups = [(placer, number)]
+        if (placer.thing.instance_type == "COLLECTION"
+                or len(number) > len(placer.number) + 1 and not instance.particle_system):
+            groups.append((placer, number[1:]))
+        return self._keep(Node(thing, owner, number, placer, groups))
 
     def _keep(self, node):
         self._path.append(node)
@@ -356,7 +444,8 @@ class Drawn:
         beside = {}
         for node in self.nodes:
             node.above, node.below = None, []
-            beside.setdefault((node.group, node.thing), node)
+            for group in node.groups:
+                beside[group, node.thing] = None if (group, node.thing) in beside else node
         for node in self.nodes:
             placer = node.placer
             while placer is not None and placer.out:
@@ -386,18 +475,44 @@ def box_size(box, metres):
     return [finite((box[1][i] - box[0][i]) * metres) for i in range(3)]
 
 
-def has_strands(obj):
-    """Whether the object has particle hair drawn as strands; none is drawn when its modifier is off for rendering."""
+def draws_unlisted(obj):
+    """Whether the object's particles draw more than Blender lists: hair as strands, or moving copies of which only some
+    show while working. None are drawn when their modifier is off for rendering."""
     systems = [modifier.particle_system.settings for modifier in obj.modifiers
                if modifier.type == "PARTICLE_SYSTEM" and modifier.show_render]
-    return any(settings.type == "HAIR" and settings.render_type == "PATH" for settings in systems)
+    return any(settings.type == "HAIR" and settings.render_type == "PATH"
+               or settings.render_type in {"OBJECT", "COLLECTION"} and settings.display_percentage < 100
+               for settings in systems)
+
+
+def draws_nothing(obj):
+    """Whether the object is an empty without a shape: a modifier (Geometry Nodes) can give an empty one."""
+    return obj.type == "EMPTY" and not obj.modifiers
+
+
+def may_stand_unlisted(obj):
+    """Whether Blender may list what this object places and not the object itself, on the corner or face where another
+    one stands. Both have the same number there, so what the one places would count with the other. True as well for one
+    that places nothing, which costs a note for nothing."""
+    if obj.hide_render or obj.show_instancer_for_render or draws_nothing(obj):  # that is always listed
+        return False
+    asked = set()
+    while obj.parent is not None and obj not in asked:
+        asked.add(obj)
+        obj = obj.parent
+        if obj.instance_type in {"VERTS", "FACES"}:
+            return True
+    return False
 
 
 def shape_key(obj):
     """The same for all listed objects that draw the same shape. Blender works out a mesh for each text or curve object,
-    also when several share one text or curve and nothing of their own changes it."""
+    also when several share one text or curve and nothing of their own changes it. Where a text stands on the curve it
+    follows changes it, and so does a parent that bends (an armature, lattice or curve)."""
     thing = obj.original
-    alike = thing.type in {"CURVE", "FONT", "SURFACE"} and not thing.modifiers and not thing.data.shape_keys
+    alike = (thing.type in {"CURVE", "FONT", "SURFACE"} and not thing.modifiers and not thing.data.shape_keys
+             and not getattr(thing.data, "follow_curve", None)
+             and (thing.parent is None or thing.parent_type == "OBJECT"))
     return (thing if alike else obj).data.as_pointer()
 
 
