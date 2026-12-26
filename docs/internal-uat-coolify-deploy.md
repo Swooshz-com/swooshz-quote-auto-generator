@@ -163,7 +163,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      copies. If less is left than the last rehearsal used (or, with no
      record yet, if little is left), make no copy: tell the owner, and wait
      until the limit resets or the owner raises it. Live stays on its current
-     version meanwhile.
+     version meanwhile. Also read the project's data transfer of this month:
+     from 80% of the plan's 500 GB, warn the owner before going on.
    - Each release adds a plain-words entry to `webapp/whats_new.json` before
      it deploys: at the top, merged before the image is built, dated the day
      of the release, saying what changed for staff, with no run ids,

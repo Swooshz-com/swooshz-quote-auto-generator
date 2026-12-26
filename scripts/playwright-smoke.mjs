@@ -2449,12 +2449,14 @@ async function verifyServerPricingReferenceReviewDurability(page) {
     }
     const persisted = await dashboardQuoteSessionDetail(page, sessionId);
     const persistedDraft = persisted.quote_session?.draft_state || {};
+    // Nothing was changed on the page, so the server keeps the finished quote with its total and only this tab holds the review (#250).
     if (
       persisted.status !== "ok"
-      || JSON.stringify(stableJson(persistedDraft.quoteCommercialReview)) !== JSON.stringify(stableJson(review))
+      || persistedDraft.quoteCommercialReview
+      || !(persisted.quote_session.commercials?.grand_total > 0)
       || persistedDraft.quoteDetails?.commercial_snapshot?.pricing_basis?.digest !== expectedDigest
     ) {
-      throw new Error(`The server session did not persist the review and saved A basis: ${JSON.stringify(persisted)}.`);
+      throw new Error(`The refused request changed the saved quote: ${JSON.stringify(persisted)}.`);
     }
 
     const restoredA = await saveSmokePricingReference(page, 10, true);

@@ -992,6 +992,9 @@ class StepTableTest(unittest.TestCase):
              qs.StepOutcome("failed", error_code="ANALYSIS_FAILED")),
             ({"status": "blocked", "errors": [s.PROFILE_SELECTION_ERROR_MESSAGE]},
              qs.StepOutcome("needs_input", error_code="PRICING_REFERENCE_UNAVAILABLE")),
+            # The AI replied that the files show no booth: the caller is asked for the design, as docs/quotation-api-v1.md says (#250).
+            ({"status": "blocked", "error_reference": "ERR-1", "errors": ["Synthetic"], "reason_code": "no_quote_basis"},
+             qs.StepOutcome("needs_input", error_code="DESIGN_REQUIRED")),
             ({"status": "blocked", "errors": ["Synthetic"], "quoteCommercialReview": {}},
              qs.StepOutcome("needs_input", error_code="PRICING_REFERENCE_UNAVAILABLE")),
         )
