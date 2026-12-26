@@ -294,13 +294,11 @@ class BlenderHelperContainerTests(unittest.TestCase):
         self.assertTrue(loaded["images"]["picture.png"])
         self.assertGreater(loaded["texts"]["notes.txt"], 0)
         # The helper has no host folders: nothing linked loads, and it says so without naming the paths.
-        status, answer = self.convert(self.helper, "blend", self.fixture("linked.blend"))
-        self.assertEqual(status, 200, answer)
-        facts = answer["facts"]
+        facts = self.with_small_pictures("linked.blend")["facts"]
         self.assert_booth(facts["size"])
         self.assertNotIn("HostOnly", {item["name"] for item in facts["objects"]})
         self.assertTrue({"linked_file_missing", "image_file_missing", "text_file_missing"} <= set(facts["notes"]))
-        self.assertNotIn("/hostdata", json.dumps(answer["facts"]))
+        self.assertNotIn("/hostdata", json.dumps(facts))
 
     def test_no_network_from_the_helper(self):
         probe = ("import socket\n"
