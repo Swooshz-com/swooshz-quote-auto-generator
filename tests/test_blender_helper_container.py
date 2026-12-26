@@ -720,8 +720,10 @@ class BlenderHelperContainerTests(unittest.TestCase):
             for view, share in self.colours(answer, "views-hidden").items():
                 self.assertLess(share["magenta"], 0.0001, view)
                 self.assertGreater(share["green"], 0.0005, view)
-        measured = self.assert_exported("hidden_from_camera.blend", answer, evidence, shapes=2 + 1 + 1)
-        self.assertEqual(set(measured), {"comp__60__floor", "comp__66__wall", "comp__178__tag", "comp__179__chair"})
+        measured = self.assert_exported("hidden_from_camera.blend", answer, evidence, shapes=2 + 1 + 1 + 1)
+        self.assertEqual(set(measured), {"comp__60__floor", "comp__66__wall", "comp__178__tag", "comp__179__chair",
+                                         "comp__182__flag"})
+        self.assertEqual(set(glb_names(base64.b64decode(answer["glb"]))), set(measured) | {"seat"})
         self.assert_sizes(measured["comp__179__chair"], (0.4, 0.4, 0.5))
         self.assert_sizes(answer["facts"]["size"], (6.0, 3.0, 2.55))
 

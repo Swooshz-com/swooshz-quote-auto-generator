@@ -735,6 +735,7 @@ def grass(scene, count, apart, turned=False):
     lawn = with_nodes(bpy.data.objects.new("comp__75__grass", bpy.data.meshes.new("grass")), node_tree(build))
     lawn.location = (-2.5, 0.0, 0.5)
     scene.collection.objects.link(lawn)
+    return lawn
 
 
 def counter(scene):
@@ -1185,7 +1186,9 @@ def edited():
 
 def hidden_from_camera():
     """Things that a camera does not see, though they still cast a shadow: a card that reaches past the floor, with a tag
-    that it does see; a frame in a placed chair; and a placed copy of a lamp. All but the tag glow magenta."""
+    that it does see; a frame in a placed chair; a placed copy of a lamp; a rail that places knobs and does not show
+    itself, with a flag that a camera does see; and more blades than Blender may list before copies are cut. The card, the
+    frame and the lamp glow magenta, the tag and the flag green."""
     def hidden(obj):
         # Nor do the floor and the wall see them: they would turn magenta in the light.
         obj.visible_camera = obj.visible_diffuse = obj.visible_glossy = False
@@ -1202,6 +1205,13 @@ def hidden_from_camera():
         scene.collection.objects.link(thing)
     place(scene, "comp__179__chair", chair, (-2.0, -1.0, 0.0))
     hidden(place(scene, "comp__180__lamp", lamp, (2.0, -1.0, 0.0)))
+    rail = hidden(rail_with_knobs("comp__181__rail", (1.0, -1.0, 1.0)))
+    rail.show_instancer_for_render = False
+    flag = glowing(box("comp__182__flag", (0.2, 0.2, 0.2), (0.0, 0.0, 0.5), 1.0), GREEN)
+    flag.parent = rail
+    for thing in (rail, flag):
+        scene.collection.objects.link(thing)
+    hidden(grass(scene, 81_000, 0.00006))
     save("hidden_from_camera.blend")
 
 
