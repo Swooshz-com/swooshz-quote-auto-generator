@@ -272,7 +272,7 @@ class RouteBudget:
         # in one new transaction (draft version check, admission upsert and read back), and staging and promotion
         # read the admission inside the transactions they already run. One statement and one end more since #445 row 25:
         # the request's rows are kept once it has passed every check, not with the run's first record.
-        # 95 statements, was 119: the checks, the rows and the catalogue file come from one reading of the price list (#429).
+        # 95 statements, was 118: the checks, the rows and the catalogue file come from one reading of the price list (#429).
         "job worker, both stages": (None, 3, 5, 95, 8, 4),
         "job poll": (200, 1, 2, 6, 0, 1),
         # A tick or X (#429) sends a few hundred bytes, not the whole quote; the server reads the saved draft under the

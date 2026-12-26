@@ -43,9 +43,11 @@ const references = ["ref-sgd", "ref-sgd-other", "ref-aud", "ref-usd"].map(refere
 const priceRecord = (id) => { const { currency, source, digest_sha256: digest } = references.find((entry) => entry.id === id); return { currency, source, id, digest }; };
 const changed = (target) => ["input", "change"].forEach((type) => handleQuoteDetailFieldChange({ type, target }));
 // A finished new quote with one line, 36 sqm at a typed price of 14.40, and its Excel.
-const newQuote = (life, currency) => {
+// own: a pricing reference of the server's, for a case the server answers.
+const newQuote = (life, currency, own) => {
   Object.assign(state, JSON.parse(emptyPage), { browserRecoveryScope: "synthetic", pricingReferences: references, pricingReferenceId: "ref-" + currency.toLowerCase(), pricingReferenceSource: "local",
     quoteCommercialLifecycle: life, activeAppView: "quote", outputRevision: 5, downloadFileRevision: 5, downloadFile: { url: "/synthetic.xlsx", name: "quotation.xlsx" } });
+  if (own) Object.assign(state, { pricingReferences: [own], pricingReferenceId: own.id, pricingReferenceSource: own.source });
   resetQuoteCommercialTouched();
   applyQuoteDetails({ currency, exchange_rate: 1, tax: { label: "GST", rate: 0.09 } });
   setQuoteCurrencyControls(currency); fields.quoteExchangeRate.value = "1"; fields.quoteTaxLabel.value = "GST"; fields.quoteTaxRate.value = "9";
@@ -74,6 +76,13 @@ const steps = {
   typed(price) {
     const { source_basis_line_id, section, description, quantity, unit } = state.outputRows[0], row = { source_basis_line_id, section, description, quantity, unit, price_mode: "Priced" };
     state.outputRows = [normalizeOutputRow({ ...row, pricing_authority: buildPricingAuthority("manual", row, { price, priceCurrency: collectQuoteCurrency() }) })];
+  },
+  // What Duplicate, Save as a new quote and Confirm send the server for the quote's rows, with the quote as it is saved.
+  asked() {
+    state.lineItems = outputRowsToLineItems();
+    const canSave = quoteSessionDraftStateCanSave;
+    quoteSessionDraftStateCanSave = () => true;
+    try { return buildLineItemNormalizePayload(); } finally { quoteSessionDraftStateCanSave = canSave; }
   },
   // An admin changed the currency of the quote's pricing reference, and staff choose it again.
   changedReference(currency) {
@@ -111,10 +120,10 @@ saveDraftAsNewQuote = async (draft, files, sourceId, targetId) => {
 const shown = () => { const messages = said; said = []; return { box: fields.quoteExchangeRate.value, rate: collectQuoteDetails().exchange_rate, total: matchSummaryStats(state.outputRows).total, price: outputCellDisplayValue(state.outputRows[0], "quoted_unit_price"), uncounted: uncountedTypedPricesMessage(), excel: downloadFileIsFresh(), said: messages }; };
 (async () => {
   const results = {};
-  for (const [name, { life, currency, walk }] of Object.entries(JSON.parse(input))) {
-    newQuote(life, currency); said = [];
+  for (const [name, { life, currency, walk, reference: own }] of Object.entries(JSON.parse(input))) {
+    newQuote(life, currency, own); said = [];
     results[name] = [];
-    for (const [step, value] of walk) { await steps[step](value); results[name].push(shown()); }
+    for (const [step, value] of walk) { const sent = await steps[step](value); results[name].push({ ...shown(), ...(sent ? { sent } : {}) }); }
   }
   return results;
 })().then(finish);

@@ -1,6 +1,7 @@
 """The rows a Confirm sends, and the row Re leaves behind (#445): a line whose row was deleted in Output and that changed
-since gets a row again, and a line of a copy that Re changed goes on waiting for its catalogue price. Also what staff read
-when a request that may have saved the quote got no answer. The page's own functions on made-up quotes (tests/confirm_rows_harness.cjs): no browser, server or paid AI."""
+since gets a row again, and a line of a copy that Re changed goes on waiting for its catalogue price. Also the group a copy
+shows a line in, the prices Reset Draft on a copy asks for, and what staff read when a request that may have saved the quote
+got no answer. The page's own functions on made-up quotes (tests/confirm_rows_harness.cjs): no browser, server or paid AI."""
 import json
 import subprocess
 import unittest
@@ -25,7 +26,34 @@ def row(line_id, variant="none", words="nos. synthetic stool", **fields):
             **fields}
 
 
+def priced(line_id, variant="catalog", words="nos. synthetic stool", price=6, **fields):
+    """A row as the server gives it, with this kind of price."""
+    said = {"source_basis_line_id": line_id, "section": "Floors", "description": words, "unit": "nos", "pricing_keyword": ITEM["id"]}
+    said.update({name: value for name, value in fields.items() if name in said})
+    given = {"catalog": {"price": price, "currency": "SGD", "catalog_source": "company", "catalog_item_id": ITEM["id"], "catalog_digest": REFERENCE["digest_sha256"],
+                         "catalog_section": "Floors", "catalog_description": ITEM["description"], "catalog_unit": "nos"},
+             "manual": {"price": price, "currency": "SGD"}, "included": {"price": 0, "currency": "SGD"}}.get(variant, {})
+    return {**said, "quantity": 4, "price_mode": "Included" if variant == "included" else "Priced", "status": "matched",
+            "catalog_description": ITEM["description"], "pricing_reference_description": ITEM["description"], "catalog_unit_price": 6,
+            **({"unit_price_override": price} if variant in ("catalog", "manual") else {}), "pricing_basis_currency": "SGD", "pricing_reference_source": "company",
+            "pricing_reference_id": "synthetic", "pricing_basis_digest": REFERENCE["digest_sha256"],
+            "pricing_authority": {"schema": "swooshz.pricing-authority.v1", "version": 1, "variant": variant, "context": said, **given}, **fields}
+
+
+def quote(lines, rows, analysed=None, **fields):
+    """A quote with these lines and Output rows. Its analysis gave the stool for each line, at its price."""
+    analysed = analysed or lines
+    return {"basisConfirmed": True, "quoteBasisSections": [{"id": "floors", "title": "Floors", "lines": lines}], "outputRows": rows, "lineItems": rows,
+            "originalOutputRows": [priced(each["id"]) for each in analysed],
+            "originalAnalysisSnapshot": {"quote_basis_sections": [{"id": "floors", "title": "Floors", "lines": analysed}],
+                                         "line_items": [priced(each["id"]) for each in analysed],
+                                         "pricing_analysis_seal": {"reference": {"id": "synthetic", "source": "company", "currency": "SGD", "digest": REFERENCE["digest_sha256"]}}},
+            **fields}
+
+
 class ConfirmRowsTest(unittest.TestCase):
+    maxDiff = None
+
     def page(self, **given):
         done = subprocess.run([existing.require_node(self), "tests/confirm_rows_harness.cjs"], cwd=existing.ROOT, capture_output=True,
                               text=True, encoding="utf-8", check=False, input=json.dumps({"reference": REFERENCE, **given}))
@@ -101,6 +129,130 @@ class ConfirmRowsTest(unittest.TestCase):
             "lost": start + "The server did not answer. Press Reset Draft again. Code: CONNECTION_LOST."})
         self.assertFalse([name for name, words in said.items() if "another tab" in words])
         self.assertEqual({after for *_, after in found.values()}, {""}, "the mark of one quote followed staff to the next")
+
+    def test_a_line_without_a_row_is_in_the_same_group_on_a_copy_as_on_the_quote(self):
+        lines = [line("row-1"), line("row-2")]
+        catalogue = priced("row-2")
+        in_lots = [{**lines[0], "unit": "lot"}, lines[1]]
+        deleted, typed_unit = [["delete", "row-1"]], priced("row-1", "historical", unit="lot")
+        cases = {
+            # Its row deleted in Output of both: the line goes by what the analysis gave it.
+            "at its price": ({"draft": quote(lines, [priced("row-1"), catalogue]), "does": deleted}, "Matched"),
+            "price typed": ({"draft": quote(lines, [priced("row-1", "manual", price=99), catalogue]), "does": deleted}, "Matched"),
+            "Included": ({"draft": quote(lines, [priced("row-1", "included"), catalogue]), "does": deleted}, "Matched"),
+            "unit typed": ({"draft": quote(lines, [typed_unit, catalogue]), "does": deleted}, "Matched"),
+            # Its row deleted, then its unit changed on Quote Basis, then copied.
+            "unit changed after": ({"draft": quote(in_lots, [catalogue], analysed=lines, basisConfirmed=False)}, "Review"),
+            # Its row is still there: the line goes by the row, before the copy is made and after.
+            "unit typed, row kept": ({"draft": quote(lines, [typed_unit, catalogue])}, "Review"),
+            "unit typed, row kept, Confirm open": ({"draft": quote(lines, [typed_unit, catalogue], basisConfirmed=False)}, "Review"),
+            "unit typed after the copy": ({"draft": quote(lines, [priced("row-1"), catalogue]), "does": [["unit", ["row-1", "lot"]]]}, "Review"),
+            "unit typed after Reset Draft on Output": ({"draft": quote(lines, [priced("row-1"), catalogue]), "does": [["resetOutput"], ["unit", ["row-1", "lot"]]]}, "Review"),
+            # Reset Draft on Quote Basis puts the line back with its analysis' row.
+            "put back": ({"draft": quote(lines, [priced("row-1", "manual", price=99), catalogue]), "does": [*deleted, ["resetBasis"]]}, "Matched"),
+        }
+        found = dict(zip(cases, self.page(copies=[case for case, _ in cases.values()])["copies"]))
+        # A Reset Draft on Quote Basis also gives the standard service rows; only this quote's own lines count here.
+        self.assertEqual({name: [{key: groups.get(key) for key in ("row-1", "row-2")} for groups in both] for name, both in found.items()},
+                         {name: [{"row-1": group, "row-2": "Matched"}] * 2 for name, (_, group) in cases.items()})
+
+    def test_reset_draft_on_output_moves_no_line_of_a_copy_that_waits_for_its_next_confirm(self):
+        """Priced copy, one line X'd, Reset Draft on Output: the copy's lines stay where the quote's are (Reset Draft clears
+        only the page it is on, INT-SQAG-202612260001)."""
+        lines = [line("row-1"), line("row-2"), line("row-3")]
+        draft = quote(lines, [priced(each["id"]) for each in lines])
+        before, after = self.page(copies=[{"draft": draft, "does": does} for does in ([["exclude", "row-3"]], [["exclude", "row-3"], ["resetOutput"]])])["copies"]
+        self.assertEqual(before[0]["row-1"], "Matched")
+        self.assertEqual([before[1], *after], [before[0]] * 3)
+
+    def test_a_reset_draft_on_output_the_server_refuses_or_never_answers_moves_no_line_of_a_copy(self):
+        """Nor on a copy already confirmed. Pressed again, it gives every price."""
+        lines = [line("row-1"), line("row-2"), line("row-3")]
+        rows = [priced(each["id"]) for each in lines]
+        draft, waits = quote(lines, rows), [["exclude", "row-3"]]
+        for name, first in (("confirmed", []), ("waits for Confirm", waits)):
+            for answer in ("refused", "lost"):
+                with self.subTest(name, answer=answer):
+                    before, after = self.page(copies=[{"draft": draft, "does": does} for does in (first, [*first, ["resetOutput", answer]])])["copies"]
+                    self.assertEqual((before[1]["row-1"], before[1]["row-2"]), ("Matched", "Matched"))
+                    self.assertEqual(after[1], before[1])
+        given = [["row-1", "catalog", ITEM["id"], ITEM["description"], 6], ["row-2", "catalog", ITEM["id"], ITEM["description"], 6]]
+        copies = [{"draft": quote(lines[:2], rows[:2], basisConfirmed=confirmed), "copied": True, "answers": answers} for confirmed in (True, False) for answers in (["refused"], ["refused", "given"])]
+        self.assertEqual([[row[1] for row in found] if index % 2 == 0 else found for index, found in enumerate(self.page(resets=copies)["resets"])],
+                         [["historical", "historical"], given] * 2)
+
+    def test_a_line_keeps_its_group_on_a_copy_whatever_happens_to_it_there(self):
+        """Each case needs its own part of what a copy notes of a line (copiedCatalogueMatches)."""
+        lines = [line("row-1"), line("row-2")]
+        rows = [priced("row-1"), priced("row-2")]
+        typed = [priced("row-1", "manual", price=99), rows[1]]
+        reworded = [{**lines[0], "text": "nos. synthetic stool, white"}, lines[1]]
+        linked = [{**lines[0], "source_line_item_id": "row-9"}, lines[1]]
+        own_id = quote(linked, [priced("row-9", "manual", price=99), rows[1]])
+        own_id["originalAnalysisSnapshot"]["line_items"] = own_id["originalOutputRows"] = [priced("row-9"), rows[1]]
+        cases = {
+            "a copy of a copy": {"draft": quote(lines, rows, basisConfirmed=False), "times": 2},
+            "a copy of a copy, its row deleted": {"draft": quote(lines, typed, basisConfirmed=False), "times": 2, "does": [["delete", "row-1"]]},
+            "other details before the copy and after": {"draft": quote(reworded, rows, analysed=lines, basisConfirmed=False), "does": [["reword", ["row-1", "nos. synthetic stool, black"]]]},
+            "X'd and ticked, its row under the line's second id": {"draft": own_id, "does": [["delete", "row-9"], ["tag", ["row-1", "Exclude"]], ["tag", ["row-1", "Include"]]]},
+        }
+        found = dict(zip(cases, self.page(copies=list(cases.values()))["copies"]))
+        self.assertEqual(found, {name: [{"row-1": "Matched", "row-2": "Matched"}] * 2 for name in cases})
+
+    def test_a_copy_of_a_copy_still_knows_what_the_analysis_gave_a_line_that_is_another_item_now(self):
+        lines = [line("row-1")]
+        table = {**ITEM, "id": "table", "description": "nos. synthetic table"}
+        turned = [line("row-1", table["description"], pricing_keyword=table["id"], catalog_description=table["description"], pricing_reference_description=table["description"])]
+        draft = quote(turned, [priced("row-1", words=table["description"], pricing_keyword=table["id"])], analysed=lines, basisConfirmed=False)
+        draft["outputRows"][0]["pricing_authority"].update(catalog_item_id=table["id"], catalog_description=table["description"])
+        # The first copy, confirmed: its analysis rows hold no price, only its note says that the stool had one.
+        [noted] = self.page(sources=[quote(lines, [priced("row-1")])])["notes"][0]
+        draft["originalAnalysisSnapshot"].update(line_items=[priced("row-1", "historical", pricing_keyword="", catalog_description="")],
+                                                 copied_matches=[{"source_basis_line_id": "row-1", "analysed": noted["analysed"]}])
+        groups = self.page(reference={**REFERENCE, "items": [ITEM, table]}, copies=[{"draft": draft, "does": does} for does in ([], [["resetBasis"]])])["copies"]
+        self.assertEqual([[one["row-1"] for one in both] for both in groups], [["Matched"] * 2] * 2)
+
+    def test_a_row_deleted_after_the_copys_own_confirm_leaves_its_line_matched_at_todays_list_price(self):
+        """The list has another price for the item than when the source was analysed: the copy has today's."""
+        lines, rows = [line("row-1"), line("row-2")], [priced("row-1"), priced("row-2")]
+        draft = quote(lines, rows, basisConfirmed=False)
+        draft["originalAnalysisSnapshot"]["line_items"] = [priced("row-1", price=5), priced("row-2", price=5)]
+        [[_, now]] = self.page(copies=[{"draft": draft, "does": [["confirm", rows], ["delete", "row-1"]]}])["copies"]
+        self.assertEqual(now, {"row-1": "Matched", "row-2": "Matched"})
+
+    def test_reset_draft_on_a_copy_gives_no_list_price_to_a_row_that_held_none(self):
+        """A typed price, Included and a row that asked for its price at the last Confirm stay so, as on the quote."""
+        lines = [line("row-1"), line("row-2"), line("row-3"), line("row-4"), line("row-5", "Synthetic arch", pricing_keyword="")]
+        no_item = {"pricing_keyword": "", "catalog_description": "", "pricing_reference_description": ""}
+        # Its line was given an item only after the last Confirm.
+        typed = priced("row-2", "manual", price=80, **no_item)
+        included = {**priced("row-3", "historical", **no_item), "price_mode": "Included", "display_price": "Included"}
+        rows = [priced("row-1"), typed, included, priced("row-4", "historical", unit="lot"), priced("row-5", "historical", "Synthetic arch", **no_item)]
+        found = self.page(resets=[{"draft": quote(lines, rows, originalOutputRows=rows), "copied": copied} for copied in (False, True)])["resets"]
+        self.assertEqual(found[1], found[0])
+        self.assertEqual([(row[0], row[1], row[4]) for row in found[1]], [("row-1", "catalog", 6), ("row-2", "manual", 80), ("row-3", "historical", None), ("row-4", "historical", None), ("row-5", "historical", None)])
+
+    def test_a_copy_an_earlier_release_made_still_goes_by_its_one_note(self):
+        lines = [line("row-1")]
+        [[_, now]] = self.page(copies=[{"draft": quote(lines, [], basisConfirmed=False)}])["copies"]
+        self.assertEqual(now, {"row-1": "Matched"})
+        copied = quote(lines, [priced("row-1", "historical", pricing_keyword="")], basisConfirmed=False)
+        copied["originalAnalysisSnapshot"]["line_items"] = [priced("row-1", "historical", pricing_keyword="", catalog_description="")]
+        notes = self.page(sources=[quote(lines, [priced("row-1")])])["notes"][0]
+        for name, kept in {"both notes": notes, "one note": [{key: note[key] for key in ("source_basis_line_id", "match")} for note in notes]}.items():
+            copied["originalAnalysisSnapshot"]["copied_matches"] = kept
+            for does in ([["delete", "row-1"]], [["confirm", [priced("row-1", "manual", price=99)]], ["delete", "row-1"]]):
+                self.assertEqual(self.page(copies=[{"draft": copied, "does": does}])["copies"][0], [{"row-1": "Matched"}] * 2, (name, does))
+
+    def test_reset_draft_on_a_copy_gives_every_catalogue_row_its_price_as_on_the_quote(self):
+        lines = [line("row-1"), line("row-2"), line("row-3", "Synthetic arch", pricing_keyword="", catalog_description="", pricing_reference_description="")]
+        arch = priced("row-3", "manual", "Synthetic arch", 80, pricing_keyword="", catalog_description="", pricing_reference_description="")
+        shown = [priced("row-1", "historical", unit="lot"), priced("row-2"), arch]
+        draft = quote(lines, shown, originalOutputRows=[priced("row-1"), priced("row-2"), arch])  # the first was given in lots since
+        # Also while the copy's Quote Basis waits for Confirm again: staff type nothing (INT-SQAG-202612250025).
+        found = self.page(resets=[{"draft": draft}, {"draft": draft, "copied": True}, {"draft": {**draft, "basisConfirmed": False}, "copied": True}])["resets"]
+        given = [["row-1", "catalog", ITEM["id"], ITEM["description"], 6], ["row-2", "catalog", ITEM["id"], ITEM["description"], 6]]
+        self.assertEqual(found, [[*given, ["row-3", "manual", "", "", 80]]] * 3)
 
     def test_a_confirm_that_would_leave_output_empty_is_known_before_it_is_sent(self):
         lines, rows = [line("row-1"), line("row-2", "nos. synthetic table")], [row("row-1"), row("row-2", words="nos. synthetic table")]
