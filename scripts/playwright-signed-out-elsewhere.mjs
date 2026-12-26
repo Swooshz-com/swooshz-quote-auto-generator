@@ -176,19 +176,22 @@ async function samePerson() {
     },
   };
   const left = async (logout) => (await logout.leftBehind()).filter((name) => !name.startsWith("swooshz_tab_seen"));
-  for (const [name, way] of [["anUntouchedWindowClosedAfterItKeepsNothing", "closed"], ["anUntouchedWindowHiddenAfterItKeepsNothing", "hidden"]]) {
-    await testCase(name, async (page) => {
-      const { id, other: untouched } = await twoWindows(page);
-      await run.openDashboardQuote(untouched, id);
-      await settled(untouched);
-      const logout = new LogoutPage(page);
-      const pressed = await signOutIn(page, logout);
-      const cleared = await left(logout);
-      await leave[way](untouched);
-      const after = await left(logout);
-      return { ok: pressed.signedOut && !cleared.length && !after.length, detail: { id, pressed, cleared, after } };
-    });
-  }
+  await testCase("anUntouchedWindowHiddenOrClosedAfterItKeepsNothing", async (page) => {
+    const { id, other } = await twoWindows(page);
+    const untouched = { hidden: other, closed: await LogoutPage.otherWindow(run, page) };
+    for (const each of Object.values(untouched)) {
+      await run.openDashboardQuote(each, id);
+      await settled(each);
+    }
+    const logout = new LogoutPage(page);
+    const pressed = await signOutIn(page, logout);
+    const kept = { atOnce: await left(logout) };
+    for (const [way, each] of Object.entries(untouched)) {
+      await leave[way](each);
+      kept[way] = await left(logout);
+    }
+    return { ok: pressed.signedOut && Object.values(kept).every((names) => !names.length), detail: { id, pressed, kept } };
+  });
 
   // A new quote no server holds yet is unsaved work: its window still keeps it.
   await testCase("aNewQuoteNotSavedYetIsStillKept", async (page) => {
