@@ -4,7 +4,8 @@
 //   the Output its source's own Confirm gives.
 // basis: a copy made at Quote Basis shows each line in the group its source does, until a decision or a Confirm changes it,
 //   whatever the ids the AI gave its lines.
-// deleted: so does a copy of a quote whose row was deleted in Output, at Output, at Quote Basis and after its Confirm.
+// deleted: so does a copy of a quote whose row was deleted in Output, at Output, at Quote Basis and after its Confirm, also
+//   of a row staff had typed a price or another unit in, deleted after the copy was made.
 // emptied: with every row deleted in Output, Confirm says that nothing is left; a line ticked back in or given another size
 //   brings back its own row only, through to the Excel. After an Excel that failed, the next Confirm saves the quote.
 // deletedAgain: a deletion counts from when it is made: on a reopened quote whose Quote Basis changed, also when no row is
@@ -24,7 +25,8 @@
 //   on a quote, on its copy and once that copy is confirmed; so is a line staff
 //   picked a possible match for, and a line turned into another item or unit asks for its price.
 // putBack: Reset Draft on Output gives a row whose price had ended its price again, for good: a new browser and the Excel
-//   have it. Without an answer the row asks for its price. Nothing is asked when no row lost its price.
+//   have it. Without an answer the row asks for its price. Nothing is asked when no row lost its price. A copy not
+//   confirmed yet has every catalogue price again too, through to its Excel.
 // many: a copy of a quote with more catalogue lines than one request may price shows them all in their source's group and
 //   has them all priced.
 // With Load and without. Synthetic data, mocked AI reply, loopback only, no paid AI.
@@ -234,14 +236,24 @@ async function basis() {
 async function deleted() {
   const { page, sourceId } = await build(PRICED_LINES);
   await toOutput(page);
+  await typeInOutput(page, "cabinet", "unit_price_override", "88");
+  await typeInOutput(page, "spotlight", "unit", "sets");
   await deleteRow(page, "chair");
   await idle(page);
   const finished = await basisGroups(page);
   assert(finished.chair === "Matched", "the line of a row deleted in Output is not under Matched", finished);
   const copyOfFinished = await onQuote(await duplicate(page, sourceId));
   same(await basisGroups(copyOfFinished), finished, "a copy of a finished quote shows the line of a deleted row in another group than its source");
-  await copyOfFinished.context().close();
   await run.openDashboardQuote(page, sourceId);
+  const since = [];
+  for (const one of [page, copyOfFinished]) {
+    await run.openPanel(one, "output");
+    for (const id of ["cabinet", "spotlight"]) await deleteRow(one, id);
+    await idle(one);
+    since.push(await basisGroups(one));
+  }
+  same(since[1], since[0], "the line of a row with a typed price or unit, deleted on a copy, is in another group than on the quote");
+  await copyOfFinished.context().close();
   await tagAll(page, ["table"], "Exclude");
   const shown = await groups(page);
   const copyId = await duplicate(page, sourceId);
@@ -752,6 +764,19 @@ async function putBack() {
   await run.openPanel(last, "output");
   await resetDraft(last, "Output");
   same([await outputOf(last), await says(last)], [first, []], "Reset Draft does not give the price after a page was refreshed before the answer");
+  // A copy nobody confirmed yet: the rows it goes back to are its source's, whose prices are not its own.
+  const own = await basisGroups(last);
+  const copy = await onQuote(await duplicate(last, sourceId));
+  await run.openPanel(copy, "output");
+  const opened = await outputOf(copy);
+  assert(["carpet", "chair", "table", "cabinet", "spotlight"].every((id) => opened[id][1] === "catalog" && opened[id][2] > 0), "the copy does not open with its catalogue prices", opened);
+  await typeInOutput(copy, "chair", "unit", "sets");
+  await resetDraft(copy, "Output");
+  same([await outputOf(copy), await says(copy)], [opened, []], "Reset Draft on a copy does not give every catalogue row its price again");
+  same(await basisGroups(copy), own, "Reset Draft on a copy moves a line to another group than its source's");
+  await run.openPanel(copy, "output");
+  const copied = await workbookText(copy, "copy-put-back.xlsx");
+  assert(["cafe chair", "round table", "storage cabinet"].every((name) => copied.some(([words]) => words.includes(name))), "the copy's Excel misses a row", copied);
   result.putBack = { asked };
 }
 

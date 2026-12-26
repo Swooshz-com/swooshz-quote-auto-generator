@@ -34,9 +34,39 @@ const given = {
   currentGenerationContext: "() => ({ session_id: state.quoteSessionId, run_id: '' })",
   elements: "{}",
   refusedQuoteSave: "{ hold() {} }",
+  commitActiveOutputEditor: "() => 'none'",
+  appIsBusy: "() => false",
+  markOutputRowsDirty: "() => {}",
+  outputRowsValid: "() => ({ errors: [] })",
+  renderPricingMatches: "() => {}",
+  renderMatchSummary: "() => {}",
+  renderOutputValidationMessages: "() => {}",
+  setResultStatus: "() => {}",
+  syncControlStates: "() => {}",
+  keepQuoteChange: "() => {}",
+  invalidateBasisChatAuthority: "() => {}",
+  setDownloadFiles: "() => {}",
+  clearPricingReviewMessages: "() => {}",
+  setWorkflowStage: "() => {}",
+  updateQuoteBasisCard: "() => {}",
+  quoteCommercialReviewRequired: "() => false",
+  updateBasisLines: "() => {}",
+  // The server's answer to a request for prices: each line asked for has its own item's price (input.reference), unless the
+  // server refuses it (429) or no answer comes.
+  refreshLineItemsFromServer: `async ({ copiedPrices }) => {
+    if (serverSays === "refused") return { ok: false, status: 429, data: { status: "failed" } };
+    if (serverSays === "lost") return { ok: false, status: 0, data: { status: "failed", fetch_failed: true } };
+    state.lineItems = state.lineItems.map((row) => {
+      if (!copiedPrices(row)) return row;
+      const reference = currentPricingReference(), catalogItem = pricingReferenceCatalogItem(reference, includedBasisLines().get(row.source_basis_line_id).pricing_keyword);
+      const next = { ...row, pricing_keyword: catalogItem.id, price_mode: "Priced" };
+      return { ...next, pricing_authority: buildPricingAuthority("catalog", next, { price: catalogItem.catalog_unit_price, reference, catalogItem }) };
+    });
+    return { ok: true, data: { status: "normalized" } };
+  }`,
 };
 Object.entries(given).forEach(([name, body]) => vm.runInContext(`var ${name} = ${body};`, page));
-vm.runInContext("var state = {}, dialogs = [], DEFAULT_TAX_RATE = 0.09;", page);
+vm.runInContext("var state = { outputRows: [], lineItems: [] }, basisPricingIndex = null, browserRecoveryEpoch = 1, quoteSessionDraftSavePromise = null, serverSays = 'given', dialogs = [], DEFAULT_TAX_RATE = 0.09;", page);
 const loaded = new Set([...Object.keys(given), "DEFAULT_TAX_RATE"]);
 function load(name) {
   const body = functions.get(name) || constants.get(name) || classes.get(name);
@@ -46,7 +76,8 @@ function load(name) {
   vm.runInContext(body, page);
 }
 ["HeldOutput", "outputRowsToLineItems", "normalizeLineItem", "revisedQuoteRowForApply", "copiedCatalogueMatches", "QuoteSaveConflict", "buildLineItemNormalizePayload", "captureOriginalAnalysisSnapshot",
-  "settlePricingSelection", "resetPricesNotGiven", "transitionGenerationContext"].forEach(load);
+  "settlePricingSelection", "resetPricesNotGiven", "transitionGenerationContext", "basisGroupsAsShown", "copiedAnalysis", "copiedQuotePricingRow", "forgetConfirmedCopiedMatches",
+  "resetOutputDraft", "resetQuoteBasisToOriginal", "effectiveOutputUnitPrice", "applyBasisTag"].forEach(load);
 vm.runInContext(`
   const say = (row) => ({ id: row.source_basis_line_id, quantity: row.quantity, unit: row.unit, price: row.pricing_authority?.variant || "", words: row.description });
   // The quote as it is when Confirm is pressed: Output held these rows, staff deleted some, then changed a line.
@@ -121,5 +152,61 @@ vm.runInContext(`
     result.biggest = JSON.parse(JSON.stringify(input.biggest)).map(biggest);
   }
   result.revised = (input.revisions || []).map((revision) => revise({ copied: result.notes[0], ...revision }));
+  const open = (draft) => Object.assign(state, { heldOutput: null, knownDetailsSize: null, outputRows: [], lineItems: [], ...JSON.parse(JSON.stringify(draft)) });
+  const copyOf = (draft) => ({ ...draft, ...Object.fromEntries(["lineItems", "outputRows", "originalOutputRows"].map((name) => [name,
+    (draft[name] || []).map((row) => copiedQuotePricingRow(row, normalizeOutputRow))])), originalAnalysisSnapshot: copiedAnalysis(draft.originalAnalysisSnapshot, draft) });
+  // What staff do, one step after the other, on the quote and on its copy.
+  const steps = {
+    delete: (id) => ["lineItems", "outputRows"].forEach((name) => { state[name] = state[name].filter((row) => row.source_basis_line_id !== id); }),
+    unit: ([id, unit]) => ["lineItems", "outputRows"].forEach((name) => { state[name] = state[name].map((row) => (row.source_basis_line_id !== id ? row
+      : { ...row, unit, pricing_authority: { ...row.pricing_authority, variant: "historical" } })); }),
+    exclude: (id) => {
+      state.quoteBasisSections[0].lines.find((line) => line.id === id).tag = "Exclude";
+      state.basisConfirmed = false;
+    },
+    tag: ([id, tag]) => applyBasisTag("floors", tag, state.quoteBasisSections[0].lines.findIndex((line) => line.id === id)),
+    reword: ([id, text]) => { state.quoteBasisSections[0].lines.find((line) => line.id === id).text = text; },
+    // Confirm's answer: these rows, for the lines as they are.
+    confirm: (rows) => {
+      Object.assign(state, JSON.parse(JSON.stringify({ outputRows: rows, originalOutputRows: rows, lineItems: rows })), { basisConfirmed: true });
+      forgetConfirmedCopiedMatches();
+    },
+    resetOutput: async (answer = "given") => {
+      serverSays = answer;
+      await resetOutputDraft();
+      serverSays = "given";
+    },
+    resetBasis: () => resetQuoteBasisToOriginal(),
+  };
+  // The Quote Basis group of each line after the steps, on a quote and on its copy.
+  result.copies = (async () => {
+    const found = [];
+    for (const { draft, does = [], times = 1 } of input.copies || []) {
+      const both = [];
+      for (const copied of [false, true]) {
+        open(copied ? Array.from({ length: times }).reduce(copyOf, draft) : draft);
+        if (copied && draft.basisConfirmed) {
+          // The server prices the copy of a confirmed quote for itself before staff see it (priceDuplicatedOutput).
+          Object.assign(state, JSON.parse(JSON.stringify({ outputRows: draft.outputRows, lineItems: draft.lineItems })));
+          forgetConfirmedCopiedMatches();
+        }
+        for (const [step, given] of does) await steps[step](given);
+        both.push(Object.fromEntries(basisGroupsAsShown(state.quoteBasisSections).flatMap(({ group, sections }) => sections.flatMap((section) => section.reviewLineEntries.map(({ line }) => [line.id, group])))));
+      }
+      found.push(both);
+    }
+    return found;
+  })();
+  // The rows Reset Draft on Output leaves.
+  result.resets = result.copies.then(async () => {
+    const found = [];
+    for (const { draft, copied, answers = ["given"] } of input.resets || []) {
+      open(copied ? copyOf(draft) : draft);
+      state.outputRows = draft.outputRows.map(normalizeOutputRow);
+      for (const answer of answers) await steps.resetOutput(answer);
+      found.push(state.outputRows.map((row) => [row.source_basis_line_id, row.pricing_authority?.variant, row.pricing_keyword, row.catalog_description, effectiveOutputUnitPrice(row)]));
+    }
+    return found;
+  });
 `, page);
-process.stdout.write(JSON.stringify(page.result));
+Promise.all([page.result.copies, page.result.resets]).then(([copies, resets]) => process.stdout.write(JSON.stringify({ ...page.result, copies, resets })));

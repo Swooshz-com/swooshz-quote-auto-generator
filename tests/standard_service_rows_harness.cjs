@@ -65,6 +65,8 @@ const view = () => ({
     source_basis_line_id: item.source_basis_line_id, description: item.description, quantity: item.quantity, unit: item.unit,
     price_mode: item.price_mode, variant: item.pricing_authority?.variant || null, price: item.pricing_authority?.price ?? null,
   })),
+  // Whether each row holds a price that counts in the quote's currency.
+  counts: Object.fromEntries(state.lineItems.map((item) => [item.source_basis_line_id, Boolean(normalizeOutputPricingAuthority(item.pricing_authority, item))])),
   // What the priced rows add up to (price x quantity), so a dropped priced row shows as a lower total.
   priced_total: state.lineItems.reduce((sum, item) => sum + (Number(item.pricing_authority?.price) || 0) * (Number(item.quantity) || 0), 0),
   basis_agrees: JSON.stringify(state.quoteBasis) === JSON.stringify({ ...state.quoteBasis, ...quoteBasisFromSections(state.quoteBasisSections) }),
@@ -149,14 +151,14 @@ const reopen = async (saved, viewOnly = false) => {
   }, { forceQuoteView: true, viewOnly });
   if (restored !== true) throw new Error("the saved draft was not restored");
 };
-// An edit typed into an Output cell, committed by the page's own editor code. Output starts from the priced rows.
-const editOutput = ({ id, field, value }) => {
+// An edit typed into an Output cell (denomination "quote": the cell for the quote's own currency), committed by the page's own editor code. Output starts from the priced rows.
+const editOutput = ({ id, field, value, denomination }) => {
   if (!state.outputRows.length) state.outputRows = state.lineItems.map(normalizeOutputRow);
   const index = state.outputRows.findIndex((row) => row.source_basis_line_id === id);
   const editor = { dataset: { outputEditorField: field, outputRow: String(index) }, value, isConnected: true,
     setAttribute: () => {}, setCustomValidity: () => {}, closest: () => null };
   activeOutputEditor = { editor, row: state.outputRows[index], revision: state.outputRevision,
-    denomination: outputPriceDenomination(state.outputRows[index]), staged: false };
+    denomination: denomination || outputPriceDenomination(state.outputRows[index]), staged: false };
   if (commitOutputEditor(editor) !== "committed") throw new Error("the Output edit was not committed");
 };
 // Output as staff read it: the rows as the page saves and sends them, what each Amount cell shows, the status, and
@@ -188,6 +190,12 @@ for (const step of input.steps) {
   if (step.tag) setTag(step.tag.id, step.tag.tag);
   if (step.reset) resetQuoteBasisToOriginal();
   if (step.restore !== undefined) state.standardServiceRows = normalizeStandardServiceDecisions(step.restore);
+  if (step.confirmed) { // Output after a Confirm: the rows staff type in are the quote's own, without a row for an X'd line.
+    const left = new Set(state.quoteBasisSections.flatMap((section) => section.lines.filter((line) => line.tag === "Exclude").map((line) => line.id)));
+    state.outputRows = state.lineItems.filter((item) => !left.has(item.source_basis_line_id)).map(normalizeOutputRow);
+    Object.assign(state, { originalOutputRows: snapshotOutputRows(state.outputRows), basisConfirmed: true });
+  }
+  if (step.currency) committedOutputCurrency = step.currency; // the quote's own, as Customer sets it
   if (step.edit) editOutput(step.edit);
   if (step.included !== undefined) applyOutputIncludedAction({ dataset: { outputRow: String(step.included) } });
   const errorsAfterStep = [...state.outputErrors];
