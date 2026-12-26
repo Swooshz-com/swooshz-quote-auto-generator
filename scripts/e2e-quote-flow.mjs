@@ -662,7 +662,7 @@ const scenarios = {
   // in to again and left with nothing changed: the server keeps all of it. What staff then change is saved, and Output names
   // Confirm for the price it lacks (#250).
   "changed-reference-left-alone": {
-    seconds: 44, // 32 at the slowest of its first three CI runs, and about 10 for the refused Re-Analyses added since
+    seconds: 44, // 39 in its first CI run with the refused Re-Analyses, with room for a slow one
     draft: mixedDraft,
     async steps(flow) {
       const { page, run } = flow;
