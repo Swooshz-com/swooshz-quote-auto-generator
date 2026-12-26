@@ -14,7 +14,7 @@ excluded from its view layer stay excluded, and objects or collections switched 
 even when they show in the viewport (and the other way round). The same holds inside placed copies of a
 collection, and for modifiers and other settings that a file keeps twice, once for working in it and once for
 rendering: those for rendering count. Loose points, loose edges and lines without thickness are not drawn, so they
-are not measured.
+are not measured; nor is what is hidden from the camera.
 Drawn is the one list of all this, taken from what Blender itself lists when it draws; the .glb is written from
 that list and nothing else, and the note parts_missing says when something drawn is not in it, or may have another
 size.
@@ -113,7 +113,7 @@ def load(kind, path):
         scale = float(units.scale_length)
         known = units.system in UNIT_SYSTEMS and math.isfinite(scale) and 1e-4 <= scale <= 1e4
         missing_outside_files(notes)
-        if moves_what_is_kept_twice():
+        if moves_what_is_kept_twice() or asks_for_a_camera():
             notes.add("parts_missing")
         return scene, bpy.context.view_layer, (scale if known else None), notes
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -166,6 +166,14 @@ def moves_what_is_kept_twice():
             if thing.animation_data:
                 curves.extend(thing.animation_data.drivers)
     return any(curve.data_path.rpartition(".")[2] in KEPT_TWICE for curve in curves)
+
+
+def asks_for_a_camera():
+    """Whether Geometry Nodes ask for the scene's camera, which is not there while measuring and another one in each
+    picture, or for the view of a camera, which goes by the shape of the picture."""
+    return any(node.bl_idname in {"GeometryNodeInputActiveCamera", "GeometryNodeCameraInfo"} and not node.mute
+               and any(socket.is_linked for socket in node.outputs)
+               for tree in bpy.data.node_groups if tree.bl_idname == "GeometryNodeTree" for node in tree.nodes)
 
 
 def clean_scene(source, view_layer):
@@ -338,9 +346,10 @@ class Drawn:
         self.triangles = 0
         self.boxes = {}  # object name: the box of what it draws, the copies it places included
         self.nodes = []  # what the .glb holds, in Blender's order
-        # Something drawn has no faces to export (hair, points, smoke), was a copy too many, or may not be counted with
-        # the part it belongs to.
-        self.missing = any(map(may_stand_unlisted, bpy.data.objects))
+        # Something drawn has no faces to export (hair, points, smoke), was a copy too many, may not be counted with the
+        # part it belongs to, or is another size in the pictures.
+        self.missing = any(may_stand_unlisted(obj) or stands_on_some_particles(obj) for obj in bpy.data.objects)
+        moving = {material for material in bpy.data.materials if moves_the_surface(material)}
         self._path = []  # what is being listed: one of the scene's own objects, then what in it places the next ones
         self._most = 4 * MAX_NODES  # so many nodes are kept while Blender lists: export_glb cuts them to the limit
         depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -349,11 +358,15 @@ class Drawn:
         for instance in depsgraph.object_instances:
             obj = instance.object
             drawn = obj.original
-            owner = (instance.parent if instance.is_instance and instance.parent else obj).original
+            source = instance.parent if instance.is_instance and instance.parent else obj
+            owner = source.original
             if owner.type != "META" and owner.parent and owner.parent.instance_type in {"VERTS", "FACES"}:
                 continue  # it and what it places render only as its parent's copies; the viewport alone shows them here
             number = tuple(n for n in instance.persistent_id if n != NO_NUMBER) if instance.is_instance else ()
             node = self._listed(drawn, owner, number, instance)
+            if not (obj.visible_camera and source.visible_camera):  # as a render has it: no picture shows it
+                node.out = True
+                continue
             if instance.show_particles and draws_unlisted(drawn):
                 self.missing = node.drawn = True
             if not instance.show_self or obj.type not in DRAWN_AS_LISTED:
@@ -364,6 +377,8 @@ class Drawn:
             if not corners[shape]:
                 continue
             node.drawn = True
+            if moving and any(slot.material and slot.material.original in moving for slot in obj.material_slots):
+                self.missing = True
             place = instance.matrix_world.copy()
             placed = [place @ corner for corner in corners[shape]]
             box = (tuple(min(c[i] for c in placed) for i in range(3)),
@@ -382,7 +397,7 @@ class Drawn:
             node.mesh, node.places = meshes[shape], standing(place)
         for node in self.nodes:  # a copy of a collection that is empty or switched off, or what has no shape at all
             if not node.mesh and not node.holds:
-                node.out = node.thing.instance_type == "COLLECTION" or (
+                node.out = node.out or node.thing.instance_type == "COLLECTION" or (
                     node.placer is not None and node.thing == node.placer.thing)
         self._hang()
 
@@ -502,6 +517,24 @@ def draws_unlisted(obj):
     return any(settings.type == "HAIR" and settings.render_type == "PATH"
                or settings.render_type in {"OBJECT", "COLLECTION"} and settings.display_percentage < 100
                for settings in systems)
+
+
+def stands_on_some_particles(obj):
+    """Whether the object stands on another's particles of which only some show while working, and all when it renders:
+    those that stand still or are baked."""
+    if obj.hide_render:
+        return False
+    systems = [modifier.particle_system for modifier in obj.modifiers
+               if modifier.type == "PARTICLE_INSTANCE" and modifier.show_render]
+    return any(system.settings.display_percentage < 100
+               and (system.settings.physics_type in {"NO", "KEYED"} or system.point_cache.is_baked)
+               for system in systems if system)
+
+
+def moves_the_surface(material):
+    """Whether the material really moves the surface it is on, which only a render does."""
+    output = material.node_tree and material.node_tree.get_output_node("CYCLES")
+    return bool(output) and material.displacement_method != "BUMP" and output.inputs["Displacement"].is_linked
 
 
 def draws_nothing(obj):

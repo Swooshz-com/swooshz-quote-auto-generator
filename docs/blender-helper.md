@@ -37,6 +37,7 @@ shown, and so are instances of a collection that is itself excluded (a common wa
 Inside such a placed copy the same holds: parts and collections switched off for rendering stay out, a placed copy
 of a switched-off collection stays out whole, and a shown part stays in when its parent is switched off or is not in
 the placed collection. Loose points, loose edges and lines without thickness are not drawn, so they are not measured.
+Nor is a thing hidden from the camera only (Ray Visibility, Camera), or what it places: no picture shows it.
 
 Some settings are in a file twice, once for working in it and once for rendering: whether a modifier is on, how fine
 Subdivision is, how many steps a Screw takes, how smooth a curve or metaball is, how many particles show. The sizes and
@@ -61,13 +62,18 @@ parent that bends it (an armature or lattice). A child that shows only
 as copies on corners or faces is not there a second time as itself; that child's own child is, because Blender draws it.
 A shape that leans (a turned part of a stretched one) takes two nodes, one inside the other. Lights, cameras and copies
 of a collection that draws nothing are left out by name too; what hangs from one moves up to the next thing above it. So
-is a shape of which nothing is left when it renders and that holds nothing: no picture shows it.
+is a shape of which nothing is left when it renders, and one that only holds or places such shapes: no picture shows it.
 
 Not in the `.glb`: hair, point clouds, volumes and particle strands, which have no faces, and copies past what the app
 reads of a `.glb`: 20,000 nodes and 4 MiB of scene description (`MAX_NODES` and `MAX_DESCRIPTION`, the same as the app's
 own limits). Copies are cut from the end of the biggest crowd first, so grass over a floor goes before any part of a
 placed counter, and the scene's own objects are never cut. All of it still shows in the pictures and counts in the
-measurements, and the answer is noted `parts_missing`.
+measurements, and the answer is noted `parts_missing`. What is not in the `.glb` anyway does not count towards the limit.
+
+Three things can be another size in the pictures than while measuring, so a file with one has the same note: a material
+that really moves the surface (Displacement, not Bump Only) on something drawn; an object that stands on another's
+particles (Particle Instance) of which only some show while working, when they stand still or are baked; and Geometry Nodes
+that ask for the active camera, which is another one for each picture, or for a camera's view (Camera Info).
 
 Three rare constructions have the same note, because Blender does not say which shapes belong together and a part may be
 measured without some of its own: an object that does not show itself (Show Instancer off) and stands on another object's

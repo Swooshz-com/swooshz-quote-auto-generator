@@ -770,6 +770,7 @@ class FileObject:
         self.modifiers, self.shape_keys, self.loop_triangles, self.asked = [], None, [0], 0
         self.library, self.parent_type, self.hide_render, self.show_instancer_for_render = None, "OBJECT", False, True
         self.hide_viewport, self.show_instancer_for_viewport = False, True
+        self.visible_camera, self.material_slots = True, []
 
     @property
     def parent(self):
@@ -780,6 +781,19 @@ class FileObject:
 
     def as_pointer(self):
         return id(self)
+
+
+def painted(method="DISPLACEMENT", linked=True, output=True):
+    """A material that moves the surface it is on, or one that lacks something for that."""
+    end = types.SimpleNamespace(inputs={"Displacement": types.SimpleNamespace(is_linked=linked)})
+    material = PlainMaterial()
+    material.displacement_method, material.original = method, material
+    material.node_tree = types.SimpleNamespace(get_output_node=lambda target: end if output and target == "CYCLES" else None)
+    return material
+
+
+class PlainMaterial:
+    """Unlike a SimpleNamespace, it can be in a set, as Blender's own can."""
 
 
 def worked_out(thing):
@@ -809,9 +823,9 @@ class Along:
 class DrawnTests(unittest.TestCase):
     """What convert.py makes of the list Blender draws, for files too odd or too large to build a fixture of."""
 
-    def drawn(self, *instances, most=20_000, unlisted=()):
+    def drawn(self, *instances, most=20_000, unlisted=(), materials=()):
         """Drawn from (object, metres along x[, what places it, copy number]); all are 1 m cubes. The file also holds
-        the unlisted objects."""
+        the unlisted objects and the materials."""
         self.convert, unused = load_convert(), 2 ** 31 - 1
         self.convert.face_corners = lambda mesh: [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)] if mesh.loop_triangles else []
         self.convert.standing = lambda place: (place,)
@@ -824,7 +838,7 @@ class DrawnTests(unittest.TestCase):
         self.convert.bpy.context = types.SimpleNamespace(
             evaluated_depsgraph_get=lambda: types.SimpleNamespace(object_instances=listed))
         self.convert.bpy.data = types.SimpleNamespace(
-            objects=[*dict.fromkeys(thing.original for thing, *_ in instances), *unlisted],
+            objects=[*dict.fromkeys(thing.original for thing, *_ in instances), *unlisted], materials=materials,
             meshes=types.SimpleNamespace(new_from_object=lambda obj: f"mesh of {obj.name}"))
         return self.convert.Drawn()
 
@@ -944,6 +958,51 @@ class DrawnTests(unittest.TestCase):
                 fountain.modifiers = [types.SimpleNamespace(type="PARTICLE_SYSTEM", show_render=renders,
                                                             particle_system=types.SimpleNamespace(settings=settings))]
                 self.assertEqual(self.drawn((fountain, 0)).missing, noted)
+
+    def test_an_object_on_particles_of_which_only_some_are_measured_is_noted(self):
+        # A render shows all particles that stand still or are baked, and of the others as many as while working.
+        for noted, changes in (
+                (True, {}), (True, {"physics": "KEYED"}), (True, {"physics": "NEWTON", "baked": True}),
+                (False, {"physics": "NEWTON"}), (False, {"shown": 100}), (False, {"renders": False}),
+                (False, {"system": False}), (False, {"kind": "PARTICLE_SYSTEM", "renders": False}), (False, {"hidden": True})):
+            with self.subTest(changes):
+                case = {"kind": "PARTICLE_INSTANCE", "physics": "NO", "baked": False, "shown": 50, "renders": True,
+                        "system": True, "hidden": False, **changes}
+                system = types.SimpleNamespace(
+                    settings=types.SimpleNamespace(type="EMITTER", render_type="NONE", physics_type=case["physics"],
+                                                   display_percentage=case["shown"]),
+                    point_cache=types.SimpleNamespace(is_baked=case["baked"]))
+                part = FileObject("part")
+                part.hide_render = case["hidden"]
+                part.modifiers = [types.SimpleNamespace(type="ARRAY"), types.SimpleNamespace(
+                    type=case["kind"], show_render=case["renders"], particle_system=system if case["system"] else None)]
+                self.assertEqual(self.drawn((FileObject("floor"), 0), unlisted=[part]).missing, noted)
+
+    def test_a_material_that_moves_the_surface_is_noted_where_it_is_drawn(self):
+        for noted, material in ((True, painted()), (True, painted("BOTH")), (False, painted("BUMP")),
+                                (False, painted(linked=False)), (False, painted(output=False))):
+            with self.subTest(method=material.displacement_method, noted=noted):
+                wall = FileObject("wall")
+                wall.material_slots = [types.SimpleNamespace(material=None), types.SimpleNamespace(material=material)]
+                self.assertEqual(self.drawn((wall, 0), materials=[material]).missing, noted)
+        wall.material_slots, unused, plain = [types.SimpleNamespace(material=painted("BUMP"))], painted(), PlainMaterial()
+        plain.node_tree = None
+        self.assertFalse(self.drawn((wall, 0), materials=[unused, plain]).missing)  # nothing drawn has it
+
+    def test_what_no_camera_sees_is_out_with_what_it_places(self):
+        # Of a copy, Blender's renderer asks the thing and the scene's own object that places it.
+        card, tag, copy, chair = FileObject("card"), FileObject("tag"), placed_collection("copy"), placed_collection("chair")
+        tag.above, frame, brush = card, FileObject("frame"), FileObject("brush")
+        strands = types.SimpleNamespace(type="HAIR", render_type="PATH", display_percentage=100)
+        brush.modifiers = [types.SimpleNamespace(type="PARTICLE_SYSTEM", show_render=True,
+                                                 particle_system=types.SimpleNamespace(settings=strands))]
+        for thing in (card, copy, frame, brush):
+            thing.visible_camera = False
+        drawn = self.drawn((card, 50), (tag, 1), (copy, 0), (FileObject("bulb"), 60, copy, (0,)), (chair, 0),
+                           (frame, 70, chair, (0,)), (FileObject("seat"), 2, chair, (1,)), (brush, 80))
+        self.assertEqual(self.tree(drawn), [("chair", None), ("seat", "chair"), ("tag", None)])
+        self.assertEqual((drawn.box[1][0], set(drawn.boxes), drawn.missing), (2.5, {"tag", "chair"}, False))
+        self.assertIsNone(self.drawn((card, 0)).box)
 
     def test_a_thing_without_a_face_is_out_unless_something_belongs_to_it(self):
         # Its modifiers leave nothing of it when it renders: the app would list a part that no picture shows.
@@ -1258,11 +1317,22 @@ class OpenedFileTests(unittest.TestCase):
             with self.subTest("a key frame", path=path):
                 self.assertEqual(opened(actions=[keyed(path)])[1], {"parts_missing"} if path in rendering else set())
         still, turned, switched = (types.SimpleNamespace(mode="OBJECT", animation_data=path and types.SimpleNamespace(
-            drivers=[types.SimpleNamespace(data_path=path)])) for path in (None, "location", "hide_render"))
+            drivers=[types.SimpleNamespace(data_path=path)]), bl_idname="") for path in (None, "location", "hide_render"))
         for kind in ("objects", "particles", "curves", "metaballs", "node_groups"):
             with self.subTest("a driver", kind=kind):
                 self.assertEqual(opened(**{kind: [still, turned, switched]})[1], {"parts_missing"})
         self.assertEqual(opened(objects=[still, turned])[1], set())
+
+    def test_nodes_that_ask_for_a_camera_are_noted(self):
+        # None is there while measuring, and each picture has its own. The compositor, which can ask too, is left out.
+        def tree(name="GeometryNodeInputActiveCamera", mute=False, linked=True, kind="GeometryNodeTree"):
+            node = types.SimpleNamespace(bl_idname=name, mute=mute, outputs=[types.SimpleNamespace(is_linked=linked)])
+            return types.SimpleNamespace(bl_idname=kind, nodes=[node], animation_data=None)
+        for noted, asks in ((True, {}), (True, {"name": "GeometryNodeCameraInfo"}), (False, {"name": "GeometryNodeMeshCube"}),
+                            (False, {"mute": True}), (False, {"linked": False}), (False, {"kind": "CompositorNodeTree"})):
+            with self.subTest(asks):
+                self.assertEqual(opened(node_groups=[tree("GeometryNodeMeshCube"), tree(**asks)])[1],
+                                 {"parts_missing"} if noted else set())
 
 
 class FactsCapTests(unittest.TestCase):
