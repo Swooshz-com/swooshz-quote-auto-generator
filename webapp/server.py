@@ -6316,11 +6316,14 @@ def separate_booth_profile_lines(parsed: Any, payload: Any = None) -> Any:
             text, *row_texts = (prefix["text"] if (prefix := leading_quantity_prefix(words)) else words for words in (
                 line.get("text") or line.get("line") or line.get("description"), *(row.get("description") for row in rows)))
             # The AI may name the item on the line's row only: "Floor area 36 sqm" with the row "Raised floor with vinyl".
-            if any(clean_text(entry.get("pricing_keyword")) for entry in (line, *rows)) or not marked and (
-                    not names_only_the_booth(text) or any(map(names_more_than_the_booth, row_texts))
-                    or not is_the_booth_s_own_size(text, raw_draft_line_sizes(line, rows), booth_areas)):
-                if is_informational_dimension_text(text):
-                    line["booth_profile"] = False  # No later step, nor the page, reads the booth in its words again.
+            sizes = raw_draft_line_sizes(line, rows)
+            is_a_thing = any(clean_text(entry.get("pricing_keyword")) for entry in (line, *rows)) or not marked and (
+                any(map(names_more_than_the_booth, row_texts)) or not is_the_booth_s_own_size(text, sizes, booth_areas))
+            if is_a_thing or not marked and not names_only_the_booth(text):
+                # No later step, nor the page, reads the booth in a thing's words again. Words the draft does not know are no
+                # reason alone: "Booth footprint 6m x 4m, two open sides" is read again once it has a size.
+                if (is_a_thing or sizes) and is_informational_dimension_text(text):
+                    line["booth_profile"] = False
                 continue
             for key in ("quantity", "unit", "quantity_estimated", "quantity_estimate"):
                 line.pop(key, None)
