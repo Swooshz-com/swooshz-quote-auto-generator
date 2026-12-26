@@ -48,7 +48,7 @@ It reads a guarded copy of live only: the production-branch guard's passing resu
 (scripts/rehearsal_database_url.py), and the branch must be the rehearsal map's data copy
 (rehearsal-copy-<run id>). The connection is read-only. URLs are never printed or stored.
 
-    node <toolkit>/repo/scripts/toolkit-env.cjs run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- \\
+    node <toolkit>/repo/scripts/toolkit-env.cjs run --names NEONDB_SWOOSHZ_API_KEY -- \\
       python scripts/measure_pricing_matches.py --guard-result <db-guard-copy.json> \\
         --database-url-env <NAME> --since 2026-11-26 --out <evidence path>.json
 

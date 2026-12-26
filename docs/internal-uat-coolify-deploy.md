@@ -65,15 +65,16 @@ create, test, delete, with no new decisions per run.
   could read as another host (a `#`, or an `@` after the host) and a run with
   `PGHOSTADDR`, `PGSERVICE`, `PGOPTIONS` or `PGSSLSNI` set. It prints the host
   and branch name only.
-  It asks Neon's API with the key `NEONDB_SWOOSHZ_SQAG_API_KEY` from the
+  It asks Neon's API with the key `NEONDB_SWOOSHZ_API_KEY` from the
   credential store; that key is scoped to the one project, so the guard reads
   the project by the map's `neon_project_id`. After it passes,
   `scripts/rehearsal_database_url.py` is the only way a rehearsal step uses a
   database URL, except that `scripts/copy_live_objects_to_rehearsal.py` and
   `scripts/count_undecided_confirmed_quotes.py` run the
   same guard, then use the copy branch's URL themselves. `set-service` writes a
-  rehearsal service's `SQAG_DATABASE_URL` through Coolify's API and `run-migrator` runs each migration step. Both run
-  the guard again on the exact URL they use and refuse one that is not on the
+  rehearsal service's `SQAG_DATABASE_URL` through Coolify's API, `set-rights`
+  gives a schema-only branch live's rights on the database itself, and
+  `run-migrator` runs each migration step. All three run the guard again on the exact URL they use and refuse one that is not on the
   guarded branch's endpoint. They, and the live object copy, refuse a guard
   result that Neon's API did not confirm (`neon_api: not_checked`, the key
   not set). Writing checks on
@@ -86,24 +87,28 @@ create, test, delete, with no new decisions per run.
   lists a change, the candidate's copies lack `main`'s later guard fixes.
   Then run these from a checkout of `main`, with the same full-path `$out`
   and the URLs held in the same session: the production-branch guard
-  (`scripts/neon_branch_guard.py`), `rehearsal_database_url.py set-service`,
+  (`scripts/neon_branch_guard.py`), `rehearsal_database_url.py set-service`
+  and `set-rights`,
   `rehearsal_database_url.py run-migrator --step check`,
   `scripts/copy_live_objects_to_rehearsal.py` and the past-quotes count in
   8.1. Run `run-migrator --step pre-apply`, `apply` and `post-apply` only
   from the candidate's own checkout, straight after the check from `main`,
   in the same shell with the same URLs: they apply the checkout's own
   migrations, and `main`'s may be newer than the candidate's, so the
-  rehearsal database would no longer match the candidate.
+  rehearsal database would no longer match the candidate. Those three steps run
+  the candidate's own guard, which may look for the Neon key under another name:
+  its `NEON_KEY_ENV` in `scripts/neon_branch_guard.py`. Hand the saved key over
+  under that name inside the one command, never in a file.
 
 ### One-time rehearsal setup
 
 Only these outlive a run. Everything else in the map is created and deleted
 by each run.
 
-1. Live's OpenRouter key in the laptop credential store under the name the map
-   lists. The owner chose to reuse it rather than keep a separate test key, so
-   rehearsal AI calls count against live's key. It sits on the rehearsal app
-   for one run only, and `--no-ai` keeps reruns free.
+1. Live's OpenRouter key in the laptop credential store: the saved key the
+   owner's OK for this release names. The owner chose to reuse it rather than
+   keep a separate test key, so rehearsal AI calls count against live's key. It
+   sits on the rehearsal app for one run only, and `--no-ai` keeps reruns free.
 2. The R2 bucket `sqag-rehearsal`, used by nothing else, and an R2 token with
    object read and write on that bucket only. The token and the account's R2
    S3 endpoint sit in the laptop credential store under the entry names the
@@ -193,6 +198,13 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      when neither the fix nor the commit live runs has `webapp/whats_new.json`
      anywhere in its Git history; keep that line as the record. Any other
      candidate without the file, or with a broken one, is refused.
+   - **Ask the owner once**, before any test app is made, for every answer this
+     release needs that can be given now: paid AI, the copy of live with its test
+     staff sign-in, live migrations and changes of live's settings. For paid AI,
+     list the checklist lines marked `$` with the app each runs on, count their
+     calls with the checks' own (steps 4 and 6, and `verify` on the copy), and ask
+     for that sum and a third more. Run those lines together, last on each app.
+     Only the picked quotes (8.1) and the UAT pass (8.2) are asked later.
    - The candidate leaves out nothing live has. A live fix may sit on its own
      branch, not in `main`'s history, so list live's commits that the
      candidate lacks. Live's commit is the one its pin names, on the first
@@ -262,7 +274,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      grants already match live; the database's own do not.
    - **Production-branch guard**, before the first write to the branch. Hold
      the branch's URL in this session only, never in a file or the chat. The
-     guard checks the branch with Neon's API when `NEONDB_SWOOSHZ_SQAG_API_KEY`
+     guard checks the branch with Neon's API when `NEONDB_SWOOSHZ_API_KEY`
      is set (through `toolkit env run`, under that credential-store name);
      without it, it checks the endpoint only and records
      `neon_api: not_checked`, which every writing step below refuses. Hold
@@ -278,7 +290,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      ```powershell
      $out = (Resolve-Path "_tmp\deploy-$short-out").Path
      $env:SQAG_GUARD_DATABASE_URL = <the rehearsal-<short> branch's URL>
-     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- python scripts\neon_branch_guard.py --database-url-env SQAG_GUARD_DATABASE_URL --result "$out\db-guard.json"
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_API_KEY -- python scripts\neon_branch_guard.py --database-url-env SQAG_GUARD_DATABASE_URL --result "$out\db-guard.json"
      Remove-Item Env:SQAG_GUARD_DATABASE_URL
      ```
 
@@ -286,45 +298,18 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `scripts/rehearsal_database_url.py` step on this branch. Run the guard
      again if the branch's URL changes.
    - Once the guard has passed, give this schema-only branch live's rights on
-     the database itself, or the post-apply check in step 5 fails. Run this as
-     `neondb_owner` on the app's database, on the rehearsal branch only. The
-     owner's standing OK (INT-SQAG-202612240024) covers exactly these
-     five on a release's own rehearsal branch and nothing wider:
+     the database itself, or the post-apply check in step 5 fails. The script
+     runs the guard again on the URL, sets the five rights the owner's standing
+     OK (INT-SQAG-202612240024) covers and no other, reads them back into its
+     record and exits 0 only when they are live's:
 
-     ```sql
-     DO $$
-     DECLARE
-       right_to_set text;
-     BEGIN
-       FOREACH right_to_set IN ARRAY ARRAY[
-         'REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC',
-         'REVOKE ALL ON DATABASE %I FROM neon_superuser',
-         'GRANT CONNECT ON DATABASE %I TO sqag_runtime',
-         'GRANT CONNECT ON DATABASE %I TO sqag_migrator',
-         'GRANT CONNECT ON DATABASE %I TO sqag_maintenance'
-       ] LOOP
-         EXECUTE format(right_to_set, current_database());
-       END LOOP;
-     END
-     $$;
+     ```powershell
+     $env:SQAG_REHEARSAL_OWNER_DATABASE_URL = <the rehearsal-<short> branch's neondb_owner URL>
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_API_KEY -- python scripts\rehearsal_database_url.py set-rights --guard-result "$out\db-guard.json" --database-url-env SQAG_REHEARSAL_OWNER_DATABASE_URL --result "$out\db-rights.json"
+     Remove-Item Env:SQAG_REHEARSAL_OWNER_DATABASE_URL
      ```
 
-     Read the rights back and record them. Require `CONNECT` alone for
-     `PUBLIC`, `sqag_runtime`, `sqag_migrator` and `sqag_maintenance`,
-     `CONNECT, CREATE, TEMPORARY` for `neondb_owner`, and no other row:
-
-     ```sql
-     SELECT CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE role.rolname END AS who,
-            string_agg(acl.privilege_type, ', ' ORDER BY acl.privilege_type) AS rights
-     FROM pg_database AS db
-     CROSS JOIN LATERAL aclexplode(db.datacl) AS acl
-     LEFT JOIN pg_roles AS role ON role.oid = acl.grantee
-     WHERE db.datname = current_database()
-     GROUP BY 1
-     ORDER BY 1;
-     ```
-
-     A branch with data (step 8) brings these rights with it: set none there.
+     A branch with data (step 8) brings these rights with it: the script refuses it.
    - Before the role password reset, check that the migrator URL you hold is
      the guarded branch's, with the guard only (`--step check`). Then reset
      the roles' passwords on the branch the result names: its `branch_id`,
@@ -338,9 +323,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
      ```powershell
      $env:SQAG_MIGRATOR_DATABASE_URL = <the branch's migrator URL>
-     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- python scripts\rehearsal_database_url.py run-migrator --guard-result "$out\db-guard.json" --step check --result "$out\migrator-check.json"
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_API_KEY -- python scripts\rehearsal_database_url.py run-migrator --guard-result "$out\db-guard.json" --step check --result "$out\migrator-check.json"
      # reset the roles' passwords on the result's branch_id, then hold the migrator URL with its new password
-     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- python scripts\rehearsal_database_url.py run-migrator --guard-result "$out\db-guard.json" --step pre-apply --result "$out\migrator-pre-apply.json"
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_API_KEY -- python scripts\rehearsal_database_url.py run-migrator --guard-result "$out\db-guard.json" --step pre-apply --result "$out\migrator-pre-apply.json"
      ```
 
      Each step exits 2 and runs nothing when a URL it holds is not on the
@@ -349,8 +334,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      same server and project as live and paste `deploy/rehearsal/compose.yaml`.
      Set each variable from the source the map gives it: shared settings from
      the `shared` values in `deploy/internal/release-settings.json`, generated
-     secrets, the credential-store entries the map names (the R2 token, the R2
-     endpoint and the AI key) and the run values. Set `REHEARSAL_IMAGE_ID` to
+     secrets, the credential-store entries the map names (the R2 token and
+     endpoint), the AI key (the saved key the owner's OK for this release names)
+     and the run values. Set `REHEARSAL_IMAGE_ID` to
      the image live runs now. **Retired names:** an image from before the
      one-route Re change (Re on `BASIS_LINE` only) needs every AI route set, or all its AI
      stops. While live runs such an image, also set `OPENROUTER_BASIS_ANSWER_MODEL` = `openai/gpt-5.4-nano`, `OPENROUTER_BASIS_ANSWER_REASONING_EFFORT` = `high` and `OPENROUTER_BASIS_ANSWER_PROVIDER_ONLY` = `["openai"]` on the
@@ -369,7 +355,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
      ```powershell
      $env:SQAG_REHEARSAL_RUNTIME_DATABASE_URL = <the branch's runtime URL, after the password reset>
-     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY,COOLIFY_SWOOSHZ_API_URL,COOLIFY_SWOOSHZ_API_TOKEN -- python scripts\rehearsal_database_url.py set-service --guard-result "$out\db-guard.json" --database-url-env SQAG_REHEARSAL_RUNTIME_DATABASE_URL --service-uuid <quote-rehearsal service uuid> --result "$out\db-url-set.json"
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_API_KEY,COOLIFY_SWOOSHZ_API_URL,COOLIFY_SWOOSHZ_API_TOKEN -- python scripts\rehearsal_database_url.py set-service --guard-result "$out\db-guard.json" --database-url-env SQAG_REHEARSAL_RUNTIME_DATABASE_URL --service-uuid <quote-rehearsal service uuid> --result "$out\db-url-set.json"
      Remove-Item Env:SQAG_REHEARSAL_RUNTIME_DATABASE_URL
      ```
    - Apply every compose or variable change, and every image swap, with
@@ -439,7 +425,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
    ```powershell
    foreach ($step in "pre-apply", "apply", "post-apply") {
-     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- python scripts\rehearsal_database_url.py run-migrator --guard-result "$out\db-guard.json" --step $step --result "$out\migrator-$step.json"
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_API_KEY -- python scripts\rehearsal_database_url.py run-migrator --guard-result "$out\db-guard.json" --step $step --result "$out\migrator-$step.json"
      if ($LASTEXITCODE -ne 0) { break }
    }
    ```
@@ -479,12 +465,23 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    switch forward to the candidate again and run it once more (result
    `reopen-forward.json`). Any failed check holds promotion.
 
+   **Then the feature run on this test app, before a copy of live exists:**
+   `scripts/live-feature-run.mjs` in full, with both sign-ins, as 8.2 runs it on
+   the copy and with an OK of its own for this host. This app has a staff sign-in
+   from the start (`rehearsal-staff@example.com` and the run's generated staff
+   password). A fault of the script or the app is mended and the run repeated
+   here. The hand lines that need nothing of live's data can start here too. Make
+   the copy only once this run has passed, so that it lives hours, not days.
+
 8. **Promote after the owner approves the tested image id.** Six parts, in
    order. Live changes only after the owner's UAT pass: in 8.3 (the switch),
    8.5 (a rollback) and 8.6 (the feature run's own items, or a rollback).
 
    **8.1 Pass A: the candidate on a copy of live data**, before anything on
-   live changes. Every write goes to the copy.
+   live changes. Every write goes to the copy. Only what needs live's data is done
+   there: Pass A, the database updates, old quotes and their files, quotes of other
+   staff, the signed-out pages, the lines marked "On the copy only" and one full
+   made-up quote for each sign-in, which the feature run makes (8.2).
    - Create the Neon branch `rehearsal-copy-<short>` of live's default branch
      with data, as the map's `neon-data-branch` says, and record the time.
      Before anything writes to it, run the production-branch guard (step 3)
@@ -511,7 +508,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      $out = (Resolve-Path "_tmp\deploy-$short-out").Path   # from the release's own folder, before moving
      Push-Location <a checkout of main>
      $env:SQAG_COUNT_DATABASE_URL = <the copy branch's runtime URL>
-     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- python scripts\count_undecided_confirmed_quotes.py --guard-result "$out\db-guard-copy.json" --database-url-env SQAG_COUNT_DATABASE_URL --app-js "$out\rehearsal-app.js" --out "$out\past-quotes-count.json"
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_API_KEY -- python scripts\count_undecided_confirmed_quotes.py --guard-result "$out\db-guard-copy.json" --database-url-env SQAG_COUNT_DATABASE_URL --app-js "$out\rehearsal-app.js" --out "$out\past-quotes-count.json"
      Remove-Item Env:SQAG_COUNT_DATABASE_URL
      Pop-Location
      ```
@@ -545,7 +542,10 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD` as the admin password and the
      map's `live_copy` run values: the workspace id, the owner's own sign-in
      email (twice) and `[]` for the identity bindings, or the one row the
-     owner supplies. Set its `SQAG_DATABASE_URL` only with `set-service` as in
+     owner supplies. Give it the test staff sign-in now, before the first
+     deploy, so that no check waits for it: a made-up email after the owner's in
+     the allowed emails (never in the admin ones), and a generated staff
+     password. Set its `SQAG_DATABASE_URL` only with `set-service` as in
      step 3, from the copy branch's runtime URL, with
      `--guard-result "$out\db-guard-copy.json"`, the copy service's uuid and
      `--result "$out\db-url-set-copy.json"`. Derive the proxy subnet as in
@@ -588,7 +588,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
      ```powershell
      $env:SQAG_LIVE_COPY_DATABASE_URL = <the copy branch's runtime URL>
-     $r2 = "NEONDB_SWOOSHZ_SQAG_API_KEY,SWOOSHZ_SQAG_LIVE_R2_READONLY_ENDPOINT_URL,SWOOSHZ_SQAG_LIVE_R2_READONLY_ACCESS_KEY_ID,SWOOSHZ_SQAG_LIVE_R2_READONLY_SECRET_ACCESS_KEY,SWOOSHZ_SQAG_REHEARSAL_R2_ENDPOINT_URL,SWOOSHZ_SQAG_REHEARSAL_R2_ACCESS_KEY_ID,SWOOSHZ_SQAG_REHEARSAL_R2_SECRET_ACCESS_KEY"
+     $r2 = "NEONDB_SWOOSHZ_API_KEY,SWOOSHZ_SQAG_LIVE_R2_READONLY_ENDPOINT_URL,SWOOSHZ_SQAG_LIVE_R2_READONLY_ACCESS_KEY_ID,SWOOSHZ_SQAG_LIVE_R2_READONLY_SECRET_ACCESS_KEY,SWOOSHZ_SQAG_REHEARSAL_R2_ENDPOINT_URL,SWOOSHZ_SQAG_REHEARSAL_R2_ACCESS_KEY_ID,SWOOSHZ_SQAG_REHEARSAL_R2_SECRET_ACCESS_KEY"
      node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names $r2 -- python scripts\copy_live_objects_to_rehearsal.py --targets "$out\walk-targets.json" --source-bucket <live bucket> --expect-dest-bucket sqag-rehearsal --mode plan --confirm-live-read --report "$out\copy-plan.json"
      node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names $r2 -- python scripts\copy_live_objects_to_rehearsal.py --targets "$out\walk-targets.json" --source-bucket <live bucket> --expect-dest-bucket sqag-rehearsal --mode copy --confirm-live-read --report "$out\copy.json"
      Remove-Item Env:SQAG_LIVE_COPY_DATABASE_URL
@@ -605,7 +605,11 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `walk-targets.json`'s `quote_ids`, so its files were copied; if one is
      not, list the copy ids again and copy again before the walk.
    - **Walk the copy (Pass A)** before anything writes to it, then run the
-     writing checks on it under the same ledger:
+     writing checks on it under the same ledger. Nothing else may start on the
+     copy until Pass A has passed: a picked quote that a check or a person
+     saves first can no longer be compared with live (8.4). If Pass A itself is
+     wrong and has to be mended, keep its result file and leave the picked
+     quotes alone until it has run again:
 
      ```powershell
      node scripts\rehearsal-check.mjs --profile live-readonly --base-url $copy --manifest deploy\rehearsal\live-cases.json --targets-out "$out\pass-a-targets.json" --download-files --click-budget --result "$out\pass-a.json" --asset-out "$out\copy-app.js" --db-guard $copyGuard
@@ -646,12 +650,16 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      (on a reopened quote that copy also holds the restore key, so it is
      about twice the draft) and a save the draft six times and the copy once,
      so a second copy fails. Those sizes have limits of their own: the draft at
-     most 1.75 times the quote as the server holds it (`saved_quote_bytes`),
-     the copy and the restore key that draft once each, the workspace view 4
-     KiB. A quote save must be sent within 1.5 s of the last click; only its
+     most the step's `draft_limit`, 1.75 times the quote as the server holds it
+     (`saved_quote_bytes`), the copy and the restore key that draft once each,
+     the workspace view 4 KiB. A quote save must be sent within 1.5 s of the last click; only its
      answer may be later. A click on a line already in that state is
      recorded in `clicks_with_nothing_to_change`; one that changes nothing
-     although a line was not in that state fails. Both quotes are probed even
+     although a line was not in that state fails. A failure that names the
+     number of writes, renders, rows or bytes is real on any computer. "sent a
+     quote save after the 1500 ms click window" on its own can be a busy
+     computer: run Pass A once more with nothing else running, and hold if it
+     comes back. Both quotes are probed even
      when the first fails, and a failed step keeps all its facts in its
      `detail` (sizes, budgets, lock, samples, every failure in `failures`);
      its `error` is cut. Pass A passes only if all three
@@ -668,16 +676,20 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    on live. Changes made during UAT stay on the copy and are deleted with it.
    - **Agent UAT.** The agent signs in to the copy in a browser as the owner
      would (the owner's email and `SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD`)
-     and runs every line of the [release UAT checklist](internal-uat.md) on
-     the copy, plus this release's own UAT steps. `scripts/live-feature-run.mjs`
-     runs the lines it has steps for, exactly as 8.6 does on live; it needs an
+     and goes through every line of the [release UAT checklist](internal-uat.md)
+     on the copy, plus this release's own UAT steps. A line that needs nothing of
+     live's data counts here too when it was recorded on the first test app (step
+     7), on this same candidate image. `scripts/live-feature-run.mjs`
+     runs the lines it has steps for, exactly as 8.6 does on live, as the
+     first thing after 8.1: what it reads as `PART` or `NOT RUN` is the list for
+     the hand work, which starts after it. It needs an
      OK of its own for the copy's host and the copy's `--db-guard` record, and
      signs in with `SQAG_REHEARSAL_LOGIN_EMAIL`, `SQAG_REHEARSAL_LOGIN_PASSWORD`
      and, for staff, `SQAG_REHEARSAL_STAFF_LOGIN_EMAIL` and
      `SQAG_REHEARSAL_STAFF_LOGIN_PASSWORD`. The agent does the rest by hand,
      here on the copy and never on live (8.6). It records each line with one
-     of the checklist's results (pass, known and planned, fail, not run or
-     not applicable) before the owner is asked. A failure goes back to the
+     of the checklist's results before the owner is asked, and leaves none
+     at `PART`. A failure goes back to the
      builder and blocks the release when no open task's plan covers it and
      it is new in this release or breaks a safety or pricing rule (the
      checklist's Results section names those rules and their lines). A
@@ -746,7 +758,12 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `{"schema": "sqag-live-run-ok/v1", "record": "<comment id>",
      "release_commit": "<full commit>", "host": "<host>", "roles": "admin+staff",
      "ai_cap_usd": <cap>, "high_quality": false, "expires_at": "<time>"}`. The
-     run does not start unless both say the same, the comment holds the line
+     run does not start unless both say the same. For a test app the comment
+     says the word `server-ip` where its host has the server's address
+     (`quote-rehearsal-copy.server-ip.sslip.io`); only the file, which stays on
+     this computer, has the real host. Any address in the file would fit that word,
+     so compare the file's host with the app's address in Coolify before the run.
+     The comment holds the line
      once, and it ends within 24 hours of that comment. No script writes either
      one. The copy of live and live are two hosts, so each needs
      its own comment and file; the one for the copy is recorded before the agent
@@ -814,7 +831,11 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    telemetry row) and builds no candidate list. Instead it compares each
    quote's recorded XLSX and PDF hashes and sizes on live with what Pass A
    downloaded and checked on the copy, unless the quote was saved again after
-   the copy was taken. Every channel it opens is read-only: the browser and
+   the copy was taken. It does not start when a picked quote is missing from
+   Pass A's result. Its last line and its `not_compared` name each picked quote
+   it could not compare, normally one staff saved since: before live is kept,
+   compare that quote's recorded hashes with the ones of the first Pass A by
+   hand, or look at what changed. Every channel it opens is read-only: the browser and
    its own API requests send only reads and the sign-in form, refuse
    anything else before it is sent, and list both in the result. It never
    runs the click probe: a click on live would save. Then run
@@ -849,6 +870,11 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    part way: live may still run the candidate, so pin the previous image by
    hand and deploy at once. A failed identity check also means pinning the
    previous image and deploying again.
+   - **What staff see after a rollback** (seen on 25 Dec 2026 on the version
+     before): a quote analysed on the newer version and not yet confirmed opens,
+     but Duplicate says "Failed. Please try again." and makes no copy; confirm
+     it first. Nothing is lost. A download that answers 404 just after the file
+     was made works when it is pressed again.
    - **A rollback by hand** puts back both lines `scripts/live_rollback.py`
      changes, in one commit on `deployment/internal`: the image pin and its
      `# Application image source:` line, set to the previous version's commit.
@@ -906,10 +932,12 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - **What runs:** every line of the [release UAT checklist](internal-uat.md),
      plus this release's own UAT steps. The script's result file
      (`_logs/live-run/<tag>/result.json`, and `lines.md` to read) has every line
-     for each of its roles. A line it has no step for, or that live has no
-     sign-in or workspace for, and the lines marked "On the copy only", read
-     `NOT RUN` there, never a pass. Leave them so, and record where each last
-     passed, normally the agent UAT on the copy (8.2) of this same release.
+     for each of its roles and widths, `PART` where it saw only a part of the
+     line. A line it has no step for, or that live has no sign-in or workspace
+     for, and the lines marked "On the copy only", read `NOT RUN` there, never a
+     pass. Leave `PART` and `NOT RUN` so. Neither fails the run: record beside each
+     where the line, or the rest of it, last passed, normally the agent UAT (8.2)
+     of this same release.
      **Never do a line by hand on live:** no guard is there, and the run has
      already deleted its items. To have one run on live, give it a step, in this
      release's steps file or in the script itself.

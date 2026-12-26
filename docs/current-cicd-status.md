@@ -669,7 +669,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   part of that manual procedure, run from the laptop; CI runs only its offline and loopback tests
   (`tests/test_live_e2e.mjs` in the same npm step, the Python tests in the unittest step). The feature run on
   live (`scripts/live-feature-run.mjs`) is tested in that npm step too, against local made-up servers only
-  (`tests/test_live_feature_run.mjs`, `tests/test_live_feature_run_app.mjs`). In database
+  (`tests/test_live_feature_run.mjs`, `tests/test_live_feature_run_app.mjs`,
+  `tests/test_live_feature_run_stops.mjs`). In database
   mode the loopback run fails if Pass B changes any `sqag_` table's row count, telemetry included. The
   production-branch guard (`scripts/neon_branch_guard.py`) is tested offline with a fake production
   host; CI never calls Neon.

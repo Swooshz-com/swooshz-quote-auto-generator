@@ -14,8 +14,8 @@ export const CLICK_PHASE_MS = 400;
 // Quote Basis once; it never rewrites reference files to IndexedDB, rebuilds unchanged rows or saves
 // more than once per burst. A click on a line already in that state changes and writes nothing.
 // A click on one line sends only that line (#429): a line save of at most postedBytesPerLineSave, never the
-// whole quote, but for the one click that sets Output aside (its rows leave Output until the next Confirm), which
-// may save the whole quote. A block's X or tick sends its lines, or the whole quote when they are too many for one
+// whole quote, but for a click that sets Output aside (its rows leave Output until the next Confirm) or that brings
+// back a row staff deleted in Output, which may save the whole quote. A block's X or tick sends its lines, or the whole quote when they are too many for one
 // line save or one of them has no id (#209).
 // The byte budgets here are the CI job's first pass, on its never-reopened synthetic quote (about
 // 215 KB per click, 1.3 MB per whole-quote save); any other quote gets its own (see quoteClickBudget).
@@ -204,12 +204,17 @@ export function installClickProbe(page) {
     document.addEventListener("click", (event) => {
       log("click");
       if (!probe.armed) return;
-      const entry = { changed: null, linesToChange: 0, outputSetAside: false };
+      const entry = { changed: null, linesToChange: 0, outputSetAside: false, deletedRowLine: false };
       probe.clickStates.push(entry);
       const before = quoteNow();
       const outputRows = state.outputRows.length;
+      // The lines whose row staff deleted in Output: an X or tick of one brings its row back (#260 row 27).
+      const deleted = new Set(HeldOutput.deletedIds());
+      const deletedLines = () => stringify(state.quoteBasisSections.flatMap((section) => (section.lines || []).filter((line) => deleted.has(line.id))));
+      const deletedBefore = deletedLines();
       setTimeout(() => {
         entry.changed = quoteNow() !== before;
+        entry.deletedRowLine = deletedLines() !== deletedBefore;
         entry.outputSetAside = outputRows > 0 && state.outputRows.length === 0;
         if (entry.changed) return;
         // The app's own functions, read while nothing is counted.
@@ -270,6 +275,7 @@ export function readClickProbe(page, phaseMs = CLICK_PHASE_MS) {
       idleClicks: probe.clickStates.filter((entry) => entry.changed === false && entry.linesToChange === 0).length,
       ignoredClicks: probe.clickStates.filter((entry) => entry.changed === false && entry.linesToChange > 0).length,
       outputSetAside: probe.clickStates.filter((entry) => entry.outputSetAside).length,
+      deletedRowLines: probe.clickStates.filter((entry) => entry.deletedRowLine).length,
       clickQuoteLocalStorageWrites: sum("quoteLocalStorageWrite", true),
       quoteLocalStorageWrites: sum("quoteLocalStorageWrite"),
       indexedDbPuts: sum("indexedDbPut"),
@@ -312,7 +318,7 @@ export function judgeClickCounts(sample, posts, budget, check) {
   check(sample.lateSaves === 0, label + " sent a quote save after the " + CLICK_WINDOW_MS + " ms click window", sample.lateSaves);
   check(posts.every((post) => post.files === 0), label + " sent reference files the server already has", posts.map((post) => post.files));
   const block = sample.action.startsWith("block_");
-  check(block || sample.outputSetAside > 0 || posts.every((post) => post.lineSave), label + " saved the whole quote instead of only its lines", posts.length);
+  check(block || sample.outputSetAside > 0 || sample.deletedRowLines > 0 || posts.every((post) => post.lineSave), label + " saved the whole quote instead of only its lines", posts.length);
   check(block || posts.every((post) => !post.lineSave || post.bytes <= budget.postedBytesPerLineSave), label + " sent a line save larger than its lines need",
     posts.map((post) => post.bytes));
 }
@@ -392,7 +398,7 @@ export function groupActions(page, lineId) {
 export const clickFacts = (sample) => ({
   group: sample.group, action: sample.action, clicks: sample.clicks,
   clicks_that_changed: sample.changingClicks, clicks_with_nothing_to_change: sample.idleClicks, clicks_ignored: sample.ignoredClicks,
-  output_set_aside: sample.outputSetAside,
+  output_set_aside: sample.outputSetAside, deleted_row_lines: sample.deletedRowLines,
   quote_local_storage_writes: sample.quoteLocalStorageWrites, indexed_db_puts: sample.indexedDbPuts, basis_renders: sample.basisRenders,
   rebuilt_rows: sample.rebuiltRows, kept_rows: sample.keptRows, matches_full_render: sample.matchesFullRender,
   serialised_bytes: sample.serialisedBytes, encoded_bytes: sample.encodedBytes, quote_saves: sample.quoteSaves, late_saves: sample.lateSaves,

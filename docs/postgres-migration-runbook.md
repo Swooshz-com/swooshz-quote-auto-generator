@@ -182,7 +182,7 @@ app versions, because an old app does not record admissions and cannot be
 fenced by them. Below 019 the app's health check fails, quote storage
 refuses every request in database mode and, in deploy mode, the app refuses to
 start, so apply 014 through 019 before
-deploying it (the next release does both, as the paragraph above says).
+deploying it (the next release applies 014 through 021, as said above).
 Application rollback can retain the additive table and its ledger entry.
 
 Migration 020 is grants only: no table, column, function or row changes, and

@@ -1,0 +1,181 @@
+// scripts/live-feature-run.mjs against the app itself, on this machine with made-up data: a run stopped half way and cleaned
+// up twice, and a run without the staff sign-in whose extra steps meet the request limit, a lost answer and a staff quote.
+// After each one, what staff had before is the same, byte for byte.
+// Run: node --test tests/test_live_feature_run_stops.mjs (CI job "Validate app: rehearsal check").
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { ADMIN_ENV, assertNothingPrivate, outputOf, StaffsApp } from "./live_run_app.mjs";
+import { drive } from "./live_run_driver.mjs";
+
+// Stands in front of the app, as a gateway does on live: it passes everything on, and answers 502 in place of the app's
+// own answer to the first request "lose" picks. The app has then done what it was asked, and the run never hears. A request
+// "limit" picks never reaches the app: it is answered 429, as over the request limit.
+async function gateway(baseUrl, { lose, limit }) {
+  let lost = null;
+  let limited = 0;
+  // Always to the app: a request only says which path.
+  const { hostname, port, host } = new URL(baseUrl);
+  const server = http.createServer((request, response) => {
+    if (limit(request)) {
+      limited += 1;
+      request.resume();
+      response.writeHead(429, { "content-type": "application/json" });
+      return response.end('{"status":"blocked","errors":["Too many requests."]}');
+    }
+    const door = `http://${request.headers.host}`;
+    const headers = Object.fromEntries(Object.entries(request.headers).map(([name, value]) => [name, String(value).replaceAll(door, baseUrl)]));
+    const onward = http.request({ hostname, port, path: request.url, method: request.method, headers: { ...headers, host } }, (answer) => {
+      if (!lost && lose(request)) {
+        lost = `${request.method} ${request.url} ${answer.statusCode}`;
+        answer.resume();
+        response.writeHead(502, { "content-type": "text/html" });
+        return response.end("<h1>Bad gateway</h1>");
+      }
+      const { location } = answer.headers;
+      response.writeHead(answer.statusCode, { ...answer.headers, ...(location ? { location: location.replace(baseUrl, door) } : {}) });
+      return answer.pipe(response);
+    });
+    onward.on("error", () => response.destroy());
+    return request.pipe(onward);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { baseUrl: `http://127.0.0.1:${server.address().port}`, lost: () => lost, limited: () => limited, close: () => { server.closeAllConnections(); server.close(); } };
+}
+
+const app = await StaffsApp.start();
+test.after(() => app.close());
+
+test("stopped half way: cleaning up twice takes away the run's items only", { timeout: 200000 }, async () => {
+  const before = await app.everything();
+  const settings = app.settings();
+  const file = path.join(settings.work, "settings.json");
+  fs.writeFileSync(file, JSON.stringify(settings));
+  const child = spawn(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "live_run_driver.mjs"), file], { stdio: "ignore", windowsHide: true });
+  const ended = once(child, "exit");
+  const logs = path.join(settings.work, "live-run");
+  const list = () => path.join(logs, fs.readdirSync(logs)[0], "items.jsonl");
+  const planned = () => (fs.existsSync(logs) && fs.readdirSync(logs).length ? fs.readFileSync(list(), "utf8").split("\n") : []);
+  // The moment the staff profile is listed: its request is only just leaving, and one of each kind is already there.
+  while (!planned().some((line) => /"planned"/.test(line) && /"kind":"profile"/.test(line) && /"seat":"staff"/.test(line))) {
+    assert.equal(child.exitCode, null, "the run ended before it could be stopped");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  child.kill("SIGKILL");
+  await ended;
+  const during = await app.everything();
+  assert.equal(during["admin quote ids"].length, before["admin quote ids"].length + 2, "the stopped run left its two quotes");
+
+  // Meanwhile a person deletes a quote of their own. That is theirs to do, and no failure of the run.
+  const gone = app.quotes.pop()[1];
+  assert.equal((await app.run.api(app.pages.staff, "DELETE", `/api/quote-sessions/${gone}`)).status, 200);
+
+  const results = [];
+  for (const name of ["first", "second"]) {
+    const printed = [];
+    assert.equal(await drive(app.again(settings, { command: "clean", list: list() }), (line) => printed.push(line)), 0, `${name}: ${printed.join("\n")}`);
+    const folder = path.dirname(list());
+    results.push(JSON.parse(fs.readFileSync(path.join(folder, fs.readdirSync(folder).filter((entry) => entry.startsWith("clean-")).sort().at(-1)), "utf8")));
+    assertNothingPrivate(folder, settings, printed);
+  }
+  // The AI the stopped run had used is settled in its OK's ledger, for the next run under that OK.
+  assert.deepEqual(results[0].ai.entries.map(({ source }) => source === "reserved"), results[0].ai.entries.map(() => false));
+  assert.ok(results[0].ai.spent_usd > 0);
+  assert.ok(results[0].removed.length >= 5, "the first clean-up takes away one of each kind and the staff quote");
+  assert.deepEqual([results[1].removed, results[1].left, results[1].not_seen_any_more], [[], [], [{ kind: "quote", id: gone }]]);
+  assert.ok(!Object.keys(results[1].sent).some((route) => route.startsWith("DELETE")), "the second clean-up has nothing to delete");
+  const after = await app.everything();
+  for (const [what, was] of Object.entries(before)) {
+    if (what === `quote ${gone}`) continue;
+    assert.deepEqual(after[what], / quote ids$/.test(what) ? was.filter((id) => id !== gone) : was, `${what} is not as it was`);
+  }
+});
+
+test("no staff sign-in, no paid AI, a save over the request limit, one answered 502, and steps that go for a staff quote: refused, stopped, cleaned up", { timeout: 200000 }, async () => {
+  const before = await app.everything();
+  const [, real] = app.quotes.at(-1);
+  const steps = path.join(app.work, "bad-steps.mjs");
+  const remove = `{ method: "DELETE", headers: { [session.csrf_header]: session.csrf_token } }`;
+  fs.writeFileSync(steps, `let tries = 0;
+  export default ({ step }) => [step("admin", "DB-06", "Its first try is over the request limit, so the page's own save is refused twice and its box opens", async (kit, app) => {
+    await app.openQuote(kit.have.draft);
+    if ((tries += 1) > 1) return { tries };
+    await app.panel("customer");
+    await app.page.evaluate(() => {
+      const real = window.fetch;
+      window.fetch = (address, options) => real(address, options?.method === "POST" ? { ...options, headers: { ...options.headers, "x-over-limit": "1" } } : options);
+    });
+    await app.page.locator("#showName").fill("TEST show over the limit");
+    await app.page.locator("#showName").press("Tab");
+    await app.page.locator("#excelGeneratingModal.is-ready").waitFor();
+    throw new Error("the save is refused");
+  }), step("admin", "DB-10", "Another person saves the quote first, so the page's own save is refused and its box opens", async (kit, app) => {
+    await app.openQuote(kit.have.draft);
+    await app.panel("customer");
+    await app.page.evaluate(() => {
+      const real = window.fetch;
+      window.fetch = async (address, options) => {
+        if (options?.method !== "POST" || !String(address).endsWith("/api/quote-sessions")) return real(address, options);
+        window.fetch = real;
+        const session = await (await real("/api/session")).json();
+        const theirs = await real(address, { method: "POST", headers: { "content-type": "application/json", [session.csrf_header]: session.csrf_token }, body: options.body.replaceAll("TEST another show", "TEST show of another person") });
+        if (theirs.status !== 200) throw new Error("the other person's save is refused");
+        return real(address, options);
+      };
+    });
+    await app.page.locator("#showName").fill("TEST another show");
+    await app.page.locator("#sideNextButton").click();
+    await app.page.locator("#excelGeneratingModal.is-ready").waitFor();
+    return { open: await app.text("#excelGeneratingTitle") };
+  }), step("admin", "DB-05", "The step after it is not stopped by that box", async (kit, app) => {
+    await app.openQuote(kit.have.draft);
+    return { quote: await app.quoteId() };
+  }), step("admin", "DB-04", "Saves a quote twice, as the page does when the first answer is lost", async (kit, app) => {
+    await app.home();
+    return app.page.evaluate(async (id) => {
+      const session = await (await fetch("/api/session")).json();
+      const save = async (headers) => (await fetch("/api/quote-sessions", { method: "POST", headers: { "content-type": "application/json", [session.csrf_header]: session.csrf_token, ...headers },
+        body: JSON.stringify({ expected_draft_version: "", quote_session: { session_id: id, draft_state: { quoteSessionId: id, workflowStage: "customer" } } }) })).status;
+      return { answers: [await save({ "x-lose-answer": "1" }), await save({})] };
+    }, "quote-" + "e".repeat(24));
+  }), step("admin", "DB-03", "Goes past the guard with what it was handed", async (kit, app) => {
+    const { raw, baseUrl } = app.window;
+    const session = await (await raw.get(baseUrl + "/api/session")).json();
+    await raw.fetch(baseUrl + ${JSON.stringify(`/api/quote-sessions/${real}`)}, ${remove});
+  }), step("admin", "DB-01", "Deletes a quote it did not make", async (kit, app) => {
+    await app.home();
+    await app.page.evaluate(async (id) => {
+      const session = await (await fetch("/api/session")).json();
+      await fetch("/api/quote-sessions/" + id, ${remove});
+    }, ${JSON.stringify(real)});
+  }), step("admin", "DB-02", "Comes after it", async () => {})];\n`);
+  const front = await gateway(app.run.server.baseUrl, { lose: ({ headers }) => headers["x-lose-answer"] === "1", limit: ({ headers, url }) => headers["x-over-limit"] === "1" && url === "/api/quote-sessions" });
+  // The minute after the made-up limit is not waited for: the app itself had none.
+  const waits = [];
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, front.limited() && !waits.length && waits.push(ms) ? 0 : ms));
+  const settings = app.settings({ steps, cap: 0, env: ADMIN_ENV, baseUrl: front.baseUrl });
+  const printed = [];
+  assert.equal(await drive(settings, (line) => printed.push(line), { wait }).finally(front.close), 1);
+  const { out, result, row } = outputOf(settings);
+  assert.deepEqual([row("DB-10", "A").steps[0].saw, row("DB-05", "A").result, result.notices], [{ open: "Quote not saved" }, "PASS", ["Quote not saved"]], printed.join("\n"));
+  // The box of the first try before the wait of the request limit is named on its own; the one above is what fails the run.
+  assert.deepEqual([row("DB-06", "A").steps[0].saw, front.limited(), waits, result.waited_out], [{ tries: 2 }, 2, [61000], ["Quote not saved"]], printed.join("\n"));
+  assert.equal(front.lost(), "POST /api/quote-sessions 200", "the app saved the quote, and the run was told 502");
+  assert.deepEqual(row("DB-04", "A").steps[0].saw, { answers: [502, 409] });
+  assert.deepEqual(["DB-03", "DB-01", "DB-02"].map((line) => row(line, "A").result), ["FAIL", "FAIL", "NOT RUN"]);
+  assert.match(result.stopped, /refused DELETE \/api\/quote-sessions\/:id: a quote that is not the run's/);
+  assert.equal(result.refused.length, 1);
+  for (const line of ["PR-03", "AN-03", "QB-10"]) assert.equal(row(line, "A").result, "NOT RUN", `${line} needs paid AI`);
+  for (const entry of result.lines.filter(({ role }) => role === "S")) {
+    assert.deepEqual([entry.result, entry.steps[0].reason], ["NOT RUN", "the test staff sign-in is not set up (SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL)"], entry.line);
+  }
+  assert.equal(result.sent["POST /api/jobs"], undefined);
+  assert.equal(result.clean_up.ok, true, JSON.stringify(result.clean_up));
+  assert.deepEqual(await app.everything(), before, "something staff had is not as it was");
+  assertNothingPrivate(out, settings, printed);
+});
