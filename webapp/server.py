@@ -21961,6 +21961,103 @@ def image_limit_error(payload: dict[str, Any]) -> str:
     return ""
 
 
+@dataclass(frozen=True)
+class StoredPicture:
+    """What the server recorded of a reference file when a save checked its bytes. Only this process makes one: size and
+    checksum a browser sends are never taken for a file's own (#429)."""
+
+    size: int
+    sha256: str
+
+
+def stored_picture(entry: dict[str, Any]) -> StoredPicture | None:
+    facts = entry.get("_stored_picture")
+    return facts if isinstance(facts, StoredPicture) else None
+
+
+class SavedReferenceFiles:
+    """The reference files saved with the quote a request names, for the one person who may edit that quote."""
+
+    def __init__(self, payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> None:
+        session = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else {}
+        self._session_id = safe_quote_session_id(session.get("session_id"), "")
+        self._storage = quote_session_storage_for_auth_session(auth_session) if self._session_id else None
+        self._records = {
+            clean_text(record.get("session_file_key")): record for record in self._saved_files()
+            if record.get("file_role") == "reference" and clean_text(record.get("session_file_key"))
+        }
+
+    def _saved_files(self) -> list[dict[str, Any]]:
+        if self._storage is None:
+            return []
+        if not isinstance(self._storage, DatabaseSqagStorage):
+            return read_quote_session_draft_files(self._session_id)
+        metadata, files = self._storage._read_quote_session_metadata_for_workspace(self._session_id)
+        return files if metadata and self._storage._quote_session_editable_by_current_user(metadata) else []
+
+    def of(self, entry: dict[str, Any]) -> dict[str, Any] | None:
+        return self._records.get(dashboard_safe_text(entry.get("session_file_key"), 180))
+
+    def facts(self, record: dict[str, Any]) -> dict[str, Any]:
+        """The picture as a file's evidence needs it: no contents. A damaged record is a storage failure, never an empty file."""
+        try:
+            if clean_text(record.get("data_url")):
+                content = decode_reference_data_url_bytes(record, MAX_PDF_BYTES)
+                facts = StoredPicture(len(content), artifact_checksum(content))
+            else:
+                facts = StoredPicture(int(record.get("size") or 0), clean_text(record.get("sha256")).lower())
+        except (TypeError, ValueError):
+            facts = StoredPicture(0, "")
+        picture = {"name": record.get("name"), "type": record.get("type"), "size": facts.size, "_stored_picture": facts}
+        if facts.size < 1 or not re.fullmatch(r"[0-9a-f]{64}", facts.sha256) or not image_entries({"images": [picture]}):
+            raise self._unreadable()
+        return picture
+
+    def with_contents(self, records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """Each record's picture as a browser would have sent it, by its key; read from object storage and checked there."""
+        unique = list({record["session_file_key"]: record for record in records}.values())
+        if isinstance(self._storage, DatabaseSqagStorage) and configured_artifact_storage_mode() == "object":
+            unique = self._storage._hydrate_object_draft_files(self._session_id, unique)
+        if not all(clean_text(record.get("data_url")) for record in unique):
+            raise self._unreadable()
+        return {record["session_file_key"]: record for record in unique}
+
+    @staticmethod
+    def _unreadable() -> SqagStorageAccessError:
+        return SqagStorageAccessError(QUOTE_ARTIFACT_STORAGE_UNAVAILABLE_MESSAGE, status=503, reason="object_artifact_storage_unavailable")
+
+
+def payload_with_saved_pictures(
+    payload: dict[str, Any],
+    job_type: str,
+    auth_session: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """The payload with every picture that came without contents taken from the quote it names; None when one is not there.
+
+    A picture that brings its contents stays as it was sent, and a request with nothing else asks storage nothing. An Excel
+    or PDF needs only what was recorded of a picture; an analysis or a Re needs its bytes, and gets them here, before any
+    AI money is claimed. The server's own facts are dropped from what a browser sends."""
+    images = payload.get("images")
+    if not isinstance(images, list):
+        return payload
+    images = [{key: value for key, value in image.items() if key != "_stored_picture"} if isinstance(image, dict) else image for image in images]
+    payload = {**payload, "images": images}
+    named = [image for image in image_entries(payload) if not clean_text(image.get("data_url"))]
+    if not named or image_limit_error(payload):
+        return payload
+    saved = SavedReferenceFiles(payload, auth_session)
+    records = [saved.of(image) for image in named]
+    if not all(records):
+        return None
+    if job_type in {"generate", "generate_pdf"}:
+        pictures = [saved.facts(record) for record in records]
+    else:
+        contents = saved.with_contents(records)
+        pictures = [contents[record["session_file_key"]] for record in records]
+    of_image = {id(image): picture for image, picture in zip(named, pictures)}
+    return {**payload, "images": [of_image.get(id(image), image) for image in images]}
+
+
 def reference_file_mime_type(entry: dict[str, Any]) -> str:
     data_url = clean_text(entry.get("data_url"))
     match = re.match(r"data:([^;,]+)", data_url, flags=re.IGNORECASE)
@@ -32886,7 +32983,7 @@ def save_uploaded_images(images: list[dict[str, Any]], job_dir: Path) -> list[di
                 raise ValueError(f"{source_name} is larger than the local upload limit.")
             path.write_bytes(raw)
             size = len(raw)
-        else:
+        elif stored_picture(image) is None:
             path.write_text("", encoding="utf-8")
         saved.append({
             "name": source_name,
@@ -37750,10 +37847,11 @@ def pre_generator_terminal_manifest(
             "declared_size_bytes": declared_size,
         }
         try:
-            max_bytes = MAX_PDF_BYTES if mime_type == "application/pdf" else MAX_IMAGE_BYTES
-            content = decode_reference_data_url_bytes(entry, max_bytes)
-            item["size_bytes"] = len(content)
-            item["sha256"] = hashlib.sha256(content).hexdigest()
+            facts = stored_picture(entry)
+            if facts is None:
+                content = decode_reference_data_url_bytes(entry, MAX_PDF_BYTES if mime_type == "application/pdf" else MAX_IMAGE_BYTES)
+                facts = StoredPicture(len(content), hashlib.sha256(content).hexdigest())
+            item["size_bytes"], item["sha256"] = facts.size, facts.sha256
         except (TypeError, ValueError):
             item["content_valid"] = False
         inputs.append(item)
@@ -38731,6 +38829,12 @@ def create_job(
             return projected_public_job(existing, auth_session)
     if normalized_type in QUOTE_SPEND_OPERATIONS and binding is None:
         ensure_unbound_spend_request_is_new(requested_job_id, auth_session)
+    # Before the run's record and any spend claim: the page can ask again under the same id, with the contents.
+    with_pictures = payload_with_saved_pictures(payload, normalized_type, auth_session)
+    if with_pictures is None:
+        return with_refusal_code({"status": "blocked", "errors": [MISSING_IMAGES_MESSAGE], "reason_code": "stored_files_missing"},
+                                 "stored_files_missing")
+    payload = with_pictures
     job_id = requested_job_id or f"job-{secrets.token_hex(6)}"
     if binding is not None:
         validated_session_id = binding.session_id
@@ -39797,10 +39901,13 @@ def _run_quote_job(
     pricing_bytes = pricing_catalog_path.read_bytes()
 
     input_references: list[dict[str, Any]] = []
-    for uploaded in uploaded_images:
-        source_path = Path(clean_text(uploaded.get("path")))
-        source_bytes = source_path.read_bytes() if source_path.is_file() else b""
-        input_references.append({"name": clean_text(uploaded.get("name"))[:128], "role": "booth_render", "content_type": clean_text(uploaded.get("type"))[:128], "size_bytes": len(source_bytes), "sha256": hashlib.sha256(source_bytes).hexdigest()})
+    for picture, uploaded in zip(image_entries(payload), uploaded_images, strict=True):
+        facts = stored_picture(picture)
+        if facts is None:
+            source_path = Path(clean_text(uploaded.get("path")))
+            source_bytes = source_path.read_bytes() if source_path.is_file() else b""
+            facts = StoredPicture(len(source_bytes), hashlib.sha256(source_bytes).hexdigest())
+        input_references.append({"name": clean_text(uploaded.get("name"))[:128], "role": "booth_render", "content_type": clean_text(uploaded.get("type"))[:128], "size_bytes": facts.size, "sha256": facts.sha256})
     normalized_brief = copy.deepcopy(brief)
     brief_webapp = normalized_brief.get("_webapp") if isinstance(normalized_brief.get("_webapp"), dict) else {}
     brief_webapp["uploaded_images"] = copy.deepcopy(input_references)
