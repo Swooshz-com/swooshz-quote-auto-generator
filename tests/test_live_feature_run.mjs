@@ -22,6 +22,7 @@ import { ItemsError, RunItems } from "../scripts/lib/live-run-items.mjs";
 import { OkLedger } from "../scripts/lib/live-run-ledger.mjs";
 import { OkError, readOkLine, ReleaseFiles, ReleaseOk } from "../scripts/lib/live-run-ok.mjs";
 import { AppPage } from "../scripts/lib/live-run-page.mjs";
+import { QuoteFlow } from "../scripts/lib/quote-flow-steps.mjs";
 import { CORE_STEPS, DELETE_STEPS, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
 import { syntheticPdf } from "../scripts/lib/synthetic-quote-run.mjs";
 import { isPass, liveFeatureRun, parseArgs, RUN_FILES, withoutPrivate } from "../scripts/live-feature-run.mjs";
@@ -934,6 +935,26 @@ test("a Duplicate refused by the request limit is tried again against the quote 
   const duplicate = CORE_STEPS.find(({ lines }) => lines.includes("DB-11"));
   await assert.rejects(duplicate.run(kit, app), /was not made/);
   assert.deepEqual(await duplicate.run(kit, app), { copies: 2 });
+});
+
+test("a copy with other rows fails in words that say where, holds no word of the quote, and leaves both copies for the steps after it", async () => {
+  const rows = (shown) => [{ description: "Planted words", shown }, { description: "Other planted words", shown: 3 }];
+  const app = { rows: async () => rows(app.shown === OWN.quote ? 12.5 : null), openQuote: async (id) => { app.shown = id; }, home: async () => {}, duplicate: async () => `copy ${(app.made = (app.made ?? 0) + 1)}` };
+  const kit = { have: {}, need: () => OWN.quote };
+  await assert.rejects(CORE_STEPS.find(({ lines }) => lines.includes("DB-11")).run(kit, app), { message: 'the copy has other rows: {"rows":[2,2],"changed":{"shown":1}}' });
+  assert.deepEqual(kit.have.copies, ["copy 1", "copy 2"]);
+});
+
+test("Output's total is read whatever its card is called, and a total that leaves out another number of lines than Output shows is a fault that names the cards", async () => {
+  const page = (cards, amounts) => Object.assign(new QuoteFlow({}, {}), { output: async () => ({ rows: amounts.map((amount) => ["Planted section", "Planted words", "1", "-", amount]), cards }) });
+  const later = "Price to be discussed";
+  const read = (name, amounts) => page({ Subtotal: "SGD 10.00", "GST 9%": "SGD 0.90", [name]: "SGD 10.90" }, amounts).shownTotals();
+  for (const [name, amounts] of [["Total", ["SGD 10.00"]], ["Total excl. 1 line", ["SGD 10.00", later]], ["Total excl. 2 lines", [later, "SGD 10.00", later]]]) {
+    assert.deepEqual(await read(name, amounts), { subtotal: "SGD 10.00", total: "SGD 10.90", later: amounts.filter((amount) => amount === later).length });
+  }
+  for (const [name, amounts] of [["Total", [later]], ["Total excl. 1 line", ["SGD 10.00"]], ["Total excl. 2 lines", ["SGD 10.00", later]]]) {
+    await assert.rejects(read(name, amounts), (error) => error.message.includes("Output does not show the quote's totals") && error.message.includes(name) && error.message.includes("GST 9%") && !error.message.includes("Planted"), name);
+  }
 });
 
 test("the OK runs out half way: nothing more is written, and clean-up still works", async () => {

@@ -6,7 +6,7 @@ import path from "node:path";
 import { AI_DRAFT_RESERVE_USD, AI_PRICING_ENRICHMENT_USD } from "./ai-budget.mjs";
 import { pdfFontNames, unexpectedPdfFonts, validatePdf } from "./artifact-checks.mjs";
 import { showDrawnBooth } from "./drawn-booth.mjs";
-import { must, SAVE_MS } from "./live-run-page.mjs";
+import { must, mustBeSameRows, SAVE_MS } from "./live-run-page.mjs";
 import { syntheticPdf } from "./synthetic-quote-run.mjs";
 
 // A line that could not be run, with the reason a person reads. Never counted as a pass.
@@ -307,7 +307,8 @@ export const CORE_STEPS = [
     must((await app.lineNow(line)).tag === "Exclude", "the X did not take");
     ms.push(await app.decide(line, true));
     await app.idle();
-    must(["Include", "Custom"].includes((await app.lineNow(line)).tag), "the tick did not come back");
+    const now = await app.lineNow(line);
+    must(["Include", "Custom"].includes(now.tag) && !now.undecided, "the tick did not come back", now);
     return { ms };
   }),
   step("admin", "QB-06", "A quantity: Enter and clicking away keep it, Escape does not, and it is there after reopening", async (kit, app) => {
@@ -392,16 +393,17 @@ export const CORE_STEPS = [
     await app.closeReady();
     const { words, formulas } = await app.workbook(bytes);
     const rows = await app.rows();
-    must(rows.every((row) => squash(words).includes(squash(row.description))), "a row is missing from the Excel");
-    const { cards } = await app.output();
+    const missing = rows.filter((row) => !squash(words).includes(squash(row.description)));
+    must(!missing.length, "a row is missing from the Excel", { rows: rows.length, missing: missing.length });
+    const { subtotal, total, later } = await app.shownTotals();
     const values = formulas.map(({ value }) => Number(value));
-    must([cards.Subtotal, cards.Total].every((card) => values.some((value) => Math.abs(value - amount(card)) < 0.006)), "the Excel's totals are not formulas that give the app's totals");
+    must([subtotal, total].every((shown) => values.some((value) => Math.abs(value - amount(shown)) < 0.006)), "the Excel's totals are not formulas that give the app's totals", { app: [subtotal, total], excel: values });
     must(!formulas.some(({ formula }) => squash(formula).replace(/^=/, "") === "1+1"), "a label became a formula");
     if (kit.have.tagged && kit.have.label) must(squash(words).includes(kit.have.label), "the Excel does not use the price list's template");
     must(!/\bm2\b|m\u00b2|markup|internal cost|supplier/i.test(words), "the Excel shows something a customer must not see");
     must((await app.server(id)).exports?.xlsx?.stale === false, "the Excel is not stored with the quote");
     kit.have.excel = id;
-    return { rows: rows.length, prices_typed: typed, bytes: bytes.length, seconds };
+    return { rows: rows.length, prices_typed: typed, priced_later: later, bytes: bytes.length, seconds };
   }, { skips: "how the sheet looks (logo, bold, centred, terms, signature)" }),
   step("admin", "XP-02 XP-06", "View the PDF in a new tab: every row, the expected fonts", async (kit, app) => {
     kit.need("excel", "the run's quote with its Excel");
@@ -421,24 +423,26 @@ export const CORE_STEPS = [
     const odd = unexpectedPdfFonts(await pdfFontNames(file));
     must(!odd.length, "the PDF uses other fonts", odd);
     const printed = squash((await app.readFile("pdf", bytes)).lines.join(" "));
-    must((await app.rows()).every((row) => printed.includes(squash(row.description).slice(0, 18))), "a row is missing from the PDF");
-    must(printed.includes(squash((await app.output()).cards.Total.replace(/^\D+/, ""))), "the PDF does not show the app's total");
+    const rows = await app.rows();
+    const missing = rows.filter((row) => !printed.includes(squash(row.description).slice(0, 18)));
+    must(!missing.length, "a row is missing from the PDF", { rows: rows.length, missing: missing.length });
+    must(printed.includes(squash((await app.shownTotals()).total.replace(/^\D+/, ""))), "the PDF does not show the app's total");
     return { pages, bytes: bytes.length };
   }, { skips: "a blank page, the signature's place" }),
   step("admin", "RO-02", "Reopen the quote: at Output, with the same rows", async (kit, app) => {
     const id = kit.need("output", "the run's quote at Output");
-    const before = JSON.stringify(await app.rows());
+    const before = await app.rows();
     await app.openQuote(id);
     must((await app.page.evaluate(() => state.activeSidePanel)) === "output", "the quote does not open at Output");
-    must(JSON.stringify(await app.rows()) === before, "the rows changed");
+    mustBeSameRows(before, await app.rows(), "the rows changed");
   }, { skips: "a quote left at Customer or at Quote Basis" }),
   step("admin", "RO-03", "The same quote in another browser", async (kit, app) => {
     const id = kit.need("output", "the run's quote at Output");
-    const before = JSON.stringify(await app.rows());
+    const before = await app.rows();
     const other = await kit.signIn("admin");
     try {
       await other.openQuote(id);
-      must(JSON.stringify(await other.rows()) === before, "another browser shows other rows");
+      mustBeSameRows(before, await other.rows(), "another browser shows other rows");
     } finally {
       await other.window.close();
     }
@@ -447,18 +451,18 @@ export const CORE_STEPS = [
     const id = kit.need("excel", "the run's quote with its Excel");
     // Tried again after the request limit, the page still shows the copy that was refused.
     await app.openQuote(id);
-    const rows = JSON.stringify(await app.rows());
+    const rows = await app.rows();
     await app.home();
-    const copy = await app.duplicate(id);
-    kit.have.copies = [copy];
+    // Both copies first: the steps that delete them need them also when a check here fails.
+    kit.have.copies = [await app.duplicate(id)];
+    kit.have.copies.push(await app.duplicate(id));
+    const [copy] = kit.have.copies;
     await app.openQuote(copy);
-    must(JSON.stringify(await app.rows()) === rows, "the copy has other rows");
+    mustBeSameRows(rows, await app.rows(), "the copy has other rows");
     must(!(await app.server(copy)).exports?.xlsx?.exists, "the copy has an Excel nobody made");
     await app.excel();
     await app.closeReady();
     must((await app.server(id)).exports.xlsx.exists, "the first quote lost its Excel");
-    await app.home();
-    kit.have.copies.push(await app.duplicate(id));
     return { copies: kit.have.copies.length };
   }, { skips: "a quote left at Quote Basis, a re-analysed quote" }),
   step("admin", "AN-05 QB-09", "Re-Analyse a quote that has an Excel: every line is undecided again, and Confirm is refused", async (kit, app) => {
@@ -468,7 +472,8 @@ export const CORE_STEPS = [
     await app.page.locator("#analyseAgainButton").click();
     await app.page.locator("#analysisConfirmModal.is-open").waitFor();
     const seen = await app.analyse();
-    must(seen.undecided > 0 && !(await app.findLine("ticked")), "a line kept its old decision", seen);
+    const kept = await app.findLine("ticked");
+    must(seen.undecided > 0 && !kept, "a line kept its old decision", { ...seen, ...(kept ? await app.lineNow(kept) : {}) });
     await app.confirmRefused();
     return seen;
   }, { usd: AI_DRAFT_RESERVE_USD, skips: "an analysis that fails" }),
@@ -489,8 +494,9 @@ export const DELETE_STEPS = [
     must(!(await app.server(id)), "the quote is still on the server");
   })),
   step("admin", "DB-13", "Select two quotes and delete them together", async (kit, app) => {
-    const ids = [kit.need("copies", "two copies of the run's quote")[1], kit.need("quote", "the run's analysed quote")];
-    must(ids[0], "the second copy was not made");
+    const [, second] = kit.need("copies", "two copies of the run's quote");
+    if (!second) throw new NotRun("it needs a second copy of the run's quote, which this run could not make");
+    const ids = [second, kit.need("quote", "the run's analysed quote")];
     const { page } = app;
     await app.home();
     await page.locator("#dashboardSelectModeButton").click();
