@@ -2,6 +2,7 @@
 // sign-in form by itself, keeps what was changed there for the same person's next sign-in, a new picture and a running
 // analysis included, and drops all of it, from the screen too, once another person signs in.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
+// The argument is one part (samePerson or anotherPerson), or a piece of a check's name to run by hand.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { signIn } from "./internal-password-browser-test.mjs";
@@ -10,7 +11,9 @@ import { LogoutPage } from "./lib/logout-page.mjs";
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("signed-out-elsewhere");
-const cases = new AnalysisCases(run, process.argv[2] || "");
+const only = process.argv[2] || "";
+const parts = { samePerson, anotherPerson };
+const cases = new AnalysisCases(run, Object.hasOwn(parts, only) ? "" : only);
 const { result, failed } = cases;
 const testCase = cases.testCase.bind(cases);
 const SAVES = "**/api/quote-sessions";
@@ -335,8 +338,7 @@ async function anotherPerson() {
 
 try {
   await run.start({ ...reply(), basis_chat_reply: true });
-  await samePerson();
-  await anotherPerson();
+  for (const [name, checks] of Object.entries(parts)) if (!Object.hasOwn(parts, only) || only === name) await checks();
   result.saves = run.saves.totals();
   if (failed.length) throw new Error("signed-out-elsewhere checks failed: " + JSON.stringify(failed, null, 1));
   run.finish(result);

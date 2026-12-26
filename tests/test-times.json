@@ -15,7 +15,7 @@
   "test_leaving_the_page_browser: run 51888066899 at 7953b96",
   "test_quote_page_saves: run 51885223573 at 8f1a9e1",
   "test_saved_file_list_words_browser: from run 51869958249, the first of the pull request with its new steps",
-  "test_signed_out_elsewhere_browser: run 51869958249, before two of its cases were joined",
+  "test_signed_out_elsewhere_browser: run 51869958249, before its two parts ran side by side",
   "where: ubuntu-24.04, Python 3.12, one process per leg"
  ],
  "leg_budget_seconds": 900,
