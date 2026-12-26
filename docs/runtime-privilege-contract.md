@@ -410,19 +410,47 @@ after the existing quote deletion checks.
 ### Start-up check of the older record guards
 
 The app's own start-up check, which needs no API, reads the eight guard triggers on
-the run, audit, feedback and telemetry records with the same rule. One that is
-missing, switched off or changed makes the check fail: a deployed app does not start,
-and a retention run stops before it deletes. The check does not compare the text of
-the two functions behind these triggers; the migration inspection does.
+the run, audit, feedback and telemetry records with the same rule, and compares the two
+functions behind them, `sqag_reject_immutable_change()` and
+`sqag_require_retention_delete_authorization()`, with the text and properties their
+migrations gave them. The privilege validator and the migration inspection make the same
+comparison, so a guard whose function was emptied while its trigger stayed on is found by
+all three. A trigger or function that is missing, switched off or changed makes the check
+fail: a deployed app does not start, and a retention run stops before it deletes. On a
+local SQLite database only the triggers' names are checked, and the text of the telemetry
+ones.
 
-An app that is already running answers these as storage that is not available: new
-analyses and Excel files, feedback, quote saves (a tick or X on a line too), saves of
-a company profile or a pricing reference, and opening or downloading a saved Excel or
-PDF. Saving a quote template, and deleting a quote, profile, template or pricing
-reference, do not run the check.
+An app that is already running runs the check when it writes one of these records. What
+happens then depends on whether the record comes before or after the work, and is the
+same when the guards are sound but the database refuses the record itself:
 
-A refused quote or company profile save is stored even so, because its activity record
-is written after it. The page still holds the version from before, so its next save of
-that quote is refused as changed elsewhere until staff reopen the quote or save their
-work as a new one. A pricing reference save is stored too, except when AI matching
-runs first: that step's own record is then refused and nothing is saved.
+- **Refused as storage that is not available, before anything is done:** new analyses and
+  Excel files, feedback, and opening or downloading a saved Excel or PDF.
+- **Refused before the AI is called, in the same words:** the AI import of a pricing file,
+  AI matching on a pricing reference save (nothing is then saved), the Revise chat on a
+  line, and an analysis already under way. The app stores one record and takes it back
+  before each AI step (`require_ai_attempt_record`), then closes its idle connections and
+  forgets the checks that passed. The record after the call is still written and reads the
+  guards again; if that one is refused, the AI's answer is not used. An analysis already
+  under way has a run record too, and closing it needs the refused record: the run stays
+  `queued` until a start of the app finds it more than 15 minutes old and closes it. That
+  start can close it only once records work again; while they are still refused, the start
+  of a deployed app fails. The log then has two lines for that analysis, `server_error`
+  and `forensic_persistence_failed`, with two references; staff see the one of
+  `server_error`. For each refused AI step that line holds the cause, the kind of error,
+  the place in the code and, for an analysis or a Revise, the job id.
+- **Answered as saved:** a quote save (a tick or X on a line too), a save of a company
+  profile or its access, a pricing reference save without AI matching, and the choice of
+  a pricing reference's quote template. These are stored before their activity record is
+  written, so the page goes on from the version it stored. The missing record is one
+  `forensic_persistence_failed` line in the server log with the reason
+  `activity_record_refused`, its cause, what was saved and a support reference
+  (`record_stored_change`). It is not written later.
+
+Saving a quote template, and deleting a quote, profile, template or pricing reference, do
+not run the check. A broken guard also turns `forensic_schema` off in the health check; a
+database that refuses only the record does not, so look for that log line.
+
+These checks do not bind the functions' owner. `sqag_migrator` can empty a function and put
+it back between two checks, or keep the old text inside a comment written so that the
+checks still read it as the function's own.
