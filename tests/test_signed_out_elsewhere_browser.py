@@ -19,6 +19,8 @@ CHECKS = {
         'logoutWorksAfterSigningInAgainElsewhere',
         'aLogoutRefusedAgainIsSaid',
         'aLogoutTheServerNeverAnswersIsSaid',
+        'aLogoutOfAnEndedSignInAsksNothingMore',
+        'aLateClearingWithoutStorageFailsQuietly',
         'aFileStoreAnotherWindowHoldsDoesNotStopLogout',
         'aVerySlowSignOutNeverTakesTheChange',
     ),

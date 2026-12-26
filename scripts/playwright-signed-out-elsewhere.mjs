@@ -183,7 +183,11 @@ async function everyWindow() {
     await page.locator("#profileNameInput").fill("Synthetic booth prof");
     await signOutIn(other);
     const stays = await leftAlone(page, "#profileNameInput");
+    const marked = () => page.evaluate(() => state.signedOutElsewhere);
+    const marks = [await marked()];
     await signInAt(other);
+    // Heard that the same person is signed in again: a sign-in that ends by itself later goes to the sign-in form.
+    marks.push(await marked());
     // This server saves no profiles; the name goes to it under the new sign-in.
     const sent = [];
     page.on("request", (request) => { if (request.url().endsWith("/api/settings/profiles")) sent.push([request.headers()["x-swooshz-csrf"] || "", request.postDataJSON()?.label]); });
@@ -191,8 +195,8 @@ async function everyWindow() {
     await page.locator("#confirmProfileNameButton").click();
     const [token, name] = await answered ? sent.at(-1) || [] : [];
     const renewed = Boolean(token) && token === await other.evaluate(() => state.csrfToken);
-    return { ok: stays.path === "/" && stays.typed === "Synthetic booth prof" && !stays.popup && renewed && name === "Synthetic booth prof",
-      detail: { stays, renewed, name, requests: sent.length } };
+    return { ok: stays.path === "/" && stays.typed === "Synthetic booth prof" && !stays.popup && renewed && name === "Synthetic booth prof"
+      && marks.join() === "true,false", detail: { stays, marks, renewed, name, requests: sent.length } };
   });
 
   // The first window wakes up after the same person signed in again and hears the old sign-out: it goes on where it was, with
@@ -271,6 +275,38 @@ async function everyWindow() {
     return { ok: /You are still signed in\. Please try Logout again\. Code: CONNECTION_LOST\.$/.test(said.stillIn)
       && /You may still be signed in\. Please try Logout again\. Code: CONNECTION_LOST\.$/.test(said.unknown) && pressed.signedOut,
     detail: { said, pressed } };
+  }, { expectedStarts: 0 });
+
+  // The server says at Logout that the sign-in has already ended: that is enough, whatever becomes of a second question.
+  await testCase("aLogoutOfAnEndedSignInAsksNothingMore", async (page) => {
+    const logout = new LogoutPage(page);
+    let asked = 0;
+    await LogoutPage.booted(page);
+    await page.context().clearCookies();
+    await page.route("**/api/session", (route) => { asked += 1; return route.abort(); });
+    const pressed = await logout.press();
+    return { ok: pressed.signedOut && !asked, detail: { pressed, asked } };
+  }, { expectedStarts: 0 });
+
+  // The earlier build's files are read late, name another person, and the browser refuses its storage by then.
+  await testCase("aLateClearingWithoutStorageFailsQuietly", async (page) => {
+    await LogoutPage.booted(page);
+    const faults = [];
+    page.on("pageerror", (error) => faults.push(String(error.stack || error).slice(0, 600)));
+    const answer = await page.evaluate(async () => {
+      let found = null;
+      const { soon } = earlierSessionFiles;
+      earlierSessionFiles.sweep = () => new Promise((resolve) => { found = resolve; });
+      earlierSessionFiles.soon = async () => { earlierSessionFiles.soon = soon; return null; };
+      const { otherScope } = await settleEarlierSessionFiles(currentBrowserRecoveryScope());
+      window.findLate = () => found(true);
+      return otherScope;
+    });
+    await refusesStorage(page, "localStorage", "sessionStorage", "indexedDB");
+    await page.evaluate(() => window.findLate());
+    await page.waitForTimeout(1000);
+    const view = await page.evaluate(() => state.activeAppView);
+    return { ok: answer === false && !faults.length && view === "dashboard", detail: { answer, faults, view } };
   }, { expectedStarts: 0 });
 
   // Another window holds the browser's file store, as with a large write: Logout does not wait for it for good.
