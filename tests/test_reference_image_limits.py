@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import unittest
 from unittest import mock
 import zlib
@@ -86,6 +87,20 @@ def data_url(raw, mime="image/jpeg"):
 
 def decode_data_url(url):
     return base64.b64decode(url.partition(",")[2], validate=True)
+
+
+def png_header(width, height, bits, kind):
+    return png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, bits, kind, 0, 0, 0))
+
+
+def one_row_png(tones, bits, kind, *before, header=b"", after=b""):
+    """A PNG of one row, each pixel of one tone in all its channels, with the given parts around the picture data."""
+    channels = 3 if kind == 2 else 1
+    row = "".join(f"{tone:0{bits}b}" * channels for tone in tones)
+    size = -(-len(row) // 8)
+    return b"".join((b"\x89PNG\r\n\x1a\n", header or png_header(len(tones), 1, bits, kind), *before,
+                     png_chunk(b"IDAT", zlib.compress(b"\0" + int(row.ljust(size * 8, "0"), 2).to_bytes(size, "big"))),
+                     after, png_chunk(b"IEND", b"")))
 
 
 def carries(text, picture):
@@ -461,20 +476,60 @@ class ReferenceImageLimitsTest(unittest.TestCase):
         # With 2, 4 or 16 bits a tone the file names it in its own steps, not from 0 to 255. The first of the three is clear.
         for depth, kind, tones, others in ((2, 0, (1, 2, 0), (170, 0)), (4, 0, (8, 9, 0), (153, 0)),
                                            (16, 0, (0x8000, 0x12, 0x3400), (0, 0x34)), (16, 2, (0x1234, 0x3412, 0), (0x34, 0))):
-            channels = 3 if kind == 2 else 1
-            row = "".join(f"{tone:0{depth}b}" * channels for tone in tones)
-            row = int(row.ljust(-(-len(row) // 8) * 8, "0"), 2).to_bytes(-(-len(row) // 8), "big")
-            raw = (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 3, 1, depth, kind, 0, 0, 0))
-                   + png_chunk(b"tRNS", tones[0].to_bytes(2, "big") * channels) + png_chunk(b"IDAT", zlib.compress(b"\0" + row))
-                   + png_chunk(b"IEND", b""))
+            raw = one_row_png(tones, depth, kind, png_chunk(b"tRNS", tones[0].to_bytes(2, "big") * (3 if kind == 2 else 1)))
             with (self.subTest(bits=depth, colour=kind == 2),
                   Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as copy):
                 self.assertEqual([copy.getpixel((x, 0)) for x in range(3)], [(tone,) * 3 for tone in (255, *others)])
-        # A file whose header does not stand first is odd, but it is drawn and not refused.
-        raw = png_bytes(Image.new("RGB", (4, 4), "red"), transparency=(0, 0, 0))
-        raw = raw[:8] + png_chunk(b"tEXt", b"a\0" + b"\2" * 20) + raw[8:]
-        with Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as copy:
-            self.assertEqual(copy.getpixel((2, 2)), (255, 0, 0))
+        # Only the entry's lowest bits count, as many as a tone has: 5 is 1 in 2 bits.
+        with Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(
+                one_row_png((1, 2, 0), 2, 0, png_chunk(b"tRNS", b"\0\5")))))) as copy:
+            self.assertEqual([copy.getpixel((x, 0))[0] for x in range(3)], [255, 170, 0])
+        # A file whose header does not stand first is odd, but it is drawn the same; of two headers the last counts.
+        note, tone = png_chunk(b"tEXt", b"a\0" + b"\2" * 20), png_chunk(b"tRNS", b"\0\1")
+        for label, header in {"header not first": note + png_header(3, 1, 4, 0),
+                              "two headers": png_header(3, 1, 8, 0) + png_header(3, 1, 4, 0)}.items():
+            with (self.subTest(label), Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(
+                    one_row_png((1, 2, 0), 4, 0, tone, header=header))))) as copy):
+                self.assertEqual([copy.getpixel((x, 0))[0] for x in range(3)], [255, 34, 0])
+
+    def test_a_text_note_never_passes_for_a_pngs_clear_tone(self):
+        # Pillow keeps text notes in the same place as the clear tone, and "%200000d" % 4 prints 200,000 blanks.
+        name = b"transparency\0"
+        notes = {"plain": lambda text: png_chunk(b"tEXt", name + text),
+                 "packed": lambda text: png_chunk(b"zTXt", name + b"\0" + zlib.compress(text)),
+                 "international": lambda text: png_chunk(b"iTXt", name + b"\0\0\0\0" + text)}
+        palette = png_chunk(b"PLTE", bytes(range(12)))
+
+        def copied(raw):
+            """The copy's pixels, made with little memory."""
+            tracemalloc.start()
+            try:
+                copy = decode_data_url(server.ai_image_data_url_from_bytes(raw))
+            finally:
+                peak = tracemalloc.get_traced_memory()[1]
+                tracemalloc.stop()
+                self.assertLess(peak, 8 * 1024 * 1024)
+            with Image.open(io.BytesIO(copy)) as image:
+                return [image.convert("RGB").getpixel((x, 0)) for x in range(3)]
+
+        for bits, kind in ((1, 0), (2, 0), (4, 0), (8, 0), (16, 0), (8, 2), (16, 2), (2, 3)):
+            parts = (palette,) if kind == 3 else ()
+            clear = png_chunk(b"tRNS", b"\xff\0" if kind == 3 else b"\0\1" * (3 if kind == 2 else 1))
+            for label, note in notes.items():
+                for text in (b"%200000d", b"none"):
+                    with self.subTest(bits=bits, kind=kind, note=label, text=text):
+                        for width in (3, 1700):  # small, and large enough to be shrunk
+                            copied(one_row_png((1,) * width, bits, kind, *parts, note(text)))
+                        # Nor does it hide a real clear tone, wherever it stands.
+                        for raw in (one_row_png((1, 1, 1), bits, kind, *parts, note(text), clear),
+                                    one_row_png((1, 1, 1), bits, kind, *parts, clear, note(text)),
+                                    one_row_png((1, 1, 1), bits, kind, *parts, clear, after=note(text))):
+                            self.assertEqual(copied(raw), [(255, 255, 255)] * 3)
+        # With two headers the entry was read as a palette's, so Pillow hands it over as bytes, which print too.
+        for bits in (2, 4):
+            header = png_header(3, 1, bits, 3) + png_chunk(b"tRNS", b"%200000d") + png_header(3, 1, bits, 0)
+            with self.subTest(two_headers=bits):
+                copied(one_row_png((1, 1, 1), bits, 0, header=header))
 
     def test_16_bit_grey_keeps_its_tones_in_the_ai_copy(self):
         # Pillow turns every 16-bit tone above 255 into white unless it is scaled first.
