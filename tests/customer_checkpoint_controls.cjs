@@ -210,7 +210,7 @@ const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "ste
   "validQuoteDraftVersion", "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen",
   "quoteHasRows", "openBoxHoldsSave", "saveQuoteSessionDraftState", "quoteSessionDraftStateCanSave", "quoteSessionSaveFailureFrom",
   "markQuoteSessionDraftSaveStartedAfterCustomerStep", "quoteSessionDraftReachedCustomerStep",
-  "quoteCommercialStrictDataEqual", "customerStepCheckpointForCurrent", "customerStepCheckpointWithAddedFieldDefaults",
+  "quoteCommercialStrictDataEqual", "customerStepCheckpointForCurrent", "customerStepCheckpointWithAddedFieldDefaults", "customerStepTextsAsSaved",
   "customerStepCheckpointIsCurrent",
   "customerNextBlockReason",
   "checkpointGatedSidePanel", "advanceCustomerStep", "sidePanelBlockReason", "setSidePanel",
@@ -364,6 +364,28 @@ function control(name, action) {action(); controls.push(name);}
       assert.strictEqual(setSidePanel("quote_company"), false);
       assert.strictEqual(restoredQuoteSessionSidePanel({activeSidePanel: "output"}), "customer");
     });
+  }
+  // #445: the server keeps each white space of a saved text as one space (quote_session_draft_state_value), while the boxes
+  // show a name or title typed on two lines as it was typed. These are the texts tests/test_customer_checkpoint.py sent
+  // through the server's own saving. A page left open over the update still holds the text as it was typed. Show name is a plain
+  // box that shows the server's text when reopened, so it never had the fault.
+  const typed = JSON.parse(process.env.SQAG_CHECKPOINT_TEXTS || "null");
+  if (typed) {
+    const boxes = {clientName: ["client", "name"], clientAttention: ["client", "attention"], clientTitle: ["client", "title"], clientAddress: ["client", "address"],
+      projectTitle: ["project", "title"], showName: ["project", "show_name"], projectNumber: ["project_number"]};
+    for (const [box, path] of Object.entries(boxes)) for (const [name, {text, saved}] of Object.entries(typed)) for (const [holder, kept] of [["server", saved], ["open page", text]]) {
+      fresh(); elements[box].value = text; state.customerStepCheckpoint = clone(customerStepCheckpointForCurrent());
+      const owner = path.slice(0, -1).reduce((at, key) => at[key], state.customerStepCheckpoint.customer);
+      owner[path.at(-1)] = kept;
+      control(`${box} typed ${name} is still the same one, held by the ${holder}`, () => {
+        state.outputRows = [{}];
+        assert.strictEqual(customerStepCheckpointIsCurrent(), true);
+        assert.strictEqual(restoredQuoteSessionSidePanel({activeSidePanel: "output"}), "output");
+        elements[box].value = `${text} changed`;
+        assert.strictEqual(customerStepCheckpointIsCurrent(), false, "another text is a change");
+      });
+      elements[box].value = "Synthetic";
+    }
   }
   for (const mode of ["failure", "wrong_session", "bad_status"]) {
     fresh(); selectB(); saveMode = mode; await goToNextSidePanel();

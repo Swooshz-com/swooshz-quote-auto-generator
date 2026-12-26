@@ -267,7 +267,9 @@ class RouteBudget:
         # in one new transaction (draft version check, admission upsert and read back), and staging and promotion
         # read the admission inside the transactions they already run. One statement and one end more since #445 row 25:
         # the request's rows are kept once it has passed every check, not with the run's first record.
-        "job worker, both stages": (None, 3, 5, 119, 8, 4),
+        # 118 statements, was 119: since #445 row 44 the quote's own currency is read from the quote, so the worker does not
+        # read the price list once more to learn it.
+        "job worker, both stages": (None, 3, 5, 118, 8, 4),
         "job poll": (200, 1, 2, 6, 0, 1),
         # A tick or X (#429) sends a few hundred bytes, not the whole quote; the server reads the saved draft under the
         # version check and saves it as "save draft" does, with the same database work.

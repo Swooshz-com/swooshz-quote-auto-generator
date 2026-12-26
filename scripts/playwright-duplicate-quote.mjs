@@ -12,7 +12,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 // Parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
-const part = ["reanalysed", "later", "rowsLoaded", "rowsUnloaded"].includes(process.argv[2]) ? process.argv[2] : "finished";
+const part = ["reanalysed", "later", "otherCurrency", "rowsLoaded", "rowsUnloaded"].includes(process.argv[2]) ? process.argv[2] : "finished";
 const run = new SyntheticQuoteRun("duplicate-quote-" + part);
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 const lines = [
@@ -410,10 +410,59 @@ const cases = {
     assert(JSON.stringify((await run.record(sourceId)).draft_state.outputRows) === JSON.stringify(sourceDraft.outputRows), "a copy changed its source");
     result.later = { source: sourceId, earlyCopy: earlyCopyId, copy: copyId, copyOfCopy: secondId };
   },
+
+  // Prices staff typed in a new quote (its company picked without Load) that is in another currency than its pricing reference,
+  // on a standard service row too (2 at 500): a copy has them, and the quote itself still has them once it is analysed twice
+  // and confirmed again.
+  // Its job title is typed on two lines: a copy that finds other Customer details stays without its catalogue prices.
+  async otherCurrency(page) {
+    await run.buildToBasis(page, { loadCompany: false, atCustomer: async () => {
+      await page.locator("#quoteCurrency").selectOption("USD");
+      await page.locator("#quoteExchangeRate").fill("0.75");
+      await page.locator("#projectTitleEditor").fill("Synthetic hall");
+      await page.locator("#projectTitleEditor").press("End");
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("stage and lights");
+    } });
+    await toOutput(page);
+    assert(await page.evaluate(() => elements.projectTitle.value) === "Synthetic hall\nstage and lights", "the job title is not on two lines");
+    await typeInOutput(page, "standard-project-management-fee", "quantity", "2");
+    await typeInOutput(page, "standard-project-management-fee", "unit_price_override", "500");
+    await typeInOutput(page, "spotlight", "unit_price_override", "41.5");
+    await typeInOutput(page, "edging", "unit_price_override", "99");
+    await typeInOutput(page, "chair", "unit_price_override", "Included");
+    const sourceId = await page.evaluate(() => state.quoteSessionId);
+    const source = await quoteOnScreen(page);
+    const typedPrices = async (id) => (await run.record(id)).draft_state.outputRows.filter((row) => row.pricing_authority?.variant === "manual")
+      .map((row) => [row.source_basis_line_id, row.pricing_authority.price, row.pricing_authority.price_currency].join(" ")).sort();
+    const typed = ["edging 99 USD", "spotlight 41.5 USD", "standard-project-management-fee 500 USD"];
+    assert(JSON.stringify(await typedPrices(sourceId)) === JSON.stringify(typed), "the source was not saved with its typed prices", await typedPrices(sourceId));
+    const copyId = await duplicate(page, sourceId);
+    assert(JSON.stringify(await typedPrices(copyId)) === JSON.stringify(typed), "the copy lost prices staff typed", await typedPrices(copyId));
+    assert(copyNotices.at(-1) === COPIED_WITHOUT_FILES, "a finished copy was said not to be ready", copyNotices.at(-1));
+    await run.openDashboardQuote(page, copyId);
+    const copy = await quoteOnScreen(page);
+    assert(JSON.stringify(copy.output) === JSON.stringify(source.output), "the copy differs from its source", { copy: copy.output, source: source.output });
+    await toDashboard(page);
+    await run.openDashboardQuote(page, sourceId);
+    await run.openPanel(page, "basis");
+    for (let round = 0; round < 2; round += 1) {
+      const started = page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === "/api/jobs");
+      await page.locator("#analyseAgainButton").click();
+      await page.locator("#analysisConfirmStartButton").click();
+      await started;
+      await run.basisReady(page);
+    }
+    await toOutput(page);
+    const again = await quoteOnScreen(page);
+    assert(JSON.stringify(await typedPrices(sourceId)) === JSON.stringify(typed) && JSON.stringify(again.output) === JSON.stringify(source.output),
+      "the quote lost prices staff typed when it was analysed and confirmed again", { again: again.output, source: source.output, saved: await typedPrices(sourceId) });
+    result.otherCurrency = { source: sourceId, copy: copyId, typed };
+  },
 };
 
 try {
-  await run.start(part === "later" ? withLaterLine : part.startsWith("rows") ? editedRows : scenario);
+  await run.start(["later", "otherCurrency"].includes(part) ? withLaterLine : part.startsWith("rows") ? editedRows : scenario);
   const page = await run.signedInPage();
   await cases[part](page);
   run.finish(result);

@@ -30,6 +30,9 @@ class DuplicateQuoteBrowserTest(unittest.TestCase):
     def test_copy_keeps_a_line_to_price_later_and_a_reworded_rows_catalogue_reference(self):
         run_part(self, 'later')
 
+    def test_prices_typed_in_another_currency_stay_in_a_copy_and_when_the_quote_is_analysed_again(self):
+        run_part(self, 'otherCurrency')
+
 
 if __name__ == '__main__':
     unittest.main()
