@@ -18293,9 +18293,8 @@ function applyDraftLineItems(lineItems = []) {
 function applyAnalysedDraft(data = {}) {
   // Output has no row for an X'd line; the quote's own rows still do. What staff typed in an Output that a change of Quote
   // Basis set aside is still theirs, as at the next Confirm (#445).
-  const serviceRows = () => state.lineItems.filter((item) => STANDARD_SERVICE_ROWS.some((row) => row.id === item.source_basis_line_id));
-  const setAside = state.heldOutput && (!state.outputRows.length || outputIsOlder());
-  const before = [...(setAside ? HeldOutput.typedBack(serviceRows()) : quoteLineItems()), ...state.lineItems];
+  const serviceRows = state.lineItems.filter((item) => STANDARD_SERVICE_ROWS.some((row) => row.id === item.source_basis_line_id));
+  const before = [...(state.heldOutput ? HeldOutput.typedBack(serviceRows) : quoteLineItems()), ...state.lineItems];
   applyDraftBasis(data);
   applyDraftLineItems(data.line_items || []);
   applyStandardServiceRows(undecidedStandardServiceRows(), undefined, before);
