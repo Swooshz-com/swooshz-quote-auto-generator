@@ -6,7 +6,7 @@ OUT receives booth.blend, booth_cm.blend (centimetre scene, compressed), booth.f
 booth.3ds, booth.glb, empty.blend, hostile.blend, linked.blend, hungry.blend, visibility.blend,
 big_facts.blend, copies.blend, copies_cm.blend, kept.blend, outlined.blend, instancers.blend,
 nested_instancers.blend, undrawn.blend, two_on_corners.blend, in_order.blend, posed.blend, linked_shapes.blend, bent_texts.blend,
-collection_placed_whole.blend, kept_twice.blend, edited.blend, one placed_<what>.blend for each of PLACED and one
+collection_placed_whole.blend, kept_twice.blend, edited.blend, hidden_from_camera.blend, one placed_<what>.blend for each of PLACED and one
 missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by
 absolute path. hostile.blend carries three scripts that would write into CANARY if they ever ran: a registered text block, a Python driver and a Freestyle style module,
 plus a compositor File Output node aimed there. hungry.blend is a small file whose subdivided objects need
@@ -27,9 +27,10 @@ made by Geometry Nodes and by particles, a metaball and a text. Each placed_<wha
 that Blender's exporter, left to itself, writes twice, not at all or elsewhere than a render draws it, or that is hard
 to write; two_on_corners.blend two things placed on the same corners; in_order.blend parts whose order and names count;
 posed.blend a part whose shape and colour are not those of its mesh; kept_twice.blend parts that look one way while
-working in the file and another way when it renders; edited.blend two parts that were being edited when it was saved.
+working in the file and another way when it renders; edited.blend two parts that were being edited when it was saved; hidden_from_camera.blend things that no camera sees.
 Each missing_<what>.blend holds something without faces, which a .glb cannot hold, more copies than the app reads, shapes
-that Blender does not say what they belong to, or a setting that a key frame changes back. outlined.blend holds texts, curves and a surface placed as copies, and lines without thickness.
+that Blender does not say what they belong to, a setting that a key frame changes back, or something that is another size
+in a picture than while measuring. outlined.blend holds texts, curves and a surface placed as copies, and lines without thickness.
 instancers.blend holds objects that place their child on their own corners or faces, nested_instancers.blend one whose
 child does the same; undrawn.blend holds things that draw nothing.
 
@@ -260,7 +261,7 @@ def hungry():
     save("hungry.blend")
 
 
-def glowing(obj, colour):
+def glow(colour):
     """One flat colour whatever the light, so a picture can be searched for it."""
     mat = bpy.data.materials.new("glow")
     nodes = mat.node_tree.nodes
@@ -268,8 +269,23 @@ def glowing(obj, colour):
     light, output = nodes.new("ShaderNodeEmission"), nodes.new("ShaderNodeOutputMaterial")
     light.inputs["Color"].default_value = colour + (1.0,)
     mat.node_tree.links.new(light.outputs["Emission"], output.inputs["Surface"])
-    obj.data.materials.append(mat)
+    return mat
+
+
+def glowing(obj, colour):
+    obj.data.materials.append(glow(colour))
     return obj
+
+
+def moving(mat, method):
+    """The material moves the surface 0.3 m outwards when it renders (DISPLACEMENT), or only shades it as if (BUMP)."""
+    nodes = mat.node_tree.nodes
+    outwards = nodes.new("ShaderNodeDisplacement")
+    for name, value in (("Height", 1.0), ("Midlevel", 0.0), ("Scale", 0.3)):
+        outwards.inputs[name].default_value = value
+    mat.node_tree.links.new(outwards.outputs[0], mat.node_tree.get_output_node("ALL").inputs["Displacement"])
+    mat.displacement_method = method
+    return mat
 
 
 def hidden_plate(name, side):
@@ -763,6 +779,84 @@ def keyed_switch(scene):
     scene.collection.objects.link(cube)
 
 
+GREEN, MAGENTA = (0.0, 1.0, 0.0), (1.0, 0.0, 1.0)
+
+
+def moved_surface(scene):
+    """Two cubes of 0.4 m, as far to the left as to the right. The material of the green one moves its surface."""
+    for name, x, colour, method in (("comp__170__pillar", -1.0, GREEN, "DISPLACEMENT"), ("comp__171__post", 1.0, MAGENTA, "BUMP")):
+        cube = box(name, (0.4, 0.4, 0.4), (x, -0.7, 1.0), 1.0)
+        cube.data.materials.append(moving(glow(colour), method))
+        scene.collection.objects.link(cube)
+
+
+def with_material(add, link, shape, mat):
+    given = add("GeometryNodeSetMaterial")
+    given.inputs["Material"].default_value = mat
+    link(shape, given.inputs["Geometry"])
+    return given.outputs[0]
+
+
+def moved_surface_of_nodes(scene):
+    """Three cubes that Geometry Nodes places and gives such a material: the object itself has none."""
+    def build(add, link):
+        return in_a_row(add, link, with_material(add, link, cube(add, 0.1), moving(glow(GREEN), "BOTH")))
+    row = with_nodes(bpy.data.objects.new("comp__172__row", bpy.data.meshes.new("row")), node_tree(build))
+    row.location = (0.0, 0.0, 1.0)
+    scene.collection.objects.link(row)
+
+
+def some_particles(scene):
+    """Two objects that each stand on 40 still particles of a sheet, the same on both. The green one's sheet shows a quarter
+    of them while working, and all when it renders."""
+    for name, x, colour, shown in (("comp__173__some", -1.5, GREEN, 25), ("comp__174__all", 1.5, MAGENTA, 100)):
+        sower = sheet((1.0, 1.0), (x, 0.0, 1.0))
+        scene.collection.objects.link(sower)
+        sower.show_instancer_for_render = False
+        sower.modifiers.new("sown", "PARTICLE_SYSTEM")
+        system = sower.particle_systems[0]
+        system.seed, settings = 1, system.settings
+        settings.type, settings.physics_type, settings.render_type = "EMITTER", "NO", "NONE"
+        settings.count, settings.frame_start, settings.frame_end, settings.lifetime = 40, 1, 1, 1000
+        settings.display_percentage = shown
+        part = glowing(box(name, (0.1, 0.1, 0.1), (x, 0.0, 1.0), 1.0), colour)
+        part.modifiers.new("stands", "PARTICLE_INSTANCE").object = sower
+        scene.collection.objects.link(part)
+
+
+def nodes_ask_for_camera(scene):
+    """Two cubes made by Geometry Nodes: the green one shows where the scene's camera stands in front of the booth, the
+    magenta one where a picture is so narrow that the design's own camera has a sensor more than 22 mm high."""
+    camera = bpy.data.objects.new("design_camera", bpy.data.cameras.new("design_camera"))
+    scene.collection.objects.link(camera)
+    scene.camera = camera
+
+    def shown_if(add, link, vector, operation, limit, colour):
+        split, compare, pick = add("ShaderNodeSeparateXYZ"), add("FunctionNodeCompare"), add("GeometryNodeSwitch")
+        compare.data_type, compare.operation, pick.input_type = "FLOAT", operation, "GEOMETRY"
+        compare.inputs[1].default_value = limit
+        link(vector, split.inputs[0])
+        link(split.outputs["Y"], compare.inputs[0])
+        link(compare.outputs[0], pick.inputs[0])
+        link(with_material(add, link, cube(add, 0.4), glow(colour)), pick.inputs[2])
+        return pick.outputs[0]
+
+    def in_front(add, link):
+        info = add("GeometryNodeObjectInfo")
+        link(add("GeometryNodeInputActiveCamera").outputs[0], info.inputs["Object"])
+        return shown_if(add, link, info.outputs["Location"], "LESS_THAN", -3.0, GREEN)
+
+    def narrow(add, link):
+        info = add("GeometryNodeCameraInfo")
+        info.inputs["Camera"].default_value = camera
+        return shown_if(add, link, info.outputs["Sensor"], "GREATER_THAN", 22.0, MAGENTA)
+
+    for name, x, build in (("comp__175__near", -1.0, in_front), ("comp__176__narrow", 1.0, narrow)):
+        part = with_nodes(bpy.data.objects.new(name, bpy.data.meshes.new(name)), node_tree(build))
+        part.location = (x, 0.0, 1.0)
+        scene.collection.objects.link(part)
+
+
 def crowd(scene):
     """More copies than the app reads nodes, 0.1 mm apart, so the ones left out do not change the
     booth's size, then a placed counter."""
@@ -896,7 +990,7 @@ PLACED = (nodes_in_a_copy, only_nodes_in_a_copy, line_nodes_in_a_copy, corners_i
           nodes_on_corners, copies_on_faces, grandchild_of_corners, leaves_on_a_hidden_pot, tags_on_copies_that_place_nothing,
           things_that_do_not_render, copy_on_its_own_part, leaning_parts, many_chairs)
 MISSING = (hair, points, smoke, strands, crowd, turned_crowd, knobs_beside_a_chair, corners_in_a_collection_placed_whole,
-           keyed_switch)
+           keyed_switch, moved_surface, moved_surface_of_nodes, some_particles, nodes_ask_for_camera)
 
 
 def one_each(what, builds):
@@ -954,7 +1048,7 @@ def posed():
     wide.value = 1.0
     sail.data.materials.append(None)
     slot = sail.material_slots[0]
-    slot.link, slot.material = "OBJECT", bpy.data.materials.new("sail_colour")
+    slot.link, slot.material = "OBJECT", moving(bpy.data.materials.new("sail_colour"), "BUMP")
     save("posed.blend")
 
 
@@ -1089,6 +1183,28 @@ def edited():
     save("edited.blend")
 
 
+def hidden_from_camera():
+    """Things that a camera does not see, though they still cast a shadow: a card that reaches past the floor, with a tag
+    that it does see; a frame in a placed chair; and a placed copy of a lamp. All but the tag glow magenta."""
+    def hidden(obj):
+        # Nor do the floor and the wall see them: they would turn magenta in the light.
+        obj.visible_camera = obj.visible_diffuse = obj.visible_glossy = False
+        return obj
+    scene = floor_and_wall()
+    card = hidden(glowing(box("comp__177__card", (8.0, 0.1, 1.0), (0.0, 0.0, 1.5), 1.0), MAGENTA))
+    tag = glowing(box("comp__178__tag", (0.3, 0.3, 0.3), (0.0, -1.0, 0.0), 1.0), GREEN)
+    tag.parent = card
+    chair, lamp = bpy.data.collections.new("chair"), bpy.data.collections.new("lamp")
+    chair.objects.link(box("seat", (0.4, 0.4, 0.5), (0.0, 0.0, 0.3), 1.0))
+    chair.objects.link(hidden(glowing(box("frame", (0.6, 0.6, 0.6), (0.0, 0.0, 0.35), 1.0), MAGENTA)))
+    lamp.objects.link(glowing(box("bulb", (0.3, 0.3, 0.3), (0.0, 0.0, 0.3), 1.0), MAGENTA))
+    for thing in (card, tag):
+        scene.collection.objects.link(thing)
+    place(scene, "comp__179__chair", chair, (-2.0, -1.0, 0.0))
+    hidden(place(scene, "comp__180__lamp", lamp, (2.0, -1.0, 0.0)))
+    save("hidden_from_camera.blend")
+
+
 def placed_whole(scene, source, count):
     """The collection placed so many times as a whole by Geometry Nodes, 1 m apart."""
     def build(add, link):
@@ -1130,6 +1246,7 @@ bent_texts()
 collection_placed_whole()
 kept_twice()
 edited()
+hidden_from_camera()
 one_each("placed", PLACED)
 one_each("missing", MISSING)
 print("SQAG_FIXTURES_DONE")
