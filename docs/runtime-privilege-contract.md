@@ -433,10 +433,12 @@ same when the guards are sound but the database refuses the record itself:
   forgets the checks that passed. The record after the call is still written and reads the
   guards again; if that one is refused, the AI's answer is not used. An analysis already
   under way has a run record too, and closing it needs the refused record: the run stays
-  `queued` until a start of the app finds it more than 15 minutes old and closes it. The
-  log then has two lines for that analysis, `server_error` and
-  `forensic_persistence_failed`, with two references; staff see the one of `server_error`,
-  which holds the cause.
+  `queued` until a start of the app finds it more than 15 minutes old and closes it. That
+  start can close it only once records work again; while they are still refused, the start
+  of a deployed app fails. The log then has two lines for that analysis, `server_error`
+  and `forensic_persistence_failed`, with two references; staff see the one of
+  `server_error`. For each refused AI step that line holds the cause, the kind of error,
+  the place in the code and, for an analysis or a Revise, the job id.
 - **Answered as saved:** a quote save (a tick or X on a line too), a save of a company
   profile or its access, a pricing reference save without AI matching, and the choice of
   a pricing reference's quote template. These are stored before their activity record is

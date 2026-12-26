@@ -12953,10 +12953,10 @@ QUOTE_TEMPLATE_REFUSAL_REASONS = frozenset({
 })
 
 
-def storage_access_error_payload(exc: SqagStorageAccessError) -> dict[str, Any]:
+def storage_access_error_payload(exc: SqagStorageAccessError, *, job_id: str = "") -> dict[str, Any]:
     """The staff answer for a refused storage call. It also ends up inside job results, which carry no HTTP status, so
-    its code is set here."""
-    payload = _storage_access_error_answer(exc)
+    its code is set here. The job id goes to the log line only."""
+    payload = _storage_access_error_answer(exc, job_id)
     payload["error_code"] = error_codes.reason_code(exc.reason) or error_codes.status_code(exc.status)
     return payload
 
@@ -12985,9 +12985,16 @@ def settings_refusal_answer(exc: ValueError) -> dict[str, Any]:
     return {"status": "blocked", "errors": safe_error_messages([str(exc)]), **({"reason": reason} if reason else {})}
 
 
-def _storage_access_error_answer(exc: SqagStorageAccessError) -> dict[str, Any]:
+def storage_refusal_log_details(error_reference: str, exc: SqagStorageAccessError, **details: Any) -> dict[str, Any]:
+    """What a storage refusal's log line holds: the kind and the place in the code of the fault behind it, when there is
+    one, so a lost connection, a right taken away and a fault in our own code are told apart. Never the fault's words."""
+    return unexpected_error_log_details(error_reference, exc.__cause__ or exc, **details)
+
+
+def _storage_access_error_answer(exc: SqagStorageAccessError, job_id: str) -> dict[str, Any]:
     error_reference = new_error_reference()
-    write_local_log("server_error", {"error_reference": error_reference, "reason": exc.reason, "status": exc.status, "errors": safe_error_messages([str(exc)])})
+    write_local_log("server_error", storage_refusal_log_details(
+        error_reference, exc, reason=exc.reason, status=exc.status, errors=safe_error_messages([str(exc)]), job_id=job_id))
     if exc.reason in STAFF_REFUSAL_REASONS:
         # The page says what to do for these reasons (FAILURE_REASON_MESSAGES in app.js).
         return {
@@ -36515,7 +36522,7 @@ def finish_draft_job(job_id: str, payload: dict[str, Any], auth_session: dict[st
         result = failed_result_payload(error_reference, exception=exc)
         write_local_log("draft_failed", ai_error_log_details(error_reference, exc, job_id=job_id))
     except SqagStorageAccessError as exc:
-        result = refusal = storage_access_error_payload(exc)
+        result = refusal = storage_access_error_payload(exc, job_id=job_id)
     except Exception as exc:  # pragma: no cover - defensive worker boundary
         error_reference = new_error_reference()
         result = failed_result_payload(error_reference)
@@ -36627,7 +36634,7 @@ def finish_basis_chat_job(
         write_local_log("basis_chat_failed", ai_error_log_details(error_reference, exc, job_id=job_id))
         set_job_state(job_id, status="failed", result=result, errors=result["errors"], error_reference=error_reference)
     except SqagStorageAccessError as exc:
-        result = storage_access_error_payload(exc)
+        result = storage_access_error_payload(exc, job_id=job_id)
         set_job_state(job_id, status="failed", result=result, errors=result["errors"], error_reference=result["error_reference"])
     except Exception as exc:  # pragma: no cover - defensive worker boundary
         error_reference = new_error_reference()
@@ -36769,7 +36776,7 @@ def record_stored_change(auth_session: dict[str, Any] | None, event_type: str, e
     try:
         append_runtime_telemetry(auth_session, event_type, event_status, **fields)
     except SqagStorageAccessError as exc:
-        write_local_log("forensic_persistence_failed", unexpected_error_log_details(
+        write_local_log("forensic_persistence_failed", storage_refusal_log_details(
             new_error_reference(), exc, reason="activity_record_refused", cause=exc.reason,
             event_type=log_event_name(event_type),
             **{key: fields.get(key) for key in ("purpose", "operation_route", "action_reference")},

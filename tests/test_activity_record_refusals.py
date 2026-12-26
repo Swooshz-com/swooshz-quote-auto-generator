@@ -35,6 +35,7 @@ IMPORTED_ROW = {
 }
 MATCHED_ROW = {"id": "panel", "match_terms": ["synthetic wall"], "object_families": ["synthetic_wall"]}
 AI_REFERENCE = "synthetic-ai-reference"
+PRIVATE = "synthetic private words"
 # Two ways the database refuses a record while it still stores everything else: a guard that is gone, and a record
 # counter that is not sound. The second passes every guard check.
 GUARD = "sqag_audit_events_no_update"
@@ -109,6 +110,9 @@ class ActivityRecordRefusalTest(unittest.TestCase):
         for entry in missed:
             self.assertRegex(entry["error_reference"], r"^ERR-[0-9A-F]{8}$")
             self.assertTrue(entry["action_reference"], entry)
+            # The fault itself, not the refusal around it.
+            self.assertEqual(entry["error_type"], "TelemetryUnavailableError" if cause == "telemetry_persistence_unavailable"
+                             else "SqagStorageAccessError", entry)
             self.assertIn("its activity record was not stored", s.log_meaning("forensic_persistence_failed", entry, "real"))
         self.log.reset_mock()
         return body
@@ -119,6 +123,7 @@ class ActivityRecordRefusalTest(unittest.TestCase):
                          (503, "failed", [UNAVAILABLE], "CAPACITY_UNAVAILABLE"), body)
         [entry] = [entry for entry in self.logged("server_error") if entry["error_reference"] == body["error_reference"]]
         self.assertEqual(entry["reason"], cause)
+        return entry
 
     # A stored change is answered as stored.
 
@@ -204,6 +209,7 @@ class ActivityRecordRefusalTest(unittest.TestCase):
         """One job as the page runs it: POST /api/jobs, then its status until it ends. Its result in the shape of an answer."""
         status, job = self.backend.call("POST", "/api/jobs", {"type": kind, "payload": payload})
         self.assertEqual(status, 202, job)
+        self.job_id = job["job_id"]
         deadline = time.monotonic() + 60
         while job["status"] in {"queued", "running"}:
             self.assertLess(time.monotonic(), deadline, job)
@@ -300,6 +306,54 @@ class ActivityRecordRefusalTest(unittest.TestCase):
                 with self.subTest(step=step):
                     self.assert_ordinary_refusal(take(), "telemetry_persistence_failed")
             self.assertEqual((self.stored_ai_references(), self.records("ai_provider_attempt")), (0, 0))
+
+    def test_the_log_says_why_an_ai_step_was_refused(self):
+        """The line staff's reference leads to tells the faults apart, and holds no words of the fault (#306, row 71)."""
+        lock = s.ForensicStore._acquire_transaction_locks
+
+        def lost_connection(store):
+            store.connection.close()
+
+        def right_taken_away(store):
+            store.connection.set_authorizer(lambda action, table, *_names: sqlite3.SQLITE_DENY if (
+                action, table) == (sqlite3.SQLITE_INSERT, "sqag_telemetry_events") else sqlite3.SQLITE_OK)
+
+        def fault_in_our_code(_store):
+            return {PRIVATE: 1}["missing " + PRIVATE]
+
+        faults = {
+            "a lost connection": (lost_connection, "ProgrammingError", "webapp/forensics.py:"),
+            "a right taken away": (right_taken_away, "DatabaseError", "webapp/forensics.py:_append_telemetry_event_impl:"),
+            "a fault in our own code": (fault_in_our_code, "KeyError", "webapp/forensics.py:_append_telemetry_event_impl:"),
+        }
+        for fault, (strike, kind, place) in faults.items():
+            with self.app(ai=True):
+                self.first_record()
+                broken = []
+
+                def locks(store, *args, **kwargs):
+                    if broken:
+                        strike(store)
+                    return lock(store, *args, **kwargs)
+
+                with mock.patch.object(s.ForensicStore, "_acquire_transaction_locks", locks):
+                    for step, take in self.ai_steps():
+                        with self.subTest(fault=fault, step=step):
+                            broken.clear()
+                            self.while_analysis_starts = lambda: broken.append(True)
+                            if step != "draft":
+                                broken.append(True)
+                            self.log.reset_mock()
+                            self.sends.reset_mock()
+                            answer = take()
+                            entry = self.assert_ordinary_refusal(answer, "telemetry_persistence_failed")
+                            self.sends.assert_not_called()
+                            self.assertEqual((entry.get("error_type"), entry.get("error_chain", [None])[0]), (kind, kind), entry)
+                            self.assertTrue(entry.get("failure_site", [""])[0].startswith(place), entry)
+                            self.assertEqual(entry.get("job_id"), self.job_id if step in {"revise", "draft"} else None, entry)
+                            self.assertNotIn(PRIVATE, json.dumps([call.args for call in self.log.call_args_list], default=str))
+                            self.assertNotIn(PRIVATE, json.dumps(answer))
+                broken.clear()
 
 
 if __name__ == "__main__":
