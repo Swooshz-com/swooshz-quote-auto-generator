@@ -25096,9 +25096,22 @@ class BasisLineWords:
     The name joins its detail, and the line then reads like any line in those words, for staff and on an API quote: one that
     resembles a listed item says so, and one with no unit takes the unit its name starts with, as "Set of chairs" (#446)."""
 
-    def __init__(self, payload: dict[str, Any] | None = None):
+    def __init__(self, payload: dict[str, Any] | None = None, ai_named_lines: Iterable[str] | None = None):
+        """ai_named_lines: the ids of the lines the AI itself wrote a name in brackets for, None where nobody knows."""
         snapshot = pricing_reference_snapshot_for_payload(payload or {})
         self.for_api_quote = snapshot is not None and (snapshot.pinned or snapshot.for_api_quote)
+        self.ai_named_lines = None if ai_named_lines is None else frozenset(ai_named_lines)
+
+    @staticmethod
+    def named_in(sections: list[dict[str, Any]]) -> list[str]:
+        """The ids of the lines that hold a name in brackets, to be asked before the server writes any."""
+        return [line_id for line in basis_lines_of({"quote_basis_sections": sections})
+                if (line_id := basis_line_id_of(line)) and bracketed_catalog_reference_parts(line.get("text"))]
+
+    def server_named(self, line: dict[str, Any]) -> bool:
+        """Whether the name in brackets is one the server put there with a listed item: it goes when the item is refused."""
+        line_id = basis_line_id_of(line)
+        return self.ai_named_lines is not None and bool(line_id) and line_id not in self.ai_named_lines
 
     def of(
         self, line: dict[str, Any], *, own_item: dict[str, Any] | None = None, own_row: bool = False,
@@ -25341,7 +25354,8 @@ def quote_basis_sections_with_catalog_exact_lines(
             line["unit"] = unit
 
     def mark_line_custom_for_manual_pricing(line: dict[str, Any]) -> None:
-        take_brackets_off(line)
+        refused = catalog_item_for_pricing_keyword(line.get("pricing_keyword")) if line_words.server_named(line) else None
+        take_brackets_off(line, refused)
         line["tag"] = "Custom"
         line["custom_pricing"] = True
         line.pop("pricing_keyword", None)
@@ -30487,7 +30501,8 @@ def normalize_ai_draft(
     )
     raw_sections = confirm_only_basis_sections(normalize_quote_basis_sections(parsed, pricing_reference_sections))
     raw_line_items = provider_rows_with_unique_basis_ids(raw_line_items, raw_sections)
-    measured_rows = provider_measured_rows(raw_line_items, raw_sections, BasisLineWords(payload))
+    line_words = BasisLineWords(payload, BasisLineWords.named_in(raw_sections))
+    measured_rows = provider_measured_rows(raw_line_items, raw_sections, line_words)
     source_units = pricing_analysis_source_units(measured_rows)
     replied_rows = raw_line_items
     raw_sections = [{**section, "lines": without_items_counted_otherwise(section.get("lines") or [], "id", source_units, catalog_lookup)}
@@ -30517,7 +30532,7 @@ def normalize_ai_draft(
         mark_unmatched_confirm_custom=has_payload_context,
         provider_result=has_payload_context,
         source_units=source_units,
-        line_words=BasisLineWords(payload),
+        line_words=line_words,
     )
     line_items = line_items_with_resolved_basis_catalog(
         line_items,
@@ -30533,7 +30548,7 @@ def normalize_ai_draft(
         provider_result=has_payload_context,
         exchange_rate=quote_exchange_rate_from_payload(payload),
         quote_currency=quote_currency_from_payload(payload),
-        line_words=BasisLineWords(payload),
+        line_words=line_words,
     )
     require_provider_row_coverage(raw_line_items, raw_sections, line_items, sections)
     if as_drafted and (rewritten := as_drafted.refused_floor + as_drafted.lost(sections, line_items, staff_rescale)):
@@ -30566,6 +30581,7 @@ def normalize_ai_draft(
         "quote_basis_sections": sections,
         "line_items": line_items,
         "project": dimensions,
+        "_ai_named_lines": sorted(line_words.ai_named_lines or ()),
     }
     if duplicate_findings:
         # The notes' only carrier: finalized_remote_draft_result hands them to the page as the draft's findings.
@@ -32083,6 +32099,7 @@ def unpack_ai_draft(
         if has_payload_context
         else {}
     )
+    line_words = BasisLineWords(payload, ai_draft.get("_ai_named_lines"))
     sections = quote_basis_sections_with_catalog_exact_lines(
         confirm_only_basis_sections(normalize_quote_basis_sections(ai_draft, pricing_reference_sections)),
         line_items,
@@ -32091,7 +32108,7 @@ def unpack_ai_draft(
         provider_result=provider_result,
         source_units=ai_draft.get("_pricing_analysis_source_units") if isinstance(
             ai_draft.get("_pricing_analysis_source_units"), dict) else pricing_analysis_source_units(ai_draft.get("line_items")),
-        line_words=BasisLineWords(payload),
+        line_words=line_words,
     )
     line_items = line_items_with_resolved_basis_catalog(
         line_items,
@@ -32107,7 +32124,7 @@ def unpack_ai_draft(
         provider_result=provider_result,
         exchange_rate=quote_exchange_rate_from_payload(payload),
         quote_currency=quote_currency_from_payload(payload),
-        line_words=BasisLineWords(payload),
+        line_words=line_words,
     )
     require_basis_confidence(sections, provider=clean_text(ai_draft.get("source")) or "AI")
     raw_basis = quote_basis_from_sections(sections)
@@ -32226,7 +32243,7 @@ def finalized_remote_draft_result(
         if has_payload_context
         else {}
     )
-    line_words = BasisLineWords(payload)
+    line_words = BasisLineWords(payload, ai_basis.get("_ai_named_lines"))
     source_units = ai_basis.get("_pricing_analysis_source_units")
     source_units = source_units if isinstance(source_units, dict) else pricing_analysis_source_units(ai_basis.get("line_items"))
     adjusted_sections = quote_basis_sections_with_catalog_exact_lines(
