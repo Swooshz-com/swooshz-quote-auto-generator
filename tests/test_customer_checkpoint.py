@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import shutil
 import subprocess
 import unittest
@@ -15,8 +16,10 @@ class CustomerCheckpointTests(unittest.TestCase):
     def test_production_navigation_save_and_restore_controls_without_provider(self):
         node = shutil.which("node")
         self.assertIsNotNone(node, "Node is required for the production navigation controls")
+        texts = {"on two lines": "Synthetic hall\nstage and lights", "with two spaces": "Synthetic  hall", "with a hard space": "Synthetic\u00a0 hall"}
+        saved = {name: {"text": text, "saved": server.quote_session_draft_state_value(text)} for name, text in texts.items()}
         result = subprocess.run(
-            [node, "tests/customer_checkpoint_controls.cjs"],
+            [node, "tests/customer_checkpoint_controls.cjs"], env={**os.environ, "SQAG_CHECKPOINT_TEXTS": json.dumps(saved)},
             cwd=ROOT, text=True, capture_output=True, timeout=60, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
