@@ -1070,6 +1070,16 @@ function setup(count, ordinary = 0, version = baseline) {
         evidence = taken_up['copied_pricing_offers']['line_items'][0]
         evidence['deferred_pricing'] = evidence.pop('unmatched_pricing_offer')
         self.assertEqual(webapp.copied_pricing_offers(taken_up), offers)
+        # The open size card holds receipts of its own (#385 row 40), each proven by the card's own lines.
+        carded = copy.deepcopy(copied)
+        analysed = carded['copied_pricing_offers']
+        carded['copied_pricing_offers'] = {'session_id': analysed.pop('session_id'), 'quote_basis_sections': [], 'line_items': [], 'size_card': analysed}
+        self.assertEqual(webapp.copied_pricing_offers(carded), offers)
+        for field, value in (('unmatched_pricing_offer', '0' * 64), ('quantity', 3)):
+            changed = copy.deepcopy(carded)
+            changed['copied_pricing_offers']['size_card']['line_items'][0][field] = value
+            with self.subTest(size_card=field):
+                self.assertFalse(webapp.copied_pricing_offers(changed))
 
     def test_copied_quote_gets_no_offer_for_a_receipt_its_source_does_not_hold(self):
         copied, token = self.copied_offer_request()
