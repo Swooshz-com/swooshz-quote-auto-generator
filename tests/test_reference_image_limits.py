@@ -5,21 +5,23 @@ import io
 import json
 import os
 from pathlib import Path
+import random
 import socket
 import struct
 import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import unittest
 from unittest import mock
 import zlib
 
-from PIL import Image, ImageCms, ImageFile, ImageOps, PngImagePlugin, features
+from PIL import Image, ImageChops, ImageCms, ImageFile, ImageOps, ImageStat, PngImagePlugin, features
 
 from tests import test_openai_draft_request_contract as draft_contract
 from tests.test_pdf_reference_limits import padded_pdf
-from webapp import error_codes, picture_body, server
+from webapp import error_codes, server
 from webapp.api_catalogue import API_LIMITS
 
 
@@ -85,6 +87,27 @@ def data_url(raw, mime="image/jpeg"):
 
 def decode_data_url(url):
     return base64.b64decode(url.partition(",")[2], validate=True)
+
+
+def png_header(width, height, bits, kind):
+    return png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, bits, kind, 0, 0, 0))
+
+
+def one_row_png(tones, bits, kind, *before, header=b"", after=b""):
+    """A PNG of one row, each pixel of one tone in all its channels, with the given parts around the picture data."""
+    channels = 3 if kind == 2 else 1
+    row = "".join(f"{tone:0{bits}b}" * channels for tone in tones)
+    size = -(-len(row) // 8)
+    return b"".join((b"\x89PNG\r\n\x1a\n", header or png_header(len(tones), 1, bits, kind), *before,
+                     png_chunk(b"IDAT", zlib.compress(b"\0" + int(row.ljust(size * 8, "0"), 2).to_bytes(size, "big"))),
+                     after, png_chunk(b"IEND", b"")))
+
+
+def carries(text, picture):
+    """True when the picture file holds the text as it stands or in a PNG's packed rows."""
+    at = picture.find(b"IDAT") if picture.startswith(b"\x89PNG") else -1
+    rows = zlib.decompress(picture[at + 4:at + 4 + int.from_bytes(picture[at - 4:at], "big")]) if at > 0 else b""
+    return text in picture or text in rows
 
 
 def padded_jpeg(size, base=None):
@@ -403,26 +426,110 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                 with Image.open(io.BytesIO(decode_data_url(server.ai_image_copy_for_upload(raw)))) as copy:
                     self.assertEqual(max(copy.size), server.AI_IMAGE_LONG_EDGE_PX)
 
-    def test_pass_through_only_for_small_upright_images(self):
+    def test_only_a_small_picture_is_copied_at_the_finer_quality(self):
         small = jpeg_bytes(Image.new("RGB", (1600, 900), (30, 60, 90)))
         # 0xFF fill bytes before a marker are legal padding that carries nothing.
         exact = small[:2] + b"\xff" * (server.MAX_AI_IMAGE_BYTES - len(small)) + small[2:]
         self.assertEqual(len(exact), server.MAX_AI_IMAGE_BYTES)
-        self.assertEqual(server.ai_image_data_url_from_bytes(exact), data_url(exact))
-        cases = {
-            "one byte over": padded_jpeg(server.MAX_AI_IMAGE_BYTES + 1, small),
-            "1601 px": jpeg_bytes(Image.new("RGB", (1601, 900), (30, 60, 90))),
-        }
         exif = Image.Exif()
         exif[0x0112] = 6
-        cases["rotated"] = jpeg_bytes(Image.new("RGB", (160, 90), (30, 60, 90)), exif=exif)
-        for label, raw in cases.items():
+        cases = {
+            "at both limits": (exact, True),
+            "rotated": (jpeg_bytes(Image.new("RGB", (160, 90), (30, 60, 90)), exif=exif), True),
+            "one byte over": (padded_jpeg(server.MAX_AI_IMAGE_BYTES + 1, small), False),
+            "1601 px": (jpeg_bytes(Image.new("RGB", (1601, 900), (30, 60, 90))), False),
+        }
+        finer, usual = (Image.open(io.BytesIO(jpeg_bytes(Image.new("RGB", (8, 8)), quality=quality))).quantization for quality in (95, 82))
+        for label, (raw, is_small) in cases.items():
+            with self.subTest(case=label), Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as image:
+                self.assertLessEqual(max(image.size), server.AI_IMAGE_LONG_EDGE_PX)
+                self.assertEqual(image.size[0] < image.size[1], label == "rotated")
+                self.assertEqual(image.quantization, finer if is_small else usual)
+        # A small file whose finer copy would be over the limit gets the usual one.
+        noise = jpeg_bytes(Image.effect_noise((1600, 1600), 120).convert("RGB"), quality=35)
+        self.assertLessEqual(len(noise), server.MAX_AI_IMAGE_BYTES)
+        copy = decode_data_url(server.ai_image_data_url_from_bytes(noise))
+        self.assertLessEqual(len(copy), server.MAX_AI_IMAGE_BYTES)
+        self.assertNotEqual(Image.open(io.BytesIO(copy)).quantization, finer)
+
+    def test_a_very_noisy_small_picture_is_copied_not_refused(self):
+        # Asked to optimize the finer copy, Pillow guesses at most two bytes a pixel and stops when the file gets longer.
+        noise = Image.frombytes("RGB", (400, 400), random.Random(3).randbytes(400 * 400 * 3))
+        few = Image.frombytes("P", (1000, 1000), random.Random(4).randbytes(1000 * 1000))
+        few.putpalette(random.Random(5).randbytes(768))
+        fixture = self.draft_fixture()
+        for label, raw, mime in (("jpeg", jpeg_bytes(noise, quality=95, subsampling=0), "image/jpeg"),
+                                 ("256 colours", png_bytes(few), "image/png")):
             with self.subTest(case=label):
-                copy = server.ai_image_data_url_from_bytes(raw)
-                self.assertNotEqual(copy, data_url(raw))
-                with Image.open(io.BytesIO(decode_data_url(copy))) as image:
-                    self.assertLessEqual(max(image.size), server.AI_IMAGE_LONG_EDGE_PX)
-                    self.assertEqual(image.size[0] < image.size[1], label == "rotated")
+                self.assertLessEqual(len(raw), server.MAX_AI_IMAGE_BYTES)
+                body = fixture.capture(fixture.payload(data_url(raw, mime)))
+                [sent] = [part["image_url"] for part in body["input"][0]["content"] if part["type"] == "input_image"]
+                self.assertLessEqual(len(decode_data_url(sent)), server.MAX_AI_IMAGE_BYTES)
+
+    def test_a_small_png_with_one_clear_colour_is_put_on_white_too(self):
+        for mode, clear in (("RGB", (0, 0, 0)), ("L", 0), ("1", 0)):
+            picture = Image.new(mode, (60, 40))
+            picture.paste(255 if mode != "RGB" else (200, 60, 40), (20, 10, 40, 30))
+            raw = png_bytes(picture, transparency=clear)
+            with self.subTest(mode=mode), Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as copy:
+                self.assertEqual((copy.format, copy.getpixel((2, 2))), ("PNG", (255, 255, 255)))
+        # With 2, 4 or 16 bits a tone the file names it in its own steps, not from 0 to 255. The first of the three is clear.
+        for depth, kind, tones, others in ((2, 0, (1, 2, 0), (170, 0)), (4, 0, (8, 9, 0), (153, 0)),
+                                           (16, 0, (0x8000, 0x12, 0x3400), (0, 0x34)), (16, 2, (0x1234, 0x3412, 0), (0x34, 0))):
+            raw = one_row_png(tones, depth, kind, png_chunk(b"tRNS", tones[0].to_bytes(2, "big") * (3 if kind == 2 else 1)))
+            with (self.subTest(bits=depth, colour=kind == 2),
+                  Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as copy):
+                self.assertEqual([copy.getpixel((x, 0)) for x in range(3)], [(tone,) * 3 for tone in (255, *others)])
+        # Only the entry's lowest bits count, as many as a tone has: 5 is 1 in 2 bits.
+        with Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(
+                one_row_png((1, 2, 0), 2, 0, png_chunk(b"tRNS", b"\0\5")))))) as copy:
+            self.assertEqual([copy.getpixel((x, 0))[0] for x in range(3)], [255, 170, 0])
+        # A file whose header does not stand first is odd, but it is drawn the same; of two headers the last counts.
+        note, tone = png_chunk(b"tEXt", b"a\0" + b"\2" * 20), png_chunk(b"tRNS", b"\0\1")
+        for label, header in {"header not first": note + png_header(3, 1, 4, 0),
+                              "two headers": png_header(3, 1, 8, 0) + png_header(3, 1, 4, 0)}.items():
+            with (self.subTest(label), Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(
+                    one_row_png((1, 2, 0), 4, 0, tone, header=header))))) as copy):
+                self.assertEqual([copy.getpixel((x, 0))[0] for x in range(3)], [255, 34, 0])
+
+    def test_a_text_note_never_passes_for_a_pngs_clear_tone(self):
+        # Pillow keeps text notes in the same place as the clear tone, and "%200000d" % 4 prints 200,000 blanks.
+        name = b"transparency\0"
+        notes = {"plain": lambda text: png_chunk(b"tEXt", name + text),
+                 "packed": lambda text: png_chunk(b"zTXt", name + b"\0" + zlib.compress(text)),
+                 "international": lambda text: png_chunk(b"iTXt", name + b"\0\0\0\0" + text)}
+        palette = png_chunk(b"PLTE", bytes(range(12)))
+
+        def copied(raw):
+            """The copy's pixels, made with little memory."""
+            tracemalloc.start()
+            try:
+                copy = decode_data_url(server.ai_image_data_url_from_bytes(raw))
+            finally:
+                peak = tracemalloc.get_traced_memory()[1]
+                tracemalloc.stop()
+                self.assertLess(peak, 8 * 1024 * 1024)
+            with Image.open(io.BytesIO(copy)) as image:
+                return [image.convert("RGB").getpixel((x, 0)) for x in range(3)]
+
+        for bits, kind in ((1, 0), (2, 0), (4, 0), (8, 0), (16, 0), (8, 2), (16, 2), (2, 3)):
+            parts = (palette,) if kind == 3 else ()
+            clear = png_chunk(b"tRNS", b"\xff\0" if kind == 3 else b"\0\1" * (3 if kind == 2 else 1))
+            for label, note in notes.items():
+                for text in (b"%200000d", b"none"):
+                    with self.subTest(bits=bits, kind=kind, note=label, text=text):
+                        for width in (3, 1700):  # small, and large enough to be shrunk
+                            copied(one_row_png((1,) * width, bits, kind, *parts, note(text)))
+                        # Nor does it hide a real clear tone, wherever it stands.
+                        for raw in (one_row_png((1, 1, 1), bits, kind, *parts, note(text), clear),
+                                    one_row_png((1, 1, 1), bits, kind, *parts, clear, note(text)),
+                                    one_row_png((1, 1, 1), bits, kind, *parts, clear, after=note(text))):
+                            self.assertEqual(copied(raw), [(255, 255, 255)] * 3)
+        # With two headers the entry was read as a palette's, so Pillow hands it over as bytes, which print too.
+        for bits in (2, 4):
+            header = png_header(3, 1, bits, 3) + png_chunk(b"tRNS", b"%200000d") + png_header(3, 1, bits, 0)
+            with self.subTest(two_headers=bits):
+                copied(one_row_png((1, 1, 1), bits, 0, header=header))
 
     def test_16_bit_grey_keeps_its_tones_in_the_ai_copy(self):
         # Pillow turns every 16-bit tone above 255 into white unless it is scaled first.
@@ -434,7 +541,7 @@ class ReferenceImageLimitsTest(unittest.TestCase):
         extra.add_text("Comment", "synthetic")
         for label, raw in (("small", png_bytes(ramp(400, 300), pnginfo=extra)), ("large", png_bytes(ramp(2400, 1800)))):
             with self.subTest(case=label), Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as copy:
-                self.assertEqual(copy.format, "JPEG")
+                self.assertEqual(copy.format, "PNG" if label == "small" else "JPEG")
                 grey = copy.convert("L")
                 for part in (0, 0.25, 0.5, 0.75, 1):
                     self.assertAlmostEqual(grey.getpixel((int(part * (grey.width - 1)), 5)), part * 255, delta=4)
@@ -479,6 +586,9 @@ class ReferenceImageLimitsTest(unittest.TestCase):
         cases["small jpeg icc with text"] = ("image/jpeg", jpeg_bytes(small, icc_profile=swapped_profile(secret)))
         cases["large jpeg icc with text"] = ("image/jpeg", jpeg_bytes(large, icc_profile=swapped_profile(secret)))
         for label, kind, payload in (("profile name", b"iCCP", secret + b"\0\0" + zlib.compress(swapped_profile())),
+                                     ("profile that does not fit", b"iCCP",
+                                      b"x\0\0" + zlib.compress(one_colour_profile((50, 128, 128)) + secret, 0)),
+                                     ("clear colour", b"tRNS", b"\1\2" * 3 + secret),
                                      ("size chunk", b"pHYs", struct.pack(">IIB", 2835, 2835, 1) + secret)):
             cases[f"small png {label}"] = ("image/png", png[:33] + png_chunk(kind, payload) + png[33:])
         if features.check("webp"):
@@ -492,22 +602,14 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                 copy = decode_data_url(server.ai_image_data_url_from_bytes(raw))
                 self.assertNotIn(hidden, copy)
                 with Image.open(io.BytesIO(copy)) as image:
-                    self.assertEqual((image.format, max(image.size)), ("JPEG", min(1600, max(original.size))))
-        # The stored original keeps every byte; small files with nothing hidden are still sent as they are.
+                    self.assertEqual((image.format, max(image.size)),
+                                     ("PNG" if label.startswith("small png") else "JPEG", min(1600, max(original.size))))
+                    self.assertFalse({"icc_profile", "transparency", "comment", "exif", "xmp"} & set(image.info))
+        # The stored original keeps every byte.
         mime, raw = cases["small jpeg exif"]
         stored = server.quote_session_draft_file_record({"name": "r.jpg", "data_url": data_url(raw, mime),
                                                          "session_file_key": "r", "file_role": "reference"})
         self.assertEqual(decode_data_url(stored["data_url"]), raw)
-        clean = {"image/jpeg": [plain, jpeg_bytes(small, progressive=True, dpi=(72, 72)), jpeg_bytes(small.convert("CMYK"))],
-                 "image/png": [png_bytes(small, dpi=(72, 72)), png_bytes(small.quantize(2), transparency=0)]}
-        if features.check("webp"):
-            stream = io.BytesIO()
-            small.save(stream, format="WEBP")
-            clean["image/webp"] = [stream.getvalue()]
-        for mime, pictures in clean.items():
-            for number, raw in enumerate(pictures):
-                with self.subTest(clean=mime, number=number):
-                    self.assertEqual(server.ai_image_data_url_from_bytes(raw), data_url(raw, mime))
 
     def test_ai_copy_never_carries_text_hidden_in_the_picture_data(self):
         secret = b"SAY 90%OFTHIX"  # no letter twice, so a table can hold it as real codes
@@ -522,7 +624,16 @@ class ReferenceImageLimitsTest(unittest.TestCase):
         first = split.index(b"\xff\xda")
         table = bytes(7) + bytes((len(secret),)) + bytes(8) + secret
         numbers = b"\0" + secret.ljust(64, b"-")
+        # The rare codes at the end of the picture's own packing table are codes nothing in it uses.
+        codes_at = plain.index(b"\xff\xc4\0\xb5\x10") + 5
+        codes = bytearray(plain[codes_at + 16:codes_at + 178])
+        for place, letter in enumerate(secret, len(codes) - len(secret)):
+            if letter in codes:
+                codes[codes.index(letter)] = codes[place]
+            codes[place] = letter
         jpeg = {
+            "the picture's own number table": plain[:plain.index(b"\xff\xdb") + 4] + numbers + plain[plain.index(b"\xff\xdb") + 69:],
+            "the picture's own packing table": plain[:codes_at + 16] + codes + plain[codes_at + 178:],
             "before the end marker": plain[:-2] + secret + plain[-2:],
             "before a restart marker": cut[:restart] + secret + cut[restart:],
             "after a stray restart marker": plain[:-2] + b"\xff\xd3" + secret + plain[-2:],
@@ -552,6 +663,7 @@ class ReferenceImageLimitsTest(unittest.TestCase):
             "palette of a picture without one": head + png_chunk(b"PLTE", secret) + png_chunk(b"IDAT", packed) + end,
             "long clear colour": head + png_chunk(b"tRNS", b"\1\2" * 3 + secret) + png_chunk(b"IDAT", packed) + end,
             "unused palette colours": png_bytes(few),
+            "colour range": head + png_chunk(b"cHRM", secret.ljust(32)) + png_chunk(b"IDAT", packed) + end,
         }
         cases = {"image/jpeg": jpeg, "image/png": png}
         if features.check("webp"):
@@ -578,17 +690,23 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                         original.load()  # the decoder draws it without a word
                         original = original.convert("RGB")
                     copy = decode_data_url(server.ai_image_data_url_from_bytes(raw))
-                    self.assertNotIn(secret, copy)
-                    self.assertNotIn(secret, b"".join(zlib.decompress(copy[at + 4:at + 4 + int.from_bytes(copy[at - 4:at], "big")])
-                                                      for at in [copy.find(b"IDAT")] if copy.startswith(b"\x89PNG")))
+                    self.assertFalse(carries(secret, copy))
                     with Image.open(io.BytesIO(copy)) as image:
                         self.assertEqual(image.size, original.size)
-                        if label == "unused palette colours":  # only the spare colours go: every pixel stays
-                            self.assertEqual((image.mode, image.convert("RGB").tobytes()), ("P", original.tobytes()))
-                        else:
-                            self.assertEqual(image.format, "JPEG")
+                        self.assertEqual(image.format, "PNG" if mime == "image/png" else "JPEG")
+                        if mime == "image/png":  # only the text goes: every pixel stays
+                            self.assertTrue(image.convert("RGB").tobytes() == original.tobytes())
+        # The same in what a real draft posts to the AI.
+        fixture = self.draft_fixture()
+        uploads = [(label, data_url(raw, mime)) for mime, pictures in cases.items() for label, raw in pictures.items()]
+        sent = []
+        for at in range(0, len(uploads), server.MAX_REFERENCE_IMAGES):
+            body = fixture.capture(fixture.payload(*(url for _label, url in uploads[at:at + server.MAX_REFERENCE_IMAGES])))
+            sent += [part["image_url"] for part in body["input"][0]["content"] if part["type"] == "input_image"]
+        self.assertEqual(len(sent), len(uploads))
+        self.assertEqual([label for (label, _url), url in zip(uploads, sent) if carries(secret, decode_data_url(url))], [])
 
-    def test_ordinary_small_pictures_reach_the_ai_with_every_pixel_unchanged(self):
+    def test_ordinary_small_pictures_are_written_anew_and_look_the_same(self):
         noise = Image.blend(gradient_image(333, 251), Image.effect_noise((333, 251), 60).convert("RGB"), 0.3)
         pictures = {"one pixel": Image.new("RGB", (1, 1), "red"), "flat": Image.new("RGB", (640, 400), "white"),
                     "gradient": gradient_image(201, 117), "noise": noise}
@@ -607,87 +725,43 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                     files += [(f"{label} {mode} {options}", "image/webp", webp_bytes(picture.convert(mode), **options)) for mode in ("RGB", "RGBA")]
         for label, mime, raw in files:
             with self.subTest(file=label):
-                url = server.ai_image_data_url_from_bytes(raw)
-                if "colours" not in label:
-                    self.assertEqual(url, data_url(raw, mime))
-                    continue
-                with Image.open(io.BytesIO(raw)) as before, Image.open(io.BytesIO(decode_data_url(url))) as after:
-                    self.assertEqual((after.format, after.mode, after.convert("RGB").tobytes()),
-                                     ("PNG", "P", before.convert("RGB").tobytes()))
+                copy = decode_data_url(server.ai_image_data_url_from_bytes(raw))
+                with Image.open(io.BytesIO(raw)) as before, Image.open(io.BytesIO(copy)) as after:
+                    before = before.convert("RGB")
+                    self.assertEqual((after.format, after.size), ("PNG" if mime == "image/png" else "JPEG", before.size))
+                    if mime == "image/png":
+                        self.assertTrue(after.convert("RGB").tobytes() == before.tobytes())
+                    else:
+                        self.assertFalse(copy == raw)
+                        self.assertLess(max(ImageStat.Stat(ImageChops.difference(before, after.convert("RGB"))).rms), 5)
 
-    def test_a_small_picture_the_check_cannot_follow_is_not_sent_as_it_is(self):
-        small = gradient_image(80, 60)
-        cut, steps = jpeg_bytes(small, restart_marker_rows=1), jpeg_bytes(small, progressive=True)
-        interval = cut.index(b"\xff\xdd")
-        again = jpeg_segment(0xDA, bytes((1, 1, 0, 0, 0, 0))) + bytes(8)
-        for label, raw in {
-            "restart distance given twice": cut[:interval] + cut[interval:interval + 6] + cut[interval:],
-            "restart distance never used": steps[:-2] + jpeg_segment(0xDD, b"hi") + steps[-2:],
-            "restart markers out of order": cut.replace(b"\xff\xd1", b"\xff\xd2", 1),
-            "picture drawn again": multi_scan_jpeg(80, 60)[:-2] + again + b"\xff\xd9",
-            "one bit more than there is": steps[:-2] + jpeg_segment(0xDA, bytes((1, 1, 0, 0, 0, 0x21))) + bytes(10) + b"\xff\xd9",
-            "data that stops early": steps[:-6] + steps[-2:],
-            "bytes after the end": steps + b"hi",
-            "one byte before the end": steps[:-2] + b"h" + steps[-2:],
-        }.items():
-            with self.subTest(jpeg=label):
-                self.assertFalse(picture_body.jpeg_holds_only_the_picture(raw))
-        self.assertTrue(picture_body.jpeg_holds_only_the_picture(cut))
-        for extra, kept in ((b"", True), (b"h", False)):
-            png = (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 9, 2, 1, 0, 0, 0, 0))
-                   + png_chunk(b"IDAT", zlib.compress(bytes(6) + extra)) + png_chunk(b"IEND", b""))
-            self.assertEqual(picture_body.png_with_only_the_picture(png, set), png if kept else b"")
-        more = b"".join(jpeg_segment(0xDA, bytes((1, 1, 0, at, at, 0))) + b"\x7f" * 10 for at in range(1, picture_body.MAX_JPEG_SCANS + 1))
-        many = (b"\xff\xd8" + jpeg_segment(0xDB, b"\0" + b"\1" * 64) + jpeg_segment(0xC2, struct.pack(">BHHBBBB", 8, 64, 80, 1, 1, 0x11, 0))
-                + jpeg_segment(0xC4, b"\0\1" + bytes(15) + b"\0\x10\1" + bytes(15) + b"\0") + jpeg_segment(0xDA, bytes((1, 1, 0, 0, 0, 0)))
-                + bytes(10) + more.replace(b"\x7f", b"\0"))
-        cut_at = many.rindex(b"\xff\xda")
-        self.assertTrue(picture_body.jpeg_holds_only_the_picture(many[:cut_at] + b"\xff\xd9"))
-        self.assertFalse(picture_body.jpeg_holds_only_the_picture(many + b"\xff\xd9"))
+    def test_checking_an_ordinary_small_photo_costs_little_more_than_reading_and_writing_it(self):
+        photo = Image.blend(gradient_image(1600, 1200), Image.effect_noise((1600, 1200), 50).convert("RGB"), 0.15)
+        raw = jpeg_bytes(photo, quality=75, progressive=True)
+        self.assertLessEqual(len(raw), server.MAX_AI_IMAGE_BYTES)
 
-        def first_part(*fields):
-            """A VP8 header as its own packing writes it, each field as (value, bits), every bit as likely as the other."""
-            low, width, shift, out = 0, 255, 0, 0
-            for value, size in fields:
-                for place in range(size - 1, -1, -1):
-                    split = 1 + (width - 1 >> 1)
-                    low, width = (low + split, width - split) if value >> place & 1 else (low, split)
-                    while width < 128:
-                        low, width, shift = low << 1, width << 1, shift + 1
-            return (low << 64 - shift - 8).to_bytes(16, "big")[8:] if shift <= 56 else (low >> shift - 56).to_bytes(8, "big")
+        def seconds(work):
+            started = time.process_time()
+            for _ in range(3):
+                work()
+            return time.process_time() - started
 
-        plain_header = [(0, 2), (0, 1), (0, 1), (9, 6), (0, 3), (0, 1)]
-        changes = [(0, 2), (1, 1), (1, 1), (0, 1), (1, 1), (200, 8), (0, 1), (1, 1), (7, 8), (0, 1), (9, 6), (0, 3), (1, 1), (1, 1),
-                   (1, 1), (5, 7), *[(0, 1)] * 7]
-        for label, header in (("plain", plain_header), ("with changes", changes)):
-            for parts in range(4):
-                with self.subTest(webp=label, parts=1 << parts):
-                    self.assertIs(picture_body._vp8_is_split(first_part(*header, (parts, 2), (1, 1))), parts > 0)
-        if features.check("webp"):
-            raw = webp_bytes(small)
-            for split in (False, True):
-                with mock.patch.object(picture_body, "_vp8_is_split", return_value=split):
-                    self.assertIs(picture_body.webp_holds_only_the_picture(raw, lambda _file: False), not split)
+        def read_and_write():
+            with Image.open(io.BytesIO(raw)) as image:
+                jpeg_bytes(image, quality=95, subsampling=0, optimize=True)
 
-    def test_checking_a_crafted_small_picture_takes_seconds_at_most(self):
-        # One-bit codes, the most blocks and the most scans the check follows: each makes it do the most work a byte can.
-        size, blocks = server.AI_IMAGE_LONG_EDGE_PX, 200 * 200
-        one_code = lambda name, symbol: jpeg_segment(0xC4, bytes((name, 1)) + bytes(15) + bytes((symbol,)))
-        start = (b"\xff\xd8" + jpeg_segment(0xDB, b"\0" + b"\1" * 64)
-                 + jpeg_segment(0xC2, struct.pack(">BHHB", 8, size, size, 3) + b"".join(bytes((n, 0x11, 0)) for n in (1, 2, 3)))
-                 + one_code(0, 0) + jpeg_segment(0xDA, bytes((3, 1, 0, 2, 0, 3, 0, 0, 0, 0))) + bytes(3 * blocks // 8))
-        scan = lambda channel, shifts: jpeg_segment(0xDA, bytes((1, channel, 0, 1, 63, shifts)))
-        empty = one_code(0x10, 0xF0) + b"".join(
-            scan(channel, shifts) + bytes(4 * blocks // 8) for channel in (1, 2, 3) for shifts in (0x06, 0x65, 0x54, 0x43, 0x32, 0x21))
-        restarts = jpeg_segment(0xDD, b"\0\1") + one_code(0x10, 0) + b"".join(
-            scan(channel, 0) + b"".join(b"\0\xff" + bytes((0xD0 + n % 8,)) for n in range(blocks - 1)) + b"\0" for channel in (1, 2, 3))
-        for label, body in (("empty blocks", empty), ("restart markers", restarts)):
-            raw = start + body + b"\xff\xd9"
-            with self.subTest(case=label):
-                self.assertLessEqual(len(raw), server.MAX_AI_IMAGE_BYTES)
-                started = time.process_time()
-                self.assertTrue(picture_body.jpeg_holds_only_the_picture(raw))
-                self.assertLess(time.process_time() - started, 10)
+        self.assertLess(seconds(lambda: server.ai_image_data_url_from_bytes(raw)), 4 * seconds(read_and_write))
+
+    def test_the_type_of_an_upload_is_read_from_its_start_only(self):
+        read, tidy = [], server.clean_text
+        entry = {"name": "synthetic.jpg", "type": "image/png", "data_url": data_url(bytes(3 * 1024 * 1024))}
+        with mock.patch.object(server, "clean_text", side_effect=lambda value="": read.append(len(str(value))) or tidy(value)):
+            self.assertEqual(server.reference_file_mime_type(entry), "image/jpeg")
+        self.assertLess(max(read), 1024)
+        for url, expected in ((" DATA:Image/JPG;base64,AA==", "image/jpeg"), ("data:application/pdf;base64,AA==", "application/pdf"),
+                              ("", "image/png"), (None, "image/png")):
+            with self.subTest(url=url):
+                self.assertEqual(server.reference_file_mime_type({**entry, "data_url": url}), expected)
 
     def test_phone_jpeg_with_several_pictures_is_taken_by_its_main_picture(self):
         exif = Image.Exif()
@@ -969,10 +1043,9 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                    + raw[start + length + 4:])
         with Image.open(io.BytesIO(damaged)) as image:
             image.load()
-        copy = decode_data_url(server.ai_image_data_url_from_bytes(damaged))
-        self.assertNotEqual(copy, damaged)
-        with Image.open(io.BytesIO(copy)) as image:
-            self.assertEqual((image.format, image.size), ("JPEG", picture.size))
+        with Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(damaged)))) as image:
+            self.assertEqual(image.format, "PNG")
+            self.assertTrue(image.tobytes() == picture.tobytes())
 
     def test_transparent_png_is_flattened_onto_white(self):
         image = Image.new("RGBA", (2400, 30), (0, 0, 0, 0))
@@ -982,10 +1055,17 @@ class ReferenceImageLimitsTest(unittest.TestCase):
             self.assertEqual((decoded.format, decoded.mode, decoded.size), ("JPEG", "RGB", (1600, 20)))
             self.assertTrue(all(channel > 240 for channel in decoded.getpixel((1500, 10))))
             self.assertGreater(decoded.getpixel((10, 10))[0], 150)
+        # A small PNG keeps every pixel, save that its clear parts turn white here too.
+        small = image.crop((0, 0, 200, 30))
+        with Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(png_bytes(small))))) as decoded:
+            on_white = Image.new("RGB", small.size, "white")
+            on_white.paste(small, mask=small)
+            self.assertEqual((decoded.format, decoded.mode), ("PNG", "RGB"))
+            self.assertTrue(decoded.tobytes() == on_white.tobytes())
 
     def test_png_with_broken_pixel_data_is_refused_and_never_sent(self):
         # Every chunk CRC is valid, so Pillow's verify() passes; only decoding finds the damage.
-        for size in ((2400, 1800), (200, 200)):  # re-encoded copy and pass-through sizes
+        for size in ((2400, 1800), (200, 200)):  # shrunk, and small enough already
             picture = Image.blend(gradient_image(*size), Image.effect_noise(size, 40).convert("RGB"), 0.3)
             raw = png_with_broken_deflate(picture)
             with self.subTest(size=size):

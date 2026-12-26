@@ -151,7 +151,7 @@ from webapp.quote_api_auth import (
 from webapp import error_codes
 from webapp.quote_api_readiness import verify_quote_api_readiness
 from webapp.quote_context import QuoteContext, QUOTE_OPERATIONS, QUOTE_READ_OPERATIONS
-from webapp import model_intake, picture_body, trade_know_how
+from webapp import model_intake, trade_know_how
 from webapp.draft_input_budget import (
     DRAFT_ADDED_TEXT_CHARS,
     DRAFT_CHARS_PER_TOKEN,
@@ -21938,8 +21938,9 @@ def image_limit_error(payload: dict[str, Any]) -> str:
 
 
 def reference_file_mime_type(entry: dict[str, Any]) -> str:
-    data_url = clean_text(entry.get("data_url"))
-    match = re.match(r"data:([^;,]+)", data_url, flags=re.IGNORECASE)
+    data_url = entry.get("data_url")
+    # The type stands at the start; tidying a whole file's text would hold every other request up.
+    match = re.match(r"data:([^;,]+)", clean_text(data_url[:256] if isinstance(data_url, str) else data_url), flags=re.IGNORECASE)
     mime_type = match.group(1).lower() if match else ""
     if not mime_type:
         mime_type = clean_text(entry.get("type")).lower()
@@ -22019,8 +22020,6 @@ class ReferenceImageError(ValueError):
 JPEG_MARKER = re.compile(rb"\xff[\x01-\xfe]")
 # After the first scan header the restart markers (D0 to D7) belong to the picture data.
 JPEG_BODY_MARKER = re.compile(rb"\xff[\x01-\xcf\xd8-\xfe]")
-# The segments that may reach the AI in an unchanged file, once each and at their fixed length, so no text fits.
-JPEG_PLAIN_SEGMENTS = {0xE0: (b"JFIF\0", 14), 0xEE: (b"Adobe", 12)}
 # The application segments the decoder gets: size, orientation, colour profile and colour transform. The list of a
 # phone photo's further pictures (MPF) is left out, so such a file reads as its first, main picture.
 JPEG_DECODER_SEGMENTS = {0xE0: (b"JFIF\0",), 0xE1: (b"Exif\0\0", b"http://ns.adobe.com/xap/1.0/\0"),
@@ -22044,8 +22043,6 @@ class JpegLayout:
     # libjpeg keeps the whole picture's DCT coefficients in memory when the frame is progressive or the
     # first scan carries fewer colour channels than the frame. An unusual header counts as held whole.
     held_whole: bool = True
-    # Nothing before the picture data that drawing it does not need: no EXIF, colour profile, comment or stray byte.
-    plain_header: bool = False
     # Packed without loss (SOF3): the decoder must never be asked to shrink one, see ai_image_data_url_from_bytes.
     lossless: bool = False
 
@@ -22053,19 +22050,15 @@ class JpegLayout:
     def read(cls, raw: bytes) -> "JpegLayout":
         channels = table_bytes = exif_bytes = 0
         framed = progressive = lossless = False
-        plain_header = True
         position = 2
         parts = [raw[:2]]
-        seen: set[Any] = set()
         for _ in range(MAX_JPEG_SEGMENTS):
             marker = JPEG_MARKER.search(raw, position, position + MAX_JPEG_HEADER_GAP)
             if marker is None:
                 break
-            plain_header = plain_header and not raw[position:marker.start()].strip(b"\xff")
             position = marker.end()
             code = raw[position - 1]
             if code == 0x01 or 0xD0 <= code <= 0xD7:  # TEM and RSTn stand alone
-                plain_header = False
                 continue
             length = int.from_bytes(raw[position:position + 2], "big")
             if code < 0xC0 or code in (0xD8, 0xD9) or length < 2 or position + length > len(raw):
@@ -22073,9 +22066,6 @@ class JpegLayout:
             segment = raw[position + 2:position + length]
             position += length
             if code == 0xFE or 0xE0 <= code <= 0xEF:
-                name, size = JPEG_PLAIN_SEGMENTS.get(code, (b"", -1))
-                plain_header = plain_header and code not in seen and segment.startswith(name) and len(segment) == size
-                seen.add(code)
                 if not segment.startswith(JPEG_DECODER_SEGMENTS.get(code, ())):
                     continue
                 if code == 0xE1:  # Pillow joins EXIF that runs over several segments
@@ -22098,8 +22088,7 @@ class JpegLayout:
                 if not cls._body_is_bounded(raw, position):
                     break
                 held_whole = progressive or not channels or segment[:1] != bytes((channels,))
-                return cls(header=b"".join(parts), scan_start=position, held_whole=held_whole,
-                           plain_header=plain_header, lossless=lossless)
+                return cls(header=b"".join(parts), scan_start=position, held_whole=held_whole, lossless=lossless)
         return cls()
 
     @staticmethod
@@ -22129,11 +22118,6 @@ class JpegLayout:
         return False
 
 
-# The parts an unchanged file may hold, with their largest length (None: the picture data itself). Each stands
-# there once, apart from IDAT.
-PNG_PICTURE_CHUNKS = {b"IHDR": 13, b"PLTE": 768, b"IDAT": None, b"IEND": 0, b"tRNS": 256, b"gAMA": 4, b"cHRM": 32,
-                      b"sRGB": 1, b"sBIT": 4, b"bKGD": 6, b"pHYs": 9}
-WEBP_PICTURE_CHUNKS = {b"VP8 ": None, b"VP8L": None, b"VP8X": 10, b"ALPH": None}
 MAX_PNG_CHUNKS = 65536
 
 
@@ -22145,36 +22129,33 @@ class SourcePicture:
 
     def __init__(self, raw: bytes) -> None:
         self.raw = raw
-        self.mime_type = image_mime_type_from_bytes(raw)
-        self.format = PROMPT_IMAGE_PIL_FORMAT_BY_MIME.get(self.mime_type, "")
+        self.format = PROMPT_IMAGE_PIL_FORMAT_BY_MIME.get(image_mime_type_from_bytes(raw), "")
         if not self.format:
             raise ReferenceImageError("invalid_media_format")
         self._layout = JpegLayout.read(raw) if self.format == "JPEG" else None
+        self._png_entries: dict[bytes, bytes] = {}  # a PNG's header and clear tone as the file has them
         readable = self._layout.header if self._layout else self.format != "PNG" or self._png_chunks_are_bounded()
         if not readable:
             raise ReferenceImageError("media_decode_failed")
 
-    def _chunks(self) -> Iterable[tuple[bytes, int, int]]:
-        """Each PNG or WebP chunk's kind, length and end, as far as the file has them whole."""
-        png = self.format == "PNG"
-        position, extra = (8, 12) if png else (12, 8)
-        while position + 8 <= len(self.raw):
-            head = self.raw[position:position + 8]
-            kind, length = ((head[4:], int.from_bytes(head[:4], "big")) if png
-                            else (head[:4], int.from_bytes(head[4:], "little")))
-            position += extra + length + (0 if png else length % 2)
-            yield kind, length, position
-
     def _png_chunks_are_bounded(self) -> bool:
-        """No more chunks than Pillow reads in a moment, and no second colour profile for it to unpack."""
-        profiles = 0
-        for number, (kind, _length, _end) in enumerate(self._chunks(), 1):
+        """No more chunks than Pillow reads in a moment, and no second colour profile for it to unpack.
+
+        Keeps the header and the clear tone on the way, the last of each as Pillow does.
+        """
+        profiles, position = 0, 8
+        for _ in range(MAX_PNG_CHUNKS):
+            length = int.from_bytes(self.raw[position:position + 4], "big")
+            kind = self.raw[position + 4:position + 8]
             profiles += kind == b"iCCP"
-            if number > MAX_PNG_CHUNKS or profiles > 1:
+            if profiles > 1:
                 return False
-            if kind == b"IEND":
-                break
-        return True
+            if kind in (b"IHDR", b"tRNS"):
+                self._png_entries[kind] = self.raw[position + 8:position + 8 + length]
+            if len(kind) < 4 or kind == b"IEND":
+                return True
+            position += 12 + length
+        return False
 
     def pillow_image(self, *, as_sent: bool = False) -> Any:
         """The Pillow image. as_sent=True reads the file just as it is: for a check of what the AI itself receives."""
@@ -22192,38 +22173,24 @@ class SourcePicture:
         return prompt_image_dimensions_are_allowed(
             size, self.format, held_whole=bool(self._layout and self._layout.held_whole), catalog=catalog)
 
-    def with_nothing_else(self, image: Any) -> bytes:
-        """The file when it holds only what drawing it needs, so it may go to the AI without being redrawn, else b"".
+    def set_clear_tone(self, image: Any) -> None:
+        """Give a loaded PNG the clear tone its own entry names, in the 0 to 255 the picture is drawn in, or none.
 
-        image is this picture already loaded. A palette's unused colours are blanked; no pixel changes.
+        What Pillow holds there is not used: it keeps the file's text notes in the same place, and it leaves a tone in
+        the file's own steps, 0 to 3, 15 or 65535.
         """
-        if self._layout:
-            return self.raw if self._layout.plain_header and picture_body.jpeg_holds_only_the_picture(self.raw) else b""
-        allowed = PNG_PICTURE_CHUNKS if self.format == "PNG" else WEBP_PICTURE_CHUNKS
-        seen: set[bytes] = set()
-        end = 0
-        for kind, length, end in self._chunks():
-            most = allowed.get(kind, -1)
-            if most is not None and length > most or kind in seen and kind != b"IDAT":
-                return b""
-            seen.add(kind)
-            if kind == b"IEND":
-                break
-        if end != len(self.raw):
-            return b""
-        if self.format == "PNG":
-            return picture_body.png_with_only_the_picture(
-                self.raw, lambda: {number for number, pixels in enumerate(image.histogram()) if pixels})
-        pixels = image.tobytes()
-
-        def draws_the_same(content: bytes) -> bool:
-            try:
-                with SourcePicture(content).pillow_image() as other:
-                    return other.size == image.size and other.tobytes() == pixels
-            except Exception:
-                return False  # the decoder stopped: what was taken away belongs to the picture
-
-        return self.raw if picture_body.webp_holds_only_the_picture(self.raw, draws_the_same) else b""
+        if self.format != "PNG":
+            return
+        image.info.pop("transparency", None)
+        entry, bits = self._png_entries.get(b"tRNS", b""), self._png_entries[b"IHDR"][8]
+        if image.mode == "P":
+            if entry.strip(b"\xff"):  # how solid each palette colour is
+                image.info["transparency"] = entry
+        elif image.mode in {"1", "L", "I;16", "RGB"} and bits in (1, 2, 4, 8, 16) and len(entry) >= 2 * len(image.getbands()):
+            most = (1 << bits) - 1
+            steps = [int.from_bytes(entry[at:at + 2], "big") & most for at in range(0, 2 * len(image.getbands()), 2)]
+            tone = tuple(step >> 8 if bits == 16 else step * 255 // most for step in steps)
+            image.info["transparency"] = tone if image.mode == "RGB" else tone[0]
 
 
 EXIF_ORIENTATION_TAG = 0x0112
@@ -22282,8 +22249,19 @@ def picture_in_srgb(image: Any, profile: Any) -> Any:
     return image if image.mode == "RGB" else image.convert("RGB")
 
 
-def prompt_image_data_url_from_pil(image: Any, orientation: int = 1) -> str:
+# How the AI copy is written: the first that is at most MAX_AI_IMAGE_BYTES is sent.
+AI_COPY_STEPS = tuple(("JPEG", {"quality": quality, "optimize": True}) for quality in (82, 74, 66, 58))
+# Not optimized: Pillow would guess how long the file gets, and stops on a very noisy picture that gets longer.
+FINER_JPEG_COPY = ("JPEG", {"quality": 95, "subsampling": 0})
+# Tried before those for a picture that is small enough already. A PNG stays a PNG with the same pixels, clear parts on
+# white. Any other, and a PNG whose copy gets too long, becomes a JPEG with no difference to see.
+AI_COPY_STEPS_FOR_SMALL = {"PNG": (("PNG", {}), FINER_JPEG_COPY), "JPEG": (FINER_JPEG_COPY,), "WEBP": (FINER_JPEG_COPY,)}
+
+
+def prompt_image_data_url_from_pil(image: Any, orientation: int = 1, *, small_format: str = "") -> str:
     """Encode a decoded image as the AI copy: long edge at most AI_IMAGE_LONG_EDGE_PX, at most MAX_AI_IMAGE_BYTES.
+
+    small_format is the file format of an upload within both limits already, else empty.
 
     Shrink first, then flatten alpha onto white, turn the colours into sRGB and apply the EXIF
     orientation, so no full-size RGBA or rotated copy of a large upload is ever made.
@@ -22298,8 +22276,10 @@ def prompt_image_data_url_from_pil(image: Any, orientation: int = 1) -> str:
         if image.mode == "I;16":
             # 16-bit grey: Pillow's own conversions clip it to white instead of scaling it.
             image = image.point(lambda level: level * (1 / 256)).convert("L")
-        if image.mode not in {"RGB", "RGBA", "L", "LA", "CMYK"}:
-            transparent = image.mode in {"PA", "RGBa", "La"} or (image.mode == "P" and "transparency" in image.info)
+        # A PNG can also name one colour that is clear. In a large one it is drawn as it is: the RGBA copy would take too much memory.
+        clear_colour_modes = {"P", "1", "L", "RGB"} if small_format else {"P"}
+        transparent = image.mode in {"PA", "RGBa", "La"} or (image.mode in clear_colour_modes and "transparency" in image.info)
+        if transparent or image.mode not in {"RGB", "RGBA", "L", "LA", "CMYK"}:
             image = image.convert("RGBA" if transparent else "RGB")
         target = ai_image_target_size(image.size, AI_IMAGE_LONG_EDGE_PX)
         if target != image.size:
@@ -22320,31 +22300,29 @@ def prompt_image_data_url_from_pil(image: Any, orientation: int = 1) -> str:
         }.get(orientation)
         if transpose is not None:
             image = image.transpose(transpose)
+        image.info = {}  # Pillow would carry the upload's own comment, profile and more over from here
 
         for max_edge in (AI_IMAGE_LONG_EDGE_PX, 1280, 1024, 768):
             size = ai_image_target_size(image.size, max_edge)
             candidate = image if size == image.size else image.resize(size, Image.Resampling.BICUBIC, reducing_gap=2.0)
-            for quality in (82, 74, 66, 58):
+            for file_format, options in (*AI_COPY_STEPS_FOR_SMALL.get(small_format, ()), *AI_COPY_STEPS):
                 output = io.BytesIO()
-                # Pillow would otherwise carry the upload's own comment over.
-                candidate.save(output, format="JPEG", quality=quality, optimize=True, comment=b"")
+                candidate.save(output, format=file_format, **options)
                 data = output.getvalue()
                 if len(data) <= MAX_AI_IMAGE_BYTES:
-                    return f"data:image/jpeg;base64,{base64.b64encode(data).decode('ascii')}"
+                    return f"data:image/{file_format.lower()};base64,{base64.b64encode(data).decode('ascii')}"
     except Exception:
         return ""
     return ""
 
 
 def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
-    """Make the copy of an uploaded image that the AI receives; the original is never sent.
+    """Make the copy of an uploaded image that the AI receives; the uploaded file is never sent, however small.
 
-    The header is checked against the pixel guards before any decode. A file of
-    at most MAX_AI_IMAGE_BYTES and AI_IMAGE_LONG_EDGE_PX that holds nothing but the
-    picture passes through, every pixel unchanged (webapp/picture_body.py proves it);
-    anything else is decoded once (JPEG in draft
-    mode near the target size) and re-encoded as sRGB JPEG, which drops EXIF, colour
-    profiles, comments and every other extra the upload carries.
+    The header is checked against the pixel guards before any decode. The picture is
+    then decoded once (JPEG in draft mode near the target size) and written anew in
+    sRGB, so nothing but what it shows goes along: no EXIF, colour profile or comment,
+    and no text in a table or behind the picture data where no program shows it.
     verify=False skips Pillow's structural check (kept off for PDF-embedded
     images, as before). Raises ReferenceImageError with a closed reason; never
     returns an empty copy.
@@ -22377,11 +22355,10 @@ def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
                 # itself when no eXIf chunk precedes them, and a decode error
                 # swallowed there would leave a partly black image behind.
                 image.load()
-                if len(raw) <= MAX_AI_IMAGE_BYTES and max(size) <= AI_IMAGE_LONG_EDGE_PX:
-                    unchanged = picture.with_nothing_else(image)
-                    if unchanged:
-                        return f"data:{picture.mime_type};base64,{base64.b64encode(unchanged).decode('ascii')}"
-                data_url = prompt_image_data_url_from_pil(image, image_exif_orientation(image))
+                picture.set_clear_tone(image)
+                small = len(raw) <= MAX_AI_IMAGE_BYTES and target == size
+                data_url = prompt_image_data_url_from_pil(image, image_exif_orientation(image),
+                                                          small_format=picture.format if small else "")
     except ReferenceImageError:
         raise
     except (Image.DecompressionBombWarning, Image.DecompressionBombError):
