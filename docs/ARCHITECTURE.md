@@ -243,7 +243,8 @@ to any send, single, batch or synthesis (no reply, an HTTP error status, no or
 a malformed credential), the draft core raises
 `ProviderUnavailableError` and the runner ends the request
 `RECOVERY_REQUIRED`, never calling again; a reply that arrived but cannot be
-used is `ANALYSIS_FAILED`. Each step runs in one `RequestWork` scope. Export writes no
+used is `ANALYSIS_FAILED`, and one that found no booth in the files is
+`DESIGN_REQUIRED`, after the paid call. Each step runs in one `RequestWork` scope. Export writes no
 staff quote session, publication or forensic run. The dormant private worker
 loads its own verified originals before the seven-day upload deadline. It uses
 the captured workspace and a shared, readable profile. After the renderer
@@ -288,18 +289,59 @@ URL and session role, for at most 30 seconds; an error leaving the block, or a
 failed rollback, closes it. A block opened inside another gets its own
 connection, so transactions, locks and what each one sees stay as before. The
 PostgreSQL role check runs once per physical connection. A passed schema check
-is not repeated in the same request or stage; a failed one is. A job closes its
+is not repeated in the same request or stage; a failed one is. On PostgreSQL the
+columns of every table and the forensic objects are asked for once per request,
+and each check judges its own list. A block that only reads takes
+`read_connection()`: the same connections, plain selects only, and no
+transaction, so ending it costs no round trip. A connection that could not be set
+back after such a block is thrown away, never handed to one that writes. A reader
+that is handed an open connection keeps using it. A block that writes, locks or
+uses a savepoint takes `connection()`. A job closes its
 idle connections before the generator runs, and publication is a new stage.
 Only the thread that started the request sees its `RequestWork`. Deletes,
 draft and basis-chat jobs, retention, migrations, scripts and warm-up open one
-connection per block as before. Nothing outlives the request: there is no
-connection pool and no cache. Because a rollback does not reset session-level
+connection per block as before. No connection, access decision or row outlives
+the request; what does is in the next section. Because a rollback does not reset session-level
 PostgreSQL state, code that runs on these connections must not use any: no
 `SET` without `LOCAL`, no `set_config(..., false)`, no session advisory locks
 (use the `_xact_` forms) and no temporary tables. Each returned connection costs
 one rollback round trip when its block left a transaction open; closing it
 used not to wait. `tests/test_request_work_budget.py` holds each
 route's connection, schema-check, statement and object-read counts.
+
+### Reading saved quotes once
+
+The quote list, an opened quote and a finished job's answer each read through
+one `OneAnswerQuoteStorage` (`webapp/server.py`): the database storage with
+every rule its own, where each stored row and each proof is read once for that
+answer. `StoredQuoteReads` (`webapp/stored_quote_reads.py`) asks for the rows of
+all the quotes in a fixed number of grouped questions. `ContentFacts`
+(`webapp/content_facts.py`) is the only thing kept between requests: small
+results worked out from one stored text, found again only with the SHA-256 the
+database reports for that text in the request that asks. It holds at most 16 MB.
+Results that can hold a customer's words are also dropped after 30 minutes
+unused, by the server's own loop also when no request comes, and with their quote
+when this process deletes it; what another request still had in hand of a quote
+is then not kept either. A quote deleted by another process, such as the
+retention script, leaves by the 30 minutes. Digests and the short
+profile values of a run stay until the size limit. Files are delivered (download and
+view) by the plain storage, with fresh reads.
+
+What each read protects, and what does it now:
+
+| Rule | What proves it |
+| --- | --- |
+| Who may see a quote, open it or change it | Decided for every quote in every request, from its owner and progress. Never kept. |
+| A quote, version, evidence or price list text is the stored one | The database works out its SHA-256 in this request. Another fingerprint means the text is read and judged again. A quote with no creation date is never kept, because its answer uses the time of now. |
+| A quote's own proof matches its text | Judged once when its text is read, for the workspace and quote it is stored under; one changed letter judges it again. |
+| The version is published, active and of this quote; the run is completed, active and of this job | These columns are read in this request for every quote. |
+| An evidence text is the recorded one | The database's fingerprint of the text now is compared with the recorded one in this request. A mismatch proves nothing, and the profile and pricing reference of now decide, as the owner would see them. |
+| The pricing reference and profile are those of the proof | The reference's digest comes from the text of now. Without a saved profile, the live profile's text and layout file are read once per answer, and each quote is judged with its own owner's rights. |
+| Every PDF shown in the list is whole | Read and checked (size and SHA-256) in every list before its link shows, at most eight at once and together at most 16 MB by their recorded sizes; a larger file is held alone. That it was checked is never kept. |
+| A version text is damaged | A `publication` that is not an object is refused as the storage refuses it: the list and that quote do not open. A text that is no object at all proves nothing, and that quote alone has no link. |
+| A file is still the quote's after its bytes came | A version's file never changes. For a file in the older place, one more question after the files; a changed record answers that quote again with its own check. |
+| The quote did not change between two reads of one answer | There is one read of it. A link names the exact publication, and delivery proves it again. |
+| An admin's short rows of other people's drafts | Kept apart from the full row; which of the two an admin gets is decided in every request from the owner, whether the quote was generated and its step. No draft, file or record is read for them. |
 
 ## Access and protected data
 

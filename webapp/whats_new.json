@@ -2,6 +2,13 @@
   "schema": "sqag-whats-new/v1",
   "entries": [
     {
+      "date": "2026-12-26",
+      "title": "Faster Dashboard and quote opening",
+      "points": [
+        "The Dashboard list, opening a finished quote and the end of an Excel or PDF run now wait less for the server, most of all when there are many finished quotes. Every PDF is still checked before its button shows."
+      ]
+    },
+    {
       "date": "2026-12-25",
       "title": "Exchange rate fix, safer saving and better copies",
       "points": [

@@ -737,7 +737,9 @@ is reserved for the later staff adapter. BASIS_STALE covers revision mismatch, a
 export whose revision has no price made on the active price book's current rows;
 STATE_CONFLICT covers otherwise inadmissible operations. RESULT_EXPIRED is visible
 only to the owner of an expiry receipt; foreign IDs stay NOT_FOUND. Missing design,
-missing scope and missing pricing authority fail before expensive work. Map typed
+missing scope and missing pricing authority fail before expensive work.
+DESIGN_REQUIRED can also come after a paid analysis that found no booth in the
+files: send other files, as the same ones are paid for again. Map typed
 causes; never parse provider prose. Error schemas constrain shape, while safe text
 selection and content-free logging require later runtime tests.
 
