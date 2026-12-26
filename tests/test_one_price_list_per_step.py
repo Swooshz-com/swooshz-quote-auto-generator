@@ -1,6 +1,6 @@
 """One step reads its price list once and answers as it did when every check read it again (#429).
 
-Counts (`StepWorkTest`) fail on the code before; so does a list edited right before a
+Counts (`StepWorkTest`, and the builder's compiled copy) fail on the code before; so does a list edited right before a
 run's rows are made, which failed the run. The other tests are guards, the code before answered so: a price pick is judged by
 the list there is once the quote is locked, refusals come in the same order, a copy a browser sends is never used, a run
 keeps no copy in its record. Real routes, real stored rows, made-up data only.
@@ -8,11 +8,17 @@ keeps no copy in its record. Real routes, real stored rows, made-up data only.
 import contextlib
 import copy
 import json
+import os
+import subprocess
+import sys
+import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
+from scripts import quote_template_preview
 from tests import test_long_quotes as long_quotes
 from tests import test_quote_line_decisions as line_decisions
 from tests import test_runtime_privilege_contract as runtime
@@ -22,6 +28,7 @@ from tests.test_request_work_budget import Meter, RouteBudget, publication_fixtu
 from tests.test_stored_quote_reads import PostgresCases
 
 SAVE, CHECK, SELECT = "/api/quote-sessions", "/api/line-items/normalize", "/api/quote-sessions/pricing-selections"
+REAL_RUN = subprocess.run
 STORED_LIST = "sqag_pricing_references"
 
 
@@ -163,6 +170,13 @@ class StepWorkTest(OneListCases, unittest.TestCase):
         for name in ("check", "pick"):
             self.assertLess(work[name, 240][1], 2 * 240 * 240, work)
 
+    def test_the_webapp_starts_the_excel_builder_from_its_compiled_copy(self):
+        with tempfile.TemporaryDirectory() as compiled:
+            # As in the app's image, which tells Python to keep no compiled copy.
+            environment = {**os.environ, "PYTHONPYCACHEPREFIX": compiled, "PYTHONDONTWRITEBYTECODE": "1"}
+            subprocess.run([sys.executable, str(s.GENERATOR_PATH), "--help"], env=environment, check=True, capture_output=True)
+            self.assertEqual(len(list(Path(compiled).rglob("generate_quote.*.pyc"))), 1)
+
 
 class PickAtTheWorstMoment(OneListCases):
     def delete_list(self, quote):
@@ -303,6 +317,29 @@ class SameRefusalsTest(OneListCases, unittest.TestCase):
                     self.assertEqual(self.refused(quote, path, {**quote.request(quote_exchange_rate=0), "pricing_selections": picks}), storage_failed)
                     self.assertEqual(self.refused(quote, path, {**waits, "pricing_selections": picks}), review,
                                      "a waiting review is answered without reading the list")
+
+
+class SameExcelTest(unittest.TestCase):
+    def test_the_start_file_and_the_script_itself_write_the_same_excel(self):
+        root = s.PROJECT_ROOT
+        items = [{"id": "made-up-panel", "section": "Floors", "description": "Made-up panel", "keyword": "made-up panel", "unit_hint": "nos",
+                  "sale_unit_price": 10, "internal_cost": 5, "markup_multiplier": 2}]
+        brief = {**quote_template_preview.sample_brief(), "confirmed": True, "company_identity": "made-up-company", "line_items": [
+            {"section": "Floors", "description": "Made-up panel", "pricing_keyword": "made-up panel", "quantity": 2, "unit": "nos"}]}
+        with tempfile.TemporaryDirectory() as folder:
+            for name, value in (("brief.json", brief), ("prices.json", {"schema_version": 1, "currency": "SGD", "items": items})):
+                (Path(folder) / name).write_text(json.dumps(value), encoding="utf-8")
+            written = []
+            for script in (s.GENERATOR_PATH, root / "scripts" / "generate_quote.py"):
+                out = Path(folder) / script.stem
+                done = REAL_RUN([sys.executable, str(script), "--brief", str(Path(folder) / "brief.json"), "--out", str(out),
+                                 "--template", str(Path(folder) / "prices.json"), "--pdf-mode", "none",
+                                 "--layout-template", str(root / "templates" / "quote-layout" / "quotation-layout.xlsx")],
+                                capture_output=True, text=True, cwd=root)
+                self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+                with zipfile.ZipFile(out / "quotation.xlsx") as book:
+                    written.append((done.stdout.replace(str(out), ""), {name: book.read(name) for name in book.namelist()}))
+        self.assertEqual(written[0], written[1])
 
 
 if __name__ == "__main__":

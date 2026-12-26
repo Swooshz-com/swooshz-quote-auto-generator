@@ -215,7 +215,7 @@ from webapp.quote_engine import (
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-GENERATOR_PATH = PROJECT_ROOT / "scripts" / "generate_quote.py"
+GENERATOR_PATH = PROJECT_ROOT / "scripts" / "start_generate_quote.py"
 TEMPLATES_ROOT = PROJECT_ROOT / "templates"
 DEFAULT_PROFILE_TEMPLATE_DIR = TEMPLATES_ROOT / "profile" / "default"
 DEFAULT_PROFILE_TEMPLATE_PATH = DEFAULT_PROFILE_TEMPLATE_DIR / "profile.json"
@@ -36509,7 +36509,7 @@ def runtime_dependency_health_cache_key() -> str:
 
 
 def uncached_health_status() -> dict[str, Any]:
-    generator_available = GENERATOR_PATH.is_file()
+    generator_available = GENERATOR_PATH.is_file() and GENERATOR_PATH.with_name("generate_quote.py").is_file()
     checks = [{"name": "quote_generator_script", "ok": bool(generator_available)}]
     storage_mode = configured_storage_mode()
     artifact_mode = configured_artifact_storage_mode()
