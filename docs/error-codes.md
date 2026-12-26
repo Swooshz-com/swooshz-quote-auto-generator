@@ -136,7 +136,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Quote Basis | Confirm when staff deleted every row in Output and touched no line since: nothing is sent, and the page says how to bring a row back | Unmapped (every deleted row came back) | NEEDS_INPUT |
 | Revise basis line | Re pressed on another line while a message's reply is not read yet | Unmapped (the first message was dropped without a word) | RESULT_NOT_READY |
 | Output | Use reference price refused | Message only | NEEDS_INPUT, BASIS_STALE, PRICING_REFERENCE_UNAVAILABLE |
-| Output | Excel or PDF refused: a picture asked for by name is not saved on the quote (`stored_files_missing`; the page does not ask by name yet) | None (new) | DESIGN_REQUIRED |
+| Output | Excel or PDF refused: a picture asked for by name is not saved on the quote (`stored_files_missing`; the page does not ask by name yet) | Unmapped (the file was made, and an empty picture noted) | DESIGN_REQUIRED |
 | Output | Excel or PDF refused: company profile deleted | Message only | PROFILE_UNAVAILABLE |
 | Output | Excel or PDF refused: details, pricing reference, newer run, changed quote | Message only | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, STATE_CONFLICT, BASIS_STALE |
 | Output | Excel or PDF refused: a quantity too long for its column, or a row too tall for a page; the message names the row | Message only (the general words) | NEEDS_INPUT |
