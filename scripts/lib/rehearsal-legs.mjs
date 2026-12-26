@@ -6,7 +6,8 @@
 export const WALKS_AT_ONCE = 2;
 export const WALK_FILE = "tests/test_rehearsal_check.mjs";
 export const walks = { file: 248, database: 369, "view-only": 328 };
-export const files = { "tests/test_live_e2e.mjs": 2, "tests/test_live_feature_run.mjs": 131, "tests/test_live_feature_run_app.mjs": 226 };
+export const files = { "tests/test_live_e2e.mjs": 2, "tests/test_live_feature_run.mjs": 131, "tests/test_live_feature_run_app.mjs": 362,
+  "tests/test_live_feature_run_stops.mjs": 65 };
 
 const everything = { walks: Object.keys(walks), files: Object.keys(files) };
 // The database walk is the longest, so it has a leg to itself.

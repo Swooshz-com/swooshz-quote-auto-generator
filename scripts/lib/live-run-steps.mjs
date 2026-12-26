@@ -416,7 +416,9 @@ const onFiles = (seat, which, texts = []) => [
     const { page } = app;
     const started = Date.now();
     await page.locator("#sideViewPdfButton").click();
-    await page.locator("#excelGeneratingModal.is-ready").waitFor({ state: "visible", timeout: SAVE_MS });
+    // The box "Generating PDF" is open from the press until the app has its PDF or gives up, as it does over the request limit.
+    await page.waitForFunction(() => { const box = document.querySelector("#excelGeneratingModal"); return box.classList.contains("is-ready") || (box.hidden && !appIsBusy()); }, null, { timeout: SAVE_MS });
+    must(await page.locator("#excelGeneratingModal.is-ready").isVisible(), "the app made no PDF");
     must((await app.readyBox()) === "PDF ready|Your PDF is ready. Click Open PDF to view it in a new tab.|Close,Open PDF", "the box of the PDF has other words");
     const opened = app.window.context.waitForEvent("page");
     await page.locator("#excelGeneratingActionButton").click();
@@ -832,8 +834,10 @@ export const CORE_STEPS = [
   ...onMadeUpBasis("admin"),
   ...onFiles("admin", "typed", Object.values(FORMULAS)),
   ...onMadeUpBasis("staff", [step("admin", "DB-02 DB-15", "Staff's quote at Quote Basis, for the admin: who made it, view only, and Next says why not", async (kit, app) => {
-    const saves = kit.sent("POST /api/quote-sessions");
     await app.home();
+    // What this page still had to save of the admin's own quote is not a save of the one it opens now.
+    await app.idle();
+    const saves = kit.sent("POST /api/quote-sessions");
     await app.card(kit.as("staff").need("typed", "the run's staff quote")).click();
     must(/Created by \S/.test(await app.text("#dashboardSelectedSessionPanel")), "the Dashboard does not say who made the quote");
     must((await app.card(kit.need("typed", "the admin's second quote")).count()) === 1, "an admin does not see their own quote");
@@ -858,9 +862,11 @@ export const CORE_STEPS = [
   step("admin", "DB-15", "Staff's finished quote, for the admin: its Excel and PDF open, and a missing one says why not", async (kit, app) => {
     const { page } = app;
     const sent = () => ["POST /api/jobs", "POST /api/quote-sessions"].map((route) => kit.sent(route)).join();
-    const [writes, theirs] = [sent(), kit.as("staff")];
+    const theirs = kit.as("staff");
     const id = theirs.need("excel", "the run's staff quote with its Excel");
     await app.home();
+    await app.idle();
+    const writes = sent();
     await app.card(id).click();
     await openViewOnly(app);
     const on = await app.controlsOn(["images", "customer", "quote_company", "basis", "output"]);

@@ -36,6 +36,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CHECKLIST = path.join(root, "docs", "internal-uat.md");
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const RATE_LIMIT_MS = 61000;
+// The app lets one address save a quote 30 times a minute, and both sign-ins of a run have the same address. A step starts
+// when the run saved at most this often in the last minute, so its own saves still fit and it is not refused for its haste.
+const SAVE_QUOTE = "POST /api/quote-sessions";
+const SAVES_BEFORE_A_STEP = 15;
 const STAFF_LIVE = { email: "SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL", password: "SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD" };
 const STAFF_REHEARSAL = { email: "SQAG_REHEARSAL_STAFF_LOGIN_EMAIL", password: "SQAG_REHEARSAL_STAFF_LOGIN_PASSWORD" };
 // Read from git before a run: none of these may differ from the release, or from what was merged since.
@@ -170,8 +174,19 @@ class LiveFeatureRun {
 
 // The steps, in order, and their results.
 class StepRunner {
+  // When each step began, and how many quote saves the run had sent by then.
+  #begun = [{ at: 0, saves: 0 }];
+
   constructor({ live, kit, checklist }) {
     Object.assign(this, { live, kit, checklist });
+  }
+
+  async #roomToSave() {
+    const saves = this.kit.sent(SAVE_QUOTE);
+    this.#begun.push({ at: Date.now(), saves });
+    const { at } = this.#begun.find((step) => saves - step.saves <= SAVES_BEFORE_A_STEP);
+    const wait = at + RATE_LIMIT_MS - Date.now();
+    if (wait > 0) await this.live.wait(wait);
   }
 
   async all(steps) {
@@ -186,6 +201,7 @@ class StepRunner {
     if (this.#stopped) return notRun(`the run had stopped: ${live.say(this.#stopped)}`);
     const noAi = item.usd ? await live.ai.refusal(item.usd) : "";
     if (noAi) return notRun(noAi);
+    await this.#roomToSave();
     const started = Date.now();
     for (let attempt = 1; ; attempt += 1) {
       app.limited = false;
