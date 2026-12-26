@@ -9,13 +9,14 @@ from unittest import mock
 
 from tests.gateway_test_support import responses_envelope, synthetic_configuration
 from tests.test_basis_quantity_retention import draft
-from tests.test_model_intake import full_package, package, png
+from tests.test_model_intake import full_package, glb, package, png
 from tests.test_openai_draft_request_contract import synthetic_image
 from webapp import ai_gateway, model_intake, server
 
 
 CANARY = "synthetic-content-must-not-enter-diagnostics"
 PATH = "quote_basis_sections[0].lines[0].confidence"
+NO_SHAPE = glb({"asset": {"version": "2.0"}})  # A 3D model file with nothing in it to read.
 
 
 def missing_confidence():
@@ -77,7 +78,7 @@ class SynthesisContractRepairTest(unittest.TestCase):
             self.logs.append((event, copy.deepcopy(record)))
         return True
 
-    def analyse(self, transport, *, batches=12, terminal=False, single=False, evidence=None):
+    def analyse(self, transport, *, batches=12, terminal=False, single=False, evidence=None, protected=True):
         media = {"type": "input_image", "image_url": self.image, "detail": "high"}
         prepared = server.PreparedDraftMedia([media] if single else [], [] if single else [
             [(f"Reference 1, PDF page {index * 6 + page}", media) for page in range(1, 7)]
@@ -96,7 +97,7 @@ class SynthesisContractRepairTest(unittest.TestCase):
             with mock.patch.object(server, "capture_openai_draft_configuration", return_value=config), \
                  mock.patch.object(server, "pricing_reference_snapshot_for_payload", return_value=SimpleNamespace(pinned=False, for_api_quote=False)), \
                  mock.patch.object(server, "pricing_reference_authority_error", return_value=""), \
-                 mock.patch.object(server, "protected_ai_draft_mode_enabled", return_value=True), \
+                 mock.patch.object(server, "protected_ai_draft_mode_enabled", return_value=protected), \
                  mock.patch.object(server, "new_error_reference", return_value="ERR-01234567"):
                 return server.draft_quote_basis(payload)
 
@@ -217,14 +218,16 @@ class SynthesisContractRepairTest(unittest.TestCase):
     def test_a_long_upload_is_judged_by_its_own_page_notes(self):
         # #250: an upload read in batches. The last request sees only the notes, so their labels decide, not its answer.
         booth, words, unlabelled = "BOOTH PICTURE. " + CANARY, "NO BOOTH PICTURE. " + CANARY, CANARY
-        drafted, unsaid, refused = ("drafted", 0), ("drafted", 1), (server.NO_BOOTH_SHOWN_RULE, 0)
+        # The rule of the refusal, the log's answers without the field, and the last requests sent after the three batches.
+        drafted, unsaid, refused = ("drafted", 0, 1), ("drafted", 1, 1), (server.NO_BOOTH_SHOWN_RULE, 0, 0)
         picture_only = model_intake.read_design(package({"words.png": png()}))
         with_model = model_intake.read_design(full_package())
+        no_shape = model_intake.read_design(full_package(**{"design/booth.glb": NO_SHAPE}))
         for name, notes, answer, evidence, expected in (
             ("every page shows a booth", (booth,), {"booth_shown": False}, None, drafted),
             ("one page of words shows a booth", (words, booth, words), {"booth_shown": False}, None, drafted),
+            # No answer could change that, so the last request is not sent.
             ("no page shows a booth", (words,), {"booth_shown": True}, None, refused),
-            ("no page shows a booth, not said", (words,), {}, None, refused),
             ("the label in another style", ("**No booth picture:** " + CANARY,), {"booth_shown": True}, None, refused),
             # A label the AI left out never refuses, as in a short upload; the log says so.
             ("no page has a label", (unlabelled,), {"booth_shown": False}, None, unsaid),
@@ -232,11 +235,14 @@ class SynthesisContractRepairTest(unittest.TestCase):
             ("words about a booth picture are no label", ("The page asks for a booth picture.",), {"booth_shown": False}, None, unsaid),
             ("no page has a label, a booth", (unlabelled,), {"booth_shown": True}, None, unsaid),
             ("one page has no label, a booth", (words, unlabelled, words), {"booth_shown": True}, None, unsaid),
-            # The notes say nothing of a 3D model, so the answer stands. A package without one is only its pictures.
+            # A 3D model that was read is the booth, whatever the AI answers. A package without one is only its pictures.
             ("a 3D model beside pages of words", (words,), {"booth_shown": True}, with_model, drafted),
-            ("a 3D model, no booth", (words,), {"booth_shown": False}, with_model, refused),
+            ("a 3D model, no booth", (words,), {"booth_shown": False}, with_model, drafted),
+            ("a 3D model, not said", (words,), {}, with_model, drafted),
+            ("a 3D model, pages without a label", (unlabelled,), {"booth_shown": False}, with_model, drafted),
             ("a page with a booth beside a 3D model", (words, booth, words), {"booth_shown": False}, with_model, drafted),
             ("a package of only a picture of words", (words,), {"booth_shown": True}, picture_only, refused),
+            ("a 3D model without a shape", (words,), {"booth_shown": True}, no_shape, refused),
         ):
             with self.subTest(name):
                 self.logs.clear()
@@ -245,10 +251,45 @@ class SynthesisContractRepairTest(unittest.TestCase):
                     outcome = "drafted" if self.analyse(transport, batches=3, evidence=evidence)["line_items"] else "no line"
                 except server.OpenAIAnalysisError as refusal:
                     outcome = refusal.diagnostics.get("normalization_rule")
-                self.assert_sends(transport, 3, 1)
-                self.assertEqual((outcome, sum(event == "draft_booth_shown_left_out" for event, _ in self.logs)), expected)
+                self.assert_sends(transport, 3, expected[2])
+                self.assertEqual((outcome, sum(event == "draft_booth_shown_left_out" for event, _ in self.logs)), expected[:2])
                 self.assertEqual("booth_shown is true." in transport.calls[-1]["input"][0]["content"][0]["text"], evidence is with_model)
                 self.assertNotIn(CANARY, json.dumps(self.logs))
+
+    def test_a_long_upload_without_a_booth_asks_for_booth_renders_before_its_last_request(self):
+        for protected in (True, False):  # Neither may hand out the local starter draft of a provider that failed.
+            with self.subTest(protected=protected):
+                self.logs.clear()
+                transport = SynthesisTransport([], ("NO BOOTH PICTURE. " + CANARY,))
+                result = self.analyse(transport, batches=3, terminal=True, protected=protected)
+                self.assertEqual((result["status"], result.get("reason_code"), result["error_code"]), ("blocked", "no_quote_basis", "DESIGN_REQUIRED"))
+                self.assert_sends(transport, 3, 0)
+                failure = [row for event, row in self.logs if event == "openai_draft_failed"][-1]
+                self.assertEqual((failure["normalization_rule"], failure["failure_boundary"], failure["error_reference"]),
+                                 (server.NO_BOOTH_SHOWN_RULE, "application_normalization", result["error_reference"]))
+
+    def test_a_short_upload_with_a_3d_model_that_was_read_is_never_refused_as_no_booth(self):
+        # The AI may answer false for the pictures beside the model, and then drafts nothing, as the prompt asks.
+        nothing = {"quote_basis_sections": [], "line_items": []}
+        failed, refused = ("blocked", None, "ANALYSIS_FAILED"), ("blocked", "no_quote_basis", "DESIGN_REQUIRED")
+        for name, model, answer, expected in (
+            ("no booth, with lines", None, {"booth_shown": False}, None),
+            ("not said, with lines", None, {}, None),
+            ("no booth, no lines", None, {"booth_shown": False, **nothing}, failed),
+            ("a model without a shape", NO_SHAPE, {"booth_shown": False}, refused),
+        ):
+            with self.subTest(name), mock.patch.object(server, "pricing_reference_section_names_for_payload", return_value=[]), \
+                 mock.patch.object(server, "pricing_catalog_runtime_lookup_for_payload", return_value={}):
+                self.logs.clear()
+                evidence = model_intake.read_design(full_package(**({"design/booth.glb": model} if model else {})))
+                transport = SynthesisTransport([{**draft(), **answer}])
+                result = self.analyse(transport, single=True, evidence=evidence, terminal=expected is not None)
+                if expected is None:
+                    self.assertTrue(result["line_items"])
+                else:
+                    self.assertEqual((result["status"], result.get("reason_code"), result["error_code"]), expected)
+                self.assert_sends(transport, 0, 1)
+                self.assertNotIn("draft_booth_shown_left_out", [event for event, _ in self.logs])
 
     def test_a_long_upload_of_words_with_a_label_left_out_still_asks_for_booth_renders(self):
         # The last request takes a note without a label for a booth, so its true is no booth that the AI saw.
