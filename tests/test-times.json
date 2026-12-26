@@ -227,6 +227,7 @@
   "tests/test_quote_upload_storage.py": 58.9,
   "tests/test_reanalysed_output_browser.py": 77.7,
   "tests/test_reference_image_limits.py": 60.7,
+  "tests/test_refused_requests.py": 4.0,
   "tests/test_refused_sign_in.py": 19.8,
   "tests/test_rehearsal_database_url.py": 0.3,
   "tests/test_rehearsal_map.py": 0.3,

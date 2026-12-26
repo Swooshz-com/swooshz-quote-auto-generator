@@ -206,7 +206,6 @@ state beside a message that has its code, or a text whose code is added where it
 | `Cannot delete "..."` | 1 | A title, step state or short label; the message beside it has the code |
 | `Connection interrupted` | 1 | A title, step state or short label; the message beside it has the code |
 | `Default pricing references cannot be deleted.` | 1 | Why a button is off, or what to do next; nothing was tried |
-| `Draft failed.` | 2 | A title, step state or short label; the message beside it has the code |
 | `Excel stopped` | 1 | A title, step state or short label; the message beside it has the code |
 | `Failed. Please try again. Contact support if this keeps happening.` | 1 | Its code is added where it is shown |
 | `Hidden (does not print)` | 1 | Information; nothing failed |

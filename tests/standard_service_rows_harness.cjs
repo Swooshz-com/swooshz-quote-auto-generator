@@ -100,7 +100,7 @@ ensureSavedServerJobStarted = async (job) => ({ ok: true, data: { job_id: job.id
 pollJob = async () => answer;
 ["saveSessionState", "transitionGenerationContext", "restoreQuoteCommercialOverrideSnapshot", "quoteCommercialOverrideSnapshot",
   "setSidePanel", "clearBasisReviewSurface", "showAiRunningBanner", "clearAiFailureBanner", "showAiFailureBanner", "showAiBlockedBanner",
-  "renderClarificationQuestions", "renderBasisFailureState", "applyDraftPricingReferenceReview", "logClientEvent",
+  "renderClarificationQuestions", "renderBasisFailureState", "logClientEvent",
 ].forEach((name) => { globalThis[name] = () => {}; });
 const finished = (status, result) => ({ ok: true, data: { status, generation_run_id: "run-standard-rows", result: { generation_run_id: "run-standard-rows", ...result } } });
 const ANSWERS = {

@@ -386,7 +386,7 @@ class DraftReserveTest(unittest.TestCase):
             self.assertIn("Quote context JSON", self.prompts(line_count, rows, alone))
         text = len(self.prompts(200, rows, 10 * alone)) - row_chars + budget.DRAFT_ADDED_TEXT_CHARS
         self.assertGreater(text, budget.DRAFT_PROMPT_TEXT_RESERVE_CHARS)
-        fits = alone + -(-(text - budget.DRAFT_PROMPT_TEXT_RESERVE_CHARS) // budget.DRAFT_CHARS_PER_TOKEN)
+        fits = budget.DRAFT_INPUT_RESERVE_TOKENS + -(-(row_chars + text - budget.DRAFT_PROMPT_TEXT_RESERVE_CHARS) // budget.DRAFT_CHARS_PER_TOKEN)
         self.prompts(200, rows, fits)
         with self.assertRaises(webapp.OpenAIAnalysisError) as stopped:
             self.prompts(200, rows, fits - 1)
