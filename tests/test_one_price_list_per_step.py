@@ -245,11 +245,16 @@ class PickAtTheWorstMomentTest(PickAtTheWorstMoment, unittest.TestCase):
 
 @unittest.skipUnless(runtime.postgres_test_enabled(), "real disposable PostgreSQL-17 service is not configured")
 class PostgresPickAtTheWorstMomentTest(PostgresCases, PickAtTheWorstMoment, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        # Opened here: a quote's fixture empties the environment, which says where the test database is.
+        self.admin = self.enterContext(self.runtime._admin_connection())
+
     def delete_list(self, quote):
         """The app's own role may not delete a price list by hand."""
-        with self.runtime._admin_connection() as connection:
-            connection.execute(f"delete from public.{STORED_LIST} where workspace_id = %s and reference_id = %s",
-                               (quote.fixture.storage.workspace_id, quote.bound["pricing_reference_id"]))
+        deleted = self.admin.execute(f"delete from public.{STORED_LIST} where workspace_id = %s and reference_id = %s",
+                                     (quote.fixture.storage.workspace_id, quote.bound["pricing_reference_id"]))
+        assert deleted.rowcount == 1, "the list was there"
 
 
 class RunAtTheWorstMomentTest(OneListCases, unittest.TestCase):
