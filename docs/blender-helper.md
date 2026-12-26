@@ -38,12 +38,26 @@ Inside such a placed copy the same holds: parts and collections switched off for
 of a switched-off collection stays out whole, and a shown part stays in when its parent is switched off or is not in
 the placed collection. Loose points, loose edges and lines without thickness are not drawn, so they are not measured.
 
+Some settings are in a file twice, once for working in it and once for rendering: whether a modifier is on, how fine
+Subdivision is, how many steps a Screw takes, how smooth a curve or metaball is, how many particles show. The sizes and
+the `.glb` use those for rendering, as the pictures do (`show_only_what_renders`). Adaptive Subdivision, which would
+smooth the pictures alone, is switched off, and a patch of a surface hidden while editing it counts. A part that was being
+edited when the file was saved is taken out of that first, as Blender lists it without a face until then. A part that
+stays in such a mode is noted `parts_missing`. A key frame or driver on one of these settings is worked out again after
+the helper has set it, so such a file is noted `parts_missing`. Settings in a linked file are left as they are; when that
+file is not here, as is usual, the note is `linked_file_missing`.
+
+A shape is often finer for rendering than while working: each step of Subdivision has 4 times the faces. So the `.glb` and
+the memory needed can be larger than the file looks, and such a file may be refused as `output_too_large` or
+`out_of_memory`. The helper does not fall back to the rough shape: its sizes would not be those in the pictures.
+
 Blender's exporter follows other rules than a render, so it never sees the file's own objects. `convert.py` takes the
 list Blender draws from and builds a scene of its own from it: a plain mesh for each shape at its place and an empty for
 each thing that only holds others, under the file's own names and in the order the exporter gives the file's own objects
 (the app numbers parts in that order). So a text, a metaball, or a copy made by a collection, Geometry Nodes, particles or
 an object's corners or faces, also one inside another, is in the `.glb` once, where it is drawn. Objects that share a mesh,
-text or curve share it there too, unless a modifier or shape key makes one its own. A child that shows only
+text or curve share it there too, unless a modifier or shape key makes one its own; so do the curve a text follows and a
+parent that bends it (an armature or lattice). A child that shows only
 as copies on corners or faces is not there a second time as itself; that child's own child is, because Blender draws it.
 A shape that leans (a turned part of a stretched one) takes two nodes, one inside the other. Lights, cameras and copies
 of a collection that draws nothing are left out by name too; what hangs from one moves up to the next thing above it.
@@ -52,8 +66,15 @@ Not in the `.glb`: hair, point clouds, volumes and particle strands, which have 
 reads of a `.glb`: 20,000 nodes and 4 MiB of scene description (`MAX_NODES` and `MAX_DESCRIPTION`, the same as the app's
 own limits). Copies are cut from the end of the biggest crowd first, so grass over a floor goes before any part of a
 placed counter, and the scene's own objects are never cut. All of it still shows in the pictures and counts in the
-measurements, and the answer is noted `parts_missing`. Blender never draws a metaball inside a placed collection, so one
-there is neither measured nor noted.
+measurements, and the answer is noted `parts_missing`.
+
+Three rare constructions have the same note, because Blender does not say which shapes belong together and a part may be
+measured without some of its own: an object that does not show itself (Show Instancer off) and stands on another object's
+corners or faces, unless it is an empty without a modifier (one that places nothing has the note for nothing); an object
+that places things inside a collection that Geometry Nodes places whole; and moving particles that place objects and of
+which only some show while working. Without a note: where Geometry Nodes places an object several times as one group, what
+hangs from that object in the file hangs from what places the group instead, at its own place and size. Blender never draws
+a metaball inside a placed collection, so one there is neither measured nor noted.
 
 The app compares the overall size in the facts with the one it reads from the `.glb`: when a side differs by more
 than 1 cm and more than 1%, it refuses the answer (`model_incomplete`, cause `answer_size`) instead of using either,
