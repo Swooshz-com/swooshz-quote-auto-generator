@@ -88,7 +88,8 @@ class BoothProfileLineTest(unittest.TestCase):
         # One line per rule: the words, and the AI's own mark on a line whose words are not enough.
         marked = "Structure and layout note for the two-sided corner plot"
         for text, extra in ((PROFILE_TEXTS[0], {}), (PROFILE_TEXTS[2], {"quantity": None, "unit": None}), (marked, {"booth_profile": True})):
-            reply = self.reply({"text": text, **extra})
+            # With a count on its row, say 1 lot of booth drawings, a line in booth words is one staff decide (#446 row 38).
+            reply = self.reply({"text": text, **extra}, linked="quantity" not in extra)
             first, prompt = self.drafts.run_draft(self.drafts.payload(""), reply)
             # Re-Analyse sends the draft on screen back as context and runs the same path again.
             again = self.drafts.payload("")
@@ -134,17 +135,18 @@ class BoothProfileLineTest(unittest.TestCase):
         self.assertEqual(sum(row.get("source_basis_line_id") == "extra-0" for row in result["line_items"]), 1)
 
     def test_the_name_of_an_excluded_line_with_no_size_never_hides_it(self):
-        # The AI's keyword is not in the price list, so the line loses its brackets. With its name in front it would open like
-        # the booth's size, and with no size the page would show it only as booth text (#446 row 28).
-        shown = {"[ Floor area carpet ] - 6m x 6m by others": "6m x 6m by others",
-                 "[ Floor area carpet ] - overall booth area 36 sqm": "overall booth area 36 sqm",
-                 "[ Stand size platform ] - 100mm high, 6m x 6m": "100mm high, 6m x 6m",
-                 "[ Booth carpet ] - grey, area takeoff 36 sqm": "grey, area takeoff 36 sqm",
+        # The AI's keyword is not in the price list, so the line loses its brackets. With its name in front it opens like the
+        # booth's size, and with no size the page showed it only as booth text (#446 row 28). It is asked for again and gets a
+        # size as any staff line does (row 54), so it stays a line and keeps its whole name.
+        lines = {"[ Floor area carpet ] - 6m x 6m by others": "Floor area carpet - 6m x 6m by others",
+                 "[ Floor area carpet ] - overall booth area 36 sqm": "Floor area carpet - overall booth area 36 sqm",
+                 "[ Stand size platform ] - 100mm high, 6m x 6m": "Stand size platform - 100mm high, 6m x 6m",
+                 "[ Booth carpet ] - grey, area takeoff 36 sqm": "Booth carpet - grey, area takeoff 36 sqm",
                  "[ Timber screen ] - booth size 6m x 6m": "Timber screen - booth size 6m x 6m",
                  "[ Two seater sofa ] - by others": "Two seater sofa - by others"}
-        lines = [{"text": text, "tag": "Exclude", "quantity": None, "unit": None, "pricing_keyword": "no-such-row"} for text in shown]
-        result, _prompt = self.drafts.run_draft(self.drafts.payload(""), self.reply(*lines, linked=False))
-        self.assertEqual([text for text in self.quote_lines(result) if text in shown.values()], list(shown.values()))
+        reply = self.reply(*({"text": text, "tag": "Exclude", "quantity": None, "unit": None, "pricing_keyword": "no-such-row"} for text in lines), linked=False)
+        result, _prompt = self.drafts.run_draft(self.drafts.payload(""), reply, sends=2)
+        self.assertEqual([text for text in self.quote_lines(result) if text in lines.values()], list(lines.values()))
 
     def test_an_unsized_booth_profile_line_is_never_sized_into_a_quote_line(self):
         # The sizing guarantee would otherwise give a line without a quantity "1 lot" and a row.
