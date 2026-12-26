@@ -9,6 +9,9 @@ import { showDrawnBooth } from "./drawn-booth.mjs";
 import { must, mustBeSameRows, SAVE_MS } from "./live-run-page.mjs";
 import { syntheticPdf } from "./synthetic-quote-run.mjs";
 
+// What a failure may say of a Quote Basis line: its quantity can hold words.
+const decisionOf = ({ tag, undecided }) => ({ tag, undecided });
+
 // A line that could not be run, with the reason a person reads. Never counted as a pass.
 export class NotRun extends Error {}
 
@@ -307,7 +310,7 @@ export const CORE_STEPS = [
     must((await app.lineNow(line)).tag === "Exclude", "the X did not take");
     ms.push(await app.decide(line, true));
     await app.idle();
-    const now = await app.lineNow(line);
+    const now = decisionOf(await app.lineNow(line));
     must(["Include", "Custom"].includes(now.tag) && !now.undecided, "the tick did not come back", now);
     return { ms };
   }),
@@ -473,7 +476,7 @@ export const CORE_STEPS = [
     await app.page.locator("#analysisConfirmModal.is-open").waitFor();
     const seen = await app.analyse();
     const kept = await app.findLine("ticked");
-    must(seen.undecided > 0 && !kept, "a line kept its old decision", { ...seen, ...(kept ? await app.lineNow(kept) : {}) });
+    must(seen.undecided > 0 && !kept, "a line kept its old decision", { ...seen, ...(kept ? { line: decisionOf(await app.lineNow(kept)) } : {}) });
     await app.confirmRefused();
     return seen;
   }, { usd: AI_DRAFT_RESERVE_USD, skips: "an analysis that fails" }),

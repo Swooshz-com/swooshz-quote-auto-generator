@@ -945,6 +945,15 @@ test("a copy with other rows fails in words that say where, holds no word of the
   assert.deepEqual(kit.have.copies, ["copy 1", "copy 2"]);
 });
 
+test("a line that is not decided as it should be fails with its decision only: a quantity can hold the quote's words", async () => {
+  const line = { tag: "Custom", undecided: true, quantity: "Planted words" };
+  const app = { findLine: async () => ["planted-section", 0], decide: async (_, yes) => { app.x = !yes; }, lineNow: async () => (app.x ? { ...line, tag: "Exclude" } : line), idle: async () => {},
+    openQuote: async () => {}, panel: async () => {}, analyse: async () => ({ lines: 4, undecided: 3, questions: 0 }), page: { locator: () => ({ click: async () => {}, waitFor: async () => {} }) } };
+  const fails = (name, message) => assert.rejects(CORE_STEPS.find(({ lines }) => lines.includes(name)).run({ need: () => OWN.quote }, app), { message });
+  await fails("QB-02", 'the tick did not come back: {"tag":"Custom","undecided":true}');
+  await fails("AN-05", 'a line kept its old decision: {"lines":4,"undecided":3,"questions":0,"line":{"tag":"Custom","undecided":true}}');
+});
+
 test("Output's total is read whatever its card is called, and a total that leaves out another number of lines than Output shows is a fault that names the cards", async () => {
   const page = (cards, amounts) => Object.assign(new QuoteFlow({}, {}), { output: async () => ({ rows: amounts.map((amount) => ["Planted section", "Planted words", "1", "-", amount]), cards }) });
   const later = "Price to be discussed";
