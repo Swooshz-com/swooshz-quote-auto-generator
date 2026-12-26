@@ -799,7 +799,7 @@ async function lifecycleCases() {
   } else if (mode === "resume-status") {
     await resumedPdfStatusCases();
   } else if (mode === "checkpoint") {
-    const { context: c, state } = fixture(["canonicalPricingAuthorityText", "customerStepTextsAsSaved", "customerStepCheckpointForCurrent"]);
+    const { context: c, state } = fixture(["isPlainObject", "canonicalPricingAuthorityText", "customerStepTextsAsSaved", "customerStepCheckpointForCurrent"]);
     vm.runInContext(source.match(/^const PRICING_AUTHORITY_WHITESPACE_RE = .+;/m)[0], c);
     c.PRICING_REFERENCE_DIGEST_RE = /^sha256:[a-f0-9]{64}$/;
     c.safeQuoteSessionId = (id) => id;
@@ -810,7 +810,8 @@ async function lifecycleCases() {
     state.quoteSessionId = "quote-test";
     state.pricingReferenceId = "reference-test";
     state.pricingReferenceSource = "company";
-    const details = { client: { name: "Synthetic", address: "Cafe\u0301 Street\nSingapore" }, project: { title: "Synthetic" }, quote_date: "2026-10-21", project_number: "TEST-1" };
+    // The page's own object, as in a browser: one made outside its context is no plain object to it.
+    const details = vm.runInContext(`(${JSON.stringify({ client: { name: "Synthetic", address: "Cafe\u0301 Street\nSingapore" }, project: { title: "Synthetic" }, quote_date: "2026-10-21", project_number: "TEST-1" })})`, c);
     c.collectQuoteDetails = () => details;
     const original = details.client.address;
     const before = JSON.stringify(c.customerStepCheckpointForCurrent());
