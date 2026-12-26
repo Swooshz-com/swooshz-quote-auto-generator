@@ -22159,6 +22159,22 @@ class SourcePicture:
         return prompt_image_dimensions_are_allowed(
             size, self.format, held_whole=bool(self._layout and self._layout.held_whole), catalog=catalog)
 
+    def scale_clear_tone(self, image: Any) -> None:
+        """Turn the tone a grey or colour PNG names as clear into the 0 to 255 the loaded picture is drawn in.
+
+        The file, and so Pillow, counts it in its own steps: 0 to 3, 15 or 65535. A 1-bit tone Pillow scales itself,
+        and a palette names its clear colours by their place, not by a tone.
+        """
+        tone = image.info.get("transparency")
+        if self.format != "PNG" or tone is None or image.mode not in {"L", "I;16", "RGB"}:
+            return
+        bits = self.raw[24]  # the header chunk stands first and names it here
+        if bits not in (2, 4, 16):
+            return
+        steps = tone if isinstance(tone, tuple) else (tone,)
+        scaled = tuple(step >> 8 if bits == 16 else step % (1 << bits) * 255 // ((1 << bits) - 1) for step in steps)
+        image.info["transparency"] = scaled if isinstance(tone, tuple) else scaled[0]
+
 
 EXIF_ORIENTATION_TAG = 0x0112
 
@@ -22322,6 +22338,7 @@ def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
                 # itself when no eXIf chunk precedes them, and a decode error
                 # swallowed there would leave a partly black image behind.
                 image.load()
+                picture.scale_clear_tone(image)
                 small = len(raw) <= MAX_AI_IMAGE_BYTES and target == size
                 data_url = prompt_image_data_url_from_pil(image, image_exif_orientation(image),
                                                           small_format=picture.format if small else "")

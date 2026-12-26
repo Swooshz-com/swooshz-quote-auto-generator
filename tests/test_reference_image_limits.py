@@ -470,6 +470,11 @@ class ReferenceImageLimitsTest(unittest.TestCase):
             with (self.subTest(bits=depth, colour=kind == 2),
                   Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as copy):
                 self.assertEqual([copy.getpixel((x, 0)) for x in range(3)], [(tone,) * 3 for tone in (255, *others)])
+        # A file whose header does not stand first is odd, but it is drawn and not refused.
+        raw = png_bytes(Image.new("RGB", (4, 4), "red"), transparency=(0, 0, 0))
+        raw = raw[:8] + png_chunk(b"tEXt", b"a\0" + b"\2" * 20) + raw[8:]
+        with Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as copy:
+            self.assertEqual(copy.getpixel((2, 2)), (255, 0, 0))
 
     def test_16_bit_grey_keeps_its_tones_in_the_ai_copy(self):
         # Pillow turns every 16-bit tone above 255 into white unless it is scaled first.
