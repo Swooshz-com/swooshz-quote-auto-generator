@@ -26,6 +26,8 @@ const closingWords = ({ notes }) => [
 const STANDARD_LOGO = { column: 9, row: 2, box: [135.5, 51.3] };
 // A file's own bytes: their number and SHA-256.
 export const fingerprint = (bytes) => [bytes.length, createHash("sha256").update(bytes).digest("hex")];
+// What Output calls the total: its name counts the lines it leaves to be priced later.
+const totalName = (later) => later ? `Total excl. ${later} line${later === 1 ? "" : "s"}` : "Total";
 const allNear = (actual, expected, by) => actual.length === expected.length && actual.every((value, index) => Math.abs(value - expected[index]) <= by[index]);
 // Everything else in a quote's files but its header, project number, payment terms and prices. A file that holds anything
 // more, an internal cost or a note say, fails. Each page of the price table repeats the currency.
@@ -197,13 +199,22 @@ export class QuoteFlow {
     });
   }
 
+  // The two amounts Output shows for the quote on the screen, and how many of its rows are to be priced later. The total's
+  // name must count those rows. A total that is not there is told with the names of what is, which hold no customer words.
+  async shownTotals() {
+    const { rows, cards } = await this.output();
+    const later = rows.filter((row) => row.at(-1) === "Price to be discussed").length;
+    const [subtotal, total] = [cards.Subtotal, cards[totalName(later)]];
+    assert(subtotal && total, "Output does not show the quote's totals", { cards: Object.keys(cards), rows_priced_later: later });
+    return { subtotal, total, later };
+  }
+
   // expected: { rows: [[section, description, quantity, unit price, amount]], subtotal, tax, total, later }; later is the
   // number of lines to be priced later. A quote is in SGD unless expected.currency says another one, here and below.
   async checkOutput({ rows, subtotal, total, later = 0, currency = "SGD" }, status = "Ready") {
     const shown = await this.output();
     same(shown.rows, rows, "Output does not show the expected rows");
-    const totalLabel = later ? `Total excl. ${later} line${later === 1 ? "" : "s"}` : "Total";
-    same([shown.cards.Subtotal, shown.cards[totalLabel], shown.status], [`${currency} ${subtotal}`, `${currency} ${total}`, status], "Output does not show the expected totals");
+    same([shown.cards.Subtotal, shown.cards[totalName(later)], shown.status], [`${currency} ${subtotal}`, `${currency} ${total}`, status], "Output does not show the expected totals");
   }
 
   // The quote as the server saved it: its rows with their prices, its totals, and the file it keeps is the one staff just
