@@ -119,7 +119,7 @@ const cases = {
     };
     const localStorage = syntheticStorage(entries);
     const window = { localStorage, sessionStorage: syntheticStorage() };
-    const declarations = ["isPlainObject", "safeQuoteSessionId", "BrowserTabRecovery",
+    const declarations = ["isPlainObject", "safeQuoteSessionId", "BrowserTabRecovery", ...(source.includes("class OwnQuoteSaves {") ? ["OwnQuoteSaves"] : []),
       ...["recoveryRecordIsHeld", "recoveryRecordHasUnsavedDraft", "savedQuoteCopyIsUnsaved", "recoveryEntryNotKept", "recoveryCopyFingerprint"]
         .filter((name) => source.includes(`function ${name}(`))].map(extract).join("\n");
     const run = new Function("window", "now", "selfId", `

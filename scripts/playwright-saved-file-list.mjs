@@ -1704,6 +1704,36 @@ try {
       && same(out.whileOpen, ["refused"]) && same(out.sizeRefused, ["refused", "refused"]), out);
   }));
 
+  // A box opened and entered, or left, without a change saves nothing, so the message about files comes right then: in
+  // Output with Enter and by leaving the box, and as a quantity on Quote Basis (#209 row 70).
+  await scenarioStep("aBoxClosedWithoutAChangeStillSaysTheFiles", () => inBrowser(async (page) => {
+    const out = result.withoutAChange = {};
+    await typedAsTheReadEnds(page, out);
+    const box = page.locator("[data-output-editor-field]").first();
+    const seenNow = async () => { await page.waitForTimeout(400); const seen = await wordsSeen(page); await closeBox(page); await page.evaluate(() => { window.wordsSeen = []; }); return seen; };
+    await box.fill(await box.evaluate((input) => input.defaultValue));
+    await box.press("Enter");
+    out.enter = await seenNow();
+    // The read of the files ends without an answer once more, with a box open.
+    const readEndsAgain = async () => {
+      await page.waitForFunction(() => !draftFileContents.reading, null, { timeout: 30000 });
+      out.heldBack = await page.evaluate(() => { refusedQuoteSave.files.said = ""; refusedQuoteSave.noteFiles(); return draftFileContents.changeIsHeldBack(); });
+      await page.waitForTimeout(400);
+      return wordsSeen(page);
+    };
+    await page.locator('#pricingMatchesBody [data-output-edit-field="quantity"]').first().click();
+    out.whileOpen = await readEndsAgain();
+    await box.evaluate((input) => input.blur());
+    out.leaving = await seenNow();
+    await openTab(page, "basis");
+    await (await run.basisControl(page, line.id, "[data-basis-quantity-edit]")).click();
+    out.whileSizeOpen = await readEndsAgain();
+    await page.locator("#basisReviewSurface .basis-quantity-input").first().press("Enter");
+    out.size = await seenNow();
+    check("aBoxClosedWithoutAChangeStillSaysTheFiles", out.reading && [out.whileTyping, out.whileOpen, out.whileSizeOpen].every((seen) => same(seen, []))
+      && [out.enter, out.leaving, out.size].every((seen) => same(seen, ["files"])), out);
+  }));
+
   // The files are read after all while the message waits, and nothing is held back any more: it is not said (#209 row 71).
   await scenarioStep("filesReadMeanwhileAreNotCalledUnread", () => inBrowser(async (page) => {
     const outage = await refreshWithoutFiles(page, { lost: allLost });

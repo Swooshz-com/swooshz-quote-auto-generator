@@ -14,6 +14,7 @@ CHECKS = (
     'aHeldBackLogoIsSaidWhenStaffOnlyTick',
     'anAmountStillTypedIsNotCalledSaved',
     'anAmountJustEnteredIsNotCalledSaved',
+    'aBoxClosedWithoutAChangeStillSaysTheFiles',
     'filesReadMeanwhileAreNotCalledUnread',
     'aRefusedConfirmIsNotCalledSaved',
     'aRefusedOldPriceIsNotCalledSaved',

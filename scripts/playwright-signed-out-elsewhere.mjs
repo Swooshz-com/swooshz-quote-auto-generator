@@ -24,8 +24,7 @@ const typeCustomer = (page, name) => page.locator("#clientNameEditor").fill(name
 const reachesSignIn = (page) => page.waitForURL((url) => url.pathname === "/login", { timeout: 20000 }).then(() => "sign-in form",
   () => page.evaluate(() => document.querySelector("#stepMessagePopup")?.innerText.trim() || location.pathname));
 // Signs out in the other window, past its question when it has one.
-const signOutIn = async (other) => {
-  const logout = new LogoutPage(other);
+const signOutIn = async (other, logout = new LogoutPage(other)) => {
   const pressed = await logout.press();
   if (!pressed.signedOut) await logout.anyway();
   return pressed;
@@ -157,6 +156,76 @@ async function samePerson() {
     await settled(page);
     const saved = await savedCustomer(id);
     return { ok: ends === "sign-in form" && saved === CHANGED, detail: { ends, saved } };
+  });
+
+  // A window with nothing unsaved, closed or put in the background once the other one signed out: the browser stays cleared.
+  const leave = {
+    closed: async (page) => {
+      const closed = page.waitForEvent("close", { timeout: 15000 });
+      await page.close({ runBeforeUnload: true });
+      await closed;
+    },
+    hidden: async (page) => {
+      await page.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await page.waitForTimeout(500);
+    },
+  };
+  const left = async (logout) => (await logout.leftBehind()).filter((name) => !name.startsWith("swooshz_tab_seen"));
+  for (const [name, way] of [["anUntouchedWindowClosedAfterItKeepsNothing", "closed"], ["anUntouchedWindowHiddenAfterItKeepsNothing", "hidden"]]) {
+    await testCase(name, async (page) => {
+      const { id, other: untouched } = await twoWindows(page);
+      await run.openDashboardQuote(untouched, id);
+      await settled(untouched);
+      const logout = new LogoutPage(page);
+      const pressed = await signOutIn(page, logout);
+      const cleared = await left(logout);
+      await leave[way](untouched);
+      const after = await left(logout);
+      return { ok: pressed.signedOut && !cleared.length && !after.length, detail: { id, pressed, cleared, after } };
+    });
+  }
+
+  // A new quote no server holds yet is unsaved work: its window still keeps it.
+  await testCase("aNewQuoteNotSavedYetIsStillKept", async (page) => {
+    await page.locator("#newQuoteButton").click();
+    await page.locator("#imageInput").setInputFiles({ name: "new.png", mimeType: "image/png", buffer: await run.png(page, 320, 200) });
+    await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+    const logout = new LogoutPage(await LogoutPage.otherWindow(run, page));
+    await signOutIn(logout.page, logout);
+    const cleared = await left(logout);
+    await leave.hidden(page);
+    const after = await left(logout);
+    return { ok: !cleared.length && after.some((key) => key.startsWith("swooshz_quote_session")), detail: { cleared, after } };
+  }, { expectedStarts: 0 });
+
+  // So are an analysis whose answer only this window takes, and a size still open in its box, which is said at the next sign-in.
+  await testCase("aRunningAnalysisIsStillKept", async (page) => {
+    await page.route("**/api/jobs/job-*", (route) => json(200, { status: "running" })(route));
+    await cases.start(page);
+    await page.waitForFunction(() => state.activeJob?.phase === "running" && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
+    const logout = new LogoutPage(await LogoutPage.otherWindow(run, page));
+    await signOutIn(logout.page, logout);
+    const cleared = await left(logout);
+    await leave.hidden(page);
+    const after = await left(logout);
+    return { ok: !cleared.length && after.some((key) => key.startsWith("swooshz_quote_session")), detail: { cleared, after } };
+  });
+  await testCase("aSizeStillOpenIsStillKept", async (page) => {
+    const { id, other: typing } = await twoWindows(page);
+    await run.openDashboardQuote(typing, id);
+    await run.openPanel(typing, "basis");
+    await settled(typing);
+    const logout = new LogoutPage(page);
+    await signOutIn(page, logout);
+    const cleared = await left(logout);
+    await typing.locator("#basisReviewSurface [data-basis-quantity-edit]").first().click();
+    await typing.locator("#basisReviewSurface .basis-quantity-input").first().fill("none");
+    await leave.closed(typing);
+    const after = await left(logout);
+    return { ok: !cleared.length && after.some((key) => key.startsWith("swooshz_quote_session")), detail: { cleared, after } };
   });
 
   await testCase("anAnalysisSignedOutHalfWayFinishes", async (page) => {

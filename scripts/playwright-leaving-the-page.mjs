@@ -76,6 +76,10 @@ const heard = async (page) => {
   await close(page);
   return said;
 };
+const setVisibility = (page, value) => page.evaluate((shown) => {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => shown });
+  document.dispatchEvent(new Event("visibilitychange"));
+}, value);
 // The eight quick saves are used up: the next one waits for its 3.5 seconds.
 const usedPace = (page) => page.evaluate(() => { quoteSavePace.times = Array(QuoteSavePace.AT_ONCE).fill(Date.now()); });
 
@@ -200,6 +204,37 @@ async function refreshing() {
   await title.fill("Synthetic title one");
   await refresh(page);
   same([await dialog(page), await title.innerText(), await onServer()], ["", "Synthetic title one", "Synthetic title one"], "the old words put back and a refresh after a lost answer");
+
+  // Put back to what the quote was when staff opened it, and left another way before the next save: Back, a closed tab
+  // opened again with Modify quote, and Logout. Each keeps the last words typed.
+  const putBack = async (tabOf, words) => {
+    await changes.toDashboard(tabOf);
+    await changes.modify(tabOf, quoteId, "customer");
+    await freshPace(tabOf);
+    const over = await unheard(tabOf);
+    await tabOf.locator("#projectTitleEditor").fill(words);
+    await heard(tabOf);
+    await over();
+    same(await onServer(), words, "a save whose answer was lost did not arrive");
+  };
+  const typeOldWords = (tabOf) => tabOf.locator("#projectTitleEditor").fill("Synthetic title one");
+  await putBack(page, "Synthetic title four");
+  await usedPace(page);
+  await typeOldWords(page);
+  await changes.toDashboard(page);
+  same(await onServer(), "Synthetic title one", "the old words put back, then Back to Dashboard");
+  await putBack(page, "Synthetic title five");
+  await cutOff(page);
+  await typeOldWords(page);
+  await closeTabKeeping(page);
+  await changes.modify(tab, quoteId, "customer");
+  await settled(tab);
+  same([await dialog(tab), await tab.locator("#projectTitleEditor").innerText(), await onServer()], ["", "Synthetic title one", "Synthetic title one"], "the old words put back in a closed tab, then Modify quote");
+  await putBack(tab, "Synthetic title six");
+  await usedPace(tab);
+  await typeOldWords(tab);
+  const out = await new LogoutPage(tab).press();
+  same([out.signedOut, await onServer()], [true, "Synthetic title one"], "the old words put back, then Logout");
 }
 
 // What is still open in a box when the page is left.
@@ -268,6 +303,30 @@ async function typing() {
   await refresh(next);
   check((await dialog(next)).includes('You were typing "abc"'), "a price that is no number at a refresh", await dialog(next));
   same(await price("deck"), before, "a price that is no number changed the row");
+  await close(next);
+
+  // One price was saved unheard, the next one never left, and a third box is open and empty as the browser drops the tab,
+  // which writes nothing: both prices are there afterwards.
+  const over = await unheard(next);
+  await openPrice("carpet", "77");
+  await next.keyboard.press("Enter");
+  await heard(next);
+  await over();
+  await cutOff(next);
+  await openPrice("deck", "88");
+  await next.keyboard.press("Enter");
+  await changes.idle(next);
+  if (await dialog(next)) await close(next);
+  await openPrice("tile", "");
+  await setVisibility(next, "hidden");
+  await next.waitForTimeout(300);
+  await next.evaluate(() => {
+    const dropped = Object.entries(localStorage);
+    window.addEventListener("pagehide", () => { localStorage.clear(); dropped.forEach(([key, value]) => localStorage.setItem(key, value)); });
+  });
+  await refresh(next);
+  const savedPrice = (await run.record(quoteId)).draft_state.outputRows.find((row) => row.source_basis_line_id === "deck").unit_price_override;
+  same([await dialog(next), await price("carpet"), await price("deck"), Number(savedPrice)], ["", 77, 88, 88], "a price that never left, with another box open as the tab was dropped");
 }
 // Closes this tab with its saves cut off, and opens another one on the Dashboard; `tab` is the new one.
 let tab = null;
@@ -462,9 +521,13 @@ async function closedAndSaved() {
 // The quote is deleted while a tab still has it.
 async function deleted() {
   const { page, quoteId } = await start();
+  const spare = await newTab(page);
+  await changes.modify(spare, quoteId, "basis");
   await page.context().setOffline(true);
-  await untag(page, "carpet");
-  await heard(page);
+  for (const each of [page, spare]) {
+    await untag(each, "carpet");
+    await heard(each);
+  }
   const other = watchErrors(await run.signedInPage({ address: "192.0.2.60" }));
   const gone = await run.api(other, "DELETE", "/api/quote-sessions/" + quoteId);
   check(gone.status === 200, "the quote was not deleted", gone);
@@ -477,13 +540,37 @@ async function deleted() {
   await refresh(page);
   check((await dialog(page)).includes("no longer in the Dashboard"), "a second refresh of a deleted quote", await dialog(page));
 
-  // Closed instead: Logout in another tab does not point to a quote that is not there, and a day later the copy goes.
-  const spare = await newTab(page);
+  // Back to Dashboard asks. Cancel stays, with the ways out on screen; the other button leaves, and the work goes.
+  const back = async (each) => {
+    if (await dialog(each)) await close(each);
+    await each.locator("#backToDashboardButton").click();
+    await each.waitForFunction(() => !elements.resetDraftConfirmModal.hidden || !elements.excelGeneratingModal.hidden, null, { timeout: 15000 });
+    return each.evaluate(() => (elements.resetDraftConfirmModal.hidden ? [] : [elements.resetDraftConfirmEyebrow, elements.resetDraftConfirmTitle,
+      elements.resetDraftConfirmLoss, elements.resetDraftConfirmDetail, elements.confirmResetDraftButton].map((element) => element.textContent)));
+  };
+  const LEAVES = ["Back to Dashboard", "Leave and lose this work?", "This quote was deleted, or you can no longer open it. Your last changes to it will be lost.",
+    "To keep your work, press Cancel, then Save as a new quote. Code: NOT_FOUND.", "Leave anyway"];
+  const asksToLeave = await back(page);
+  same(asksToLeave, LEAVES, "Back on a deleted quote with a change");
+  if (asksToLeave.length) await page.locator("#cancelResetDraftButton").click();
+  check((await dialog(page)).includes("no longer in the Dashboard") && await page.locator("#saveAsNewQuoteButton").isVisible(), "Cancel does not show the ways out", await dialog(page));
+  same([await page.evaluate(() => state.activeAppView), (await tags(page)).carpet], ["quote", "Exclude"], "Cancel left the quote");
+  await refresh(spare);
+  same((await back(spare)).length, 5, "Back in the other tab");
+  await spare.locator("#confirmResetDraftButton").click({ timeout: 5000 }).catch(() => check(false, "there is no way to leave a deleted quote"));
+  await spare.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 15000 }).catch(() => {});
+  await refresh(spare);
+  same([await spare.evaluate(() => state.activeAppView), await dialog(spare)], ["dashboard", ""], "the Dashboard after leaving a deleted quote");
+  if (await dialog(spare)) await close(spare);
+  await changes.toDashboard(spare).catch(() => {});
+
+  // Closed instead: Logout in another tab says the quote is gone, and a day later the copy goes.
   const closedId = await tabId(page);
   await page.goto("about:blank");
   const logout = new LogoutPage(spare);
   const asked = await logout.press();
-  check(logout.asks(asked, "Work in another tab is not saved and will be lost.", "Finish or save it in that tab first."), "Logout with the copy of a deleted quote", asked);
+  check(logout.asks(asked, "A quote in another tab was deleted, or you can no longer open it. Its last changes are not saved and will be lost.",
+    "If that tab is still open, Save as a new quote there keeps the work."), "Logout with the copy of a deleted quote", asked);
   if (!asked.signedOut) await logout.cancel();
   await page.goBack();
   await settled(page);
@@ -496,10 +583,17 @@ async function deleted() {
   check((await dialog(page)).startsWith("Saved as a new quote"), "what staff read after Save as a new quote", await dialog(page));
   await close(page);
 
-  await untag(page, "deck");
+  // Nobody changed it in this tab: once it is deleted, a refresh opens the Dashboard and says nothing.
+  await refresh(spare);
+  await changes.modify(spare, copy, "basis");
   await cutOff(page);
+  await untag(page, "deck");
   await closeTab(page);
   await run.api(other, "DELETE", "/api/quote-sessions/" + copy);
+  await spare.locator('#basisReviewSurface li[data-basis-key="tile"] .basis-line-tool').click();
+  await spare.locator("#basisChatOverlay.is-open").waitFor({ state: "visible", timeout: 15000 });
+  await refresh(spare);
+  same([await spare.evaluate(() => state.activeAppView), await dialog(spare), await spare.locator("#basisChatOverlay").isVisible()], ["dashboard", "", false], "a refresh of a deleted quote nobody changed");
   const age = (target, id, days) => target.evaluate(([tabKey, away]) => localStorage.setItem("swooshz_tab_seen_v1:" + tabKey, String(Date.now() - away * 86400000)), [id, days]);
   check((await tabRecords(spare)).some(([, id]) => id === closedId), "the closed tab's copy was not there to begin with");
   await age(spare, closedId, 3);
@@ -554,6 +648,35 @@ async function later() {
   await changes.modify(tab, quoteId, "basis");
   await settled(tab);
   same([await dialog(tab), (await saved(quoteId)).tile[0]], ["", "Exclude"], "a change of a tab closed for three days");
+
+  // A new quote whose first save never arrived, in a tab the browser put to sleep for days: the server knows of no such
+  // quote, which is no reason to drop the only copy.
+  const fresh = await newTab(tab);
+  await cutOff(fresh);
+  await fresh.locator("#newQuoteButton").click();
+  await fresh.locator("#imageInput").setInputFiles({ name: "synthetic-new.png", mimeType: "image/png", buffer: await run.png(fresh, 320, 200) });
+  await fresh.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+  await fresh.locator('button[data-side-panel="customer"]').first().click();
+  await fresh.locator("#projectTitleEditor").fill("Synthetic new quote");
+  for (const id of ["clientNameEditor", "clientAttentionEditor", "clientTitleEditor", "clientAddressEditor", "showName", "projectNumberEditor"]) await fresh.locator("#" + id).fill("Synthetic");
+  await fresh.locator("#quoteDate").fill("2026-01-15");
+  await fresh.locator("#sideNextButton").click();
+  await heard(fresh);
+  await fresh.waitForFunction(() => state.quoteSessionDraftSaveStarted && !quoteSessionDraftSavePromise && !quoteSessionDraftSaveTimer, null, { timeout: 30000 });
+  const [newId, newTabId] = [await fresh.evaluate(() => state.quoteSessionId), await tabId(fresh)];
+  check((await fresh.request.get(run.server.baseUrl + "/api/quote-sessions/" + newId)).status() === 404, "the first save arrived, so this checks nothing");
+  await fresh.goto("about:blank");
+  await tab.evaluate((id) => localStorage.setItem("swooshz_tab_seen_v1:" + id, String(Date.now() - 3 * 86400000)), newTabId);
+  await refresh(tab);
+  await tab.waitForTimeout(1500);
+  const logout = new LogoutPage(tab);
+  const asked = await logout.press();
+  check(logout.asks(asked, "Work in another tab is not saved and will be lost.", "Finish or save it in that tab first."), "Logout with a new quote not saved yet in another tab", asked);
+  if (!asked.signedOut) await logout.cancel();
+  await fresh.goBack();
+  await settled(fresh);
+  same([await fresh.evaluate(() => [state.activeAppView, state.quoteSessionId, state.images.length]), await fresh.locator("#projectTitleEditor").innerText()],
+    [["quote", newId, 1], "Synthetic new quote"], "a new quote not saved yet, days later");
 }
 
 // A long time offline, a tab in the background, and a server from before this page.
@@ -581,10 +704,7 @@ async function offlineAndHidden() {
   // Hidden: a waiting save goes at once when its turn has come, and waits for its turn otherwise.
   const sent = [];
   page.on("request", (request) => { if (request.method() === "POST" && SAVE_ROUTE.test(new URL(request.url()).pathname)) sent.push(Date.now()); });
-  const visibility = (value) => page.evaluate((shown) => {
-    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => shown });
-    document.dispatchEvent(new Event("visibilitychange"));
-  }, value);
+  const visibility = (value) => setVisibility(page, value);
   await refresh(page);
   const size = async (id, value) => { await changes.typeSize(page, id, value); return page.evaluate(() => quoteSessionDraftSaveTimer?.kind || ""); };
   await freshPace(page);
@@ -778,6 +898,21 @@ async function excel() {
   await changes.typeSize(page, "carpet", "31");
   await changes.idle(page);
   same([await dialog(page), (await saved(quoteId)).carpet[1]], ["", "31"], "the first change after that run");
+
+  // A run on its way changes nothing staff typed, so Logout in another tab has nothing to ask about it.
+  await run.tickOpenLines(page);
+  await run.confirm(page);
+  await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
+  await changes.idle(page);
+  await page.context().unroute(/\/api\/jobs(\/|$)/);
+  const next = await newTab(page);
+  await page.context().route(/\/api\/jobs$/, async (route) => { await route.fetch(); return new Promise(() => {}); }, { times: 1 });
+  const started = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/api/jobs"));
+  await page.locator("#sideDownloadButton").click();
+  await started;
+  await page.waitForTimeout(300);
+  const out = await new LogoutPage(next).press();
+  check(out.signedOut, "Logout asks about an Excel run in another tab", out);
 }
 
 const parts = { refreshing, typing, closing, backAndForward, someoneElseSaves, closedAndSaved, deleted, later, offlineAndHidden, confirming, excel, copies };

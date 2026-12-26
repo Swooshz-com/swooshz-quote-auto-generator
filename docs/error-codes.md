@@ -146,7 +146,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Any step | A save went through without the files or logo staff changed, because the quote's saved files could not be read | Unmapped (nothing was said until Dashboard or Logout, and then only that the quote could not be saved) | By cause: CONNECTION_LOST, INTERNAL_ERROR and the rest of the list |
 | Upload, Customer, Quote Company | Next not saved over a slow, lost connection while an autosave waits | Unmapped ("Preparing Output" closed and nothing was said) | CONNECTION_LOST |
 | Any step | Quote changed elsewhere ("Quote not saved"), or its Save as a new quote not done | Message only | BASIS_STALE, STATE_CONFLICT; PRICING_REFERENCE_UNAVAILABLE when the pricing references could not be read |
-| Any step | A quote opened again after a refresh was deleted, or this person can no longer open it: the "Quote not saved" dialog, with Save as a new quote | Unmapped (nothing was said until the next save, and then a wrong reason) | NOT_FOUND |
+| Any step | A quote opened again after a refresh was deleted, or this person can no longer open it, and the tab holds changes: the "Quote not saved" dialog, with Save as a new quote, and Back to Dashboard asks before it leaves. Without changes the Dashboard opens | Unmapped (nothing was said until the next save, and then a wrong reason) | NOT_FOUND |
 | Any step | Something typed in Output or as a quantity was not a usable amount when the page was refreshed, closed or left: said once when the page or the quote is opened again, with what was typed | Unmapped (it was gone without a word) | NEEDS_INPUT |
 | Dashboard | List or quote could not be opened, copied or read | Message only | By answer, STATE_CONFLICT, INTERNAL_ERROR; PRICING_REFERENCE_UNAVAILABLE for a copy when its pricing reference changed currency, is gone or could not be read; the message says which |
 | Dashboard | Delete not done or not confirmed | Message only | By answer, NOT_FOUND, CONNECTION_LOST |
@@ -197,6 +197,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `<div class="basis-empty-state basis-empty-state-error"> <strong>AI analysis did not complete</strong> <p>...</p> </div>` | 2 | A title, step state or short label; the message beside it has the code |
 | `<p class="basis-chat-proposal-summary">This is no longer the same catalogue item, so its catalogue price will not be kept.</p>` | 1 | Information; nothing failed |
 | `A newer version of this pricing reference was saved after you opened it, and it could not be loaded. Your changes are still here. Press Save to try again.` | 1 | Its code is added where it is shown |
+| `A quote in another tab was deleted, or you can no longer open it. Its last changes are not saved and will be lost.` | 1 | A question before logging out |
 | `AI analysis failed. ...` | 1 | Its code is added where it is shown |
 | `AI failed` | 1 | A title, step state or short label; the message beside it has the code |
 | `Add JPG, PNG, WebP or PDF files only.` | 1 | Its code is added where it is shown |
@@ -289,6 +290,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `This quote could not be confirmed as deleted` | 1 | Its code is added where it is shown |
 | `This quote is no longer in the Dashboard: it was deleted, or you can no longer open it. Your work is still on this page. Save as a new quote to keep it.` | 1 | Its code is added where it is shown |
 | `This quote is too long to save: its Quote Basis is over the size one quote can hold. Split it into two quotes.` | 1 | Its code is added where it is shown |
+| `This quote was deleted, or you can no longer open it. Your last changes to it will be lost.` | 1 | A question before going to the Dashboard; the reason beside it has the code |
 | `This quote was not deleted.` | 1 | Its code is added where it is shown |
 | `This removes the local dashboard record and any saved local exports for this quote session. This cannot be undone.` | 1 | A question before deleting |
 | `This removes the selected local dashboard records and any saved local exports for those quote sessions. This cannot be undone.` | 1 | A question before deleting |

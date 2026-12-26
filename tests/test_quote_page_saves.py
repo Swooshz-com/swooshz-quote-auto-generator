@@ -2,12 +2,15 @@
 
 A page whose save reached the server, but whose answer was lost (a refresh, a closed tab, a cut connection), still names
 the version it sent that save from. The server goes on from it only while one of the saves the page names is the last thing
-written to the quote. Driven over HTTP on local file storage and on database storage (SQLite), with synthetic quotes only.
+written to the quote. Driven over HTTP on local file storage and on database storage (SQLite), with a quote's files in object
+storage and in the database itself, with synthetic quotes only.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import functools
+import os
 import time
 import unittest
 from unittest import mock
@@ -24,13 +27,23 @@ def on_each_storage(test):
     @functools.wraps(test)
     def run(self):
         for backend_class in self.backends:
-            with self.subTest(storage=backend_class.name), backend_class(self).running() as backend:
+            with self.subTest(storage=backend_class.__name__), backend_class(self).running() as backend:
+                lines.existing.own_request_counts(self)
                 test(self, backend)
     return run
 
 
+class DatabaseFilesBackend(lines.DatabaseBackend):
+    """Database storage that keeps a quote's files in the database too: its saves are written by code of their own."""
+    @contextlib.contextmanager
+    def running(self):
+        with super().running(), mock.patch.dict(os.environ, {"SQAG_ARTIFACT_STORAGE_MODE": "database"}):
+            self.case.assertEqual(s.configured_artifact_storage_mode(), "database")
+            yield self
+
+
 class QuotePageSavesTest(unittest.TestCase):
-    backends = (lines.LocalBackend, lines.DatabaseBackend)
+    backends = (lines.LocalBackend, lines.DatabaseBackend, DatabaseFilesBackend)
     setUp = lines.QuoteLineDecisionsTest.setUp
     base_payload = lines.QuoteLineDecisionsTest.base_payload
     create = lines.QuoteLineDecisionsTest.create
@@ -170,29 +183,81 @@ class QuotePageSavesTest(unittest.TestCase):
         self.assertTrue(s.PAGE_SAVES.arrived(metadata, f"{59:032x}:1-1"))
         self.assertFalse(s.PAGE_SAVES.arrived(metadata, f"{0:032x}:1-1"))
 
+    def excel_run(self, backend, body, job_id):
+        """An Excel run asked for by the page, as the page reads it once it has ended."""
+        fixture = backend.fixture
+        fixture.outputs[job_id] = (b"PK-synthetic-workbook", None)
+        status, job = backend.call("POST", "/api/jobs", {"type": "generate", "payload": body, "job_id": job_id}, {HEADER: f"{PAGE}:1-1"})
+        self.assertEqual(status, 202, job)
+        deadline = time.monotonic() + 30
+        while job["status"] in {"queued", "running"} and time.monotonic() < deadline:
+            time.sleep(0.1)
+            job = backend.call("GET", f"/api/jobs/{job_id}")[1]
+        self.assertNotIn(PAGE, str(job))
+        return job
+
     def test_the_next_save_goes_on_from_an_excel_run_whose_end_the_page_never_heard(self):
         # Row 65: a failed run saves the quote too. When the page never hears how it ended, that is still its own work.
         for fails in (True, False):
             with self.subTest(fails=fails), lines.DatabaseBackend(self).running() as backend:
-                fixture, job_id = backend.fixture, "job-synthetic-page-saves"
+                fixture = backend.fixture
                 session_id = fixture.session_id
                 submitted = backend.call("GET", f"{SAVE}/{session_id}")[1]["quote_session"]["draft_version"]
-                fixture.outputs[job_id] = (b"PK-synthetic-workbook", None)
                 if fails:
                     fixture.generator.side_effect = lambda command, **_: s.subprocess.CompletedProcess(command, 1, stdout="", stderr="synthetic")
-                payload = {**copy.deepcopy(fixture.payload), "expected_draft_version": submitted}
-                status, job = backend.call("POST", "/api/jobs", {"type": "generate", "payload": payload, "job_id": job_id}, {HEADER: f"{PAGE}:1-1"})
-                self.assertEqual(status, 202, job)
-                deadline = time.monotonic() + 30
-                while job["status"] in {"queued", "running"} and time.monotonic() < deadline:
-                    time.sleep(0.1)
-                    job = backend.call("GET", f"/api/jobs/{job_id}")[1]
-                self.assertEqual(job["status"], "failed" if fails else "completed", job)
-                self.assertNotIn(PAGE, str(job))
-                self.assertTrue(self.arrived(backend, session_id, f"{PAGE}:1-1"), "the run did not save the quote as the page's own")
                 body = {**copy.deepcopy(fixture.payload), "expected_draft_version": submitted}
+                job = self.excel_run(backend, copy.deepcopy(body), "job-synthetic-page-saves")
+                self.assertEqual(job["status"], "failed" if fails else "completed", job)
+                self.assertTrue(self.arrived(backend, session_id, f"{PAGE}:1-1"), "the run did not save the quote as the page's own")
                 self.refused(backend, session_id, lambda: backend.call("POST", SAVE, body, {HEADER: f"{OTHER}:1-1"}))
                 self.saved(backend.call("POST", SAVE, body, {HEADER: f"{PAGE}:1-2"}))
+
+    def test_a_save_between_a_run_and_its_publishing_stays_that_pages_save(self):
+        # The storage keeps a newer save's own fields when it publishes a run that names no version of the quote.
+        with DatabaseFilesBackend(self).running() as backend:
+            storage, session_id = backend.fixture.reopen(), "quote-own-published"
+            payload = {"quote_session": {"session_id": session_id}}
+            output = backend.fixture.root / "synthetic-run"
+            output.mkdir()
+            (output / "quotation.xlsx").write_bytes(b"PK-synthetic-workbook")
+            storage.create_or_update_quote_session(payload, result={"status": "completed"}, output_dir=output, publish=False,
+                                                   generation_run_id="run-synthetic", generation_job_id="job-synthetic")
+            storage.create_or_update_quote_session({**payload, s.PAGE_SAVES.PAYLOAD_KEY: f"{PAGE}:1-1"})
+            files = storage.quote_session_evidence_files(session_id, "run-synthetic")
+            storage._run_storage_transaction(
+                lambda connection: storage.publish_quote_session_forensic_transaction(connection, session_id, "run-synthetic", files))
+            published = backend.metadata(session_id)
+            self.assertEqual(published["publication"]["state"], "published")
+            self.assertTrue(s.PAGE_SAVES.arrived(published, f"{PAGE}:1-1"), "publishing took the newer save's page away")
+
+    def test_a_run_whose_quote_cannot_be_read_back_does_not_tell_the_saves(self):
+        publish, project, published = s.DatabaseSqagStorage.publish_quote_session_forensic_transaction, s.DatabaseSqagStorage.get_quote_session, []
+
+        def publish_then_break(storage, *args, **kwargs):
+            published.append(publish(storage, *args, **kwargs))
+            return published[-1]
+
+        def read(storage, *args, **kwargs):
+            if published:
+                raise OSError("Synthetic read failure")
+            return project(storage, *args, **kwargs)
+
+        stage = s.DatabaseSqagStorage._stage_versioned_quote_publication
+        with lines.DatabaseBackend(self).running() as backend, mock.patch.multiple(
+            s.DatabaseSqagStorage, publish_quote_session_forensic_transaction=publish_then_break, get_quote_session=read,
+            _stage_versioned_quote_publication=lambda storage, *args, **kwargs: stage(storage, *args, **{**kwargs, "publish": True}),
+        ):
+            submitted = backend.call("GET", f"{SAVE}/{backend.fixture.session_id}")[1]["quote_session"]["draft_version"]
+            job = self.excel_run(backend, {**copy.deepcopy(backend.fixture.payload), "expected_draft_version": submitted}, "job-synthetic-unread")
+            self.assertEqual(job["status"], "completed", job)
+            self.assertEqual(job["result"]["post_commit_projection"]["code"], "post_commit_projection_failed")
+            self.assertIn(PAGE, str(backend.metadata(backend.fixture.session_id)), "the run is not marked as the page's own")
+
+    def test_the_saves_do_not_change_the_evidence_of_a_request(self):
+        payload = lines.existing.valid_payload()
+        named = {**payload, s.PAGE_SAVES.PAYLOAD_KEY: f"{PAGE}:1-1"}
+        self.assertEqual(s.minimal_forensic_request_summary(named), s.minimal_forensic_request_summary(payload))
+        self.assertNotEqual(s.minimal_forensic_request_summary({**payload, "synthetic_field": 1}), s.minimal_forensic_request_summary(payload))
 
 
 if __name__ == "__main__":
