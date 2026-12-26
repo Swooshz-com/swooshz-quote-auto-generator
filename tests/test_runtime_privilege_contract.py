@@ -598,7 +598,7 @@ class RuntimePrivilegeContractStaticTest(unittest.TestCase):
         self.assertIn("storage.ensure_retention_ready()", retention_source)
         self.assertNotIn("storage.ensure_ready()", retention_source)
         server_source = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
-        self.assertIn("pg_catalog.pg_proc", server_source)
+        self.assertIn("trigger_routines_match(connection, ", server_source)
         self.assertNotIn("information_schema.routines", server_source)
 
     def test_fixed_search_path_and_sensitive_observation_boundaries_are_source_bound(self):
@@ -2536,9 +2536,13 @@ order by object_kind, object_schema, object_name, object_type
         self._execute_admin("drop routine if exists public.sqag_quote_api_reject_binding_change()")
         self._execute_admin("drop routine if exists public.sqag_reject_immutable_change()")
         self._execute_admin("drop routine if exists public.sqag_require_retention_delete_authorization()")
-        self._execute_admin("create function public.sqag_reject_immutable_change() returns trigger language plpgsql security invoker as $$ begin return old; end $$;")
-        self._execute_admin("create function public.sqag_require_retention_delete_authorization() returns trigger language plpgsql security invoker as $$ begin return old; end $$;")
+        manifest = migration_contract.migration_manifest(ROOT / "migrations")
         for routine in ("sqag_reject_immutable_change", "sqag_require_retention_delete_authorization"):
+            # The text its migration gives it: every check compares it (#306).
+            body = migration_contract._canonical_routine_body(
+                migration_contract.ROUTINE_SPECS_BY_KEY[("public", routine, "")], manifest)
+            self._execute_admin(
+                f"create function public.{routine}() returns trigger language plpgsql security invoker as $guard${body}$guard$")
             self._execute_admin(f"alter function public.{routine}() owner to sqag_migrator")
             self._execute_admin(f"revoke all privileges on function public.{routine}() from public, sqag_runtime, sqag_maintenance")
             self._execute_admin(f"grant execute on function public.{routine}() to sqag_migrator")
@@ -2708,6 +2712,17 @@ order by object_kind, object_schema, object_name, object_type
                 ),
                 self._restore_canonical_forensic_routines,
                 "admission trigger execute escalation " + role,
+            )
+
+    def test_real_pg17_an_emptied_older_guard_function_is_found(self):
+        """Its triggers stay in place and switched on, so only the function's text shows it (#306)."""
+        self.assertEqual(self._verify()["status"], "verified")
+        for routine in ("sqag_reject_immutable_change", "sqag_require_retention_delete_authorization"):
+            self._red_then_restore(
+                lambda routine=routine: self._execute_admin(
+                    f"create or replace function public.{routine}() returns trigger language plpgsql as $$ begin return old; end $$"),
+                self._restore_canonical_forensic_routines,
+                "older guard function body " + routine,
             )
 
     def test_real_pg17_record_guard_drift_is_found(self):

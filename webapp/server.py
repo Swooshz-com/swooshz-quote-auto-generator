@@ -125,8 +125,8 @@ from webapp.object_storage import (
     make_single_attempt_s3_put_object,
     s3_client_config,
 )
-from webapp.postgres_migrations import (EXPECTED_TRIGGER_ROUTINE_LINKS, TRIGGER_SPECS_BY_KEY, _fetch_public_triggers,
-    _trigger_identity, _trigger_matches)
+from webapp.postgres_migrations import (EXPECTED_TRIGGER_ROUTINE_LINKS, TRIGGER_SPECS_BY_KEY, Migration,
+    _fetch_public_triggers, _trigger_identity, _trigger_matches, migration_manifest, trigger_routines_match)
 from webapp.quote_ai_spend import (
     OPERATIONS as QUOTE_SPEND_OPERATIONS,
     QuoteSpendBinding, QuoteSpendOperation, QuoteSpendReplay, QuoteSpendUnavailable, spend_summary,
@@ -12793,6 +12793,12 @@ def postgres_storage_connection(
         connection.close()
 
 
+@functools.lru_cache(maxsize=1)
+def bundled_migration_manifest() -> tuple[Migration, ...]:
+    """The migration files this release carries, listed once. A function's text is still read from its file at each check."""
+    return migration_manifest(PROJECT_ROOT / "migrations")
+
+
 def sqag_storage_migration_sql(*, include_telemetry: bool = True) -> str:
     sql_parts: list[str] = []
     for path in SQAG_STORAGE_MIGRATION_PATHS:
@@ -12833,7 +12839,7 @@ def apply_sqag_storage_migrations(database_url: str | None = None) -> dict[str, 
             connection.commit()
         return
     if family == "postgres_compatible":
-        from .postgres_migrations import apply_postgres_migrations, migration_manifest
+        from .postgres_migrations import apply_postgres_migrations
 
         with postgres_storage_connection(url, expected_role=SQAG_MIGRATOR_DATABASE_ROLE) as connection:
             try:
@@ -13937,38 +13943,8 @@ class DatabaseSqagStorage:
         ).fetchall()
         trigger_rows = _fetch_public_triggers(connection)
         routine_names = sorted(SQAG_FORENSIC_POSTGRES_REQUIRED_ROUTINES)
-        routine_placeholders = ", ".join("?" for _ in routine_names)
-        routine_rows = connection.execute(
-            "select n.nspname as schema_name, p.proname as name, p.prokind as kind, "
-            "pg_get_function_identity_arguments(p.oid) as identity_arguments, "
-            "pg_get_function_result(p.oid) as result_type, "
-            "p.prosecdef as security_definer, owner.rolname as owner "
-            "from pg_catalog.pg_proc p "
-            "join pg_catalog.pg_namespace n on n.oid = p.pronamespace "
-            "join pg_catalog.pg_roles owner on owner.oid = p.proowner "
-            f"where n.nspname = 'public' and p.proname in ({routine_placeholders}) "
-            "order by p.proname, p.oid",
-            tuple(routine_names),
-        ).fetchall()
-        routine_by_name: dict[str, list[Any]] = {}
-        for row in routine_rows:
-            routine_by_name.setdefault(clean_text(row["name"]), []).append(row)
-        canonical_routines = True
-        for routine_name in routine_names:
-            candidates = routine_by_name.get(routine_name, [])
-            if len(candidates) != 1:
-                canonical_routines = False
-                continue
-            row = candidates[0]
-            if (
-                clean_text(row["schema_name"]) != "public"
-                or clean_text(row["kind"]) != "f"
-                or clean_text(row["identity_arguments"])
-                or clean_text(row["result_type"]).lower() != "trigger"
-                or clean_text(row["owner"]) != SQAG_MIGRATOR_DATABASE_ROLE
-                or bool(row["security_definer"])
-            ):
-                canonical_routines = False
+        # The functions the guards run, text included: a guard whose function was emptied guards nothing (#306).
+        canonical_routines = trigger_routines_match(connection, routine_names, bundled_migration_manifest())
         # Runtime has no ledger access. Admission is validated by the ledger-aware
         # migrator/privilege verifier, independently of forensic readiness.
         forensic_links = {

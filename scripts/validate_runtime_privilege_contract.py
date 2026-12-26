@@ -45,7 +45,6 @@ from webapp.postgres_migrations import (  # noqa: E402
     QUOTE_API_RESULT_WORKSPACE_ROUTINE,
     QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
     QUOTE_API_SERVICE_CUSTODY_ROUTINE,
-    QUOTE_API_RECORD_GUARD_ROUTINE,
     canonical_migration_payload,
     migration_manifest,
 )
@@ -197,8 +196,6 @@ RUNTIME_ROLES = ("sqag_runtime", "sqag_maintenance")
 EXPECTED_TRIGGER_ROUTINE_KEYS = set(EXPECTED_TRIGGER_ROUTINE_KEYS)
 EXPECTED_CALLABLE_ROUTINE_KEYS = set(EXPECTED_CALLABLE_ROUTINE_KEYS)
 EXPECTED_ROUTINE_KEYS = EXPECTED_TRIGGER_ROUTINE_KEYS | EXPECTED_CALLABLE_ROUTINE_KEYS
-# The Quotation API's own trigger routines, held to their migration source as well as to their identity.
-SOURCE_CHECKED_TRIGGER_ROUTINE_KEYS = {("sqag_quote_api_reject_binding_change", ""), (QUOTE_API_RECORD_GUARD_ROUTINE, "")}
 CALLABLE_ROUTINE_NAME = "sqag_quote_session_deletion_hold_blocked"
 CALLABLE_ROUTINE_IDENTITY_ARGUMENTS = "text, text"
 CALLABLE_ROUTINE_MIGRATION_PATH = "migrations/008_quote_session_deletion_hold_authority_postgres.sql"
@@ -1495,12 +1492,15 @@ def _check_routines(connection: Any, errors: list[str]) -> None:
     if set(grouped) != EXPECTED_ROUTINE_KEYS:
         errors.append("routine_inventory_mismatch")
     found_routines: set[tuple[str, str]] = set()
+    manifest = migration_manifest(ROOT / "migrations")
     for key in EXPECTED_TRIGGER_ROUTINE_KEYS:
         candidates = grouped.get(key, [])
         if len(candidates) != 1:
             errors.append(f"routine_identity_ambiguous:{key[0]}")
             continue
         row = candidates[0]
+        # Held to its migration source as well as to its identity: a guard whose function was emptied guards nothing.
+        spec = ROUTINE_SPECS_BY_KEY[("public", *key)]
         if (
             _clean(_row_value(row, "schema_name")) != "public"
             or _clean(_row_value(row, "prokind")) != "f"
@@ -1508,20 +1508,15 @@ def _check_routines(connection: Any, errors: list[str]) -> None:
             or _clean(_row_value(row, "result_type")).lower() != "trigger"
             or _clean(_row_value(row, "owner")) != "sqag_migrator"
             or bool(_row_value(row, "prosecdef"))
+            or _clean(_row_value(row, "language")) != spec.language
+            or _clean(_row_value(row, "provolatile")) != spec.volatility
+            or _clean(_row_value(row, "proparallel")) != spec.parallel
+            or bool(_row_value(row, "proleakproof")) != spec.leakproof
+            or _routine_proconfig(_row_value(row, "proconfig")) != list(spec.proconfig)
+            or _semantic_sql_tokens(_row_value(row, "function_body"))
+            != _semantic_sql_tokens(_canonical_routine_body(spec, manifest))
         ):
             errors.append(f"routine_properties_mismatch:{key[0]}")
-        if key in SOURCE_CHECKED_TRIGGER_ROUTINE_KEYS:
-            spec = ROUTINE_SPECS_BY_KEY[("public", *key)]
-            expected_body = _canonical_routine_body(spec, migration_manifest(ROOT / "migrations"))
-            if (
-                _clean(_row_value(row, "language")) != spec.language
-                or _clean(_row_value(row, "provolatile")) != spec.volatility
-                or _clean(_row_value(row, "proparallel")) != spec.parallel
-                or bool(_row_value(row, "proleakproof")) != spec.leakproof
-                or _routine_proconfig(_row_value(row, "proconfig")) != list(spec.proconfig)
-                or _semantic_sql_tokens(_row_value(row, "function_body")) != _semantic_sql_tokens(expected_body)
-            ):
-                errors.append(f"routine_properties_mismatch:{key[0]}")
         found_routines.add(key)
     for key in EXPECTED_CALLABLE_ROUTINE_KEYS:
         candidates = grouped.get(key, [])
