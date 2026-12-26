@@ -247,7 +247,7 @@ branch-protection setting is changed by this contract.
 | Save, reload, Modify, interrupted duplicate and restored pricing authority | Full app smoke; full alpha smoke; saved Modify/restoration Python test | CI selects the maintained full app and alpha commands plus an isolated recovery command. Discovery includes the saved Modify/restoration test; browser selection is not a passing runtime receipt. |
 | Upload, basis review and generated XLSX | `tests.test_generate_quote`; `tests.test_quote_flow_reliability`; app smoke | Python discovery and full app smoke use synthetic inputs. No paid inference or customer files. |
 | Durable publication, protected XLSX/PDF and rollback | `tests.test_quote_publication_projection`; `tests.test_object_pdf_completion`; `tests.test_postgres_metadata_storage` | Python discovery; publication tests use local databases and synthetic object/query adapters. Disposable PostgreSQL migration coverage does not qualify the full publication journey or live Neon/R2. |
-| Database work per request (load speed) | `tests.test_request_work` (connection and schema-check rules as tables); `tests.test_request_work_budget` (each route's counts) | Discovery; SQLite always, the disposable PostgreSQL 17 service in CI. Connections, schema checks and object reads are exact on both engines, statements and transaction ends exact on SQLite and printed on PostgreSQL. Modelled and wall times are printed, never asserted; live latency is not measured here. |
+| Database work per request (load speed) | `tests.test_request_work` (connection and schema-check rules as tables); `tests.test_request_work_budget` (each route's counts); `tests.test_stored_quote_reads` (the list's counts from 2 to 500 quotes, the bytes and files read ahead, and the same answer after every stored change); `tests.test_content_facts` (what may be kept between requests) | Discovery; SQLite always, the disposable PostgreSQL 17 service in CI. Connections, schema checks and object reads are exact on both engines, statements and transaction ends exact on SQLite and, for the routes that only read, on PostgreSQL. Up to 50 quotes on PostgreSQL, where the time to fingerprint 50 large texts is printed. Modelled and wall times are printed, never asserted; live latency is not measured here. |
 | PostgreSQL migration and runtime privileges | `tests.test_postgres_migration_ledger`; `tests.test_runtime_privilege_contract` | Discovery with the disposable PostgreSQL 17 service; missing local service is a dependency skip, not hosted readiness. |
 | Quotation API startup readiness and composition | `tests.test_quote_api_startup_readiness`; `tests.test_quote_api_composition`; `tests.test_admission_schema_compatibility`; `tests.test_postgres_migration_ledger`; `tests.test_runtime_privilege_contract`; `tests.test_quote_api_auth` | Discovery checks flag-off and staff-only compatibility, pre-listener refusal, support-safe diagnostics, exact proof shape, PostgreSQL roles, ordered migration rollback and retry, and missing or drifted schema. The disposable PostgreSQL 17 service runs the real database controls. |
 | Workbook layout and actual rendered PDF | `tests.test_generate_quote` native LibreOffice cases | Discovery after CI converter/font readiness checks. Local renderer skips leave fidelity unverified; XLSX remains the default master. |
@@ -1691,13 +1691,24 @@ downloads, save, Confirm, normalize, job start, the job worker and the job poll
 over HTTP, and fails when any count moves: connections, connections still open
 when the request ends, schema checks, statements, transaction ends (a commit or
 rollback that closes an open transaction, one PostgreSQL round trip) or object
-reads. A lower count
+reads. For routes that only read it also fails when one question is sent twice
+with the same values. A lower count
 is the goal of the load-speed work: lower the expected number in the same
 change. A higher count needs a stated reason in the PR. Adding an exported quote
 must not add a connection to the list. `tests.test_request_work` covers the
 connection rules: reuse, rollback on return, a failed commit or dropped socket,
 nested blocks, other threads, the role check, idle age, the stage boundary
-before the generator and failed schema checks.
+before the generator, failed schema checks and read-only blocks.
+
+After any change to how saved quotes are read or proved, also run
+`python -m unittest tests.test_stored_quote_reads tests.test_content_facts`.
+The list must ask the same number of questions for 12 and for 500 finished
+quotes, read every PDF (more than one at a time, never more than eight), and
+keep a repeated list of 12 quotes under 50 KB from the database. After each
+change under it (a file, version, run, evidence, quote, pricing reference or
+profile changed or gone) and for each person, the answer with what is
+remembered, with nothing remembered and with every quote read alone must be
+equal. A new kind of remembered result needs a row there.
 
 ## Staff release notes (What's new)
 

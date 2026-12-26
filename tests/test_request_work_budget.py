@@ -4,21 +4,26 @@ Drives the real routes on the shared publication fixture (SQLite always, the dis
 PostgreSQL-17 service when CI provides it) and counts, per request: physical database
 connections, connections still open when it ends, schema checks, application statements
 (transaction control, pragmas and catalogue reads left out), transaction ends and object
-reads. A transaction end is a commit or rollback that closes an open transaction: one round
+reads. It also keeps every question with its values, to name the ones sent twice, the bytes the
+database handed over, the questions about the schema and how many files were read at one time.
+A transaction end is a commit or rollback that closes an open transaction: one round
 trip on PostgreSQL, where RequestWork's rollback on return replaces a close that did not wait.
-On PostgreSQL it is read from the connection's real state; on SQLite it is modelled the same
-way (any statement since the last end opens one). Connections, schema checks and object reads
-are asserted exactly on both engines; statements and transaction ends exactly on SQLite and
-printed on PostgreSQL. The modelled time at the copy-of-live latencies (connect 65 ms plus the
+On PostgreSQL it is read from the connection's real state, with the one that ends a new
+connection's role check; on SQLite it is modelled the same way (any statement since the last end
+opens one, except a read-only block's and a question about the schema). Connections, schema
+checks, object reads and statements are asserted exactly on both engines; transaction ends
+exactly on SQLite and as a limit on PostgreSQL. The modelled time at the copy-of-live latencies (connect 65 ms plus the
 role query, statement or transaction end 23 ms, object read 210 ms) and the wall time are
 printed, never asserted.
 """
 from __future__ import annotations
 
+import collections
 import contextlib
 import copy
 import http.client
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -31,6 +36,7 @@ from tests.publication_storage_support import PublicationStorageCases, s
 
 CONNECT_SECONDS, STATEMENT_SECONDS, OBJECT_SECONDS = 0.065, 0.023, 0.21
 SKIPPED_STATEMENTS = ("pragma", "begin", "commit", "rollback", "savepoint", "release", "--")
+SCHEMA_QUESTION = re.compile(r"\b(?:from|join) (?:pg_catalog\.|information_schema\.|sqlite_(?:temp_)?master\b)")
 
 
 def publication_fixture(database_url):
@@ -49,12 +55,33 @@ class Meter:
 
     def __init__(self, backend, stack: contextlib.ExitStack) -> None:
         self.lock = threading.Lock()
+        self.read_only = threading.local()
+        self.file_seconds = 0.0  # how long a stored file's read is held, so that reads made side by side overlap
         self.reset()
         real_sqlite, real_postgres = s.sqlite_storage_connection, s.postgres_storage_connection
         meter = self
 
+        class MeteredCursor(sqlite3.Cursor):
+            """A real sqlite3.Cursor that reports the bytes of the stored rows it hands over."""
+
+            def execute(self, sql, params=()):
+                low = " ".join(sql.split()).lower()
+                self.stored_rows = not low.startswith("pragma") and not SCHEMA_QUESTION.search(low)
+                return super().execute(sql, params)
+
+            def fetchall(self):
+                rows = super().fetchall()
+                return [meter.row(row) for row in rows] if self.stored_rows else rows
+
+            def fetchone(self):
+                row = super().fetchone()
+                return meter.row(row) if self.stored_rows else row
+
         class MeteredSqlite(sqlite3.Connection):
             """A real sqlite3.Connection that reports commits and rollbacks closing a transaction."""
+
+            def execute(self, sql, params=()):
+                return self.cursor(MeteredCursor).execute(sql, params)
 
             dirty = False
 
@@ -91,7 +118,7 @@ class Meter:
                 execute = connection.execute
 
                 def counted(sql, params=()):
-                    meter.statement(sql)
+                    meter.statement(sql, params=params)
                     return execute(sql, params)
                 connection.execute = counted
                 for name in ("commit", "rollback"):
@@ -115,7 +142,17 @@ class Meter:
 
         def retrieve_counted(*args, **kwargs):
             meter.add("object_reads")
-            return retrieve(*args, **kwargs)
+            with meter.reading_a_file():
+                return retrieve(*args, **kwargs)
+
+        read_only = s.ReadOnlyConnection.execute
+
+        def read_only_counted(connection, sql, params=()):
+            meter.read_only.active = True
+            try:
+                return read_only(connection, sql, params)
+            finally:
+                meter.read_only.active = False
 
         stack.enter_context(mock.patch.object(sqlite3, "connect",
                                               lambda *args, **kwargs: real_connect(*args, **{**kwargs, "factory": MeteredSqlite})))
@@ -123,9 +160,14 @@ class Meter:
         stack.enter_context(mock.patch.object(s, "postgres_storage_connection", postgres_counted))
         stack.enter_context(mock.patch.object(s.DatabaseSqagStorage, "_check_schema", schema_counted))
         stack.enter_context(mock.patch.object(backend, "retrieve_artifact", retrieve_counted))
+        stack.enter_context(mock.patch.object(s.ReadOnlyConnection, "execute", read_only_counted))
 
     def reset(self) -> None:
         with self.lock:
+            self.questions: list[str] = []
+            self.schema_questions = 0
+            self.bytes_read = 0
+            self.files_now = self.files_at_once = 0
             self.counts = {"opened": 0, "closed": 0, "schema_checks": 0, "statements": 0, "transaction_ends": 0,
                            "object_reads": 0}
 
@@ -138,13 +180,44 @@ class Meter:
             connection.dirty = False
             self.add("transaction_ends")
 
-    def statement(self, sql, connection=None) -> None:
-        low = " ".join(str(sql).split()).lower()
-        if connection is not None and not low.startswith(("pragma", "commit", "rollback", "release")):
+    def statement(self, sql, connection=None, params=()) -> None:
+        text = " ".join(str(sql).split())
+        low = text.lower()
+        about_schema = bool(SCHEMA_QUESTION.search(low))
+        if (connection is not None and not low.startswith(("pragma", "commit", "rollback", "release"))
+                and not about_schema and not getattr(self.read_only, "active", False)):
             connection.dirty = True
-        if low.startswith(SKIPPED_STATEMENTS) or "sqlite_master" in low or "information_schema" in low or "pg_catalog." in low:
+        if low.startswith(SKIPPED_STATEMENTS):
             return
-        self.add("statements")
+        with self.lock:
+            if about_schema:
+                self.schema_questions += 1
+                return
+            self.counts["statements"] += 1
+            self.questions.append(f"{text} {params!r}")
+
+    def row(self, row):
+        if row is not None:
+            with self.lock:
+                self.bytes_read += sum(len(value.encode("utf-8")) if isinstance(value, str) else len(value)
+                                       if isinstance(value, bytes) else 8 for value in tuple(row))
+        return row
+
+    @contextlib.contextmanager
+    def reading_a_file(self):
+        with self.lock:
+            self.files_now += 1
+            self.files_at_once = max(self.files_at_once, self.files_now)
+        try:
+            time.sleep(self.file_seconds)
+            yield
+        finally:
+            with self.lock:
+                self.files_now -= 1
+
+    def repeated(self) -> list[str]:
+        """Every question sent more than once with the same values."""
+        return [question for question, count in collections.Counter(self.questions).items() if count > 1]
 
     def settled(self) -> dict[str, int]:
         """The request's scope closes after its answer is sent; wait for that, then read."""
@@ -161,25 +234,27 @@ class RouteBudget:
     """Each row: what the request does, its status and its exact counts."""
 
     database_url = None
-    statements_asserted = True
 
-    # name: (status, connections, schema checks, statements and transaction ends on SQLite, object reads)
+    # name: (status, connections, schema checks, statements, transaction ends on SQLite, object reads)
+    # The numbers in the notes below are from before the list, a quote and each proof were read once (#429). Those
+    # counts had one catalogue read of each schema check in them on SQLite, left out since, and an end for every read:
+    # the list of 3 exported quotes was 49 statements and 39 ends, a reopened quote 18 and 16, a save 17 and 13.
     EXPECTED = {
         "list signed out": (401, 0, 0, 0, 0, 0),
-        # One statement and one end fewer than before #167 S7b: the list no longer reads the template names.
-        "profiles": (200, 1, 2, 5, 5, 0),
-        # One statement and one end fewer than before #443: the list no longer reads AI spend.
-        "list, 2 exported and 1 draft": (200, 1, 2, 35, 27, 2),
-        "list, 3 exported and 1 draft": (200, 1, 2, 51, 39, 3),
-        "reopen exported quote": (200, 1, 2, 20, 16, 1),
-        "download xlsx": (200, 1, 3, 17, 10, 1),
-        "download pdf": (200, 1, 3, 17, 10, 1),
-        "view pdf": (200, 1, 3, 17, 10, 1),
-        "download with a wrong publication binding": (404, 1, 2, 3, 3, 0),
-        "save draft": (200, 2, 3, 20, 13, 1),
-        "confirm on a stale draft version": (409, 1, 2, 7, 7, 0),
-        "normalize line items": (200, 1, 2, 22, 22, 0),
-        "start Excel and PDF job": (202, 1, 3, 36, 17, 1),
+        "profiles": (200, 1, 2, 2, 1, 0),
+        # The same work for 2 exported quotes and for 3. One quote's text is new in each of them; a list with nothing
+        # new asks one question less (tests.test_stored_quote_reads has every size and a restart).
+        "list, 2 exported and 1 draft": (200, 1, 2, 7, 0, 2),
+        "list, 3 exported and 1 draft": (200, 1, 2, 7, 0, 3),
+        "reopen exported quote": (200, 1, 2, 7, 0, 1),
+        "download xlsx": (200, 1, 3, 14, 1, 1),
+        "download pdf": (200, 1, 3, 14, 1, 1),
+        "view pdf": (200, 1, 3, 14, 1, 1),
+        "download with a wrong publication binding": (404, 1, 2, 1, 0, 0),
+        "save draft": (200, 2, 3, 16, 2, 1),
+        "confirm on a stale draft version": (409, 1, 2, 5, 0, 0),
+        "normalize line items": (200, 1, 2, 20, 0, 0),
+        "start Excel and PDF job": (202, 1, 3, 33, 2, 1),
         # 114 statements, was 113: since #435 the worker reads the pricing ledger record of any named
         # quote before a file is built, so a quote the user may not edit is refused first.
         # 116 statements and 60 ends, was 114 and 58 before #167 S7a: every quote uses a template, so the
@@ -192,21 +267,31 @@ class RouteBudget:
         # in one new transaction (draft version check, admission upsert and read back), and staging and promotion
         # read the admission inside the transactions they already run. One statement and one end more since #445 row 25:
         # the request's rows are kept once it has passed every check, not with the run's first record.
-        "job worker, both stages": (None, 3, 5, 124, 63, 4),
-        "job poll": (200, 1, 2, 19, 15, 1),
+        "job worker, both stages": (None, 3, 5, 119, 8, 4),
+        "job poll": (200, 1, 2, 6, 0, 1),
         # A tick or X (#429) sends a few hundred bytes, not the whole quote; the server reads the saved draft under the
         # version check and saves it as "save draft" does, with the same database work.
-        "save tick or X lines": (200, 2, 3, 20, 13, 1),
-        "list that fails after reading": (500, 1, 2, 67, 51, 4),
+        "save tick or X lines": (200, 2, 3, 16, 2, 1),
+        "list that fails after reading": (500, 1, 2, 7, 0, 4),
         # An admin changed the pricing reference of 3 exported quotes: still finished quotes, whose files are not offered
         # (#209). Each is checked against its reference once and one of its files' records is read once, less than to offer them.
-        "list, 3 exported and 2 drafts, reference changed": (200, 1, 2, 27, 21, 0),
+        "list, 3 exported and 2 drafts, reference changed": (200, 1, 2, 8, 0, 0),
         # The staff release notes come from a repository file (#198): no database or object read.
         "what's new": (200, 0, 0, 0, 0, 0),
     }
+    # Routes that only read: no question is asked twice with the same values, and on PostgreSQL nothing but a new
+    # connection's role check, and what SQLite counts, needs a transaction end.
+    READ_ONCE = ("profiles", "list, 2 exported and 1 draft", "list, 3 exported and 1 draft", "reopen exported quote", "job poll",
+                 "list, 3 exported and 2 drafts, reference changed")
+    # On PostgreSQL: the columns of every table once per request, and the forensic objects' three catalogue reads for
+    # a request that writes a usage row. It was one of each per check: 6 for a save.
+    SCHEMA_QUESTIONS = {"list, 3 exported and 1 draft": 1, "reopen exported quote": 1, "job poll": 1, "download pdf": 4,
+                        "save draft": 4, "save tick or X lines": 4}
 
     def setUp(self):
         self.observed: dict[str, tuple] = {}
+        self.repeated: dict[str, list[str]] = {}
+        self.schema_questions: dict[str, int] = {}
 
     def call(self, fixture, method, path, body=None, *, auth=True):
         headers = {}
@@ -236,7 +321,10 @@ class RouteBudget:
                     + counts["object_reads"] * OBJECT_SECONDS)
         print(f"[request-work-budget] {self.engine_name:8} {name}: status {status} connections {counts['opened']} "
               f"left open {counts['opened'] - counts['closed']} schema checks {counts['schema_checks']} statements "
-              f"{counts['statements']} transaction ends {counts['transaction_ends']} object reads {counts['object_reads']} | modelled {modelled:.2f}s wall {wall:.2f}s")
+              f"{counts['statements']} transaction ends {counts['transaction_ends']} object reads {counts['object_reads']} "
+              f"schema questions {meter.schema_questions} sent twice {len(meter.repeated())} bytes read {meter.bytes_read} | modelled {modelled:.2f}s wall {wall:.2f}s")
+        self.repeated[name] = meter.repeated()
+        self.schema_questions[name] = meter.schema_questions
         self.observed[name] = (status, counts["opened"], counts["schema_checks"], counts["statements"],
                                counts["transaction_ends"], counts["object_reads"], counts["opened"] - counts["closed"])
         return status
@@ -378,10 +466,14 @@ class RouteBudget:
                 want_status, want_connections, want_schema, want_statements, want_ends, want_objects = expected
                 self.assertEqual((status, connections, schema_checks, object_reads),
                                  (want_status if want_status is not None else status, want_connections, want_schema, want_objects))
-                if self.statements_asserted:
-                    self.assertEqual((statements, transaction_ends), (want_statements, want_ends))
-        # One more exported quote adds no connection to the list.
-        self.assertEqual(self.observed["list, 3 exported and 1 draft"][1], self.observed["list, 2 exported and 1 draft"][1])
+                self.assert_statements(name, statements, transaction_ends, want_statements, want_ends)
+                if name in self.READ_ONCE:
+                    self.assertEqual(self.repeated[name], [], "a question was sent twice with the same values")
+                if name in self.SCHEMA_QUESTIONS and self.engine_name == "postgres":
+                    self.assertEqual(self.schema_questions[name], self.SCHEMA_QUESTIONS[name])
+
+    def assert_statements(self, name, statements, transaction_ends, want_statements, want_ends):
+        self.assertEqual((statements, transaction_ends), (want_statements, want_ends))
 
     # The quote service's feature steps (#306 D2b-2), called directly so only the cores' own work is
     # counted, not the service's request and job transactions. Status is the step outcome. Each step
@@ -394,10 +486,10 @@ class RouteBudget:
     # one read of the live one, and no quote-session publication or forensic run (14 statements
     # against the worker's 116).
     SERVICE_EXPECTED = {
-        "service draft step": ("ok", 2, 4, 8, 8, 0),
-        "service price step": ("ok", 1, 2, 3, 3, 0),
+        "service draft step": ("ok", 2, 4, 4, 0, 0),
+        "service price step": ("ok", 1, 2, 1, 0, 0),
         # The renderer reads the selected company pricing reference's current template tag once.
-        "service export step": ("ok", 1, 2, 14, 14, 2),
+        "service export step": ("ok", 1, 2, 12, 2, 2),
     }
 
     def admin_opener(self):
@@ -443,8 +535,7 @@ class RouteBudget:
                 want_status, want_connections, want_schema, want_statements, want_ends, want_objects = expected
                 self.assertEqual((status, connections, schema_checks, object_reads),
                                  (want_status, want_connections, want_schema, want_objects))
-                if self.statements_asserted:
-                    self.assertEqual((statements, transaction_ends), (want_statements, want_ends))
+                self.assert_statements(name, statements, transaction_ends, want_statements, want_ends)
 
 
 class SqliteRequestWorkBudgetTest(RouteBudget, unittest.TestCase):
@@ -454,7 +545,11 @@ class SqliteRequestWorkBudgetTest(RouteBudget, unittest.TestCase):
 @unittest.skipUnless(runtime.postgres_test_enabled(), "real disposable PostgreSQL-17 service is not configured")
 class PostgresRequestWorkBudgetTest(RouteBudget, unittest.TestCase):
     engine_name = "postgres"
-    statements_asserted = False
+
+    def assert_statements(self, name, statements, transaction_ends, want_statements, want_ends):
+        # A new connection's role check ends one transaction more. Routes that write lock differently here.
+        if name in self.READ_ONCE:
+            self.assertEqual((statements, transaction_ends), (want_statements, want_ends + 1))
 
     @classmethod
     def setUpClass(cls):

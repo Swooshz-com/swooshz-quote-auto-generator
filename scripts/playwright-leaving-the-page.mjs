@@ -62,7 +62,7 @@ const daysLater = async (page, id, days) => {
 };
 
 // This page's saves never leave it. A browser sends the last save of a closing page past every test hook, so it is done here.
-// waiting: they get no answer, not even a failure, whose dialog would close a box that is still open.
+// waiting: they get no answer, not even a failure, whose dialog would close an open box or cover the page.
 const cutOff = (page, { waiting = false } = {}) => page.evaluate((hangs) => {
   const real = window.fetch;
   window.fetch = (url, options) => (options?.method !== "POST" || !String(url).includes("/api/quote-sessions") ? real(url, options)
@@ -401,7 +401,7 @@ async function closing() {
   const files = await next.evaluate(() => state.images.length);
   const closedId = await tabId(next);
   const session = await next.evaluate(() => Object.fromEntries(Object.entries(sessionStorage)));
-  await cutOff(next);
+  await cutOff(next, { waiting: true });
   await run.tag(next, "vinyl", "Exclude");
   await run.openPanel(next, "images");
   await next.locator("#imageInput").setInputFiles({ name: "synthetic-added.png", mimeType: "image/png", buffer: await run.png(next, 320, 200) });
@@ -925,15 +925,22 @@ async function excel() {
   await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
   await changes.idle(page);
   const revision = async () => (await run.record(quoteId)).updated_at;
-  // The page saves the quote first; then the run saves it once more.
+  // The page saves the quote first; then the run saves it once more. Until the server says the run has ended, nothing here
+  // reads the quote's files: Windows refuses to replace a file that is being read, and the run would fail.
   let was = "";
+  let job = "";
+  const startRun = async (route) => { was = was || await revision(); job = (await (await route.fetch()).json()).job_id; };
   const ranUnheard = async (what) => {
-    for (let tries = 0; tries < 120 && (!was || await revision() === was); tries += 1) await page.waitForTimeout(250);
-    check(was && await revision() !== was, what + " did not save the quote, so this checks nothing");
+    let status = "";
+    for (let tries = 0; tries < 120 && !/^(completed|failed)$/.test(status); tries += 1) {
+      await page.waitForTimeout(250);
+      if (job) status = (await (await page.context().request.get(`${run.server.baseUrl}/api/jobs/${job}`)).json()).status;
+    }
+    check(status === "completed" && await revision() !== was, what + " did not save the quote, so this checks nothing", status);
   };
   let release;
   const held = new Promise((resolve) => { release = resolve; });
-  await page.context().route(/\/api\/jobs$/, async (route) => { was = await revision(); await route.fetch(); await held; return route.abort().catch(() => {}); }, { times: 1 });
+  await page.context().route(/\/api\/jobs$/, async (route) => { await startRun(route); await held; return route.abort().catch(() => {}); }, { times: 1 });
   await page.locator("#sideDownloadButton").click();
   await ranUnheard("the Excel run");
   await refresh(page);
@@ -951,11 +958,10 @@ async function excel() {
   await run.confirm(page);
   await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
   await changes.idle(page);
-  was = "";
+  was = job = "";
   await page.context().route(/\/api\/jobs(\/|$)/, async (route) => {
     if (route.request().method() === "GET") return route.fulfill({ status: 404, json: { error: "Not found" } });
-    was = was || await revision();
-    await route.fetch();
+    await startRun(route);
     return route.abort().catch(() => {});
   });
   await page.evaluate(() => { const real = window.fetch; window.fetch = (url, options) => (String(url).endsWith("/api/jobs") ? (real(url, options).catch(() => {}), new Promise(() => {})) : real(url, options)); });
@@ -977,7 +983,7 @@ async function excel() {
   await changes.idle(page);
   await page.context().unroute(/\/api\/jobs(\/|$)/);
   const next = await newTab(page);
-  await page.context().route(/\/api\/jobs$/, async (route) => { await route.fetch(); return new Promise(() => {}); }, { times: 1 });
+  await page.context().route(/\/api\/jobs$/, async (route) => { await route.fetch().catch(() => {}); return new Promise(() => {}); }, { times: 1 });
   const started = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/api/jobs"));
   await page.locator("#sideDownloadButton").click();
   await started;
