@@ -282,7 +282,7 @@ const saveLineChange = async (page, lineId, tag) => {
       await reload(tabA);
       return { records, tabA: await view(tabA), dialog: await dialogTitle(tabA) };
     })();
-    check("logoutAsksForAnotherTabsRefusedQuote", logout.asks(asked, "Work in another tab is not saved and will be lost.", "Finish or save it in that tab first. If that tab is closed, press Modify quote on its quote in the Dashboard.")
+    check("logoutAsksForAnotherTabsRefusedQuote", logout.asks(asked, "Work in another tab is not saved and may be lost.", "Finish or save it in that tab first. If that tab is closed, press Modify quote on its quote in the Dashboard.")
       && stayed.records.keys.length === before.keys.length && stayed.tabA.version === false && stayed.dialog === "Quote not saved", { asked, stayed });
     if (!asked.signedOut) {
       await logout.press();

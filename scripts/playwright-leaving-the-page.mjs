@@ -251,7 +251,7 @@ async function refreshing() {
   const logout = new LogoutPage(tab);
   const logoutAsks = async (when) => {
     const asked = await logout.press();
-    check(!asked.signedOut && asked.loss === "Work in another tab is not saved and will be lost.", "Logout with the old words put back in a closed tab, " + when, asked);
+    check(!asked.signedOut && asked.loss === "Work in another tab is not saved and may be lost.", "Logout with the old words put back in a closed tab, " + when, asked);
     if (!asked.signedOut) await logout.cancel();
   };
   await logoutAsks("the same day");
@@ -606,7 +606,7 @@ async function closedAndSaved() {
   await closeTabKeeping(tab);
   const next = new LogoutPage(tab);
   const asked = await next.press();
-  check(next.asks(asked, "Work in another tab is not saved and will be lost.",
+  check(next.asks(asked, "Work in another tab is not saved and may be lost.",
     "Finish or save it in that tab first. If that tab is closed, press Modify quote on its quote in the Dashboard."), "Logout with a closed tab's unsaved change", asked);
   if (!asked.signedOut) await next.cancel();
   await changes.modify(tab, quoteId, "basis");
@@ -822,7 +822,7 @@ async function later() {
   await daysLater(tab, newTabId, 3);
   const logout = new LogoutPage(tab);
   const asked = await logout.press();
-  check(logout.asks(asked, "Work in another tab is not saved and will be lost.", "Finish or save it in that tab first."), "Logout with a new quote not saved yet in another tab", asked);
+  check(logout.asks(asked, "Work in another tab is not saved and may be lost.", "Finish or save it in that tab first."), "Logout with a new quote not saved yet in another tab", asked);
   if (!asked.signedOut) await logout.cancel();
   await fresh.context().route(SAVE_ROUTE, (route) => (route.request().method() === "POST" ? route.abort() : route.fallback()));
   await fresh.goBack();

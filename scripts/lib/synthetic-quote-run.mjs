@@ -48,8 +48,8 @@ export function syntheticPdf(pages) {
 }
 
 // The quote saves each browser sends, by client and by save route; the server takes 30 a minute on each route from one
-// client (POST_RATE_LIMITS and rate_limit_path_key in webapp/server.py). A run's total bounds its busiest minute however
-// fast the run goes. A browser with no address is the loopback client, shared by every such browser.
+// person at one client (POST_RATE_LIMITS and rate_limit_client_id in webapp/server.py). A run's total bounds its busiest
+// minute however fast the run goes. A browser with no address is the loopback client, shared by every such browser.
 export class QuoteSaveCounter {
   constructor() {
     this.sent = new Map();

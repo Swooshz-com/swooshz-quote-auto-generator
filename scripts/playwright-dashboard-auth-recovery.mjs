@@ -170,6 +170,7 @@ async function runAdditionalCases() {
   for (const fault of ["403", "500", "network"]) {
     const { page, context } = await freshPage();
     await seed(page);
+    await page.evaluate(() => saveSessionState());
     await noteCopyAsLeft(page);
     await page.route("**/api/session", route => fault === "network" ? route.abort("connectionfailed") : route.fulfill({ status: Number(fault), contentType: "application/json", body: '{"status":"failed"}' }));
     await page.reload();
@@ -188,6 +189,7 @@ async function runAdditionalCases() {
   {
     const { page, context } = await freshPage();
     await seed(page);
+    await page.evaluate(() => saveSessionState());
     await noteCopyAsLeft(page);
     const login = await loginBoundary(page);
     await authFailure(page, "**/api/session");

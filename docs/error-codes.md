@@ -298,7 +298,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `This workspace cannot keep saved templates.` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `Too many requests in a short time. Wait a minute, then try again.` | 1 | Its code is added where it is shown |
 | `Updates could not be loaded.` | 1 | A title, step state or short label; the message beside it has the code |
-| `Work in another tab is not saved and will be lost.` | 1 | A question before logging out |
+| `Work in another tab is not saved and may be lost.` | 1 | A question before logging out |
 | `Workbook PDF export was unavailable, so no PDF was created.` | 2 | Its code is added where it is shown |
 | `Workspace unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `You are signed out. Sign in, then try again.` | 1 | Its code is added where it is shown |

@@ -5119,15 +5119,15 @@ class BrowserTabRecovery {
     return unreadable || Boolean(value && this.isHeldQuote(value, tabId));
   }
 
-  // Other tabs' quote copies for which isWanted(record, tabId) holds, the newest first: [{ tabId, record }]. A copy that cannot be
-  // read says nothing either way, so it is left out.
-  otherTabCopies(isWanted) {
+  // Other tabs' quote copies for which isWanted(record, tabId) holds, the newest first: [{ tabId, record }]; own: this tab's too.
+  // A copy that cannot be read says nothing either way, so it is left out.
+  otherTabCopies(isWanted, { own = false } = {}) {
     const storage = this.window.localStorage;
     const found = [];
     try {
       for (const key of BrowserTabRecovery.storageKeys(storage)) {
         const tabId = key.startsWith(`${this.quoteRecordKey}:`) ? this.tabIdOfKey(key) : "";
-        const record = tabId && tabId !== this.tabId ? BrowserTabRecovery.readRecord(storage, key).value : null;
+        const record = tabId && (own || tabId !== this.tabId) ? BrowserTabRecovery.readRecord(storage, key).value : null;
         if (record && isWanted(record, tabId)) found.push({ tabId, record });
       }
     } catch { /* Without the records nothing is known of other tabs. */ }
@@ -26071,10 +26071,16 @@ class Logout {
 
   static copyKey = ({ tabId, record }) => `${tabId} ${record.savedAt}`;
 
+  // The browser's copies that this page does not hold itself: other tabs', and its own while it has not opened that one, as
+  // behind "Workspace unavailable".
+  static storedCopies(isWanted) {
+    return browserTabRecovery.otherTabCopies(isWanted, { own: state.isBooting });
+  }
+
   // A tab closed as its last save went out never heard that it arrived, and a quote deleted since cannot be opened again.
   async askAboutOtherTabs() {
     try {
-      this.otherTabs = new Map(await Promise.all(browserTabRecovery.otherTabCopies(savedQuoteCopyIsUnsaved)
+      this.otherTabs = new Map(await Promise.all(Logout.storedCopies(savedQuoteCopyIsUnsaved)
         .map(async (copy) => [Logout.copyKey(copy), await askAboutOtherTabCopy(copy).catch(() => "unknown")])));
     } catch { /* A browser that refuses its storage: losses() then asks. */ }
   }
@@ -26105,8 +26111,10 @@ class Logout {
       add("message", "Your Re message is not sent and will be lost.");
     }
     const saidOf = (copy) => this.otherTabs.get(Logout.copyKey(copy));
-    const unsavedElsewhere = browserTabRecovery.otherTabCopies(recoveryRecordIsUnsaved)
+    const unsavedCopies = Logout.storedCopies(recoveryRecordIsUnsaved)
       .filter((copy) => saidOf(copy) !== "saved" || recoveryRecordAwaitsAnswer(copy.record));
+    const unsavedElsewhere = unsavedCopies.filter(({ tabId }) => tabId !== browserTabRecovery.id);
+    if (unsavedElsewhere.length < unsavedCopies.length) add("unsaved", Logout.NOT_SAVED);
     const isDeleted = (copy) => saidOf(copy) === "gone" && otherTabCopyWasSaved(copy);
     if (unsavedElsewhere.some(isDeleted)) {
       add("deleted quote", "A quote in another tab was deleted, or you can no longer open it. Its last changes may not be saved and may be lost.",
@@ -26115,7 +26123,7 @@ class Logout {
     const elsewhere = unsavedElsewhere.filter((copy) => !isDeleted(copy));
     if (elsewhere.length) {
       const canBeOpened = elsewhere.some((copy) => savedQuoteCopyIsUnsaved(copy.record, copy.tabId) && saidOf(copy) !== "gone");
-      add("other tab", "Work in another tab is not saved and will be lost.",
+      add("other tab", "Work in another tab is not saved and may be lost.",
         `Finish or save it in that tab first.${canBeOpened ? " If that tab is closed, press Modify quote on its quote in the Dashboard." : ""}`);
     }
     return losses;
