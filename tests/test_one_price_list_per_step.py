@@ -337,6 +337,44 @@ class ListChangedAfterItWasReadTest(OneListCases, unittest.TestCase):
                         self.assertEqual(self.refused(quote, "/api/jobs", {"type": kind, "job_id": f"job-late-{kind}", "payload": priced}), refusal)
 
 
+class ListChangedWhileAJobIsCheckedTest(OneListCases, unittest.TestCase):
+    def test_an_excel_is_refused_by_its_run_and_a_re_before_it_asks_the_ai(self):
+        """The start of an Excel goes on with the list it began with, and its run finds the change: the start was refused
+        before. A Re is still refused at its start: right after the checks it pays for an answer."""
+        review = "Pricing review required: saved quote commercial state requires review before generation."
+        for name, change, refused, run_ends in (
+                ("edited", lambda quote: quote.store_list(quote.dearer_list()), (400, review), ("blocked", review)),
+                ("deleted", lambda quote: quote.delete_list(), (400, review), ("blocked", review)),
+                ("damaged", lambda quote: quote.store_list("{not json"), (503, "SQAG storage is not available for this workspace."),
+                 ("failed", "Failed. Please try again."))):
+            for kind in ("generate", "generate_pdf", "basis_chat"):
+                with self.subTest(name, kind=kind), self.quote() as quote:
+                    quote.keep(quote.call("POST", SELECT, quote.pick(4))["quote_session"])
+                    section, handed, missing, worker = quote.draft["quoteBasisSections"][0], [], s.quote_detail_missing_fields, s.run_job_worker
+                    body = {"type": kind, "job_id": f"job-changed-{kind}", "payload": quote.request(
+                        company={**quote.draft["quoteDetails"].get("company", {}), "logo_data_url": synthetic_image()},
+                        basis_chat={"question": "Make it larger", "field": section["id"], "line_index": 0, "line": section["lines"][0]["text"]})}
+
+                    def after_the_change(*args, **named):
+                        change(quote)
+                        return missing(*args, **named)
+                    with mock.patch.object(s, "quote_detail_missing_fields", after_the_change), mock.patch.object(
+                            s, "run_job_worker", lambda *args: handed.append(args)), mock.patch.object(
+                            s, "claim_quote_spend", wraps=s.claim_quote_spend) as claims:
+                        if kind == "basis_chat":
+                            self.assertEqual(self.refused(quote, "/api/jobs", body), refused)
+                            self.assertEqual((handed, claims.call_count), ([], 0))
+                            continue
+                        self.assertEqual(quote.ask("POST", "/api/jobs", body)[0], 202)
+                        deadline = time.monotonic() + 10
+                        while not handed and time.monotonic() < deadline:
+                            time.sleep(0.01)
+                    worker(*handed[0])
+                    done = s.get_job(body["job_id"], quote.fixture.auth)
+                    self.assertEqual((done["status"], done["errors"][0][:len(run_ends[1])]), run_ends)
+                    quote.fixture.generator.assert_not_called()
+
+
 class SameRefusalsTest(OneListCases, unittest.TestCase):
     def test_refusals_come_in_the_order_they_did_and_a_browsers_copy_is_never_used(self):
         storage_failed = (503, "SQAG storage is not available for this workspace.")

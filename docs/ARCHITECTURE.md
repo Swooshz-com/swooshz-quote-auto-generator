@@ -37,8 +37,11 @@ read. A file, its rows and its proof name one pricing reference, except rows to 
 later, which read the live one on purpose (`project_deferred_pricing`). The copy is the
 server's own object, never one from a request, and is dropped before a run's record, a
 save and publishing, which read the live one (`payload_without_price_list`). The save of
-a pick reads it to see whether a finished file may stay linked, not to check prices: a
-reference changed after the copy was taken is found by the next price check or start.
+a pick reads it to see whether a finished file may stay linked, not to check prices. A
+reference changed while a step is at work is found by the step after it: the next price
+check, or the run after its start; a run that finishes on the older one offers no file.
+Its tax alone does not count as such a change. The start of a Re, which pays for an AI
+answer right after its checks, has no copy: each check reads the live reference.
 
 The draft prompt also carries the active industry trade know-how pack
 (`webapp/trade_know_how.py`, data in `templates/trade-know-how/`, schema in

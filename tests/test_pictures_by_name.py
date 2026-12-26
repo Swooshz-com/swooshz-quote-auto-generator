@@ -1,7 +1,7 @@
 """A picture that comes without contents is the one saved with the quote, and only for the person who may edit it (#429).
 
 The code before took any picture without contents: an Excel noted an empty file for it, and an analysis claimed its AI money
-before it found nothing to look at. Real routes, real saves, files in made-up object storage, made-up data only.
+before it found nothing to look at. A Re sends the AI no picture and needs none. Real routes, real saves, files in made-up object storage, made-up data only.
 """
 import base64
 import copy
@@ -11,6 +11,7 @@ import time
 import unittest
 from unittest import mock
 
+from tests.gateway_test_support import install_mock_responses_transport, json_response, revise_line_reply
 from tests.publication_storage_support import existing, s
 from tests.test_one_price_list_per_step import SAVE, LongQuote
 from tests.test_provider_response_admission import synthetic_image
@@ -104,22 +105,45 @@ class PicturesByNameTest(unittest.TestCase):
                     status, answer, handed = self.start(kind, [self.named("render-1")])
                     self.assertGreaterEqual(status, 400)
                     self.assertEqual((handed, self.claims.call_count, self.reads.call_count), (None, 0, 0), answer)
-                    # The pictures' own rule, whatever a check before or after it says.
-                    self.assertIsNone(s.payload_with_saved_pictures(self.quote.request(images=[self.named("render-1")]), kind, auth))
+                    # The pictures' own rule, whatever a check before or after it says; a Re takes none.
+                    if kind != "basis_chat":
+                        self.assertIsNone(s.payload_with_saved_pictures(self.quote.request(images=[self.named("render-1")]), kind, auth))
                     self.assertEqual(self.reads.call_count, 0)
 
-    def test_an_analysis_gets_the_saved_bytes_before_any_money_is_claimed(self):
-        for kind in ("draft", "basis_chat"):
-            with self.subTest(kind):
-                _status, _answer, sent = self.start(kind, [self.file("render-1"), self.file("render-2")])
-                self.assertEqual(self.reads.call_count, 0)
-                status, answer, named = self.start(kind, [self.named("render-1"), self.named("render-2")])
-                self.assertEqual(status, 202, answer)
-                self.assertEqual([image["data_url"] for image in named["images"]], [image["data_url"] for image in sent["images"]])
-                self.assertEqual(s.validate_draft_references(named), named["images"])
+    def lose_the_files(self):
         with self.fixture.storage.connection() as connection:
             connection.execute(f"update {STORED} set status = 'deleted' where owner_type = 'uploaded_reference'")
             connection.commit()
+
+    def test_a_re_asks_the_same_whatever_became_of_the_pictures_and_reads_none(self):
+        """A Re asks the AI about a line's words, so a lost picture stops none of it."""
+        install_mock_responses_transport(self)
+        self.enterContext(mock.patch.dict(s.os.environ, {"OPENROUTER_API_KEY": "synthetic-key", **existing.SYNTHETIC_DRAFT_CONFIG}))
+        model, asked = existing.SYNTHETIC_DRAFT_CONFIG["OPENROUTER_BASIS_LINE_MODEL"], {}
+        for how, images in (("sent", [self.file("render-1")]), ("saved", [self.named("render-1")]), ("not on the quote", [self.named("render-9")]),
+                            ("lost", [self.named("render-1")])):
+            with self.subTest(how):
+                if how == "lost":
+                    self.lose_the_files()
+                status, answer, payload = self.start("basis_chat", images)
+                self.assertEqual((status, self.claims.call_count), (202, 1), answer)
+                with mock.patch.object(s.urllib.request, "urlopen", side_effect=[
+                        json_response(model, revise_line_reply("answer", answer="A made-up answer."))]) as send:
+                    s.finish_basis_chat_job(self.handed[0][1], payload, self.handed[0][4])
+                done = s.get_job(self.handed[0][1], self.fixture.auth)
+                self.assertEqual((done["status"], done["result"]["answer"]), ("completed", "A made-up answer."), done)
+                asked[how] = json.loads(send.call_args.args[0].data)["input"]
+                self.assertEqual(self.reads.call_count, 0)
+        self.assertEqual([how for how in asked if asked[how] != asked["sent"]], [])
+
+    def test_an_analysis_gets_the_saved_bytes_before_any_money_is_claimed(self):
+        _status, _answer, sent = self.start("draft", [self.file("render-1"), self.file("render-2")])
+        self.assertEqual(self.reads.call_count, 0)
+        status, answer, named = self.start("draft", [self.named("render-1"), self.named("render-2")])
+        self.assertEqual(status, 202, answer)
+        self.assertEqual([image["data_url"] for image in named["images"]], [image["data_url"] for image in sent["images"]])
+        self.assertEqual(s.validate_draft_references(named), named["images"])
+        self.lose_the_files()
         status, answer, handed = self.start("draft", [self.named("render-1")])
         self.assertEqual((status, handed, self.claims.call_count), (503, None, 0), answer)
 

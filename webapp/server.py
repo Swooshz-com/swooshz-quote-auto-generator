@@ -22035,15 +22035,16 @@ def payload_with_saved_pictures(
     """The payload with every picture that came without contents taken from the quote it names; None when one is not there.
 
     A picture that brings its contents stays as it was sent, and a request with nothing else asks storage nothing. An Excel
-    or PDF needs only what was recorded of a picture; an analysis or a Re needs its bytes, and gets them here, before any
-    AI money is claimed. The server's own facts are dropped from what a browser sends."""
+    or PDF needs only what was recorded of a picture; an analysis needs its bytes, and gets them here, before any AI money
+    is claimed. A Re asks about a line's words and sends the AI no picture, so it goes on whatever became of the files. The
+    server's own facts are dropped from what a browser sends."""
     images = payload.get("images")
     if not isinstance(images, list):
         return payload
     images = [{key: value for key, value in image.items() if key != "_stored_picture"} if isinstance(image, dict) else image for image in images]
     payload = {**payload, "images": images}
     named = [image for image in image_entries(payload) if not clean_text(image.get("data_url"))]
-    if not named or image_limit_error(payload):
+    if not named or job_type == "basis_chat" or image_limit_error(payload):
         return payload
     saved = SavedReferenceFiles(payload, auth_session)
     records = [saved.of(image) for image in named]
@@ -38665,7 +38666,7 @@ def quote_job_admission(
     """Quote job input guards in their staff order; the first refusal wins.
 
     Returns the payload as the guards left it (profile defaults for a generation, the pricing
-    reference detail once every guard passed, and the one copy of the pricing reference they read)
+    reference detail once every guard passed, and for a generation the one copy of the pricing reference they read)
     and the refusal, or None when the job may start.
     """
     if not image_entries(payload):
@@ -38673,7 +38674,9 @@ def quote_job_admission(
     image_error = image_limit_error(payload)
     if image_error:
         return payload, QuoteJobRefusal((image_error,), "image_limit")
-    payload = payload_with_one_price_list(payload, auth_session)
+    if job_type in {"generate", "generate_pdf"}:
+        # Its worker checks again. A Re pays for an AI answer right after these checks, so each reads the live reference.
+        payload = payload_with_one_price_list(payload, auth_session)
     pricing_reference_error = pricing_reference_authority_error(
         payload,
         auth_session=auth_session,
