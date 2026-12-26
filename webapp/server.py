@@ -1786,6 +1786,8 @@ def log_meaning(event: str, details: dict[str, Any], context: str) -> str:
         meaning = "Protected-mode AI quote-basis drafting was blocked because a real remote AI draft was unavailable or failed."
     elif event in {"ai_draft_fallback_used", "ai_draft_remote_unconfigured"}:
         meaning = "Remote AI analysis was unavailable or unconfigured, so the app used or offered a local fallback path."
+    elif event == "forensic_persistence_failed" and reason == "activity_record_refused":
+        meaning = "What was done stands and was answered as usual, but its activity record was not stored. Check details.cause, details.purpose and details.action_reference, then the forensic_schema line of the health check."
     elif event == "quote_artifact_storage_blocked":
         meaning = "Protected-mode quote artifact storage was blocked because local filesystem artifact storage is local-UAT only."
     elif event == "quote_session_runtime_storage_blocked":
@@ -13455,7 +13457,7 @@ class RequestWork:
     @contextlib.contextmanager
     def end_stage_before_ai_calls(cls):
         """Within the active RequestWork, end the stage at each `before_ai_call`, so no connection
-        stays open through a paid AI call. Staff routes and jobs never ask for it."""
+        stays open through a paid AI call. Staff steps never ask for it: `require_ai_attempt_record` ends theirs."""
         work = cls.current()
         if work is None:
             yield
@@ -21583,6 +21585,7 @@ def gateway_attempt(configuration, operation, attempt, status, duration, details
 
 
 def gateway_request(gateway: AiGateway, operation: str, body: dict[str, Any], *, send_budget=None, draft_batch=False, response_contract=None) -> dict[str, Any]:
+    require_ai_attempt_record()
     RequestWork.before_ai_call()
     try:
         return gateway.request(operation, body, **({"send_budget": send_budget} if send_budget is not None else {}),
@@ -36504,12 +36507,15 @@ def set_job_state(job_id: str, **updates: Any) -> None:
 
 
 def finish_draft_job(job_id: str, payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> None:
+    refusal = None
     try:
         result = draft_quote_basis(payload, auth_session=auth_session)
     except OpenAIAnalysisError as exc:
         error_reference = new_error_reference()
         result = failed_result_payload(error_reference, exception=exc)
         write_local_log("draft_failed", ai_error_log_details(error_reference, exc, job_id=job_id))
+    except SqagStorageAccessError as exc:
+        result = refusal = storage_access_error_payload(exc)
     except Exception as exc:  # pragma: no cover - defensive worker boundary
         error_reference = new_error_reference()
         result = failed_result_payload(error_reference)
@@ -36534,6 +36540,9 @@ def finish_draft_job(job_id: str, payload: dict[str, Any], auth_session: dict[st
         )
         if clean_text(result.get("status")) != "failed" or client_status == "failed":
             result["status"] = client_status
+        if refusal is not None:
+            # Closing the run can need the same refused record; staff still get this refusal and its reference (#306).
+            result = {**refusal, "generation_run_id": generation_run_id}
     result.pop("_forensic_pricing_counts", None)
     result["job_id"] = job_id
     result_status = clean_text(result.get("status"))
@@ -36617,6 +36626,9 @@ def finish_basis_chat_job(
         result = basis_chat_failed_result(error_reference, exc)
         write_local_log("basis_chat_failed", ai_error_log_details(error_reference, exc, job_id=job_id))
         set_job_state(job_id, status="failed", result=result, errors=result["errors"], error_reference=error_reference)
+    except SqagStorageAccessError as exc:
+        result = storage_access_error_payload(exc)
+        set_job_state(job_id, status="failed", result=result, errors=result["errors"], error_reference=result["error_reference"])
     except Exception as exc:  # pragma: no cover - defensive worker boundary
         error_reference = new_error_reference()
         result = failed_result_payload(error_reference)
@@ -36718,19 +36730,13 @@ def telemetry_feed_for_auth_session(
     return result
 
 
-def append_runtime_telemetry(
-    auth_session: dict[str, Any] | None,
-    event_type: str,
-    event_status: str,
-    **fields: Any,
-) -> dict[str, Any]:
+@contextlib.contextmanager
+def activity_record_store(auth_session: dict[str, Any] | None):
+    """The store an activity record goes to. Whatever stops the record is one storage refusal, the database's own error
+    included, so every caller can answer it."""
     try:
         with forensic_store_for_auth_session(auth_session) as store:
-            return store.append_telemetry_event(
-                event_type,
-                event_status,
-                **fields,
-            )
+            yield store
     except SqagStorageAccessError:
         raise
     except (TelemetryConflictError, TelemetryUnavailableError) as exc:
@@ -36745,6 +36751,50 @@ def append_runtime_telemetry(
             status=503,
             reason="telemetry_persistence_failed",
         ) from exc
+
+
+def append_runtime_telemetry(
+    auth_session: dict[str, Any] | None,
+    event_type: str,
+    event_status: str,
+    **fields: Any,
+) -> dict[str, Any]:
+    with activity_record_store(auth_session) as store:
+        return store.append_telemetry_event(event_type, event_status, **fields)
+
+
+def record_stored_change(auth_session: dict[str, Any] | None, event_type: str, event_status: str, **fields: Any) -> None:
+    """The activity record of something already done: a refused record is logged for operators and never undoes, or
+    answers as failed, what is stored. A step that must not happen without its record uses append_runtime_telemetry."""
+    try:
+        append_runtime_telemetry(auth_session, event_type, event_status, **fields)
+    except SqagStorageAccessError as exc:
+        write_local_log("forensic_persistence_failed", unexpected_error_log_details(
+            new_error_reference(), exc, reason="activity_record_refused", cause=exc.reason,
+            event_type=log_event_name(event_type),
+            **{key: fields.get(key) for key in ("purpose", "operation_route", "action_reference")},
+        ))
+
+
+def require_ai_attempt_record() -> None:
+    """Refuse an AI step before its paid call when the database would refuse the record of it (#306).
+
+    One record is stored and taken back, so a broken guard and a record the database refuses are both found. Work with
+    no staff session writes no record (log_ai_call_attempt), so it needs none here."""
+    auth_session = getattr(AI_LOG_TRACKING_CONTEXT, "auth_session", None)
+    if not isinstance(auth_session, dict):
+        return
+    try:
+        with activity_record_store(auth_session) as store:
+            store.require_telemetry_append()
+    except SqagStorageAccessError:
+        owner = current_ai_transport_owner()
+        if owner is not None:
+            # Nothing was sent and no record can be stored: the operation must not try to record itself as it ends.
+            owner.validation_recorded = True
+        raise
+    # The record after the call reads the guards again, and no connection of this check waits through the call.
+    RequestWork.end_stage()
 
 
 def append_ai_attempt_telemetry(
@@ -36867,7 +36917,7 @@ def append_ai_attempt_telemetry(
     run_reference = safe_reference(record.get("run_id"), "run-")
     session_reference = safe_telemetry_label(record.get("session_id")) or ""
     action_reference = safe_telemetry_label(record.get("error_reference")) or ""
-    with forensic_store_for_auth_session(auth_session) as store:
+    with activity_record_store(auth_session) as store:
         return store.append_telemetry_event(
             "validation" if zero_send else "ai_provider_attempt",
             "blocked" if zero_send else status,
@@ -40279,11 +40329,16 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if not allowed:
                 self.send_json(error, status=403)
                 return
-            with ai_log_tracking_scope(
-                request_ai_tracking,
-                auth_session=auth_session,
-            ):
-                self.send_json(pricing_reference_import_preview(payload))
+            try:
+                with ai_log_tracking_scope(
+                    request_ai_tracking,
+                    auth_session=auth_session,
+                ):
+                    preview = pricing_reference_import_preview(payload)
+            except SqagStorageAccessError as exc:
+                self.send_json(storage_access_error_payload(exc), status=exc.status)
+                return
+            self.send_json(preview)
             return
 
         if parsed.path == "/api/settings/pricing-references":
@@ -40344,7 +40399,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     reference, metadata_enrichment_status = pricing_reference_with_ai_metadata_before_save(reference)
                 saved = storage.save_pricing_reference(reference, before_save=before_save)
                 save_revision = saved.pop(PRICING_REFERENCE_SAVE_REVISION_KEY)
-                append_runtime_telemetry(
+                record_stored_change(
                     auth_session,
                     "pricing_change",
                     "completed",
@@ -40352,7 +40407,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     operation_route=parsed.path,
                     purpose="pricing_reference_saved",
                 )
-                append_runtime_telemetry(
+                record_stored_change(
                     auth_session,
                     "operator_action",
                     "completed",
@@ -40416,7 +40471,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     saved = storage.change_profile_access(profile["id"], payload.get("access"), revision=revision)
                 else:
                     saved = storage.save_profile(profile, operation=operation, revision=revision, save_key=save_key)
-                append_runtime_telemetry(
+                record_stored_change(
                     auth_session,
                     "profile_change",
                     "completed",
@@ -40424,7 +40479,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     operation_route=parsed.path,
                     purpose="profile_saved",
                 )
-                append_runtime_telemetry(
+                record_stored_change(
                     auth_session,
                     "operator_action",
                     "completed",
@@ -40564,7 +40619,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 if self.refuse_save_over_limit(payload):
                     return
                 session = save_quote_session_from_browser(payload, storage)
-                append_runtime_telemetry(
+                record_stored_change(
                     auth_session,
                     "configuration",
                     "completed",
@@ -41127,7 +41182,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         try:
             session = save_quote_line_decisions(request, storage, auth_session)
             session_id = safe_quote_session_id(session.get("session_id"), "")
-            append_runtime_telemetry(
+            record_stored_change(
                 auth_session, "configuration", "completed", action_reference=session_id, session_reference=session_id,
                 operation_route="/api/quote-sessions/line-decisions", purpose="quote_session_saved",
             )
@@ -41239,7 +41294,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     "Quote templates need database storage.", status=503, reason="quote_templates_storage_unavailable",
                 )
             saved = storage.set_pricing_reference_quote_template(reference_id, choice)
-            append_runtime_telemetry(
+            record_stored_change(
                 auth_session,
                 "operator_action",
                 "completed",
@@ -41382,22 +41437,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         event_status: str,
         **fields: Any,
     ) -> None:
-        try:
-            append_runtime_telemetry(
-                self.current_auth_session(),
-                event_type,
-                event_status,
-                **fields,
-            )
-        except SqagStorageAccessError:
-            write_local_log(
-                "forensic_persistence_failed",
-                {
-                    "error_reference": new_error_reference(),
-                    "reason": "telemetry_boundary_persistence_failed",
-                    "event_type": log_event_name(event_type),
-                },
-            )
+        record_stored_change(self.current_auth_session(), event_type, event_status, **fields)
 
     def block_telemetry_feed_rate_limit(self) -> bool:
         client_id = self.client_address[0] if self.client_address else "unknown"

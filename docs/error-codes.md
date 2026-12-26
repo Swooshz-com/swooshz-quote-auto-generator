@@ -116,7 +116,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Start Analysis | No booth renders, or files with no booth in them | Message only | DESIGN_REQUIRED |
 | Start Analysis | A picture could not be read; the message names it and asks for another format | Message only | FILE_UNREADABLE |
 | Start Analysis | Customer or Quote Company details missing | Message only | NEEDS_INPUT |
-| Start Analysis | AI failed, unusable answer, reading limit | Message only | ANALYSIS_FAILED, UPLOAD_LIMIT_EXCEEDED |
+| Start Analysis | AI failed, unusable answer, reading limit, or its activity record would be refused | Message only | ANALYSIS_FAILED, UPLOAD_LIMIT_EXCEEDED, CAPACITY_UNAVAILABLE |
 | Start Analysis | The analysis's status could not be read, so it is kept and may still be running | Message only | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
 | Quote Basis | Confirm refused, by the page or the server: lines to decide, a question without an answer, a quantity or details missing, no lines, a price choice that could not be saved, changed price, refused old price, typed prices in another currency | Message only | NEEDS_INPUT, BASIS_STALE |
 | Quote Basis | Confirm pressed after a quote's first analysis failed (a quote with lines keeps them, and Confirm works on them) | Message only (that its placeholder line needed a decision) | ANALYSIS_FAILED with the failure's reference, on every press and in Next's tooltip |
@@ -126,7 +126,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Output | Download Excel or View PDF pressed while off | Unmapped (only rows to price were said) | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, SCOPE_DENIED |
 | Quote Basis, any step after it | The quote is too long to save: after an analysis, at the change that made it too long, at a step tab, at Confirm, on Duplicate and after a refresh; and, when the browser has no room for it either, that a refresh loses it | Unmapped (the page stopped without a word) | NEEDS_INPUT |
 | Any step | Pricing review needed: the message says whether the pricing reference changed or is gone, and the steps to go on | Message only | PRICING_REFERENCE_UNAVAILABLE |
-| Revise basis line | AI failed, unusable reply, refused message | Message only | ANALYSIS_FAILED, NEEDS_INPUT |
+| Revise basis line | AI failed, unusable reply, refused message, or its activity record would be refused | Message only | ANALYSIS_FAILED, NEEDS_INPUT, CAPACITY_UNAVAILABLE |
 | Revise basis line | The reply's status could not be read, so the message is kept and may still be running: in the chat, or in the popup when the chat is closed | Message only (said as an unusable reply, and the message was dropped) | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
 | Revise basis line | The quote is too long to save, so Re does not ask the AI: the change could not be kept | Unmapped (no answer, or "thinking" without end) | NEEDS_INPUT |
 | Quote Basis | Start Analysis or Re-Analyse on a quote too long to save: refused before the AI is asked, in the "Quote not saved" dialog; its Continue on this page lets staff shorten the quote | Message only (said as a failed analysis) | NEEDS_INPUT |

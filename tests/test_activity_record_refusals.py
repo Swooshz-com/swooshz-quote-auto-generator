@@ -1,0 +1,305 @@
+"""What staff get when the database refuses an activity record (#306).
+
+A change that is stored is answered as stored, and the missing record is logged for operators. An AI step whose record
+the database would refuse is refused before the AI is called, in the ordinary form. Driven over HTTP on database
+storage (SQLite) with made-up data and canned AI answers; every outside connection is refused.
+"""
+from __future__ import annotations
+
+import base64
+import contextlib
+import copy
+import json
+import os
+import sqlite3
+import time
+import unittest
+from unittest import mock
+
+from tests import test_ai_basis_chat_stress as chat
+from tests import test_quote_line_decisions as lines
+from tests import test_webapp as existing
+from tests.gateway_test_support import install_mock_responses_transport, json_response, revise_line_reply
+from tests.test_pricing_reference_storage import REFERENCE_ID, pricing_reference
+from webapp import server as s
+
+UNAVAILABLE = "SQAG storage is not available for this workspace."
+REFERENCE_ROUTE = "/api/settings/pricing-references"
+IMPORT_ROUTE = REFERENCE_ROUTE + "/import-preview"
+TEMPLATE_ROUTE = f"{REFERENCE_ROUTE}/{REFERENCE_ID}/quote-template"
+PROFILE_ROUTE = "/api/settings/profiles"
+IMPORTED_ROW = {
+    "section": "Synthetic structures", "description": "Synthetic panel", "unit_hint": "sqm", "internal_cost": 50,
+    "markup_multiplier": 1.7, "remarks": [], "aliases": [], "category_order": 1, "item_order": 1,
+    "source_row_index": None, "warning": None, "status": None,
+}
+MATCHED_ROW = {"id": "panel", "match_terms": ["synthetic wall"], "object_families": ["synthetic_wall"]}
+AI_REFERENCE = "synthetic-ai-reference"
+# Two ways the database refuses a record while it still stores everything else: a guard that is gone, and a record
+# counter that is not sound. The second passes every guard check.
+GUARD = "sqag_audit_events_no_update"
+REFUSALS = {
+    "a guard is gone": (f"drop trigger {GUARD}", "storage_runtime_forensics_not_migrated"),
+    "the record is refused": ("update sqag_telemetry_source_state set reconciliation_state = 'inconsistent'",
+                              "telemetry_persistence_unavailable"),
+}
+
+
+class ActivityRecordRefusalTest(unittest.TestCase):
+    def setUp(self):
+        existing.own_request_counts(self)
+        install_mock_responses_transport(self)
+
+    @contextlib.contextmanager
+    def app(self, *, ai=False):
+        backend = lines.DatabaseBackend(self)
+        with (backend.running(), mock.patch.object(s, "write_local_log", wraps=s.write_local_log) as self.log,
+              mock.patch.object(s.urllib.request, "urlopen", side_effect=self.answer_as_ai) as self.sends,
+              mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "synthetic-key" if ai else ""})):
+            self.backend, self.while_ai_works, self.while_analysis_starts = backend, None, None
+            [[self.guard_sql]] = self.sql(f"select sql from sqlite_master where name = '{GUARD}'")
+            yield backend
+
+    def answer_as_ai(self, request, **_kwargs):
+        model = json.loads(request.data)["model"]
+        if self.while_ai_works:
+            self.while_ai_works()
+        answers = {
+            "synthetic/pricing_import": {"currency": "SGD", "items": [IMPORTED_ROW]},
+            "synthetic/pricing_metadata": {"items": [MATCHED_ROW]},
+            "synthetic/basis_line": revise_line_reply(text="150mm raised platform with needle punch carpet.", message="Apply this?"),
+        }
+        return json_response(model, answers.get(model, {}))
+
+    def sql(self, statement):
+        with contextlib.closing(sqlite3.connect(self.backend.fixture.root / "db.sqlite3")) as connection:
+            rows = connection.execute(statement).fetchall()
+            connection.commit()
+        return rows
+
+    def records(self, event_type=None):
+        where = f" where event_type = '{event_type}'" if event_type else ""
+        return self.sql("select count(*) from sqag_telemetry_events" + where)[0][0]
+
+    def logged(self, event):
+        return [call.args[1] for call in self.log.call_args_list if call.args[0] == event]
+
+    def first_record(self):
+        """The workspace's record counter exists from its first record on."""
+        s.append_runtime_telemetry(self.backend.fixture.auth, "configuration", "completed")
+
+    def refuse_records(self, how):
+        statement, cause = REFUSALS[how]
+        self.sql(statement)
+        self.kept = self.records()
+        return cause
+
+    def accept_records(self):
+        self.sql("update sqag_telemetry_source_state set reconciliation_state = 'healthy'")
+        if not self.sql(f"select 1 from sqlite_master where name = '{GUARD}'"):
+            self.sql(self.guard_sql)
+
+    def assert_stored(self, answer, cause, *purposes):
+        """Answered as saved; operators see each missing record with its cause, and none was written."""
+        status, body = answer
+        self.assertEqual((status, body["status"]), (200, "saved"), body)
+        self.assertEqual(self.records(), self.kept)
+        missed = self.logged("forensic_persistence_failed")
+        self.assertEqual([(entry["purpose"], entry["cause"]) for entry in missed], [(purpose, cause) for purpose in purposes])
+        for entry in missed:
+            self.assertRegex(entry["error_reference"], r"^ERR-[0-9A-F]{8}$")
+            self.assertTrue(entry["action_reference"], entry)
+            self.assertIn("its activity record was not stored", s.log_meaning("forensic_persistence_failed", entry, "real"))
+        self.log.reset_mock()
+        return body
+
+    def assert_ordinary_refusal(self, answer, cause):
+        status, body = answer
+        self.assertEqual((status, body.get("status"), body.get("errors"), body.get("error_code")),
+                         (503, "failed", [UNAVAILABLE], "CAPACITY_UNAVAILABLE"), body)
+        [entry] = [entry for entry in self.logged("server_error") if entry["error_reference"] == body["error_reference"]]
+        self.assertEqual(entry["reason"], cause)
+
+    # A stored change is answered as stored.
+
+    def test_a_stored_quote_save_is_answered_saved_and_the_next_save_goes_on(self):
+        for how in REFUSALS:
+            with self.subTest(how=how), self.app() as backend:
+                payload, version = lines.QuoteLineDecisionsTest("setUp").create(backend, "quote-record-refused")
+                cause = self.refuse_records(how)
+                for project in ("SYN-2", "SYN-3"):
+                    payload["customer_summary"]["project_name"] = project
+                    answer = backend.call("POST", "/api/quote-sessions", {**payload, "expected_draft_version": version})
+                    session = self.assert_stored(answer, cause, "quote_session_saved")["quote_session"]
+                    self.assertNotEqual(session["draft_version"], version)
+                    version = session["draft_version"]
+                    stored = backend.call("GET", "/api/quote-sessions/quote-record-refused")[1]["quote_session"]
+                    self.assertEqual((stored["customer_summary"]["project_name"], stored["draft_version"]), (project, version))
+                # A tick or X goes the same way, from the version the last save answered.
+                answer = backend.call("POST", lines.ROUTE, lines.decisions(version, "quote-record-refused"))
+                session = self.assert_stored(answer, cause, "quote_session_saved")["quote_session"]
+                self.assertNotEqual(session["draft_version"], version)
+
+    def test_a_stored_settings_change_is_answered_saved(self):
+        for how in REFUSALS:
+            with self.subTest(how=how), self.app() as backend:
+                status, body = backend.call("POST", REFERENCE_ROUTE, {**pricing_reference(10), "source": "company"})
+                self.assertEqual((status, body["status"], self.records()), (200, "saved", 2), body)
+                cause = self.refuse_records(how)
+                answer = backend.call("POST", TEMPLATE_ROUTE, {"source": "company", "quote_template_id": "standard"})
+                self.assertEqual(self.assert_stored(answer, cause, "settings_update")["quote_template_id"], "standard")
+                [[stored]] = self.sql(f"select payload_json from sqag_pricing_references where reference_id = '{REFERENCE_ID}'")
+                self.assertEqual(json.loads(stored)["quote_template_id"], "standard")
+                opened = backend.call("GET", f"{REFERENCE_ROUTE}/{REFERENCE_ID}?source=company")[1]
+                answer = backend.call("POST", REFERENCE_ROUTE, {
+                    **pricing_reference(20), "source": "company", "update_existing": True, "editing_reference_id": REFERENCE_ID,
+                    "save_revision": opened["save_revision"]})
+                self.assert_stored(answer, cause, "pricing_reference_saved", "settings_update")
+                profile = {"id": "synthetic-profile", "display_name": "Synthetic profile", "company": {"name": "Synthetic company"}}
+                self.assert_stored(backend.call("POST", PROFILE_ROUTE, {**profile, "operation": "create"}),
+                                   cause, "profile_saved", "settings_update")
+
+    def test_a_change_that_was_not_stored_is_still_refused(self):
+        with self.app() as backend:
+            self.first_record()
+            self.refuse_records("a guard is gone")
+            fault = s.SqagStorageAccessError("Synthetic fault.", status=503, reason="synthetic_storage_fault")
+            for method, route, body in (
+                ("set_pricing_reference_quote_template", TEMPLATE_ROUTE, {"source": "company", "quote_template_id": "standard"}),
+                ("save_profile", PROFILE_ROUTE, {"operation": "create", "id": "synthetic-profile", "company": {"name": "Synthetic company"}}),
+            ):
+                with self.subTest(route=route), mock.patch.object(s.DatabaseSqagStorage, method, side_effect=fault):
+                    self.assert_ordinary_refusal(backend.call("POST", route, body), "synthetic_storage_fault")
+                    self.assertEqual(self.logged("forensic_persistence_failed"), [])
+
+    def test_a_file_is_not_made_or_handed_over_without_its_record(self):
+        """These records come before the work, so a refused one still stops it. The same on main: this keeps it so."""
+        saved_file = {"content": b"{}", "filename": "quotation.xlsx", "content_type": "application/octet-stream"}
+        with self.app() as backend, \
+                mock.patch.object(s.DatabaseSqagStorage, "quote_session_export_artifact", return_value=saved_file):
+            route = "/api/quote-sessions/quote-synthetic/download/xlsx"
+            self.assertEqual(backend.call("GET", route), (200, {}))
+            # The records stop while the Excel job is already under way; a new job is refused as it starts.
+            validate = s.validate_generation_payload
+            with mock.patch.object(s, "validate_generation_payload",
+                                   side_effect=lambda *a, **k: (self.refuse_records("the record is refused"), validate(*a, **k))[1]):
+                job = backend.fixture.attempt("refused", pdf=False)[1]
+            self.assertEqual(job["status"], "failed", job)
+            backend.fixture.generator.assert_not_called()
+            self.assert_ordinary_refusal(backend.call("GET", route), REFUSALS["the record is refused"][1])
+
+    # An AI step is refused before the AI is called.
+
+    def ai_import(self):
+        raw = b"Item,Price\nSynthetic panel,50\n"
+        return self.backend.call("POST", IMPORT_ROUTE, {
+            "filename": "synthetic.csv", "data_url": "data:text/csv;base64," + base64.b64encode(raw).decode("ascii"),
+            "currency": "SGD", "tax": {"label": "GST", "rate": 0.09}})
+
+    def ai_matching(self):
+        return self.backend.call("POST", REFERENCE_ROUTE, {
+            **pricing_reference(20), "id": AI_REFERENCE, "label": "Synthetic AI reference", "source": "company"})
+
+    def job(self, kind, payload):
+        """One job as the page runs it: POST /api/jobs, then its status until it ends. Its result in the shape of an answer."""
+        status, job = self.backend.call("POST", "/api/jobs", {"type": kind, "payload": payload})
+        self.assertEqual(status, 202, job)
+        deadline = time.monotonic() + 60
+        while job["status"] in {"queued", "running"}:
+            self.assertLess(time.monotonic(), deadline, job)
+            time.sleep(0.1)
+            status, job = self.backend.call("GET", "/api/jobs/" + job["job_id"])
+            self.assertEqual(status, 200, job)
+        if job["status"] == "failed":
+            self.assertEqual((job["errors"], job["error_reference"]), (job["result"]["errors"], job["result"]["error_reference"]))
+        return (503 if job["status"] == "failed" else 200), job["result"]
+
+    def ai_revise(self):
+        # The chat's quote, on the workspace's own profile and pricing reference.
+        return self.job("basis_chat", {**copy.deepcopy(self.backend.fixture.payload), "basis_chat": dict(chat.PLATFORM_CHAT), **{
+            key: value for key, value in chat.stress_payload().items() if key.startswith("quote_basis") or key == "images"}})
+
+    def ai_draft(self):
+        prepare = s.prepare_draft_media
+
+        def under_way(references):
+            if self.while_analysis_starts:
+                self.while_analysis_starts()
+            return prepare(references)
+
+        with mock.patch.object(s, "prepare_draft_media", side_effect=under_way):
+            return self.job("draft", {**copy.deepcopy(self.backend.fixture.payload), "images": existing.valid_payload()["images"]})
+
+    def ai_steps(self):
+        return {"import": self.ai_import, "matching": self.ai_matching, "revise": self.ai_revise, "draft": self.ai_draft}.items()
+
+    def stored_ai_references(self):
+        return self.sql(f"select count(*) from sqag_pricing_references where reference_id = '{AI_REFERENCE}'")[0][0]
+
+    def test_an_ai_step_whose_record_would_be_refused_never_reaches_the_ai(self):
+        """An analysis is one already under way when the records stop: POST /api/jobs refuses a new one earlier."""
+        for how, (_statement, cause) in REFUSALS.items():
+            with self.app(ai=True):
+                self.first_record()
+                for step, take in self.ai_steps():
+                    for attempt in (1, 2):
+                        with self.subTest(how=how, step=step, attempt=attempt):
+                            self.accept_records()
+                            if step == "draft":
+                                self.while_analysis_starts = lambda: self.refuse_records(how)
+                            else:
+                                self.refuse_records(how)
+                            self.sends.reset_mock()
+                            self.assert_ordinary_refusal(take(), cause)
+                            self.sends.assert_not_called()
+                            self.assertEqual((self.stored_ai_references(), self.records()), (0, self.kept))
+                self.assertEqual(self.logged("ai_call_attempt"), [])
+                # Closing an analysis's run needs the refused record too: the next start closes it.
+                self.assertEqual(self.sql("select status from sqag_generation_runs"), [("queued",)] * 2)
+
+    def test_a_record_refused_after_the_ai_answered_still_refuses_the_step(self):
+        """The later check stays: the guards are read again after the call, and nothing unrecorded is used or stored."""
+        for how in REFUSALS:
+            with self.app(ai=True):
+                self.first_record()
+                for step, take in self.ai_steps():
+                    with self.subTest(how=how, step=step):
+                        self.sends.reset_mock()
+                        self.while_ai_works = lambda: self.refuse_records(how)
+                        self.assert_ordinary_refusal(take(), REFUSALS[how][1])
+                        self.sends.assert_called_once()
+                        self.assertEqual((self.stored_ai_references(), self.records("ai_provider_attempt")), (0, 0))
+                    self.accept_records()
+
+    def test_a_sound_database_stores_one_record_for_each_ai_call(self):
+        """The check before the call leaves nothing behind and takes no number from the record counter."""
+        with self.app(ai=True):
+            for number, (step, take) in enumerate(self.ai_steps(), start=1):
+                with self.subTest(step=step):
+                    status, body = take()
+                    self.assertEqual(status, 200, body)
+                    if step != "draft":  # The canned analysis is empty; it only has to be sent and recorded.
+                        self.assertNotIn(body.get("status"), {"blocked", "failed"}, body)
+                    self.assertEqual((self.sends.call_count, self.records("ai_provider_attempt")), (number, number))
+            # The reference save adds its own two records, and the analysis the three of its run.
+            self.assertEqual(self.records(), 9)
+            self.assertEqual(self.sql("select next_source_sequence, high_watermark from sqag_telemetry_source_state"), [(10, 9)])
+
+    def test_a_database_fault_while_recording_an_ai_call_is_the_ordinary_refusal(self):
+        """The database's own error, not only the app's refusal, still gets an answer."""
+        append = s.ForensicStore._append_telemetry_event_impl
+
+        def fault(store, event_type, *args, **kwargs):
+            if event_type == "ai_provider_attempt":
+                raise sqlite3.OperationalError("synthetic disk fault")
+            return append(store, event_type, *args, **kwargs)
+
+        with self.app(ai=True), mock.patch.object(s.ForensicStore, "_append_telemetry_event_impl", fault):
+            for step, take in self.ai_steps():
+                with self.subTest(step=step):
+                    self.assert_ordinary_refusal(take(), "telemetry_persistence_failed")
+            self.assertEqual((self.stored_ai_references(), self.records("ai_provider_attempt")), (0, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

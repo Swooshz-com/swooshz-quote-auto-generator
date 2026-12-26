@@ -172,7 +172,7 @@ class GatewayOperationLifecycleTest(unittest.TestCase):
                                 self.assertEqual(self.send.call_count,1)
                                 raise RuntimeError(marker)
                             return {}
-                        with mock.patch.object(server.AI_LOG_TRACKING_CONTEXT,"auth_session",auth,create=True),mock.patch.object(server,"append_ai_attempt_telemetry",side_effect=append_telemetry) as telemetry:
+                        with mock.patch.object(server.AI_LOG_TRACKING_CONTEXT,"auth_session",auth,create=True),mock.patch.object(server,"require_ai_attempt_record"),mock.patch.object(server,"append_ai_attempt_telemetry",side_effect=append_telemetry) as telemetry:
                             self.logs.side_effect=local_log
                             with self.assertRaisesRegex(RuntimeError,"^"+marker+"$"):self.invoke(operation)
                             self.assertEqual(self.send.call_count,1)
