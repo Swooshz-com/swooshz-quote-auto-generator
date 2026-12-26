@@ -18,7 +18,8 @@ replaceOnce('import { signIn } from "./internal-password-browser-test.mjs";',
   `import { signIn } from ${JSON.stringify(pathToFileURL(path.join(root, 'scripts/internal-password-browser-test.mjs')).href)};`);
 replaceOnce('import path from "node:path";', 'import path from "node:path";\nimport os from "node:os";');
 replaceOnce('import { SyntheticBrowserBoundary, freshBrowserRun } from "./synthetic-browser-boundary.mjs";',
-  `import { SyntheticBrowserBoundary, freshBrowserRun } from ${JSON.stringify(pathToFileURL(path.join(root, 'scripts/synthetic-browser-boundary.mjs')).href)};`);
+  `import { SyntheticBrowserBoundary, freshBrowserRun } from ${JSON.stringify(pathToFileURL(path.join(root, 'scripts/synthetic-browser-boundary.mjs')).href)};
+import { plantBrowserCopy } from ${JSON.stringify(pathToFileURL(path.join(root, 'scripts/lib/browser-copy.mjs')).href)};`);
 replaceOnce('const dirs = Object.fromEntries(["data", "output", "temp", "pricing", "profiles", "logs", "downloads"].map((name) => [name, path.join(runRoot, name)]));', `
 const nativeRunRoot = await fs.mkdtemp(path.join(os.tmpdir(), "sqag-spatial-"));
 const dirs = Object.fromEntries(["data", "output", "temp", "pricing", "profiles", "logs", "downloads"].map((name) => [name,
@@ -487,30 +488,21 @@ replaceOnce('    result.xlsx = { status: "PASS", expectedRows, validator: checkO
       });
       for (const missingVersion of [undefined, ""]) {
         const previousRequests = saveRequests.length;
-        await page.evaluate((snapshot) => localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(snapshot)),
-          { ...legacySnapshot, pricingDraftVersion: missingVersion });
+        await plantBrowserCopy(page, { ...legacySnapshot, pricingDraftVersion: missingVersion });
         await page.reload({ waitUntil: "domcontentloaded" });
         await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting);
         // A copy saved before copies carried a draft version (no field at all) is held as soon as it
-        // restores over the server's quote, and staff are told to reopen it; it never sends a save.
+        // restores over the server's quote; it never sends a save. One with an empty version is of a quote never
+        // saved, so its work goes to the server right after the refresh, which refuses it. Both say so at once.
         const absent = missingVersion === undefined;
-        if (absent) await page.waitForFunction(() => elements.excelGeneratingModal.classList.contains("is-open"), null, { timeout: 10000 }).catch(() => {});
-        assert(await page.evaluate(async ({ oldTitle, absent }) => {
-          const failure = {};
-          if (absent) {
-            return elements.projectTitle.value === oldTitle && state.pricingDraftVersion === false
-              && elements.excelGeneratingModal.classList.contains("is-open")
-              && /This quote changed in another tab or session/.test(elements.excelGeneratingMessage.textContent)
-              && !(await saveQuoteSessionDraftState({ saveFailure: failure }))
-              && !(await ensureQuoteSession({ synchronizeDraft: true }))
-              && (await refreshLineItemsFromServer()).data.status === "conflict";
-          }
-          return elements.projectTitle.value === oldTitle && state.pricingDraftVersion === "create"
-            && !(await saveQuoteSessionDraftState({ saveFailure: failure })) && failure.failure?.draft_stale
-            && state.pricingDraftVersion === false
-            && !(await ensureQuoteSession({ synchronizeDraft: true }))
-            && (await refreshLineItemsFromServer()).data.status === "conflict";
-        }, { oldTitle: legacySnapshot.quoteDetails.project.title, absent }), "old browser recovery was writable or lost its local copy");
+        await page.waitForFunction(() => elements.excelGeneratingModal.classList.contains("is-open"), null, { timeout: 10000 }).catch(() => {});
+        assert(await page.evaluate(async (oldTitle) => elements.projectTitle.value === oldTitle && state.pricingDraftVersion === false
+          && elements.excelGeneratingModal.classList.contains("is-open")
+          && /This quote changed in another tab or session/.test(elements.excelGeneratingMessage.textContent)
+          && !(await saveQuoteSessionDraftState({ saveFailure: {} }))
+          && !(await ensureQuoteSession({ synchronizeDraft: true }))
+          && (await refreshLineItemsFromServer()).data.status === "conflict", legacySnapshot.quoteDetails.project.title),
+          "old browser recovery was writable or lost its local copy");
         const readback = (await (await browserBoundary.get(api, baseUrl + raceQuote)).json()).quote_session;
         const request = saveRequests[previousRequests]?.postDataJSON();
         assert((absent ? saveRequests.length === previousRequests

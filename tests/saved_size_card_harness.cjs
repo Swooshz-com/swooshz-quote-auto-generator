@@ -61,6 +61,7 @@ const look = () => {
   return { card: (/Booth size from Known details: ([^<]+)</.exec(basisHtml) || [])[1] || "", decision: state.knownDetailsSize.decision, booth: state.boothDimensions.booth_size,
     carpet: [Number(lines.find((line) => line.id === "carpet").quantity), state.lineItems.find((row) => row.source_basis_line_id === "carpet")?.approved_quote_amount ?? null] };
 };
+const place = (id) => { const section = state.quoteBasisSections.find((entry) => entry.lines.some((line) => line.id === id)); return { section, index: section.lines.findIndex((line) => line.id === id) }; };
 const steps = {
   // A new quote with its analysis on Quote Basis.
   async analysed([id, draft]) {
@@ -92,10 +93,43 @@ const steps = {
     return { adopted: browserTabRecovery.adoptLegacyRecords(), restored: await restoreSessionState(), ...look() };
   },
   async decide(action) { const before = saves.length; await decideKnownDetailsSize(action); return { ...look(), saves: saves.slice(before) }; },
+  // What Quote Basis says of each line: ticked, open or left out, its quantity and its words; the first match offered; and why Confirm would refuse.
+  async lines() {
+    return { block: basisConfirmBlockReason(), findings: (state.analysisFindings || []).map((finding) => finding.text),
+      ...Object.fromEntries(state.quoteBasisSections.flatMap((section) => section.lines).filter((line) => line.id).map((line) => [line.id,
+        [normalizeBasisTag(line.tag) === "Exclude" ? "left out" : basisLineAllowsOutput(line) ? "ticked" : "open", Number(line.quantity), line.text, line.possible_pricing_matches?.[0]?.pricing_keyword || ""]])) };
+  },
+  // Staff press the tick or X of one line.
+  async tag([id, tag]) { const { section, index } = place(id); applyBasisTag(section.id, tag, index); return look(); },
+  // Staff type a quantity in the line's quantity box.
+  async type([id, text]) { const { section, index } = place(id); return applyBasisFreeQuantity(section.id, index, text); },
+  // Staff accept Re's change of the line: its words, its quantity or both.
+  async revise([id, change]) {
+    const { section, index } = place(id), sections = cloneQuoteBasisSections(state.quoteBasisSections);
+    sections.find((entry) => entry.id === section.id).lines[index] = { ...section.lines[index], ...change };
+    const revised = applyRevisedRow({ quoteBasisSections: sections, _origin: { quoteBasisSections: state.quoteBasisSections, selector: { sectionId: section.id, lineIndex: index } } });
+    Object.assign(state, { quoteBasisSections: revised.sections, quoteBasis: quoteBasisFromSections(revised.sections), lineItems: revised.lineItems, basisConfirmed: false });
+    return look();
+  },
+  // Staff choose one of the matches the line offers.
+  async choose([id, item]) { const { section, index } = place(id); applyPossiblePricingMatch(section.id, index, normalizePossiblePricingMatches(section.lines[index].possible_pricing_matches).findIndex((match) => match.pricing_keyword === item)); return look(); },
+  // Staff type a unit price for the line's row.
+  async price([id, price]) {
+    const reference = currentPricingReference();
+    state.lineItems = state.lineItems.map((row) => (row.source_basis_line_id !== id ? row
+      : normalizeLineItem({ ...row, unit_price_override: price, pricing_authority: buildPricingAuthority("manual", row, { reference, price }) })));
+    return state.lineItems.find((row) => row.source_basis_line_id === id).pricing_authority;
+  },
+  // What Download Excel sends.
+  async request() { return buildPayload(); },
   // Staff X the line on Quote Basis.
   async exclude(id) { state.quoteBasisSections = state.quoteBasisSections.map((section) => ({ ...section, lines: section.lines.map((line) => (line.id === id ? { ...line, tag: "Exclude" } : line)) })); return look(); },
   // Where Quote Basis shows each line.
   async groups() { return Object.fromEntries(state.quoteBasisSections.flatMap((section) => section.lines.map((line) => [line.id, basisPricingGroup(line, section)]))); },
+  // Staff tick every line, then Confirm, which gives the rows of the quotation: whether it went through, their quantity, whether they are for later, their price, and what is missing.
+  async tick() { for (const section of [...state.quoteBasisSections]) retagBasisSectionConfirmLines(section.id, "Include"); return look(); },
+  async confirm() { await confirmBasis(); return { confirmed: state.basisConfirmed, later: Object.fromEntries(state.outputRows.map((row) => [row.source_basis_line_id, [Number(row.quantity), Boolean(row.deferred_pricing)]])),
+    prices: Object.fromEntries(state.outputRows.map((row) => [row.source_basis_line_id, row.pricing_authority?.price ?? null])), errors: outputRowsValid().errors }; },
   async duplicate([id, copyId]) { return { copied: await duplicateDashboardQuote(id, { targetSessionId: copyId }) }; },
   // Staff choose the matches of a long quote: its lines no longer hold their price choices.
   async shorten() { state.quoteBasisSections = state.quoteBasisSections.map((section) => ({ ...section, lines: section.lines.map(({ possible_pricing_matches, ...line }) => line) })); return quoteBasisIsTooLong(state.quoteBasisSections); },

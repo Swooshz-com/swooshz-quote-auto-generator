@@ -306,6 +306,9 @@ ITEMS = {
     "area-sqm": ("36 sqm booth floor kit", "sqm"),
     "min-sqm": ("sqm carpet (min 36 sqm)", "sqm"),
 }
+# The items whose name gives a size, 36 sqm or 6m x 6m, that a booth going from 36 sqm to 72 or 93 passes, and the words their lines keep.
+NAMED_FOR_THE_OLD_BOOTH = {"area-nos": "36 sqm booth package", "area-sqm": "booth floor kit", "min-sqm": "sqm carpet (min 36 sqm)",
+                           "pair-nos": "6m x 6m booth canopy", "bracket-nos": "nos [ type A ] 6m x 6m booth scheme", "pair-sqm": "sqm 6m x 6m booth floor sheet"}
 MEASURES = (("nos", 2), ("lot", 1), ("sets", 1), ("sqm", 12), ("sqm", 36))
 # How the line starts, and where else it states a size.
 SHAPES = ("6m x 6m booth {name}", "6 x 6 stand {name}, white", "{name} for the booth footprint 6m x 6m", "[ {name} ] - 6m x 6m booth detail")
@@ -409,7 +412,11 @@ class AppliedSizeKeepsWhatTheServerReadsTest(unittest.TestCase):
                             # the line's quantity.
                             expected["text"] = re.sub(r"(?<![\d.])6m? x 6m?\b", size["project"]["booth_size"], expected["text"])
                             expected["text"] = re.sub(rf"(^|^system structure - ){size['area']:g} sqm ", r"\1", expected["text"])
-                    if line["quantity"] == 36:
+                    if line["pricing_keyword"] in NAMED_FOR_THE_OLD_BOOTH:
+                        # Staff choose its price again, whatever the line is counted in and however large it is (#385 row 38).
+                        expected.update(item=None, status="unmatched", price=None, variant="none", text=NAMED_FOR_THE_OLD_BOOTH[line["pricing_keyword"]])
+                        after["text"] = expected["text"] if expected["text"] in after["text"] else after["text"]
+                    elif line["quantity"] == 36:
                         # Words of a resized row follow its size, as before; its catalogue reference stays.
                         for value in (after, expected):
                             value["text"] = value["text"].partition("]")[0] if line["pricing_keyword"] else value["text"].replace(
@@ -431,15 +438,16 @@ class AppliedSizeKeepsWhatTheServerReadsTest(unittest.TestCase):
 
     def test_a_catalogue_name_stating_the_old_size_keeps_its_words(self):
         # #385 G2 L2: the AI echoes a catalogue name that states the booth's 6m x 6m; Apply resizes the line and keeps
-        # the name, so the shown line has no garbled detail. Its other words still follow the size.
+        # the name, so the shown line has no garbled detail. Its other words still follow the size. The item itself comes
+        # off, as the booth has passed the size its name gives (#385 row 38).
         self.add_items_to_the_catalogue()
         name = ITEMS["pair-sqm"][0]
-        texts = {name: f"[ {name} ]", f"- 36 sqm {name}": f"[ {name} ]",
-                 f"{name} for the booth footprint 6m x 6m": f"[ {name} ] - For the booth footprint 93 sqm"}
+        texts = {name: name, f"- 36 sqm {name}": f"- 93 sqm {name}",
+                 f"{name} for the booth footprint 6m x 6m": f"{name} for the booth footprint 93 sqm"}
         lines = [{"text": text, "quantity": 36, "unit": "sqm", "pricing_keyword": "pair-sqm"} for text in texts]
         [shown] = self.draft(lines, self.SIZES[0], applied=True)
         self.assertEqual([(line["text"], line["line"], line["item"]) for line in shown],
-                         [(text, (93.0, "sqm"), "pair-sqm") for text in texts.values()])
+                         [(text, (93.0, "sqm"), None) for text in texts.values()])
 
 
 if __name__ == "__main__":

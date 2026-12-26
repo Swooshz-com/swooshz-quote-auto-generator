@@ -242,17 +242,19 @@ try {
     const earlier = await openEarlierBuildTab(context);
     await earlierBuildSaves(earlier, earlierFiles(scope), earlierCopy(scope));
     await holdEarlierStore(earlier);
+    const versionBefore = (await serverQuote(page)).draft_version;
     const { page: adopting } = await openTab(context, { prepare: withoutServerCopy });
-    const out = result.saveWithoutContent = { opened: await view(adopting), versionBefore: (await serverQuote(adopting)).draft_version };
+    const out = result.saveWithoutContent = { opened: await view(adopting), versionBefore };
+    // A copy the earlier build kept does not say whether it was saved, so it is saved as it is opened (#209). That save
+    // goes without the files, and the page says so (#209 row 34); staff close the message and go on.
+    const message = adopting.locator("#excelGeneratingMessage");
+    await message.filter({ hasText: "Any files or logo you added, replaced or removed may not be saved yet" }).waitFor({ timeout: 15000 });
+    await adopting.locator("#excelGeneratingCloseButton").click();
     await stepTab(adopting, "customer");
     out.versionAfter = (await serverQuote(adopting)).draft_version;
     out.afterStepTab = await serverFiles(adopting);
     check("saveWithoutContentKeepsServerFiles", out.opened.filePayloads === 0 && !out.opened.logo
       && out.versionAfter !== out.versionBefore && allFiles(out.afterStepTab), out);
-    // That save went without the files, and the page says so (#209 row 34); staff close the message and go on.
-    const message = adopting.locator("#excelGeneratingMessage");
-    await message.filter({ hasText: "Any files or logo you added, replaced or removed may not be saved yet" }).waitFor({ timeout: 15000 });
-    await adopting.locator("#excelGeneratingCloseButton").click();
     // The store answers: the open page takes the files, and from then on its saves send them all again.
     await releaseEarlierStore(earlier);
     out.loaded = await adopting.waitForFunction(() => state.images.every((image) => referenceFileHasPayload(image)) && state.headerLogo?.data_url, null, { timeout: 15000 })

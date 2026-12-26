@@ -512,12 +512,12 @@ const context = vm.createContext({
     excelGeneratingModal: { classList: { add() {} } }, saveAsNewQuoteButton: { focus() {} },
     reopenQuoteButton: {}, excelGeneratingCloseButton: { focus() {} },
   },
-  genericFailureMessages: () => ["generic"],
+  genericFailureMessages: () => ["generic"], ownQuoteSaves: {},
   // Codes on messages have their own test (tests/test_error_codes.py); here a message is only its words.
   withErrorCode: (text) => text, withErrorCodes: (texts) => texts, errorCodeFrom: () => "INTERNAL_ERROR",
 });
 vm.runInContext([
-  constant("QUOTE_SAVE_CONFLICT_MESSAGE"), constant("QUOTE_SAVE_UNANSWERED_MESSAGE"), constant("QUOTE_SAVE_UNVERIFIED_MESSAGE"), constant("GENERATION_SUPERSEDED_MESSAGE"),
+  constant("QUOTE_SAVE_CONFLICT_MESSAGE"), constant("QUOTE_SAVE_UNANSWERED_MESSAGE"), constant("QUOTE_GONE_MESSAGE"), constant("QUOTE_SAVE_UNVERIFIED_MESSAGE"), constant("GENERATION_SUPERSEDED_MESSAGE"),
   block("function requireQuoteDraftReopen("), block("function quoteHeldCode("), block("function quoteHeldMessage("), block("function showQuoteNotSavedModal("),
   block("function generationFailureMessages("), block("class QuoteSaveConflict {"),
   "const quoteSaveConflict = new QuoteSaveConflict({ saveAsNewButton: elements.saveAsNewQuoteButton, reopenButton: elements.reopenQuoteButton });",

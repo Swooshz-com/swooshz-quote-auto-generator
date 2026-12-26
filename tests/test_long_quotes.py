@@ -487,13 +487,14 @@ PAGE_ROOM_SCRIPT = r"""
 const [cases, dialogs] = [JSON.parse(fs.readFileSync(0, "utf8")), []];
 let room = true;
 eval(withDependencies(["saveSessionState", "canonicalQuoteBasisSections"], ["QuoteBasisTooLarge", "state", "elements", "source", "quoteSaveConflict", "QuoteSaveConflict",
-  "commitActiveOutputEditor", "currentBrowserRecoveryScope", "browserTabRecovery", "tabRecordKey", "buildRecoverySnapshot", "sessionFileRecordsFromDraft",
+  "commitActiveOutputEditor", "currentBrowserRecoveryScope", "browserTabRecovery", "ownQuoteSaves", "tabRecordKey", "buildRecoverySnapshot", "sessionFileRecordsFromDraft",
   "acknowledgePricingReviewInDraft", "saveWorkspaceViewState", "persistSessionFiles", "window", "quoteDraftShouldPersistToDashboard"]));
 eval(withDependencies(["QUOTE_TOO_LONG_ANSWER", "quoteSessionDraftSynchronizationFailureMessage", "quoteSessionSaveFailureFrom", "quoteBasisIsTooLong"],
   ["QuoteBasisTooLarge", "state", "elements", "source", "quoteSaveConflict", "canonicalQuoteBasisSections", "showQuoteNotSavedModal"]));
 var QuoteBasisTooLarge = eval("(" + /\nclass QuoteBasisTooLarge [^\n]+/.exec(source)[0].trim() + ")");
 var QuoteSaveConflict = eval("(" + /\nclass QuoteSaveConflict \{[^]*?\n\}/.exec(source)[0].trim() + ")");
 var commitActiveOutputEditor = () => "idle", currentBrowserRecoveryScope = () => "synthetic", browserTabRecovery = { touch() {} }, tabRecordKey = (key) => key;
+var ownQuoteSaves = { copyWritten() {}, forget() {} };
 var buildRecoverySnapshot = () => ({}), sessionFileRecordsFromDraft = () => [], acknowledgePricingReviewInDraft = () => {}, saveWorkspaceViewState = () => {};
 var persistSessionFiles = async () => {}, showQuoteNotSavedModal = (message) => dialogs.at(-1).push(message);
 var window = { localStorage: { setItem() { if (!room) throw new Error("the browser is full"); } } };

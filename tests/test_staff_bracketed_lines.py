@@ -147,7 +147,7 @@ class StaffBracketedLinesTest(unittest.TestCase):
         lines = {"first": ("Hanging ring sign", 4, "nos"), "second": ("Hanging ring sign", 9, "nos")}
         drafted = self.draft(lines, ids=False)
         self.assertEqual([(line["text"], float(line["quantity"]), row["quantity"], self.offered(line, row)) for line, row in drafted.values()],
-                         [("Hanging ring sign", 4, 4, False), ("Hanging ring sign", 9, 9, False)])
+                         [("Hanging ring sign", 4, 4, True), ("Hanging ring sign", 9, 9, True)])
 
     def test_confirm_keeps_the_words_staff_gave_a_row_whose_item_left_the_price_list(self):
         # Only the draft gives such a row its line's words: after it, the row's words can be staff's own.
@@ -189,7 +189,8 @@ class StaffBracketedLinesTest(unittest.TestCase):
                                 "sale_unit_price": 80}), {"ring"})
         self.draft({"first": ("Hanging ring sign", 4, "nos"), "second": ("Hanging ring sign", 9, "nos")}, ids=False)
         analysed = json.loads(json.dumps(self.payload["line_items"]))
-        self.assertEqual(later(), set())
+        self.assertEqual(later(), {row["source_basis_line_id"] for row in analysed} - {"platform"})
+        self.assertEqual(len(later()), 2)
 
     def test_a_custom_line_whose_row_holds_only_the_name_keeps_its_price_later_offer(self):
         lines = {"sofa": ("[ Two seater sofa ] - grey", 4, "nos"), "ring": ("[ Hanging ring sign ] - Two sided", 5, "nos")}

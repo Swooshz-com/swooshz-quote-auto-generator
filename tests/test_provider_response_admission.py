@@ -458,6 +458,9 @@ class ProviderAdapterContractTest(unittest.TestCase):
         with mock.patch.object(s, "normalize_line_items", side_effect=AssertionError("PRICING_REACHED")), \
              self.assertRaises(s.AIModelOutputError):
             s.normalize_ai_draft(raw, payload, require_confidence=True)
+        # The line alone states the same size (#385 row 37).
+        with self.assertRaises(s.AIModelOutputError):
+            s.normalize_ai_draft({**raw, "line_items": []}, payload, require_confidence=True)
 
     def test_gateway_support_callers_reach_transport_and_refuse_truncation(self):
         # Retains each former support-adapter success/truncation control on its maintained protocol.

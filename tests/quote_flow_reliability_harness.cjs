@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
-const RECOVERY_ACK_STUB = "var recoveryAcknowledgedDraft = { sessionId: '', version: '', fingerprint: '' }; function rememberRecoveryAcknowledgedDraft() {}";
+// Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
+const RECOVERY_ACK_STUB = "var ownQuoteSaves = { page: 'page-1', send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null }; var recoveryAcknowledgedDraft = { sessionId: '', version: '', fingerprint: '' }; function rememberRecoveryAcknowledgedDraft() {} function setRecoveryAcknowledgedDraft() {} function recoveryDraftFingerprint() { return ''; }";
 const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -370,7 +371,7 @@ function fixture(names) {
 // Ordinary beforeunload is tentative: Chrome can stop before pagehide/commit.
 // Dispatch the real registered handlers, rather than injecting a terminal flag.
 function lifecycleFixture(names = []) {
-  const f = fixture(["showExcelGeneratingModal", "hideExcelGeneratingModal", "markPageUnloading", "handleBeforeUnload", ...names]);
+  const f = fixture(["showExcelGeneratingModal", "hideExcelGeneratingModal", "markPageUnloading", "leaveQuotePage", "handleBeforeUnload", ...names]);
   const { context: c, state, elements } = f;
   const handlers = new Map();
   state.isPageUnloading = false;
@@ -380,7 +381,9 @@ function lifecycleFixture(names = []) {
   c.pricingReferenceShouldWarnBeforeUnload = () => false;
   vm.runInContext(source.split(/\r?\n/).filter(line => /^  window\.addEventListener\("(?:beforeunload|pagehide)"/.test(line)).join("\n"), c);
   assert.equal(handlers.get("beforeunload"), c.handleBeforeUnload);
-  assert.equal(handlers.get("pagehide"), c.markPageUnloading);
+  assert.equal(handlers.get("pagehide"), c.leaveQuotePage);
+  // What leaving keeps and sends is covered by tests/test_leaving_the_page_browser.py.
+  c.keepOpenEntries = c.sendWaitingQuoteSave = () => {};
   f.beforeunload = () => handlers.get("beforeunload")({ preventDefault() { throw Error("Unexpected warning"); } });
   f.pagehide = () => handlers.get("pagehide")({ persisted: false });
   return f;
@@ -545,7 +548,7 @@ async function lifecycleCases() {
       state.quoteSessionLoadError = "";
       return c.stepNotSaved(saveFailure);
     }), false);
-    assert(elements.excelGeneratingMessage.textContent.startsWith("Quote could not be saved because the connection was interrupted."));
+    assert(elements.excelGeneratingMessage.textContent.startsWith("The connection was interrupted, so this page cannot tell whether your last change was saved."));
     assert(!state.isPreparingOutput && !elements.excelGeneratingModal.hidden);
     assert(elements.excelGeneratingSpinner.hidden && !elements.excelGeneratingActions.hidden);
   } else if (mode === "admission") {
