@@ -618,9 +618,11 @@ def nested_instancers():
 
 def undrawn():
     """A brush with its hair switched off for rendering, and far out of the booth a hair object without a strand and a
-    point cloud without a point."""
+    point cloud without a point. And, by part names, a mesh without a face and a line without thickness."""
     scene = floor_and_wall()
     strands(scene)
+    scene.collection.objects.link(bpy.data.objects.new("comp__162__gone", bpy.data.meshes.new("gone")))
+    scene.collection.objects.link(line("comp__163__thread", 1.0, 0.0, height=1.0))
     brush = bpy.data.objects["brush"]
     brush.name = "comp__73__brush"
     brush.modifiers["strands"].show_viewport = brush.modifiers["strands"].show_render = False

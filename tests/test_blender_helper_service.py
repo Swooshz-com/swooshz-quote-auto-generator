@@ -948,15 +948,17 @@ class DrawnTests(unittest.TestCase):
     def test_a_thing_without_a_face_is_out_unless_something_belongs_to_it(self):
         # Its modifiers leave nothing of it when it renders: the app would list a part that no picture shows.
         gone, rail, table, brush = (FileObject(name) for name in ("gone", "rail", "table", "brush"))
+        thread, sign = FileObject("thread", type="CURVE"), FileObject("sign", type="FONT")  # Blender lists no mesh for a thread
         for thing in (gone, rail, table, brush):
             thing.loop_triangles = []
         strands = types.SimpleNamespace(type="HAIR", render_type="PATH", display_percentage=100)
         brush.modifiers = [types.SimpleNamespace(type="PARTICLE_SYSTEM", show_render=True,
                                                  particle_system=types.SimpleNamespace(settings=strands))]
         drawn = self.drawn((gone, 0), (rail, 0), (FileObject("knob"), 1, rail, (0,)), (table, 0),
-                           (FileObject("cup", table), 2), (brush, 3), (FileObject("marker", type="EMPTY"), 4))
+                           (FileObject("cup", table), 2), (brush, 3), (FileObject("marker", type="EMPTY"), 4),
+                           (thread, 5), (sign, 6), (worked_out(sign), 6, sign, (0,)))
         self.assertEqual(self.tree(drawn), [("brush", None), ("marker", None), ("rail", None), ("knob", "rail"),
-                                            ("table", None), ("cup", "table")])
+                                            ("sign", None), ("table", None), ("cup", "table")])
         drawn = self.drawn((rail, 0), *((FileObject("knob"), index, rail, (index,)) for index in range(3)))
         drawn.cut(3)  # copies too many: they still count in the rail's size, so it keeps its name
         self.assertEqual(self.tree(drawn), [("rail", None)])

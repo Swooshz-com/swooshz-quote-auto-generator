@@ -56,6 +56,7 @@ MAX_PROPERTIES = 16
 TEXT_LIMIT = 120
 # What Blender draws where it lists it. A curve, surface, text or metaball is drawn as a mesh it lists apart.
 DRAWN_AS_LISTED = {"MESH", "CURVES", "POINTCLOUD", "VOLUME"}
+SHAPES = DRAWN_AS_LISTED | {"CURVE", "FONT", "SURFACE"}  # not a metaball: one shows as part of another
 NO_NUMBER = 2**31 - 1  # fills up a copy's number (object_dupli.cc)
 # What the app reads of a .glb: its nodes and the bytes of its scene description (webapp/model_intake.py, LIMITS). A
 # crowd of copies (grass over a floor) is cut to fit; the scene's own objects never are.
@@ -263,7 +264,7 @@ class Node:
         self.mesh, self.places = None, ()  # what it draws, as a mesh of our own, and where (standing)
         self.above, self.below = None, []  # what it hangs from in the .glb, and what hangs from it
         self.holds = False  # whether Blender lists copies that it places
-        self.bare = False  # whether it is listed as a shape without a face or point, so no picture shows it
+        self.drawn = False  # whether a picture shows a shape of its own
         self.out = thing.type in {"CAMERA", "LIGHT"}  # not in the .glb, not by name either
         self.cut = placer is not None and placer.cut  # out as well: a copy too many, or part of one
 
@@ -353,16 +354,16 @@ class Drawn:
                 continue  # it and what it places render only as its parent's copies; the viewport alone shows them here
             number = tuple(n for n in instance.persistent_id if n != NO_NUMBER) if instance.is_instance else ()
             node = self._listed(drawn, owner, number, instance)
-            strands = instance.show_particles and draws_unlisted(drawn)
-            self.missing = self.missing or strands
+            if instance.show_particles and draws_unlisted(drawn):
+                self.missing = node.drawn = True
             if not instance.show_self or obj.type not in DRAWN_AS_LISTED:
                 continue
             shape = shape_key(obj)
             if shape not in corners:
                 corners[shape] = drawn_corners(obj)
             if not corners[shape]:
-                node.bare = not strands
                 continue
+            node.drawn = True
             place = instance.matrix_world.copy()
             placed = [place @ corner for corner in corners[shape]]
             box = (tuple(min(c[i] for c in placed) for i in range(3)),
@@ -456,7 +457,8 @@ class Drawn:
                 placer = placer.placer
             node.hang_from(node.closest_parent(beside) or placer)
         # What has no shape and holds nothing: the app would list it as a part, and no picture shows one.
-        idle = {node for node in self.nodes if node.bare and not node.mesh and not node.holds and not node.below}
+        idle = {node for node in self.nodes
+                if node.thing.type in SHAPES and not node.drawn and not node.holds and not node.below}
         self.nodes = [node for node in self.nodes if node not in idle]
         for node in self.nodes:
             node.below = sorted((other for other in node.below if other not in idle), key=Node.order)
