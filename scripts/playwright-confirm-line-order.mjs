@@ -21,8 +21,8 @@ const lines = [
 ];
 const AS_SHOWN = {
   Matched: ["carpet", "rail", "spotlight", PM, WASTE],
-  Review: ["finish", "door"],
-  Unmatched: ["edging"],
+  Review: ["finish"],
+  Unmatched: ["edging", "door"],
 };
 const TOP_TO_BOTTOM = Object.values(AS_SHOWN).flat();
 const draft = { raw: {
@@ -133,7 +133,7 @@ try {
   await idle(page);
   await checkAllUndecided(page, "after Re-Analyse");
   for (const id of ["spotlight", "carpet", "finish"]) await decide(page, id);
-  await walk(page, ["rail", PM, WASTE, "door", "edging"], "after Re-Analyse");
+  await walk(page, ["rail", PM, WASTE, "edging", "door"], "after Re-Analyse");
   await run.tag(page, WASTE, "Exclude");
   await confirmToOutput(page);
 

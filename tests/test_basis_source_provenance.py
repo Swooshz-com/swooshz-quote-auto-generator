@@ -303,7 +303,8 @@ class ProviderSourceSelectionTest(unittest.TestCase):
         self.assertEqual(result["saveReopen"], "PASS")
         self.assertEqual(result["xlsx"]["status"], "PASS")
         self.assertEqual(result["sourceProvenance"]["missingIdsRecovered"], ["u1-provenance", "u1-second-provenance"])
-        self.assertTrue(result["sourceProvenance"]["unmeasuredOutputUnpriced"])
+        self.assertTrue(result["sourceProvenance"]["unmeasuredPickedPriced"])
+        self.assertTrue(result["sourceProvenance"]["unmeasuredTickedUnpriced"])
         for row_id in ("u1-provenance", "u1-second-provenance"):
             self.assertIn({"source_basis_line_id": row_id, "status": "selected"}, result["selectionOutcomes"])
 
