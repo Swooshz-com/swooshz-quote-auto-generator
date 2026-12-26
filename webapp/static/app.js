@@ -1968,6 +1968,28 @@ function showAiBlockedBanner(message = "Complete the required details, then retr
   renderMessages([withErrorCode(`${AI_ANALYSIS_BLOCKED_TITLE} ${detail}`, code || blockedStepCode(detail))], "error", { source: "analysis" });
 }
 
+// The save before an analysis did not go through, so nothing was analysed or charged. A quote changed elsewhere, or one too
+// long to save, is the "Quote not saved" dialog, not an analysis failure.
+function showDraftNotSaved(failure) {
+  if (quoteSaveConflict.report()) clearAiFailureBanner();
+  else if (failure?.quote_too_long) {
+    clearAiFailureBanner();
+    showQuoteNotSavedModal(`The AI was not asked, so nothing was analysed. ${quoteSessionDraftSynchronizationFailureMessage(failure)}`);
+  } else showAiFailureBanner(quoteSessionDraftSynchronizationFailureMessage(failure));
+}
+
+// What staff read when an analysis is refused or fails: the same at its start, at its end and after a refresh in between
+// (#250). An answer with a support reference, for a start sent before or to a page that is out of date is an error of the
+// analysis; any other refusal says what the analysis still needs.
+function showDraftRefused(data = {}) {
+  const answer = data.result || data;
+  const blocked = data.status === "blocked" && !errorReferenceFrom(answer)
+    && !["IDEMPOTENCY_CONFLICT", "CSRF_INVALID"].includes(errorCodeFrom(data));
+  showQuoteBeforeAnalysis(blocked ? "details_review" : "ready_to_analyze");
+  if (blocked) showAiBlockedBanner(blockedAnalysisReason(data, data.errors || answer.errors || ["Draft failed."]), errorCodeFrom(data, "INVALID_REQUEST"));
+  else showAiFailureBanner(analysisJobFailureMessage(answer));
+}
+
 // Why a step was refused, in the step message popup on whichever step staff are, on every press (#250). `reasonNow`
 // gives the reason as it is now and "" once it is gone, so the message follows its cause and closes with it.
 class BlockedStepMessage {
@@ -3270,17 +3292,6 @@ function normalizedDraftPricingReferenceBasis(value = null) {
   });
 }
 
-function applyDraftPricingReferenceReview(result = null) {
-  const review = normalizeQuoteCommercialReview(result?.quoteCommercialReview);
-  if (!review) return false;
-  setQuoteCommercialReview(
-    review.reason_code,
-    review.blocked_identity.id,
-    review.blocked_identity.source,
-  );
-  return true;
-}
-
 // The server refused this quote because its pricing reference changed since the quote took it. A quote that holds no price
 // from the old one (its caller knows) goes on with the reference as it is now, read again here (#209). The exchange rate was
 // set for the old currency, so a reference in another currency stays a review, as does every other reason. A tax staff
@@ -3855,10 +3866,11 @@ async function adoptServerQuoteCommercialReview(data = {}, options = {}) {
   renderQuoteCommercialReviewState();
   syncControlStates();
   saveSessionState();
-  if (options.persistSession !== false && quoteSessionDraftStateCanSave()) {
+  // What staff changed is saved with the review; the review alone is no change of theirs. During Confirm the quote is held as
+  // it was sent, so nothing is saved until it is put back (#250).
+  if (options.persistSession !== false && !state.isPreparingOutput && quoteSessionDraftStateCanSave()) {
     try {
-      // The server refused what staff asked for: its review is kept with the quote.
-      await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length), withPricingReview: true });
+      await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
     } catch {
       // The local snapshot has already been persisted; keep the server rejection fail-closed.
     }
@@ -12656,11 +12668,15 @@ function waitForUiPaint() {
 }
 
 const PRICE_CHANGED_REASON = "The pricing reference changed. On the Quote Basis step, press Confirm Quotation Basis to bring in its new prices.";
+const OLDER_OUTPUT_REASON = "Quote Basis changed since this Output was made. On the Quote Basis step, press Confirm Quotation Basis.";
+const QUESTIONS_FIRST_REASON = "On the Quote Basis step, answer all clarification questions, then press Generate final Quote Basis.";
 
 // Whether a row here has no price only because its pricing reference changed: Confirm brings in the new one (#250). A
-// quote opened again since then no longer holds the old price, only that its last confirmed row had one.
+// quote opened again since then no longer holds the old price, only that its last confirmed row had one. On an older
+// Output (outputIsOlder) no row is final before Confirm, whether its reference changed or not.
 function pricesWaitForConfirm() {
   if (state.quoteViewOnly || quoteCommercialReviewRequired()) return false;
+  if (outputIsOlder()) return true;
   const confirmed = new Map((state.originalOutputRows || []).map((row) => [row.source_basis_line_id, row]));
   const chosenAgain = state.quoteCommercialSnapshot?.origin === "explicit_reselection";
   // A typed price that no longer counts is staff's to give again: Confirm brings in none for its row (#209).
@@ -12674,7 +12690,12 @@ function pricesWaitForConfirm() {
 // Hover text saying why Download Excel or View PDF is greyed out; "" when nothing blocks it.
 function downloadButtonBlockReason(validation, fileReady) {
   if (state.activeSidePanel !== "output") return "";
-  if (!validation.valid) return pricesWaitForConfirm() ? PRICE_CHANGED_REASON : "Price every row first.";
+  if (!validation.valid) {
+    if (!pricesWaitForConfirm()) return "Price every row first.";
+    // An analysis that only asked left no lines for Confirm to take, also once its questions are answered.
+    if ((state.blockingClarificationQuestions || []).length) return QUESTIONS_FIRST_REASON;
+    return outputIsOlder() ? OLDER_OUTPUT_REASON : PRICE_CHANGED_REASON;
+  }
   if (quoteCommercialReviewRequired()) return COMMERCIAL_DETAILS_REASON;
   if (state.isGenerating || state.isPreparingOutput) return "Preparing the quote...";
   // Opened to read: only a file that is already there can be downloaded, nothing is generated.
@@ -14746,6 +14767,10 @@ function unresolvedConfirmLines(sections = state.quoteBasisSections) {
       .map((line) => `${section.title}: ${line.text}`));
 }
 
+function hasOpenClarificationQuestion() {
+  return (state.blockingClarificationQuestions || []).some((question) => question.status !== "answered" && !String(question.answer || "").trim());
+}
+
 function basisConfirmBlockReason(sections = state.quoteBasisSections) {
   if (quoteCommercialReviewRequired()) return quoteCommercialReviewText();
   if (quoteOutputProgressForNavigation()) {
@@ -14754,7 +14779,7 @@ function basisConfirmBlockReason(sections = state.quoteBasisSections) {
     const hasLines = normalizeQuoteBasisSections(sections.length ? sections : state.quoteBasis).length > 0;
     return hasLines && unresolvedConfirmLines(sections).length ? UNRESOLVED_BASIS_LINES_MESSAGE : "";
   }
-  if ((state.blockingClarificationQuestions || []).some((question) => question.status !== "answered" && !String(question.answer || "").trim())) {
+  if (hasOpenClarificationQuestion()) {
     return "Answer all clarification questions before confirming quotation basis.";
   }
   if (unresolvedConfirmLines(sections).length) return UNRESOLVED_BASIS_LINES_MESSAGE;
@@ -19273,11 +19298,10 @@ function confirmServerLoadedQuoteSessionDraft(sessionId) {
 }
 
 // Nothing is left to send. A file list held back (DraftFileContents) is not confirmed, but it cannot be sent now, so
-// the same draft is saved once; when it can be sent again it is still owed. What a pricing review removed is
-// sent alone only when the server refused what staff asked for (withPricingReview).
-function quoteSessionDraftIsConfirmed(sessionId, draftKey, draftFiles, { withPricingReview = false } = {}) {
+// the same draft is saved once; when it can be sent again it is still owed. What a pricing review removed is no change.
+function quoteSessionDraftIsConfirmed(sessionId, draftKey, draftFiles) {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
-  if (!withPricingReview && safeSessionId && safeSessionId === safeQuoteSessionId(state.quoteSessionId || "")
+  if (safeSessionId && safeSessionId === safeQuoteSessionId(state.quoteSessionId || "")
     && onlyPricingReviewChangedDraft(draftKey) && !draftFileContents.listIsOwed()) return true;
   return Boolean(
     safeSessionId
@@ -19568,7 +19592,7 @@ async function saveQuoteSessionDraftState(options = {}) {
     if (listIncomplete || (priorSave && !options.draftState && !Array.isArray(options.draftFiles))) {
       draftFiles = copyFileRecords(sessionFileRecordsFromDraft());
     }
-    if (!(options.withOwedList && draftFileContents.listIsOwed()) && quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles, options)) {
+    if (!(options.withOwedList && draftFileContents.listIsOwed()) && quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
       return { session_id: currentSessionId };
     }
     const send = () => saveCurrentQuoteSession({
@@ -22569,12 +22593,7 @@ async function handleDraftBasis(options = {}) {
     state.isAnalysisRunning = false;
     clearActiveJob();
     showQuoteBeforeAnalysis("ready_to_analyze");
-    // Nothing was analysed or charged; a quote changed elsewhere is the "Quote not saved" dialog, not an analysis failure.
-    if (quoteSaveConflict.report()) clearAiFailureBanner();
-    else if (saveFailure.failure?.quote_too_long) {
-      clearAiFailureBanner();
-      showQuoteNotSavedModal(`The AI was not asked, so nothing was analysed. ${quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)}`);
-    } else showAiFailureBanner(quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure));
+    showDraftNotSaved(saveFailure.failure);
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_reference_save_failed" });
     syncControlStates();
     return;
@@ -22595,17 +22614,9 @@ async function handleDraftBasis(options = {}) {
   if (startedRunId) transitionGenerationContext(synchronizedSessionId, startedRunId);
   if (!started.ok) {
     if (started.data?.page_unloading || started.aborted) return;
-    applyDraftPricingReferenceReview(started.data);
     state.isAnalysisRunning = false;
     clearActiveJob();
-    const errors = started.data.errors || ["Draft failed."];
-    const wasBlocked = started.data.status === "blocked";
-    showQuoteBeforeAnalysis(wasBlocked ? "details_review" : "ready_to_analyze");
-    if (wasBlocked) {
-      showAiBlockedBanner(blockedAnalysisReason(started.data, errors), errorCodeFrom(started.data, "INVALID_REQUEST"));
-    } else {
-      showAiFailureBanner(genericFailureMessage(started.data, "ANALYSIS_FAILED"));
-    }
+    showDraftRefused(started.data);
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_start_failed" });
     syncControlStates();
     return;
@@ -22682,19 +22693,7 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
   transitionGenerationContext(state.quoteSessionId, finishedRunId);
 
   if (!polled.ok || ["blocked", "failed"].includes(polled.data.status)) {
-    applyDraftPricingReferenceReview(polled.data.result || polled.data);
-    const errors = polled.data.errors || polled.data.result?.errors || ["Draft failed."];
-    const wasBlocked = polled.data.status === "blocked";
-    // An analysis that found nothing quotable asks for booth renders, as an error in the popup (#250).
-    const noQuoteBasis = (polled.data.result || polled.data).reason_code === "no_quote_basis";
-    // A refusal with a support reference is an analysis error; one without says what the analysis still needs.
-    const analysisError = noQuoteBasis || Boolean(errorReferenceFrom(polled.data.result || polled.data));
-    showQuoteBeforeAnalysis(wasBlocked && !analysisError ? "details_review" : "ready_to_analyze");
-    if (wasBlocked && !analysisError) {
-      showAiBlockedBanner(blockedAnalysisReason(polled.data, errors), errorCodeFrom(polled.data, "INVALID_REQUEST"));
-    } else {
-      showAiFailureBanner(analysisJobFailureMessage(polled.data.result || polled.data));
-    }
+    showDraftRefused(polled.data);
     finish("draft_poll_failed");
     return;
   }
@@ -23128,7 +23127,8 @@ async function confirmBasis(options = {}) {
   }
   const confirmBlockReason = basisConfirmBlockReason();
   if (confirmBlockReason) {
-    setWorkflowStage("basis_review");
+    // A Confirm taken up again after a refresh can meet the pricing review here: a finished quote stays finished (#250).
+    if (!state.basisConfirmed) setWorkflowStage("basis_review");
     showBlockedBasisAction(() => basisConfirmBlockReason());
     syncControlStates();
     if (restoredOperation) clearActiveJob();
@@ -23142,6 +23142,7 @@ async function confirmBasis(options = {}) {
     if (restoredOperation) clearActiveJob();
     return;
   }
+  const { heldOutput: heldBefore } = state;
   HeldOutput.hold();
   if (HeldOutput.everyRowDeleted()) {
     setWorkflowStage("basis_review");
@@ -23191,9 +23192,10 @@ async function confirmBasis(options = {}) {
       if (refreshed.data?.page_unloading) {
         return;
       }
+      // Every change of Quote Basis ends basisConfirmed, so a quote that still has it is left as it was before this press (#250).
+      if (state.basisConfirmed) Object.assign(state, { lineItems, pricingIssues, heldOutput: heldBefore });
+      else setWorkflowStage("basis_review");
       clearActiveJob();
-      state.basisConfirmed = false;
-      setWorkflowStage("basis_review");
       setResultStatus("Failed", "is-bad");
       const refused = refreshed.data?.selections;
       const review = serverQuoteCommercialReviewFromResponse(refreshed.data);
@@ -23591,7 +23593,8 @@ function generationFailureMessages(data, submittedVersion, blocked = false) {
   }
   const review = blocked ? serverQuoteCommercialReviewFromResponse(data) : null;
   if (review) return [failureMessage(quoteCommercialReviewText(review), data, "PRICING_REFERENCE_UNAVAILABLE")];
-  return blocked ? withErrorCodes(data?.errors || ["Generation blocked."], errorCodeFrom(data, "INVALID_REQUEST"))
+  // The server's words for a page that is out of date are not for staff.
+  return blocked && errorCodeFrom(data) !== "CSRF_INVALID" ? withErrorCodes(data?.errors || ["Generation blocked."], errorCodeFrom(data, "INVALID_REQUEST"))
     : genericFailureMessages(data, "EXPORT_FAILED");
 }
 
@@ -23738,10 +23741,10 @@ async function resumeSavedJob() {
       }
       state.isAnalysisRunning = false;
       clearActiveJob();
-      showQuoteBeforeAnalysis("ready_to_analyze");
-      showAiFailureBanner(restarted.data.quote_session_save_failure
-        ? quoteSessionDraftSynchronizationFailureMessage(restarted.data.quote_session_save_failure)
-        : analysisJobFailureMessage(restarted.data));
+      if (restarted.data.quote_session_save_failure) {
+        showQuoteBeforeAnalysis("ready_to_analyze");
+        showDraftNotSaved(restarted.data.quote_session_save_failure);
+      } else showDraftRefused(restarted.data);
       restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_start_failed" });
       syncControlStates();
       return;
@@ -23777,9 +23780,9 @@ async function resumeSavedJob() {
       hideExcelGeneratingModal();
       setWorkflowStage("completed");
       setResultStatus(restarted.data.status || "Failed", "is-bad");
-      showExportFailure(restarted.data.quote_session_save_failure
-        ? [quoteSessionDraftSynchronizationFailureMessage(restarted.data.quote_session_save_failure)]
-        : generationFailureMessages(restarted.data, submittedVersion));
+      const notSaved = restarted.data.quote_session_save_failure;
+      if (!notSaved) showExportFailure(generationFailureMessages(restarted.data, submittedVersion, restarted.data.status === "blocked"));
+      else if (!quoteSaveConflict.report()) showExportFailure([quoteSessionDraftSynchronizationFailureMessage(notSaved)]);
       syncControlStates();
       return;
     }
@@ -24064,7 +24067,7 @@ function sidePanelBlockReason(panelName) {
     const missing = missingDetailFields();
     if (missing.length) return `Complete Customer and Quote Company details before opening Output: ${missing.join(", ")}.`;
     if (!hasSubmittedQuoteBasis()) return "Click Start Analysis from Quote Company before opening Output.";
-    if ((state.blockingClarificationQuestions || []).some((question) => question.status !== "answered" && !String(question.answer || "").trim())) return "Answer all clarification questions before opening Output.";
+    if (hasOpenClarificationQuestion()) return "Answer all clarification questions before opening Output.";
     const confirmBlockReason = basisConfirmBlockReason();
     if (confirmBlockReason) return confirmBlockReason;
     if (!hasCompletedQuoteBasis()) return "Confirm Quotation Basis before opening Output.";
