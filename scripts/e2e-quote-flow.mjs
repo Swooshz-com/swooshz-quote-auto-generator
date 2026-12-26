@@ -262,9 +262,10 @@ const scenarios = {
         "Matched:synthetic-graphics": { banner: ["Include", "3.33 sqm"] },
         "Matched:synthetic-lighting-and-av": { spotlight: ["Include", "5 nos."] },
         "Matched:synthetic-rentals": { chair: ["Exclude", "4 nos."] },
-        // Only a line with nothing near it in the reference can be priced later; the others wait for a typed price.
-        "Review:synthetic-structures": { sign: ["AI Proposal", "1 nos."], door: ["Exclude", "1 nos."] },
-        "Unmatched:synthetic-structures": { counter: ["AI Proposal", "2 nos."], flagpole: ["AI Proposal", "1 nos."] },
+        // Any line that shows no match to pick can be priced later (INT-SQAG-202612250015). So can the sign and the door: the
+        // items they resemble are sold by the metre, so the page never offered those for 1 nos.
+        "Unmatched:synthetic-structures": { counter: ["AI Proposal", "2 nos."], flagpole: ["AI Proposal", "1 nos."], sign: ["AI Proposal", "1 nos."],
+          door: ["Exclude", "1 nos."] },
         ...SERVICES("Included"),
       }, "Quote Basis does not show the decided lines");
       await flow.confirmPricing();
