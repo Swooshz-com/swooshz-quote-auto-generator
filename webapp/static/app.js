@@ -24771,8 +24771,8 @@ const viewOnlyQuoteGuard = new ViewOnlyQuoteGuard(elements.quoteFlowPanel, () =>
 
 // Reset Draft asks first on every step (owner, INT-SQAG-202611270008). Cancel, Escape or a click beside the
 // dialog leave the step as it is; Reset Draft in the dialog clears the step exactly as the button did before.
-// Logout asks in the same dialog with its own words (owner, INT-SQAG-202612230006). Back to Dashboard on a deleted quote
-// uses it too; that approval does not cover it, and the owner's answer on it is still to come (#209).
+// Logout asks in the same dialog with its own words (owner, INT-SQAG-202612230006). So does Back to Dashboard on a
+// deleted quote, before its unsaved changes are lost (owner, INT-SQAG-202612260004).
 class ResetDraftConfirm {
   static RESETS = {
     images: resetImagesDraft,
