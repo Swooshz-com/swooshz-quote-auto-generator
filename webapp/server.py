@@ -671,6 +671,11 @@ POST_RATE_LIMITS = {
     # A signed-in read of the staff release notes; the page asks once per load.
     "/api/whats-new": 60,
 }
+# Quote saves, which the page also sends by itself: people behind one office address each have their own count (#209).
+# Every other route counts the address alone.
+RATE_LIMITED_PER_PERSON = frozenset({
+    "/api/quote-sessions", "/api/quote-sessions/pricing-selections", "/api/quote-sessions/line-decisions",
+})
 MAX_RATE_LIMIT_OVERFLOW_BUCKETS = len(POST_RATE_LIMITS)
 RATE_LIMIT_BUCKETS: dict[tuple[str, str], list[float]] = {}
 # Once normal client cardinality is saturated, new identities share one
@@ -42370,6 +42375,20 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         self.send_json({"status": "blocked", "errors": ["Request host is not allowed for this local runner."]}, status=403)
         return True
 
+    def rate_limit_client_id(self, path: str) -> str:
+        """Whose count a request goes on: its address, and for a quote save also the person signed in.
+
+        The person comes from the server's own record of the sign-in, so neither a new sign-in, another cookie nor
+        anything the request says starts a new count.
+        """
+        address = effective_rate_limit_client_id(
+            self.client_address[0] if self.client_address else "unknown", single_forwarded_for_header_value(self.headers),
+        )
+        if rate_limit_path_key(path) not in RATE_LIMITED_PER_PERSON:
+            return address
+        person = platform_user_id_from_auth_session(self.current_auth_session())
+        return f"{address} {person}" if person else address
+
     def block_unsafe_post(self, path: str) -> bool:
         host_header = self.headers.get("Host", "")
         if not is_same_origin_request(self.headers.get("Origin", ""), host_header):
@@ -42387,14 +42406,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             write_local_log("security_event", {"reason": "invalid_csrf", "path": path, "status": 403})
             self.send_json({"status": "blocked", "errors": ["Missing or invalid local session token."], "error_code": "CSRF_INVALID"}, status=403)
             return True
-        client_id = self.client_address[0] if self.client_address else "unknown"
-        if is_rate_limited(
-            effective_rate_limit_client_id(
-                client_id,
-                single_forwarded_for_header_value(self.headers),
-            ),
-            path,
-        ):
+        if is_rate_limited(self.rate_limit_client_id(path), path):
             write_local_log(
                 "abuse_signal",
                 {
