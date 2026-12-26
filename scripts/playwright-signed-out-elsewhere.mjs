@@ -203,7 +203,7 @@ async function samePerson() {
     return { ok: !cleared.length && after.some((key) => key.startsWith("swooshz_quote_session")), detail: { cleared, after } };
   }, { expectedStarts: 0 });
 
-  // So are an analysis whose answer only this window takes, and a size still open in its box, which is said at the next sign-in.
+  // So is an analysis whose answer only this window takes.
   await testCase("aRunningAnalysisIsStillKept", async (page) => {
     await page.route("**/api/jobs/job-*", (route) => json(200, { status: "running" })(route));
     await cases.start(page);
@@ -215,9 +215,11 @@ async function samePerson() {
     const after = await left(logout);
     return { ok: !cleared.length && after.some((key) => key.startsWith("swooshz_quote_session")), detail: { cleared, after } };
   });
-  // So is a question the AI asked back to a Re message: it is there again at the next sign-in.
-  await testCase("aQuestionOfTheAiIsStillKept", async (page) => {
-    await cases.quoteReady(page);
+  // Two windows on one quote: the AI's question back in one is there again at the next sign-in, and so is what is still open
+  // in a box in the other, which is said then.
+  await testCase("aQuestionOfTheAiAndASizeStillOpenAreStillKept", async (page) => {
+    const { id, other: typing } = await twoWindows(page);
+    await run.openPanel(page, "basis");
     await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ question: "Which synthetic red?" }));
     await page.locator("#basisReviewSurface .basis-line-tool").first().click();
     await page.locator("#basisChatPrompt").fill("should be red");
@@ -225,30 +227,28 @@ async function samePerson() {
     const asked = () => state.basisChat.completionNotice?.kind === "clarification";
     await page.waitForFunction(asked, null, { timeout: 60000 });
     await settled(page);
+    await run.openDashboardQuote(typing, id);
+    await run.openPanel(typing, "basis");
+    await settled(typing);
+    const [askedTab, typingTab] = [await page.evaluate(() => browserTabRecovery.id), await typing.evaluate(() => browserTabRecovery.id)];
     const logout = new LogoutPage(await LogoutPage.otherWindow(run, page));
     await signOutIn(logout.page, logout);
     const cleared = await left(logout);
+    const copies = async () => (await left(logout)).filter((key) => key.startsWith("swooshz_quote_session"));
     await leave.hidden(page);
+    const ofQuestion = await copies();
+    await typing.locator("#basisReviewSurface [data-basis-quantity-edit]").first().click();
+    await typing.locator("#basisReviewSurface .basis-quantity-input").first().fill("none");
+    await leave.closed(typing);
+    const ofBoth = await copies();
     await page.reload();
     await signInAt(page);
     await settled(page);
     const after = await page.evaluate(() => ({ view: state.activeAppView, text: elements.basisChatMessages.innerText }));
-    return { ok: !cleared.length && after.view === "quote" && await page.evaluate(asked) && after.text.includes("Which synthetic red?"), detail: { cleared, after } };
+    const kept = ofQuestion.some((key) => key.endsWith(askedTab)) && ofBoth.some((key) => key.endsWith(typingTab));
+    return { ok: !cleared.length && kept && after.view === "quote" && await page.evaluate(asked) && after.text.includes("Which synthetic red?"),
+      detail: { cleared, askedTab, typingTab, ofQuestion, ofBoth, after } };
   }, { expectedStarts: 2, expectedCalls: 1 });
-  await testCase("aSizeStillOpenIsStillKept", async (page) => {
-    const { id, other: typing } = await twoWindows(page);
-    await run.openDashboardQuote(typing, id);
-    await run.openPanel(typing, "basis");
-    await settled(typing);
-    const logout = new LogoutPage(page);
-    await signOutIn(page, logout);
-    const cleared = await left(logout);
-    await typing.locator("#basisReviewSurface [data-basis-quantity-edit]").first().click();
-    await typing.locator("#basisReviewSurface .basis-quantity-input").first().fill("none");
-    await leave.closed(typing);
-    const after = await left(logout);
-    return { ok: !cleared.length && after.some((key) => key.startsWith("swooshz_quote_session")), detail: { cleared, after } };
-  });
 
   await testCase("anAnalysisSignedOutHalfWayFinishes", async (page) => {
     const { release, id, other } = await analysisAndWindow(page);
