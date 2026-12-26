@@ -58,6 +58,7 @@ API_ERROR_STATUS = MappingProxyType({code.name: code.status for code in ERROR_CO
 # Reasons the server sets itself (a storage reason, a refusal category, a result's reason), by the code staff see.
 REASON_CODES = MappingProxyType({
     "images_missing": "DESIGN_REQUIRED",
+    "stored_files_missing": "DESIGN_REQUIRED",
     "no_quote_basis": "DESIGN_REQUIRED",
     "image_limit": "UPLOAD_LIMIT_EXCEEDED",
     "quote_details_missing": "NEEDS_INPUT",
