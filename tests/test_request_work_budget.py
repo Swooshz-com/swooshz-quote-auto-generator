@@ -252,9 +252,13 @@ class RouteBudget:
         "view pdf": (200, 1, 3, 14, 1, 1),
         "download with a wrong publication binding": (404, 1, 2, 1, 0, 0),
         "save draft": (200, 2, 3, 16, 2, 1),
-        "confirm on a stale draft version": (409, 1, 2, 5, 0, 0),
-        "normalize line items": (200, 1, 2, 20, 0, 0),
-        "start Excel and PDF job": (202, 1, 3, 33, 2, 1),
+        "confirm on a stale draft version": (409, 1, 2, 2, 0, 0),
+        # The price list is read once for a whole step (#429): once for a price check (20 statements before), and for a
+        # start once before its run record and once after (33 before).
+        "normalize line items": (200, 1, 2, 2, 0, 0),
+        "start Excel and PDF job": (202, 1, 3, 29, 2, 1),
+        # Once for its checks and once under the quote's lock, the copy that decides; the save reads the live one (36 before).
+        "pick a price": (200, 2, 2, 11, 1, 1),
         # 114 statements, was 113: since #435 the worker reads the pricing ledger record of any named
         # quote before a file is built, so a quote the user may not edit is refused first.
         # 116 statements and 60 ends, was 114 and 58 before #167 S7a: every quote uses a template, so the
@@ -267,7 +271,8 @@ class RouteBudget:
         # in one new transaction (draft version check, admission upsert and read back), and staging and promotion
         # read the admission inside the transactions they already run. One statement and one end more since #445 row 25:
         # the request's rows are kept once it has passed every check, not with the run's first record.
-        "job worker, both stages": (None, 3, 5, 119, 8, 4),
+        # 95 statements, was 119: the checks, the rows and the catalogue file come from one reading of the price list (#429).
+        "job worker, both stages": (None, 3, 5, 95, 8, 4),
         "job poll": (200, 1, 2, 6, 0, 1),
         # A tick or X (#429) sends a few hundred bytes, not the whole quote; the server reads the saved draft under the
         # version check and saves it as "save draft" does, with the same database work.
@@ -442,6 +447,27 @@ class RouteBudget:
             self.measure(meter, "save tick or X lines",
                          lambda: self.call(fixture, "POST", "/api/quote-sessions/line-decisions", tick)[0])
 
+            # A price picked in Output: the carpet line asks for the price list's first item.
+            item = fixture.storage.pricing_reference_detail(lines["pricing_reference_id"], source="company")["items"][0]
+            draft_state["quoteBasisSections"][0]["lines"][0].update(pricing_keyword=item["id"], text=item["description"], unit=item["unit_hint"], quantity=36)
+            draft_state["lineItems"][0].update(section=item["section"], description=item["description"], unit=item["unit_hint"])
+            status, body = self.call(fixture, "GET", f"/api/quote-sessions/{draft}")
+            status, body = self.call(fixture, "POST", "/api/quote-sessions", {
+                **lines, "expected_draft_version": json.loads(body)["quote_session"]["draft_version"]})
+            self.assertEqual(status, 200, body)
+            pick = {**copy.deepcopy(lines), "expected_draft_version": json.loads(body)["quote_session"]["draft_version"],
+                    "line_items": draft_state["lineItems"], "quote_basis_sections": draft_state["quoteBasisSections"],
+                    "pricing_selections": [{"source_basis_line_id": "budget-carpet", "catalog_item_id": item["id"], "expected_revision":
+                                            json.loads(body)["quote_session"]["pricing_ledger"]["rows"].get("budget-carpet", 0)}]}
+            picked = {}
+
+            def pick_a_price():
+                status, body = self.call(fixture, "POST", "/api/quote-sessions/pricing-selections", pick)
+                picked.update(json.loads(body))
+                return status
+            self.measure(meter, "pick a price", pick_a_price)
+            self.assertEqual([selection["status"] for selection in picked["selections"]], ["selected"], picked["selections"])
+
             selection = s.explicit_pricing_reference_selection(s.quote_session_authority_payload(fixture.storage._read_quote_session_metadata(first)[0]))
             reference = copy.deepcopy(fixture.storage.pricing_reference_detail(selection["id"], source=selection["source"]))
             for derived in ("digest_sha256", "source"):
@@ -481,10 +507,10 @@ class RouteBudget:
     # Draft: the staff draft guards and the analysis's own reads, the stage ended right before the
     # paid call (no connection open there), then a second connection for the drafted result; no
     # job, spend claim or forensic run. Price: the normalize route's chain without the
-    # route's session reads, on one copy of the price list read at its start (3 statements against
-    # 22). Export: the generate job's checks and render on the request's own copy of the price list,
-    # one read of the live one, and no quote-session publication or forensic run (14 statements
-    # against the worker's 116).
+    # route's session reads, on one copy of the price list read at its start (1 statement against
+    # 2). Export: the generate job's checks and render on the request's own copy of the price list,
+    # one read of the live one, and no quote-session publication or forensic run (12 statements
+    # against the worker's 95).
     SERVICE_EXPECTED = {
         "service draft step": ("ok", 2, 4, 4, 0, 0),
         "service price step": ("ok", 1, 2, 1, 0, 0),

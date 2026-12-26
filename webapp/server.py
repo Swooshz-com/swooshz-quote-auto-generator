@@ -19770,7 +19770,11 @@ def pricing_reference_snapshot_basis(
 def capture_pricing_reference_snapshot(
     payload: dict[str, Any],
     auth_session: dict[str, Any] | None = None,
+    *,
+    fields_as_stored: bool = False,
 ) -> PricingReferenceSnapshot | None:
+    """fields_as_stored keeps the order of a row's fields, for a file or answer made from the copy; without it they are
+    sorted, as the AI's prompt and the quote service keep them."""
     selection = explicit_pricing_reference_selection(payload)
     if not selection["ok"]:
         return None
@@ -19804,7 +19808,7 @@ def capture_pricing_reference_snapshot(
         or not currency
     ):
         return None
-    detail_json = json.dumps(detail, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    detail_json = json.dumps(detail, ensure_ascii=True, sort_keys=not fields_as_stored, separators=(",", ":"))
     visual_images_json = json.dumps(visual_images, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     return PricingReferenceSnapshot(
         source=selection["source"],
@@ -19814,6 +19818,33 @@ def capture_pricing_reference_snapshot(
         detail_json=detail_json,
         visual_images_json=visual_images_json,
     )
+
+
+def payload_with_one_price_list(
+    payload: dict[str, Any],
+    auth_session: dict[str, Any] | None = None,
+    *,
+    for_review: bool = False,
+) -> dict[str, Any]:
+    """The payload with the selected company pricing reference read once, for every check and row of one step (#429).
+
+    Called where the step reads the reference first, so a damaged one is refused there, after the refusals that come
+    before it. for_review: that place is the commercial review, which reads it only for a quote with a saved pricing
+    basis and no review waiting. A payload that holds this server's copy keeps it. With none to take (no such reference,
+    a wrong selection, file storage) the payload stays as it is, and the live reads refuse or answer as they do."""
+    if configured_storage_mode() != "database" or pricing_reference_snapshot_for_payload(payload) is not None:
+        return payload
+    if for_review:
+        state = quote_commercial_state(payload)
+        if state.get("review_required") or not state.get("evidence_valid"):
+            return payload
+    snapshot = capture_pricing_reference_snapshot(payload, auth_session=auth_session, fields_as_stored=True)
+    return {**payload, "_pricing_reference_snapshot": snapshot} if snapshot is not None else payload
+
+
+def payload_without_price_list(payload: dict[str, Any]) -> dict[str, Any]:
+    """The payload as a save, a run's record or the next step gets it: they read the live pricing reference."""
+    return {key: value for key, value in payload.items() if key != "_pricing_reference_snapshot"}
 
 
 def service_price_list(
@@ -28412,7 +28443,10 @@ def apply_pricing_selections(
 
     Versioned selections commit the draft and grants together. Re-inclusion additionally
     checks the incoming rows against saved evidence and always requires a version.
+    Every selection is judged, and every row priced, from one copy of the pricing reference read after the quote
+    under its lock: a price is never granted from a reference older than the quote it is checked against (#429).
     """
+    payload = payload_without_price_list(payload)
     session = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else {}
     session_id = safe_quote_session_id(session.get("session_id"), "")
     with pricing_ledger_mutation(storage, session_id):
@@ -28434,8 +28468,9 @@ def apply_pricing_selections(
             raise PricingSelectionConflict(stale, public_pricing_ledger(existing))
         if BASIS_CONFIRMATION.refuses_pricing(quote_session_draft_state(quote_session_patch_payload(payload))):
             raise BasisLinesUndecided([], public_pricing_ledger(existing))
-        reference = pricing_authority_reference_identity(exact_pricing_reference_authority(payload, auth_session=auth_session))
-        lookup = pricing_catalog_runtime_lookup_for_payload(payload, profile_id_from_payload(payload), auth_session=auth_session)
+        priced = payload_with_one_price_list(payload, auth_session)
+        reference = pricing_authority_reference_identity(exact_pricing_reference_authority(priced, auth_session=auth_session))
+        lookup = pricing_catalog_runtime_lookup_for_payload(priced, profile_id_from_payload(payload), auth_session=auth_session)
         staged = None
         if precondition:
             patch = quote_session_patch_payload(payload)
@@ -28476,8 +28511,8 @@ def apply_pricing_selections(
         view = PricingLedgerView(effective_pricing_ledger(persisted))
         # A Duplicate's rows come back one for one, the lines just granted with their price (#445).
         line_items = normalize_line_items_for_quote_basis_review(
-            payload, auth_session=auth_session, ledger_view=view, keep_rows=payload.get("keep_rows_as_sent") is True)
-        line_items = line_items_for_saved_pricing_reference(payload, line_items, auth_session)
+            priced, auth_session=auth_session, ledger_view=view, keep_rows=payload.get("keep_rows_as_sent") is True)
+        line_items = line_items_for_saved_pricing_reference(priced, line_items, auth_session)
         return {
             # Same contract as /api/line-items/normalize, plus each selection's outcome.
             **normalized_line_items_answer(payload, [canonicalize_primary_order_fields(row) for row in line_items]),
@@ -28900,9 +28935,11 @@ def price_line_items(
     detail. Storage errors are the caller's to answer. keep_rows: see
     normalize_line_items_for_quote_basis_review.
     """
+    payload = payload_with_one_price_list(payload, auth_session, for_review=True)
     commercial_review_block = quote_commercial_review_preflight(payload, auth_session=auth_session)
     if commercial_review_block:
         return LineItemPricing([], commercial_review_block)
+    payload = payload_with_one_price_list(payload, auth_session)
     pricing_reference_error = pricing_reference_authority_error(payload, auth_session=auth_session)
     if pricing_reference_error:
         if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
@@ -38522,13 +38559,15 @@ def quote_job_admission(
     """Quote job input guards in their staff order; the first refusal wins.
 
     Returns the payload as the guards left it (profile defaults for a generation, the pricing
-    reference detail once every guard passed) and the refusal, or None when the job may start.
+    reference detail once every guard passed, and the one copy of the pricing reference they read)
+    and the refusal, or None when the job may start.
     """
     if not image_entries(payload):
         return payload, QuoteJobRefusal((MISSING_IMAGES_MESSAGE,), "images_missing")
     image_error = image_limit_error(payload)
     if image_error:
         return payload, QuoteJobRefusal((image_error,), "image_limit")
+    payload = payload_with_one_price_list(payload, auth_session)
     pricing_reference_error = pricing_reference_authority_error(
         payload,
         auth_session=auth_session,
@@ -38751,6 +38790,9 @@ def create_job(
                 "idempotent_replay": True,
             }
     payload, refusal = quote_job_admission(payload, normalized_type, auth_session)
+    if normalized_type != "draft":
+        # A draft is analysed with the copy it brought. Any other job's copy ends with its checks: its worker takes a newer one.
+        payload = payload_without_price_list(payload)
     if refusal is not None:
         return blocked(
             list(refusal.errors),
@@ -39410,7 +39452,10 @@ def _run_quote_job(
 
     requested = payload
     payload = generation_payload_with_profile_defaults(payload, auth_session=auth_session)
-    errors = validate_generation_payload(payload, auth_session=auth_session)
+    # The checks, the rows and the catalogue file of this run come from one reading of the pricing reference. The run's
+    # record, its saves and its publication never see the copy: they read the live one (#429).
+    priced = payload_with_one_price_list(payload, auth_session)
+    errors = validate_generation_payload(priced, auth_session=auth_session)
     try:
         append_runtime_telemetry(
             auth_session,
@@ -39440,15 +39485,15 @@ def _run_quote_job(
             else "generation_validation_failed"
         )
         return blocked(errors, "generation_validation_failed", pricing_reference_rejected=bool(review), cause=cause)
-    resolved_payload = payload_with_database_pricing_reference_detail(payload, auth_session=auth_session)
-    if resolved_payload is None:
+    priced = payload_with_database_pricing_reference_detail(priced, auth_session=auth_session)
+    if priced is None:
         log_database_pricing_reference_resolution_block(payload)
         return blocked(
             [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE],
             "pricing_reference_unavailable",
             pricing_reference_rejected=True,
         )
-    payload = resolved_payload
+    payload = payload_without_price_list(priced)
 
     quote_session_storage: LocalSqagStorage | DatabaseSqagStorage | None = None
     if isinstance(payload.get("quote_session"), dict):
@@ -39561,7 +39606,7 @@ def _run_quote_job(
     except SqagStorageAccessError as exc:
         return storage_block(exc)
     render = render_quote_files(
-        payload, job_id=job_id, job_tmp=job_tmp, output_dir=output_dir, pdf_mode=pdf_mode, auth_session=auth_session,
+        priced, job_id=job_id, job_tmp=job_tmp, output_dir=output_dir, pdf_mode=pdf_mode, auth_session=auth_session,
     )
     if isinstance(render, QuoteRenderStop):
         if render.storage_error is not None:
@@ -41407,10 +41452,12 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             return
         # A damaged selected pack fails closed with a support reference (#375).
         try:
+            payload = payload_with_one_price_list(payload, auth_session, for_review=True)
             commercial_review_block = quote_commercial_review_preflight(payload, auth_session=auth_session)
             if commercial_review_block:
                 self.send_json(commercial_review_block, status=400)
                 return
+            payload = payload_with_one_price_list(payload, auth_session)
             pricing_reference_error = pricing_reference_authority_error(payload, auth_session=self.current_auth_session())
             if pricing_reference_error:
                 if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
