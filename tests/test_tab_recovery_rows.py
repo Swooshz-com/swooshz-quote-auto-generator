@@ -108,6 +108,15 @@ class TabRecoveryRowsTest(unittest.TestCase):
             f"swooshz_quote_session_v2:{ids['recent']}", f"swooshz_tab_seen_v1:{ids['recent']}",
         ]))
 
+    def test_a_change_of_person_takes_only_other_peoples_records(self):
+        # #209 row 68: Logout clears every window's records; somebody else's sign-in clears all but theirs, a copy cut short
+        # included as long as it names them. Row 42: storage the browser refuses stops nothing.
+        result = run_case(self, "recordsByPerson")
+        self.assertEqual(result["signedOut"], ["swooshz_other_app"])
+        self.assertEqual(result["next"], [
+            "swooshz_auth_recovery_v2:b", "swooshz_other_app", "swooshz_quote_session_v2:b", "swooshz_quote_session_v2:c",
+            "swooshz_tab_seen_v1:b", "swooshz_workspace_view_v2:b"])
+
     def test_the_boot_sign_in_check_reads_no_stored_file_while_it_has_its_list(self):
         # PR 522 G2d L8: the files are read once, when there is no list (an earlier build's store, or after a purge);
         # every other boot answers from the list, and a write by another sign-in still makes the next boot purge.

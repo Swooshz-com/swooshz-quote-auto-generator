@@ -23,6 +23,8 @@ CHECKS = {
         'anAnalysisSignedOutHalfWayFinishes',
     ),
     'anotherPerson': (
+        'theNextPersonsWorkIsLeftAlone',
+        'aWindowWithoutItsStorageLeavesToo',
         'anotherPersonNeverSeesTheOpenQuote',
         'anotherPersonInTheSameWindowGetsNothing',
         'anotherPersonInTheOtherWindowGetsNothing',

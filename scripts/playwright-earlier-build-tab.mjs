@@ -164,7 +164,7 @@ try {
       && Boolean(refreshed) && opensQuoteWithFiles(refreshed, quote) && result.adopted.left.length === 0, result.adopted);
   }));
 
-  // Another sign-in's file there purges every tab's copies and files; the store is emptied although that tab is open.
+  // Another sign-in's file there: the store is emptied although that tab is open.
   await scenarioStep("opensAfterAnotherSignInsPurge", () => inBrowser(async (page, context, scope) => {
     const earlier = await openEarlierBuildTab(context);
     await earlier.evaluate(({ otherTab, scope }) => localStorage.setItem(`swooshz_quote_session_v2:${otherTab}`,
@@ -386,13 +386,16 @@ try {
     const otherTabKept = () => earlier.evaluate((id) => localStorage.getItem(`swooshz_quote_session_v2:${id}`) !== null, otherTab);
     const before = await otherTabKept();
     await releaseEarlierStore(earlier);
-    const purged = await earlier.waitForFunction((id) => localStorage.getItem(`swooshz_quote_session_v2:${id}`) === null, otherTab, { timeout: 15000 })
-      .then(() => true, () => false);
-    await tab.waitForTimeout(500);
-    const left = await earlierFileKeys(earlier);
+    let left = await earlierFileKeys(earlier);
+    for (let waited = 0; left.length && waited < 60; waited += 1) {
+      await tab.waitForTimeout(250);
+      left = await earlierFileKeys(earlier);
+    }
+    // Another tab's copy is this person's own, so it stays.
+    const kept = await otherTabKept();
     const again = await refresh(tab);
-    result.latePurge = { boot, before, purged, left, again, refreshed: again === null ? null : await view(tab) };
-    check("lateOtherSignInFilePurges", boot !== null && before && purged && left.length === 0, result.latePurge);
+    result.latePurge = { boot, before, kept, left, again, refreshed: again === null ? null : await view(tab) };
+    check("lateOtherSignInFilePurges", boot !== null && before && kept && left.length === 0, result.latePurge);
     check("latePurgeKeepsThisTabsQuote", boot !== null && Boolean(result.latePurge.refreshed)
       && opensQuoteWithFiles(result.latePurge.refreshed, quote), result.latePurge);
   }));

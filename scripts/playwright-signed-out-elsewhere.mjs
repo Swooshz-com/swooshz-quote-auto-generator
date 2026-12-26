@@ -38,6 +38,19 @@ const signInAt = async (page, ...person) => {
   await signIn(page, run.server.baseUrl, ...person);
   await LogoutPage.booted(page);
 };
+// The window does not hear what the others of this browser say: its browser cannot tell it, or had put it to sleep.
+const hearsNothing = (page, ...what) => page.evaluate((names) => names.forEach((name) => { browserTabRecovery[name] = () => {}; }),
+  what.length ? what : ["onSignOut", "onSignIn"]);
+const missesTheSignOut = (page) => hearsNothing(page, "onSignOut");
+// The server's answer to a save, as if it were down: what is typed stays unsaved.
+const savesFail = (page) => page.route(SAVES, onlyPosts(json(503, { status: "failed", errors: ["Synthetic outage"] })));
+// Types a customer the server refuses to save, and closes the page's word on that.
+const typeUnsaved = async (page, name) => {
+  await savesFail(page);
+  await typeCustomer(page, name);
+  await page.waitForFunction(() => !elements.excelGeneratingModal.hidden, null, { timeout: 30000 });
+  await page.locator("#excelGeneratingCloseButton").click();
+};
 // A saved quote open on Customer in the first window, and a second window on the Dashboard.
 const twoWindows = async (page) => {
   await cases.quoteReady(page);
@@ -73,6 +86,22 @@ const nothing = (seen) => seen.view === "dashboard" && !seen.quote && !seen.job 
 // The window leaves the first person's quote without anyone touching it.
 const leavesByItself = (page, id) => page.waitForFunction((quote) => typeof state !== "undefined" && !state.isBooting && !appIsBusy() && state.quoteSessionId !== quote,
   id, { timeout: 15000 }).then(() => true, () => false);
+
+// How a window goes: closed, or put in the background.
+const leave = {
+  closed: async (page) => {
+    const closed = page.waitForEvent("close", { timeout: 15000 });
+    await page.close({ runBeforeUnload: true });
+    await closed;
+  },
+  hidden: async (page) => {
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.waitForTimeout(500);
+  },
+};
 
 async function samePerson() {
   await testCase("theChangeIsThereAfterSigningInAgain", async (page) => {
@@ -164,20 +193,6 @@ async function samePerson() {
   });
 
   // A window with nothing unsaved, closed or put in the background once the other one signed out: the browser stays cleared.
-  const leave = {
-    closed: async (page) => {
-      const closed = page.waitForEvent("close", { timeout: 15000 });
-      await page.close({ runBeforeUnload: true });
-      await closed;
-    },
-    hidden: async (page) => {
-      await page.evaluate(() => {
-        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-        document.dispatchEvent(new Event("visibilitychange"));
-      });
-      await page.waitForTimeout(500);
-    },
-  };
   const left = async (logout) => (await logout.leftBehind()).filter((name) => !name.startsWith("swooshz_tab_seen"));
   await testCase("anUntouchedWindowHiddenOrClosedAfterItKeepsNothing", async (page) => {
     const { id, other } = await twoWindows(page);
@@ -272,6 +287,60 @@ async function samePerson() {
 async function anotherPerson() {
   // A name no other case saved: every quote of this run is on the Dashboard of both people.
   const PRIVATE = "Private Synthetic Customer";
+  const THEIRS = "Next Person Synthetic Customer";
+  const stored = (page, text) => page.evaluate((words) => Object.values(localStorage).some((value) => value.includes(words)), text);
+  // Whose files this browser's file store holds, one mark for each file.
+  const filesOf = (page) => page.evaluate(async () => {
+    const db = await openSessionFileDb();
+    return new Promise((resolve) => {
+      const reading = db.transaction(QUOTE_SESSION_FILE_STORE_NAME).objectStore(QUOTE_SESSION_FILE_STORE_NAME).getAll();
+      reading.onsuccess = () => resolve(reading.result.map((file) => (file.browserRecoveryScope === currentBrowserRecoveryScope() ? "own" : "other")));
+    });
+  });
+  // Rows 42 and 68. The first person's window slept through all of it, with a change of its own. What it stores then goes, and
+  // the next person's unsaved change and files stay: at their refresh, and when the old window finds out and leaves.
+  await testCase("theNextPersonsWorkIsLeftAlone", async (page) => {
+    const { id, other } = await twoWindows(page);
+    await hearsNothing(page);
+    await typeUnsaved(page, PRIVATE);
+    await signOutIn(other);
+    await signInAt(other, ...ANOTHER_PERSON);
+    await run.openDashboardQuote(other, id);
+    await run.openPanel(other, "customer");
+    await typeUnsaved(other, THEIRS);
+    const theirs = { typed: await stored(other, THEIRS), files: await filesOf(other) };
+    await leave.hidden(page);
+    const late = await stored(other, PRIVATE);
+    await other.reload();
+    await LogoutPage.booted(other);
+    Object.assign(theirs, { refreshed: await customer(other), filesRefreshed: await filesOf(other) });
+    const cleared = !await stored(other, PRIVATE);
+    // The old window's next request finds the next person signed in.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.evaluate(() => { void getJson("/api/session").then(({ data }) => applySessionData(data)); });
+    const left = await leavesByItself(page, id);
+    Object.assign(theirs, { after: await stored(other, THEIRS), filesAfter: await filesOf(other) });
+    await other.reload();
+    await LogoutPage.booted(other);
+    theirs.shown = await customer(other);
+    const first = await traces(page, { text: PRIVATE, id: "" });
+    const filesStay = [theirs.filesRefreshed, theirs.filesAfter].every((files) => files.length > 0 && files.every((file) => file === "own"));
+    return { ok: late && cleared && left && theirs.typed && theirs.refreshed === THEIRS && theirs.after && theirs.shown === THEIRS && filesStay
+      && !first.shown && !first.stored.length, detail: { late, cleared, left, theirs, first } };
+  });
+
+  // Row 42. The window's browser refuses its storage: the first person's quote leaves the screen all the same.
+  await testCase("aWindowWithoutItsStorageLeavesToo", async (page) => {
+    const { id, other } = await twoWindows(page);
+    await missesTheSignOut(page);
+    await page.evaluate(() => {
+      browserTabRecovery.window = { sessionStorage: window.sessionStorage, get localStorage() { throw new Error("Synthetic: the browser refuses its storage"); } };
+    });
+    await signOutIn(other);
+    await signInAt(other, ...ANOTHER_PERSON);
+    return { ok: await leavesByItself(page, id), detail: { url: page.url() } };
+  });
+
   // The change is still on the first window's screen, not saved, when another person signs in.
   await testCase("anotherPersonNeverSeesTheOpenQuote", async (page) => {
     const { id, other } = await twoWindows(page);

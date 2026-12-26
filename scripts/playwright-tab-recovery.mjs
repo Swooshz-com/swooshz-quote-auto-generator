@@ -293,8 +293,8 @@ const saveLineChange = async (page, lineId, tag) => {
   });
 
   // The earlier build's file store at boot: files no quote copy names are removed, a named one stays for the tab that
-  // adopts its copy, and a file saved under another sign-in purges every tab's copies and files. Each boot after that
-  // answers the sign-in check from its list of the stored files' sign-ins and reads no stored file.
+  // adopts its copy, and a file saved under another sign-in empties that store and leaves this person's copies. Each boot
+  // after that answers the sign-in check from its list of the stored files' sign-ins and reads no stored file.
   await scenarioStep("earlierBuildFilesAtBoot", async () => {
     const page = await run.signedInPage();
     try {
@@ -353,7 +353,7 @@ const saveLineChange = async (page, lineId, tag) => {
         && trimmed.storage.keys.includes(`swooshz_quote_session_v2:${otherTab}`), result.earlierBuildFiles);
       // The store itself stays, empty: deleting it would wait for a tab still open on the earlier build.
       check("earlierBuildOtherSignInFilesPurge", JSON.stringify(purged.earlier) === "[]"
-        && !purged.storage.keys.some((key) => key.startsWith("swooshz_quote_session_v2:"))
+        && purged.storage.keys.includes(`swooshz_quote_session_v2:${otherTab}`)
         && Object.values(purged.storage.files).every((count) => count === 0), result.earlierBuildFiles);
       check("bootReadsNoStoredFile", listedBoot.reads === 0 && Array.isArray(JSON.parse(listedBoot.list || "null")),
         result.earlierBuildFiles);

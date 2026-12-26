@@ -59,6 +59,8 @@ const QUOTE_SESSION_FILE_STORE_NAME = "reference_files";
 const QUOTE_SESSION_FILE_DB_VERSION = 1;
 // How long a page waits for the earlier build's file store (EarlierSessionFileStore) before it goes on without it.
 const EARLIER_SESSION_FILES_WAIT_MS = 2000;
+// How long a page that signs out, or that leaves for somebody else's sign-in, waits for the browser to clear its files.
+const CLEAR_STORED_WORK_LIMIT_MS = 5000;
 const QUOTE_SESSION_STATE_VERSION = 5;
 const QUOTE_COMMERCIAL_SNAPSHOT_SCHEMA = "swooshz.quote-commercial-snapshot.v2";
 const QUOTE_COMMERCIAL_SNAPSHOT_VERSION = 2;
@@ -1476,8 +1478,9 @@ function safeLastSelectionJson() {
   }
 }
 
-function clearLastSelectionState() {
+function clearLastSelectionState(keepScope = "") {
   try {
+    if (keepScope && BrowserTabRecovery.scopeOf(window.localStorage, LAST_SELECTION_STORAGE_KEY) === keepScope) return;
     window.localStorage.removeItem(LAST_SELECTION_STORAGE_KEY);
   } catch {
     // Ignore storage failures; the quote flow does not depend on last-used defaults.
@@ -4961,7 +4964,7 @@ function applyDefaultQuoteCompanyFields() {
 // which survives a refresh and a new sign-in in that tab; every localStorage record and stored file carries the id,
 // so a refresh brings back only this tab's quote. A new tab has no id and opens the Dashboard. A browser's "Duplicate
 // tab" copies the id: the copy asks on a BroadcastChannel and, when the source tab answers, takes a new id and opens
-// the Dashboard. Logout and a change of signed-in user remove every tab's records (removeAllRecords).
+// the Dashboard. Logout removes every tab's records, and a change of signed-in user those of everyone else (removeRecords).
 class BrowserTabRecovery {
   // quoteRecordKeys: the records that go with a quote copy, the copy itself (quoteRecordKey) included.
   // isHeldQuote(record, tabId): the quote record holds work its quote lacks; the idle clean-up keeps it.
@@ -5086,20 +5089,13 @@ class BrowserTabRecovery {
   // Removes the records of tabs not seen for a day. Returns their ids, so their stored files go too. A tab holding work
   // its quote lacks keeps everything: that tab (one the browser discarded or froze, or a computer asleep for a day)
   // reopens it, and so does Modify quote. So does a tab whose copy cannot be read. Logout and another sign-in
-  // still remove both (removeAllRecords).
+  // still remove both (removeRecords).
   removeIdleTabRecords() {
     const storage = this.window.localStorage;
     const idle = new Set();
     try {
-      const byTab = new Map();
-      for (const key of BrowserTabRecovery.storageKeys(storage)) {
-        const tabId = this.tabIdOfKey(key);
-        if (!tabId || tabId === this.tabId) continue;
-        if (!byTab.has(tabId)) byTab.set(tabId, []);
-        byTab.get(tabId).push(key);
-      }
-      for (const [tabId, keys] of byTab) {
-        if (!this.isIdle(tabId) || this.holdsKeptQuote(storage, tabId)) continue;
+      for (const [tabId, keys] of this.keysByTab(storage)) {
+        if (tabId === this.tabId || !this.isIdle(tabId) || this.holdsKeptQuote(storage, tabId)) continue;
         keys.forEach((key) => storage.removeItem(key));
         idle.add(tabId);
       }
@@ -5135,23 +5131,29 @@ class BrowserTabRecovery {
     return found.sort((a, b) => String(b.record.savedAt).localeCompare(String(a.record.savedAt)));
   }
 
-  // Every tab's records and the earlier build's copy: Logout and a change of signed-in user. keepOwn leaves this tab's
-  // records. Returns the ids of the tabs whose records went.
-  removeAllRecords({ keepOwn = false } = {}) {
-    const storage = this.window.localStorage;
-    const removed = new Set();
+  // Every tab's records and the earlier build's copy: Logout. With keepScope, the tabs of that sign-in keep theirs: somebody
+  // else signed in, and what is theirs is not for the earlier person's window to clear (#209).
+  removeRecords(keepScope = "") {
     try {
-      for (const key of BrowserTabRecovery.storageKeys(storage)) {
-        const tabId = this.tabIdOfKey(key);
-        if (!tabId || (keepOwn && tabId === this.tabId)) continue;
-        storage.removeItem(key);
-        removed.add(tabId);
+      const storage = this.window.localStorage;
+      for (const keys of this.keysByTab(storage).values()) {
+        const scopes = keys.map((key) => BrowserTabRecovery.scopeOf(storage, key)).filter(Boolean);
+        if (!keepScope || !scopes.length || scopes.some((scope) => scope !== keepScope)) keys.forEach((key) => storage.removeItem(key));
       }
       Object.values(this.legacyKeys).forEach((key) => storage.removeItem(key));
     } catch {
       // Scope checks still deny restoring anything left behind.
     }
-    return [...removed];
+  }
+
+  // The keys of every tab's records, by tab id.
+  keysByTab(storage) {
+    const byTab = new Map();
+    for (const key of BrowserTabRecovery.storageKeys(storage)) {
+      const tabId = this.tabIdOfKey(key);
+      if (tabId) byTab.set(tabId, [...(byTab.get(tabId) || []), key]);
+    }
+    return byTab;
   }
 
   // True when any tab's record, or the earlier build's copy, was saved under another sign-in's scope.
@@ -5161,10 +5163,8 @@ class BrowserTabRecovery {
     try {
       for (const key of BrowserTabRecovery.storageKeys(storage)) {
         if (!legacy.has(key) && !this.tabIdOfKey(key)) continue;
-        const { value, text } = BrowserTabRecovery.readRecord(storage, key);
-        // A record cut short still names its sign-in near its start.
-        const recordScope = value ? value.browserRecoveryScope : text.match(/"browserRecoveryScope":"([^"\\]+)"/)?.[1];
-        if (typeof recordScope === "string" && recordScope && recordScope !== scope) return true;
+        const recordScope = BrowserTabRecovery.scopeOf(storage, key);
+        if (recordScope && recordScope !== scope) return true;
       }
     } catch {
       // Unreadable storage restores nothing either; each read still checks its own scope.
@@ -5248,6 +5248,13 @@ class BrowserTabRecovery {
     return { value, text, unreadable: !value };
   }
 
+  // The sign-in a stored record names, or "". One cut short still names it near its start.
+  static scopeOf(storage, key) {
+    const { value, text } = BrowserTabRecovery.readRecord(storage, key);
+    const scope = value ? value.browserRecoveryScope : text.match(/"browserRecoveryScope":"([^"\\]+)"/)?.[1];
+    return typeof scope === "string" ? scope : "";
+  }
+
   static storageKeys(storage) {
     const keys = [];
     for (let index = 0; index < storage.length; index += 1) keys.push(storage.key(index));
@@ -5308,7 +5315,7 @@ const browserTabRecovery = new BrowserTabRecovery({
   quoteRecordKeys: [QUOTE_SESSION_STORAGE_KEY, OWN_SAVES_STORAGE_KEY],
   isHeldQuote: savedQuoteCopyIsUnsaved,
   onSignIn: (scope) => {
-    if (currentBrowserRecoveryScope() && scope !== currentBrowserRecoveryScope()) leaveForAnotherSignIn();
+    if (currentBrowserRecoveryScope() && scope !== currentBrowserRecoveryScope()) leaveForAnotherSignIn(scope);
   },
 });
 
@@ -5701,16 +5708,19 @@ const earlierSessionFiles = new EarlierSessionFileStore({
 // The earlier build's files at boot (#209): { otherScope, files }. The files this tab's copy names (adoptLegacyRecords)
 // are read first, by key, and moved to this tab's own files, so however much the store holds they do not wait for the
 // pass over all of it. That pass then removes what no copy names, and tells whether a file was saved under another
-// sign-in's scope (otherScope): the caller then purges every tab's copies and files. A store that answers late never
-// holds the page: files gives what was read once it is, for the open page to load (DraftFileContents), files not moved
-// stay for the next refresh, and another sign-in's file still purges what other tabs left.
+// sign-in's scope (otherScope): the caller then clears what other sign-ins left. A store that answers late never holds the
+// page: files gives what was read once it is, for the open page to load (DraftFileContents), files not moved stay for the
+// next refresh, and another sign-in's file still clears what they left.
 async function settleEarlierSessionFiles(scope) {
   const recoveryEpoch = browserRecoveryEpoch;
   const files = earlierSessionFiles.read(sessionFileKeysOfCopy(safeSessionJson()), scope);
   const sweep = earlierSessionFiles.sweep(scope, sessionFileKeysNamedByCopies);
   const moved = files.then((read) => moveEarlierSessionFiles(read, scope, recoveryEpoch));
   const otherScope = await earlierSessionFiles.soon(Promise.all([sweep, moved]).then(([found]) => found));
-  if (otherScope === null) sweep.then((late) => (late ? purgeOtherTabsRecoveryState(scope) : null)).catch(() => {});
+  if (otherScope === null) {
+    sweep.then((late) => (late && currentBrowserRecoveryScope() === scope && !state.isSigningOut && !state.isRecoveryScopeTransitioning
+      ? clearStoredWork(scope) : null));
+  }
   return { otherScope: otherScope === true, files };
 }
 
@@ -5728,13 +5738,22 @@ async function moveEarlierSessionFiles(files, scope, recoveryEpoch) {
   await earlierSessionFiles.remove(files.map((file) => file.session_file_key).filter((key) => !namedElsewhere.has(key)));
 }
 
-// Every tab's stored files and the earlier build's: Logout and a change of signed-in user.
-function clearAllSessionFiles() {
+// Every tab's stored files and the earlier build's: Logout. With keepScope, a change of signed-in user, the files saved under
+// that sign-in stay; each file names its own.
+function clearAllSessionFiles(keepScope = "") {
   sessionFileScopes.forget();
   const earlierCleared = earlierSessionFiles.soon(earlierSessionFiles.clear());
   return openSessionFileDb().then((db) => new Promise((resolve, reject) => {
     const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite");
-    transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME).clear();
+    const store = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME);
+    if (!keepScope) store.clear();
+    else {
+      store.openCursor().onsuccess = ({ target: { result: cursor } }) => {
+        if (!cursor) return;
+        if (cursor.value.browserRecoveryScope !== keepScope) cursor.delete();
+        cursor.continue();
+      };
+    }
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => reject(transaction.error || new Error("Could not clear session files"));
     transaction.onabort = () => reject(transaction.error || new Error("Session file clearing aborted"));
@@ -6756,22 +6775,22 @@ function clearSessionState() {
   clearSessionFiles().catch(() => {});
 }
 
-// Every tab's copies, views, unfinished Dashboard actions, sign-in markers and files, and the earlier build's.
-async function purgeBrowserRecoveryState() {
+// Every tab's copies, views, unfinished Dashboard actions, sign-in markers and files, and the earlier build's. With
+// keepScope, that sign-in's own stay. Browser storage that cannot be cleared stops nothing: every read checks its sign-in.
+async function clearStoredWork(keepScope = "") {
+  browserTabRecovery.removeRecords(keepScope);
+  clearLastSelectionState(keepScope);
+  await clearAllSessionFiles(keepScope).catch(() => {});
+}
+
+// The person on this page leaves it, by Logout or as somebody else signed in (keepScope): the page keeps nothing of its
+// quote, nor does the browser. A file store that another window holds is waited for only so long; the next page of this
+// browser reads whose files are left (sessionFileScopes) and clears them.
+async function purgeBrowserRecoveryState(keepScope = "") {
   browserRecoveryEpoch += 1;
   forgetRecoveryAcknowledgedDraft();
   ownQuoteSaves.forget();
-  browserTabRecovery.removeAllRecords();
-  clearLastSelectionState();
-  await clearAllSessionFiles().catch(() => {});
-}
-
-// Another sign-in's file found in the earlier build's store after this page opened: other tabs' copies and files and the
-// earlier build's go, as at boot. This tab's copy was checked against its own sign-in at boot, so it and its work stay.
-async function purgeOtherTabsRecoveryState(scope) {
-  if (currentBrowserRecoveryScope() !== scope || state.isSigningOut || state.isRecoveryScopeTransitioning) return;
-  const tabIds = browserTabRecovery.removeAllRecords({ keepOwn: true });
-  await Promise.all([clearSessionFiles(tabIds), earlierSessionFiles.clear()]);
+  await Promise.race([clearStoredWork(keepScope), new Promise((resolve) => { window.setTimeout(resolve, CLEAR_STORED_WORK_LIMIT_MS); })]);
 }
 
 function saveSessionState() {
@@ -7536,7 +7555,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
 async function restoreSessionState() {
   const { value: saved, unreadable } = savedQuoteCopy();
   if (saved && saved.browserRecoveryScope !== currentBrowserRecoveryScope()) {
-    await purgeBrowserRecoveryState();
+    await clearStoredWork(currentBrowserRecoveryScope());
     return false;
   }
   if (unreadable || (saved && saved.version !== QUOTE_SESSION_STATE_VERSION)) {
@@ -19279,15 +19298,16 @@ function pricedRowsAreComplete(sentRows) {
   };
 }
 
-// Another person signed in on this browser: this page's quote, and every copy, goes from the screen and the browser.
-async function leaveForAnotherSignIn() {
+// Another person (scope) signed in on this browser: this page's quote, and every copy but theirs, goes from the screen and
+// the browser.
+async function leaveForAnotherSignIn(scope) {
   if (state.isRecoveryScopeTransitioning) return;
   state.isRecoveryScopeTransitioning = true;
   state.isBooting = true;
   state.csrfToken = "";
   clearQuoteSessionDraftSaveTimer();
   markPageUnloading();
-  await purgeBrowserRecoveryState();
+  await purgeBrowserRecoveryState(scope);
   window.location.reload();
 }
 
@@ -19297,7 +19317,7 @@ async function applySessionData(data = {}) {
   if (!data.csrf_token || !nextRecoveryScope) return false;
   const previousRecoveryScope = currentBrowserRecoveryScope();
   if (previousRecoveryScope && previousRecoveryScope !== nextRecoveryScope) {
-    await leaveForAnotherSignIn();
+    await leaveForAnotherSignIn(nextRecoveryScope);
     return false;
   }
   state.isRecoveryScopeTransitioning = false;
@@ -26708,22 +26728,21 @@ async function boot() {
   // This tab's id comes first: every record read below is this tab's own. A duplicated tab starts with none.
   const { duplicate, takenFrom } = await browserTabRecovery.start();
   if (takenFrom) await takeSessionFilesOf(takenFrom).catch(() => {});
-  let adoptedLegacyCopy = !duplicate && browserTabRecovery.adoptLegacyRecords();
+  const adoptedLegacyCopy = !duplicate && browserTabRecovery.adoptLegacyRecords();
   let earlierFiles = Promise.resolve([]);
   try {
     sessionReady = await initializeSession();
     if (!sessionReady) return;
     void whatsNewPanel.load();
-    // Another sign-in's copy or files in any tab, even one this fresh tab never held, are all removed first (#209).
+    // Another sign-in's copies and files, in any tab, are removed first; this person's own stay (#209), also the files of the
+    // earlier build's store that this tab's copy names.
     const recoveryScope = currentBrowserRecoveryScope();
     if (recoveryScope) {
       browserTabRecovery.announceSignIn(recoveryScope);
-      let otherScope = browserTabRecovery.holdsOtherScope(recoveryScope) || await sessionFileScopes.holdsOtherScope(recoveryScope);
-      if (!otherScope) ({ otherScope, files: earlierFiles } = await settleEarlierSessionFiles(recoveryScope));
-      if (otherScope) {
-        await purgeBrowserRecoveryState();
-        adoptedLegacyCopy = false;
-      }
+      const left = browserTabRecovery.holdsOtherScope(recoveryScope) || await sessionFileScopes.holdsOtherScope(recoveryScope);
+      const earlier = await settleEarlierSessionFiles(recoveryScope);
+      earlierFiles = earlier.files;
+      if (left || earlier.otherScope) await clearStoredWork(recoveryScope);
     }
     // Whether a copy holds unsaved work is known only for the person signed in.
     clearSessionFiles(browserTabRecovery.removeIdleTabRecords()).catch(() => {});
