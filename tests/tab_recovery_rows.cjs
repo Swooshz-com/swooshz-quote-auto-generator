@@ -164,6 +164,26 @@ const cases = {
     return { signedOut: left(""), next: left("next") };
   },
 
+  // #209 row 36: what each window hears when another signs out and one opens, and a browser without the channel.
+  windowsTellEachOther() {
+    const channels = [];
+    class BroadcastChannel {
+      constructor() { channels.push(this); }
+      postMessage(data) { channels.filter((other) => other !== this).forEach((other) => other.onmessage?.({ data })); }
+    }
+    const windowOf = (window) => new Function("window", `
+      const TAB_CHANNEL_NAME = "synthetic";
+      ${extract("BrowserTabRecovery")}
+      const heard = [];
+      const tab = new BrowserTabRecovery({ recordKeys: [], legacyKeys: {}, quoteRecordKey: "", onSignIn: (scope) => heard.push(["in", scope]), onSignOut: (scope) => heard.push(["out", scope]), windowRef: window });
+      tab.answerProbes();
+      return { tab, heard };
+    `)(window);
+    const [one, two, without] = [windowOf({ BroadcastChannel }), windowOf({ BroadcastChannel }), windowOf({})];
+    [one, without].forEach(({ tab }) => { tab.announceSignOut("first"); tab.announceSignIn("next"); });
+    return { one: one.heard, two: two.heard, without: without.heard };
+  },
+
   // PR 522 G2d L8: the boot sign-in check answers from the stored-file scope list and reads no file while it has one.
   fileScopes() {
     const localStorage = syntheticStorage();

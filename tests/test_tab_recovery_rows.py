@@ -117,6 +117,11 @@ class TabRecoveryRowsTest(unittest.TestCase):
             "swooshz_auth_recovery_v2:b", "swooshz_other_app", "swooshz_quote_session_v2:b", "swooshz_quote_session_v2:c",
             "swooshz_tab_seen_v1:b", "swooshz_workspace_view_v2:b"])
 
+    def test_windows_tell_each_other_of_a_sign_out(self):
+        # #209 row 36: the window that signs out does not hear itself, and a browser without the channel goes on in silence.
+        self.assertEqual(run_case(self, "windowsTellEachOther"),
+                         {"one": [], "two": [["out", "first"], ["in", "next"]], "without": []})
+
     def test_the_boot_sign_in_check_reads_no_stored_file_while_it_has_its_list(self):
         # PR 522 G2d L8: the files are read once, when there is no list (an earlier build's store, or after a purge);
         # every other boot answers from the list, and a write by another sign-in still makes the next boot purge.

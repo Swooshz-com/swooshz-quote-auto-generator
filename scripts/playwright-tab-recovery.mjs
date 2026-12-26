@@ -266,12 +266,14 @@ const saveLineChange = async (page, lineId, tag) => {
       result.serverWinsAfterOwnSave);
   });
 
-  // Logout from any tab clears every tab's copy, files and an unfinished Dashboard action.
+  // Logout from any tab clears every tab's copy, files and an unfinished Dashboard action. An open tab with refused work then
+  // goes to the Signed out page by itself and stores that work again, for the same person only.
   await scenarioStep("logoutLeavesNothing", async () => {
     if (!tabB) throw new Error("tab B never opened");
     await toDashboard(tabB);
     await tabB.evaluate((id) => saveDashboardOperation({ type: "modify", sourceSessionId: id }), quoteY || quoteX);
     const before = await recoveryStorage(tabB);
+    const heldTab = await tabA.evaluate(() => browserTabRecovery.id);
     const logout = new LogoutPage(tabB);
     const asked = await logout.press();
     const stayed = asked.signedOut ? null : await (async () => {
@@ -286,10 +288,11 @@ const saveLineChange = async (page, lineId, tag) => {
       await logout.press();
       await logout.anyway();
     }
+    await tabA.waitForURL((url) => url.pathname === "/signed-out", { timeout: 30000 });
     const after = await recoveryStorage(tabB);
-    result.logout = { before, after };
-    check("logoutLeavesNothing", before.keys.length > 0 && after.keys.length === 0
-      && Object.values(after.files).every((count) => count === 0), result.logout);
+    result.logout = { before, after, heldTab };
+    check("logoutLeavesNothing", before.keys.length > 0 && after.keys.includes(`swooshz_quote_session_v2:${heldTab}`)
+      && after.keys.every((key) => key.endsWith(`:${heldTab}`)), result.logout);
   });
 
   // The earlier build's file store at boot: files no quote copy names are removed, a named one stays for the tab that
