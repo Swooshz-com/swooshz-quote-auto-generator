@@ -945,14 +945,21 @@ the owner-approved CI lane.
   attempt constraints on disposable PostgreSQL 17. Never point this CI test
   at a provider or production database.
 - A database guard that no longer guards (a trigger dropped, switched off, on for
-  replicas only, moved or given a condition): one rule,
-  `postgres_migrations._trigger_matches`, answers for every check. Run
+  replicas only, moved or given a condition, or its function emptied): one rule for each
+  part answers for every check, `postgres_migrations._trigger_matches` for the trigger and
+  the text in its migration for the function. Run
   `tests.test_runtime_privilege_contract` (the migration inspection and the
   privilege validator), `tests.test_quote_api_service_custody_schema` (the API's
   start check) and `tests.test_runtime_dependency_health` (the app's own start
   check, at every step from the one live has, and a real refused start) on the
   disposable PostgreSQL 17, and `tests.test_admission_schema_compatibility`
   without a database. A sound database must pass each check at every step.
+- An activity record the database refuses, by a broken guard or for itself: run
+  `tests.test_activity_record_refusals`. A stored change is answered as saved and the
+  missing record is logged; an AI step is refused before the AI is called, and a record
+  refused after the call still refuses the step. A new AI call must go through
+  `gateway_request`; a new record of a change that is already stored uses
+  `record_stored_change`.
 
 - Browser harness startup and cleanup: run `python -m unittest tests.test_smoke_harness_lifecycle tests.test_owner_harness_lifecycle`. Preserve non-zero startup failures, handle already-exited children, and register exit listeners before signalling. Synthetic browser login must use its actual loopback origin; generated carriers must resolve shared helper imports from the maintained source.
 - Missing AI pricing import configuration: run the Markdown missing-configuration test in `tests.test_webapp` and `tests.test_pricing_import_telemetry`. Assert zero sends, unsaved/non-saveable state, a configuration-required review layout, and matching support references. Keep transport, refusal and invalid-output negative controls distinct.
