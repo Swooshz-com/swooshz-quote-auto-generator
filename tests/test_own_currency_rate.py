@@ -168,6 +168,17 @@ class TypedPriceSentToTheServerTest(unittest.TestCase):
                     with self.subTest(name, quote_now_in=now, keep_rows=keep_rows):
                         self.assertEqual([(one["variant"] in ("none", "historical"), one.get("price")) for one in self.priced(request, keep_rows=keep_rows)], [(True, None)])
 
+    def test_a_request_that_names_no_currency_anywhere_is_answered_as_before(self):
+        """Without a quote it is in its price list's currency; a quote that lost its currency waits for staff to check it."""
+        for request, currency in (({"pricing_reference": {"currency": "USD"}}, "USD"), ({"pricing_reference": {}}, webapp.DEFAULT_CURRENCY_LABEL)):
+            self.assertEqual(webapp.quote_currency_from_payload(request), currency)
+        for name, request in self.requests(("USD",)):
+            request.pop("quote_currency", None)
+            for lost in ("", None):
+                request["quote_session"]["draft_state"]["quoteDetails"]["currency"] = lost
+                with self.subTest(name, lost=lost):
+                    self.assertEqual((webapp.quote_currency_from_payload(request), webapp.quote_commercial_state(request)["review_required"]), ("", True))
+
 
 class OwnCurrencyRateOnTheServerTest(unittest.TestCase):
     """3 sqm at 14.40 are 43.20, and 47.09 with GST. At a rate of 1.35 they were 58.32 and 63.57."""

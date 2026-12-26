@@ -799,7 +799,7 @@ async function lifecycleCases() {
   } else if (mode === "resume-status") {
     await resumedPdfStatusCases();
   } else if (mode === "checkpoint") {
-    const { context: c, state } = fixture(["canonicalPricingAuthorityText", "customerStepCheckpointForCurrent"]);
+    const { context: c, state } = fixture(["canonicalPricingAuthorityText", "customerStepTextsAsSaved", "customerStepCheckpointForCurrent"]);
     vm.runInContext(source.match(/^const PRICING_AUTHORITY_WHITESPACE_RE = .+;/m)[0], c);
     c.PRICING_REFERENCE_DIGEST_RE = /^sha256:[a-f0-9]{64}$/;
     c.safeQuoteSessionId = (id) => id;
