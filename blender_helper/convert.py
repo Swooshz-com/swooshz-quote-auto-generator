@@ -263,17 +263,17 @@ def as_rendered(things, **names):
 class Node:
     """One thing Blender lists when it draws the scene: one of the scene's own objects, or one copy of an object."""
 
-    def __init__(self, thing, owner, number, placer, groups=(None,)):
+    def __init__(self, thing, owner, number, placer, seen, groups=(None,)):
         self.thing, self.owner = thing, owner  # the object, and the scene's own object that places it (or is it)
         self.number = number  # Blender's number for a copy; () for the scene's own object
         self.placer = placer  # the node of what places this copy; None for the scene's own object
         self.groups = groups  # the same for all that stand together, closest first: only there is a parent looked for
-        self.placed = []  # the copies this one places, in Blender's order
+        self.placed = []  # the copies this one places, in Blender's order; one that is out only while it places others
         self.mesh, self.places = None, ()  # what it draws, as a mesh of our own, and where (standing)
         self.above, self.below = None, []  # what it hangs from in the .glb, and what hangs from it
         self.holds = False  # whether Blender lists copies that it places
         self.drawn = False  # whether a picture shows a shape of its own
-        self.out = thing.type in {"CAMERA", "LIGHT"}  # not in the .glb, not by name either
+        self.out = not seen or thing.type in {"CAMERA", "LIGHT"}  # not in the .glb, not by name either
         self.cut = placer is not None and placer.cut  # out as well: a copy too many, or part of one
 
     def is_inside(self, owner, number):
@@ -363,9 +363,8 @@ class Drawn:
             if owner.type != "META" and owner.parent and owner.parent.instance_type in {"VERTS", "FACES"}:
                 continue  # it and what it places render only as its parent's copies; the viewport alone shows them here
             number = tuple(n for n in instance.persistent_id if n != NO_NUMBER) if instance.is_instance else ()
-            node = self._listed(drawn, owner, number, instance)
-            if not (obj.visible_camera and source.visible_camera):  # as a render has it: no picture shows it
-                node.out = True
+            node = self._listed(instance, source, number)
+            if node.out:
                 continue
             if instance.show_particles and draws_unlisted(drawn):
                 self.missing = node.drawn = True
@@ -397,36 +396,44 @@ class Drawn:
             node.mesh, node.places = meshes[shape], standing(place)
         for node in self.nodes:  # a copy of a collection that is empty or switched off, or what has no shape at all
             if not node.mesh and not node.holds:
-                node.out = node.out or node.thing.instance_type == "COLLECTION" or (
+                node.out = node.thing.instance_type == "COLLECTION" or (
                     node.placer is not None and node.thing == node.placer.thing)
         self._hang()
 
-    def _listed(self, thing, owner, number, instance):
+    def _listed(self, instance, source, number):
         """The node of what Blender lists next."""
+        thing, owner = instance.object.original, source.original
+        # As a render has it: at most the shadow or reflection of what a camera does not see shows in a picture.
+        seen = instance.object.visible_camera and source.visible_camera
         last = self._path[-1] if self._path else None
         if last and last.is_drawn_as(thing, owner, number):
             return last
         while self._path and not self._path[-1].is_inside(owner, number):
-            self.missing = self._path.pop().may_place(owner, number) or self.missing  # it then stands beside that one
+            listed = self._path.pop()
+            self.missing = listed.may_place(owner, number) or self.missing  # it then stands beside that one
+            if listed.out and listed.placer and not listed.placed and not listed.cut:
+                listed.placer.placed.pop()  # nothing comes from it: a file can list millions that no camera sees
         if number and not self._path:
-            self._keep(Node(owner, owner, (), None))  # it does not show itself, but what it places has its name
+            self._keep(Node(owner, owner, (), None, source.visible_camera))  # what it places has its name
         placer = self._path[-1] if self._path else None
         if placer is None:
-            return self._keep(Node(thing, owner, number, None))
+            return self._keep(Node(thing, owner, number, None, seen))
         placer.holds = True
         # Those on one corner or particle have the same number, a collection's parts the same but for the first.
         groups = [(placer, number)]
         if (placer.thing.instance_type == "COLLECTION"
                 or len(number) > len(placer.number) + 1 and not instance.particle_system):
             groups.append((placer, number[1:]))
-        return self._keep(Node(thing, owner, number, placer, groups))
+        return self._keep(Node(thing, owner, number, placer, seen, groups))
 
     def _keep(self, node):
         self._path.append(node)
-        if not node.cut and not node.out:
+        if node.cut:
+            return node
+        if node.placer:
+            node.placer.placed.append(node)  # what is out as well: what comes from it goes with what places it
+        if not node.out:
             self.nodes.append(node)
-            if node.placer:
-                node.placer.placed.append(node)
             if len(self.nodes) > self._most:
                 self._cut(len(self.nodes) // 2)
                 self._most = max(self._most, 2 * len(self.nodes))

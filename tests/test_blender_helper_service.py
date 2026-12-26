@@ -1004,6 +1004,47 @@ class DrawnTests(unittest.TestCase):
         self.assertEqual((drawn.box[1][0], set(drawn.boxes), drawn.missing), (2.5, {"tag", "chair"}, False))
         self.assertIsNone(self.drawn((card, 0)).box)
 
+    def test_copies_that_no_camera_sees_cost_no_other_copy(self):
+        # Blender can list more of them than the first cut waits for. They are not in the .glb, so nothing has to go.
+        hall, chair, lawn, blade = (FileObject(name) for name in ("hall", "chair", "lawn", "blade"))
+        blade.visible_camera = False
+        crowd = [(lawn, 0), *((blade, 1, lawn, (index,)) for index in range(40))]
+        chairs = [(hall, 0), *((chair, 1, hall, (index,)) for index in range(4))]
+        for rows in (chairs + crowd, crowd + chairs, chairs + crowd[:20] + [(FileObject("knob"), 2, lawn, (50,))] + crowd[20:]):
+            drawn = self.drawn(*rows, most=7)
+            self.assertEqual((len(drawn.nodes), drawn.missing), (6 + (len(rows) - 46), False))
+            for node in drawn.nodes:  # nor are they kept anywhere else, but for the last one: a file can list millions
+                self.assertLessEqual(sum(not copy.thing.visible_camera for copy in node.placed), 1)
+
+    def test_what_a_hidden_copy_places_goes_with_the_copy_that_holds_both(self):
+        # In each tray stands a frame that no camera sees, with cups on it that it does see. Some trays go while Blender
+        # still lists, the rest after: a cup never stays without its tray, and none goes without a note.
+        hall, tray, frame, cup = (FileObject(name) for name in ("hall", "tray", "frame", "cup"))
+        frame.visible_camera = False
+        rows = [(hall, 0)]
+        for index in range(6):
+            rows += [(tray, 1, hall, (index,)), (frame, 1, hall, (0, index))]
+            rows += [(cup, 1, hall, (number, 0, index)) for number in range(3)]
+        drawn = self.drawn(*rows)
+        self.assertEqual(self.tree(drawn), [("hall", None), *6 * [("tray", "hall"), *3 * [("cup", "tray")]]])
+        for most in (2, 3, 4):
+            drawn = self.drawn(*rows, most=most)
+            self.assertTrue(drawn.missing)
+            while True:
+                hung = self.tree(drawn)
+                self.assertEqual(len(hung), len(drawn.nodes))
+                self.assertLessEqual(set(hung), {("hall", None), ("tray", "hall"), ("cup", "tray")})
+                if not drawn.cut(1):
+                    break
+            self.assertEqual(hung, [("hall", None)])
+
+    def test_a_hidden_thing_that_only_its_copies_tell_of_is_not_named(self):
+        # Blender lists its copies and not the thing itself, which does not show itself while it places them.
+        row, tag = FileObject("row", type="EMPTY"), FileObject("tag")
+        row.visible_camera, tag.above = False, row
+        drawn = self.drawn((FileObject("knob"), 50, row, (0,)), (FileObject("knob"), 60, row, (1,)), (tag, 1))
+        self.assertEqual((self.tree(drawn), set(drawn.boxes)), ([("tag", None)], {"tag"}))
+
     def test_a_thing_without_a_face_is_out_unless_something_belongs_to_it(self):
         # Its modifiers leave nothing of it when it renders: the app would list a part that no picture shows.
         gone, rail, table, brush = (FileObject(name) for name in ("gone", "rail", "table", "brush"))
