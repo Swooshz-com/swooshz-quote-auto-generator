@@ -271,6 +271,10 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     const backSamples = [await clickOnce(true, quoteClickBudget(await measureQuoteSizes(page)), back, gone.line), await clickOnce(false, quoteClickBudget(await measureQuoteSizes(page)), back, gone.line)];
     check(back.length === 0 && backSamples.every((sample) => sample.deletedRowLines === 1) && backSamples[0].savedRequestBytes[0] > CLICK_COUNT_BUDGET.postedBytesPerLineSave,
       "a line whose row was deleted in Output reads as a fault", { back, samples: backSamples.map((sample) => [sample.deletedRowLines, sample.savedRequestBytes]) });
+    // With that row gone, a whole-quote save by a click on any other line still fails.
+    assert(gone.line !== matched, "the deleted row is the other line's own");
+    await tryFaults(clickFaults.filter(([fault]) => ["no fault", "a tick or X that saves the whole quote"].includes(fault)), { line: matched, limit: outputLimit, facts: output.deleted_row_faults = [] });
+    check(output.deleted_row_faults.length === 2, "a fault check beside a deleted row is missing", output.deleted_row_faults.length);
 
     // The first tick on an Unmatched line sets Output aside and saves the whole quote; the next clicks send only their lines.
     await probeOpenQuote(page, { quotePosts, facts: output, draftLimit: outputLimit, check: (ok, message, detail) => check(ok, "quote in Output: " + message, detail) });
