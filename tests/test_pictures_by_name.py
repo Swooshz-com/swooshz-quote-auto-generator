@@ -175,7 +175,9 @@ class PicturesByNameTest(unittest.TestCase):
     def test_an_excel_notes_the_same_picture_as_with_its_contents_and_reads_no_file(self):
         noted, reads = {}, {}
         for how, images in (("sent", [self.file("render-1"), self.file("render-2")]), ("named", [self.named("render-1"), self.named("render-2")]),
-                            ("mixed", [self.file("render-1"), self.named("render-2")])):
+                            ("mixed", [self.file("render-1"), self.named("render-2")]),
+                            ("sent with facts a browser made up", [self.file(key, size=9, _stored_picture={"size": 9, "sha256": "0" * 64})
+                                                                   for key in ("render-1", "render-2")])):
             status, answer, payload = self.start("generate", images)
             self.assertEqual(status, 202, answer)
             job = self.handed[0][1]
@@ -192,6 +194,7 @@ class PicturesByNameTest(unittest.TestCase):
         self.assertEqual(set(reads.values()), {reads["sent"]}, reads)
         self.assertEqual(noted["named"], noted["sent"])
         self.assertEqual(noted["mixed"], noted["sent"])
+        self.assertEqual(noted["sent with facts a browser made up"], noted["sent"])
         self.assertEqual([(picture["size_bytes"], picture["sha256"]) for picture in noted["sent"][0]],
                          [(len(content_of(self.data_url)), hashlib.sha256(content_of(self.data_url)).hexdigest())] * 2)
         facts = [s.pre_generator_terminal_manifest("job-x", {"images": images}, terminal_status="blocked", error_category="x")["inputs"] for images in (
