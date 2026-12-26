@@ -17,6 +17,7 @@ from tests.test_libreoffice_workbook_values import workbook_cells
 
 webapp = existing.webapp
 KNOWN = "Booth is 7 m x 6 m"
+SMALLER = "Booth is 5 m x 6 m"
 COMPARE = ('import { copiedQuoteStateDifferences } from "./scripts/lib/copied-quote-state.mjs"; import fs from "node:fs"; '
            'console.log(JSON.stringify(copiedQuoteStateDifferences(...JSON.parse(fs.readFileSync(0, "utf8")))));')
 # The booth and the carpet's quantity and amount: 36 sqm x 14.40 = 518.40 before Apply, 7 x 6 = 42 sqm x 14.40 = 604.80 after.
@@ -36,7 +37,7 @@ class SavedSizeCardTest(unittest.TestCase):
         """The draft of an analysis that found no booth size, 36 sqm of carpet and the size in Known details, if any."""
         payload = self.drafts.payload(known)
         payload["quote_session"] = {"session_id": session_id}
-        size = {"staff_booth_size": known_details.staff_reply(7, 6)} if known == KNOWN else {}
+        size = {"staff_booth_size": known_details.staff_reply(7 if known == KNOWN else 5, 6)} if known in (KNOWN, SMALLER) else {}
         reply = self.drafts.fake_ai({"booth_width": 6, "booth_depth": 6, **size})
         if carpet:  # The full-floor line has another item and other words.
             reply["quote_basis_sections"][0]["lines"][0].update(carpet, text=carpet["description"])
@@ -272,7 +273,7 @@ class SavedSizeCardTest(unittest.TestCase):
                  "foot": ("lot power plan up to 20ft x 20ft", 1, "lot"),
                  "panel": ("nos. printed panel 3000 mm high, 2.5 sqm", 3, "nos"), "sheet": ("lot plywood sheet 18 mm", 1, "lot"),
                  # Within its range, and L7: watts and a height are no side of a booth.
-                 "range": ("lot storage plan, 6m x 6m to 8m x 6m - 48 sqm", 1, "lot"), "lamp": ("nos. spotlight 4 x 10W", 5, "nos"), "wall": ("nos. backdrop 10m x 4m H", 2, "nos")}
+                 "range": ("lot storage plan, 5m x 6m to 8m x 6m - 48 sqm", 1, "lot"), "lamp": ("nos. spotlight 4 x 10W", 5, "nos"), "wall": ("nos. backdrop 10m x 4m H", 2, "nos")}
         passed = ("lot", "crew", "patch", "feet", "sides", "canopy", "twice", "again", "foot")
         with line_decisions.LocalBackend(self).running() as backend:
             for item, (name, _quantity, unit) in items.items():
@@ -312,6 +313,31 @@ class SavedSizeCardTest(unittest.TestCase):
             self.assertEqual((lines["lot"][:2], lines["crew"][0]), (["open", 1], "left out"))
             self.assertNotIn("installer crew", " ".join(lines["findings"]))
             self.assertEqual({line: done["prices"][line] for line in items}, {**dict.fromkeys(items, 14.4), **dict.fromkeys(passed), "lot": 500})
+
+    def test_an_item_for_the_old_booth_is_taken_off_to_the_excel_when_the_booth_shrinks(self):
+        # PR 731 fourth review, M4: "3 - 36 sqm" was read as a range the smaller booth stays in, so the ticked lines went out at a price for the old booth.
+        items = {"twice": ("lot furniture package 3 - 36 sqm (6m x 6m)", 1, "lot"), "tall": ("nos. rigging crew, 6 x 6 x 4m - 36 sqm", 4, "nos"), "once": ("lot audio package 3 - 36 sqm", 1, "lot"),
+                 "end": ("lot storage plan, 20 to 36 sqm", 1, "lot"), "range": ("lot cleaning plan, tier 2 - 20 to 40 sqm", 1, "lot")}
+        passed = ("twice", "tall", "once", "end")
+        with line_decisions.LocalBackend(self).running() as backend:
+            for item, (name, _quantity, unit) in items.items():
+                self.drafts.add_item_with_a_size_in_its_name(f"item-{item}", name, unit)
+            more = {line: (name.split(" ", 1)[1], quantity, unit, f"item-{line}") for line, (name, quantity, unit) in items.items()}
+            self.page(backend, ["analysed", ["quote-card-shrunk", self.analysis("quote-card-shrunk", known=SMALLER, more=more)]], ["save", None],
+                      ["duplicate", ["quote-card-shrunk", "quote-card-shrunk-copy"]], known=SMALLER)
+            for name in ("quote-card-shrunk", "quote-card-shrunk-copy"):
+                with self.subTest(quote=name):
+                    _, _, _, after, _, refused, *_, confirmed, request = self.page(
+                        backend, ["open", name], ["tick", None], ["decide", "apply"], ["lines", None], ["tag", ["carpet", "Include"]], ["confirm", None],
+                        *(["choose", [line, f"item-{line}"]] for line in passed), ["confirm", None], ["request", None], known=SMALLER)
+                    self.assertEqual({line: (after[line][0], after[line][3]) for line in items},
+                                     {line: ("open", f"item-{line}") if line in passed else ("ticked", "") for line in items})
+                    [said] = [finding for finding in after["findings"] if finding.startswith("The booth is now 30 sqm and was 36 sqm")]
+                    self.assertEqual(said.partition("type a price: ")[2], "; ".join(f'"{after[line][2]}" (Synthetic Floors)' for line in passed))
+                    self.assertEqual((refused["confirmed"], confirmed["confirmed"], confirmed["errors"]), (False, True, []))
+                    billed = self.billed(request)
+                    self.assertEqual({line: billed[line] for line in items},
+                                     {"twice": ("1 lot", "14.40"), "tall": ("4 nos", "57.60"), "once": ("1 lot", "14.40"), "end": ("1 lot", "14.40"), "range": ("1 lot", "14.40")})
 
     def test_an_item_staff_chose_before_apply_goes_as_the_analysis_own_does(self):
         # PR 731 review L2: the item staff chose themselves kept its price at the passed size, and no note named the line.

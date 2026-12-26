@@ -64,10 +64,10 @@ A price list item whose own name gives a size that the booth passes
 off every line that has it and offers it again. `booth_sizes_in` alone reads the
 sizes of a name, each by itself in sqm: an area or a width x depth, in metres or
 feet. The booth passes each size between its old and its new area, and the one it
-had, unless that one is an end of a range ("36 - 72 sqm") that holds the new area
-too. Staff can choose such an item before they answer the card, so the card carries
-those items (`passed_items`), and the page takes them off by the same rule and
-names the lines.
+had, also where that one is an end of a range ("36 - 72 sqm"): "package 3 - 72 sqm"
+looks the same, so code cannot tell. Staff can choose such an item before they
+answer the card, so the card carries those items (`passed_items`), and the page
+takes them off by the same rule and names the lines.
 
 Only a row of the selected pricing reference can grant a price, so a draft row
 whose `pricing_keyword` names any other id is already unmatched. The completion
