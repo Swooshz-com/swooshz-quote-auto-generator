@@ -5,8 +5,9 @@ Run by tests/test_blender_helper_container.py as
 OUT receives booth.blend, booth_cm.blend (centimetre scene, compressed), booth.fbx, booth.obj,
 booth.3ds, booth.glb, empty.blend, hostile.blend, linked.blend, hungry.blend, visibility.blend,
 big_facts.blend, copies.blend, copies_cm.blend, kept.blend, outlined.blend, instancers.blend,
-nested_instancers.blend, undrawn.blend, two_on_corners.blend, in_order.blend, posed.blend, one placed_<what>.blend for
-each of PLACED and one missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by
+nested_instancers.blend, undrawn.blend, two_on_corners.blend, in_order.blend, posed.blend, linked_shapes.blend, bent_texts.blend,
+collection_placed_whole.blend, kept_twice.blend, edited.blend, one placed_<what>.blend for each of PLACED and one
+missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by
 absolute path. hostile.blend carries three scripts that would write into CANARY if they ever ran: a registered text block, a Python driver and a Freestyle style module,
 plus a compositor File Output node aimed there. hungry.blend is a small file whose subdivided objects need
 several times the helper's 4 GiB memory cap once Blender evaluates them. visibility.blend is the booth plus
@@ -25,8 +26,10 @@ and once inside another placed collection, both collections with an offset of th
 made by Geometry Nodes and by particles, a metaball and a text. Each placed_<what>.blend holds one way to place things
 that Blender's exporter, left to itself, writes twice, not at all or elsewhere than a render draws it, or that is hard
 to write; two_on_corners.blend two things placed on the same corners; in_order.blend parts whose order and names count;
-posed.blend a part whose shape and colour are not those of its mesh. Each missing_<what>.blend holds something without
-faces, which a .glb cannot hold, or more copies than the app reads. outlined.blend holds texts, curves and a surface placed as copies, and lines without thickness.
+posed.blend a part whose shape and colour are not those of its mesh; kept_twice.blend parts that look one way while
+working in the file and another way when it renders; edited.blend two parts that were being edited when it was saved.
+Each missing_<what>.blend holds something without faces, which a .glb cannot hold, more copies than the app reads, shapes
+that Blender does not say what they belong to, or a setting that a key frame changes back. outlined.blend holds texts, curves and a surface placed as copies, and lines without thickness.
 instancers.blend holds objects that place their child on their own corners or faces, nested_instancers.blend one whose
 child does the same; undrawn.blend holds things that draw nothing.
 
@@ -615,9 +618,11 @@ def nested_instancers():
 
 def undrawn():
     """A brush with its hair switched off for rendering, and far out of the booth a hair object without a strand and a
-    point cloud without a point."""
+    point cloud without a point. And, by part names, a mesh without a face and a line without thickness."""
     scene = floor_and_wall()
     strands(scene)
+    scene.collection.objects.link(bpy.data.objects.new("comp__162__gone", bpy.data.meshes.new("gone")))
+    scene.collection.objects.link(line("comp__163__thread", 1.0, 0.0, height=1.0))
     brush = bpy.data.objects["brush"]
     brush.name = "comp__73__brush"
     brush.modifiers["strands"].show_viewport = brush.modifiers["strands"].show_render = False
@@ -722,6 +727,40 @@ def counter(scene):
     for part in (box("top", (1.0, 0.5, 0.1), (0.0, 0.0, 1.0), 1.0), box("base", (0.8, 0.4, 0.9), (0.0, 0.0, 0.5), 1.0)):
         source.objects.link(part)
     place(scene, "comp__113__counter", source, (3.5, 0.0, 0.0))
+
+
+def knobs_beside_a_chair(scene):
+    """A chair on the one face of a sheet, and three knobs of a rail that does not show itself: Blender lists the knobs
+    right after the chair, with the numbers that parts of the chair would have."""
+    chair = bpy.data.collections.new("chair")
+    chair.objects.link(box("piece", (0.2, 0.2, 0.3), (0.0, 0.0, 0.0), 1.0))
+    face = placing_child(scene.collection, "face", sheet((0.5, 0.5), (0.0, 0.0, 1.0)),
+                         empty_placing("comp__91__chair", chair, (0.0, 0.0, 0.0)), "FACES")
+    rail = rail_with_knobs("comp__92__rail", (0.0, 0.0, 0.0))
+    rail.parent, rail.show_instancer_for_render = face, False
+    scene.collection.objects.link(rail)
+
+
+def corners_in_a_collection_placed_whole(scene):
+    """A sheet with a tray on each of its 4 corners and a cup on each tray, in a collection that is shown (else Blender puts
+    nothing on the corners) and that Geometry Nodes places twice as a whole: the numbers of those trays do not say that
+    they come from the sheet."""
+    source = bpy.data.collections.new("source")
+    scene.collection.children.link(source)
+    tray = box("comp__117__tray", (0.2, 0.2, 0.05), (0.0, 0.0, 0.0), 1.0)
+    placing_child(source, "comp__116__table", sheet((1.0, 0.8), (0.0, 0.0, 0.5)), tray, "VERTS")
+    cup = box("comp__118__cup", (0.1, 0.1, 0.1), (0.0, 0.0, 0.1), 1.0)
+    cup.parent = tray
+    source.objects.link(cup)
+    placed_whole(scene, source, 2)
+
+
+def keyed_switch(scene):
+    """A cube that Subdivision makes smaller while working and not when it renders. A key frame switches it on for working,
+    so Blender does it again after the helper has switched it off."""
+    cube = smooth("comp__159__cube", 0.0, (True, 2), (False, 2))
+    cube.modifiers["smooth"].keyframe_insert("show_viewport", frame=1)
+    scene.collection.objects.link(cube)
 
 
 def crowd(scene):
@@ -856,7 +895,8 @@ def many_chairs(scene):
 PLACED = (nodes_in_a_copy, only_nodes_in_a_copy, line_nodes_in_a_copy, corners_in_a_copy, ball_on_corners, texts_on_corners,
           nodes_on_corners, copies_on_faces, grandchild_of_corners, leaves_on_a_hidden_pot, tags_on_copies_that_place_nothing,
           things_that_do_not_render, copy_on_its_own_part, leaning_parts, many_chairs)
-MISSING = (hair, points, smoke, strands, crowd, turned_crowd)
+MISSING = (hair, points, smoke, strands, crowd, turned_crowd, knobs_beside_a_chair, corners_in_a_collection_placed_whole,
+           keyed_switch)
 
 
 def one_each(what, builds):
@@ -867,16 +907,24 @@ def one_each(what, builds):
 
 def two_on_corners():
     """A stand without a part name, with a chair and a table on each corner and a copy of an empty collection beside them.
-    Blender numbers a corner's copies by the corner alone, so all three have the same numbers."""
+    Blender numbers a corner's copies by the corner alone, so all three have the same numbers. And a sheet with a stool and
+    a lamp on its one face; the lamp's own empty does not show itself (Show Instancer is off), what it places does."""
     scene = floor_and_wall()
     stand = box("stand", (1.0, 1.0, 1.0), (-1.5, 0.0, 1.0), 1.0)
     stand.instance_type = "VERTS"
     scene.collection.objects.link(stand)
-    for name, size in (("comp__110__chair", (0.2, 0.2, 0.3)), ("comp__111__nothing", None), ("comp__112__table", (0.4, 0.3, 0.2))):
+    face = sheet((0.5, 0.5), (1.5, 0.0, 1.0))
+    face.instance_type = "FACES"
+    scene.collection.objects.link(face)
+    for name, size, below in (
+            ("comp__110__chair", (0.2, 0.2, 0.3), stand), ("comp__111__nothing", None, stand),
+            ("comp__112__table", (0.4, 0.3, 0.2), stand), ("comp__115__stool", (0.3, 0.3, 0.4), face),
+            ("comp__119__lamp", (0.1, 0.1, 0.6), face)):
         source = bpy.data.collections.new("source")
         if size:
             source.objects.link(box("piece", size, (0.0, 0.0, 0.0), 1.0))
-        place(scene, name, source, (0.0, 0.0, 0.0)).parent = stand
+        copy = place(scene, name, source, (0.0, 0.0, 0.0))
+        copy.parent, copy.show_instancer_for_render = below, not name.endswith("lamp")
     save("two_on_corners.blend")
 
 
@@ -923,6 +971,133 @@ def linked_shapes():
     save("linked_shapes.blend")
 
 
+def bent_texts():
+    """Two pairs of texts, each pair sharing one text. The first two are spread along the same 4 m line, one of them at half
+    size: Blender works out where the letters stand from the size of the object. The others hang from the same lattice,
+    which bends only the second and makes it twice as wide."""
+    scene = floor_and_wall()
+    guide = line("guide", 4.0, 0.0)
+    half = text("comp__155__half", "SQAG")
+    half.data.follow_curve, half.data.align_x, half.scale = guide, "FLUSH", (0.5, 0.5, 0.5)
+    whole = bpy.data.objects.new("comp__156__whole", half.data)
+    cage = bpy.data.objects.new("cage", bpy.data.lattices.new("cage"))
+    cage.data.interpolation_type_u = "KEY_LINEAR"
+    for point in cage.data.points:
+        point.co_deform.x *= 2
+    straight = text("comp__157__straight", "SQAG")
+    bent = bpy.data.objects.new("comp__158__bent", straight.data)
+    for index, thing in enumerate((guide, half, whole, cage)):
+        thing.location = (-2.0, 0.0, 0.3 + 0.4 * index)
+        scene.collection.objects.link(thing)
+    for thing, how in ((straight, "OBJECT"), (bent, "LATTICE")):
+        thing.location, thing.scale = (-0.4, 0.0, 0.0), (0.25, 0.25, 0.25)
+        thing.parent = cage
+        thing.parent_type = how
+        scene.collection.objects.link(thing)
+    save("bent_texts.blend")
+
+
+def smooth(name, x, working, rendering):
+    """A 1 m cube that Subdivision makes rounder and so smaller; each pair is whether it is on, and its number."""
+    cube = box(name, (1.0, 1.0, 1.0), (x, 0.7, 0.6), 1.0)
+    modifier = cube.modifiers.new("smooth", "SUBSURF")
+    (modifier.show_viewport, modifier.levels), (modifier.show_render, modifier.render_levels) = working, rendering
+    return cube
+
+
+def turned(name, x):
+    """An upright edge turned round into a post: 3 steps while working, 16 when it renders."""
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata([(0.3, 0.0, 0.0), (0.3, 0.0, 0.5)], [(0, 1)], [])
+    post = bpy.data.objects.new(name, mesh)
+    post.location = (x, -0.7, 0.1)
+    modifier = post.modifiers.new("turn", "SCREW")
+    modifier.steps, modifier.render_steps = 3, 16
+    return post
+
+
+def arch(name, x):
+    """A tube 0.65 m high that is straight, and so 0.1 m high, while working."""
+    data = bpy.data.curves.new(name, "CURVE")
+    data.dimensions, data.bevel_depth = "3D", 0.05
+    points = data.splines.new("BEZIER").bezier_points
+    points.add(1)
+    for point, side in zip(points, (-0.4, 0.4)):
+        point.co, point.handle_left, point.handle_right = (side, 0.0, 0.0), (side, 0.0, 0.8), (side, 0.0, 0.8)
+    data.resolution_u, data.render_resolution_u = 1, 12
+    obj = bpy.data.objects.new(name, data)
+    obj.location = (x, -0.7, 0.1)
+    return obj
+
+
+def larger_while_working(add, link):
+    """A 0.4 m cube; 0.8 m for whoever works in the file (the node Is Viewport)."""
+    pick = add("GeometryNodeSwitch")
+    pick.input_type = "GEOMETRY"
+    link(add("GeometryNodeIsViewport").outputs[0], pick.inputs[0])
+    link(cube(add, 0.4), pick.inputs[1])
+    link(cube(add, 0.8), pick.inputs[2])
+    return pick.outputs[0]
+
+
+def nothing(add, link):
+    return add("GeometryNodeJoinGeometry").outputs[0]
+
+
+def kept_twice():
+    """Parts for which the file keeps one setting for working in it and one for rendering. The lamp glows green and is gone
+    while working; the crate glows magenta and is gone when it renders. The crumb glows magenta inside a corner of a cube
+    without subdivision steps: only Adaptive Subdivision, which is for pictures alone, would round that corner off."""
+    scene = floor_and_wall()
+    on, off = (True, 2), (False, 2)
+    lamp = with_nodes(glowing(box("comp__149__lamp", (0.3, 0.3, 0.3), (0.0, 0.0, 2.2), 1.0), (0.0, 1.0, 0.0)), node_tree(nothing))
+    crate = with_nodes(glowing(box("comp__150__crate", (0.6, 0.6, 0.6), (0.0, 0.0, 1.5), 1.0), (1.0, 0.0, 1.0)), node_tree(nothing))
+    for part, renders in ((lamp, False), (crate, True)):
+        part.modifiers["nodes"].show_render, part.modifiers["nodes"].show_viewport = renders, not renders
+    ball = bpy.data.objects.new("comp__148__ball", bpy.data.metaballs.new("ball"))
+    ball.data.elements.new().radius = 0.5
+    ball.data.update_method, ball.location = "NEVER", (2.5, -0.7, 1.2)
+    bpy.ops.surface.primitive_nurbs_surface_sphere_add(radius=0.1, location=(2.4, 0.7, 1.6))
+    shade = bpy.context.object
+    shade.name, shade.data.splines[0].hide = "comp__152__shade", True
+    adaptive = smooth("comp__153__adaptive", 2.4, (True, 0), (True, 0))
+    adaptive.modifiers["smooth"].use_adaptive_subdivision = True
+    crumb = glowing(box("comp__154__crumb", (0.14, 0.14, 0.14), (2.4 - 0.41, 0.7 - 0.41, 0.6 + 0.41), 1.0), (1.0, 0.0, 1.0))
+    plant, leaf = (box(name, (side, side, side), at, 1.0) for name, side, at in (
+        ("comp__146__plant", 0.3, (1.7, -0.7, 0.3)), ("comp__147__leaf", 0.05, (1.7, -0.2, 0.3))))
+    for part in (smooth("comp__140__smooth_when_rendered", -2.3, off, on), smooth("comp__141__smooth_while_working", -1.1, on, off),
+                 smooth("comp__142__smoother_when_rendered", 0.1, (True, 0), on), smooth("comp__143__always_smooth", 1.3, on, on),
+                 turned("comp__144__post", -2.3), arch("comp__145__arch", -1.2),
+                 with_nodes(box("comp__151__block", (0.1, 0.1, 0.1), (0.3, -0.7, 0.6), 1.0), node_tree(larger_while_working)),
+                 plant, leaf, ball, lamp, crate, adaptive, crumb):
+        scene.collection.objects.link(part)
+    three_on(plant, leaf)
+    settings = plant.particle_systems[0].settings
+    settings.count, settings.display_percentage = 10, 10
+    save("kept_twice.blend")
+
+
+def edited():
+    """Two cubes, both being edited when the file was saved. Opening it puts them back into that."""
+    scene = floor_and_wall()
+    for name, x in (("comp__160__crate", -1.0), ("comp__161__stool", 1.0)):
+        cube = box(name, (0.5, 0.5, 0.5), (x, 0.0, 0.3), 1.0)
+        scene.collection.objects.link(cube)
+        cube.select_set(True)
+        bpy.context.view_layer.objects.active = cube
+    bpy.ops.object.mode_set(mode="EDIT")
+    save("edited.blend")
+
+
+def placed_whole(scene, source, count):
+    """The collection placed so many times as a whole by Geometry Nodes, 1 m apart."""
+    def build(add, link):
+        picked = add("GeometryNodeCollectionInfo")
+        picked.inputs["Collection"].default_value = source
+        return in_a_row(add, link, picked.outputs[0], count, apart=1.0)
+    scene.collection.objects.link(with_nodes(box("scatter", (0.1, 0.1, 0.1), (0.0, 0.0, 0.0), 1.0), node_tree(build)))
+
+
 def collection_placed_whole():
     """A collection with a chair, a text and a curve, placed three times as a whole by Geometry Nodes."""
     scene = floor_and_wall()
@@ -930,12 +1105,7 @@ def collection_placed_whole():
     for thing in (box("comp__120__chair", (0.2, 0.2, 0.3), (0.0, 0.0, 0.5), 1.0), text("comp__121__sign", "A"),
                   line("comp__122__rail", 0.3, 0.02, height=1.0)):
         source.objects.link(thing)
-
-    def build(add, link):
-        picked = add("GeometryNodeCollectionInfo")
-        picked.inputs["Collection"].default_value = source
-        return in_a_row(add, link, picked.outputs[0], apart=1.0)
-    scene.collection.objects.link(with_nodes(box("scatter", (0.1, 0.1, 0.1), (0.0, 0.0, 0.0), 1.0), node_tree(build)))
+    placed_whole(scene, source, 3)
     save("collection_placed_whole.blend")
 
 
@@ -956,7 +1126,10 @@ two_on_corners()
 in_order()
 posed()
 linked_shapes()
+bent_texts()
 collection_placed_whole()
+kept_twice()
+edited()
 one_each("placed", PLACED)
 one_each("missing", MISSING)
 print("SQAG_FIXTURES_DONE")

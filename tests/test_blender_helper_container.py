@@ -497,7 +497,9 @@ class BlenderHelperContainerTests(unittest.TestCase):
     def assert_measured_as_exported(self, name, shapes):
         """Converts the file with no note; every object's size is the one its part has in the .glb, which holds as
         many shapes as given. Returns the sizes."""
-        answer, evidence = self.quick(name)
+        return self.assert_exported(name, *self.quick(name), shapes)
+
+    def assert_exported(self, name, answer, evidence, shapes):
         facts = answer["facts"]
         measured = {item["name"]: item["size"] for item in facts["objects"]}
         with self.subTest("no note", file=name):
@@ -511,6 +513,39 @@ class BlenderHelperContainerTests(unittest.TestCase):
         with self.subTest("the app takes it", file=name):
             self.assertEqual(app_reads("blend", self.fixture(name), answer).booth, evidence.booth)
         return measured
+
+    def test_what_a_file_keeps_twice_is_measured_exported_and_pictured_as_it_renders(self):
+        # kept_twice.blend: modifiers, steps, nodes, copies, a curve, a surface and a ball that differ between working in the
+        # file and rendering it. The pictures always show the second, so the sizes and the .glb must too.
+        answer, evidence = self.quick("kept_twice.blend")
+        measured = self.assert_exported("kept_twice.blend", answer, evidence, shapes=2 + 4 + 5 + (1 + 10) + 2 + 2)
+        with self.subTest("what is there"):
+            self.assertEqual(set(measured), {
+                "comp__60__floor", "comp__66__wall", "comp__140__smooth_when_rendered", "comp__141__smooth_while_working",
+                "comp__142__smoother_when_rendered", "comp__143__always_smooth", "comp__144__post", "comp__145__arch",
+                "comp__146__plant", "comp__147__leaf", "comp__148__ball", "comp__149__lamp", "comp__151__block",
+                "comp__152__shade", "comp__153__adaptive", "comp__154__crumb"})
+        self.assertLess(measured["comp__143__always_smooth"][0], 0.9)  # control: smoothing makes the 1 m cube smaller
+        for name, size in (("comp__140__smooth_when_rendered", measured["comp__143__always_smooth"]),
+                           ("comp__141__smooth_while_working", (1.0, 1.0, 1.0)),
+                           ("comp__142__smoother_when_rendered", measured["comp__143__always_smooth"]),
+                           ("comp__144__post", (0.6, 0.6, 0.5)), ("comp__151__block", (0.4, 0.4, 0.4)),
+                           ("comp__153__adaptive", (1.0, 1.0, 1.0))):
+            with self.subTest(name):
+                self.assert_sizes(measured[name], size, name)
+        with self.subTest("arch"):
+            self.assertGreater(measured["comp__145__arch"][2], 0.5)
+        for view, share in self.colours(answer, "views-kept-twice").items():
+            with self.subTest("pictures", view=view):
+                self.assertLess(share["magenta"], 0.0001)  # neither the crate nor, in its square corner, the crumb
+                self.assertGreater(share["green"], 0.0005)
+
+    def test_parts_that_were_being_edited_when_the_file_was_saved_are_measured(self):
+        # Until Blender leaves that mode, it lists such a part without a face, though a picture shows it.
+        measured = self.assert_measured_as_exported("edited.blend", shapes=2 + 2)
+        self.assertEqual(set(measured), {"comp__60__floor", "comp__66__wall", "comp__160__crate", "comp__161__stool"})
+        for name in ("comp__160__crate", "comp__161__stool"):
+            self.assert_sizes(measured[name], (0.5, 0.5, 0.5), name)
 
     def test_texts_and_curves_in_placed_copies_are_counted_once(self):
         # Blender lists such a copy twice, as the text or curve and as its mesh; the .glb holds it once. A line without
@@ -585,6 +620,21 @@ class BlenderHelperContainerTests(unittest.TestCase):
         self.assertGreater(sizes[132][2], 0.1)  # its own modifier makes it thicker: not the same shape
         self.assertEqual(meshes_in(data), 2 + 2 + 1)
 
+    def test_a_shared_text_that_its_curve_or_parent_changes_keeps_a_mesh_of_its_own(self):
+        # Two texts on one 4 m line, the first at half size; two on one lattice, of which it stretches only the second.
+        answer, evidence = self.quick("bent_texts.blend")
+        self.assertEqual(answer["facts"]["notes"], [])
+        sizes = {part.index: (part.width, part.depth, part.height) for part in evidence.parts}
+        for index in (155, 156):
+            with self.subTest("on the line", part=index):
+                self.assertTrue(2.5 < sizes[index][0] < 5.0, sizes[index])
+        with self.subTest("on the lattice"):
+            self.assertAlmostEqual(sizes[158][0], 2 * sizes[157][0], delta=0.01)
+        with self.subTest("meshes"):
+            self.assertEqual(meshes_in(base64.b64decode(answer["glb"])), 2 + 2 + 2)
+        with self.subTest("overall"):
+            self.assert_sizes((evidence.booth.width, evidence.booth.depth, evidence.booth.height), (6.0, 3.0, 2.55))
+
     def test_texts_in_a_collection_placed_whole_are_one_part_each(self):
         answer, evidence = self.quick("collection_placed_whole.blend")
         self.assertEqual(answer["facts"]["notes"], [])
@@ -595,15 +645,16 @@ class BlenderHelperContainerTests(unittest.TestCase):
                          {"floor": 1, "wall": 1, "chair": 3, "sign": 3, "rail": 3})
 
     def test_two_things_placed_on_the_same_corners_keep_their_own_shape_and_name(self):
-        # Blender gives the chair, the copy of nothing and the table on one corner the same number.
+        # Blender gives the chair, the copy of nothing and the table on one corner the same number, and so the stool and
+        # the lamp on one face.
         answer, evidence = self.quick("two_on_corners.blend")
         self.assertEqual(answer["facts"]["notes"], [])
-        self.assertEqual(Counter(part.type for part in evidence.parts), {"floor": 1, "wall": 1, "chair": 8, "table": 8})
+        self.assertEqual(Counter(part.type for part in evidence.parts), {"floor": 1, "wall": 1, "chair": 8, "table": 8, "stool": 1, "lamp": 1})
+        sizes = {"chair": (0.2, 0.2, 0.3), "table": (0.4, 0.3, 0.2), "stool": (0.3, 0.3, 0.4), "lamp": (0.1, 0.1, 0.6)}
         for part in evidence.parts:
-            if part.type in ("chair", "table"):
-                self.assert_sizes((part.width, part.depth, part.height),
-                                  {"chair": (0.2, 0.2, 0.3), "table": (0.4, 0.3, 0.2)}[part.type], part.type)
-        self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + 1 + 8 * 2)
+            if part.type in sizes:
+                self.assert_sizes((part.width, part.depth, part.height), sizes[part.type], part.type)
+        self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + (1 + 8 * 2) + (1 + 2))
         self.assert_sizes((evidence.booth.width, evidence.booth.depth, evidence.booth.height), answer["facts"]["size"])
 
     def test_parts_keep_their_order_and_lights_and_cameras_are_none(self):
@@ -615,7 +666,8 @@ class BlenderHelperContainerTests(unittest.TestCase):
         self.assertEqual((names["comp__5__spotlight"], names["comp__6__camera"]), (0, 0))
 
     def test_shapes_that_cannot_be_exported_are_noted(self):
-        for what in ("hair", "points", "smoke", "strands", "crowd", "turned_crowd"):
+        for what in ("hair", "points", "smoke", "strands", "crowd", "turned_crowd", "knobs_beside_a_chair",
+                     "corners_in_a_collection_placed_whole", "keyed_switch"):
             with self.subTest(what):
                 name = f"missing_{what}.blend"
                 answer, evidence = self.quick(name)
@@ -628,6 +680,11 @@ class BlenderHelperContainerTests(unittest.TestCase):
                         self.assertEqual(len(glb_nodes(data)), 20_000)
                     else:  # the text of so many turned places is what fills up first
                         self.assertGreater(description_size(data), 0.85 * 4 * 1024 * 1024)
+                if what == "corners_in_a_collection_placed_whole":  # each tray holds its own cup all the same
+                    nodes = glb_nodes(base64.b64decode(answer["glb"]))
+                    held = [[nodes[child]["name"] for child in node.get("children", ())] for node in nodes
+                            if node["name"] == "comp__117__tray"]
+                    self.assertEqual(held, 3 * 4 * [["comp__118__cup"]])
                 if what == "points":  # it changes the overall size: staff are told what to send instead
                     with self.assertRaises(IntakeRefused) as caught:
                         app_reads("blend", self.fixture(name), answer)
