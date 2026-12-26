@@ -458,6 +458,18 @@ class ReferenceImageLimitsTest(unittest.TestCase):
             raw = png_bytes(picture, transparency=clear)
             with self.subTest(mode=mode), Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as copy:
                 self.assertEqual((copy.format, copy.getpixel((2, 2))), ("PNG", (255, 255, 255)))
+        # With 2, 4 or 16 bits a tone the file names it in its own steps, not from 0 to 255. The first of the three is clear.
+        for depth, kind, tones, others in ((2, 0, (1, 2, 0), (170, 0)), (4, 0, (8, 9, 0), (153, 0)),
+                                           (16, 0, (0x8000, 0x12, 0x3400), (0, 0x34)), (16, 2, (0x1234, 0x3412, 0), (0x34, 0))):
+            channels = 3 if kind == 2 else 1
+            row = "".join(f"{tone:0{depth}b}" * channels for tone in tones)
+            row = int(row.ljust(-(-len(row) // 8) * 8, "0"), 2).to_bytes(-(-len(row) // 8), "big")
+            raw = (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 3, 1, depth, kind, 0, 0, 0))
+                   + png_chunk(b"tRNS", tones[0].to_bytes(2, "big") * channels) + png_chunk(b"IDAT", zlib.compress(b"\0" + row))
+                   + png_chunk(b"IEND", b""))
+            with (self.subTest(bits=depth, colour=kind == 2),
+                  Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as copy):
+                self.assertEqual([copy.getpixel((x, 0)) for x in range(3)], [(tone,) * 3 for tone in (255, *others)])
 
     def test_16_bit_grey_keeps_its_tones_in_the_ai_copy(self):
         # Pillow turns every 16-bit tone above 255 into white unless it is scaled first.
