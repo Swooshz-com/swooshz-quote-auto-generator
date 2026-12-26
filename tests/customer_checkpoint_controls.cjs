@@ -182,6 +182,9 @@ function showBlockedBasisAction() {}
 const quoteSaveConflict = {held() {return false;}, report() {return false;}, offerChoices() {return false;}, noteSize() {}};
 // A refused save (#209 row 30) is covered by the rendered saved-changes test.
 const refusedQuoteSave = {hold() {}, refused() {}, clear() {}, noteFiles() {}, say() {}};
+// Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null };
+let entryNotKept = null;
 // So is a message that waits for another box (#209 row 52).
 function otherBoxIsOpen() {return false;}
 function queueActionButtonFocus(button) {button?.focus?.();}
@@ -205,7 +208,7 @@ const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "ste
   "quoteSessionDraftComparisonKey", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "recoveryAcknowledgement", "draftApartFromPricingReview", "onlyPricingReviewChangedDraft", "quoteSessionDraftIsConfirmed", "saveCurrentQuoteSession",
   "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
   "validQuoteDraftVersion", "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen",
-  "quoteHasRows", "saveQuoteSessionDraftState", "quoteSessionDraftStateCanSave", "quoteSessionSaveFailureFrom",
+  "quoteHasRows", "openBoxHoldsSave", "saveQuoteSessionDraftState", "quoteSessionDraftStateCanSave", "quoteSessionSaveFailureFrom",
   "markQuoteSessionDraftSaveStartedAfterCustomerStep", "quoteSessionDraftReachedCustomerStep",
   "quoteCommercialStrictDataEqual", "customerStepCheckpointForCurrent", "customerStepCheckpointWithAddedFieldDefaults",
   "customerStepCheckpointIsCurrent",

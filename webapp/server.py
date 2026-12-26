@@ -17554,7 +17554,7 @@ class DatabaseSqagStorage:
             if existing
             else new_quote_session_metadata(session_id, now)
         )
-        metadata["updated_at"] = now
+        PAGE_SAVES.stamp(metadata, now, payload)
         if self.user_id and not self._quote_session_owner_id(metadata):
             metadata["owner"] = {"user_id": self.user_id}
         metadata["customer_summary"] = quote_session_customer_summary(payload, patch)
@@ -17946,7 +17946,7 @@ class DatabaseSqagStorage:
                 if existing
                 else new_quote_session_metadata(resolved_session_id, now)
             )
-            metadata["updated_at"] = now
+            PAGE_SAVES.stamp(metadata, now, payload)
             if self.user_id and not self._quote_session_owner_id(metadata):
                 metadata["owner"] = {"user_id": self.user_id}
             metadata["customer_summary"] = quote_session_customer_summary(
@@ -18267,7 +18267,7 @@ class DatabaseSqagStorage:
             )
         now = utc_timestamp()
         metadata = normalized_quote_session_metadata(existing) if existing else new_quote_session_metadata(resolved_session_id, now)
-        metadata["updated_at"] = now
+        PAGE_SAVES.stamp(metadata, now, payload)
         if self.user_id and not self._quote_session_owner_id(metadata):
             metadata["owner"] = {"user_id": self.user_id}
         metadata["customer_summary"] = quote_session_customer_summary(payload, patch)
@@ -27110,9 +27110,92 @@ def empty_pricing_ledger(origin: str) -> dict[str, Any]:
     return {"schema": PRICING_LEDGER_SCHEMA, "revision": 0, "origin": origin, "analysis": None, "analyses": [], "rows": {}}
 
 
+class PageSaves:
+    """Tells a page's own saves of a quote apart from everyone else's (#209).
+
+    Each page load has an id and numbers its saves. A request that can save the quote names, in the header, the saves
+    sent from the draft version it names whose answer never came, as `page:first-last` ranges, its own number last. The
+    quote keeps which save wrote it last and the last number each page got here. When a named save wrote it last, the
+    newer version holds nobody else's work, so the request goes on from it (QuoteDraftPrecondition.from_version); any
+    other write ends that. An earlier page sends no header and an earlier server ignores it: both work as before.
+    """
+
+    HEADER = "X-SQAG-Page-Saves"
+    # The header as a request's payload carries it to the write; set by this server only.
+    PAYLOAD_KEY = "_page_saves"
+    # In the saved quote: {"at": the updated_at of the last page save, "pages": [[page, number], ...], the last one last}.
+    # Left out of the draft version and of every answer.
+    FIELD = "page_saves"
+    MAX_NAMED = 50
+    MAX_KEPT = 50
+
+    def named(self, value: Any) -> list[tuple[str, int, int]]:
+        """The ranges a header names, or none for one that is not a list of them."""
+        entries = value.split(",") if isinstance(value, str) and value else []
+        found = [re.fullmatch(r"([0-9a-f]{32}):([1-9][0-9]{0,8})-([1-9][0-9]{0,8})", entry) for entry in entries]
+        ranges = [(match[1], int(match[2]), int(match[3])) for match in found if match]
+        if len(entries) > self.MAX_NAMED or len(ranges) != len(entries) or any(first > last for _page, first, last in ranges):
+            return []
+        return ranges
+
+    def kept(self, metadata: dict[str, Any]) -> dict[str, Any]:
+        value = metadata.get(self.FIELD)
+        pages = value.get("pages") if isinstance(value, dict) else None
+        if not isinstance(pages, list) or not pages or not all(
+            isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) and re.fullmatch(r"[0-9a-f]{32}", item[0])
+            and type(item[1]) is int and item[1] > 0 for item in pages
+        ):
+            return {}
+        return {"at": value["at"] if isinstance(value.get("at"), str) else "", "pages": [list(item) for item in pages[-self.MAX_KEPT:]]}
+
+    def stamp(self, metadata: dict[str, Any], now: str, payload: dict[str, Any]) -> None:
+        """Every write of a quote's draft: its time, and which page's save it is, if one."""
+        metadata["updated_at"] = now
+        pages = self.kept(metadata).get("pages", [])
+        named = self.named(payload.get(self.PAYLOAD_KEY))
+        if named:
+            page, _first, number = named[-1]
+            pages = [item for item in pages if item[0] != page] + [[page, number]]
+        if pages:
+            metadata[self.FIELD] = {"at": now if named else "", "pages": pages[-self.MAX_KEPT:]}
+        else:
+            metadata.pop(self.FIELD, None)
+
+    def ended(self, metadata: dict[str, Any]) -> dict[str, Any]:
+        """The quote for a write that is no page's save and leaves its time as it was: which saves got here stays known."""
+        kept = self.kept(metadata)
+        return {**metadata, self.FIELD: {**kept, "at": ""}} if kept else metadata
+
+    def wrote_last(self, metadata: dict[str, Any], header: Any) -> bool:
+        """Whether one of the named saves is the last thing written to this quote."""
+        kept = self.kept(metadata)
+        if not kept or not kept["at"] or kept["at"] != metadata.get("updated_at"):
+            return False
+        page, number = kept["pages"][-1]
+        return any(page == name and first <= number <= last for name, first, last in self.named(header))
+
+    def arrived(self, metadata: dict[str, Any], header: Any) -> bool:
+        """Whether the last named save was written to this quote, whoever wrote it since."""
+        named = self.named(header)
+        return bool(named) and any(page == named[-1][0] and number >= named[-1][2] for page, number in self.kept(metadata).get("pages", []))
+
+    def answer(self, metadata: dict[str, Any], header: Any) -> dict[str, Any]:
+        """What a page that asks for a quote and names saves is told of them; one that names none is told nothing."""
+        if not header:
+            return {}
+        return {"page_saves": {"arrived": self.arrived(metadata, header), "wrote_last": self.wrote_last(metadata, header)}}
+
+    def refusal(self, header: Any) -> dict[str, Any]:
+        """In a refusal for a changed quote: the named saves were looked for, so the change is someone else's."""
+        return {"page_saves_checked": True} if self.named(header) else {}
+
+
+PAGE_SAVES = PageSaves()
+
+
 # Fields a quote-session save writes; publication promotion keeps a newer save's copy of them.
 QUOTE_SESSION_SAVE_OWNED_METADATA_KEYS = (
-    "updated_at", "customer_summary", "quote_company_profile", "pricing_reference", "commercials",
+    "updated_at", PageSaves.FIELD, "customer_summary", "quote_company_profile", "pricing_reference", "commercials",
     "draft_state", "pricing_ledger",
 )
 PRICING_LEDGER_GRANT_FIELDS = ("catalog_item_id", "catalog_unit", "catalog_source", "catalog_digest", "reference_id")
@@ -27810,7 +27893,7 @@ def write_quote_session_pricing_ledger(storage: Any, session_id: str, expected: 
             current = json.loads(raw) if isinstance(raw, str) else None
             if not isinstance(current, dict) or normalized_quote_session_metadata(current) != expected:
                 raise PricingSelectionConflict([], public_pricing_ledger(current if isinstance(current, dict) else {}))
-            updated = normalized_quote_session_metadata({**expected, "pricing_ledger": ledger})
+            updated = normalized_quote_session_metadata(PAGE_SAVES.ended({**expected, "pricing_ledger": ledger}))
             cursor = connection.execute(
                 "update sqag_quote_sessions set metadata_json = ? where workspace_id = ? and session_id = ? and metadata_json = ?",
                 (json.dumps(updated, ensure_ascii=True, sort_keys=True), storage.workspace_id, session_id, raw),
@@ -27823,7 +27906,7 @@ def write_quote_session_pricing_ledger(storage: Any, session_id: str, expected: 
     current = read_quote_session_metadata(session_id)
     if not current or normalized_quote_session_metadata(current) != expected:
         raise PricingSelectionConflict([], public_pricing_ledger(current or {}))
-    write_quote_session_metadata({**expected, "pricing_ledger": ledger})
+    write_quote_session_metadata(PAGE_SAVES.ended({**expected, "pricing_ledger": ledger}))
 
 
 @dataclass(frozen=True)
@@ -27833,9 +27916,12 @@ class QuoteDraftPrecondition:
     expected: dict[str, Any]
 
     @classmethod
-    def from_version(cls, metadata: dict[str, Any], scope: str, expected_version: Any) -> QuoteDraftPrecondition:
+    def from_version(cls, metadata: dict[str, Any], scope: str, expected_version: Any, page_saves: Any = None) -> QuoteDraftPrecondition:
+        """page_saves: the saves this page sent from that version (PageSaves); the quote one of them wrote last counts as it."""
         expected = normalized_quote_session_metadata(metadata)
         version = quote_session_draft_version(expected, scope)
+        if version and PAGE_SAVES.wrote_last(expected, page_saves):
+            return cls(expected)
         if (not version or not isinstance(expected_version, str) or len(expected_version) != len(version)
                 or not expected_version.isascii() or not hmac.compare_digest(expected_version, version)):
             raise PricingSelectionConflict([], public_pricing_ledger(metadata))
@@ -28075,8 +28161,8 @@ def save_quote_session_from_browser(payload: dict[str, Any], storage: Any) -> di
             raise SqagStorageAccessError("You do not have permission to perform this action.", status=403, reason="quote_session_not_editable")
         # An explicit empty version means create only. Omission remains supported
         # for existing non-browser callers of this endpoint.
-        precondition = QuoteDraftPrecondition({}) if expected_version == "" else QuoteDraftPrecondition.from_version(
-            existing, pricing_ledger_scope_for_storage(storage), expected_version,
+        precondition = QuoteDraftPrecondition({}) if expected_version == "" and not existing else QuoteDraftPrecondition.from_version(
+            existing, pricing_ledger_scope_for_storage(storage), expected_version, payload.get(PAGE_SAVES.PAYLOAD_KEY),
         )
         precondition.require_current(existing)
         return storage.create_or_update_quote_session(payload, draft_precondition=precondition)
@@ -28220,7 +28306,7 @@ def save_quote_line_decisions(request: dict[str, Any], storage: Any, auth_sessio
         if not editable:
             raise SqagStorageAccessError("You do not have permission to perform this action.", status=403, reason="quote_session_not_editable")
         precondition = QuoteDraftPrecondition.from_version(
-            existing, pricing_ledger_scope_for_storage(storage), request["expected_draft_version"],
+            existing, pricing_ledger_scope_for_storage(storage), request["expected_draft_version"], request.get(PAGE_SAVES.PAYLOAD_KEY),
         )
         precondition.require_current(existing)
         # The same request a browser sends for this quote, its summaries read back from the saved quote.
@@ -28229,6 +28315,7 @@ def save_quote_line_decisions(request: dict[str, Any], storage: Any, auth_sessio
             **{key: copy.deepcopy(existing.get(key) or {})
                for key in ("customer_summary", "quote_company_profile", "pricing_reference", "commercials")},
             "status": {"quote_generated": False},
+            PAGE_SAVES.PAYLOAD_KEY: request.get(PAGE_SAVES.PAYLOAD_KEY),
             "draft_state": merge_quote_line_decisions(existing.get("draft_state"), request),
         }
         # The whole-quote route's own checks, in its order.
@@ -35022,6 +35109,8 @@ def normalized_quote_session_metadata(metadata: dict[str, Any]) -> dict[str, Any
     if metadata.get("ai_spend_coverage") is True:
         normalized["ai_spend_coverage"] = True
     normalized["updated_at"] = dashboard_safe_text(metadata.get("updated_at")) or created_at
+    if page_saves := PAGE_SAVES.kept(metadata):
+        normalized[PAGE_SAVES.FIELD] = page_saves
     for key in ("customer_summary", "quote_company_profile", "pricing_reference", "commercials", "status", "exports", "owner", "draft_state", "publication"):
         if isinstance(metadata.get(key), dict):
             normalized[key].update(copy.deepcopy(metadata[key]))
@@ -35082,7 +35171,9 @@ def quote_session_draft_version(normalized_metadata: dict[str, Any], scope: str)
     key = pricing_analysis_seal_key()
     if not key or not normalized_metadata:
         return ""
-    state = json.dumps([scope, normalized_metadata], ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    # Without the page saves, so a server from before them gives the same version.
+    versioned = {name: value for name, value in normalized_metadata.items() if name != PAGE_SAVES.FIELD}
+    state = json.dumps([scope, versioned], ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     return hmac.new(key, b"sqag-quote-draft-version-v1\x00" + state.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
@@ -35717,7 +35808,7 @@ def create_or_update_quote_session(
     storage = storage or LocalSqagStorage()
     now = utc_timestamp()
     metadata = normalized_quote_session_metadata(existing) if existing else new_quote_session_metadata(resolved_session_id, now)
-    metadata["updated_at"] = now
+    PAGE_SAVES.stamp(metadata, now, payload)
     metadata["customer_summary"] = quote_session_customer_summary(payload, patch)
     metadata["quote_company_profile"] = quote_session_profile_summary(payload, patch)
     metadata["pricing_reference"] = quote_session_pricing_reference_summary(payload, patch)
@@ -35859,7 +35950,8 @@ def saved_quote_projection(normalized: dict[str, Any]) -> dict[str, Any]:
     """What a saved quote's own text says of it, before any file or setting is looked at and without its draft."""
     if not normalized:
         return {}
-    public = copy.deepcopy({key: value for key, value in normalized.items() if key not in {"publication", "owner", "draft_state", "draft_files"}})
+    public = copy.deepcopy({key: value for key, value in normalized.items() if key not in {
+        "publication", "owner", "draft_state", "draft_files", PAGE_SAVES.FIELD}})
     public["pricing_ledger"] = public_pricing_ledger(normalized)
     draft = normalized.get("draft_state") if isinstance(normalized.get("draft_state"), dict) else {}
     public["has_draft_state"] = bool(draft)
@@ -36114,8 +36206,8 @@ def committed_quote_session_projection(
     if not normalized:
         return {}
     public = copy.deepcopy(normalized)
-    public.pop("publication", None)
-    public.pop("owner", None)
+    for name in ("publication", "owner", PAGE_SAVES.FIELD):
+        public.pop(name, None)
     draft_state = normalized.get("draft_state") if isinstance(normalized.get("draft_state"), dict) else {}
     public["has_draft_state"] = bool(draft_state)
     draft_progress = quote_session_draft_progress(draft_state)
@@ -37412,7 +37504,8 @@ def minimal_forensic_request_summary(
         "catalogue_row_count": len(snapshot_detail.get("items", [])) if isinstance(snapshot_detail.get("items"), list) else 0,
         "payload_shape_sha256": hashlib.sha256(
             json.dumps(
-                sorted(str(key) for key in payload.keys() if key not in {"_pricing_reference_snapshot", "_generation_run_id", "_forensic_quote_session_id"}),
+                sorted(str(key) for key in payload.keys() if key not in {
+                    "_pricing_reference_snapshot", "_generation_run_id", "_forensic_quote_session_id", PAGE_SAVES.PAYLOAD_KEY}),
                 separators=(",", ":"),
             ).encode("utf-8")
         ).hexdigest(),
@@ -37458,7 +37551,7 @@ def forensic_request_summary(payload: dict[str, Any]) -> dict[str, Any]:
         "profile_id": safe_resource_id(profile_id_from_payload(payload), ""),
         "pricing_reference_id": safe_resource_id(pricing_reference_id_from_payload(payload), ""),
         "payload_shape_sha256": hashlib.sha256(
-            json.dumps(sorted(str(key) for key in payload.keys()), separators=(",", ":")).encode("utf-8")
+            json.dumps(sorted(str(key) for key in payload.keys() if key != PAGE_SAVES.PAYLOAD_KEY), separators=(",", ":")).encode("utf-8")
         ).hexdigest(),
     }
 
@@ -37607,7 +37700,7 @@ def pre_generator_terminal_manifest(
             "image_count": len(image_entries(payload)),
             "has_quote_session": isinstance(payload.get("quote_session"), dict),
             "payload_shape_sha256": hashlib.sha256(
-                json.dumps(sorted(str(key) for key in payload.keys()), separators=(",", ":")).encode("utf-8")
+                json.dumps(sorted(str(key) for key in payload.keys() if key != PAGE_SAVES.PAYLOAD_KEY), separators=(",", ":")).encode("utf-8")
             ).hexdigest(),
         },
         "inputs": inputs,
@@ -38492,12 +38585,14 @@ def create_job(
     ai_tracking_context: dict[str, Any] | None = None,
     auth_session: dict[str, Any] | None = None,
     requested_job_id: str | None = None,
+    page_saves: Any = None,
 ) -> dict[str, Any]:
     normalized_type = job_type.strip().lower() if isinstance(job_type, str) else ""
     payload = dict(payload)
     payload.pop("_generation_run_id", None)
     payload.pop("_forensic_quote_session_id", None)
     payload.pop("_pricing_reference_snapshot", None)
+    payload.pop(PAGE_SAVES.PAYLOAD_KEY, None)
     payload.pop(REVISE_CONVERSATION_KEY, None)
     if normalized_type not in {"draft", "generate", "generate_pdf", "basis_chat"}:
         return {"status": "blocked", "errors": ["Job type must be draft, basis_chat, generate, or generate_pdf."]}
@@ -38682,6 +38777,8 @@ def create_job(
         payload = dict(payload)
         payload["_generation_run_id"] = generation_run_id
         payload["_forensic_quote_session_id"] = validated_session_id
+        # An Excel run saves the quote it was started from, as this page's save.
+        payload[PAGE_SAVES.PAYLOAD_KEY] = page_saves
     now = utc_timestamp()
     job = {
         "job_id": job_id,
@@ -40147,7 +40244,11 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             storage = self.current_quote_session_storage()
             if storage is None:
                 return
+            page_saves = self.headers.get(PAGE_SAVES.HEADER)
             try:
+                # Asked before the quote is read, so a save said to have arrived is in the quote sent back.
+                told = PAGE_SAVES.answer(normalized_quote_session_metadata(
+                    read_pricing_ledger_record(storage, quote_session_detail_match.group(1))[0]), page_saves) if page_saves else {}
                 session = storage.get_quote_session(quote_session_detail_match.group(1), include_draft_state=True)
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
@@ -40196,7 +40297,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if not session:
                 self.send_json({"error": "Not found"}, status=404)
                 return
-            self.send_json({"quote_session": session})
+            self.send_json({"quote_session": session, **told})
             return
         if path == "/api/profiles":
             storage = self.current_app_storage()
@@ -40708,7 +40809,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if self.refuse_save_over_limit(job_payload, saves_quote=job_type.strip().lower() in {"generate", "generate_pdf"}):
                 return
             try:
-                result = create_job(job_type, job_payload, ai_tracking_context=request_ai_tracking, auth_session=self.current_auth_session(), requested_job_id=payload.get("job_id"))
+                result = create_job(job_type, job_payload, ai_tracking_context=request_ai_tracking, auth_session=self.current_auth_session(), requested_job_id=payload.get("job_id"),
+                                    page_saves=self.headers.get(PAGE_SAVES.HEADER))
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
@@ -40737,6 +40839,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({**normalized_line_items_answer(payload, pricing.line_items),
                             **({"copied_pricing_offers": pricing.copied_offers} if pricing.copied_offers is not None else {})})
             return
+
+        if parsed.path in {"/api/quote-sessions", "/api/quote-sessions/pricing-selections"}:
+            payload[PAGE_SAVES.PAYLOAD_KEY] = self.headers.get(PAGE_SAVES.HEADER)
 
         if parsed.path == "/api/quote-sessions/pricing-selections":
             self.handle_pricing_selections(payload, auth_session)
@@ -40794,7 +40899,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 return
             except PricingSelectionConflict:
                 self.send_json({"status": "conflict", "reason_code": "quote_draft_stale",
-                                "errors": [PRICING_SELECTION_STALE_MESSAGE]}, status=409)
+                                "errors": [PRICING_SELECTION_STALE_MESSAGE],
+                                **PAGE_SAVES.refusal(self.headers.get(PAGE_SAVES.HEADER))}, status=409)
                 return
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
@@ -41337,6 +41443,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({"status": "blocked", "reason_code": "quote_line_decisions_invalid",
                             "errors": ["Quote line decisions are invalid."]}, status=400)
             return
+        request[PAGE_SAVES.PAYLOAD_KEY] = self.headers.get(PAGE_SAVES.HEADER)
         storage = self.current_quote_session_storage()
         if storage is None:
             return
@@ -41353,7 +41460,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             return
         except PricingSelectionConflict:
             self.send_json({"status": "conflict", "reason_code": "quote_draft_stale",
-                            "errors": [PRICING_SELECTION_STALE_MESSAGE]}, status=409)
+                            "errors": [PRICING_SELECTION_STALE_MESSAGE],
+                            **PAGE_SAVES.refusal(self.headers.get(PAGE_SAVES.HEADER))}, status=409)
             return
         except QuoteLineDecisionsReview as exc:
             self.send_json({"status": "blocked", "errors": [QUOTE_COMMERCIAL_REVIEW_MESSAGE], "quoteCommercialReview": exc.review}, status=400)

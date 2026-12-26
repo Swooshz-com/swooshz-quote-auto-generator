@@ -202,7 +202,8 @@ const cases = {
       assert.equal(page.sent.some((one) => one.url === "/api/jobs"), false, press);
     }
   },
-  // Staff changed nothing: the finished quote stays as it was and nothing is saved over it.
+  // Staff changed nothing: the finished quote stays as it was and nothing is saved over it. Only when the request that saves
+  // Confirm's prices fails may the server hold the quote half-way: leaving then saves the finished quote again, as it was (#209).
   async confirmAlone() {
     const failed = { status: 500, body: { status: "failed", errors: ["Failed."], error_code: "INTERNAL_ERROR" } };
     // The first request gives one price up and refuses one row; the second fails.
@@ -212,7 +213,7 @@ const cases = {
       ...Object.fromEntries(ALL.map((reason) => [reason, { refuse: refusals[reason] }])),
       "pressed twice": { press: "confirmBasis().then(goToNextSidePanel)" },
       "a server fault": { refuse: failed },
-      "refused at the second price request": { refuse: (body, asked) => (asked === 1 ? firstAnswer(body) : failed) },
+      "refused at the second price request": { refuse: (body, asked) => (asked === 1 ? firstAnswer(body) : failed), savedAgain: true },
       "the reference changed before the second price request": { refuse: (body, asked) => (asked === 1 ? firstAnswer(body) : refusals.pricing_reference_digest_mismatch) },
       "refreshed during Confirm": { press: resume },
       "refreshed during Confirm, the review known": { before: `setQuoteCommercialReview("pricing_reference_digest_mismatch", "synthetic-reference", "company");`, press: resume },
@@ -220,7 +221,9 @@ const cases = {
     for (const [name, how] of Object.entries(tried)) {
       const { facts, lines, said, saves } = await refusedConfirm(how);
       assert.ok(said, name + ": nothing is said");
-      assert.deepEqual([facts, lines, saves.length], [FINISHED_FACTS, ["catalog manual", 0], 0], name);
+      assert.deepEqual([facts, lines], [FINISHED_FACTS, ["catalog manual", 0]], name);
+      assert.deepEqual(saves.map((draft) => [draft.workflowStage, draft.basisConfirmed, Boolean(draft.quoteCommercialReview), draft.outputRows.map((row) => row.pricing_authority.variant).join(" "),
+        draft.lineItems.map((row) => row.pricing_authority.variant).join(" ")]), how.savedAgain ? [["completed", true, false, "catalog manual", "catalog manual"]] : [], name);
     }
   },
   // Staff changed nothing and Re-Analyse ends without a result: the finished quote stays as it was. The one save before the

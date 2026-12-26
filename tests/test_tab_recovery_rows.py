@@ -94,13 +94,15 @@ class TabRecoveryRowsTest(unittest.TestCase):
         self.assertEqual(result["proposalDroppedStored"], {**acknowledged, "open": False})
         self.assertEqual(result["runningDroppedStored"], {**acknowledged, "open": True})
 
-    def test_idle_clean_up_keeps_a_held_copy(self):
+    def test_idle_clean_up_keeps_a_copy_with_unsaved_work(self):
         # PR 522 G2 L2: two days idle, a held copy and its view stay (its files too: its id is not returned); a clean,
-        # view-only or recently seen tab is handled as before.
+        # view-only or recently seen tab is handled as before. #209: so does one closed before its last change was saved, or
+        # while a box held something the quote could not take.
         result = run_case(self, "idleCleanup")
         ids = result["ids"]
         self.assertEqual(result["removed"], sorted([ids["clean"], ids["viewOnly"]]))
         self.assertEqual(result["kept"], sorted([
+            *(f"{name}:{ids[tab]}" for name in ("swooshz_quote_session_v2", "swooshz_tab_seen_v1") for tab in ("closedUnsaved", "closedEntry")),
             f"swooshz_quote_session_v2:{ids['held']}", f"swooshz_workspace_view_v2:{ids['held']}",
             f"swooshz_tab_seen_v1:{ids['held']}",
             f"swooshz_quote_session_v2:{ids['recent']}", f"swooshz_tab_seen_v1:{ids['recent']}",
