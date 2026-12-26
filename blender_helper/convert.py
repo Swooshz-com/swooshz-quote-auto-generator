@@ -456,13 +456,14 @@ class Drawn:
             while placer is not None and placer.out:
                 placer = placer.placer
             node.hang_from(node.closest_parent(beside) or placer)
-        # A shape that draws nothing stays only for what hangs from it: the app would list it as a part, and no picture
-        # shows one. So each other thing keeps itself and all that it hangs from, and so does one of the scene's own whose
-        # copies were cut, as they still count in its size.
+        # A shape or a placed collection that draws nothing stays only for what hangs from it: the app would list it as a
+        # part, and no picture shows one. So each other thing keeps itself and all that it hangs from, and so does one of
+        # the scene's own whose copies were cut, as they still count in its size.
         kept = set()
         for node in self.nodes:
             measured = node.placer is None and node.thing.name in self.boxes
-            if node.drawn or measured or node.thing.type not in SHAPES:
+            other = node.thing.type not in SHAPES and node.thing.instance_type != "COLLECTION"
+            if node.drawn or measured or other:
                 while node is not None and node not in kept:
                     kept.add(node)
                     node = node.above

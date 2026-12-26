@@ -993,6 +993,10 @@ class DrawnTests(unittest.TestCase):
         crate.loop_triangles = line.loop_triangles = post.loop_triangles = []
         drawn = self.drawn((crate, 0), (line, 1, crate, (0,)), (FileObject("cup"), 2), (post, 3), (FileObject("knob"), 4, post, (0,)))
         self.assertEqual(self.tree(drawn), [("cup", None), ("post", None), ("knob", "post")])
+        copy, marked = placed_collection("copy"), placed_collection("marked")
+        drawn = self.drawn((copy, 0), (line, 1, copy, (0,)), (marked, 0), (line, 1, marked, (0,)),
+                           (FileObject("marker", type="EMPTY"), 1, marked, (1,)))
+        self.assertEqual(self.tree(drawn), [("marked", None), ("marker", "marked")])
 
     def test_a_thing_keeps_its_name_when_what_it_placed_is_cut_and_not_when_that_drew_nothing(self):
         # The knob still counts in the shelf's size, also when it goes before the copy that placed it.
