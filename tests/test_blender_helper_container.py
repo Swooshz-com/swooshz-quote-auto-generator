@@ -55,8 +55,9 @@ FORMATS = {
     "booth.3ds": ("3ds", False, None, PART_TYPES - {"display"}),
     "booth.glb": ("glb", True, 1.0, PART_TYPES),
 }
-# Converted with pictures as in service, for their size, time and memory. The others get small ones, which are quicker.
-FULL_SIZE = ("booth.blend", "booth.fbx")
+# Converted with pictures as in service, for their size, time and memory: the same scene in every format, so one file
+# tells it for all. The others get small ones, which are quicker.
+FULL_SIZE = ("booth.blend",)
 
 
 def docker(*args, timeout=900, stdin=None, check=True):

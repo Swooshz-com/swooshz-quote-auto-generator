@@ -215,9 +215,10 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   `tests.test_blender_helper_container` with `SQAG_BLENDER_HELPER_REQUIRED=1`, so a
   missing image fails instead of skipping. The container tests start Docker
   containers and an internal network on the runner only, and need outbound internet
-  for one positive-control network probe. Render time and memory of the two files
-  that get full-size pictures (`booth.blend` and `booth.fbx`) are written to the
-  job summary. Not a required check; checked green on the exact head
+  for one positive-control network probe. Render time and memory of the one file
+  that gets full-size pictures there (`booth.blend`) are written to the job
+  summary; every other format is the same booth with small pictures, read,
+  measured, exported and pictured by the same script. Not a required check; checked green on the exact head
   before every merge like the other jobs.
 - `Nixpacks Python-only contract`: runs `python scripts/validate_nixpacks_python_contract.py`
   and `python -m unittest tests.test_nixpacks_python_contract`. It requires

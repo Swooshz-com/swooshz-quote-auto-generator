@@ -242,8 +242,8 @@ Blender's Python API and is not distributed.
 
 ## Measurements
 
-Render time and memory of `booth.blend` and `booth.fbx` are measured by the container tests on every run (helper
-capped at 2 CPU and 4 GiB; the other formats convert with small pictures there, for time) and published in the `Blender helper` CI job summary; `_logs/blender-helper/measurements.json` holds
+Render time and memory of `booth.blend` are measured by the container tests on every run (helper capped at 2 CPU and
+4 GiB; the other formats hold the same booth and convert with small pictures there, for time) and published in the `Blender helper` CI job summary; `_logs/blender-helper/measurements.json` holds
 the numbers of a local run. Test booth: 9 parts, 36,576 triangles, one small packed picture, 4 views.
 
 First recorded run, 2 Dec 2026, local Docker Desktop (Windows host, Linux engine), helper capped at 2 CPU:
