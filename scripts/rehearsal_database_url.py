@@ -25,10 +25,10 @@ they use: a URL on live's endpoint, on another endpoint than the guarded one, th
 cannot place, or that Neon's API did not confirm (neon_api not_checked) is refused before
 any call. URLs are never printed, logged or stored; records hold hosts, ids and statuses.
 
-    node <toolkit>/repo/scripts/toolkit-env.cjs run --names NEONDB_SWOOSHZ_SQAG_API_KEY,COOLIFY_SWOOSHZ_API_URL,COOLIFY_SWOOSHZ_API_TOKEN -- \\
+    node <toolkit>/repo/scripts/toolkit-env.cjs run --names NEONDB_SWOOSHZ_API_KEY,COOLIFY_SWOOSHZ_API_URL,COOLIFY_SWOOSHZ_API_TOKEN -- \\
       python scripts/rehearsal_database_url.py set-service --guard-result <db-guard.json> \\
         --database-url-env <NAME> --service-uuid <uuid> --result <db-url-set.json>
-    node <toolkit>/repo/scripts/toolkit-env.cjs run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- \\
+    node <toolkit>/repo/scripts/toolkit-env.cjs run --names NEONDB_SWOOSHZ_API_KEY -- \\
       python scripts/rehearsal_database_url.py run-migrator --guard-result <db-guard.json> \\
         --step check|pre-apply|apply|post-apply --result <migrator-step.json>
     and, run the same way: set-rights --guard-result <db-guard.json> --database-url-env <NAME> --result <db-rights.json>
@@ -195,17 +195,17 @@ def run_migrator(args: argparse.Namespace, env: Mapping[str, str], runner: Calla
     return code
 
 
-def apply_rights(connection: Any) -> dict[str, str]:
-    """Set the five rights in one transaction and return the rights the database then has."""
+def apply_rights(connection: Any) -> tuple[str, dict[str, str]]:
+    """Set the five rights in one transaction. Returns the database's name and the rights it then has."""
     from psycopg import sql
 
     with connection.transaction(), connection.cursor() as cursor:
         cursor.execute("SELECT current_database()")
-        database = sql.Identifier(cursor.fetchone()[0])
+        database = cursor.fetchone()[0]
         for right in RIGHTS:
-            cursor.execute(sql.SQL(right).format(database))
+            cursor.execute(sql.SQL(right).format(sql.Identifier(database)))
         cursor.execute(READ_RIGHTS)
-        return dict(cursor.fetchall())
+        return database, dict(cursor.fetchall())
 
 
 def set_rights(args: argparse.Namespace, env: Mapping[str, str], connect: Callable, record: dict) -> int:
@@ -217,9 +217,10 @@ def set_rights(args: argparse.Namespace, env: Mapping[str, str], connect: Callab
     if str(checked["branch_name"]).startswith("rehearsal-copy-"):
         raise guard.GuardRefusal("a branch with data has live's rights already: set none there")
     with connect(value) as connection:
-        rights = apply_rights(connection)
+        database, rights = apply_rights(connection)
     same = rights == LIVE_RIGHTS
-    record.update(rights=rights, status="pass" if same else "step_failed", reason=None if same else "the branch's rights are not live's")
+    # The guard proves the branch, not the database the URL names on it.
+    record.update(database=database, rights=rights, status="pass" if same else "step_failed", reason=None if same else "the branch's rights are not live's")
     return 0 if same else 1
 
 

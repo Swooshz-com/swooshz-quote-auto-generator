@@ -365,7 +365,7 @@ class RightsTests(Base):
             return contextlib.nullcontext()
 
         argv = ["set-rights", "--guard-result", str(self.guard_file), "--database-url-env", "FAKE_OWNER_URL", "--result", str(self.record), "--map", str(self.map)]
-        with mock.patch.object(dburl, "apply_rights", lambda connection: rights), contextlib.redirect_stderr(io.StringIO()) as err:
+        with mock.patch.object(dburl, "apply_rights", lambda connection: ("made_up_database", rights)), contextlib.redirect_stderr(io.StringIO()) as err:
             code = dburl.main(argv, env={guard.NEON_KEY_ENV: KEY, "FAKE_OWNER_URL": value}, connect=connect)
         record, text = self.read_record()
         self.assert_no_planted(text.replace("neondb_owner", ""), err.getvalue())  # a role, not the planted name
@@ -374,7 +374,7 @@ class RightsTests(Base):
     def test_the_rights_are_set_on_the_guarded_schema_only_branch_alone(self) -> None:
         self.write_guard(guard_result())
         code, opened, record, _ = self.set_rights(url(COPY_ENDPOINT), dburl.LIVE_RIGHTS, "rehearsal-0000001")
-        self.assertEqual((code, len(opened), record["status"], record["rights"]), (0, 1, "pass", dburl.LIVE_RIGHTS))
+        self.assertEqual((code, len(opened), record["status"], record["database"], record["rights"]), (0, 1, "pass", "made_up_database", dburl.LIVE_RIGHTS))
         for label, value, branch, reason in (
             ("live's own branch", url(PRODUCTION_ENDPOINT), "rehearsal-0000001", "recorded production endpoint"),
             ("another branch", url(OTHER_ENDPOINT), "rehearsal-0000001", "not on the guarded branch"),

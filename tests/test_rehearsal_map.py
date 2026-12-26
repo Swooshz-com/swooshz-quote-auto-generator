@@ -68,6 +68,14 @@ class RehearsalMapTests(unittest.TestCase):
         self.assertTrue(errors)
         self.assertFalse(any(planted in e for e in errors))
 
+    def test_the_ai_key_is_the_one_the_owner_names_and_no_other_key_may_say_so(self) -> None:
+        for name, value in (("OPENROUTER_API_KEY", "SOME_SAVED_KEY_NAME"), ("SQAG_OBJECT_STORAGE_ACCESS_KEY_ID", checker.AI_KEY_WORDS)):
+            data = copy.deepcopy(self.data)
+            data["env_sources"]["credential_store"][name] = value
+            data["resources"].append({**next(r for r in data["resources"] if r["id"] == "openrouter-key"), "id": "planted", "name": value})
+            errors = self.check_with(data)
+            self.assertTrue(any(f"credential store name for {name} " in e for e in errors), errors)
+
     def test_random_token_anywhere_fails(self) -> None:
         data = copy.deepcopy(self.data)
         data["resources"][0]["created_by"] = "token Xk29fLq0aZ8mN3bV7cT1yU5rE4wQ6pO2iH9gJ"

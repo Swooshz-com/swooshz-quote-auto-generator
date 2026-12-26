@@ -1487,7 +1487,7 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
         with self._admin_connection() as connection:
             connection.row_factory = tuple_row
             connection.execute("set session authorization neondb_owner")
-            self.assertEqual(rehearsal_database_url.apply_rights(connection), rehearsal_database_url.LIVE_RIGHTS)
+            self.assertEqual(rehearsal_database_url.apply_rights(connection), (self.database_name, rehearsal_database_url.LIVE_RIGHTS))
 
         self.assertEqual(self._verify()["status"], "verified")
 

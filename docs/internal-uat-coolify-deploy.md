@@ -65,7 +65,7 @@ create, test, delete, with no new decisions per run.
   could read as another host (a `#`, or an `@` after the host) and a run with
   `PGHOSTADDR`, `PGSERVICE`, `PGOPTIONS` or `PGSSLSNI` set. It prints the host
   and branch name only.
-  It asks Neon's API with the key `NEONDB_SWOOSHZ_SQAG_API_KEY` from the
+  It asks Neon's API with the key `NEONDB_SWOOSHZ_API_KEY` from the
   credential store; that key is scoped to the one project, so the guard reads
   the project by the map's `neon_project_id`. After it passes,
   `scripts/rehearsal_database_url.py` is the only way a rehearsal step uses a
@@ -100,8 +100,8 @@ create, test, delete, with no new decisions per run.
 Only these outlive a run. Everything else in the map is created and deleted
 by each run.
 
-1. Live's OpenRouter key in the laptop credential store under the name the map
-   lists. The owner chose to reuse it rather than keep a separate test key, so
+1. Live's OpenRouter key in the laptop credential store: the saved key the
+   owner's OK for this release names. The owner chose to reuse it rather than keep a separate test key, so
    rehearsal AI calls count against live's key. It sits on the rehearsal app
    for one run only, and `--no-ai` keeps reruns free.
 2. The R2 bucket `sqag-rehearsal`, used by nothing else, and an R2 token with
@@ -262,7 +262,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      grants already match live; the database's own do not.
    - **Production-branch guard**, before the first write to the branch. Hold
      the branch's URL in this session only, never in a file or the chat. The
-     guard checks the branch with Neon's API when `NEONDB_SWOOSHZ_SQAG_API_KEY`
+     guard checks the branch with Neon's API when `NEONDB_SWOOSHZ_API_KEY`
      is set (through `toolkit env run`, under that credential-store name);
      without it, it checks the endpoint only and records
      `neon_api: not_checked`, which every writing step below refuses. Hold
@@ -278,7 +278,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      ```powershell
      $out = (Resolve-Path "_tmp\deploy-$short-out").Path
      $env:SQAG_GUARD_DATABASE_URL = <the rehearsal-<short> branch's URL>
-     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- python scripts\neon_branch_guard.py --database-url-env SQAG_GUARD_DATABASE_URL --result "$out\db-guard.json"
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_API_KEY -- python scripts\neon_branch_guard.py --database-url-env SQAG_GUARD_DATABASE_URL --result "$out\db-guard.json"
      Remove-Item Env:SQAG_GUARD_DATABASE_URL
      ```
 
@@ -293,7 +293,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
      ```powershell
      $env:SQAG_REHEARSAL_OWNER_DATABASE_URL = <the rehearsal-<short> branch's neondb_owner URL>
-     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names <the Neon key's saved name> -- python scripts\rehearsal_database_url.py set-rights --guard-result "$out\db-guard.json" --database-url-env SQAG_REHEARSAL_OWNER_DATABASE_URL --result "$out\db-rights.json"
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_API_KEY -- python scripts\rehearsal_database_url.py set-rights --guard-result "$out\db-guard.json" --database-url-env SQAG_REHEARSAL_OWNER_DATABASE_URL --result "$out\db-rights.json"
      Remove-Item Env:SQAG_REHEARSAL_OWNER_DATABASE_URL
      ```
 
@@ -311,9 +311,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
      ```powershell
      $env:SQAG_MIGRATOR_DATABASE_URL = <the branch's migrator URL>
-     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- python scripts\rehearsal_database_url.py run-migrator --guard-result "$out\db-guard.json" --step check --result "$out\migrator-check.json"
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_API_KEY -- python scripts\rehearsal_database_url.py run-migrator --guard-result "$out\db-guard.json" --step check --result "$out\migrator-check.json"
      # reset the roles' passwords on the result's branch_id, then hold the migrator URL with its new password
-     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- python scripts\rehearsal_database_url.py run-migrator --guard-result "$out\db-guard.json" --step pre-apply --result "$out\migrator-pre-apply.json"
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_API_KEY -- python scripts\rehearsal_database_url.py run-migrator --guard-result "$out\db-guard.json" --step pre-apply --result "$out\migrator-pre-apply.json"
      ```
 
      Each step exits 2 and runs nothing when a URL it holds is not on the
@@ -322,8 +322,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      same server and project as live and paste `deploy/rehearsal/compose.yaml`.
      Set each variable from the source the map gives it: shared settings from
      the `shared` values in `deploy/internal/release-settings.json`, generated
-     secrets, the credential-store entries the map names (the R2 token, the R2
-     endpoint and the AI key) and the run values. Set `REHEARSAL_IMAGE_ID` to
+     secrets, the credential-store entries the map names (the R2 token and
+     endpoint), the AI key (the saved key the owner's OK for this release names)
+     and the run values. Set `REHEARSAL_IMAGE_ID` to
      the image live runs now. **Retired names:** an image from before the
      one-route Re change (Re on `BASIS_LINE` only) needs every AI route set, or all its AI
      stops. While live runs such an image, also set `OPENROUTER_BASIS_ANSWER_MODEL` = `openai/gpt-5.4-nano`, `OPENROUTER_BASIS_ANSWER_REASONING_EFFORT` = `high` and `OPENROUTER_BASIS_ANSWER_PROVIDER_ONLY` = `["openai"]` on the
@@ -342,7 +343,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
      ```powershell
      $env:SQAG_REHEARSAL_RUNTIME_DATABASE_URL = <the branch's runtime URL, after the password reset>
-     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY,COOLIFY_SWOOSHZ_API_URL,COOLIFY_SWOOSHZ_API_TOKEN -- python scripts\rehearsal_database_url.py set-service --guard-result "$out\db-guard.json" --database-url-env SQAG_REHEARSAL_RUNTIME_DATABASE_URL --service-uuid <quote-rehearsal service uuid> --result "$out\db-url-set.json"
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_API_KEY,COOLIFY_SWOOSHZ_API_URL,COOLIFY_SWOOSHZ_API_TOKEN -- python scripts\rehearsal_database_url.py set-service --guard-result "$out\db-guard.json" --database-url-env SQAG_REHEARSAL_RUNTIME_DATABASE_URL --service-uuid <quote-rehearsal service uuid> --result "$out\db-url-set.json"
      Remove-Item Env:SQAG_REHEARSAL_RUNTIME_DATABASE_URL
      ```
    - Apply every compose or variable change, and every image swap, with
@@ -412,7 +413,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
    ```powershell
    foreach ($step in "pre-apply", "apply", "post-apply") {
-     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- python scripts\rehearsal_database_url.py run-migrator --guard-result "$out\db-guard.json" --step $step --result "$out\migrator-$step.json"
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_API_KEY -- python scripts\rehearsal_database_url.py run-migrator --guard-result "$out\db-guard.json" --step $step --result "$out\migrator-$step.json"
      if ($LASTEXITCODE -ne 0) { break }
    }
    ```
@@ -484,7 +485,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      $out = (Resolve-Path "_tmp\deploy-$short-out").Path   # from the release's own folder, before moving
      Push-Location <a checkout of main>
      $env:SQAG_COUNT_DATABASE_URL = <the copy branch's runtime URL>
-     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- python scripts\count_undecided_confirmed_quotes.py --guard-result "$out\db-guard-copy.json" --database-url-env SQAG_COUNT_DATABASE_URL --app-js "$out\rehearsal-app.js" --out "$out\past-quotes-count.json"
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_API_KEY -- python scripts\count_undecided_confirmed_quotes.py --guard-result "$out\db-guard-copy.json" --database-url-env SQAG_COUNT_DATABASE_URL --app-js "$out\rehearsal-app.js" --out "$out\past-quotes-count.json"
      Remove-Item Env:SQAG_COUNT_DATABASE_URL
      Pop-Location
      ```
@@ -564,7 +565,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
      ```powershell
      $env:SQAG_LIVE_COPY_DATABASE_URL = <the copy branch's runtime URL>
-     $r2 = "NEONDB_SWOOSHZ_SQAG_API_KEY,SWOOSHZ_SQAG_LIVE_R2_READONLY_ENDPOINT_URL,SWOOSHZ_SQAG_LIVE_R2_READONLY_ACCESS_KEY_ID,SWOOSHZ_SQAG_LIVE_R2_READONLY_SECRET_ACCESS_KEY,SWOOSHZ_SQAG_REHEARSAL_R2_ENDPOINT_URL,SWOOSHZ_SQAG_REHEARSAL_R2_ACCESS_KEY_ID,SWOOSHZ_SQAG_REHEARSAL_R2_SECRET_ACCESS_KEY"
+     $r2 = "NEONDB_SWOOSHZ_API_KEY,SWOOSHZ_SQAG_LIVE_R2_READONLY_ENDPOINT_URL,SWOOSHZ_SQAG_LIVE_R2_READONLY_ACCESS_KEY_ID,SWOOSHZ_SQAG_LIVE_R2_READONLY_SECRET_ACCESS_KEY,SWOOSHZ_SQAG_REHEARSAL_R2_ENDPOINT_URL,SWOOSHZ_SQAG_REHEARSAL_R2_ACCESS_KEY_ID,SWOOSHZ_SQAG_REHEARSAL_R2_SECRET_ACCESS_KEY"
      node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names $r2 -- python scripts\copy_live_objects_to_rehearsal.py --targets "$out\walk-targets.json" --source-bucket <live bucket> --expect-dest-bucket sqag-rehearsal --mode plan --confirm-live-read --report "$out\copy-plan.json"
      node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names $r2 -- python scripts\copy_live_objects_to_rehearsal.py --targets "$out\walk-targets.json" --source-bucket <live bucket> --expect-dest-bucket sqag-rehearsal --mode copy --confirm-live-read --report "$out\copy.json"
      Remove-Item Env:SQAG_LIVE_COPY_DATABASE_URL

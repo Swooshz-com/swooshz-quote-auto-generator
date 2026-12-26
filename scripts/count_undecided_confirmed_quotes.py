@@ -38,7 +38,7 @@ one read-only transaction. The report (counts_report shape) and the output hold 
 branch ids only; quote text stays in memory, and an error prints its type only. Run it before anything
 writes quotes to the copy.
 
-    node <toolkit>/repo/scripts/toolkit-env.cjs run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- \\
+    node <toolkit>/repo/scripts/toolkit-env.cjs run --names NEONDB_SWOOSHZ_API_KEY -- \\
       python scripts/count_undecided_confirmed_quotes.py --guard-result <db-guard-copy.json> \\
         --database-url-env <NAME> --app-js <the candidate's app.js> --out <evidence path>.json
 
