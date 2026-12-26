@@ -6,6 +6,15 @@ export const SAVE_MS = 4 * 60 * 1000;
 
 export const must = (ok, message, detail) => { if (!ok) throw new Error(detail === undefined ? message : `${message}: ${JSON.stringify(detail)}`); };
 
+// Fails unless a quote's rows are the same as before, and says where they differ: how many rows there were and are, and in
+// how many of them each field changed. No words of the quote.
+export function mustBeSameRows(before, after, message) {
+  if (JSON.stringify(before) === JSON.stringify(after)) return;
+  const changed = {};
+  before.forEach((row, at) => Object.keys(row).filter((field) => after[at] && after[at][field] !== row[field]).forEach((field) => { changed[field] = (changed[field] ?? 0) + 1; }));
+  must(false, message, { rows: [before.length, after.length], changed });
+}
+
 export class AppPage extends QuoteFlow {
   // window: what a step may use of one signed-in browser behind the guard (its "steps", scripts/lib/live-run-browser.mjs).
   static async open(window, out) {
@@ -184,13 +193,11 @@ export class AppPage extends QuoteFlow {
   // The first line like this, as [section id, index], or null.
   findLine(wanted) {
     return this.page.evaluate((name) => {
-      const ticked = (line) => ["Include", "Custom"].includes(normalizeBasisTag(line.tag)) && basisLineQuantityEditable(line);
-      const decision = (line) => !basisLineIsInformationalDimension(line);
-      const is = {
-        ticked: (line) => ticked(line) && decision(line),
-        blank: (line) => ticked(line) && String(line.quantity ?? "").trim() === "",
-        undecided: (line) => decision(line) && (normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line)),
-      }[name];
+      // A line the price list does not have comes as Custom, and stays undecided until staff tick it.
+      const undecided = (line) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line);
+      const ticked = (line) => ["Include", "Custom"].includes(normalizeBasisTag(line.tag)) && !undecided(line);
+      const wantedLine = { ticked, undecided, blank: (line) => ticked(line) && String(line.quantity ?? "").trim() === "" }[name];
+      const is = (line) => !basisLineIsInformationalDimension(line) && wantedLine(line);
       for (const section of state.quoteBasisSections) {
         const index = (section.lines || []).findIndex(is);
         if (index >= 0) return [section.id, index];
@@ -206,7 +213,7 @@ export class AppPage extends QuoteFlow {
   lineNow([section, index]) {
     return this.page.evaluate(([id, at]) => {
       const line = state.quoteBasisSections.find((item) => item.id === id).lines[at];
-      return { tag: normalizeBasisTag(line.tag), quantity: String(line.quantity ?? "") };
+      return { tag: normalizeBasisTag(line.tag), undecided: isPendingAiProposalLine(line), quantity: String(line.quantity ?? "") };
     }, [section, index]);
   }
 
