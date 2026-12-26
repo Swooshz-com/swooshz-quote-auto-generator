@@ -471,6 +471,7 @@ QUOTE_COMMERCIAL_REVIEW_MESSAGE = "Pricing review required: saved quote commerci
 QUOTE_EXCHANGE_RATE_INVALID_MESSAGE = "Enter an exchange rate above 0 on the Customer step."
 QUOTE_EXCHANGE_RATE_INVALID_REASON = "exchange_rate_invalid"
 NO_USABLE_QUOTE_BASIS_RULE = "no_usable_quote_basis"
+NO_BOOTH_SHOWN_RULE = "no_booth_shown"
 QUOTE_COMMERCIAL_REVIEW_SCHEMA = "swooshz.quote-commercial-review.v1"
 QUOTE_COMMERCIAL_REVIEW_VERSION = 1
 QUOTE_COMMERCIAL_REVIEW_STATUS = "REVIEW_REQUIRED"
@@ -723,6 +724,7 @@ ALLOWED_LOG_EVENTS = {
     "draft_failed",
     "draft_worker_failed",
     "draft_batch_usage",
+    "draft_booth_shown_left_out",
     "draft_quantity_completion",
     "feedback_context_failed",
     "feedback_submission_failed",
@@ -7363,6 +7365,21 @@ QUANTITY_ESTIMATED_RULE = (
     "(from the booth size, drawing scale or grid, or typical sizes) rather than read from a stated dimension, "
     "quantity or visible count, and to false when the evidence gives it. "
 )
+# #250: no quote from words alone. The AI says whether any upload pictures a booth, and the server holds it to that answer
+# (require_booth_shown), so a page that only lists a booth's items is refused each time.
+BOOTH_PICTURE = (
+    "a render, photo, sketch, elevation, technical drawing, floor plan or 3D model view of all or part of a booth, stand, "
+    "stage, display or other set-up to be built"
+)
+BOOTH_SHOWN_RULE = (
+    "The JSON must start with booth_shown, true or false. Set it to true when any page or picture of the uploaded files holds "
+    f"{BOOTH_PICTURE}, also when that picture is only one part of a page of words or you are unsure of it. Set it to false when "
+    "none does: pages of only words, tables, prices or logos, however fully they describe or list a booth, and pictures of "
+    "something else. Quote context JSON and the internal catalog reference images are not uploaded files. "
+    "When booth_shown is false, return empty quote_basis_sections and line_items. "
+)
+# The label that starts each page note of an upload read in batches.
+BOOTH_LABEL = re.compile(r"\W*(NO\s+)?BOOTH PICTURE\b", re.IGNORECASE)
 # #334: the booth profile is never a quote line.
 BOOTH_PROFILE_RULE = (
     "The booth itself is never a quote line: give its size in project only, and never add a line or a line_items row that "
@@ -24550,8 +24567,8 @@ def build_quote_draft_prompt(
         + (response_contract.field_instructions() + ". " if response_contract else
         "First-pass JSON may include analysis_findings, but do not include blocking_clarification_questions in first-pass analysis. "
         "If supplied, analysis_findings must be an array of objects, never strings. Each finding must contain text as a nonblank JSON string. "
-        "Omit analysis_findings or use [] when there are no findings; do not output null, blank rows, or objects without text. A finding may omit confidence; any supplied confidence_pct or confidence must be an integer from 0 to 100, and supplied aliases must agree. ") +
-        "If the uploaded PDFs, extracted PDF pages, images, and quote context do not provide usable booth scope, return empty quote_basis_sections and line_items so the app can show an analysis failure. "
+        "Omit analysis_findings or use [] when there are no findings; do not output null, blank rows, or objects without text. A finding may omit confidence; any supplied confidence_pct or confidence must be an integer from 0 to 100, and supplied aliases must agree. ")
+        + BOOTH_SHOWN_RULE +
         "Populate editable draft content directly from the visible evidence and quote context. "
         "If quote context JSON includes user_feedback, treat it as the user's requested revision to the "
         "current_quote_basis_sections and line_items. Apply the revision directly when it is compatible with the "
@@ -24606,7 +24623,7 @@ def build_quote_draft_prompt(
         "but make line_items individual customer-facing rows rather than broad category subtotal rows. "
         "Do not collapse a full section into a single subtotal unless that item is genuinely sold as one lump-sum service. "
         "Do not put clarification questions into line_items. Do not put generic review questions into quote_basis_sections. "
-        "Quote Basis lines represent included, excluded, confirm, or custom scope; unresolved but quoteable uncertainty belongs in Confirm lines, while missing usable evidence belongs in empty quote_basis_sections and line_items. "
+        "Quote Basis lines represent included, excluded, confirm, or custom scope; unresolved but quoteable uncertainty belongs in Confirm lines. "
         "Each line item must include section, quantity, unit, description, pricing_keyword, and source_basis_line_id linked to exactly one physical basis line. Quantities must be positive JSON numbers, not locale-formatted or percent strings. Repeated measurements in text, structured fields and linked rows must agree; never choose one contradictory value. Use sqm for square-metre quantities. Do not create ordinary quotation rows with missing quantity or unit. "
         "Use the pricing_catalog choices in Quote context JSON. When a catalog item applies, set "
         "pricing_keyword exactly to that catalog id from pricing_catalog, not an invented keyword. "
@@ -31467,7 +31484,10 @@ class OpenAIDraftRequest:
             "Area or length quantities derived from stated booth or object dimensions remain supported, "
             "including floor area from booth size. Do not replace a missing measurement with 1 lot, "
             "except for services genuinely priced per lot in the catalog; predict the quantity in the catalog unit instead. "
-            "The observations collectively represent every supplied reference. Follow the original output contract. "
+            "The observations collectively represent every supplied reference: "
+            + ("booth_shown is true. " if model_intake.has_model(self.payload) else
+               "booth_shown is false only when every one of them starts with NO BOOTH PICTURE, else true. ")
+            + "Follow the original output contract. "
             + (("Required fields: " + configuration.response_contract.field_instructions() + "\\n") if configuration.response_contract else
             "Required fields: each quote_basis_sections section has id, title, lines; each physical line has "
             "id, tag, text, confidence_pct (or confidence), quantity and unit. "
@@ -31488,6 +31508,8 @@ class OpenAIDraftRequest:
                 "Inspect each attached visual in the stated order. Return a JSON object with an observations "
                 "array containing exactly one non-empty string for each visual, in order. "
                 f"Keep each observation within {note_character_budget} characters. "
+                f"Start an observation with BOOTH PICTURE when its visual holds {BOOTH_PICTURE}, also when you are unsure of "
+                "it, and with NO BOOTH PICTURE when it does not. "
                 "Write compact notes as 'object at location: value unit; ...', measurements first, without repeated prose. "
                 "Give each object a short label for its place in the booth (for example back wall, front-left corner, "
                 "centre, open side) so the same object seen in another visual can be recognised. "
@@ -31541,7 +31563,9 @@ class OpenAIDraftRequest:
                 if exc.diagnostics.get("failure_boundary") == "provider_response_schema":
                     raise
                 raise DraftBatchError("synthesis_provider_failure") from exc
-            return self.normalize_response(data, fingerprint, quantity_repair=self.quantity_repair(budget))
+            return self.normalize_response(data, fingerprint, quantity_repair=self.quantity_repair(budget),
+                                           booth_answer=lambda answer: booth_shown_by_notes(
+                                               answer, observations, has_model=model_intake.has_model(self.payload)))
 
         budget.next_stage(synthesis=True)
         try:
@@ -31549,10 +31573,10 @@ class OpenAIDraftRequest:
         except AIModelOutputError as exc:
             return repair_draft_synthesis(exc, body, send_synthesis, budget)
 
-    def normalize_response(self, data, fingerprint, *, quantity_repair=None):
+    def normalize_response(self, data, fingerprint, *, quantity_repair=None, booth_answer=None):
         return normalize_draft_response(
             data, fingerprint, self.payload, self.auth_session,
-            response_contract=self.configuration.response_contract, quantity_repair=quantity_repair,
+            response_contract=self.configuration.response_contract, quantity_repair=quantity_repair, booth_answer=booth_answer,
         )
 
     def record_usage(self, budget):
@@ -31620,7 +31644,8 @@ def draft_trade_know_how_pack() -> trade_know_how.TradeKnowHowPack:
         }) from None
 
 
-def normalize_draft_response(data, shape_fingerprint, payload, auth_session, *, response_contract=None, quantity_repair=None):
+def normalize_draft_response(data, shape_fingerprint, payload, auth_session, *, response_contract=None, quantity_repair=None,
+                             booth_answer=None):
     response_diagnostics = openai_response_failure_diagnostics(data)
     for key in ("provider_error_class", "provider_error_code"):
         response_diagnostics.pop(key, None)
@@ -31666,17 +31691,25 @@ def normalize_draft_response(data, shape_fingerprint, payload, auth_session, *, 
         ) from exc
     try:
         if isinstance(parsed, dict):
+            if booth_answer is not None:
+                parsed["booth_shown"] = booth_answer(parsed.get("booth_shown"))
+            require_booth_shown(parsed)
             # Contract faults in the first answer keep their own repair; sizing only follows an admissible answer.
             parsed = complete_predicted_quantities(
                 parsed, payload, auth_session, quantity_repair,
                 precheck=lambda value: admit_provider_quote_draft(copy.deepcopy(value), require_confidence=True),
             )
-        return model_intake.with_basis_checks(normalize_ai_draft(
+        draft = normalize_ai_draft(
             parsed,
             payload,
             require_confidence=True,
             auth_session=auth_session,
-        ), parsed, payload)
+        )
+        if parsed.get("booth_shown") is True and not (basis_lines_of(draft) or draft.get("blocking_clarification_questions")):
+            # The AI saw the booth, so a request for booth renders would be the wrong reason (#250).
+            raise OpenAIAnalysisError("AI analysis saw a booth and drafted no line.",
+                                      diagnostics={"normalization_rule": "booth_shown_without_lines"})
+        return model_intake.with_basis_checks(draft, parsed, payload)
     except OpenAIAnalysisError as exc:
         raise type(exc)(
             str(exc),
@@ -31800,6 +31833,29 @@ def unpack_ai_draft(
     }
     project = ai_draft.get("project") if isinstance(ai_draft.get("project"), dict) else {}
     return basis, line_items, project, sections
+
+
+def booth_shown_by_notes(answer: Any, observations: list[dict[str, str]], *, has_model: bool) -> Any:
+    """booth_shown for an upload read in batches (#250). The last request saw no page, only the notes, so their labels decide:
+    one page with a booth is enough, and all pages without one is none, unless a 3D model was read too. With a label missing
+    nothing is said, whatever the answer: that request takes a note without one for a booth."""
+    labels = [BOOTH_LABEL.match(row["observation"]) for row in observations]
+    if any(label and not label[1] for label in labels):
+        return True
+    if has_model:
+        return answer
+    return False if all(labels) else None
+
+
+def require_booth_shown(parsed: dict[str, Any]) -> None:
+    """Refuse an answer that says no upload pictures a booth, whatever lines it holds (#250). An answer that does not say is
+    used as it is, so that no real booth is refused for a field the AI left out; the log names it."""
+    shown = parsed.get("booth_shown")
+    if not isinstance(shown, bool):
+        write_local_log("draft_booth_shown_left_out", {})
+    elif not shown:
+        raise OpenAIAnalysisError("AI analysis found no booth in the uploaded files.",
+                                  diagnostics={"normalization_rule": NO_BOOTH_SHOWN_RULE})
 
 
 def require_usable_ai_basis(provider: str, basis: dict[str, str], sections: list[dict[str, Any]]) -> None:
@@ -32048,7 +32104,7 @@ def protected_ai_draft_blocked_result(error_reference: str, exc: BaseException |
         "error_code": "ANALYSIS_FAILED",
     }
     # An answer with nothing quotable (no booth found) lets the page ask for booth renders instead of "Failed".
-    if getattr(exc, "diagnostics", {}).get("normalization_rule") == NO_USABLE_QUOTE_BASIS_RULE:
+    if getattr(exc, "diagnostics", {}).get("normalization_rule") in {NO_BOOTH_SHOWN_RULE, NO_USABLE_QUOTE_BASIS_RULE}:
         result["reason_code"] = "no_quote_basis"
         result["error_code"] = error_codes.reason_code("no_quote_basis")
     return result

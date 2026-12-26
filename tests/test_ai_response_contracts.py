@@ -108,7 +108,8 @@ class ContractDefinitionTest(unittest.TestCase):
         self.assertEqual(fmt['name'], 'draft_synthesis_v1')
         self.assertIs(fmt.get('strict'), True)
         root = fmt['schema']
-        self.assertEqual(set(root['required']), {'project', 'quote_basis_sections', 'line_items', 'analysis_findings'})
+        self.assertEqual(set(root['required']), {'booth_shown', 'project', 'quote_basis_sections', 'line_items', 'analysis_findings'})
+        self.assertEqual(root['properties']['booth_shown'], {'type': ['boolean', 'null']})
         line = root['properties']['quote_basis_sections']['items']['properties']['lines']['items']
         self.assertEqual(set(line['required']), {'id', 'tag', 'text', 'confidence_pct', 'quantity', 'unit', 'quantity_estimated', 'booth_profile', 'note', 'pricing_keyword', 'model_part_ids'})
         self.assertEqual(line['properties']['quantity_estimated']['type'], ['boolean', 'null'])

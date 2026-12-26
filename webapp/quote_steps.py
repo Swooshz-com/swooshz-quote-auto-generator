@@ -362,6 +362,9 @@ class FeatureSteps:
                 return StepOutcome("failed", error_code="ANALYSIS_FAILED")
             return StepOutcome("ok", {key: value for key, value in result.items() if not key.startswith("_")})
         if status == "blocked":
+            if result.get("reason_code") == "no_quote_basis":
+                # The AI replied that the files show no booth.
+                return _needs("DESIGN_REQUIRED")
             if result.get("error_reference"):
                 # The provider replied, but the reply could not be used.
                 return StepOutcome("failed", error_code="ANALYSIS_FAILED")
