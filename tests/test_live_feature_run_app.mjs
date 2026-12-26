@@ -364,7 +364,7 @@ test("no staff sign-in, no paid AI, a save over the request limit, one answered 
       await fetch("/api/quote-sessions/" + id, ${remove});
     }, ${JSON.stringify(real)});
   }), step("admin", "DB-02", "Comes after it", async () => {})];\n`);
-  const front = await gateway(app.run.server.baseUrl, { lose: ({ headers }) => headers["x-lose-answer"] === "1", limit: ({ headers }) => headers["x-over-limit"] === "1" });
+  const front = await gateway(app.run.server.baseUrl, { lose: ({ headers }) => headers["x-lose-answer"] === "1", limit: ({ headers, url }) => headers["x-over-limit"] === "1" && url === "/api/quote-sessions" });
   // The minute after the made-up limit is not waited for: the app itself had none.
   const waits = [];
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, front.limited() && !waits.length && waits.push(ms) ? 0 : ms));
