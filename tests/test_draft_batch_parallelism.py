@@ -72,6 +72,7 @@ class DraftBatchParallelismTest(unittest.TestCase):
         self.log_lock = threading.Lock()
         self.log_hook = None
         self.enterContext(mock.patch.object(server, "write_local_log", side_effect=self.log))
+        self.enterContext(mock.patch.object(server, "require_ai_attempt_record"))
         self.enterContext(mock.patch.object(server, "append_ai_attempt_telemetry", side_effect=self.record_telemetry))
         self.auth = {"auth_mode": server.INTERNAL_AUTH_MODE,
                      "user": {"subject": "synthetic-actor", "account": "synthetic-workspace", "internal_role": "admin"}}

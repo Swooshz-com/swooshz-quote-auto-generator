@@ -341,6 +341,16 @@ class RuntimeDependencyHealthPostgresIntegrationTest(unittest.TestCase):
                 check()
             self.assertEqual(refused.exception.reason, reason)
 
+    @staticmethod
+    def emptied_guard_functions():
+        """For each function the older guards run: the statement that empties it, and the one that puts its text back."""
+        manifest = migration_contract.migration_manifest(ROOT / "migrations")
+        create = "create or replace function public.{}() returns trigger language plpgsql as $guard${}$guard$"
+        for name in sorted(webapp.SQAG_FORENSIC_POSTGRES_REQUIRED_ROUTINES):
+            body = migration_contract._canonical_routine_body(
+                migration_contract.ROUTINE_SPECS_BY_KEY[("public", name, "")], manifest)
+            yield name, create.format(name, " begin return old; end "), create.format(name, body)
+
     def test_a_record_guard_that_is_switched_off_or_never_fires_stops_the_start(self):
         guards = [spec for spec in migration_contract.TRIGGER_SPECS
                   if spec.routine_key[1] in webapp.SQAG_FORENSIC_POSTGRES_REQUIRED_ROUTINES]
@@ -358,6 +368,15 @@ class RuntimeDependencyHealthPostgresIntegrationTest(unittest.TestCase):
                                 fixture._execute_admin(statement)
                         for check in checks:
                             check()
+            for name, empty, restore in self.emptied_guard_functions():
+                with self.subTest(function=name):
+                    fixture._execute_admin(empty)
+                    try:
+                        self.assert_forensic_checks_refuse(checks)
+                    finally:
+                        fixture._execute_admin(restore)
+                    for check in checks:
+                        check()
             undo = fixture._weakened_trigger(guards[0], "disabled")
             health = self.assert_health_matrix(self.health_status(fixture), overall="blocked")
             self.assertEqual([name for name, ok in health.items() if not ok], ["forensic_schema"])
@@ -390,13 +409,16 @@ class RuntimeDependencyHealthPostgresIntegrationTest(unittest.TestCase):
                     for check in checks:
                         check()
                     switch = "alter table public.sqag_audit_events {} trigger sqag_audit_events_guard_delete"
-                    migrator.execute(switch.format("disable"))
-                    migrator.commit()
-                    try:
-                        self.assert_forensic_checks_refuse(checks)
-                    finally:
-                        migrator.execute(switch.format("enable"))
+                    weaken = [(switch.format("disable"), switch.format("enable")),
+                              *((empty, restore) for _name, empty, restore in self.emptied_guard_functions())]
+                    for weak, sound in weaken:
+                        migrator.execute(weak)
                         migrator.commit()
+                        try:
+                            self.assert_forensic_checks_refuse(checks)
+                        finally:
+                            migrator.execute(sound)
+                            migrator.commit()
 
 
 class RuntimeDependencyHealthDeployGateTest(unittest.TestCase):
