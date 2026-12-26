@@ -662,6 +662,31 @@ class TypedServicePriceThroughConfirmTest(unittest.TestCase):
                                     [item for item in step["line_items"] if item["source_basis_line_id"] in {PM, WASTE}])
                 self.assertEqual(own(after), own(before))
 
+    def test_apply_takes_an_item_of_the_old_booth_size_off_a_service_line_as_off_any_other(self):
+        """Staff gave the line an item whose name holds the booth's size with Re, then applied another size."""
+        item = {"pricing_keyword": "frame-6x6", "description": "Booth frame 6m x 6m"}
+        passed = {"items": [item], "finding_id": "size-items", "notes": ["This line lost its item:", "These lines lost their item:"]}
+        steps = [{"adopt": FIRST_ANALYSIS}, {"tag": {"id": PM, "tag": "Include"}}, {"reword": {"id": PM, "text": "Site office", "pricing_keyword": "frame-6x6"}}]
+        value = json.dumps({"steps": [*steps, {**self.SIZE, "passed_items": passed}], "raw": True})
+        done = subprocess.run([existing.require_node(self), "tests/standard_service_rows_harness.cjs"], input=value, cwd=existing.ROOT,
+                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+        items = [line.get("pricing_keyword", "") for step in json.loads(done.stdout)["steps"][-2:]
+                 for section in step["raw"]["quote_basis_sections"] for line in section["lines"] if line["id"] == PM]
+        self.assertEqual(items, ["frame-6x6", ""])
+
+    def test_the_price_typed_last_is_the_one_a_re_analyse_keeps(self):
+        """In the older Output of a quote reopened after Reset Draft, and beside a row that is X'd with a price of its own."""
+        again, reset, confirm = self.AGAIN, self.RESET, self.CONFIRM
+        fee = self.typed(PM, quantity="2", unit_price_override="500")
+        waste = self.typed(WASTE, unit_price_override="120")
+        for name, steps, expected in (
+                ("reopened", [*fee, *waste, reset, {"reopened": True}, *self.typed(PM, unit_price_override="600"), again, confirm], {PM: (2, "nos", 1200), WASTE: (1, "nos", 120)}),
+                ("beside an X'd row", [*waste, {"tag": {"id": WASTE, "tag": "Exclude"}}, confirm, *self.typed(PM, quantity="2", unit="lot", unit_price_override="500"), again, confirm],
+                 {PM: (2, "lot", 1000), WASTE: (1, "nos", 120)})):
+            with self.subTest(name):
+                self.assertEqual(self.through(*steps)[1], expected)
+
     def test_a_row_that_asks_for_a_price_asks_after_confirm(self):
         size, again, reset, confirm = self.SIZE, self.AGAIN, self.RESET, self.CONFIRM
         asks = [*self.typed(PM, unit_price_override="500"), *self.typed(PM, unit="lot")]

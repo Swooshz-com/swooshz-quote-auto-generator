@@ -141,11 +141,11 @@ const setTag = (id, tag) => {
   applyBasisTag(section.id, tag, section.lines.findIndex((line) => line.id === id));
 };
 // New words for one line, applied as Re applies them.
-const reword = ({ id, text }) => {
+const reword = ({ id, ...words }) => {
   const quoteBasisSections = cloneQuoteBasisSections(state.quoteBasisSections);
   const section = quoteBasisSections.find((item) => item.lines.some((line) => line.id === id));
   const lineIndex = section.lines.findIndex((line) => line.id === id);
-  section.lines[lineIndex].text = text;
+  Object.assign(section.lines[lineIndex], words);
   const applied = applyRevisedRow({ quoteBasisSections, _origin: { quoteBasisSections: state.quoteBasisSections, selector: { sectionId: section.id, lineIndex } } });
   state.quoteBasisSections = applied.sections;
   state.lineItems = applied.lineItems;
@@ -205,7 +205,7 @@ for (const step of input.steps) {
   if (step.analyse) await analyse(step.analyse);
   if (step.reword) reword(step.reword);
   if (step.apply_size) { // Apply on a Known details size, through the card's own button
-    state.knownDetailsSize = { proposal: { booth_size: "6m x 6m", applied: step.apply_size, resized_lines: null } };
+    state.knownDetailsSize = { proposal: { booth_size: "6m x 6m", applied: step.apply_size, resized_lines: null, passed_items: step.passed_items } };
     await decideKnownDetailsSize("apply");
   }
   if (step.decide_size) await decideKnownDetailsSize(step.decide_size); // The same card's own buttons, for an adopted draft that has one
@@ -218,6 +218,8 @@ for (const step of input.steps) {
     Object.assign(state, { originalOutputRows: snapshotOutputRows(state.outputRows), basisConfirmed: true });
   }
   if (step.confirm) await confirm();
+  // A quote reopened before its next Confirm shows the Output from before again, as the server kept it.
+  if (step.reopened) state.outputRows = state.heldOutput.rows.map(normalizeOutputRow);
   if (step.basis_quantity) { // The quantity box of a Quote Basis line
     const section = state.quoteBasisSections.find((item) => item.lines.some((line) => line.id === step.basis_quantity.id));
     if (!applyBasisFreeQuantity(section.id, section.lines.findIndex((line) => line.id === step.basis_quantity.id), step.basis_quantity.value)) throw new Error("the quantity was not taken");

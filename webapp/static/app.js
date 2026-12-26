@@ -10633,7 +10633,7 @@ function withStandardServiceRows(sections = [], lineItems = [], decisions = null
     });
     return lines.length ? [{ ...section, lines }] : [];
   });
-  const standardRows = STANDARD_SERVICE_ROWS.map((row) => (onScreen.has(row.id) ? row : standardServiceRowNow(row, before)));
+  const standardRows = STANDARD_SERVICE_ROWS.map((row) => standardServiceRowNow(row, before));
   const standardSections = standardRows.map((row) => ({
     id: row.id,
     title: row.title,
