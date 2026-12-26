@@ -2,6 +2,8 @@
 // sign-in form by itself, keeps what was changed there for the same person's next sign-in, a new picture and a running
 // analysis included, and drops all of it, from the screen too, once another person signs in.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
+import fs from "node:fs/promises";
+import path from "node:path";
 import { signIn } from "./internal-password-browser-test.mjs";
 import { AnalysisCases, basisArrived, json, outcome, reply, settled } from "./lib/analysis-cases.mjs";
 import { LogoutPage } from "./lib/logout-page.mjs";
@@ -213,6 +215,26 @@ async function samePerson() {
     const after = await left(logout);
     return { ok: !cleared.length && after.some((key) => key.startsWith("swooshz_quote_session")), detail: { cleared, after } };
   });
+  // So is a question the AI asked back to a Re message: it is there again at the next sign-in.
+  await testCase("aQuestionOfTheAiIsStillKept", async (page) => {
+    await cases.quoteReady(page);
+    await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ question: "Which synthetic red?" }));
+    await page.locator("#basisReviewSurface .basis-line-tool").first().click();
+    await page.locator("#basisChatPrompt").fill("should be red");
+    await page.locator("#basisChatSendButton").click();
+    const asked = () => state.basisChat.completionNotice?.kind === "clarification";
+    await page.waitForFunction(asked, null, { timeout: 60000 });
+    await settled(page);
+    const logout = new LogoutPage(await LogoutPage.otherWindow(run, page));
+    await signOutIn(logout.page, logout);
+    const cleared = await left(logout);
+    await leave.hidden(page);
+    await page.reload();
+    await signInAt(page);
+    await settled(page);
+    const after = await page.evaluate(() => ({ view: state.activeAppView, text: elements.basisChatMessages.innerText }));
+    return { ok: !cleared.length && after.view === "quote" && await page.evaluate(asked) && after.text.includes("Which synthetic red?"), detail: { cleared, after } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
   await testCase("aSizeStillOpenIsStillKept", async (page) => {
     const { id, other: typing } = await twoWindows(page);
     await run.openDashboardQuote(typing, id);
@@ -309,7 +331,7 @@ async function anotherPerson() {
 }
 
 try {
-  await run.start(reply());
+  await run.start({ ...reply(), basis_chat_reply: true });
   await samePerson();
   await anotherPerson();
   result.saves = run.saves.totals();

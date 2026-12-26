@@ -17,6 +17,7 @@ CHECKS = (
     'anUntouchedWindowHiddenAfterItKeepsNothing',
     'aNewQuoteNotSavedYetIsStillKept',
     'aRunningAnalysisIsStillKept',
+    'aQuestionOfTheAiIsStillKept',
     'aSizeStillOpenIsStillKept',
     'anAnalysisSignedOutHalfWayFinishes',
     'anotherPersonNeverSeesTheOpenQuote',

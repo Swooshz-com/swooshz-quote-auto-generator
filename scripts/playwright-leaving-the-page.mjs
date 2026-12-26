@@ -1,6 +1,8 @@
 // Refreshing, closing and leaving the page (#209 rows 29 and 34), in the real UI in a real browser: what staff changed is
 // there afterwards, or they are told, and nobody reads of another tab's change when there was none. Someone else's change is
 // still found. Synthetic data, mocked AI reply, loopback only, no paid AI.
+import fs from "node:fs/promises";
+import path from "node:path";
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { SavedChanges } from "./lib/saved-changes.mjs";
 import { LogoutPage } from "./lib/logout-page.mjs";
@@ -43,6 +45,21 @@ const freshPace = (page) => page.evaluate(() => { quoteSavePace.times = []; });
 const untag = async (page, id) => { await freshPace(page); await run.tag(page, id, "Exclude"); };
 const tabRecords = (page) => page.evaluate(() => Object.keys(localStorage).filter((key) => /^swooshz_(quote_session|own_quote_saves)/.test(key)).map((key) => key.split(":")));
 const tabId = (page) => page.evaluate(() => browserTabRecovery.id);
+// The quote copy and the names of the files this browser stores for one tab.
+const keptOf = async (page, id) => ({ copies: (await tabRecords(page)).filter(([, tab]) => tab === id).length, files: await page.evaluate(async (tab) => {
+  const db = await openSessionFileDb();
+  return new Promise((resolve, reject) => {
+    const files = db.transaction(QUOTE_SESSION_FILE_STORE_NAME).objectStore(QUOTE_SESSION_FILE_STORE_NAME).getAll(sessionFileTabRange(tab));
+    files.onsuccess = () => resolve(files.result.map((file) => file.name));
+    files.onerror = () => reject(files.error);
+  });
+}, id) });
+// The tab was last open so many days ago, and this page opens the app again: its clean-up has run.
+const daysLater = async (page, id, days) => {
+  await page.evaluate(([tab, away]) => localStorage.setItem("swooshz_tab_seen_v1:" + tab, String(Date.now() - away * 86400000)), [id, days]);
+  await refresh(page);
+  await page.waitForTimeout(1500);
+};
 
 // This page's saves never leave it. A browser sends the last save of a closing page past every test hook, so it is done here.
 const cutOff = (page) => page.evaluate(() => {
@@ -226,14 +243,27 @@ async function refreshing() {
   await putBack(page, "Synthetic title five");
   await cutOff(page);
   await typeOldWords(page);
+  const closedId = await tabId(page);
   await closeTabKeeping(page);
+  // Logout in another tab asks about it, on the same day and days later, and the copy is still there.
+  const logout = new LogoutPage(tab);
+  const logoutAsks = async (when) => {
+    const asked = await logout.press();
+    check(!asked.signedOut && asked.loss === "Work in another tab is not saved and will be lost.", "Logout with the old words put back in a closed tab, " + when, asked);
+    if (!asked.signedOut) await logout.cancel();
+  };
+  await logoutAsks("the same day");
+  await daysLater(tab, closedId, 3);
+  check((await keptOf(tab, closedId)).copies > 0, "the old words put back in a closed tab are gone after three days");
+  await logoutAsks("three days later");
+  await changes.toDashboard(tab);
   await changes.modify(tab, quoteId, "customer");
   await settled(tab);
   same([await dialog(tab), await tab.locator("#projectTitleEditor").innerText(), await onServer()], ["", "Synthetic title one", "Synthetic title one"], "the old words put back in a closed tab, then Modify quote");
   await putBack(tab, "Synthetic title six");
   await usedPace(tab);
   await typeOldWords(tab);
-  const out = await new LogoutPage(tab).press();
+  const out = await logout.press();
   same([out.signedOut, await onServer()], [true, "Synthetic title one"], "the old words put back, then Logout");
 }
 
@@ -529,8 +559,8 @@ async function deleted() {
     await heard(each);
   }
   const other = watchErrors(await run.signedInPage({ address: "192.0.2.60" }));
-  const gone = await run.api(other, "DELETE", "/api/quote-sessions/" + quoteId);
-  check(gone.status === 200, "the quote was not deleted", gone);
+  const removed = await run.api(other, "DELETE", "/api/quote-sessions/" + quoteId);
+  check(removed.status === 200, "the quote was not deleted", removed);
   await page.context().setOffline(false);
   await refresh(page);
   const said = await dialog(page);
@@ -559,6 +589,10 @@ async function deleted() {
   same((await back(spare)).length, 5, "Back in the other tab");
   await spare.locator("#confirmResetDraftButton").click({ timeout: 5000 }).catch(() => check(false, "there is no way to leave a deleted quote"));
   await spare.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 15000 }).catch(() => {});
+  await spare.waitForTimeout(300);
+  const keptAfter = await keptOf(spare, await tabId(spare));
+  // The next quote starts with the default company logo.
+  same([keptAfter.copies, keptAfter.files.filter((name) => name !== "synthetic-fallback-logo.png")], [0, []], "what the browser keeps of a deleted quote staff left");
   await refresh(spare);
   same([await spare.evaluate(() => state.activeAppView), await dialog(spare)], ["dashboard", ""], "the Dashboard after leaving a deleted quote");
   if (await dialog(spare)) await close(spare);
@@ -569,7 +603,7 @@ async function deleted() {
   await page.goto("about:blank");
   const logout = new LogoutPage(spare);
   const asked = await logout.press();
-  check(logout.asks(asked, "A quote in another tab was deleted, or you can no longer open it. Its last changes are not saved and will be lost.",
+  check(logout.asks(asked, "A quote in another tab was deleted, or you can no longer open it. Its last changes may not be saved and may be lost.",
     "If that tab is still open, Save as a new quote there keeps the work."), "Logout with the copy of a deleted quote", asked);
   if (!asked.signedOut) await logout.cancel();
   await page.goBack();
@@ -586,6 +620,17 @@ async function deleted() {
   // Nobody changed it in this tab: once it is deleted, a refresh opens the Dashboard and says nothing.
   await refresh(spare);
   await changes.modify(spare, copy, "basis");
+  // Three more tabs: the AI asks something back in one, an amount is still open in its box in another, and the last one
+  // hears of nothing before staff change a line.
+  const [asking, typed, unaware] = [await newTab(spare), await newTab(spare), await newTab(spare)];
+  for (const each of [asking, typed, unaware]) await changes.modify(each, copy, "basis");
+  await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ question: "Which synthetic size?" }));
+  await asking.locator('#basisReviewSurface li[data-basis-key="tile"] .basis-line-tool').click();
+  await asking.locator("#basisChatPrompt").fill("Another size, please");
+  await asking.locator("#basisChatSendButton").click();
+  await asking.waitForFunction(() => state.basisChat.completionNotice?.kind === "clarification" && !appIsBusy(), null, { timeout: 60000 });
+  await (await run.basisControl(typed, "tile", "[data-basis-quantity-edit]")).click();
+  await typed.locator("#basisReviewSurface .basis-quantity-input").first().fill("none");
   await cutOff(page);
   await untag(page, "deck");
   await closeTab(page);
@@ -594,11 +639,30 @@ async function deleted() {
   await spare.locator("#basisChatOverlay.is-open").waitFor({ state: "visible", timeout: 15000 });
   await refresh(spare);
   same([await spare.evaluate(() => state.activeAppView), await dialog(spare), await spare.locator("#basisChatOverlay").isVisible()], ["dashboard", "", false], "a refresh of a deleted quote nobody changed");
-  const age = (target, id, days) => target.evaluate(([tabKey, away]) => localStorage.setItem("swooshz_tab_seen_v1:" + tabKey, String(Date.now() - away * 86400000)), [id, days]);
+  // The question, and what was typed, are not dropped with it.
+  await refresh(asking);
+  check((await dialog(asking)).includes("no longer in the Dashboard"), "a refresh of a deleted quote with the AI's question open", await dialog(asking));
+  same(await asking.evaluate(() => [state.activeAppView, state.basisChat.completionNotice?.kind]), ["quote", "clarification"], "the AI's question on a deleted quote");
+  await refresh(typed);
+  check((await dialog(typed)).includes("no longer in the Dashboard"), "a refresh of a deleted quote with an open box", await dialog(typed));
+  if (await dialog(typed)) await close(typed);
+  const typedSaid = await heard(typed).catch(() => "");
+  check(typedSaid.startsWith('Not saved: You were typing "none" when this page was left'), "what was typed on a deleted quote", typedSaid);
+  // The change is refused in the words of row 73; Reopen finds out that the quote is gone, and from there it is as after a refresh.
+  await untag(unaware, "vinyl");
+  await unaware.waitForFunction(() => !elements.excelGeneratingModal.hidden, null, { timeout: 15000 });
+  await unaware.locator("#reopenQuoteButton").click();
+  await unaware.waitForFunction(() => !appIsBusy() && !elements.excelGeneratingModal.hidden, null, { timeout: 30000 });
+  const gone = async (what) => same([(await dialog(unaware)).includes("no longer in the Dashboard"), await unaware.locator("#reopenQuoteButton").isVisible(), await unaware.locator("#saveAsNewQuoteButton").isVisible(),
+    (await tags(unaware)).vinyl], [true, false, true, "Exclude"], what);
+  await gone("Reopen on a deleted quote");
+  await refresh(unaware);
+  await gone("a refresh after Reopen on a deleted quote");
+  same(await back(unaware), LEAVES, "Back after Reopen on a deleted quote");
+  await unaware.locator("#confirmResetDraftButton").click({ timeout: 5000 }).catch(() => {});
+  await unaware.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 15000 }).catch(() => check(false, "there is no way back to the Dashboard"));
   check((await tabRecords(spare)).some(([, id]) => id === closedId), "the closed tab's copy was not there to begin with");
-  await age(spare, closedId, 3);
-  await refresh(spare);
-  await spare.waitForTimeout(1500);
+  await daysLater(spare, closedId, 3);
   same((await tabRecords(spare)).filter(([, id]) => id === closedId), [], "the copy of a deleted quote is kept for ever");
 }
 
@@ -641,9 +705,7 @@ async function later() {
   const closedId = await tabId(page);
   await cutOff(page);
   await closeTabKeeping(page);
-  await tab.evaluate((id) => localStorage.setItem("swooshz_tab_seen_v1:" + id, String(Date.now() - 3 * 86400000)), closedId);
-  await refresh(tab);
-  await tab.waitForTimeout(1000);
+  await daysLater(tab, closedId, 3);
   await changes.toDashboard(tab);
   await changes.modify(tab, quoteId, "basis");
   await settled(tab);
@@ -666,17 +728,24 @@ async function later() {
   const [newId, newTabId] = [await fresh.evaluate(() => state.quoteSessionId), await tabId(fresh)];
   check((await fresh.request.get(run.server.baseUrl + "/api/quote-sessions/" + newId)).status() === 404, "the first save arrived, so this checks nothing");
   await fresh.goto("about:blank");
-  await tab.evaluate((id) => localStorage.setItem("swooshz_tab_seen_v1:" + id, String(Date.now() - 3 * 86400000)), newTabId);
-  await refresh(tab);
-  await tab.waitForTimeout(1500);
+  await daysLater(tab, newTabId, 3);
   const logout = new LogoutPage(tab);
   const asked = await logout.press();
   check(logout.asks(asked, "Work in another tab is not saved and will be lost.", "Finish or save it in that tab first."), "Logout with a new quote not saved yet in another tab", asked);
   if (!asked.signedOut) await logout.cancel();
+  await fresh.context().route(SAVE_ROUTE, (route) => (route.request().method() === "POST" ? route.abort() : route.fallback()));
   await fresh.goBack();
   await settled(fresh);
   same([await fresh.evaluate(() => [state.activeAppView, state.quoteSessionId, state.images.length]), await fresh.locator("#projectTitleEditor").innerText()],
     [["quote", newId, 1], "Synthetic new quote"], "a new quote not saved yet, days later");
+  // Its tab is never opened again: the customer's name and the picture do not stay in this browser for ever.
+  await fresh.goto("about:blank");
+  const kept = await keptOf(tab, newTabId);
+  check(kept.copies > 0 && kept.files.length > 0, "the new quote was not kept, so this checks nothing", kept);
+  await daysLater(tab, newTabId, 40);
+  same(await keptOf(tab, newTabId), { copies: 0, files: [] }, "a new quote never saved, 40 days later");
+  const out = await logout.press();
+  check(out.signedOut, "Logout asks about a new quote of a tab closed for 40 days", out);
 }
 
 // A long time offline, a tab in the background, and a server from before this page.

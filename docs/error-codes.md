@@ -197,7 +197,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `<div class="basis-empty-state basis-empty-state-error"> <strong>AI analysis did not complete</strong> <p>...</p> </div>` | 2 | A title, step state or short label; the message beside it has the code |
 | `<p class="basis-chat-proposal-summary">This is no longer the same catalogue item, so its catalogue price will not be kept.</p>` | 1 | Information; nothing failed |
 | `A newer version of this pricing reference was saved after you opened it, and it could not be loaded. Your changes are still here. Press Save to try again.` | 1 | Its code is added where it is shown |
-| `A quote in another tab was deleted, or you can no longer open it. Its last changes are not saved and will be lost.` | 1 | A question before logging out |
+| `A quote in another tab was deleted, or you can no longer open it. Its last changes may not be saved and may be lost.` | 1 | A question before logging out |
 | `AI analysis failed. ...` | 1 | Its code is added where it is shown |
 | `AI failed` | 1 | A title, step state or short label; the message beside it has the code |
 | `Add JPG, PNG, WebP or PDF files only.` | 1 | Its code is added where it is shown |

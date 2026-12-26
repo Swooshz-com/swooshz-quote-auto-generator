@@ -27,6 +27,8 @@ const TAB_CHANNEL_NAME = "swooshz_tab_identity_v1";
 const TAB_DUPLICATE_PROBE_MS = 400;
 // Copies of tabs not seen for a day are removed when another tab opens; open tabs refresh their mark meanwhile.
 const TAB_RECORD_MAX_IDLE_MS = 24 * 60 * 60 * 1000;
+// The copy of a new quote never saved is the only one there is: it is kept longer, but not for ever.
+const NEVER_SAVED_QUOTE_MAX_IDLE_MS = 30 * TAB_RECORD_MAX_IDLE_MS;
 const TAB_SEEN_INTERVAL_MS = 10 * 60 * 1000;
 const DASHBOARD_OPERATION_MAX_AGE_MS = 15 * 60 * 1000;
 // Recovery windows are deliberately phase/type specific: a request that never received a
@@ -5087,10 +5089,10 @@ class BrowserTabRecovery {
     return [...idle];
   }
 
-  // Not seen for a day; an open tab marks itself as seen meanwhile.
-  isIdle(tabId) {
+  // Not seen for a day, or for the time given; an open tab marks itself as seen meanwhile.
+  isIdle(tabId, limitMs = TAB_RECORD_MAX_IDLE_MS) {
     const seen = Number(this.window.localStorage.getItem(`${TAB_SEEN_STORAGE_KEY}:${tabId}`));
-    return !(Number.isFinite(seen) && seen > 0 && this.now() - seen <= TAB_RECORD_MAX_IDLE_MS);
+    return !(Number.isFinite(seen) && seen > 0 && this.now() - seen <= limitMs);
   }
 
   holdsKeptQuote(storage, tabId) {
@@ -6646,11 +6648,13 @@ function otherTabCopyWasSaved({ record }) {
   return record.pricingDraftVersion !== "create";
 }
 
-// Copies of tabs closed for more than a day whose work reached the server, or whose quote is gone, are not kept any longer.
+// Copies of tabs closed for more than a day whose work reached the server, or whose quote is gone, are not kept any longer. A
+// new quote never saved is "gone" as well: its copy stays for NEVER_SAVED_QUOTE_MAX_IDLE_MS.
 async function dropSettledIdleCopies() {
   for (const copy of browserTabRecovery.otherTabCopies((record, tabId) => browserTabRecovery.isIdle(tabId) && savedQuoteCopyIsUnsaved(record, tabId))) {
     const said = await askAboutOtherTabCopy(copy);
-    if (said === "saved" || (said === "gone" && otherTabCopyWasSaved(copy))) removeOtherTabCopy(copy.tabId);
+    const isOver = otherTabCopyWasSaved(copy) || browserTabRecovery.isIdle(copy.tabId, NEVER_SAVED_QUOTE_MAX_IDLE_MS);
+    if (said === "saved" || (said === "gone" && isOver)) removeOtherTabCopy(copy.tabId);
   }
 }
 
@@ -7550,7 +7554,8 @@ function showOlderRecoveryCopyHoldNotice() {
 // quote opens it: nothing was changed, or the last save reached the server though its answer did not reach this page. A newer
 // version that is only this page's own work (OwnQuoteSaves) keeps the copy, and the next save goes on from it. A copy with
 // changes the server never acknowledged, or a job still running, is kept and held when someone else saved: the quote opens
-// with "Quote not saved" and its two ways out. So is one whose quote is gone; without such changes the Dashboard opens. A
+// with "Quote not saved" and its two ways out. So is one whose quote is gone, also for a question the AI asked back or an
+// entry the quote could not take; without any of these the Dashboard opens. A
 // copy already held keeps its hold where it opened, except one the earlier build left over the Dashboard: it opens on the
 // quote, so the dialog is shown instead of the copy being replaced unseen. A copy older than draft versions keeps its own
 // quiet hold (holdOlderRecoveryCopyOfSavedQuote).
@@ -7576,7 +7581,7 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
   if (status === 404 && data?.error === "Not found") {
     // Only the app itself says so, and only of a quote saved before; on the Dashboard nothing is at stake.
     if (version === "create" || state.activeAppView !== "quote") return;
-    if (!clean) {
+    if (!clean || entryNotKept || basisChatReplyWaits(state.basisChat, state.activeJob)) {
       hold("NOT_FOUND");
       return;
     }
@@ -20276,7 +20281,7 @@ function sayEntryNotKept() {
 function clearedCopyStaysCleared() {
   try {
     return window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) === null
-      && !entryNotKept && !recoveryWorkIsOpen() && !logout.quoteIsUnsent();
+      && !entryNotKept && !recoveryWorkIsOpen() && !basisChatReplyWaits(state.basisChat, state.activeJob) && !logout.quoteIsUnsent();
   } catch {
     return false;
   }
@@ -21233,8 +21238,9 @@ function dashboardSessionCanModify(session = {}) {
 async function loadQuoteSessionDetail(sessionId = "") {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   if (!safeSessionId) return null;
-  const { ok, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(safeSessionId)}`);
+  const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(safeSessionId)}`);
   if (!ok) {
+    if (status === 404 && data?.error === "Not found") quoteSaveConflict.noteGone(safeSessionId);
     state.quoteSessionLoadError = genericFailureMessage(data);
     renderQuoteDashboard();
     return null;
@@ -24765,8 +24771,8 @@ const viewOnlyQuoteGuard = new ViewOnlyQuoteGuard(elements.quoteFlowPanel, () =>
 
 // Reset Draft asks first on every step (owner, INT-SQAG-202611270008). Cancel, Escape or a click beside the
 // dialog leave the step as it is; Reset Draft in the dialog clears the step exactly as the button did before.
-// Logout asks in the same dialog with its own words (owner, INT-SQAG-202612230006), and so does Back to Dashboard on a
-// deleted quote.
+// Logout asks in the same dialog with its own words (owner, INT-SQAG-202612230006). Back to Dashboard on a deleted quote
+// uses it too; that approval does not cover it, and the owner's answer on it is still to come (#209).
 class ResetDraftConfirm {
   static RESETS = {
     images: resetImagesDraft,
@@ -25415,6 +25421,12 @@ class QuoteSaveConflict {
     return true;
   }
 
+  // Reopen found that the quote this page holds is gone, whatever its last save was refused for: from here on the page says
+  // so, and Back to Dashboard asks (#209).
+  noteGone(sessionId) {
+    if (this.held() && sessionId === safeQuoteSessionId(state.quoteSessionId || "")) state.quoteSaveUnanswered = "NOT_FOUND";
+  }
+
   // Back to Dashboard on a quote that is gone, asked in Logout's window: there is no saved quote to reopen, so staff may
   // leave this one as well as save its work as a new quote.
   askToLeave() {
@@ -25812,7 +25824,7 @@ class Logout {
       .filter((copy) => saidOf(copy) !== "saved" || recoveryRecordAwaitsAnswer(copy.record));
     const isDeleted = (copy) => saidOf(copy) === "gone" && otherTabCopyWasSaved(copy);
     if (unsavedElsewhere.some(isDeleted)) {
-      add("deleted quote", "A quote in another tab was deleted, or you can no longer open it. Its last changes are not saved and will be lost.",
+      add("deleted quote", "A quote in another tab was deleted, or you can no longer open it. Its last changes may not be saved and may be lost.",
         "If that tab is still open, Save as a new quote there keeps the work.");
     }
     const elsewhere = unsavedElsewhere.filter((copy) => !isDeleted(copy));

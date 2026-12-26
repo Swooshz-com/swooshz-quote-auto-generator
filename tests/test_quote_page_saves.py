@@ -255,9 +255,11 @@ class QuotePageSavesTest(unittest.TestCase):
 
     def test_the_saves_do_not_change_the_evidence_of_a_request(self):
         payload = lines.existing.valid_payload()
-        named = {**payload, s.PAGE_SAVES.PAYLOAD_KEY: f"{PAGE}:1-1"}
-        self.assertEqual(s.minimal_forensic_request_summary(named), s.minimal_forensic_request_summary(payload))
-        self.assertNotEqual(s.minimal_forensic_request_summary({**payload, "synthetic_field": 1}), s.minimal_forensic_request_summary(payload))
+        blocked = functools.partial(s.pre_generator_terminal_manifest, "job-synthetic-evidence", terminal_status="failed", error_category="synthetic")
+        for evidence in (s.minimal_forensic_request_summary, s.forensic_request_summary, blocked):
+            with self.subTest(evidence=getattr(evidence, "__name__", "a refused run")):
+                self.assertEqual(evidence({**payload, s.PAGE_SAVES.PAYLOAD_KEY: f"{PAGE}:1-1"}), evidence(payload))
+                self.assertNotEqual(evidence({**payload, "synthetic_field": 1}), evidence(payload))
 
 
 if __name__ == "__main__":
