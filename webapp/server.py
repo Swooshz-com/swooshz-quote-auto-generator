@@ -25071,10 +25071,10 @@ def basis_line_wording(
     other text is returned as it is.
 
     The detail stands alone where the name would add nothing: the detail says it already, it is only a size, or it is the
-    name of `own_item`, the listed item the line holds, which is written in front again. A detail that only
-    states a size keeps the name all the same: alone it says nothing of the thing (#385). A count at the start of the
-    detail that repeats the line's own `quantity` is left out, as it is at the start of a line; a detail that is only
-    that count leaves the name alone."""
+    name of `own_item`, a listed item whose name the server writes there itself: it does so again where the line holds the
+    item, and not where it refused it. A detail that only states a size keeps the name all the same: alone it says nothing
+    of the thing (#385). A count at the start of the detail that repeats the line's own `quantity` is left out, as it is at
+    the start of a line; a detail that is only that count leaves the name alone."""
     bracketed = bracketed_catalog_reference_parts(value)
     if not bracketed:
         return value
