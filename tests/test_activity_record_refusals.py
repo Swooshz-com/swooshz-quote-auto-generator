@@ -212,6 +212,7 @@ class ActivityRecordRefusalTest(unittest.TestCase):
             self.assertEqual(status, 200, job)
         if job["status"] == "failed":
             self.assertEqual((job["errors"], job["error_reference"]), (job["result"]["errors"], job["result"]["error_reference"]))
+            self.assertEqual("generation_run_id" in job["result"], kind == "draft", job)
         return (503 if job["status"] == "failed" else 200), job["result"]
 
     def ai_revise(self):
