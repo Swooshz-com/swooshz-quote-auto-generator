@@ -5327,15 +5327,16 @@ const browserTabRecovery = new BrowserTabRecovery({
   quoteRecordKeys: [QUOTE_SESSION_STORAGE_KEY, OWN_SAVES_STORAGE_KEY],
   isHeldQuote: savedQuoteCopyIsUnsaved,
   onSignIn: (scope) => {
-    if (currentBrowserRecoveryScope() && scope !== currentBrowserRecoveryScope()) leaveForAnotherSignIn(scope);
+    if (scope === currentBrowserRecoveryScope()) state.signedOutElsewhere = false;
+    else if (currentBrowserRecoveryScope()) leaveForAnotherSignIn(scope);
   },
   // Asking who is signed in takes this page to the Signed out page, as any ended sign-in takes it to the sign-in form. A
   // message that comes late, to a window the browser had put to sleep, may find the same person signed in again: then the
-  // page stays as it is.
+  // page stays as it is. So does one with something half done, which can go on once the same person is signed in again.
   onSignOut: (scope) => {
     if (!scope || scope !== currentBrowserRecoveryScope()) return;
     state.signedOutElsewhere = true;
-    logout.session();
+    if (!entryIsHalfDone()) logout.session();
   },
 });
 
@@ -6800,7 +6801,7 @@ function clearSessionState() {
 async function clearStoredWork(keepScope = "") {
   browserTabRecovery.removeRecords(keepScope);
   clearLastSelectionState(keepScope);
-  await clearAllSessionFiles(keepScope).catch(() => {});
+  try { await clearAllSessionFiles(keepScope); } catch { /* The next page of this browser clears them. */ }
 }
 
 // The person on this page leaves it, by Logout or as somebody else signed in (keepScope): the page keeps nothing of its
@@ -19327,8 +19328,11 @@ async function leaveForAnotherSignIn(scope) {
   state.csrfToken = "";
   clearQuoteSessionDraftSaveTimer();
   markPageUnloading();
-  await purgeBrowserRecoveryState(scope);
-  window.location.reload();
+  try {
+    await purgeBrowserRecoveryState(scope);
+  } finally {
+    window.location.reload();
+  }
 }
 
 async function applySessionData(data = {}) {
@@ -19459,6 +19463,13 @@ async function sessionAllowsDownload() {
   return status !== 401;
 }
 
+// Something half typed or half done that neither the quote nor the browser's copy of it holds: a window with it stays open.
+function entryIsHalfDone() {
+  return Boolean(state.browserRecoveryFileOperations || pricingReferenceShouldWarnBeforeUnload()
+    || String(elements.basisChatPrompt?.value || "").trim()
+    || (elements.profileNameModal?.hidden === false && elements.profileNameInput.value.trim()));
+}
+
 async function recoverRequiredAuthentication(status, data = {}) {
   if (status !== 401 || data?.status !== "auth_required") return false;
   if (state.isSigningOut || state.isRecoveryScopeTransitioning || state.isPageUnloading) return true;
@@ -19489,6 +19500,7 @@ async function recoverRequiredAuthentication(status, data = {}) {
     try {
       // A copy kept now would be cleared with what the other window is still clearing.
       if (!await Logout.settledElsewhere()) throw new Error("Another window is still signing out.");
+      const { signedOutElsewhere } = state;
       // Clean boot has not adopted a draft: retain existing records verbatim,
       // but fence their operation intents until verified-scope restoration.
       const cleanBoot = (state.isBooting || state.authenticationRecoveryBoot) && !scope && !state.quoteSessionId
@@ -19497,16 +19509,12 @@ async function recoverRequiredAuthentication(status, data = {}) {
         && !["clientName", "projectTitle", "showName", "projectNumber"].some(name => String(elements[name]?.value || "").trim());
       if (cleanBoot) state.authenticationRecoveryBoot = true;
       else if (!state.isBooting && !appIsBusy()) keepOpenEntries();
-      if (!cleanBoot && (state.isBooting || !scope || state.browserRecoveryFileOperations || pricingReferenceShouldWarnBeforeUnload()
-        || String(elements.basisChatPrompt?.value || "").trim()
-        // A profile name being typed is kept nowhere, so this window does not leave it by itself.
-        || (state.signedOutElsewhere && state.profileNameMode && elements.profileNameInput.value.trim())
-        || commitActiveOutputEditor() === "blocked")) throw new Error("Recovery checkpoint blocked.");
+      if (!cleanBoot && (state.isBooting || !scope || entryIsHalfDone() || commitActiveOutputEditor() === "blocked")) throw new Error("Recovery checkpoint blocked.");
       clearQuoteSessionDraftSaveTimer();
       if (!isCurrent()) return false;
       browserTabRecovery.touch();
       // Logout in another window cleared the browser: with nothing unsaved here, it stays cleared.
-      const nothingToKeep = state.signedOutElsewhere && clearedCopyStaysCleared();
+      const nothingToKeep = signedOutElsewhere && clearedCopyStaysCleared();
       if (!nothingToKeep) {
         window.localStorage.setItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY), "1");
         if (window.localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) !== "1") throw new Error("Recovery marker failed.");
@@ -19537,7 +19545,7 @@ async function recoverRequiredAuthentication(status, data = {}) {
       markPageUnloading();
       // A sign-in form works for 10 minutes and only the last one a browser opened does, so after a Logout in another window
       // this one opens none until staff press Sign in again.
-      window.location.assign(state.signedOutElsewhere ? "/signed-out" : "/login");
+      window.location.assign(signedOutElsewhere ? "/signed-out" : "/login");
       return true;
     } catch (_error) {
       if (isCurrent()) renderMessages([withErrorCode("Sign in is required. Keep this page open, resolve pending edits or browser storage, then try Dashboard again.", "AUTH_REQUIRED")], "error", { anyView: true });
@@ -19558,17 +19566,23 @@ async function postJson(url, payload, options = {}) {
   const superseded = () => ({ ok: false, status: 409, data: { status: "conflict", request_superseded: true } });
   if (!requestIsCurrent()) return superseded();
   if (state.authenticationRecoveryRequested || state.isSigningOut || state.isRecoveryScopeTransitioning) return { ok: false, status: 401, data: { status: "auth_required" } };
+  const sentToken = state.csrfToken;
   let response;
   try {
     response = await fetchPostJsonResponse(url, payload, options);
   } catch (error) {
     if (!requestIsCurrent()) return superseded();
     // A signed-out request is refused before its body is read, which cuts off a large one, such as a save with a new
-    // picture, before the refusal arrives. A small request tells, and starts the sign-in recovery.
+    // picture, before the refusal arrives. A small request tells, and starts the sign-in recovery. So is one with the token
+    // of before the same person signed in again in another window: it is sent once more with the new one, as after a 403.
     if (state.authRequired && !state.isPageUnloading) {
       const session = await getJson("/api/session", { logFetchFailure: false, signal: AbortSignal.timeout(5000) });
       if (session.status === 401) return session;
       if (!requestIsCurrent()) return superseded();
+      const newToken = session.ok ? session.data?.csrf_token : "";
+      if (newToken && newToken !== sentToken && !options.tokenRenewed && await applySessionData(session.data)) {
+        return postJson(url, payload, { ...options, tokenRenewed: true });
+      }
     }
     return postJsonFetchFailure(url, error);
   }
@@ -26185,9 +26199,12 @@ class Logout {
   // hear of it once the copies are cleared, so what they keep then stays.
   async leave(location) {
     markPageUnloading();
-    await purgeBrowserRecoveryState();
-    browserTabRecovery.announceSignOut(currentBrowserRecoveryScope());
-    window.location.assign(location);
+    try {
+      await purgeBrowserRecoveryState();
+    } finally {
+      browserTabRecovery.announceSignOut(currentBrowserRecoveryScope());
+      window.location.assign(location);
+    }
   }
 }
 

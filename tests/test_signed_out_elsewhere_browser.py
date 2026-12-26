@@ -37,6 +37,8 @@ CHECKS = {
     'anotherPerson': (
         'theNextPersonsWorkIsLeftAlone',
         'aWindowWithoutItsStorageLeavesToo',
+        'aWindowWithoutItsStorageLeavesTheNextPersonsFiles',
+        'anotherPersonNeverSeesTheHalfTypedMessage',
         'anOldWindowsLogoutDoesNotSignTheNextPersonOut',
         'anotherPersonNeverSeesTheOpenQuote',
         'anotherPersonInTheSameWindowGetsNothing',
