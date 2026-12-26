@@ -355,6 +355,40 @@ class MigratorTests(Base):
         self.assertEqual((code, record["status"], record["exit_code"]), (7, "step_failed", 7))
 
 
+class RightsTests(Base):
+    def set_rights(self, value: str, rights: dict[str, str], branch: str) -> tuple[int, list[str], dict, str]:
+        self.neon.name = branch
+        opened: list[str] = []
+
+        def connect(target: str) -> contextlib.nullcontext:
+            opened.append(target)
+            return contextlib.nullcontext()
+
+        argv = ["set-rights", "--guard-result", str(self.guard_file), "--database-url-env", "FAKE_OWNER_URL", "--result", str(self.record), "--map", str(self.map)]
+        with mock.patch.object(dburl, "apply_rights", lambda connection: rights), contextlib.redirect_stderr(io.StringIO()) as err:
+            code = dburl.main(argv, env={guard.NEON_KEY_ENV: KEY, "FAKE_OWNER_URL": value}, connect=connect)
+        record, text = self.read_record()
+        self.assert_no_planted(text.replace("neondb_owner", ""), err.getvalue())  # a role, not the planted name
+        return code, opened, record, text
+
+    def test_the_rights_are_set_on_the_guarded_schema_only_branch_alone(self) -> None:
+        self.write_guard(guard_result())
+        code, opened, record, _ = self.set_rights(url(COPY_ENDPOINT), dburl.LIVE_RIGHTS, "rehearsal-0000001")
+        self.assertEqual((code, len(opened), record["status"], record["rights"]), (0, 1, "pass", dburl.LIVE_RIGHTS))
+        for label, value, branch, reason in (
+            ("live's own branch", url(PRODUCTION_ENDPOINT), "rehearsal-0000001", "recorded production endpoint"),
+            ("another branch", url(OTHER_ENDPOINT), "rehearsal-0000001", "not on the guarded branch"),
+            ("the copy with data", url(COPY_ENDPOINT), "rehearsal-copy-0000001", "has live's rights already"),
+        ):
+            with self.subTest(label):
+                code, opened, record, _ = self.set_rights(value, dburl.LIVE_RIGHTS, branch)
+                self.assertEqual((code, opened, record["status"]), (2, [], "refused"))
+                self.assertIn(reason, record["reason"])
+        for wrong in ({**dburl.LIVE_RIGHTS, "neon_superuser": "CONNECT"}, {**dburl.LIVE_RIGHTS, "PUBLIC": "CONNECT, TEMPORARY"}):
+            code, _, record, _ = self.set_rights(url(COPY_ENDPOINT), wrong, "rehearsal-0000001")
+            self.assertEqual((code, record["status"]), (1, "step_failed"))
+
+
 class CoolifyBodyTests(unittest.TestCase):
     def test_a_json_body_is_sent_with_the_token_only_in_the_header_and_no_redirects(self) -> None:
         response = mock.MagicMock()

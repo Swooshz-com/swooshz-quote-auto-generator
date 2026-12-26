@@ -25,7 +25,7 @@ DATABASE_PREFIX = "sqag_ci_database_mode_"
 # Live has migrations 001 to 013 applied; 014 (quote service) and later are not.
 LIVE_MIGRATION_HEAD = "013_quote_templates_postgres.sql"
 # The oldest head the app's quote storage works on in database mode: 019's generation admissions are required (#209 row 6). The next
-# release applies 014 to 019 on live together before its deploy (owner decision INT-SQAG-202612140023), so the app's
+# release applies 014 to 021 on live together before its deploy (owner decision INT-SQAG-202612140023), so the app's
 # database mode runs on this head; once live has it, LIVE_MIGRATION_HEAD catches up.
 APP_MIGRATION_HEAD = "019_quote_generation_admission_postgres.sql"
 ROLE_OPTIONS = (

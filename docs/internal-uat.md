@@ -54,10 +54,11 @@ messages current by hand.
   reason).
 - **With:** `scripts/live-feature-run.mjs` (runbook steps 8.2 and 8.6), which
   has steps for the core lines, makes its own items and takes them away again.
-  Its `lines.md` has one row per line and role. `NOT RUN` means that the run
-  did not do that line. Look for "not covered:" beside a pass: it names the
-  part of that line the run did not do. On the copy of live the agent does both
-  by hand. On live nobody does: the runbook (step 8.6) says what is recorded.
+  Its `lines.md` has one row per line, role and width. `NOT RUN` means that the
+  run did not do that row; it works at the desktop width only. `PART` means that
+  it saw only a part. Look for "not covered:" beside it: it names the rest. On
+  the copy of live the agent does both by hand. On live nobody does: the runbook
+  (step 8.6) says what is recorded.
   The run reads the tables below, so a line it has a step for cannot be
   renumbered or lose that role unnoticed.
 - **Order:** top to bottom. Earlier sections make the quotes, profiles and
@@ -102,13 +103,20 @@ messages current by hand.
 
 ## Results
 
-Record one row per line in the run's evidence:
+Record one row per line, role and width in the run's evidence:
 
 | Line | Role | Width | Result | Saw (ids, counts, short text) |
 | --- | --- | --- | --- | --- |
 | DB-01 | A | D | PASS | 12 rows, counts 12 / 7 / 7 |
 
-- **Result:** `PASS`, `KNOWN, PLANNED` (see below), `FAIL` (what was seen
+- **`PASS` needs a record of the whole line:** everything its `Do` and `Expect`
+  name was seen in this run, in that role and at that width, and `Saw` says what
+  was seen. With a part missing it is `PART`, and `Saw` says what is left. When
+  the hand work is done no line is `PART`: it is `PASS`, `FAIL`, or `NOT RUN`
+  naming what is left and the CI test that holds it, if one does. A CI test, the
+  other role or an earlier version never makes a line `PASS`. Words that show
+  only while the app works, such as "Preparing Output", need no record.
+- **Result:** `PASS`, `PART`, `KNOWN, PLANNED` (see below), `FAIL` (what was seen
   instead, and how to repeat it), `NOT RUN` (why), or `N/A` (the control is
   not shown in this setup, and why).
 - **Before marking a line `FAIL`,** check whether a planned change already
@@ -266,7 +274,7 @@ mark; `Controls` names the ids or attributes of the controls the line uses.
 | QB-13 | `$` Analyse a new quote whose Known details say "Booth is 6 m x 6 m" (the same as the default size). | The "Booth size update" card offers 6 m x 6 m. After Apply the size is used as stated in Known details and no line says "Booth size defaults to 6m x 6m because no clear dimensions were found". | B | D | | `#basisReviewSurface` |
 | QB-14 | On a draft with a "Possible duplicate" note under Analysis Findings (a local synthetic server may stand in for a paid analysis): X one of the two lines it names; tick it back; change one line's quantity; then Reset Draft, and Reset Draft in its dialog. | The note says how many lines read the same, with their quantity. It goes when one is X'd, returns when it is ticked back, goes when the quantities differ, and is back after Reset Draft. Every line keeps its row throughout. | B | D | | `#basisReviewSurface`, `[data-basis-tag="Exclude"]`, `[data-basis-quantity-edit="1"]`, `#resetQuoteBasisButton` |
 | QB-15 | On a draft with more than 200 lines (a local synthetic server may stand in for a paid analysis): tick every block; Confirm Quotation Basis; Generate; Dashboard; Modify quote; Duplicate. | No message about a number of rows. Output, the Excel, the reopened quote and the copy each hold every line, with its price. A change asked of Re is shown and can be applied. | B | D | | `[data-basis-section-action="Include"]`, `#sideNextButton`, `#backToDashboardButton` |
-| QB-16 | On a finished quote with a price typed in Output, a line set to Included and one left to price later: as admin change its pricing reference's currency and save; open the quote, choose the reference again on Customer and press Next; look at its Dashboard card; then Confirm Quotation Basis twice, type the price again and Download Excel. | The card shows no amount until the new prices are in. The first Confirm stays on Quote Basis and names the typed price with its old amount and currency ("... no longer count"); the second goes on. That line reads "???" until a price is typed, the Included line stays Included and the other stays at "Price to be discussed". The Excel is in the new currency. | A | D | | `#sideNextButton`, `#stepMessagePopup` |
+| QB-16 | On a finished quote with a price typed in Output, a line set to Included and one left to price later: as admin change its pricing reference's currency (delete the list, then import it again under the same name in the other currency); open the quote, choose the reference again on Customer and press Next; look at its Dashboard card; then Confirm Quotation Basis twice, type the price again and Download Excel. | The card shows no amount until the new prices are in. The first Confirm stays on Quote Basis and names the typed price with its old amount and currency ("... no longer count"); the second goes on. That line reads "???" until a price is typed, the Included line stays Included and the other stays at "Price to be discussed". The Excel is in the new currency. | A | D | | `#sideNextButton`, `#stepMessagePopup` |
 
 ### 8. Revise a line (Re)
 
@@ -296,7 +304,7 @@ mark; `Controls` names the ids or attributes of the controls the line uses.
 
 | Line | Do | Expect | Who | Width | Eye | Controls |
 | --- | --- | --- | --- | --- | --- | --- |
-| XP-01 | Download Excel. | "Regenerating Excel": "Building the workbook from the current reviewed rows.", then "Excel ready": "Your workbook is ready. Click Download Excel to save it." Download Excel saves `quotation.xlsx`; Close closes it. Record the time. | B | DM | | `#sideDownloadButton`, `#excelGeneratingModal`, `#excelGeneratingActionButton`, `#excelGeneratingCloseButton` |
+| XP-01 | Download Excel. | "Regenerating Excel": "Building the workbook from the current reviewed rows.", then the browser saves `quotation.xlsx` and the box closes by itself. Record the time. | B | DM | | `#sideDownloadButton`, `#excelGeneratingModal`, `#excelGeneratingActionButton`, `#excelGeneratingCloseButton` |
 | XP-02 | View PDF. | "Generating PDF": "Building the workbook first, then preparing its PDF export.", then "PDF ready": "Your PDF is ready. Click Open PDF to view it in a new tab." Close comes before Open PDF; Open PDF opens it in a new tab. Record the time. | B | DM | | `#sideViewPdfButton`, `#excelGeneratingActionButton`, `#excelGeneratingCloseButton` |
 | XP-03 | Read the Excel as a file. | Header logo and details sit inside the print area; table headers bold; quantities centred; amounts with thousands separators and two decimals; totals are live formulas equal to the app's totals; Included rows say Included; X'd rows are absent; exclusions are listed before the terms; notes and signature follow. | B | D | | |
 | XP-04 | Open the Excel in desktop Excel. | It opens with no repair prompt, fits A4 when printed, and looks right. | A | D | H | |
@@ -381,7 +389,7 @@ synthetic file); otherwise record NOT RUN.
 | ER-08 | Delete the company profile a test quote used (QC-03), open that quote at Output and press Download Excel. | The red popup: "Select a valid company profile before generating a quote. Code: PROFILE_UNAVAILABLE." It stays until you press its X; no file downloads. | A | D | | `#sideDownloadButton`, `#stepMessagePopupClose` |
 | ER-09 | Open a run quote in two tabs. In one, Generate the quote again; in the other, press Download Excel in the "Excel ready" dialog it showed earlier, or the Dashboard's XLSX link, before reloading. Also open that older View PDF link in a tab, and press Download Excel with the browser offline. | The red popup: "This file is no longer available: a newer file replaced it, or the quote was deleted. Open the quote again to get its current file. Code: NOT_FOUND.", over the Dashboard too; no file is saved. The older PDF tab reads the same words, not code-like text. Offline: "The file could not be downloaded. Please try again. ..." with a reference and "Code: CONNECTION_LOST." Each press says it again, also after its X. On the Dashboard, the X closes only the message: the selected quote stays selected. | B | D | | `#sideDownloadButton`, `#excelGeneratingActionButton`, `.dashboard-export-link`, `#stepMessagePopupClose` |
 | ER-10 | Rename a text file to test.png, add it beside a booth picture and press Start Analysis. Then, on a new quote, add it with three photos of about 14 MB each. | The red popup: "AI analysis failed. We could not read test.png. Save it in another format, such as JPG, and upload it again." with a support reference and "Code: FILE_UNREADABLE."; for a JPG or WebP file it says PNG. No AI call is made. With the large photos the save itself is refused: "Quote could not be saved. We could not read test.png. ..." with the same code. | B | D | | `#imageInput`, `#analysisConfirmStartButton`, `#stepMessagePopupClose` |
-| ER-11 | Price a quote. Then three times: change a price in its pricing reference in another tab, go back to the first tab, do one of these, and follow the steps the message gives before the next. (a) On Output press Download Excel. (b) On Customer edit a field, such as Show name. (c) On Quote Basis press Re-Analyse, then Start Analysis (refused before it runs, so nothing is charged). | Each says at once, (b) as soon as the field is edited, "Pricing review required: the pricing reference changed after this quote took its prices. On the Customer step, choose the pricing reference, then press Next. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step. Code: PRICING_REFERENCE_UNAVAILABLE." The pricing reference box on Customer reads "Choose a pricing reference" until you pick one, also when there is only one, and Next is off until then. If you go to Output before Confirm, Download Excel says that the pricing reference changed and to press Confirm Quotation Basis. After those steps the quote goes on, with its rows and the edit kept. Next with nothing edited goes on without a message; after a refusal the later steps stay locked until the steps are done. | B | D | | `#showName`, `#analyseAgainButton`, `#stepMessagePopup`, `#profileSelect` |
+| ER-11 | Price a quote. Then three times: change a price in its pricing reference in another tab, go back to the first tab, do one of these, and follow the steps the message gives before the next. (a) On Output press Download Excel. (b) On Customer edit a field, such as Show name. (c) On Quote Basis press Re-Analyse (refused before its Start dialog, so nothing is charged). | Each says at once, (b) as soon as the field is edited, "Pricing review required: the pricing reference changed after this quote took its prices. On the Customer step, choose the pricing reference, then press Next. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step. Code: PRICING_REFERENCE_UNAVAILABLE." The pricing reference box on Customer reads "Choose a pricing reference" until you pick one, also when there is only one, and Next is off until then. If you go to Output before Confirm, Download Excel says that the pricing reference changed and to press Confirm Quotation Basis. After those steps the quote goes on, with its rows and the edit kept. Next with nothing edited goes on without a message; after a refusal the later steps stay locked until the steps are done. | B | D | | `#showName`, `#analyseAgainButton`, `#stepMessagePopup`, `#profileSelect` |
 | ER-12 | On Output type a quantity of 1234.567 on one row and press Download Excel; then shorten it to 1234.57 and press it again. | The red popup names the row, its words and the quantity: "... is too long for the Excel's quantity column. Shorten it, for example to 1234.57, then try again." with a support reference and "Code: NEEDS_INPUT." After shortening it the Excel is made. A whole quantity that is too long, such as 123456789, says "Use a larger unit with a smaller quantity, type the price again if it was cleared, then try again." | B | D | | `#sideDownloadButton`, `#stepMessagePopup` |
 
 ### 16. Quoting rules

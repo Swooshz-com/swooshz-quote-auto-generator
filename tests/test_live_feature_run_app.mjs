@@ -24,11 +24,16 @@ const STAFF_ENV = { SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL: STAFF.email, SWOOS
 // Planted in what staff had before, to look for in everything a run writes.
 const CUSTOMER = "Planted Customer Pte Ltd";
 const PLANTED = [ADMIN.email, ADMIN.password, STAFF.email, STAFF.password, CUSTOMER, "planted.person@example.com", "Planted price list", "Planted template", "Planted company"];
-const CORE = ("SI-01 SI-02 SI-03 SI-07 PR-03 PR-04 PR-09 PR-11 QT-02 QT-07 QT-08 QC-02 QC-03 CU-01 CU-07 UP-02 AN-02 AN-03 AN-05 QB-02 QB-06 QB-09 QB-10 "
-  + "OUT-02 OUT-03 OUT-04 OUT-06 XP-01 XP-02 XP-03 XP-06 RO-02 RO-03 DB-11 DB-12 DB-13 RU-08").split(" ");
-const STAFF_LINES = "SI-01 SI-02 SI-03 SI-07 PR-02 QC-04 CU-01 CU-07 UP-02 DB-12".split(" ");
+// What a run where nothing goes wrong proves of the checklist, by role: whole lines, and lines of which the run says what is left.
+const BOTH = "SI-01 SI-02 SI-03 SI-07 UP-02 CU-01 CU-07 QC-02 QB-06 QB-10 OUT-02 OUT-03 OUT-04 OUT-05 OUT-06 OUT-07 XP-01 XP-02 RO-03 DB-02 RU-03 RU-08";
+const BOTH_IN_PART = "QC-03 QB-09 XP-03 XP-06 RO-02 DB-09 DB-11 DB-12 DB-13 RU-02 RU-04";
+const PROVED = {
+  A: { PASS: `${BOTH} QT-07 AN-02 QB-02 DB-15 DB-01`, PART: `${BOTH_IN_PART} PR-03 PR-04 PR-09 PR-11 QT-02 QT-08 AN-03 AN-05` },
+  S: { PASS: BOTH, PART: `${BOTH_IN_PART} PR-02 QC-04` },
+};
 // This machine makes its PDF with Excel where CI and live use LibreOffice, whose fonts XP-06 expects.
 const pdfByExcel = process.platform === "win32";
+const ONLY_WITH_LIBREOFFICE = /^(XP-0[26]|RU-0[234]|DB-15)/;
 
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 // The shape of a real analysis of a booth: lines of the price list, most in the analysis's own words and one near enough to
@@ -191,12 +196,13 @@ function watchFiles(t) {
 const app = await StaffsApp.start();
 test.after(() => app.close());
 
-test("a whole run: every core line passes, every line has a result, and staff's items are as they were", { timeout: 360000 }, async (t) => {
+test("a whole run: every core line passes, every line has a result, and staff's items are as they were", { timeout: 900000 }, async (t) => {
   const before = await app.everything();
   const steps = path.join(app.work, "extra-steps.mjs");
   fs.writeFileSync(steps, `export default ({ step }) => [step("admin", "DB-01", "The run's quote is on the Dashboard", async (kit, app) => {
     await app.home();
     await app.card(kit.have.quote).waitFor();
+    return { listed: 1 };
   }), step("admin", "DB-03", "Fails with a customer's words in its message", async (kit, app) => {
     throw new Error("planted.person@example.com ${ADMIN.password}\\n  - locator resolved to <p>${CUSTOMER}</p>");
   })];\n`);
@@ -208,12 +214,24 @@ test("a whole run: every core line passes, every line has a result, and staff's 
   const { out, result, row } = outputOf(settings);
   assert.equal(code, 1, "a run with a failed line is not a pass");
   const failed = result.lines.filter((entry) => entry.result === "FAIL").map((entry) => `${entry.line}${entry.role}`);
-  assert.deepEqual(failed.filter((name) => !(pdfByExcel && ["XP-02A", "XP-06A"].includes(name))), ["DB-03A"], printed.join("\n"));
-  for (const line of CORE) if (!failed.includes(`${line}A`)) assert.equal(row(line, "A").result, "PASS", `${line}: ${JSON.stringify(row(line, "A"))}`);
-  for (const line of [...STAFF_LINES, "DB-01"]) assert.equal(row(line, line === "DB-01" ? "A" : "S").result, "PASS", line);
+  assert.deepEqual(failed.filter((name) => !(pdfByExcel && ONLY_WITH_LIBREOFFICE.test(name))), ["DB-03A"], printed.join("\n"));
+  for (const [role, expected] of Object.entries(PROVED)) {
+    for (const [word, lines] of Object.entries(expected)) {
+      const here = (line) => !(pdfByExcel && ONLY_WITH_LIBREOFFICE.test(line + role));
+      const seen = result.lines.filter((entry) => entry.role === role && entry.result === word).map((entry) => entry.line);
+      assert.deepEqual(seen.filter(here).sort(), lines.split(" ").filter(here).sort(), `${word} as ${role}:\n${printed.join("\n")}`);
+    }
+  }
+  // A pass says what was seen and leaves nothing out; a line in part says what is left.
+  for (const { line, role, result: word, steps: done } of result.lines) {
+    if (word === "PASS") assert.ok(done.every((entry) => Object.keys(entry.saw).length && !entry.not_covered), `${line} ${role} passes without a record`);
+    if (word === "PART") assert.ok(done.some((entry) => entry.not_covered), `${line} ${role} does not say what is left`);
+  }
+  assert.deepEqual([result.counts.pass + result.counts.part + result.counts.fail + result.counts.not_run, result.notices], [result.lines.length, []]);
   // The quote had every kind of line a real one has. Of its ten, the booth's size needs no decision; the last row was deleted.
   const { saw } = row("AN-03", "A").steps[0];
-  const { rows, prices_typed: typed, priced_later: later } = row("XP-01", "A").steps[0].saw;
+  const { prices_typed: typed } = row("OUT-03", "A").steps[0].saw;
+  const { rows, priced_later: later } = row("XP-01", "A").steps[0].saw;
   assert.deepEqual([saw.lines, saw.undecided, rows, typed, later], [10, 9, 8, 1, 3]);
   assert.deepEqual([result.stopped, result.errors, result.refused, result.extra_steps.sha256.length], [null, [], [], 64]);
   assert.equal(result.ai.within_cap, true);
@@ -225,7 +243,9 @@ test("a whole run: every core line passes, every line has a result, and staff's 
   // Every line of the checklist is there, and one without a step is never a pass.
   const checklist = [...fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../docs/internal-uat.md"), "utf8").matchAll(/^\| ([A-Z]{2,3}-\d{2}) \|/gm)].map(([, line]) => line);
   assert.deepEqual([...new Set(result.lines.map((entry) => entry.line))].sort(), [...new Set(checklist)].sort());
-  assert.deepEqual(row("LF-03", "A"), { line: "LF-03", role: "A", result: "NOT RUN", steps: [{ result: "NOT RUN", reason: "no step of this run covers it" }] });
+  for (const [line, width, reason] of [["SI-04", "D", "no step of this run covers it"], ["LF-03", "M", "the run has the desktop width only"]]) {
+    assert.deepEqual(row(line, "A"), { line, role: "A", width, result: "NOT RUN", steps: [{ result: "NOT RUN", reason }] });
+  }
   assert.equal(fs.readFileSync(path.join(out, "lines.md"), "utf8").trim().split("\n").length, result.lines.length + 2);
 
   assert.deepEqual([result.clean_up.ok, result.clean_up.left, result.clean_up.missing_by_this_run, result.clean_up.still_there], [true, [], [], []]);
@@ -283,7 +303,28 @@ test("no staff sign-in, no paid AI, a save answered 502, and steps that go for a
   const [, real] = app.quotes.at(-1);
   const steps = path.join(app.work, "bad-steps.mjs");
   const remove = `{ method: "DELETE", headers: { [session.csrf_header]: session.csrf_token } }`;
-  fs.writeFileSync(steps, `export default ({ step }) => [step("admin", "DB-04", "Saves a quote twice, as the page does when the first answer is lost", async (kit, app) => {
+  fs.writeFileSync(steps, `export default ({ step }) => [step("admin", "DB-10", "Another person saves the quote first, so the page's own save is refused and its box opens", async (kit, app) => {
+    await app.openQuote(kit.have.draft);
+    await app.panel("customer");
+    await app.page.evaluate(() => {
+      const real = window.fetch;
+      window.fetch = async (address, options) => {
+        if (options?.method !== "POST" || !String(address).endsWith("/api/quote-sessions")) return real(address, options);
+        window.fetch = real;
+        const session = await (await real("/api/session")).json();
+        const theirs = await real(address, { method: "POST", headers: { "content-type": "application/json", [session.csrf_header]: session.csrf_token }, body: options.body.replaceAll("TEST another show", "TEST show of another person") });
+        if (theirs.status !== 200) throw new Error("the other person's save is refused");
+        return real(address, options);
+      };
+    });
+    await app.page.locator("#showName").fill("TEST another show");
+    await app.page.locator("#sideNextButton").click();
+    await app.page.locator("#excelGeneratingModal.is-ready").waitFor();
+    return { open: await app.text("#excelGeneratingTitle") };
+  }), step("admin", "DB-05", "The step after it is not stopped by that box", async (kit, app) => {
+    await app.openQuote(kit.have.draft);
+    return { quote: await app.quoteId() };
+  }), step("admin", "DB-04", "Saves a quote twice, as the page does when the first answer is lost", async (kit, app) => {
     await app.home();
     return app.page.evaluate(async (id) => {
       const session = await (await fetch("/api/session")).json();
@@ -307,6 +348,7 @@ test("no staff sign-in, no paid AI, a save answered 502, and steps that go for a
   const printed = [];
   assert.equal(await drive(settings, (line) => printed.push(line)).finally(front.close), 1);
   const { out, result, row } = outputOf(settings);
+  assert.deepEqual([row("DB-10", "A").steps[0].saw, row("DB-05", "A").result, result.notices], [{ open: "Quote not saved" }, "PASS", ["Quote not saved"]], printed.join("\n"));
   assert.equal(front.lost(), "POST /api/quote-sessions 200", "the app saved the quote, and the run was told 502");
   assert.deepEqual(row("DB-04", "A").steps[0].saw, { answers: [502, 409] });
   assert.deepEqual(["DB-03", "DB-01", "DB-02"].map((line) => row(line, "A").result), ["FAIL", "FAIL", "NOT RUN"]);

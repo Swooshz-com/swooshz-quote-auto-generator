@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import json
-import re
 import shutil
 import sys
 import tempfile
@@ -15,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import scripts.check_rehearsal_map as checker  # noqa: E402
+from scripts import rehearsal_database_url  # noqa: E402
 
 MAP = ROOT / "deploy" / "rehearsal" / "resources.json"
 COMPOSE = ROOT / "deploy" / "rehearsal" / "compose.yaml"
@@ -200,19 +200,19 @@ class RehearsalMapTests(unittest.TestCase):
     def test_runbook_sets_the_five_database_rights_after_the_guard(self) -> None:
         text = (ROOT / "docs" / "internal-uat-coolify-deploy.md").read_text(encoding="utf-8")
         self.assertNotIn("Other grants already match", " ".join(text.split()))
-        blocks = [part.split("```")[0] for part in text.split("```sql")[1:] if part.lstrip().startswith("DO $$")]
-        self.assertEqual(len(blocks), 1)
         self.assertEqual(
-            re.findall(r"'((?:GRANT|REVOKE) [^']+)'", blocks[0]),
+            list(rehearsal_database_url.RIGHTS),
             [
-                "REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC",
-                "REVOKE ALL ON DATABASE %I FROM neon_superuser",
-                "GRANT CONNECT ON DATABASE %I TO sqag_runtime",
-                "GRANT CONNECT ON DATABASE %I TO sqag_migrator",
-                "GRANT CONNECT ON DATABASE %I TO sqag_maintenance",
+                "REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC",
+                "REVOKE ALL ON DATABASE {} FROM neon_superuser",
+                "GRANT CONNECT ON DATABASE {} TO sqag_runtime",
+                "GRANT CONNECT ON DATABASE {} TO sqag_migrator",
+                "GRANT CONNECT ON DATABASE {} TO sqag_maintenance",
             ],
         )
-        self.assertLess(text.index("**Production-branch guard**, before"), text.index(blocks[0]))
+        # Only the guarded script sets them: no block to paste into a database by hand.
+        self.assertNotIn("```sql", text)
+        self.assertLess(text.index("**Production-branch guard**, before"), text.index("rehearsal_database_url.py set-rights"))
 
     def check_copy_compose(self, old: str, new: str) -> list[str]:
         text = COPY_COMPOSE.read_text(encoding="utf-8")

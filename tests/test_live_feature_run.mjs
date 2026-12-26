@@ -654,6 +654,19 @@ test("R7: a missing, old, foreign or different OK is refused", async () => {
   })) await assert.rejects(readOk(options), OkError, name);
 });
 
+test("R7: the public line names a test app without its server's address, and only a test app", async () => {
+  const says = (host) => ({ ...COMMENT, body: COMMENT.body.replace(HOST, host) });
+  for (const app of ["quote-rehearsal", "quote-rehearsal-copy"]) {
+    const file = { ...OK, host: `${app}.192.0.2.7.sslip.io` };
+    assert.equal((await readOk({ file, comment: says(`${app}.server-ip.sslip.io`) })).host, file.host);
+    await assert.rejects(readOk({ file, comment: says(file.host) }), /differ \(host\)/);
+    await assert.rejects(readOk({ file, comment: says(`${app === "quote-rehearsal" ? "quote-rehearsal-copy" : "quote-rehearsal"}.server-ip.sslip.io`) }), /differ \(host\)/);
+  }
+  for (const live of ["quote.192.0.2.7.sslip.io", "quote-rehearsal.example.test"]) {
+    await assert.rejects(readOk({ file: { ...OK, host: live }, comment: says("quote-rehearsal.server-ip.sslip.io") }), /differ \(host\)/);
+  }
+});
+
 test("R7: the fixed line is accepted in one form only", () => {
   assert.equal(readOkLine(LINE).host, HOST);
   const point = (...codes) => String.fromCodePoint(...codes);
@@ -842,7 +855,7 @@ test("clean-up is not done while something of the run's may still be there", asy
 test("a run that left something, saw a page fault or a 5xx, was stopped or has a failed line is not a pass", () => {
   const good = { stopped: null, errors: [], clean_up: { ok: true }, counts: { pass: 1, fail: 0, not_run: 5 } };
   assert.equal(isPass(good), true);
-  for (const bad of [{ stopped: "x" }, { errors: ["the server answered 502"] }, { clean_up: { ok: false } }, { clean_up: undefined }, { counts: { ...good.counts, fail: 1 } }]) assert.equal(isPass({ ...good, ...bad }), false, JSON.stringify(bad));
+  for (const bad of [{ stopped: "x" }, { notices: ["Quote not saved"] }, { errors: ["the server answered 502"] }, { clean_up: { ok: false } }, { clean_up: undefined }, { counts: { ...good.counts, fail: 1 } }]) assert.equal(isPass({ ...good, ...bad }), false, JSON.stringify(bad));
 });
 
 test("a price list's delete names the version it was read at, and none on a server that gives none", async () => {
@@ -903,14 +916,47 @@ test("R13: every step is for a line and role of the checklist, and a line withou
   }
   assert.ok(checklist.results("").every(({ result, steps: [{ reason }] }) => result === "NOT RUN" && reason));
   // What staff are told to look for beside a pass is what the table writes.
-  const table = Checklist.table([{ line: "QB-09", role: "A", result: "PASS", steps: [{ step: "made up", not_covered: "a thing" }] }]);
+  const table = Checklist.table([{ line: "QB-09", role: "A", width: "D", result: "PART", steps: [{ step: "made up", not_covered: "a thing" }] }]);
   const words = /Look for "([^"]+)"/.exec(fs.readFileSync(file, "utf8"))?.[1];
   assert.ok(words && table.includes(words), `docs/internal-uat.md says to look for "${words}"`);
   // Two steps on one line: the worse one counts.
-  const one = (result) => checklist.record(step("admin", "QB-09", "made up", async () => {}), "admin", { result });
+  const saw = { rows: 1 };
+  const one = (result, more = { saw }) => checklist.record(step("admin", "QB-09", "made up", async () => {}), "admin", { result, ...more });
   const now = () => checklist.results("").find(({ line, role }) => line === "QB-09" && role === "A").result;
-  assert.deepEqual([one("PASS") ?? now(), one("NOT RUN") ?? now(), one("FAIL") ?? now(), one("PASS") ?? now()], ["PASS", "NOT RUN", "FAIL", "FAIL"]);
-  assert.throws(() => one("SKIPPED"), ChecklistError);
+  assert.deepEqual([one("PASS") && now(), one("PASS", {}) && now(), one("PASS") && now(), one("NOT RUN") && now(), one("FAIL") && now(), one("PASS") && now()], ["PASS", "PART", "PART", "NOT RUN", "FAIL", "FAIL"]);
+  // Only the code that knows what a step leaves out may say PART.
+  for (const word of ["SKIPPED", "PART"]) assert.throws(() => one(word), ChecklistError);
+});
+
+test("a line whose step leaves a part out or says nothing of what it saw is PART, never a pass, and says what is left", async () => {
+  const read = async () => Checklist.read(path.join(root, "docs", "internal-uat.md"));
+  const lineOf = (checklist, name, role = "A") => checklist.results("").find(({ line, role: who }) => line === name && who === role);
+  const passed = { result: "PASS", saw: { rows: 1 } };
+  const checklist = await read();
+  const made = (lines, skips) => step("admin", lines, "made up", async () => {}, { skips });
+  assert.equal(checklist.record(made("XP-01 XP-03", { "XP-03": "how it looks" }), "admin", passed), "PART");
+  assert.deepEqual([lineOf(checklist, "XP-01").result, lineOf(checklist, "XP-03").result, lineOf(checklist, "XP-03").steps[0].not_covered], ["PASS", "PART", "how it looks"]);
+  assert.equal(lineOf(checklist, "XP-01").steps[0].not_covered, undefined);
+  assert.equal(checklist.record(made("QB-02", "a thing"), "admin", passed), "PART");
+  for (const saw of [undefined, null, {}]) {
+    const silent = await read();
+    silent.record(made("QB-02"), "admin", { result: "PASS", saw });
+    assert.deepEqual([lineOf(silent, "QB-02").result, lineOf(silent, "QB-02").steps[0].not_covered], ["PART", "a record of what was seen"], JSON.stringify(saw));
+  }
+  // Neither the other role's pass nor the desktop's is this row's.
+  assert.equal(lineOf(checklist, "XP-01", "S").result, "NOT RUN");
+  checklist.record(made("SI-01"), "admin", passed);
+  assert.deepEqual(checklist.results("").filter(({ line, role }) => line === "SI-01" && role === "A").map(({ width, result }) => [width, result]), [["D", "PASS"], ["M", "NOT RUN"]]);
+  const phone = checklist.results("").find(({ line, role }, at, all) => all.filter((row) => row.line === line && row.role === role).every(({ width }) => width === "M"));
+  assert.throws(() => checklist.requireKnown([made(phone.line)]), ChecklistError);
+});
+
+test("every step says what it saw, and a step with two lines says which of them it leaves a part of", () => {
+  for (const { lines, name, skips, run } of [...SIGNED_OUT_STEPS, ...SIGNED_IN_STEPS, ...CORE_STEPS, ...DELETE_STEPS, ...SIGN_OUT_STEPS]) {
+    assert.match(String(run), /return \{|return \w+;/, `${lines.join(" ")}: ${name}`);
+    if (typeof skips === "string") assert.ok(!skips || lines.length === 1, `${name}: "${skips}" does not say of which line`);
+    else for (const line of Object.keys(skips)) assert.ok(lines.includes(line), `${name}: ${line}`);
+  }
 });
 
 test("a Duplicate refused by the request limit is tried again against the quote it copies, not the refused copy left on the page", async () => {
@@ -934,7 +980,7 @@ test("a Duplicate refused by the request limit is tried again against the quote 
   const kit = { have: {}, need: () => OWN.quote };
   const duplicate = CORE_STEPS.find(({ lines }) => lines.includes("DB-11"));
   await assert.rejects(duplicate.run(kit, app), /was not made/);
-  assert.deepEqual(await duplicate.run(kit, app), { copies: 2 });
+  assert.deepEqual(await duplicate.run(kit, app), { copies: 2, rows: 1 });
 });
 
 test("a copy with other rows fails in words that say where, holds no word of the quote, and leaves both copies for the steps after it", async () => {
@@ -947,7 +993,7 @@ test("a copy with other rows fails in words that say where, holds no word of the
 
 test("a line that is not decided as it should be fails with its decision only: a quantity can hold the quote's words", async () => {
   const line = { tag: "Custom", undecided: true, quantity: "Planted words" };
-  const app = { findLine: async () => ["planted-section", 0], decide: async (_, yes) => { app.x = !yes; }, lineNow: async () => (app.x ? { ...line, tag: "Exclude" } : line), idle: async () => {},
+  const app = { findLine: async () => ["planted-section", 0], decide: async (_, yes) => { app.x = !yes; }, lineNow: async () => (app.x ? { ...line, tag: "Exclude" } : line), row: async () => undefined, idle: async () => {},
     openQuote: async () => {}, panel: async () => {}, analyse: async () => ({ lines: 4, undecided: 3, questions: 0 }), page: { locator: () => ({ click: async () => {}, waitFor: async () => {} }) } };
   const fails = (name, message) => assert.rejects(CORE_STEPS.find(({ lines }) => lines.includes(name)).run({ need: () => OWN.quote }, app), { message });
   await fails("QB-02", 'the tick did not come back: {"tag":"Custom","undecided":true}');

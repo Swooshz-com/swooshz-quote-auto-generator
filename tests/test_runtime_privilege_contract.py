@@ -1465,12 +1465,10 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
                     raw.rollback()
             self.assertEqual(self._verify()['status'],'verified')
 
-    def test_runbook_block_gives_a_schema_only_branch_the_database_rights_of_live(self):
-        # The runbook's own SQL (docs/internal-uat-coolify-deploy.md step 3), run as its reader would.
-        text = (ROOT / "docs" / "internal-uat-coolify-deploy.md").read_text(encoding="utf-8")
-        blocks = [part.split("```")[0].strip() for part in text.split("```sql")[1:]]
-        block, = (sql for sql in blocks if sql.startswith("DO $$"))
-        read_back, = (sql for sql in blocks if "aclexplode" in sql)
+    def test_set_rights_gives_a_schema_only_branch_the_database_rights_of_live(self):
+        # What the runbook's step 3 runs (scripts/rehearsal_database_url.py set-rights), as neondb_owner.
+        from psycopg.rows import tuple_row
+        from scripts import rehearsal_database_url
         with self._admin_connection() as connection:
             database = self.sql.Identifier(self.database_name)
             connection.execute("create role neon_superuser nologin")
@@ -1486,15 +1484,12 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
         self.assertIn("database_unknown_grantee", str(refused.exception))
         self.assertIn("database_direct_privilege_mismatch:PUBLIC", str(refused.exception))
 
-        self._execute_as_role("neondb_owner", block, None)
+        with self._admin_connection() as connection:
+            connection.row_factory = tuple_row
+            connection.execute("set session authorization neondb_owner")
+            self.assertEqual(rehearsal_database_url.apply_rights(connection), rehearsal_database_url.LIVE_RIGHTS)
 
         self.assertEqual(self._verify()["status"], "verified")
-        with self._admin_connection() as connection:
-            rows = connection.execute(read_back).fetchall()
-        self.assertEqual({row["who"]: row["rights"] for row in rows}, {
-            "PUBLIC": "CONNECT", "neondb_owner": "CONNECT, CREATE, TEMPORARY",
-            "sqag_maintenance": "CONNECT", "sqag_migrator": "CONNECT", "sqag_runtime": "CONNECT",
-        })
 
     def test_admission_two_runtime_workers_and_operator_cas_keep_caps_and_committed_revocation(self):
         from tests.test_quote_api_registry import seed, operator_change, context, CID

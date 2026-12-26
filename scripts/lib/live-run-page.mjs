@@ -27,6 +27,7 @@ export class AppPage extends QuoteFlow {
     super({ runRoot: out }, page);
     this.window = window;
     this.errors = [];
+    this.notices = [];
     this.limited = false;
     page.on("pageerror", (error) => this.errors.push(`page error ${error.name}`));
     page.on("response", (response) => {
@@ -57,11 +58,13 @@ export class AppPage extends QuoteFlow {
     return (await response.json()).quote_session;
   }
 
-  // Signed out, the app's address answers with a page that leads to the form.
+  // Signed out, the app's address answers with a page that leads to the form. Returns what that page says.
   async toSignInForm() {
     await this.page.goto(this.window.baseUrl + "/", { waitUntil: "domcontentloaded" });
+    const said = await this.text("body");
     await this.page.getByRole("link", { name: "Sign in", exact: true }).click();
     await this.page.waitForURL("**/login");
+    return said;
   }
 
   async home() {
@@ -69,13 +72,32 @@ export class AppPage extends QuoteFlow {
     await page.goto(this.window.baseUrl + "/", { waitUntil: "domcontentloaded" });
     await page.locator("#newQuoteButton").waitFor({ state: "attached" });
     await page.waitForFunction(() => !state.isBooting && !appIsBusy(), null, { timeout: 120000 });
-    if (!(await page.locator("#quoteDashboardPanel.is-active").count())) {
-      await this.idle();
-      await page.locator("#topbarBrandButton").click();
-      await page.locator("#quoteDashboardPanel.is-active").waitFor();
+    for (let tries = 1; !(await page.locator("#quoteDashboardPanel.is-active").count()); tries += 1) {
+      must(tries < 4, "the page does not go to the Dashboard");
+      await this.closeNotice();
+      await page.locator("#topbarBrandButton").click({ timeout: 15000 }).catch(async (error) => {
+        const open = await page.locator('[role="dialog"]:visible :is(h2, h3)').allInnerTexts();
+        must(!open.length, "a box of the app is in the way", open);
+        throw error;
+      });
+      await page.waitForFunction(() => !appIsBusy() && (document.querySelector("#quoteDashboardPanel.is-active") || document.querySelector("#excelGeneratingModal.is-ready")));
     }
     const size = page.locator("#dashboardPageSizeSelect:enabled");
     if (await size.count()) await size.selectOption("0");
+  }
+
+  // A save that got no answer leaves "Quote not saved" open, also after a reload, and nothing behind it can be pressed.
+  // Reopen, where the app offers it, takes the quote as the server has it. The result names every box closed this way.
+  async closeNotice() {
+    const { page } = this;
+    await page.waitForFunction(() => !appIsBusy() || document.querySelector("#excelGeneratingModal.is-ready"));
+    if (await page.locator("#excelGeneratingModal.is-ready").isVisible()) {
+      this.notices.push(await this.text("#excelGeneratingTitle"));
+      const reopen = page.locator("#reopenQuoteButton");
+      await (await reopen.isVisible() ? reopen : page.locator("#excelGeneratingCloseButton")).click();
+      await page.locator("#excelGeneratingModal").waitFor({ state: "hidden" });
+    }
+    await this.idle();
   }
 
   card(id) { return this.page.locator(`#dashboardSessionsList [data-quote-session-id="${id}"]`); }
@@ -196,7 +218,7 @@ export class AppPage extends QuoteFlow {
       // A line the price list does not have comes as Custom, and stays undecided until staff tick it.
       const undecided = (line) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line);
       const ticked = (line) => ["Include", "Custom"].includes(normalizeBasisTag(line.tag)) && !undecided(line);
-      const wantedLine = { ticked, undecided, blank: (line) => ticked(line) && String(line.quantity ?? "").trim() === "" }[name];
+      const wantedLine = { ticked, undecided, blank: (line) => ticked(line) && basisLineNeedsQuantity(line) }[name];
       const is = (line) => !basisLineIsInformationalDimension(line) && wantedLine(line);
       for (const section of state.quoteBasisSections) {
         const index = (section.lines || []).findIndex(is);
@@ -204,6 +226,50 @@ export class AppPage extends QuoteFlow {
       }
       return null;
     }, wanted);
+  }
+
+  // The line with this id, as [section id, index].
+  lineOf(id) {
+    return this.page.evaluate((wanted) => {
+      for (const section of state.quoteBasisSections) {
+        const index = (section.lines || []).findIndex((line) => line.id === wanted);
+        if (index >= 0) return [section.id, index];
+      }
+      throw new Error("the line is not in Quote Basis");
+    }, id);
+  }
+
+  // Leaves the quote on the page with this Quote Basis, as an analysis would and with no AI, then opens it again: a saved
+  // quote, of this run only, as the guard sees to. lines: { id, section, text, quantity, unit, item, rows, note }.
+  async giveBasis(lines, questions = []) {
+    await this.idle();
+    const id = await this.quoteId();
+    const made = await this.page.evaluate(([given, asked]) => {
+      const catalogue = currentPricingReference().authority_items ?? currentPricingReference().items;
+      const keyword = (item) => (item ? catalogue.find((entry) => entry.description === item)?.id : "");
+      if (given.some(({ item }) => item && !keyword(item))) throw new Error("an item is not in the quote's price list");
+      const sections = [...new Set(given.map((line) => line.section))].map((title, at) => ({ id: `test-section-${at + 1}`, title,
+        lines: given.filter((line) => line.section === title).map(({ id: line, text, quantity, unit, item, note }) => ({ id: line, tag: "Confirm", text, quantity, unit, confidence: 90, pricing_keyword: keyword(item), ...(note ? { note } : {}) })) }));
+      const items = given.flatMap(({ id: line, section, text, quantity, unit, item, rows = 1 }) => Array(rows).fill({ section, description: text, quantity, unit, pricing_keyword: keyword(item), source_basis_line_id: line }));
+      const basis = withStandardServiceRows(sections, items, newStandardServiceDecisions());
+      const files = referenceFilesDependencySignature();
+      return { quoteBasisSections: basis.sections, lineItems: basis.lineItems, standardServiceRows: newStandardServiceDecisions(), blockingClarificationQuestions: asked,
+        clarificationFileSignature: asked.length ? files : "", outputRows: [], originalOutputRows: [], basisConfirmed: false, aiFailed: false, workflowStage: "basis_review", draftSource: "edited",
+        originalAnalysisSnapshot: { quote_basis_sections: basis.sections, line_items: basis.lineItems, source: "edited", analysis_mode: "standard", reference_file_signature: files, warnings: [] } };
+    }, [lines, questions]);
+    await this.home();
+    const status = await this.page.evaluate(async ([quote, basis]) => {
+      const read = async (route) => (await fetch(route)).json();
+      const [session, { quote_session: now }] = [await read("/api/session"), await read(`/api/quote-sessions/${quote}`)];
+      const { session_id, customer_summary, quote_company_profile, pricing_reference, commercials, status: was, draft_state } = now;
+      const answer = await fetch("/api/quote-sessions", { method: "POST", headers: { "content-type": "application/json", [session.csrf_header]: session.csrf_token },
+        body: JSON.stringify({ session_id, customer_summary, quote_company_profile, pricing_reference, commercials, status: was, draft_state: { ...draft_state, ...basis }, expected_draft_version: now.draft_version }) });
+      return answer.status;
+    }, [id, made]);
+    must(status === 200, "the made-up Quote Basis was not saved", status);
+    await this.openQuote(id);
+    await this.panel("basis");
+    return id;
   }
 
   #control([section, index], selector) {
@@ -237,13 +303,21 @@ export class AppPage extends QuoteFlow {
     return (await this.lineNow(line)).quantity;
   }
 
-  // Every open line ticked, and every ticked line given a quantity.
-  async decideAll() {
+  // What a line's quantity button says: a size with its unit, or Note.
+  quantityLabel(line) { return this.#control(line, "[data-basis-quantity-edit]").innerText().then((words) => words.trim()); }
+
+  // Every open line ticked.
+  async tickAll() {
     for (let round = 0, line = await this.findLine("undecided"); line; line = await this.findLine("undecided")) {
       must((round += 1) < 150, "a line stays undecided however often it is ticked");
       await this.decide(line, true);
       await this.idle();
     }
+  }
+
+  // Every open line ticked, and every ticked line given a quantity, but one that says Note.
+  async decideAll() {
+    await this.tickAll();
     for (let round = 0, line = await this.findLine("blank"); line; line = await this.findLine("blank")) {
       must((round += 1) < 60, "a line keeps no quantity");
       await this.quantity(line, "2", "Enter");
@@ -265,8 +339,30 @@ export class AppPage extends QuoteFlow {
   rows() {
     return this.page.evaluate(() => state.outputRows.map((row) => {
       const price = effectiveOutputUnitPrice(row);
-      return { description: row.description, listed: row.catalog_description ?? "", quantity: Number(row.quantity), unit: row.unit, mode: row.price_mode, shown: price === null ? null : Number(quoteAmountValue(price, outputRowFxMultiplier(row))) };
+      return { id: row.source_basis_line_id ?? "", section: row.section, description: row.description, listed: row.catalog_description ?? "", quantity: Number(row.quantity), unit: row.unit, mode: row.price_mode, shown: price === null ? null : Number(quoteAmountValue(price, outputRowFxMultiplier(row))) };
     }));
+  }
+
+  async row(id) { return (await this.rows()).find((row) => row.id === id); }
+
+  // One cell of the row of this Quote Basis line, opened as staff do.
+  async openCell(id, field) {
+    const at = (await this.rows()).findIndex((row) => row.id === id);
+    must(at >= 0, "the row is not on Output", id);
+    if (field === "unit_price_override") return this.openPrice(at);
+    await this.page.locator(`tr[data-output-row="${at}"] [data-output-edit-field="${field}"]`).first().click();
+    const editor = this.page.locator(`[data-output-editor-field="${field}"]`).first();
+    await editor.waitFor({ state: "visible" });
+    return editor;
+  }
+
+  // Types in a cell and leaves it: Enter only adds a line in Description. After eight saves in a minute the page waits 3.5
+  // seconds before each one, so cells typed one after another need not wait for theirs (saved: false): one takes them all.
+  async typeCell(id, field, value, { saved = true } = {}) {
+    const editor = await this.openCell(id, field);
+    await editor.fill(value);
+    await editor.press(field === "description" ? "Tab" : "Enter");
+    await (saved ? this.idle() : this.page.waitForFunction(() => !appIsBusy()));
   }
 
   async openPrice(at) {
@@ -294,6 +390,27 @@ export class AppPage extends QuoteFlow {
     const ready = await this.page.evaluate(() => outputRowsValid());
     must(ready.valid, "Output still needs something", ready.errors.slice(0, 3));
     return typed;
+  }
+
+  step() { return this.page.evaluate(() => state.activeSidePanel); }
+
+  // Goes through these steps of a view-only quote and counts what could still change it: every control that is on, but
+  // the ways to another step and to the files.
+  async controlsOn(panels) {
+    let on = 0;
+    for (const name of panels) {
+      await this.panel(name);
+      on += await this.page.locator("#panel-analysis").evaluate((flow) => [...flow.querySelectorAll("button, input, select, textarea, [contenteditable='true']")]
+        .filter((control) => !control.disabled && !control.matches("button[data-side-panel], #sideBackButton, #sideNextButton, #sideDownloadButton, #sideViewPdfButton")).length);
+    }
+    return on;
+  }
+
+  // The box that says the Excel or PDF is ready: its title, its words and its buttons in their order.
+  async readyBox() {
+    await this.page.locator("#excelGeneratingModal.is-ready").waitFor({ state: "visible" });
+    const buttons = await this.page.locator("#excelGeneratingActions button:visible").allInnerTexts();
+    return [await this.text("#excelGeneratingTitle"), await this.text("#excelGeneratingMessage"), buttons.map((words) => words.trim()).join()].join("|");
   }
 
   // The box that says the Excel or PDF is ready.

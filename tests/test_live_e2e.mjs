@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { AI_CAP_MAX_USD, AiBudget, AiCapError, loadBudget, reportedUsd, saveBudget } from "../scripts/lib/ai-budget.mjs";
 import { derivedReasons, ManifestError, REASON_CODES, targetsDocument, validateManifest, walkTargets } from "../scripts/lib/live-cases.mjs";
-import { assertNoWriteAttempted, basisPageChecks, browserGuard, compareWithPassA, DB_GUARD_MAX_AGE_MS, exportFacts, loadRunInputs, needsDbGuard, parseArgs, readDbGuard, quoteSaveWaitMs, readPassAFiles, savedAck, saveStub, showAllSessions, UsageError } from "../scripts/rehearsal-check.mjs";
+import { assertNoWriteAttempted, basisPageChecks, browserGuard, compareWithPassA, DB_GUARD_MAX_AGE_MS, exportFacts, loadRunInputs, needsDbGuard, notCompared, parseArgs, readDbGuard, quoteSaveWaitMs, readPassAFiles, savedAck, saveStub, showAllSessions, UsageError } from "../scripts/rehearsal-check.mjs";
 // The ids-first listing (#390 run 2, hold 3) through namespaces, so the rest of
 // this file still loads where those exports do not exist.
 import * as liveCases from "../scripts/lib/live-cases.mjs";
@@ -483,6 +483,17 @@ test("Pass B takes only a passing Pass A walk that downloaded the files", async 
     await assert.rejects(readPassAFiles(await write(bad)), UsageError);
   }
   await assert.rejects(readPassAFiles(path.join(dir, "missing.json")), /unreadable/);
+
+  // A picked quote that Pass A did not walk stops Pass B before any request; one that changed since is named at the end.
+  const manifest = path.join(dir, "cases.json");
+  const picked = async (...ids) => {
+    await fs.writeFile(manifest, JSON.stringify({ ...JSON.parse(await fs.readFile(new URL("../deploy/rehearsal/live-cases.json", import.meta.url), "utf8")), approval: { approved: true, approved_at: "2026-11-20", record: "issuecomment-1234567" }, cases: ids.map((quote) => ({ id: quote, reasons: ["generated"] })) }));
+    return loadRunInputs({ profile: "live-readonly", manifest, expectFiles: await write(good) });
+  };
+  await picked(id(1));
+  await assert.rejects(picked(id(1), id(2)), (error) => error instanceof UsageError && error.message.includes(id(2)) && !error.message.includes(id(1)));
+  const walked = (quote, pass_a, status = "pass") => ({ name: "quote", status, detail: { id: quote, pass_a } });
+  assert.deepEqual(notCompared([id(1), id(2), id(3)], { steps: [walked(id(1), "same files"), walked(id(2), "changed since"), walked(id(3), "same files", "fail")] }), [id(2), id(3)]);
 });
 
 function fakeRoute(method, url) {

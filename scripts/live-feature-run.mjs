@@ -180,6 +180,7 @@ class StepRunner {
 
   async one(item, seat, app = this.kit.seats[seat]) {
     const { live, checklist } = this;
+    const kit = this.kit.as(seat);
     const notRun = (reason) => checklist.record(item, seat, { result: "NOT RUN", reason });
     if (!app) return notRun(live.staffMissing);
     if (this.#stopped) return notRun(`the run had stopped: ${live.say(this.#stopped)}`);
@@ -189,10 +190,10 @@ class StepRunner {
     for (let attempt = 1; ; attempt += 1) {
       app.limited = false;
       try {
-        const saw = await item.run(this.kit, app);
+        const saw = await item.run(kit, app);
         const seconds = Math.round((Date.now() - started) / 1000);
-        live.print(`PASS     ${item.lines.join(" ")} (${seat}, ${seconds} s)  ${item.name}`);
-        return checklist.record(item, seat, { result: "PASS", seconds, ...(saw ? { saw } : {}) });
+        const result = checklist.record(item, seat, { result: "PASS", seconds, ...(saw ? { saw } : {}) });
+        return live.print(`${result.padEnd(8)} ${item.lines.join(" ")} (${seat}, ${seconds} s)  ${item.name}`);
       } catch (error) {
         if (error instanceof NotRun) {
           live.print(`NOT RUN  ${item.lines.join(" ")} (${seat})  ${item.name}: ${live.say(error)}`);
@@ -205,7 +206,7 @@ class StepRunner {
         const reason = live.say(this.#stopped ?? error);
         live.print(`FAIL     ${item.lines.join(" ")} (${seat})  ${item.name}: ${reason}`);
         checklist.record(item, seat, { result: "FAIL", reason });
-        return this.#recover(app);
+        return this.#recover(kit, app);
       }
     }
   }
@@ -214,9 +215,8 @@ class StepRunner {
   get #stopped() { return this.live.guard.state === "ENDED" ? null : this.live.guard.stopReason; }
 
   // The next step starts from the run's quote, as the failed one would have left it.
-  async #recover(app) {
-    const { have } = this.kit;
-    const id = app === this.kit.admin ? have.quote ?? have.draft : have.staffQuote;
+  async #recover({ have }, app) {
+    const id = have.quote ?? have.draft;
     if (!this.#stopped && this.live.guard.state !== "ENDED" && id) await app.openQuote(id).catch(() => {});
   }
 }
@@ -235,8 +235,9 @@ async function start({ guard, chromium, ...rest }) {
   return new LiveFeatureRun({ guard, browser, ...rest });
 }
 
-// What a run must have done to count as a pass. A line that was not run is told, and is no failure.
-export const isPass = ({ stopped, errors, clean_up: cleanUp, counts }) => !stopped && !errors?.length && cleanUp?.ok === true && counts.fail === 0;
+// What a run must have done to count as a pass. A line that was not run, or run only in part, is told, and is no failure.
+// A box the run had to close, such as "Quote not saved", is one: the step after it went on, but the app lost a save.
+export const isPass = ({ stopped, errors, notices, clean_up: cleanUp, counts }) => !stopped && !errors?.length && !notices?.length && cleanUp?.ok === true && counts.fail === 0;
 
 const seatsOf = (logins) => Object.fromEntries(Object.entries(logins).map(([seat, { email }]) => [seat, { email }]));
 
@@ -284,6 +285,7 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
     guard.start();
     await steps.all([...SIGNED_IN_STEPS, ...CORE_STEPS, ...extra.steps, ...DELETE_STEPS]);
     result.errors = live.pages.flatMap((app) => app.errors);
+    result.notices = [...new Set(live.pages.flatMap((app) => app.notices))];
     result.stopped = guard.stopReason && live.say(guard.stopReason);
     result.clean_up = await live.takeAway();
     for (const [seat, app] of Object.entries(kit.seats)) {
@@ -305,14 +307,15 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
   const lines = checklist.results(staffMissing);
   const count = (wanted) => lines.filter((row) => row.result === wanted).length;
   Object.assign(result, {
-    counts: { lines: checklist.lines.size, rows: lines.length, pass: count("PASS"), fail: count("FAIL"), not_run: count("NOT RUN") },
+    counts: { lines: checklist.lines.size, rows: lines.length, pass: count("PASS"), part: count("PART"), fail: count("FAIL"), not_run: count("NOT RUN") },
     ai: ledger?.summary() ?? { cap_usd: 0, spent_usd: 0 }, sent: guard.sent, refused: guard.refused.map((entry) => ({ ...entry, reason: live.say(entry.reason) })),
     finished_at: new Date().toISOString(),
   });
   const passed = isPass(result);
+  if (result.notices?.length) print(`The app had these boxes open, and they were closed to go on: ${result.notices.join(", ")}.`);
   await fs.writeFile(path.join(out, "result.json"), JSON.stringify({ result: passed ? "pass" : "fail", ...result, lines }, null, 2) + "\n");
   await fs.writeFile(path.join(out, "lines.md"), Checklist.table(lines));
-  print(`${passed ? "PASS" : "FAIL"}: ${result.counts.pass} pass, ${result.counts.fail} fail, ${result.counts.not_run} not run. See ${path.relative(process.cwd(), path.join(out, "lines.md"))}`);
+  print(`${passed ? "PASS" : "FAIL"}: ${result.counts.pass} lines pass, ${result.counts.part} only in part, ${result.counts.fail} fail, ${result.counts.not_run} not run. See ${path.relative(process.cwd(), path.join(out, "lines.md"))}`);
   return passed ? 0 : 1;
 }
 

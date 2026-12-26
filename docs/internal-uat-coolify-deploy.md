@@ -286,45 +286,18 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `scripts/rehearsal_database_url.py` step on this branch. Run the guard
      again if the branch's URL changes.
    - Once the guard has passed, give this schema-only branch live's rights on
-     the database itself, or the post-apply check in step 5 fails. Run this as
-     `neondb_owner` on the app's database, on the rehearsal branch only. The
-     owner's standing OK (INT-SQAG-202612240024) covers exactly these
-     five on a release's own rehearsal branch and nothing wider:
+     the database itself, or the post-apply check in step 5 fails. The script
+     runs the guard again on the URL, sets the five rights the owner's standing
+     OK (INT-SQAG-202612240024) covers and no other, reads them back into its
+     record and exits 0 only when they are live's:
 
-     ```sql
-     DO $$
-     DECLARE
-       right_to_set text;
-     BEGIN
-       FOREACH right_to_set IN ARRAY ARRAY[
-         'REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC',
-         'REVOKE ALL ON DATABASE %I FROM neon_superuser',
-         'GRANT CONNECT ON DATABASE %I TO sqag_runtime',
-         'GRANT CONNECT ON DATABASE %I TO sqag_migrator',
-         'GRANT CONNECT ON DATABASE %I TO sqag_maintenance'
-       ] LOOP
-         EXECUTE format(right_to_set, current_database());
-       END LOOP;
-     END
-     $$;
+     ```powershell
+     $env:SQAG_REHEARSAL_OWNER_DATABASE_URL = <the rehearsal-<short> branch's neondb_owner URL>
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names <the Neon key's saved name> -- python scripts\rehearsal_database_url.py set-rights --guard-result "$out\db-guard.json" --database-url-env SQAG_REHEARSAL_OWNER_DATABASE_URL --result "$out\db-rights.json"
+     Remove-Item Env:SQAG_REHEARSAL_OWNER_DATABASE_URL
      ```
 
-     Read the rights back and record them. Require `CONNECT` alone for
-     `PUBLIC`, `sqag_runtime`, `sqag_migrator` and `sqag_maintenance`,
-     `CONNECT, CREATE, TEMPORARY` for `neondb_owner`, and no other row:
-
-     ```sql
-     SELECT CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE role.rolname END AS who,
-            string_agg(acl.privilege_type, ', ' ORDER BY acl.privilege_type) AS rights
-     FROM pg_database AS db
-     CROSS JOIN LATERAL aclexplode(db.datacl) AS acl
-     LEFT JOIN pg_roles AS role ON role.oid = acl.grantee
-     WHERE db.datname = current_database()
-     GROUP BY 1
-     ORDER BY 1;
-     ```
-
-     A branch with data (step 8) brings these rights with it: set none there.
+     A branch with data (step 8) brings these rights with it: the script refuses it.
    - Before the role password reset, check that the migrator URL you hold is
      the guarded branch's, with the guard only (`--step check`). Then reset
      the roles' passwords on the branch the result names: its `branch_id`,
@@ -545,7 +518,10 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD` as the admin password and the
      map's `live_copy` run values: the workspace id, the owner's own sign-in
      email (twice) and `[]` for the identity bindings, or the one row the
-     owner supplies. Set its `SQAG_DATABASE_URL` only with `set-service` as in
+     owner supplies. Give it the test staff sign-in now, before the first
+     deploy, so that no check waits for it: a made-up email after the owner's in
+     the allowed emails (never in the admin ones), and a generated staff
+     password. Set its `SQAG_DATABASE_URL` only with `set-service` as in
      step 3, from the copy branch's runtime URL, with
      `--guard-result "$out\db-guard-copy.json"`, the copy service's uuid and
      `--result "$out\db-url-set-copy.json"`. Derive the proxy subnet as in
@@ -605,7 +581,11 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `walk-targets.json`'s `quote_ids`, so its files were copied; if one is
      not, list the copy ids again and copy again before the walk.
    - **Walk the copy (Pass A)** before anything writes to it, then run the
-     writing checks on it under the same ledger:
+     writing checks on it under the same ledger. Nothing else may start on the
+     copy until Pass A has passed: a picked quote that a check or a person
+     saves first can no longer be compared with live (8.4). If Pass A itself is
+     wrong and has to be mended, keep its result file and leave the picked
+     quotes alone until it has run again:
 
      ```powershell
      node scripts\rehearsal-check.mjs --profile live-readonly --base-url $copy --manifest deploy\rehearsal\live-cases.json --targets-out "$out\pass-a-targets.json" --download-files --click-budget --result "$out\pass-a.json" --asset-out "$out\copy-app.js" --db-guard $copyGuard
@@ -646,12 +626,16 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      (on a reopened quote that copy also holds the restore key, so it is
      about twice the draft) and a save the draft six times and the copy once,
      so a second copy fails. Those sizes have limits of their own: the draft at
-     most 1.75 times the quote as the server holds it (`saved_quote_bytes`),
-     the copy and the restore key that draft once each, the workspace view 4
+     most the step's `draft_limit`, 1.75 times the quote as the server holds it
+     (`saved_quote_bytes`), the copy and the restore key that draft once each, the workspace view 4
      KiB. A quote save must be sent within 1.5 s of the last click; only its
      answer may be later. A click on a line already in that state is
      recorded in `clicks_with_nothing_to_change`; one that changes nothing
-     although a line was not in that state fails. Both quotes are probed even
+     although a line was not in that state fails. A failure that names the
+     number of writes, renders, rows or bytes is real on any computer. "sent a
+     quote save after the 1500 ms click window" on its own can be a busy
+     computer: run Pass A once more with nothing else running, and hold if it
+     comes back. Both quotes are probed even
      when the first fails, and a failed step keeps all its facts in its
      `detail` (sizes, budgets, lock, samples, every failure in `failures`);
      its `error` is cut. Pass A passes only if all three
@@ -670,14 +654,16 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      would (the owner's email and `SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD`)
      and runs every line of the [release UAT checklist](internal-uat.md) on
      the copy, plus this release's own UAT steps. `scripts/live-feature-run.mjs`
-     runs the lines it has steps for, exactly as 8.6 does on live; it needs an
+     runs the lines it has steps for, exactly as 8.6 does on live, as the
+     first thing after 8.1: what it reads as `PART` or `NOT RUN` is the list for
+     the hand work, which starts after it. It needs an
      OK of its own for the copy's host and the copy's `--db-guard` record, and
      signs in with `SQAG_REHEARSAL_LOGIN_EMAIL`, `SQAG_REHEARSAL_LOGIN_PASSWORD`
      and, for staff, `SQAG_REHEARSAL_STAFF_LOGIN_EMAIL` and
      `SQAG_REHEARSAL_STAFF_LOGIN_PASSWORD`. The agent does the rest by hand,
      here on the copy and never on live (8.6). It records each line with one
-     of the checklist's results (pass, known and planned, fail, not run or
-     not applicable) before the owner is asked. A failure goes back to the
+     of the checklist's results before the owner is asked, and leaves none
+     at `PART`. A failure goes back to the
      builder and blocks the release when no open task's plan covers it and
      it is new in this release or breaks a safety or pricing rule (the
      checklist's Results section names those rules and their lines). A
@@ -746,7 +732,10 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `{"schema": "sqag-live-run-ok/v1", "record": "<comment id>",
      "release_commit": "<full commit>", "host": "<host>", "roles": "admin+staff",
      "ai_cap_usd": <cap>, "high_quality": false, "expires_at": "<time>"}`. The
-     run does not start unless both say the same, the comment holds the line
+     run does not start unless both say the same. For a test app the comment
+     says the word `server-ip` where its host has the server's address
+     (`quote-rehearsal-copy.server-ip.sslip.io`); only the file, which stays on
+     this computer, has the real host. The comment holds the line
      once, and it ends within 24 hours of that comment. No script writes either
      one. The copy of live and live are two hosts, so each needs
      its own comment and file; the one for the copy is recorded before the agent
@@ -814,7 +803,11 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    telemetry row) and builds no candidate list. Instead it compares each
    quote's recorded XLSX and PDF hashes and sizes on live with what Pass A
    downloaded and checked on the copy, unless the quote was saved again after
-   the copy was taken. Every channel it opens is read-only: the browser and
+   the copy was taken. It does not start when a picked quote is missing from
+   Pass A's result. Its last line and its `not_compared` name each picked quote
+   it could not compare, normally one staff saved since: before live is kept,
+   compare that quote's recorded hashes with the ones of the first Pass A by
+   hand, or look at what changed. Every channel it opens is read-only: the browser and
    its own API requests send only reads and the sign-in form, refuse
    anything else before it is sent, and list both in the result. It never
    runs the click probe: a click on live would save. Then run
@@ -849,6 +842,11 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    part way: live may still run the candidate, so pin the previous image by
    hand and deploy at once. A failed identity check also means pinning the
    previous image and deploying again.
+   - **What staff see after a rollback** (seen on 25 Dec 2026 on the version
+     before): a quote analysed on the newer version and not yet confirmed opens,
+     but Duplicate says "Failed. Please try again." and makes no copy; confirm
+     it first. Nothing is lost. A download that answers 404 just after the file
+     was made works when it is pressed again.
    - **A rollback by hand** puts back both lines `scripts/live_rollback.py`
      changes, in one commit on `deployment/internal`: the image pin and its
      `# Application image source:` line, set to the previous version's commit.
@@ -906,7 +904,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - **What runs:** every line of the [release UAT checklist](internal-uat.md),
      plus this release's own UAT steps. The script's result file
      (`_logs/live-run/<tag>/result.json`, and `lines.md` to read) has every line
-     for each of its roles. A line it has no step for, or that live has no
+     for each of its roles, `PART` where it saw only a part of the line. A line it has no step for, or that live has no
      sign-in or workspace for, and the lines marked "On the copy only", read
      `NOT RUN` there, never a pass. Leave them so, and record where each last
      passed, normally the agent UAT on the copy (8.2) of this same release.

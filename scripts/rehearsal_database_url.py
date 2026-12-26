@@ -15,8 +15,11 @@ run-migrator  Runs one migration step on the branch: check (the guard only, befo
               password reset), pre-apply, apply or post-apply. It guards
               SQAG_MIGRATOR_DATABASE_URL and, when set, SQAG_DATABASE_URL and
               SQAG_MAINTENANCE_DATABASE_URL (post-apply needs both) before the step runs.
+set-rights    Gives a schema-only rehearsal branch live's rights on the database itself, which it
+              does not copy, reads them back and passes only when they are exactly those.
+              It takes the branch's neondb_owner URL from an environment variable.
 
-Both commands need the guard's passing result for the branch (--guard-result, at most 12
+Each command needs the guard's passing result for the branch (--guard-result, at most 12
 hours old, checked with Neon's API) and run the guard again, with the Neon key, on every URL
 they use: a URL on live's endpoint, on another endpoint than the guarded one, that the guard
 cannot place, or that Neon's API did not confirm (neon_api not_checked) is refused before
@@ -28,6 +31,7 @@ any call. URLs are never printed, logged or stored; records hold hosts, ids and 
     node <toolkit>/repo/scripts/toolkit-env.cjs run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- \\
       python scripts/rehearsal_database_url.py run-migrator --guard-result <db-guard.json> \\
         --step check|pre-apply|apply|post-apply --result <migrator-step.json>
+    and, run the same way: set-rights --guard-result <db-guard.json> --database-url-env <NAME> --result <db-rights.json>
 
 Exit codes: 0 pass; 2 refused before any call; 1 Coolify or unexpected error; a failed
 migration step exits with the step's own code. The record is written in every case.
@@ -53,6 +57,7 @@ from scripts import neon_branch_guard as guard  # noqa: E402
 
 SET_SCHEMA = "sqag-db-url-set/v1"
 MIGRATOR_SCHEMA = "sqag-db-migrator-step/v1"
+SCHEMAS = {"set-service": SET_SCHEMA, "run-migrator": MIGRATOR_SCHEMA, "set-rights": "sqag-db-rights/v1"}
 GUARD_MAX_AGE = timedelta(hours=12)
 SERVICE_KEY = "SQAG_DATABASE_URL"
 SERVICE_UUID_RE = re.compile(r"[A-Za-z0-9]{8,64}")
@@ -66,6 +71,29 @@ STEPS: dict[str, list[str]] = {
     "pre-apply": [str(PREFLIGHT), "--phase", "pre-apply"],
     "apply": [str(MIGRATE)],
     "post-apply": [str(PREFLIGHT), "--phase", "post-apply"],
+}
+
+# The owner's standing OK (INT-SQAG-202612240024) covers exactly these five, on a release's own rehearsal branch.
+RIGHTS = (
+    "REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC",
+    "REVOKE ALL ON DATABASE {} FROM neon_superuser",
+    "GRANT CONNECT ON DATABASE {} TO sqag_runtime",
+    "GRANT CONNECT ON DATABASE {} TO sqag_migrator",
+    "GRANT CONNECT ON DATABASE {} TO sqag_maintenance",
+)
+READ_RIGHTS = """
+SELECT CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE role.rolname END AS who,
+       string_agg(acl.privilege_type, ', ' ORDER BY acl.privilege_type) AS rights
+FROM pg_database AS db
+CROSS JOIN LATERAL aclexplode(db.datacl) AS acl
+LEFT JOIN pg_roles AS role ON role.oid = acl.grantee
+WHERE db.datname = current_database()
+GROUP BY 1
+ORDER BY 1
+"""
+LIVE_RIGHTS = {
+    "PUBLIC": "CONNECT", "neondb_owner": "CONNECT, CREATE, TEMPORARY",
+    "sqag_maintenance": "CONNECT", "sqag_migrator": "CONNECT", "sqag_runtime": "CONNECT",
 }
 
 
@@ -167,6 +195,40 @@ def run_migrator(args: argparse.Namespace, env: Mapping[str, str], runner: Calla
     return code
 
 
+def apply_rights(connection: Any) -> dict[str, str]:
+    """Set the five rights in one transaction and return the rights the database then has."""
+    from psycopg import sql
+
+    with connection.transaction(), connection.cursor() as cursor:
+        cursor.execute("SELECT current_database()")
+        database = sql.Identifier(cursor.fetchone()[0])
+        for right in RIGHTS:
+            cursor.execute(sql.SQL(right).format(database))
+        cursor.execute(READ_RIGHTS)
+        return dict(cursor.fetchall())
+
+
+def set_rights(args: argparse.Namespace, env: Mapping[str, str], connect: Callable, record: dict) -> int:
+    rehearsal_map = guard.load_map(args.map)
+    guarded = load_guard_result(args.guard_result, _now())
+    record["guard_checked_at"] = guarded["checked_at"]
+    value, checked = guarded_url(env, args.database_url_env, guarded, rehearsal_map)
+    record.update(endpoint_id=checked["endpoint_id"], branch_name=checked["branch_name"], neon_api=checked["neon_api"])
+    if str(checked["branch_name"]).startswith("rehearsal-copy-"):
+        raise guard.GuardRefusal("a branch with data has live's rights already: set none there")
+    with connect(value) as connection:
+        rights = apply_rights(connection)
+    same = rights == LIVE_RIGHTS
+    record.update(rights=rights, status="pass" if same else "step_failed", reason=None if same else "the branch's rights are not live's")
+    return 0 if same else 1
+
+
+def _connect(url: str) -> Any:
+    import psycopg
+
+    return psycopg.connect(url, connect_timeout=20)
+
+
 def _run_step(command: list[str], env: dict[str, str]) -> int:
     return subprocess.run(command, env=env, cwd=ROOT, check=False).returncode
 
@@ -174,32 +236,34 @@ def _run_step(command: list[str], env: dict[str, str]) -> int:
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Use a rehearsal database URL only when the guard passed its branch.")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("set-service", "run-migrator"):
+    for name in ("set-service", "run-migrator", "set-rights"):
         sub = commands.add_parser(name)
         sub.add_argument("--guard-result", type=Path, required=True)
         sub.add_argument("--result", type=Path, required=True)
         sub.add_argument("--map", type=Path, default=guard.DEFAULT_MAP)
-        if name == "set-service":
+        if name != "run-migrator":
             sub.add_argument("--database-url-env", required=True)
+        if name == "set-service":
             sub.add_argument("--service-uuid", required=True)
-        else:
+        if name == "run-migrator":
             sub.add_argument("--step", choices=sorted(STEPS), required=True)
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None,
-         coolify_factory: Callable = live_rollback.Coolify, runner: Callable = _run_step) -> int:
+         coolify_factory: Callable = live_rollback.Coolify, runner: Callable = _run_step, connect: Callable = _connect) -> int:
     args = parse_args(argv)
     env = os.environ if env is None else env
-    record: dict[str, Any] = {"schema": SET_SCHEMA if args.command == "set-service" else MIGRATOR_SCHEMA,
-                              "status": "refused", "reason": None}
+    record: dict[str, Any] = {"schema": SCHEMAS[args.command], "status": "refused", "reason": None}
     if args.command == "set-service":
         record.update(service_uuid=args.service_uuid, key=SERVICE_KEY)
-    else:
+    if args.command == "run-migrator":
         record["step"] = args.step
     try:
         if args.command == "set-service":
             code = set_service(args, env, coolify_factory, record)
+        elif args.command == "set-rights":
+            code = set_rights(args, env, connect, record)
         else:
             code = run_migrator(args, env, runner, record)
     except guard.GuardRefusal as exc:
