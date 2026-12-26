@@ -72,8 +72,9 @@ create, test, delete, with no new decisions per run.
   database URL, except that `scripts/copy_live_objects_to_rehearsal.py` and
   `scripts/count_undecided_confirmed_quotes.py` run the
   same guard, then use the copy branch's URL themselves. `set-service` writes a
-  rehearsal service's `SQAG_DATABASE_URL` through Coolify's API and `run-migrator` runs each migration step. Both run
-  the guard again on the exact URL they use and refuse one that is not on the
+  rehearsal service's `SQAG_DATABASE_URL` through Coolify's API, `set-rights`
+  gives a schema-only branch live's rights on the database itself, and
+  `run-migrator` runs each migration step. All three run the guard again on the exact URL they use and refuse one that is not on the
   guarded branch's endpoint. They, and the live object copy, refuse a guard
   result that Neon's API did not confirm (`neon_api: not_checked`, the key
   not set). Writing checks on
@@ -86,14 +87,18 @@ create, test, delete, with no new decisions per run.
   lists a change, the candidate's copies lack `main`'s later guard fixes.
   Then run these from a checkout of `main`, with the same full-path `$out`
   and the URLs held in the same session: the production-branch guard
-  (`scripts/neon_branch_guard.py`), `rehearsal_database_url.py set-service`,
+  (`scripts/neon_branch_guard.py`), `rehearsal_database_url.py set-service`
+  and `set-rights`,
   `rehearsal_database_url.py run-migrator --step check`,
   `scripts/copy_live_objects_to_rehearsal.py` and the past-quotes count in
   8.1. Run `run-migrator --step pre-apply`, `apply` and `post-apply` only
   from the candidate's own checkout, straight after the check from `main`,
   in the same shell with the same URLs: they apply the checkout's own
   migrations, and `main`'s may be newer than the candidate's, so the
-  rehearsal database would no longer match the candidate.
+  rehearsal database would no longer match the candidate. Those three steps run
+  the candidate's own guard, which may look for the Neon key under another name:
+  its `NEON_KEY_ENV` in `scripts/neon_branch_guard.py`. Hand the saved key over
+  under that name inside the one command, never in a file.
 
 ### One-time rehearsal setup
 
@@ -101,9 +106,9 @@ Only these outlive a run. Everything else in the map is created and deleted
 by each run.
 
 1. Live's OpenRouter key in the laptop credential store: the saved key the
-   owner's OK for this release names. The owner chose to reuse it rather than keep a separate test key, so
-   rehearsal AI calls count against live's key. It sits on the rehearsal app
-   for one run only, and `--no-ai` keeps reruns free.
+   owner's OK for this release names. The owner chose to reuse it rather than
+   keep a separate test key, so rehearsal AI calls count against live's key. It
+   sits on the rehearsal app for one run only, and `--no-ai` keeps reruns free.
 2. The R2 bucket `sqag-rehearsal`, used by nothing else, and an R2 token with
    object read and write on that bucket only. The token and the account's R2
    S3 endpoint sit in the laptop credential store under the entry names the
@@ -193,6 +198,13 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      when neither the fix nor the commit live runs has `webapp/whats_new.json`
      anywhere in its Git history; keep that line as the record. Any other
      candidate without the file, or with a broken one, is refused.
+   - **Ask the owner once**, before any test app is made, for every answer this
+     release needs that can be given now: paid AI, the copy of live with its test
+     staff sign-in, live migrations and changes of live's settings. For paid AI,
+     list the checklist lines marked `$` with the app each runs on, count their
+     calls with the checks' own (steps 4 and 6, and `verify` on the copy), and ask
+     for that sum and a third more. Run those lines together, last on each app.
+     Only the picked quotes (8.1) and the UAT pass (8.2) are asked later.
    - The candidate leaves out nothing live has. A live fix may sit on its own
      branch, not in `main`'s history, so list live's commits that the
      candidate lacks. Live's commit is the one its pin names, on the first
@@ -453,12 +465,23 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    switch forward to the candidate again and run it once more (result
    `reopen-forward.json`). Any failed check holds promotion.
 
+   **Then the feature run on this test app, before a copy of live exists:**
+   `scripts/live-feature-run.mjs` in full, with both sign-ins, as 8.2 runs it on
+   the copy and with an OK of its own for this host. This app has a staff sign-in
+   from the start (`rehearsal-staff@example.com` and the run's generated staff
+   password). A fault of the script or the app is mended and the run repeated
+   here. The hand lines that need nothing of live's data can start here too. Make
+   the copy only once this run has passed, so that it lives hours, not days.
+
 8. **Promote after the owner approves the tested image id.** Six parts, in
    order. Live changes only after the owner's UAT pass: in 8.3 (the switch),
    8.5 (a rollback) and 8.6 (the feature run's own items, or a rollback).
 
    **8.1 Pass A: the candidate on a copy of live data**, before anything on
-   live changes. Every write goes to the copy.
+   live changes. Every write goes to the copy. Only what needs live's data is done
+   there: Pass A, the database updates, old quotes and their files, quotes of other
+   staff, the signed-out pages, the lines marked "On the copy only" and one full
+   made-up quote for each sign-in, which the feature run makes (8.2).
    - Create the Neon branch `rehearsal-copy-<short>` of live's default branch
      with data, as the map's `neon-data-branch` says, and record the time.
      Before anything writes to it, run the production-branch guard (step 3)
@@ -628,8 +651,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      about twice the draft) and a save the draft six times and the copy once,
      so a second copy fails. Those sizes have limits of their own: the draft at
      most the step's `draft_limit`, 1.75 times the quote as the server holds it
-     (`saved_quote_bytes`), the copy and the restore key that draft once each, the workspace view 4
-     KiB. A quote save must be sent within 1.5 s of the last click; only its
+     (`saved_quote_bytes`), the copy and the restore key that draft once each,
+     the workspace view 4 KiB. A quote save must be sent within 1.5 s of the last click; only its
      answer may be later. A click on a line already in that state is
      recorded in `clicks_with_nothing_to_change`; one that changes nothing
      although a line was not in that state fails. A failure that names the
@@ -653,8 +676,10 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    on live. Changes made during UAT stay on the copy and are deleted with it.
    - **Agent UAT.** The agent signs in to the copy in a browser as the owner
      would (the owner's email and `SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD`)
-     and runs every line of the [release UAT checklist](internal-uat.md) on
-     the copy, plus this release's own UAT steps. `scripts/live-feature-run.mjs`
+     and goes through every line of the [release UAT checklist](internal-uat.md)
+     on the copy, plus this release's own UAT steps. A line that needs nothing of
+     live's data counts here too when it was recorded on the first test app (step
+     7), on this same candidate image. `scripts/live-feature-run.mjs`
      runs the lines it has steps for, exactly as 8.6 does on live, as the
      first thing after 8.1: what it reads as `PART` or `NOT RUN` is the list for
      the hand work, which starts after it. It needs an
@@ -736,7 +761,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      run does not start unless both say the same. For a test app the comment
      says the word `server-ip` where its host has the server's address
      (`quote-rehearsal-copy.server-ip.sslip.io`); only the file, which stays on
-     this computer, has the real host. The comment holds the line
+     this computer, has the real host. Any address in the file would fit that word,
+     so compare the file's host with the app's address in Coolify before the run.
+     The comment holds the line
      once, and it ends within 24 hours of that comment. No script writes either
      one. The copy of live and live are two hosts, so each needs
      its own comment and file; the one for the copy is recorded before the agent
@@ -905,10 +932,12 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - **What runs:** every line of the [release UAT checklist](internal-uat.md),
      plus this release's own UAT steps. The script's result file
      (`_logs/live-run/<tag>/result.json`, and `lines.md` to read) has every line
-     for each of its roles, `PART` where it saw only a part of the line. A line it has no step for, or that live has no
-     sign-in or workspace for, and the lines marked "On the copy only", read
-     `NOT RUN` there, never a pass. Leave them so, and record where each last
-     passed, normally the agent UAT on the copy (8.2) of this same release.
+     for each of its roles and widths, `PART` where it saw only a part of the
+     line. A line it has no step for, or that live has no sign-in or workspace
+     for, and the lines marked "On the copy only", read `NOT RUN` there, never a
+     pass. Leave `PART` and `NOT RUN` so. Neither fails the run: record beside each
+     where the line, or the rest of it, last passed, normally the agent UAT (8.2)
+     of this same release.
      **Never do a line by hand on live:** no guard is there, and the run has
      already deleted its items. To have one run on live, give it a step, in this
      release's steps file or in the script itself.

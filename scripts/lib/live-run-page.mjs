@@ -28,6 +28,7 @@ export class AppPage extends QuoteFlow {
     this.window = window;
     this.errors = [];
     this.notices = [];
+    this.waitedOut = [];
     this.limited = false;
     page.on("pageerror", (error) => this.errors.push(`page error ${error.name}`));
     page.on("response", (response) => {
@@ -69,6 +70,8 @@ export class AppPage extends QuoteFlow {
 
   async home() {
     const { page } = this;
+    // The way out below may not bring back a box that is open now.
+    await this.noteBox();
     await page.goto(this.window.baseUrl + "/", { waitUntil: "domcontentloaded" });
     await page.locator("#newQuoteButton").waitFor({ state: "attached" });
     await page.waitForFunction(() => !state.isBooting && !appIsBusy(), null, { timeout: 120000 });
@@ -92,12 +95,30 @@ export class AppPage extends QuoteFlow {
     const { page } = this;
     await page.waitForFunction(() => !appIsBusy() || document.querySelector("#excelGeneratingModal.is-ready"));
     if (await page.locator("#excelGeneratingModal.is-ready").isVisible()) {
-      this.notices.push(await this.text("#excelGeneratingTitle"));
+      await this.noteBox();
       const reopen = page.locator("#reopenQuoteButton");
       await (await reopen.isVisible() ? reopen : page.locator("#excelGeneratingCloseButton")).click();
       await page.locator("#excelGeneratingModal").waitFor({ state: "hidden" });
     }
     await this.idle();
+  }
+
+  // Writes down a box of the app that is open, but the one that only says a file is ready. limited: it says that the server
+  // had too many requests, which the run itself can cause.
+  async noteBox() {
+    if (!(await this.page.locator("#excelGeneratingModal.is-ready").isVisible())) return;
+    const title = await this.text("#excelGeneratingTitle");
+    if (/^(Excel|PDF) ready$/.test(title)) return;
+    this.notices.push({ title, limited: /there were too many requests\./.test(await this.text("#excelGeneratingMessage")) });
+  }
+
+  // After the wait for the request limit, before a step is tried again: the box of a save that the limit refused in the
+  // first try is closed and written down on its own. from: how many boxes there were before that try. Any other box stays.
+  async closeWaitedOut(from) {
+    await this.closeNotice();
+    const first = this.notices.splice(from);
+    this.waitedOut.push(...first.filter(({ limited }) => limited));
+    this.notices.push(...first.filter(({ limited }) => !limited));
   }
 
   card(id) { return this.page.locator(`#dashboardSessionsList [data-quote-session-id="${id}"]`); }

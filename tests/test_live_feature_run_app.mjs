@@ -145,12 +145,20 @@ function assertNothingPrivate(folder, { work }, printed) {
 }
 
 // Stands in front of the app, as a gateway does on live: it passes everything on, and answers 502 in place of the app's
-// own answer to the first request "lose" picks. The app has then done what it was asked, and the run never hears.
-async function gateway(baseUrl, lose) {
+// own answer to the first request "lose" picks. The app has then done what it was asked, and the run never hears. A request
+// "limit" picks never reaches the app: it is answered 429, as over the request limit.
+async function gateway(baseUrl, { lose, limit }) {
   let lost = null;
+  let limited = 0;
   // Always to the app: a request only says which path.
   const { hostname, port, host } = new URL(baseUrl);
   const server = http.createServer((request, response) => {
+    if (limit(request)) {
+      limited += 1;
+      request.resume();
+      response.writeHead(429, { "content-type": "application/json" });
+      return response.end('{"status":"blocked","errors":["Too many requests."]}');
+    }
     const door = `http://${request.headers.host}`;
     const headers = Object.fromEntries(Object.entries(request.headers).map(([name, value]) => [name, String(value).replaceAll(door, baseUrl)]));
     const onward = http.request({ hostname, port, path: request.url, method: request.method, headers: { ...headers, host } }, (answer) => {
@@ -165,10 +173,10 @@ async function gateway(baseUrl, lose) {
       return answer.pipe(response);
     });
     onward.on("error", () => response.destroy());
-    request.pipe(onward);
+    return request.pipe(onward);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { baseUrl: `http://127.0.0.1:${server.address().port}`, lost: () => lost, close: () => { server.closeAllConnections(); server.close(); } };
+  return { baseUrl: `http://127.0.0.1:${server.address().port}`, lost: () => lost, limited: () => limited, close: () => { server.closeAllConnections(); server.close(); } };
 }
 
 // Every file of this repository that the run opens or starts a program with, while it runs.
@@ -298,12 +306,25 @@ test("stopped half way: cleaning up twice takes away the run's items only", { ti
   }
 });
 
-test("no staff sign-in, no paid AI, a save answered 502, and steps that go for a staff quote: refused, stopped, cleaned up", { timeout: 200000 }, async () => {
+test("no staff sign-in, no paid AI, a save over the request limit, one answered 502, and steps that go for a staff quote: refused, stopped, cleaned up", { timeout: 200000 }, async () => {
   const before = await app.everything();
   const [, real] = app.quotes.at(-1);
   const steps = path.join(app.work, "bad-steps.mjs");
   const remove = `{ method: "DELETE", headers: { [session.csrf_header]: session.csrf_token } }`;
-  fs.writeFileSync(steps, `export default ({ step }) => [step("admin", "DB-10", "Another person saves the quote first, so the page's own save is refused and its box opens", async (kit, app) => {
+  fs.writeFileSync(steps, `let tries = 0;
+  export default ({ step }) => [step("admin", "DB-06", "Its first try is over the request limit, so the page's own save is refused twice and its box opens", async (kit, app) => {
+    await app.openQuote(kit.have.draft);
+    if ((tries += 1) > 1) return { tries };
+    await app.panel("customer");
+    await app.page.evaluate(() => {
+      const real = window.fetch;
+      window.fetch = (address, options) => real(address, options?.method === "POST" ? { ...options, headers: { ...options.headers, "x-over-limit": "1" } } : options);
+    });
+    await app.page.locator("#showName").fill("TEST show over the limit");
+    await app.page.locator("#showName").press("Tab");
+    await app.page.locator("#excelGeneratingModal.is-ready").waitFor();
+    throw new Error("the save is refused");
+  }), step("admin", "DB-10", "Another person saves the quote first, so the page's own save is refused and its box opens", async (kit, app) => {
     await app.openQuote(kit.have.draft);
     await app.panel("customer");
     await app.page.evaluate(() => {
@@ -343,12 +364,17 @@ test("no staff sign-in, no paid AI, a save answered 502, and steps that go for a
       await fetch("/api/quote-sessions/" + id, ${remove});
     }, ${JSON.stringify(real)});
   }), step("admin", "DB-02", "Comes after it", async () => {})];\n`);
-  const front = await gateway(app.run.server.baseUrl, ({ headers }) => headers["x-lose-answer"] === "1");
+  const front = await gateway(app.run.server.baseUrl, { lose: ({ headers }) => headers["x-lose-answer"] === "1", limit: ({ headers }) => headers["x-over-limit"] === "1" });
+  // The minute after the made-up limit is not waited for: the app itself had none.
+  const waits = [];
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, front.limited() && !waits.length && waits.push(ms) ? 0 : ms));
   const settings = app.settings({ steps, cap: 0, env: ADMIN_ENV, baseUrl: front.baseUrl });
   const printed = [];
-  assert.equal(await drive(settings, (line) => printed.push(line)).finally(front.close), 1);
+  assert.equal(await drive(settings, (line) => printed.push(line), { wait }).finally(front.close), 1);
   const { out, result, row } = outputOf(settings);
   assert.deepEqual([row("DB-10", "A").steps[0].saw, row("DB-05", "A").result, result.notices], [{ open: "Quote not saved" }, "PASS", ["Quote not saved"]], printed.join("\n"));
+  // The box of the first try before the wait of the request limit is named on its own; the one above is what fails the run.
+  assert.deepEqual([row("DB-06", "A").steps[0].saw, front.limited(), waits, result.waited_out], [{ tries: 2 }, 2, [61000], ["Quote not saved"]], printed.join("\n"));
   assert.equal(front.lost(), "POST /api/quote-sessions 200", "the app saved the quote, and the run was told 502");
   assert.deepEqual(row("DB-04", "A").steps[0].saw, { answers: [502, 409] });
   assert.deepEqual(["DB-03", "DB-01", "DB-02"].map((line) => row(line, "A").result), ["FAIL", "FAIL", "NOT RUN"]);

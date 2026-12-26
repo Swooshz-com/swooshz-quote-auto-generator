@@ -189,6 +189,7 @@ class StepRunner {
     const started = Date.now();
     for (let attempt = 1; ; attempt += 1) {
       app.limited = false;
+      const boxes = app.notices.length;
       try {
         const saw = await item.run(kit, app);
         const seconds = Math.round((Date.now() - started) / 1000);
@@ -201,6 +202,7 @@ class StepRunner {
         }
         if (app.limited && attempt === 1 && !this.#stopped) {
           await live.wait(RATE_LIMIT_MS);
+          await app.closeWaitedOut(boxes).catch(() => {});
           continue;
         }
         const reason = live.say(this.#stopped ?? error);
@@ -236,7 +238,8 @@ async function start({ guard, chromium, ...rest }) {
 }
 
 // What a run must have done to count as a pass. A line that was not run, or run only in part, is told, and is no failure.
-// A box the run had to close, such as "Quote not saved", is one: the step after it went on, but the app lost a save.
+// A box of the app such as "Quote not saved" is one: the steps after it went on, but the app lost a save. Only the box of a
+// first try that the request limit refused is none: that step waited a minute and was done again (waited_out).
 export const isPass = ({ stopped, errors, notices, clean_up: cleanUp, counts }) => !stopped && !errors?.length && !notices?.length && cleanUp?.ok === true && counts.fail === 0;
 
 const seatsOf = (logins) => Object.fromEntries(Object.entries(logins).map(([seat, { email }]) => [seat, { email }]));
@@ -284,8 +287,11 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
     items.saveBefore(before.ids, before.defaultTemplate);
     guard.start();
     await steps.all([...SIGNED_IN_STEPS, ...CORE_STEPS, ...extra.steps, ...DELETE_STEPS]);
+    for (const app of live.pages) if (!app.page.isClosed()) await app.noteBox();
+    const titles = (boxes) => [...new Set(boxes.map(({ title }) => title))];
     result.errors = live.pages.flatMap((app) => app.errors);
-    result.notices = [...new Set(live.pages.flatMap((app) => app.notices))];
+    result.notices = titles(live.pages.flatMap((app) => app.notices));
+    result.waited_out = titles(live.pages.flatMap((app) => app.waitedOut));
     result.stopped = guard.stopReason && live.say(guard.stopReason);
     result.clean_up = await live.takeAway();
     for (const [seat, app] of Object.entries(kit.seats)) {
@@ -312,7 +318,8 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
     finished_at: new Date().toISOString(),
   });
   const passed = isPass(result);
-  if (result.notices?.length) print(`The app had these boxes open, and they were closed to go on: ${result.notices.join(", ")}.`);
+  if (result.notices?.length) print(`The app had these boxes open, so a save was lost: ${result.notices.join(", ")}.`);
+  if (result.waited_out?.length) print(`Closed after the wait for the request limit, and the step done again: ${result.waited_out.join(", ")}.`);
   await fs.writeFile(path.join(out, "result.json"), JSON.stringify({ result: passed ? "pass" : "fail", ...result, lines }, null, 2) + "\n");
   await fs.writeFile(path.join(out, "lines.md"), Checklist.table(lines));
   print(`${passed ? "PASS" : "FAIL"}: ${result.counts.pass} lines pass, ${result.counts.part} only in part, ${result.counts.fail} fail, ${result.counts.not_run} not run. See ${path.relative(process.cwd(), path.join(out, "lines.md"))}`);

@@ -116,7 +116,7 @@ async function mustAddUp(app) {
 // A file made for the customer holds the words that look like formulas as words, and nothing internal.
 function mustBeForCustomers(words, file, texts = []) {
   const remarks = PRICES.map((row) => row[5]).filter((remark) => remark.includes(" "));
-  must(!OTHER_UNITS.test(words) && !/markup|internal cost|supplier/i.test(words) && !remarks.some((remark) => words.includes(remark)), `the ${file} shows something a customer must not see`);
+  must(!OTHER_UNITS.test(words) && !/markup|\bcost\b|supplier/i.test(words) && !remarks.some((remark) => words.includes(remark)), `the ${file} shows something a customer must not see`);
   const missing = texts.filter((text) => !squash(words).includes(squash(text)));
   must(!missing.length, `the ${file} does not show what was typed as it was typed`, missing.length);
 }
@@ -133,16 +133,22 @@ async function startQuote(kit, app, number, priceList) {
   must((await page.locator("#fileList [data-remove-image]").count()) === files.length, "not every file is listed with a remove button");
   must(/ added\./.test(await app.text("#imageUploadStatus")), "the page does not say that the files were added");
   await app.next("customer");
+  const { pricing_references: saved } = await (await kit.admin.page.request.get(`${app.window.baseUrl}/api/settings/pricing-references`)).json();
+  const listed = await page.locator("#profileSelect option:not([value=''])").allTextContents();
+  must(listed.sort().join("\n") === saved.map(({ label }) => label).sort().join("\n"), "Customer does not list the workspace's price lists", [listed.length, saved.length]);
   const list = priceList ? page.locator("#profileSelect option").filter({ hasText: priceList }) : page.locator("#profileSelect option:not([disabled]):not([value=''])").first();
   const value = await list.getAttribute("value");
   await page.locator("#profileSelect").selectOption(value);
   must((await app.text("#selectedPricingReferenceSummary")) === "Selected. Continue to apply this pricing reference.", "the page does not say that the price list is selected");
   must((await app.text("[data-reference-basis-currency]")) === "SGD" && /\S/.test(await app.text("[data-reference-basis-tax]")), "Reference basis does not show the price list's currency and tax");
-  await app.fill({ ...CUSTOMER, "#projectNumberEditor": number, "#quoteDate": new Date().toISOString().slice(0, 10) });
+  const typed = { ...CUSTOMER, "#projectNumberEditor": number, "#quoteDate": new Date().toISOString().slice(0, 10) };
+  await app.fill(typed);
   await app.next("quote_company");
   must(await page.evaluate((picked) => pricingReferenceSelectValue(currentPricingReference()) === picked, value), "the quote does not use the picked price list");
   const id = await app.quoteId();
-  must(JSON.stringify((await app.server(id)).draft_state).includes(number), "the Customer step is not saved on the server");
+  const draft = JSON.stringify((await app.server(id)).draft_state);
+  const unsaved = Object.entries(typed).filter(([, value]) => !draft.includes(value)).map(([box]) => box);
+  must(!unsaved.length, "the Customer step is not saved on the server", unsaved);
   return id;
 }
 
@@ -153,10 +159,10 @@ export const SIGNED_OUT_STEPS = [
     must(/Sign in required.*Sign in to open the quote generator\./.test(await app.toSignInForm()), "the app's address does not say that a sign-in is needed");
     const text = await app.text("body");
     must(/Staff sign in.*Enter your approved staff email and the password for your role\./.test(text), "the app does not ask to sign in");
-    must(await page.getByLabel("Email", { exact: true }).isVisible() && await page.getByLabel("Password", { exact: true }).isVisible(), "the form has no Email and Password");
+    must(await page.getByLabel("Email", { exact: true }).isVisible() && await page.getByLabel("Password", { exact: true }).isVisible() && await page.getByRole("button", { name: "Sign in", exact: true }).isVisible(), "the form has no Email, Password and Sign in");
     must(text.includes("Terms") && text.includes("Privacy Notice"), "the form has no Terms or Privacy Notice");
     must(!/\S+@\S+\.\S+/.test(text), "the form names an email");
-    return { form: "Staff sign in, Email, Password, Terms, Privacy Notice; no email named" };
+    return { form: "Staff sign in, Email, Password, Sign in, Terms, Privacy Notice; no email named" };
   }),
   step("each", "SI-02", "A wrong password, then an email that is not allowed: the same answer", async (kit, app) => {
     const { page } = app;
@@ -181,11 +187,12 @@ export const SIGNED_OUT_STEPS = [
 export const SIGNED_IN_STEPS = [
   step("each", "SI-03", "Signed in: the Dashboard, who is signed in, and Logout", async (kit, app) => {
     const { email, role } = app.window.seat;
-    await app.home();
-    const shown = await app.text("#topbarAuthState");
-    must(shown.toLowerCase().includes(email.toLowerCase()) && shown.includes(role === "admin" ? "(Admin)" : "(Operator)"), "the top bar does not name the sign-in and its role");
+    // As the sign-in left the page: nothing is pressed before.
+    await app.page.waitForFunction(() => document.querySelector("#quoteDashboardPanel.is-active") && !appIsBusy());
+    const shown = await app.text("#topbarAuthText");
+    must(shown.toLowerCase() === `signed in as ${email} (${role === "admin" ? "admin" : "operator"})`.toLowerCase(), "the top bar does not name the sign-in and its role");
     must(await app.page.locator("#topbarLogoutLink").isVisible(), "there is no Logout");
-    return { top_bar: role === "admin" ? "the email (Admin), Logout" : "the email (Operator), Logout" };
+    return { opens: "Dashboard", top_bar: role === "admin" ? "the email (Admin), Logout" : "the email (Operator), Logout" };
   }),
 ];
 
@@ -219,7 +226,8 @@ const onQuoteCompany = (seat) => [
     await page.locator("#confirmProfileOverwriteButton").click();
     await app.profileSaved();
     must((await app.profileOption(name).count()) === 1, "the profile is not listed once");
-    must((await (await page.request.get(`${app.window.baseUrl}/api/profiles`)).text()).includes("TEST other signatory"), "Overwrite did not replace the profile");
+    const { company_profiles: saved } = await (await page.request.get(`${app.window.baseUrl}/api/settings/profiles`)).json();
+    must(JSON.stringify(saved.filter(({ label }) => label === name)).includes("TEST other signatory"), "Overwrite did not replace the profile");
     kit.have.profile = name;
     return { listed: 1, no_name: "refused", same_name: "asked, Cancel, then replaced" };
   }),
@@ -243,7 +251,7 @@ const onQuoteCompany = (seat) => [
     must((await app.profileOption(`${name} import`).count()) === 0, "the deleted profile is still listed");
     must((await app.profileOption(name).count()) === 1, "another profile went with it");
     return { exported_bytes: exported.buffer.length, wrong_file: "refused" };
-  }, { skips: "the same name on import, a profile template, the keyboard" }),
+  }, { skips: "the same name on import, a profile template, the keyboard, the words of the question and after Delete, the quote's fields after Delete" }),
 ];
 
 const onQuantities = (seat) => [
@@ -269,7 +277,12 @@ const onListPrices = (seat) => [
     if (!priced.length) throw new NotRun("no row of the quote is priced from the run's price list");
     const wrong = priced.filter(([row, [, , , cost, markup]]) => Math.abs(row.shown - cost * markup * (kit.have.rate ?? 1)) > 0.005);
     must(!wrong.length, "a price is not the price list's", wrong.map(([row]) => [row.listed, row.shown]));
-    return { rows_from_the_list: priced.length, rate: kit.have.rate ?? 1 };
+    // The Reference price column, in the price list's currency. The app shows one only where a line has the list's own words.
+    const cells = await app.page.locator('#pricingMatchesBody td[data-output-label^="Reference price"] .output-cell-text').allInnerTexts();
+    const shown = (await app.rows()).map((row, at) => [PRICES.find(([, name]) => name === row.listed), cells[at]]).filter(([, cell]) => cell !== "Unavailable");
+    must(shown.every(([price, cell]) => price && Math.abs(amount(cell) - price[3] * price[4]) < 0.005), "a reference price is not the price list's", shown.map(([price, cell]) => [price?.[1], cell]));
+    must(shown.length || !kit.have.rate, "no row shows a reference price");
+    return { rows_from_the_list: priced.length, reference_prices: shown.length, rate: kit.have.rate ?? 1 };
   }),
 ];
 
@@ -283,6 +296,8 @@ const onOutput = (seat) => [
     must(heads.map((head) => head.replace(/ [A-Z]{3}( per [A-Z]{3})?$/, "")).join() === "Section,Description,Quantity,Unit,Reference price,FX,Quoted unit price,Amount,Actions", "the table has other columns", heads);
     const was = await sort.inputValue();
     const start = await rows();
+    const ids = async () => (await app.rows()).map((row) => row.id).join();
+    const [first, seen] = [was === "pricing_reference" ? await ids() : null, []];
     const modes = await sort.locator("option").evaluateAll((items) => items.map((item) => item.value));
     must((await sort.locator("option").allTextContents()).join() === "Pricing Reference,Category A-Z,Name A-Z,Category + Name", "the sorts have other names");
     // What each sort puts in order, read from the table: 0 is the section, 1 the description.
@@ -291,11 +306,14 @@ const onOutput = (seat) => [
       await sort.selectOption(mode);
       await app.idle();
       must((await rows()) === start, "a sort changed more than the order", mode);
+      seen.push(await ids());
       const shown = (await app.output()).rows.map((row) => row.map((words) => words.toLowerCase()));
       const inOrder = (a, b) => { for (const at of order[mode] ?? []) if (a[at] !== b[at]) return a[at].localeCompare(b[at]) < 0; return true; };
       must(shown.every((row, at) => !at || inOrder(shown[at - 1], row)), "a sort does not put the rows in its order", mode);
     }
-    return { columns: heads.length, sorts: modes.length, rows: JSON.parse(start).length };
+    must(first === null || seen.at(-1) === first, "Pricing Reference does not bring its order back");
+    must(new Set(seen).size > 1, "no sort moves a row");
+    return { columns: heads.length, sorts: modes.length, orders: new Set(seen).size, rows: JSON.parse(start).length };
   }),
   step(seat, "OUT-03 OUT-04", "Price a row: Escape, then Included, then Enter", async (kit, app) => {
     kit.need("output", "the run's quote at Output");
@@ -310,6 +328,7 @@ const onOutput = (seat) => [
     await app.page.locator('[data-output-included-action="true"]').first().click();
     await app.idle();
     must((await now()).mode === "Included", "Included did not take");
+    must((await app.output()).rows[at][3].startsWith("Included"), "the row does not read Included");
     const subtotals = [await mustAddUp(app)];
     await app.price(at, "12.5");
     const after = await now();
@@ -327,6 +346,7 @@ const onOutput = (seat) => [
       return changed;
     };
     must((await change(after.id, "quantity")).shown === 12.5, "a new quantity lost the price");
+    must(amount((await app.output()).rows[(await app.rows()).findIndex((other) => other.id === after.id)][4]) === 37.5, "the amount does not follow the quantity");
     for (const field of ["section", "description", "unit"]) must((await change(after.id, field)).shown === null, `the price is still there after a new ${field}`);
     await app.price((await app.rows()).findIndex((other) => other.id === after.id), "12.5");
     const included = "standard-waste-disposal";
@@ -344,15 +364,20 @@ const onOutput = (seat) => [
     const ids = async () => (await app.rows()).map((row) => row.id).join();
     const before = await app.rows();
     const start = before.length;
-    if (start < 2) throw new NotRun("there is only one row");
-    for (const [answer, left] of [["#cancelOutputDeleteButton", start], ["#confirmOutputDeleteButton", start - 1]]) {
-      await page.locator("[data-output-delete-row]").last().click();
+    // One with an amount, so that the subtotal must change.
+    const at = before.findLastIndex((row) => row.mode !== "Included" && row.shown > 0);
+    if (start < 2 || at < 0) throw new NotRun("there is no second row, or none with a price");
+    const [{ shown, quantity }, was] = [before[at], await mustAddUp(app)];
+    for (const [answer, kept] of [["#cancelOutputDeleteButton", before], ["#confirmOutputDeleteButton", before.toSpliced(at, 1)]]) {
+      await page.locator(`tr[data-output-row="${at}"] [data-output-delete-row]`).click();
       must((await app.text("#outputDeleteTitle")) === "Delete output row?", "Del does not ask first");
       await page.locator(answer).click();
       await app.idle();
-      must((await ids()) === before.slice(0, left).map((row) => row.id).join(), "the wrong rows are left", left);
+      must((await ids()) === kept.map((row) => row.id).join(), "the wrong rows are left", kept.length);
     }
-    return { rows: [start, start - 1], subtotal: await mustAddUp(app) };
+    const subtotal = await mustAddUp(app);
+    must(Math.abs(was - subtotal - shown * quantity) < 0.011, "the subtotal does not follow the deleted row", { was, subtotal });
+    return { rows: [start, start - 1], subtotal: [was, subtotal] };
   }),
 ];
 
@@ -376,13 +401,16 @@ const onFiles = (seat, which, texts = []) => [
     must([subtotal, total].every((shown) => values.some((value) => Math.abs(value - shown) < 0.006)), "the Excel's totals are not formulas that give the app's totals", { app: [subtotal, total], excel: values });
     // Its formulas are sums of cells and a rate times a cell: no typed words among them.
     must(formulas.every(({ formula }) => /^=?(SUM\([A-Z\d:,]+\)|ROUND\([A-Z]+\d+\*[\d.]+,2\))$/.test(squash(formula))), "typed words became a formula", formulas.length);
-    if (kit.have.tagged && kit.have.label) must(squash(words).includes(kit.have.label), "the Excel does not use the price list's template");
+    if (kit.have.tagged && kit.have.label) {
+      must(squash(words).includes(kit.have.label), "the Excel does not use the price list's template");
+      kit.have.labelled = true;
+    }
     mustBeForCustomers(words, "Excel", texts);
     must(!OTHER_UNITS.test(await app.text("#outputSidePanel")), "Output does not say sqm for square metres");
     must((await app.server(id)).exports?.xlsx?.stale === false, "the Excel is not stored with the quote");
     kit.have.excel ??= id;
     return { rows: rows.length, prices_typed: typed, priced_later: later, bytes: bytes.length, seconds, formulas: formulas.length, ...(texts.length ? { formula_words_as_text: texts.length } : {}) };
-  }, { skips: { ...(texts.length ? { "RU-02": "the app's pages other than Output", "RU-04": "a line's text through Re" } : {}), "XP-03": "how the sheet looks (logo, bold, centred, terms, signature)" } }),
+  }, { skips: { ...(texts.length ? { "RU-02": "the app's pages other than Output", "RU-04": "a line's text through Re" } : {}), "XP-03": "how the sheet looks (logo, bold, centred, how amounts are written), the order of its parts, the word Included, an X'd row" } }),
   step(seat, texts.length ? "XP-02 XP-06 RU-02 RU-03 RU-04" : "XP-02 XP-06", "View the PDF in a new tab: every row, the expected fonts", async (kit, app) => {
     kit.need("excel", "the run's quote with its Excel");
     const { page } = app;
@@ -405,10 +433,11 @@ const onFiles = (seat, which, texts = []) => [
     const seconds = Math.round((Date.now() - started) / 1000);
     const words = (await app.readFile("pdf", bytes)).lines.join(" ");
     const printed = squash(words);
-    const { rows, total } = await onScreen(app);
+    const { rows, subtotal, total } = await onScreen(app);
     const missing = rows.filter((row) => !printed.includes(squash(row.description).slice(0, 18)));
     must(!missing.length, "a row is missing from the PDF", { rows: rows.length, missing: missing.length });
-    must(printed.includes(total.toLocaleString("en-US", { minimumFractionDigits: 2 })), "the PDF does not show the app's total");
+    must([subtotal, total].every((shown) => printed.includes(shown.toLocaleString("en-US", { minimumFractionDigits: 2 }))), "the PDF does not show the app's totals");
+    if (kit.have.tagged && kit.have.label) must(printed.includes(kit.have.label), "the PDF does not use the price list's template");
     mustBeForCustomers(words, "PDF", texts);
     return { pages, bytes: bytes.length, seconds, rows: rows.length };
   }, { skips: { ...(texts.length ? { "RU-04": "a line's text through Re" } : {}), "XP-06": "a blank page, the signature's place" } }),
@@ -417,11 +446,14 @@ const onFiles = (seat, which, texts = []) => [
 const onFinishedQuote = (seat) => [
   step(seat, "RO-02", "Reopen the quote: at Output, with the same rows", async (kit, app) => {
     const id = kit.need("output", "the run's quote at Output");
-    const before = await app.rows();
+    const before = await onScreen(app);
     await app.openQuote(id);
     must((await app.page.evaluate(() => state.activeSidePanel)) === "output", "the quote does not open at Output");
-    mustBeSameRows(before, await app.rows(), "the rows changed");
-    return { opens_at: "Output", rows: before.length };
+    const after = await onScreen(app);
+    mustBeSameRows(before.rows, after.rows, "the rows changed");
+    must(after.subtotal === before.subtotal && after.total === before.total, "the totals changed");
+    must(await app.page.locator("#sideDownloadButton").evaluate((button) => !button.disabled && button.getAttribute("aria-disabled") !== "true"), "Download Excel is off");
+    return { opens_at: "Output", rows: before.rows.length, total: after.total };
   }, { skips: "a quote left at Customer" }),
   step(seat, "RO-03", "The same quote in another browser", async (kit, app) => {
     const id = kit.need("output", "the run's quote at Output");
@@ -456,7 +488,7 @@ const onFinishedQuote = (seat) => [
     await app.closeReady();
     must((await app.server(id)).exports.xlsx.exists, "the first quote lost its Excel");
     return { copies: kit.have.copies.length, rows: rows.length };
-  }, { skips: "a copy of a quote left at Quote Basis or re-analysed, a line X'd and ticked back before the copy" }),
+  }, { skips: "a copy of a quote left at Quote Basis or re-analysed, a line X'd and ticked back before the copy, the notes that a copy shows, a line left to price later in a copy" }),
   step(seat, "DB-09", "The Dashboard's file links: current, stale and none", async (kit, app) => {
     const id = kit.need("excel", "the run's quote with its Excel");
     const [stale, none] = kit.need("copies", "two copies of the run's quote");
@@ -474,7 +506,7 @@ const onFinishedQuote = (seat) => [
     const { size } = await fs.stat(await (await coming).path());
     must(size === (await app.server(id)).exports.xlsx.size_bytes, "the link gives another file");
     return { ...seen, bytes: size };
-  }, { skips: "a stale file that is still kept" }),
+  }, { skips: "a stale file that is still kept, the PDF's link" }),
 ];
 
 // A quote in another currency than its price list's, with its company typed in, not loaded, and a Quote Basis made up with no
@@ -506,7 +538,7 @@ const onMadeUpBasis = (seat, meanwhile = []) => [
     Object.assign(kit.have, { typed: id, rate: RATE });
     kit.have.quote ??= id;
     return { said };
-  }, { skips: `${seat === "staff" ? "after a Re-Analyse, " : ""}the jump to the first line on each press, a page opened before an update` }),
+  }, { skips: `${seat === "staff" ? "after a Re-Analyse, " : ""}the jump to the first line on each press, the reason after its X, the popup's close once nothing is left, a page opened before an update` }),
   step(seat, "QB-06 RO-02", "A line that says Note is given 2 nos and is a quote line; the quote opens again at Quote Basis with it", async (kit, app) => {
     const id = kit.need("typed", "the run's quote in another currency");
     const label = async () => app.quantityLabel(await app.lineOf("test-sized-note"));
@@ -567,7 +599,7 @@ const onMadeUpBasis = (seat, meanwhile = []) => [
       must(!on && says === "Price every row first.", "a row with no price does not hold the files", { button, on, says });
     }
     const message = await app.text("#pricingReviewMessages");
-    must(/Row \d+/.test(message), "the review messages do not name the row with no price");
+    must(message.includes(`Row ${(await app.rows()).findIndex((row) => row.id === "test-wall") + 1}:`), "the review messages do not name the row with no price");
     await app.typeCell("test-wall", "unit_price_override", "41.5");
     return { list_price: listed, refused: ["abc", "-5"], files: "Price every row first." };
   }),
@@ -623,7 +655,7 @@ export const CORE_STEPS = [
     kit.have.priceList = name;
     await app.closeSettings();
     return { rows: PRICES.length };
-  }, { usd: AI_DRAFT_RESERVE_USD + AI_PRICING_ENRICHMENT_USD, skips: { "PR-03": "an .xlsx and a .md file, a file with rows to fix", "PR-04": "a custom currency, the same name again" } }),
+  }, { usd: AI_DRAFT_RESERVE_USD + AI_PRICING_ENRICHMENT_USD, skips: { "PR-03": "an .xlsx and a .md file, a file with rows to fix", "PR-04": "a custom currency, the same name again, why Save Reference is off" } }),
   step("admin", "QT-02", "Copy the Standard template; a name is needed", async (kit, app) => {
     const { page } = app;
     const name = kit.named("template");
@@ -640,7 +672,7 @@ export const CORE_STEPS = [
     kit.have.template = name;
     await app.closeSettings();
     return { template: "listed", no_name: "refused" };
-  }, { skips: "61 characters, another template's name" }),
+  }, { skips: "61 characters, another template's name, the words after Save" }),
   step("admin", "QT-07", "Change a label of the template to =1+1", async (kit, app) => {
     const { page } = app;
     const name = kit.need("template", "the run's template");
@@ -670,7 +702,7 @@ export const CORE_STEPS = [
     kit.have.tagged = true;
     await app.closeSettings();
     return { says: "now use the run's template" };
-  }, { skips: "the keyboard, a built-in price list" }),
+  }, { skips: "the keyboard, a built-in price list, the names in the list, the box once the template is deleted" }),
   step("admin", "UP-02 CU-01 CU-07", "A new quote: four kinds of file, a price list, the Customer step saved", async (kit, app) => {
     kit.have.draft = await startQuote(kit, app, `T-${kit.tag}`, kit.have.priceList);
     return { quote: kit.have.draft, own_price_list: Boolean(kit.have.priceList) };
@@ -729,21 +761,27 @@ export const CORE_STEPS = [
     const seen = await app.analyse();
     kit.have.quote = kit.have.draft;
     return seen;
-  }, { usd: AI_DRAFT_RESERVE_USD, skips: "Known details with a stated size" }),
+  }, { usd: AI_DRAFT_RESERVE_USD, skips: "Known details with a stated size, that no AI spend shows" }),
   step("admin", "QB-09", "Confirm with an undecided line is refused", async (kit, app) => {
     kit.need("quote", "the run's analysed quote");
     if (!(await app.findLine("undecided"))) throw new NotRun("the analysis left no line to decide");
     return { said: await app.confirmRefused() };
   }),
-  step("admin", "QB-02", "Tick a line, X it, tick it again", async (kit, app) => {
+  step("admin", "QB-02", "Tick a line, X another, tick that one", async (kit, app) => {
     kit.need("quote", "the run's analysed quote");
-    const line = (await app.findLine("undecided")) ?? (await app.findLine("ticked"));
-    const ms = [await app.decide(line, true), await app.decide(line, false)];
-    must((await app.lineNow(line)).tag === "Exclude", "the X did not take");
-    ms.push(await app.decide(line, true));
+    const mustBeTicked = async (line, message) => {
+      const now = decisionOf(await app.lineNow(line));
+      must(["Include", "Custom"].includes(now.tag) && !now.undecided, message, now);
+    };
+    const first = (await app.findLine("undecided")) ?? (await app.findLine("ticked"));
+    const ms = [await app.decide(first, true)];
+    await mustBeTicked(first, "the tick did not take");
+    const other = (await app.findLine("undecided")) ?? first;
+    ms.push(await app.decide(other, false));
+    must((await app.lineNow(other)).tag === "Exclude", "the X did not take");
+    ms.push(await app.decide(other, true));
+    await mustBeTicked(other, "the tick did not come back");
     await app.idle();
-    const now = decisionOf(await app.lineNow(line));
-    must(["Include", "Custom"].includes(now.tag) && !now.undecided, "the tick did not come back", now);
     return { ms };
   }),
   ...onQuantities("admin"),
@@ -759,6 +797,10 @@ export const CORE_STEPS = [
   ...onListPrices("admin"),
   ...onOutput("admin"),
   ...onFiles("admin", "output"),
+  step("admin", "QT-07", "The template's =1+1 is on the quote's Excel, as text", async (kit) => {
+    kit.need("labelled", "an Excel with the run's template");
+    return { label: "=1+1 as text" };
+  }),
   ...onFinishedQuote("admin"),
   step("admin", "AN-05 QB-09", "Re-Analyse a quote that has an Excel: every line is undecided again, and Confirm is refused", async (kit, app) => {
     const id = kit.need("excel", "the run's quote with its Excel");
@@ -777,7 +819,7 @@ export const CORE_STEPS = [
     must(seen.undecided > 0 && !kept, "a line kept its old decision", { ...seen, ...(kept ? { line: decisionOf(await app.lineNow(kept)) } : {}) });
     await app.confirmRefused();
     return seen;
-  }, { usd: AI_DRAFT_RESERVE_USD, skips: { "AN-05": "an analysis that fails" } }),
+  }, { usd: AI_DRAFT_RESERVE_USD, skips: { "AN-05": "an analysis that fails, whether a line is doubled" } }),
   step("admin", "AN-05", "After that Re-Analyse, Confirm keeps the price typed on a standard service row", async (kit, app) => {
     const before = kit.need("service", "a price typed on a service row before the Re-Analyse");
     await app.panel("basis");
@@ -794,8 +836,9 @@ export const CORE_STEPS = [
     await app.home();
     await app.card(kit.as("staff").need("typed", "the run's staff quote")).click();
     must(/Created by \S/.test(await app.text("#dashboardSelectedSessionPanel")), "the Dashboard does not say who made the quote");
+    must((await app.card(kit.need("typed", "the admin's second quote")).count()) === 1, "an admin does not see their own quote");
     await openViewOnly(app);
-    must((await app.text("body")).includes("View only: this quote was made by another staff member."), "the quote does not say that it is view only");
+    must((await app.text("body")).includes("View only: this quote was made by another staff member. You can read every step and download its files, but not change it."), "the quote does not say that it is view only");
     const on = await app.controlsOn(["images", "customer", "quote_company", "basis"]);
     must(on === 0, "a view-only quote can be changed", on);
     must((await app.page.locator("#sideNextButton").getAttribute("aria-disabled")) === "true", "Next is not greyed");
@@ -814,7 +857,8 @@ export const CORE_STEPS = [
   ...onFinishedQuote("staff"),
   step("admin", "DB-15", "Staff's finished quote, for the admin: its Excel and PDF open, and a missing one says why not", async (kit, app) => {
     const { page } = app;
-    const [writes, theirs] = [kit.sent("POST /api/jobs"), kit.as("staff")];
+    const sent = () => ["POST /api/jobs", "POST /api/quote-sessions"].map((route) => kit.sent(route)).join();
+    const [writes, theirs] = [sent(), kit.as("staff")];
     const id = theirs.need("excel", "the run's staff quote with its Excel");
     await app.home();
     await app.card(id).click();
@@ -833,19 +877,24 @@ export const CORE_STEPS = [
     await app.panel("output");
     const missing = await Promise.all(["#sideDownloadButton", "#sideViewPdfButton"].map((button) => page.locator(button).getAttribute("title")));
     must(missing.every((words) => words === "Only an existing file can be opened in a view-only quote."), "a missing file does not say why", missing);
-    must(kit.sent("POST /api/jobs") === writes, "a file was made for a view-only quote");
-    return { steps_open: 5, controls_on: on, xlsx_bytes: size, pdf_bytes: pdf.size_bytes, missing: missing[0], files_made: 0 };
+    must(sent() === writes, "a view-only quote was saved, or a file was made for it");
+    return { steps_open: 5, controls_on: on, xlsx_bytes: size, pdf_bytes: pdf.size_bytes, missing: missing[0], files_made: 0, saves: 0 };
   }),
   step("staff", "DB-02", "The admin's quote and its file, for staff: not listed, refused by address", async (kit, app) => {
     const id = kit.as("admin").need("typed", "the admin's second quote");
     await app.home();
     must((await app.card(kit.need("typed", "the staff sign-in's own quote")).count()) === 1, "staff do not see their own quote");
     must((await app.card(id).count()) === 0, "staff see the admin's quote");
+    // Who made each quote is told to an admin only.
+    const { quote_sessions: all } = await (await kit.admin.page.request.get(`${app.window.baseUrl}/api/quote-sessions`)).json();
+    const maker = new Map(all.map((quote) => [quote.session_id, quote.created_by]));
+    const listed = await app.page.locator("#dashboardSessionsList [data-quote-session-id]").evaluateAll((cards) => cards.map((card) => card.dataset.quoteSessionId));
+    must(listed.every((quote) => maker.get(quote) === maker.get(kit.have.typed)), "staff see a quote that another person made");
     const { url } = (await kit.admin.server(id)).exports.xlsx;
     const answers = [];
     for (const address of [`/api/quote-sessions/${id}`, url]) answers.push((await app.page.request.get(new URL(address, app.window.baseUrl).href)).status());
     must(answers.every((status) => [403, 404].includes(status)), "staff can read the admin's quote or file", answers);
-    return { listed: 0, by_address: answers };
+    return { own_listed: listed.length, others_listed: 0, by_address: answers };
   }),
 ];
 
@@ -863,7 +912,7 @@ export const DELETE_STEPS = [
     await app.page.waitForFunction((gone) => !state.quoteSessionDeleteBusy && !state.quoteSessions.some((quote) => quote.session_id === gone), id);
     must(!(await app.server(id)), "the quote is still on the server");
     return { deleted: 1, after_cancel: "still there" };
-  }, { skips: "its files afterwards" })),
+  }, { skips: "the question's words, its files afterwards" })),
   ...bothSeats((seat) => step(seat, "DB-13", "Select two quotes and delete them together", async (kit, app) => {
     const [, second] = kit.need("copies", "two copies of the run's quote");
     if (!second) throw new NotRun("it needs a second copy of the run's quote, which this run could not make");
@@ -879,7 +928,7 @@ export const DELETE_STEPS = [
     await page.waitForFunction((gone) => !state.quoteSessionDeleteBusy && gone.every((id) => !state.quoteSessions.some((quote) => quote.session_id === id)), ids);
     for (const id of ids) must(!(await app.server(id)), "a quote is still on the server");
     return { deleted: ids.length };
-  }, { skips: "Select all visible, a quote deleted in another tab" })),
+  }, { skips: "Select all visible, the count's words, the x on a listed quote, a quote deleted in another tab" })),
   step("admin", "QT-08", "Delete the template: Cancel, then Delete", async (kit, app) => {
     const { page } = app;
     const name = kit.need("template", "the run's template");
@@ -895,7 +944,7 @@ export const DELETE_STEPS = [
     }
     await app.closeSettings();
     return { listed: 0 };
-  }, { skips: "the next quote's note" }),
+  }, { skips: "Edit and Make a copy in the menu, the question's words, the next quote's note" }),
   step("admin", "PR-09", "Delete the price list: Cancel, then Delete", async (kit, app) => {
     const { page } = app;
     const name = kit.need("priceList", "the run's price list");
@@ -910,7 +959,7 @@ export const DELETE_STEPS = [
     await option.waitFor({ state: "detached" });
     await app.closeSettings();
     return { listed: 0 };
-  }, { skips: "a built-in price list" }),
+  }, { skips: "the question's words, the Customer step, a built-in price list" }),
 ];
 
 // Last of all, after clean-up.

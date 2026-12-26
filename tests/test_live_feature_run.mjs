@@ -855,6 +855,7 @@ test("clean-up is not done while something of the run's may still be there", asy
 test("a run that left something, saw a page fault or a 5xx, was stopped or has a failed line is not a pass", () => {
   const good = { stopped: null, errors: [], clean_up: { ok: true }, counts: { pass: 1, fail: 0, not_run: 5 } };
   assert.equal(isPass(good), true);
+  assert.equal(isPass({ ...good, notices: [], waited_out: ["Quote not saved"] }), true, "the box of a first try before the wait of the request limit");
   for (const bad of [{ stopped: "x" }, { notices: ["Quote not saved"] }, { errors: ["the server answered 502"] }, { clean_up: { ok: false } }, { clean_up: undefined }, { counts: { ...good.counts, fail: 1 } }]) assert.equal(isPass({ ...good, ...bad }), false, JSON.stringify(bad));
 });
 

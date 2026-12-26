@@ -48,7 +48,8 @@ messages current by hand.
 - **Where:** on the copy of live, signed in as the runbook says, after Pass A
   passes (runbook step 8.1). Lines that need a fresh workspace or a second
   sign-in (staff role, another browser) may also run on a local synthetic
-  server; say which in the result. The second run is on live, after the
+  server, and lines that need nothing of live's data on the first test app
+  (runbook step 7), on the same candidate; say which in the result. The second run is on live, after the
   runbook's read-only check: the same lines, except those marked "On the copy
   only" and those live has no sign-in or workspace for (`NOT RUN`, with the
   reason).
@@ -61,6 +62,21 @@ messages current by hand.
   (step 8.6) says what is recorded.
   The run reads the tables below, so a line it has a step for cannot be
   renumbered or lose that role unnoticed.
+- **Not in the run, and who does them:**
+  - AN-04 the agent on a test app, with the owner's OK on its cost. AN-06 the
+    agent there, on a draft that asks a question. ER-04 the agent, on an analysis
+    that fails by itself. UP-10 the agent on the copy, on such an old quote.
+    Without such a draft, failure or quote the line is `NOT RUN`.
+  - AN-07, QB-14 and QB-15: the agent by hand on the local made-up server. Their
+    CI tests do not make them a `PASS`.
+  - XP-07, LF-03 and LF-04: the owner.
+- **What no step does yet, and why:** the lines of staff that need a paid
+  analysis (the staff sign-in may use no paid AI in the run); shared profiles
+  (the run may not touch what it did not make); an old Excel kept beside newer
+  prices, another currency at rate 1 and a typed price on Waste disposal (its
+  second quote has one rate and one priced service row, to keep the run short);
+  the 375 px width; SI-11 and SI-12, which use up the sign-in tries or end the
+  sign-in that the rest needs. Do these by hand on a test app.
 - **Order:** top to bottom. Earlier sections make the quotes, profiles and
   references that later sections use.
 - **Role:** `A` admin, `S` staff (the operator role), `B` both. A `B` line runs
@@ -115,7 +131,8 @@ Record one row per line, role and width in the run's evidence:
   the hand work is done no line is `PART`: it is `PASS`, `FAIL`, or `NOT RUN`
   naming what is left and the CI test that holds it, if one does. A CI test, the
   other role or an earlier version never makes a line `PASS`. Words that show
-  only while the app works, such as "Preparing Output", need no record.
+  only while the app works, such as "Preparing Output", need no record, nor does
+  a case that the line itself keeps to another setup ("local server").
 - **Result:** `PASS`, `PART`, `KNOWN, PLANNED` (see below), `FAIL` (what was seen
   instead, and how to repeat it), `NOT RUN` (why), or `N/A` (the control is
   not shown in this setup, and why).
@@ -171,7 +188,7 @@ mark; `Controls` names the ids or attributes of the controls the line uses.
 | SI-07 | Press Logout, then open the app's address again. | "Signed out": "Your session has ended. Sign in again to open the quote generator." with Sign in again. The app's address shows "Sign in required" until a new sign-in. | B | DM | | `#topbarLogoutLink`, `/logout`, `/signed-out` |
 | SI-12 | On a run quote, change a field and press Logout at once. Sign in and open the quote. Then `$` press Re-Analyse, and while it runs press Logout, then Cancel. Press Logout again, then Log out anyway. | The first Logout may show "Saving your quote" for a moment, then signs out; the changed field was saved. While the analysis runs, Logout asks "Log out and lose this work?" and says "The analysis is still running and its answer will be lost." Cancel stays signed in and the analysis goes on. Log out anyway shows "Signed out". | B | D | | `#topbarLogoutLink`, `#resetDraftConfirmModal` |
 | SI-08 | Sign in with the same login in a second browser window and log out there. In the first window, change a field on a run quote, then go to the Dashboard and press Delete session on another run quote. | The first window goes to the sign-in form. (It says "Your session has ended. Sign in again to continue." when a session ended by itself, not after a Logout in the same browser.) After signing in, the Dashboard opens, both quotes are still there and the changed field was saved. | B | D | | `/login` |
-| SI-09 | Press the bell in the top bar (What's new). Press an older update, then Back to latest. Close it with the X, Escape and a click outside, then open it again. | A panel opens under the bell (where the top bar wraps onto two rows, under the top bar at its right edge; on a phone, a sheet over a dimmed page): "What's new", "Updated <date>", how many updates are new since this browser's last visit, and the newest update marked New. A dot on the bell shows while an update is new to this browser and goes once the panel is opened. An older update or Full changelog shows every update, newest first, in the same panel; Back to latest returns. While the updates load it says "Loading updates" with moving dots. With no updates it says "No updates yet"; if they cannot be read, "Updates could not be loaded" in the same layout. Each way closes it, and Escape puts the focus back on the bell. The newest update is this release's note: the owner approves its wording here, before the deploy (a fix to a release without this panel has no bell and no note: N/A). | B | DM | H | `#whatsNewButton`, `#whatsNewCloseButton`, `#whatsNewViewButton` |
+| SI-09 | Press the bell in the top bar (What's new). Press an older update, then Back to latest. Close it with the X, Escape and a click outside, then open it again. | A panel opens under the bell (where the top bar wraps onto two rows, under the top bar at its right edge; on a phone, a sheet over a dimmed page): "What's new", "Updated <date>", how many updates are new since this browser's last visit, and the newest update marked New. A dot on the bell shows while an update is new to this browser and goes once the panel is opened. An older update or Full changelog shows every update, newest first, in the same panel; Back to latest returns. Where no older update is listed (there is only one, or each is still new), use Full changelog. While the updates load it says "Loading updates" with moving dots. With no updates it says "No updates yet"; if they cannot be read, "Updates could not be loaded" in the same layout. Each way closes it, and Escape puts the focus back on the bell. The newest update is this release's note: the owner approves its wording here, before the deploy (a fix to a release without this panel has no bell and no note: N/A). | B | DM | H | `#whatsNewButton`, `#whatsNewCloseButton`, `#whatsNewViewButton` |
 | SI-10 | `$` Start an analysis on a new quote. While it runs, sign in with the same login in a second browser window and log out there (in the same browser it asks about the work in the other tab first: press Log out anyway). Sign in again in the first window when it asks. | The first window goes to the sign-in form. After signing in, the same quote opens again and its analysis finishes there with its lines. The analysis is not started a second time. | B | D | | `#analysisConfirmStartButton`, `/login` |
 | SI-13 | Open a run quote in one window and the Dashboard in a second window of the same browser. Log out in the second window, then sign in there with the other role's login. Look at the first window without touching it. | The first window leaves the quote by itself and shows the other login's Dashboard. The quote and its unsaved changes are gone from the screen, and no message shows. | B | D | | |
 | SI-11 | Do this line last in this section, because it uses up the sign-in tries for a minute. Open the sign-in form, leave it for 11 minutes, then sign in with it. Press Try again and send a wrong password over and over until the words change (at most 11 tries within a minute). Wait one minute and sign in. | "Could not sign in" says why each time: "This sign-in form has expired, usually because it was left open too long. Press Try again to open a new form, then sign in.", then for the wrong password the words in SI-02, then "Too many sign-in tries in a short time. Wait one minute, then press Try again." Each shows a reference and a code. After the minute, the right details sign in. | B | D | | `/login` |
@@ -231,7 +248,7 @@ mark; `Controls` names the ids or attributes of the controls the line uses.
 
 | Line | Do | Expect | Who | Width | Eye | Controls |
 | --- | --- | --- | --- | --- | --- | --- |
-| QC-01 | Open Current Profile; pick one; Load: Cancel; then Load. | It lists Profile Templates and Saved Profiles (your own and the shared ones only). Picking says `Selected "<name>". Click Load to apply it.` Load asks `Load "<name>"?` with "This will replace the current quote company fields." and `Unsaved edits in this section will be overwritten by "<name>" defaults.`; Cancel changes nothing; Load fills them and says `Loaded "<name>".` | B | DM | | `#presetSelect`, `#loadPresetButton`, `#cancelProfileLoadButton`, `#confirmProfileLoadButton` |
+| QC-01 | Open Current Profile; pick one; Load: Cancel; then Load. | It lists Profile Templates and Saved Profiles (your own and the shared ones only). Picking says `Selected "<name>". Click Load to apply it.` Load asks `Load "<name>"?` with "This will replace the current quote company fields." and `Unsaved edits in this section will be overwritten by "<name>" defaults.`; Cancel changes nothing; Load fills them and says `Loaded "<name>".` For staff, Delete Profile is greyed on a shared profile and does not say why. | B | DM | | `#presetSelect`, `#loadPresetButton`, `#cancelProfileLoadButton`, `#confirmProfileLoadButton` |
 | QC-02 | Save New with an empty name, then `UAT Profile`; Save New again with the same name: Cancel; then Overwrite. | "Enter a reusable profile name before saving." Then `Saved "UAT Profile".` and it is listed. The same name asks `Overwrite "UAT Profile"?`; Overwrite replaces it. | B | D | | `#savePresetButton`, `#profileNameInput`, `#cancelProfileNameButton`, `#confirmProfileNameButton`, `#cancelProfileOverwriteButton`, `#confirmProfileOverwriteButton` |
 | QC-03 | More Actions: Export Profile; Import Profile with the exported file, then with a JSON file that is not a profile; Delete Profile on `UAT Profile`: Cancel; then Delete; Delete Profile on a profile template. Open and close the menu with the keyboard too. | Export downloads `<id>.quote-company-profile.json`. Import offers it to save as your own copy; with the name of a profile you can change, it asks `Overwrite "<name>"?` first and Cancel keeps that profile; the wrong file says "This is not a company profile file. Choose a .json file saved with Export Profile." `Delete "UAT Profile"?` then Delete says `Deleted "UAT Profile".` and the quote's filled fields stay. A profile template says `Cannot delete "<name>"`: "Profile templates are read-only." | B | DM | | `#profileActionsMenuButton`, `#exportPresetButton`, `#importPresetButton`, `#importPresetFile`, `#deletePresetButton`, `#cancelProfileDeleteButton`, `#confirmProfileDeleteButton` |
 | QC-04 | As staff, save and delete a profile of your own, then try to change a shared profile; as admin, look for another user's personal profile. | Staff manage their own profiles but cannot change a shared one (Delete Profile is greyed out for it). Nobody, admin included, sees another user's personal profile. | B | D | | `#presetSelect` |
@@ -304,7 +321,7 @@ mark; `Controls` names the ids or attributes of the controls the line uses.
 
 | Line | Do | Expect | Who | Width | Eye | Controls |
 | --- | --- | --- | --- | --- | --- | --- |
-| XP-01 | Download Excel. | "Regenerating Excel": "Building the workbook from the current reviewed rows.", then the browser saves `quotation.xlsx` and the box closes by itself. Record the time. | B | DM | | `#sideDownloadButton`, `#excelGeneratingModal`, `#excelGeneratingActionButton`, `#excelGeneratingCloseButton` |
+| XP-01 | Download Excel. | "Regenerating Excel": "Building the workbook from the current reviewed rows.", then the page downloads `quotation.xlsx` and closes the box by itself. No "Excel ready" box follows: that one shows only when the page was refreshed while an Excel was being made. Record the time. | B | DM | | `#sideDownloadButton`, `#excelGeneratingModal`, `#excelGeneratingActionButton`, `#excelGeneratingCloseButton` |
 | XP-02 | View PDF. | "Generating PDF": "Building the workbook first, then preparing its PDF export.", then "PDF ready": "Your PDF is ready. Click Open PDF to view it in a new tab." Close comes before Open PDF; Open PDF opens it in a new tab. Record the time. | B | DM | | `#sideViewPdfButton`, `#excelGeneratingActionButton`, `#excelGeneratingCloseButton` |
 | XP-03 | Read the Excel as a file. | Header logo and details sit inside the print area; table headers bold; quantities centred; amounts with thousands separators and two decimals; totals are live formulas equal to the app's totals; Included rows say Included; X'd rows are absent; exclusions are listed before the terms; notes and signature follow. | B | D | | |
 | XP-04 | Open the Excel in desktop Excel. | It opens with no repair prompt, fits A4 when printed, and looks right. | A | D | H | |
@@ -312,7 +329,7 @@ mark; `Controls` names the ids or attributes of the controls the line uses.
 | XP-06 | Read the PDF. | The same rows and totals as the app; no blank page; the signature follows the notes. | B | D | | |
 | XP-07 | Open the PDF on a real phone. | It opens and reads well. | B | M | H | |
 | XP-08 | Generate the quote without pressing View PDF. | No PDF is made; the Dashboard's PDF link says there is none. | B | D | | `.dashboard-export-link` |
-| XP-09 | On the copy only (it changes an old quote's files): export again a quote made before templates. | The Excel comes out in the workspace default, with the same totals and rows. | B | D | H | `#sideDownloadButton` |
+| XP-09 | On the copy only (it changes an old quote's files): export again a quote made before templates. | The Excel comes out in the workspace default, with the same rows and totals; the total may be 1 cent higher than in the old file. | B | D | H | `#sideDownloadButton` |
 
 ### 11. Settings: pricing references
 
@@ -358,7 +375,7 @@ that it is the template it was before the run.
 | Line | Do | Expect | Who | Width | Eye | Controls |
 | --- | --- | --- | --- | --- | --- | --- |
 | RO-01 | Reload the browser on each step of a run quote, with an unsaved edit on the step. | The same step opens with every input, decision and price, the edit included. | B | D | | |
-| RO-02 | Dashboard, then Modify quote, on quotes left at Customer, Quote Basis and Output. | Each opens at the step it was left at, with the same rows and totals. A generated quote opens at Output with its rows and Download available. | B | DM | | `[data-dashboard-panel-action="modify-session"]` |
+| RO-02 | Dashboard, then Modify quote, on quotes left at Customer, Quote Basis and Output. | Each opens at the step its work has reached, with the same rows and totals. Looking at another step does not move that, and a quote whose Confirm was taken back opens at Quote Basis. A generated quote opens at Output with its rows and Download available. | B | DM | | `[data-dashboard-panel-action="modify-session"]` |
 | RO-03 | Sign in with the same login in another browser (or a private window) and open a run quote. | The saved quote opens with what the server holds: same steps, rows and totals. | B | D | | |
 | RO-04 | With the same run quote open in two browsers, change a price in one, then in the other. Also start an analysis in the second, then open the quote in the first and save a change there while it runs (a first browser that had it open before is the one told). | The second shows "Quote not saved" at once: "This quote changed in another tab or session. Reopen it to see the latest version, or save your work as a new quote. ...", with Close, Reopen and Save as a new quote. Save as a new quote opens a new quote holding the second browser's work (a finished analysis included) and says "Saved as a new quote, Ref ...". Reopen shows the first browser's change. After Close, Back to Dashboard asks again; Logout asks "Log out and lose this work?" first, and Cancel there shows "Quote not saved" again; nothing is left behind. The server keeps the first change. | B | D | | `#excelGeneratingModal`, `#reopenQuoteButton`, `#saveAsNewQuoteButton` |
 | RO-05 | Make an edit (a tick, a size, a file or a Reset Draft), wait 3 seconds, close the tab, sign in again and Modify the quote. | The edit is there. Closed sooner than that, the last edit may be missing, or the "Quote not saved" dialog says to reopen the quote; the saved quote is never overwritten by an older copy. | B | D | | |
