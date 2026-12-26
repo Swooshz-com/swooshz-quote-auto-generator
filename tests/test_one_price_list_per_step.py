@@ -139,23 +139,29 @@ class OneListCases:
 
 
 class StepWorkTest(OneListCases, unittest.TestCase):
-    def test_a_step_reads_the_list_once(self):
-        """The list was read 26 times for a check of these rows."""
+    def test_a_step_reads_the_list_once_and_holds_each_line_against_the_rows_once(self):
+        """The list was read 26 times for a check of 60 rows, and every line's ids were worked out again for every row in
+        eleven places: 670,994 times for 240 rows. One place still does (which line comes first for a row): under 2 for each
+        row and line."""
         work = {}
         for rows in (60, 240):
             with self.quote(rows) as quote:
                 meter = Meter(quote.fixture.backend, self.stack)
-                reads, detail = [], s.DatabaseSqagStorage.pricing_reference_detail
+                reads, compared = [], []
+                detail, resource_id = s.DatabaseSqagStorage.pricing_reference_detail, s.safe_resource_id
                 self.stack.enter_context(mock.patch.object(s.DatabaseSqagStorage, "pricing_reference_detail",
                                                            lambda *args, **named: reads.append(1) or detail(*args, **named)))
+                self.stack.enter_context(mock.patch.object(s, "safe_resource_id", lambda *args: compared.append(1) or resource_id(*args)))
                 for name, path, body in (("check", CHECK, quote.request()), ("pick", SELECT, quote.pick(20))):
-                    meter.settled(), meter.reset(), reads.clear()
+                    meter.settled(), meter.reset(), reads.clear(), compared.clear()
                     answer = quote.call("POST", path, body)
-                    work[name, rows] = meter.settled()["statements"], len(reads)
+                    work[name, rows] = (meter.settled()["statements"], len(reads)), len(compared)
                 self.assertEqual({choice["status"] for choice in answer["selections"]}, {"selected"})
         # A pick: once for its checks, once under the quote's lock, and the save reads the live one inside its own transaction.
-        self.assertEqual(work,
+        self.assertEqual({key: counts for key, (counts, _compared) in work.items()},
                          {("check", 60): (2, 1), ("check", 240): (2, 1), ("pick", 60): (11, 3), ("pick", 240): (11, 3)})
+        for name in ("check", "pick"):
+            self.assertLess(work[name, 240][1], 2 * 240 * 240, work)
 
 
 class PickAtTheWorstMoment(OneListCases):

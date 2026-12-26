@@ -25306,6 +25306,37 @@ def possible_pricing_match_from_item(item: dict[str, Any], score: int) -> dict[s
     return {key: value for key, value in match.items() if value not in (None, "")}
 
 
+class RowsOfLines:
+    """A quote's rows as its basis lines ask for them, read once for the whole matching: asked line by line, the rows of a
+    long quote were read once for every line (#429). The rows do not change while their lines are matched."""
+
+    def __init__(self, rows: list[dict[str, Any]], item_of: Callable[[Any], dict[str, Any] | None] | None = None) -> None:
+        self._rows = [row for row in rows if isinstance(row, dict)]
+        self._item_of = item_of or (lambda _keyword: None)
+        self.naming = Counter(safe_resource_id(row.get("source_basis_line_id"), "") for row in self._rows)
+
+    @functools.cached_property
+    def _places(self) -> tuple[dict[str, list[int]], dict[str, list[tuple[int, bool]]]]:
+        by_id: dict[str, list[int]] = {}
+        by_item: dict[str, list[tuple[int, bool]]] = {}
+        for place, row in enumerate(self._rows):
+            ids = {safe_resource_id(row.get(key), "") for key in ("source_basis_line_id", "id", "source_line_item_id")} - {""}
+            for row_id in ids:
+                by_id.setdefault(row_id, []).append(place)
+            if item := self._item_of(row.get("pricing_keyword")):
+                by_item.setdefault(catalog_item_identity_key(item), []).append((place, bool(ids)))
+        return by_id, by_item
+
+    def of(self, line_ids: set[str], item_id: str) -> list[dict[str, Any]]:
+        """The rows that name one of the line's ids; with none, the only row of the line's item where one side has no id."""
+        by_id, by_item = self._places
+        places = sorted({place for line_id in line_ids for place in by_id.get(line_id, ())})
+        if not places:
+            places = [place for place, has_id in by_item.get(item_id, ()) if not line_ids or not has_id]
+            places = places if len(places) == 1 else []
+        return [self._rows[place] for place in places]
+
+
 def quote_basis_sections_with_catalog_exact_lines(
     sections: list[dict[str, Any]],
     line_items: list[dict[str, Any]],
@@ -25350,6 +25381,12 @@ def quote_basis_sections_with_catalog_exact_lines(
             None,
         )
 
+    rows_of = RowsOfLines(line_items, catalog_item_for_pricing_keyword)
+    lines_with_id = Counter(
+        line_id for section in sections for line in section.get("lines") or [] if isinstance(line, dict)
+        for line_id in {safe_resource_id(line.get(key), "") for key in ("id", "source_line_item_id")}
+    )
+
     def item_has_catalog_reference(item: dict[str, Any]) -> bool:
         return bool(clean_text(item.get("pricing_reference_description")) or clean_text(item.get("catalog_description")))
 
@@ -25361,12 +25398,7 @@ def quote_basis_sections_with_catalog_exact_lines(
         line_ids = {safe_resource_id(line.get(key), "") for key in ("id", "source_line_item_id")} - {""}
         if len(line_ids) == 1:
             source_id = next(iter(line_ids))
-            item_count = sum(safe_resource_id(item.get("source_basis_line_id"), "") == source_id for item in line_items)
-            basis_count = sum(
-                source_id in {safe_resource_id(candidate.get(key), "") for key in ("id", "source_line_item_id")}
-                for section in sections for candidate in section.get("lines") or [] if isinstance(candidate, dict)
-            )
-            if item_count == 1 and basis_count == 1:
+            if rows_of.naming[source_id] == 1 and lines_with_id[source_id] == 1:
                 return False
         return True
 
@@ -25483,32 +25515,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             if safe_resource_id(value, "")
         }
         selected_id = catalog_item_identity_key(catalog_item)
-        matched_source_items = []
-        catalog_fallback_items = []
-        for source_item in line_items:
-            if not isinstance(source_item, dict):
-                continue
-            source_item_ids = {
-                safe_resource_id(value, "")
-                for value in (
-                    source_item.get("source_basis_line_id"),
-                    source_item.get("id"),
-                    source_item.get("source_line_item_id"),
-                )
-                if safe_resource_id(value, "")
-            }
-            source_catalog = catalog_item_for_pricing_keyword(source_item.get("pricing_keyword"))
-            same_catalog = bool(
-                source_catalog
-                and catalog_item_identity_key(source_catalog) == selected_id
-            )
-            if line_source_ids & source_item_ids:
-                matched_source_items.append(source_item)
-            elif same_catalog and (not line_source_ids or not source_item_ids):
-                catalog_fallback_items.append(source_item)
-        associated_source_items = matched_source_items or (
-            catalog_fallback_items if len(catalog_fallback_items) == 1 else []
-        )
+        associated_source_items = rows_of.of(line_source_ids, selected_id)
         if any(
             catalog_line_contradicts_item(
                 evidence,
@@ -25776,10 +25783,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             safe_resource_id(line.get("source_line_item_id"), ""),
         }
         if source_id and source_id in line_ids:
-            return not provider_result or sum(
-                safe_resource_id(candidate.get("source_basis_line_id"), "") == source_id
-                for candidate in line_items
-            ) == 1
+            return not provider_result or rows_of.naming[source_id] == 1
         if provider_result and source_id:
             return False
         if provider_result and any(line_ids):
@@ -26019,10 +26023,7 @@ def quote_basis_sections_with_catalog_exact_lines(
         section = ensure_item_section(item)
         if provider_result:
             source_id = safe_resource_id(item.get("source_basis_line_id"), "")
-            if source_id and sum(
-                safe_resource_id(candidate.get("source_basis_line_id"), "") == source_id
-                for candidate in line_items
-            ) != 1:
+            if source_id and rows_of.naming[source_id] != 1:
                 continue
             if not provider_row_ids(item):
                 item_line = {"text": description, "quantity": item.get("quantity"), "unit": item.get("unit")}
@@ -26040,8 +26041,8 @@ def quote_basis_sections_with_catalog_exact_lines(
             (
                 line for line in target_lines
                 if isinstance(line, dict)
-                and not is_default_dimension_basis_line(line)
                 and line_matches_item(line, item)
+                and not is_default_dimension_basis_line(line)
             ),
             None,
         )
@@ -26225,17 +26226,14 @@ def line_items_with_resolved_basis_catalog(
         return line_items
 
     catalog_evidence = CatalogEvidence(list(catalog_lookup.values()))
+    rows_naming = RowsOfLines(line_items).naming
     resolved_items: list[dict[str, Any]] = []
     for item in line_items:
         if not isinstance(item, dict):
             continue
         source_id = safe_resource_id(item.get("source_basis_line_id"), "")
         basis_line = basis_catalog_lines_by_id.get(source_id)
-        if provider_result and source_id and sum(
-            safe_resource_id(candidate.get("source_basis_line_id"), "") == source_id
-            for candidate in line_items
-            if isinstance(candidate, dict)
-        ) != 1:
+        if provider_result and source_id and rows_naming[source_id] != 1:
             basis_line = None
         if basis_line is None:
             description_key = basis_description_key(item.get("description"))
@@ -27595,13 +27593,19 @@ def line_items_with_confirmed_basis_selections(
     basis_lines = [line for section in sections for line in section.get("lines") or [] if isinstance(line, dict)]
     source, reference_id, digest, currency = pricing_authority_reference_identity(authority)
     catalog_evidence = CatalogEvidence(list(lookup.values()))
+    rows_naming: dict[str, list[dict[str, Any]]] = {}
+    lines_named: dict[str, list[dict[str, Any]]] = {}
+    for raw in raw_items:
+        if isinstance(raw, dict):
+            rows_naming.setdefault(safe_resource_id(raw.get("source_basis_line_id"), ""), []).append(raw)
+    for line in basis_lines:
+        for line_id in {safe_resource_id(line.get(key), "") for key in ("id", "source_line_item_id")}:
+            lines_named.setdefault(line_id, []).append(line)
     result = []
     for item in line_items:
         source_id = safe_resource_id(item.get("source_basis_line_id"), "")
-        originals = [raw for raw in raw_items if isinstance(raw, dict) and source_id
-                     and safe_resource_id(raw.get("source_basis_line_id"), "") == source_id]
-        selected = [line for line in basis_lines if source_id
-                    and source_id in {safe_resource_id(line.get("id"), ""), safe_resource_id(line.get("source_line_item_id"), "")}]
+        originals = rows_naming.get(source_id, []) if source_id else []
+        selected = lines_named.get(source_id, []) if source_id else []
         current = item.get("pricing_authority") or {}
         if len(originals) != 1 or len(selected) != 1 or current.get("variant") not in {"none", "historical"}:
             result.append(item)
