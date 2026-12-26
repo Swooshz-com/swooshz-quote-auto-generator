@@ -5327,7 +5327,7 @@ const browserTabRecovery = new BrowserTabRecovery({
   quoteRecordKeys: [QUOTE_SESSION_STORAGE_KEY, OWN_SAVES_STORAGE_KEY],
   isHeldQuote: savedQuoteCopyIsUnsaved,
   onSignIn: (scope) => {
-    if (scope === currentBrowserRecoveryScope()) state.signedOutElsewhere = false;
+    if (scope === currentBrowserRecoveryScope()) goOnUnderNewSignIn();
     else if (currentBrowserRecoveryScope()) leaveForAnotherSignIn(scope);
   },
   // Asking who is signed in takes this page to the Signed out page, as any ended sign-in takes it to the sign-in form. A
@@ -5339,6 +5339,21 @@ const browserTabRecovery = new BrowserTabRecovery({
     if (!entryIsHalfDone()) logout.session();
   },
 });
+
+// The same person is signed in again in another window, so nothing here still says otherwise (#209): Logout's Cancel stays on
+// the quote, and a window that stayed open with something half done sends again, which a request refused while signed out
+// had stopped. What was changed meanwhile is saved.
+async function goOnUnderNewSignIn() {
+  state.signedOutElsewhere = false;
+  state.signInEndedAtLogout = false;
+  // A request refused just now may still be finding out whether this page can go to the sign-in.
+  await authenticationRecoveryPromise;
+  if (!state.authenticationRecoveryRequested || state.isPageUnloading || state.isSigningOut) return;
+  if (!await refreshSessionToken({ entriesStayOpen: true })) return;
+  state.authenticationRecoveryRequested = false;
+  renderMessages([], "", { source: "sign_in" });
+  if (logout.quoteIsUnsent()) queueQuoteSessionDraftStateSave();
+}
 
 // A stored quote copy that QuoteSaveConflict.held() would hold once restored.
 function recoveryRecordIsHeld(record) {
@@ -19079,14 +19094,15 @@ async function askEndedOutputPrices(before) {
   return Boolean(priced);
 }
 
-// A DELETE and its answer; a dropped connection comes back as a failed answer, like postJson.
-async function deleteJson(url) {
+// A DELETE and its answer; a dropped connection comes back as a failed answer, and a new token is taken once, like postJson.
+async function deleteJson(url, { tokenRenewed = false } = {}) {
   let response;
   try {
     response = await fetch(url, { method: "DELETE", headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {} });
   } catch (_error) {
     return postJsonFetchFailure(url);
   }
+  if (response.status === 403 && !tokenRenewed && await refreshSessionToken()) return deleteJson(url, { tokenRenewed: true });
   return { ok: response.ok, data: await jsonFromResponse(response), status: response.status };
 }
 
@@ -19335,8 +19351,8 @@ async function leaveForAnotherSignIn(scope) {
   }
 }
 
-async function applySessionData(data = {}) {
-  if (commitActiveOutputEditor() === "blocked") return false;
+async function applySessionData(data = {}, { entriesStayOpen = false } = {}) {
+  if (!entriesStayOpen && commitActiveOutputEditor() === "blocked") return false;
   const nextRecoveryScope = String(data.browser_recovery_scope || "").trim();
   if (!data.csrf_token || !nextRecoveryScope) return false;
   const previousRecoveryScope = currentBrowserRecoveryScope();
@@ -19387,7 +19403,7 @@ function renderAuthState() {
 async function refreshSessionToken(options = {}) {
   const { ok, data } = await getJson("/api/session", { ...options, logFetchFailure: false });
   if (options.refreshFailure && data?.fetch_failed === true) options.refreshFailure.failure = data;
-  return ok && isPlainObject(data) && data.response_parse_failed !== true && await applySessionData(data);
+  return ok && isPlainObject(data) && data.response_parse_failed !== true && await applySessionData(data, options);
 }
 
 function authenticationRecoveryMarkerPresent() {
@@ -19548,7 +19564,11 @@ async function recoverRequiredAuthentication(status, data = {}) {
       window.location.assign(signedOutElsewhere ? "/signed-out" : "/login");
       return true;
     } catch (_error) {
-      if (isCurrent()) renderMessages([withErrorCode("Sign in is required. Keep this page open, resolve pending edits or browser storage, then try Dashboard again.", "AUTH_REQUIRED")], "error", { anyView: true });
+      if (isCurrent()) {
+        // Each try says it, also when staff closed the last one's.
+        renderMessages([], "", { source: "sign_in" });
+        renderMessages([withErrorCode("Sign in is required. Keep this page open, resolve pending edits or browser storage, then try Dashboard again.", "AUTH_REQUIRED")], "error", { source: "sign_in", anyView: true });
+      }
       return false;
     } finally {
       clearQuoteSessionDraftSaveTimer();
@@ -29016,7 +29036,8 @@ async function quoteTemplateDeleteRequest(url) {
 // Preview files come back as bytes, not JSON; errors come back as JSON.
 async function quoteTemplatePreviewRequest(url, payload) {
   try {
-    const response = await fetchPostJsonResponse(url, payload);
+    let response = await fetchPostJsonResponse(url, payload);
+    if (response.status === 403 && await refreshSessionToken()) response = await fetchPostJsonResponse(url, payload);
     if (response.ok) return { ok: true, status: response.status, blob: await response.blob() };
     const data = await jsonFromResponse(response);
     if (await recoverFromAuthenticationResponse(response, data)) return { ok: false, status: 401, data };

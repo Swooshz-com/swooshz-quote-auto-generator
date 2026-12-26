@@ -4,7 +4,7 @@
 // work it leaves alone. A window that misses the sign-out reaches the sign-in form at its next request. Logout itself always
 // ends or says why not.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
-// The argument is one part (everyWindow, samePerson or anotherPerson), or a piece of a check's name to run by hand.
+// The argument is one part (everyWindow, goesOnAgain, samePerson or anotherPerson), or a piece of a check's name to run by hand.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { signIn } from "./internal-password-browser-test.mjs";
@@ -14,7 +14,7 @@ import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("signed-out-elsewhere");
 const only = process.argv[2] || "";
-const parts = { everyWindow, samePerson, anotherPerson };
+const parts = { everyWindow, goesOnAgain, samePerson, anotherPerson };
 const cases = new AnalysisCases(run, Object.hasOwn(parts, only) ? "" : only);
 const { result, failed } = cases;
 const testCase = cases.testCase.bind(cases);
@@ -354,6 +354,148 @@ async function everyWindow() {
     const saved = await savedCustomer(id);
     return { ok: waitsLonger && said.includes("Sign in is required. Keep this page open") && ends === "Signed out page" && saved === CHANGED, detail: { waitsLonger, said, ends, saved } };
   });
+}
+
+// The same person signs in again in the other window: a window that stayed open goes on where it was.
+async function goesOnAgain() {
+  // Staff pressed Save, or the window asked the server something, while nobody was signed in: it was refused, and the window
+  // says so. Once the same person is signed in again it says so no more and sends again.
+  const refusedOnce = (page) => page.waitForFunction(() => state.authenticationRecoveryRequested && !authenticationRecoveryPromise, null, { timeout: 20000 });
+  const goesOn = (page) => page.waitForFunction(() => !state.authenticationRecoveryRequested && state.authenticated, null, { timeout: 15000 }).then(() => true, () => false);
+  const said = (page) => page.evaluate(() => (document.querySelector("#stepMessagePopup").hidden ? "" : document.querySelector("#stepMessagePopup").innerText));
+  await testCase("aHalfTypedReMessageGoesOutAfterARefusedRequest", async (page) => {
+    const { other } = await twoWindows(page);
+    await halfTypeReMessage(page, "should be red");
+    await signOutIn(other);
+    await page.evaluate(() => { void getJson("/api/quote-sessions"); });
+    await refusedOnce(page);
+    const refused = await said(page);
+    // Pressed too early, the message is not sent; staff type it again.
+    await page.locator("#basisChatPrompt").press("Enter");
+    await page.waitForFunction(() => state.basisChat.completionNotice, null, { timeout: 15000 });
+    await page.locator("#basisChatPrompt").fill("should be red");
+    await signInAt(other);
+    const on = await goesOn(page);
+    const after = { said: await said(page), typed: await page.locator("#basisChatPrompt").inputValue(), who: await page.locator("#topbarAuthText").innerText() };
+    if (after.said) await page.locator("#stepMessagePopupClose").click();
+    await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ text: "sqm synthetic carpet tile - red", tag: null, quantity: null, unit: null }));
+    await page.locator("#basisChatSendButton").click();
+    await page.waitForFunction(() => !elements.basisChatProposalActions.hidden && !elements.basisChatApplyButton.disabled
+      || state.basisChat.completionNotice, null, { timeout: 60000 }).catch(() => {});
+    const sent = await page.evaluate(() => ({ notice: state.basisChat.completionNotice?.kind || "", applies: !elements.basisChatApplyButton.disabled }));
+    return { ok: refused.includes("Sign in is required. Keep this page open") && on && !after.said && after.typed === "should be red" && after.who.startsWith("Signed in as ")
+      && !sent.notice && sent.applies, detail: { refused, on, after, sent } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+
+  await testCase("unsavedPricingEditsGoOutAfterARefusedSave", async (page) => {
+    await cases.quoteReady(page);
+    const other = await LogoutPage.otherWindow(run, page);
+    await page.locator("#settingsButton").click();
+    await page.waitForFunction(() => state.editingPricingReferenceId && state.pendingPricingReference?.items?.length && !pricingReferenceOperationBusy(), null, { timeout: 30000 });
+    await page.locator("[data-pricing-reference-table-open]").first().click();
+    await page.locator('#pricingReferenceTableBody tr[data-preview-row] [data-preview-field="description"]').first().fill("Synthetic changed carpet");
+    await page.locator("#pricingReferenceTableOverlay .primary-button[data-pricing-reference-table-close]").click();
+    // This server saves no pricing references; what counts is that the edit goes to it under the new sign-in.
+    const sent = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.url().includes("/api/settings/pricing-references")) sent.push([request.headers()["x-swooshz-csrf"] || "", (request.postData() || "").includes("Synthetic changed carpet")]);
+    });
+    const save = async () => {
+      await page.locator("#pricingReferenceSaveButton").click();
+      await page.waitForFunction(() => !pricingReferenceOperationBusy(), null, { timeout: 40000 });
+    };
+    await signOutIn(other);
+    await save();
+    await refusedOnce(page);
+    const before = sent.length;
+    await signInAt(other);
+    const on = await goesOn(page);
+    if (await said(page)) await page.locator("#stepMessagePopupClose").click();
+    await save();
+    const [token, whole] = sent.slice(before).at(-1) || [];
+    const renewed = Boolean(token) && token === await other.evaluate(() => state.csrfToken);
+    return { ok: on && renewed && whole, detail: { on, renewed, whole, before, sent: sent.length } };
+  });
+
+  // Going on under the new sign-in closes no Output cell staff are typing in, and saves what was changed while signed out.
+  await testCase("anOpenCellStaysOpenWhenTheWindowGoesOn", async (page) => {
+    const { id, other } = await twoWindows(page);
+    await run.openPanel(page, "basis");
+    await page.locator("#sideNextButton").click();
+    await page.waitForFunction(() => state.activeSidePanel === "output" && state.outputRows.length && !appIsBusy(), null, { timeout: 60000 });
+    await settled(page);
+    await run.openPanel(page, "quote_company");
+    await page.locator("#savePresetButton").click();
+    await page.locator("#profileNameInput").fill("Synthetic booth prof");
+    await signOutIn(other);
+    await page.locator("#confirmProfileNameButton").click();
+    await refusedOnce(page);
+    await page.locator("#stepMessagePopupClose").click();
+    await page.locator("#cancelProfileNameButton").click();
+    await run.openPanel(page, "output");
+    const cells = page.locator('#pricingMatchesBody [data-output-edit-field="unit_price_override"]');
+    const box = page.locator('#pricingMatchesBody [data-output-editor-field="unit_price_override"]');
+    const prices = async () => (await run.record(id)).draft_state.outputRows.map((row) => Number(row.unit_price_override)).filter(Boolean);
+    await cells.nth(1).dblclick();
+    await box.fill("55");
+    await page.keyboard.press("Enter");
+    await cells.first().dblclick();
+    await box.fill("7");
+    await signInAt(other);
+    const on = await goesOn(page);
+    for (const until = Date.now() + 10000; Date.now() < until && !(await prices()).includes(55);) await page.waitForTimeout(250);
+    const typing = await page.evaluate(() => ({ typed: document.querySelector("#pricingMatchesBody [data-output-editor-field]")?.value, focus: document.activeElement?.dataset.outputEditorField }));
+    const changed = await prices();
+    await page.keyboard.type("7");
+    await page.keyboard.press("Enter");
+    await settled(page);
+    const price = await prices();
+    return { ok: on && typing.typed === "7" && typing.focus === "unit_price_override" && changed.includes(55) && [55, 77].every((each) => price.includes(each)), detail: { on, typing, changed, price } };
+  });
+
+  // Logout's question is still open here while the same person signs out and in again in the other window.
+  await testCase("cancelAtLogoutStaysOnTheQuoteOnceSignedInAgain", async (page) => {
+    const { id, other } = await twoWindows(page);
+    await typeUnsaved(page, CHANGED);
+    const logout = new LogoutPage(page);
+    const asked = await logout.press();
+    await signOutIn(other);
+    const ended = await page.waitForFunction(() => state.signInEndedAtLogout, null, { timeout: 15000 }).then(() => true, () => false);
+    await signInAt(other);
+    await page.waitForTimeout(1000);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await logout.cancel();
+    await page.waitForTimeout(2000);
+    const after = { path: new URL(page.url()).pathname, customer: await customer(page) };
+    // The next change goes to the server with the one that was refused before.
+    if (after.path === "/") {
+      await page.locator("#projectTitleEditor").fill("Synthetic later title");
+      await settled(page);
+    }
+    const saved = await savedCustomer(id);
+    return { ok: Boolean(asked.loss) && ended && after.path === "/" && after.customer === CHANGED && saved === CHANGED, detail: { asked, ended, after, saved } };
+  });
+
+  // The same person signed in again in the other window while a delete question or a template was open in Settings here. This
+  // server refuses both anyway; what counts is that each goes to it once more under the new sign-in.
+  await testCase("aDeleteAndAPreviewGoOutUnderTheNewSignIn", async (page) => {
+    const other = await LogoutPage.otherWindow(run, page);
+    const answers = {};
+    page.on("response", (response) => {
+      const request = response.request();
+      const { pathname } = new URL(response.url());
+      if (pathname.startsWith("/api/settings/")) (answers[`${request.method()} ${pathname}`] ||= []).push(request.headers()["x-swooshz-csrf"]);
+    });
+    const press = async (ask) => {
+      await signInAt(other);
+      await page.evaluate(ask);
+      return other.evaluate(() => state.csrfToken);
+    };
+    const tokens = [await press(() => deleteJson("/api/settings/profiles/synthetic-none?revision=0").then(() => {})),
+      await press(() => quoteTemplatePreviewRequest("/api/settings/quote-templates/preview", {}).then(() => {}))];
+    const sent = Object.entries(answers).filter(([name]) => /^DELETE|preview$/.test(name)).map(([, used]) => used);
+    return { ok: sent.length === 2 && sent.every((used, index) => used.length === 2 && used[1] === tokens[index]), detail: { sent: sent.map((used) => used.length) } };
+  }, { expectedStarts: 0 });
 }
 
 // Most of these windows miss the sign-out, which their next request then finds out.

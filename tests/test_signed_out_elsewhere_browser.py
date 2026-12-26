@@ -1,6 +1,6 @@
 """Signing out in one window while another window of the same browser is open (#209 rows 35 to 38, 42, 43 and
 68), in a real browser: scripts/playwright-signed-out-elsewhere.mjs. Synthetic data and the mock AI only, no paid AI. Its
-three parts have a server and a browser each, so they run side by side."""
+four parts have a server and a browser each, so they run side by side."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 import subprocess
@@ -23,6 +23,13 @@ CHECKS = {
         'aLateClearingWithoutStorageFailsQuietly',
         'aFileStoreAnotherWindowHoldsDoesNotStopLogout',
         'aVerySlowSignOutNeverTakesTheChange',
+    ),
+    'goesOnAgain': (
+        'aHalfTypedReMessageGoesOutAfterARefusedRequest',
+        'unsavedPricingEditsGoOutAfterARefusedSave',
+        'anOpenCellStaysOpenWhenTheWindowGoesOn',
+        'cancelAtLogoutStaysOnTheQuoteOnceSignedInAgain',
+        'aDeleteAndAPreviewGoOutUnderTheNewSignIn',
     ),
     'samePerson': (
         'theChangeIsThereAfterSigningInAgain',
@@ -77,6 +84,9 @@ class SignedOutElsewhereBrowserTest(unittest.TestCase):
 
     def test_every_window_signs_out(self):
         self.passes('everyWindow')
+
+    def test_a_window_that_stayed_open_goes_on(self):
+        self.passes('goesOnAgain')
 
     def test_the_same_person_signs_in_again_with_its_work(self):
         self.passes('samePerson')
