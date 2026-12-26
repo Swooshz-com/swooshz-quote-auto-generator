@@ -367,8 +367,7 @@ class BlenderHelperContainerTests(unittest.TestCase):
         # line no picture shows all stay out. Parts hidden only in the viewport or beside hidden ones, and the
         # copies that do render, stay in.
         data = self.fixture("visibility.blend")
-        status, answer = self.convert(self.helper, "blend", data)
-        self.assertEqual(status, 200, brief(answer))
+        answer = self.with_small_pictures("visibility.blend")
         facts = answer["facts"]
         names = {item["name"] for item in facts["objects"]}
         shown = {"comp__22__lamp", "comp__23__stool", "comp__27__planter", "comp__28__planter", "comp__36__stand",
