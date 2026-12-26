@@ -403,7 +403,7 @@ class Drawn:
     def _listed(self, instance, source, number):
         """The node of what Blender lists next."""
         thing, owner = instance.object.original, source.original
-        # As a render has it: at most the shadow or reflection of what a camera does not see shows in a picture.
+        # As a render has it. What a camera does not see, a picture shows at most in a mirror, through glass or by its shadow.
         seen = instance.object.visible_camera and source.visible_camera
         last = self._path[-1] if self._path else None
         if last and last.is_drawn_as(thing, owner, number):

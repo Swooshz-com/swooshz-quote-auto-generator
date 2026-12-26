@@ -37,8 +37,8 @@ shown, and so are instances of a collection that is itself excluded (a common wa
 Inside such a placed copy the same holds: parts and collections switched off for rendering stay out, a placed copy
 of a switched-off collection stays out whole, and a shown part stays in when its parent is switched off or is not in
 the placed collection. Loose points, loose edges and lines without thickness are not drawn, so they are not measured.
-Nor is a thing hidden from the camera only (Ray Visibility, Camera), or what it places: at most its shadow or reflection
-shows, or the thing itself through glass.
+Nor is a thing hidden from the camera only (Ray Visibility, Camera), or what it places: a picture shows it at most in a
+mirror, through glass or by its shadow.
 
 Some settings are in a file twice, once for working in it and once for rendering: whether a modifier is on, how fine
 Subdivision is, how many steps a Screw takes, how smooth a curve or metaball is, how many particles show. The sizes and
