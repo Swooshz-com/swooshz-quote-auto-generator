@@ -813,7 +813,7 @@ class DrawnTests(unittest.TestCase):
         """Drawn from (object, metres along x[, what places it, copy number]); all are 1 m cubes. The file also holds
         the unlisted objects."""
         self.convert, unused = load_convert(), 2 ** 31 - 1
-        self.convert.face_corners = lambda mesh: [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+        self.convert.face_corners = lambda mesh: [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)] if mesh.loop_triangles else []
         self.convert.standing = lambda place: (place,)
         self.convert.MAX_NODES = most
         listed = [types.SimpleNamespace(object=thing, matrix_world=Along(metres), is_instance=bool(placed),
@@ -944,6 +944,22 @@ class DrawnTests(unittest.TestCase):
                 fountain.modifiers = [types.SimpleNamespace(type="PARTICLE_SYSTEM", show_render=renders,
                                                             particle_system=types.SimpleNamespace(settings=settings))]
                 self.assertEqual(self.drawn((fountain, 0)).missing, noted)
+
+    def test_a_thing_without_a_face_is_out_unless_something_belongs_to_it(self):
+        # Its modifiers leave nothing of it when it renders: the app would list a part that no picture shows.
+        gone, rail, table, brush = (FileObject(name) for name in ("gone", "rail", "table", "brush"))
+        for thing in (gone, rail, table, brush):
+            thing.loop_triangles = []
+        strands = types.SimpleNamespace(type="HAIR", render_type="PATH", display_percentage=100)
+        brush.modifiers = [types.SimpleNamespace(type="PARTICLE_SYSTEM", show_render=True,
+                                                 particle_system=types.SimpleNamespace(settings=strands))]
+        drawn = self.drawn((gone, 0), (rail, 0), (FileObject("knob"), 1, rail, (0,)), (table, 0),
+                           (FileObject("cup", table), 2), (brush, 3), (FileObject("marker", type="EMPTY"), 4))
+        self.assertEqual(self.tree(drawn), [("brush", None), ("marker", None), ("rail", None), ("knob", "rail"),
+                                            ("table", None), ("cup", "table")])
+        drawn = self.drawn((rail, 0), *((FileObject("knob"), index, rail, (index,)) for index in range(3)))
+        drawn.cut(3)  # copies too many: they still count in the rail's size, so it keeps its name
+        self.assertEqual(self.tree(drawn), [("rail", None)])
 
     def test_a_part_of_a_placed_collection_keeps_its_child(self):
         copy, seat = placed_collection("copy"), FileObject("seat")
@@ -1159,8 +1175,12 @@ class RenderSettingsTests(unittest.TestCase):
     def test_nodes_that_ask_for_the_viewport_get_the_answer_of_a_render(self):
         asks, other = (types.SimpleNamespace(bl_idname=name, mute=False) for name in (
             "GeometryNodeIsViewport", "GeometryNodeMeshCube"))
-        changed = self.show(node_groups=[self.thing(nodes=[asks, other])])
+        told = []
+        trees = [self.thing(nodes=nodes, update_tag=lambda name=name: told.append(name))
+                 for name, nodes in (("asks", [asks, other]), ("does not", [other]))]
+        changed = self.show(node_groups=trees)
         self.assertEqual((asks.mute, other.mute), (True, False))
+        self.assertEqual(told, ["asks"])  # Blender sees no change in it, and would keep the shape it has worked out
         self.assert_noted_when_keyed(changed)
 
 

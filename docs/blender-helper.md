@@ -60,7 +60,8 @@ text or curve share it there too, unless a modifier or shape key makes one its o
 parent that bends it (an armature or lattice). A child that shows only
 as copies on corners or faces is not there a second time as itself; that child's own child is, because Blender draws it.
 A shape that leans (a turned part of a stretched one) takes two nodes, one inside the other. Lights, cameras and copies
-of a collection that draws nothing are left out by name too; what hangs from one moves up to the next thing above it.
+of a collection that draws nothing are left out by name too; what hangs from one moves up to the next thing above it. So
+is a shape of which nothing is left when it renders and that holds nothing: no picture shows it.
 
 Not in the `.glb`: hair, point clouds, volumes and particle strands, which have no faces, and copies past what the app
 reads of a `.glb`: 20,000 nodes and 4 MiB of scene description (`MAX_NODES` and `MAX_DESCRIPTION`, the same as the app's

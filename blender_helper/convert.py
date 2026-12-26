@@ -235,9 +235,11 @@ def show_only_what_renders():
             if spline.hide:  # a patch of a surface hidden while editing it: a render draws it all the same
                 spline.hide = False
     for tree in trees:
-        for node in tree.nodes:
-            if node.bl_idname == "GeometryNodeIsViewport":
-                node.mute = True  # it then answers no, as it does in a render
+        asking = [node for node in tree.nodes if node.bl_idname == "GeometryNodeIsViewport"]
+        for node in asking:
+            node.mute = True  # it then answers no, as it does in a render
+        if asking:  # Blender takes a muted node without inputs for no change, and would keep the shapes it has
+            tree.update_tag()
 
 
 def as_rendered(things, **names):
@@ -261,6 +263,7 @@ class Node:
         self.mesh, self.places = None, ()  # what it draws, as a mesh of our own, and where (standing)
         self.above, self.below = None, []  # what it hangs from in the .glb, and what hangs from it
         self.holds = False  # whether Blender lists copies that it places
+        self.bare = False  # whether it is listed as a shape without a face or point, so no picture shows it
         self.out = thing.type in {"CAMERA", "LIGHT"}  # not in the .glb, not by name either
         self.cut = placer is not None and placer.cut  # out as well: a copy too many, or part of one
 
@@ -350,14 +353,15 @@ class Drawn:
                 continue  # it and what it places render only as its parent's copies; the viewport alone shows them here
             number = tuple(n for n in instance.persistent_id if n != NO_NUMBER) if instance.is_instance else ()
             node = self._listed(drawn, owner, number, instance)
-            if instance.show_particles and draws_unlisted(drawn):
-                self.missing = True
+            strands = instance.show_particles and draws_unlisted(drawn)
+            self.missing = self.missing or strands
             if not instance.show_self or obj.type not in DRAWN_AS_LISTED:
                 continue
             shape = shape_key(obj)
             if shape not in corners:
                 corners[shape] = drawn_corners(obj)
             if not corners[shape]:
+                node.bare = not strands
                 continue
             place = instance.matrix_world.copy()
             placed = [place @ corner for corner in corners[shape]]
@@ -451,8 +455,11 @@ class Drawn:
             while placer is not None and placer.out:
                 placer = placer.placer
             node.hang_from(node.closest_parent(beside) or placer)
+        # What has no shape and holds nothing: the app would list it as a part, and no picture shows one.
+        idle = {node for node in self.nodes if node.bare and not node.mesh and not node.holds and not node.below}
+        self.nodes = [node for node in self.nodes if node not in idle]
         for node in self.nodes:
-            node.below.sort(key=Node.order)
+            node.below = sorted((other for other in node.below if other not in idle), key=Node.order)
 
     def top(self):
         return sorted((node for node in self.nodes if node.above is None), key=Node.order)
