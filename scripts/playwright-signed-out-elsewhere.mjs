@@ -566,8 +566,10 @@ async function samePerson() {
   });
 
   // The other window has signed out on the server and is still clearing this browser when this one finds out.
+  // The word of it may arrive only after that wait, so it goes to the Signed out page without it.
   await testCase("aSignOutStillUnderWayDoesNotTakeTheChange", async (page) => {
     const { id, other } = await twoWindows(page);
+    await missesTheSignOut(page);
     let answer = null;
     let answered = null;
     const revoked = new Promise((resolve) => { answered = resolve; });

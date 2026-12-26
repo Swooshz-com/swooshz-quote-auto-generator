@@ -26150,11 +26150,14 @@ class Logout {
   }
 
   // Resolves once no other window of this browser is signing out, so the copy a window then keeps is not cleared with it.
-  // False when one still is after ELSEWHERE_LIMIT_MS.
+  // False when one still is after ELSEWHERE_LIMIT_MS. The word of that sign-out (onSignOut) may come only after the wait, so
+  // the wait itself tells of it: signOut alone holds the lock shared.
   static async settledElsewhere() {
     const locks = window.navigator?.locks;
     if (!locks) return true;
     try {
+      const { held } = await locks.query();
+      if (held.some(({ name, mode }) => name === Logout.LOCK && mode === "shared")) state.signedOutElsewhere = true;
       await locks.request(Logout.LOCK, { signal: AbortSignal.timeout(Logout.ELSEWHERE_LIMIT_MS) }, () => {});
       return true;
     } catch (error) {
