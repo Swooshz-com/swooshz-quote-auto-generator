@@ -2549,7 +2549,8 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
   item staff see the possible match, and pick it, type a price or leave the line out; a line like nothing listed, or
   like an item of another section or unit with no match to show, can be "Price to be discussed", unless its words say
   excluded or by others. The line keeps its whole name, also where the server refused the item of that name or the
-  name starts with a unit. It reads the price list no more often than the same words without brackets. It is never
+  name starts with a unit. A listed name that only the server wrote goes with the refused item
+  (`tests.test_known_details`). It reads the price list no more often than the same words without brackets. It is never
   hidden as a booth size: a name whose detail is only the booth's size is shown, on an excluded line too. Two lines
   without an id stay two lines. On Confirm a row keeps the words staff gave it. The price-later offers are the ones
   the draft itself holds.
