@@ -192,13 +192,17 @@ def _configured_provider(env: Mapping[str, str] | None) -> str:
 S3_CLIENT_RETRIES: Mapping[str, str] = {"mode": "legacy"}
 
 
-def s3_client_config(*, single_attempt: bool = False) -> object:
-    """Pin the default retry policy and limit the private-read client to one attempt."""
+def s3_client_config(*, single_attempt: bool = False, connections_kept: int | None = None) -> object:
+    """Pin the default retry policy and limit the private-read client to one attempt.
+
+    `connections_kept` is how many idle connections the client keeps for later reads (the SDK keeps 10 unless told).
+    """
     botocore_config = importlib.import_module("botocore.config")
     retries: dict[str, int | str] = dict(S3_CLIENT_RETRIES)
     if single_attempt:
         retries["total_max_attempts"] = 1
-    return botocore_config.Config(retries=retries)
+    options = {} if connections_kept is None else {"max_pool_connections": connections_kept}
+    return botocore_config.Config(retries=retries, **options)
 
 
 def _single_attempt_s3_operation(make_client, operation, method, **options):

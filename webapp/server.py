@@ -69,6 +69,11 @@ if str(SCRIPTS_DIR) not in sys.path:
 from webapp.profile_access import ProfilePolicy, content_profile, access_state, historical_profile_authority
 from webapp.forensics import EVIDENCE_SCHEMA_VERSION
 from webapp.whats_new import WhatsNewError, WhatsNewSource
+from webapp.content_facts import ContentFacts
+from webapp.stored_quote_reads import (
+    FILES_AT_ONCE, NOT_READ, OBJECT_FILE_COLUMNS, SQLITE_TEXT_FINGERPRINT, FilesAhead, PublicationWanted, QuoteReadRules, ReadOnlyConnection,
+    StoredQuoteReads, text_fingerprint,
+)
 
 from scripts import pricing_reference_cleanup, pricing_reference_enrichment
 from scripts import quote_line_refusal, quote_template
@@ -689,6 +694,11 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
         super().__init__(*args, **kwargs)
         if quote_api is not None:
             quote_api.start()  # Only once the port is bound.
+
+    def service_actions(self):
+        """The standard server's own loop calls this about twice a second, with or without requests."""
+        super().service_actions()
+        CONTENT_FACTS.drop_unused()
 
     def server_close(self):
         super().server_close()
@@ -2185,6 +2195,31 @@ def configured_object_storage_status() -> dict[str, Any]:
     return object_storage_provider_status({name: read_dotenv_value(name) for name in env_names})
 
 
+class SharedObjectStorageClient:
+    """The ordinary storage client of this process, kept while its settings stay the same: a new client per file
+    set up its connection again for each one. A client may be used by several threads at once."""
+
+    # Eight quote lists at once, each reading FILES_AT_ONCE files. With fewer the SDK closes the connections above its
+    # number after every read and logs a warning for each.
+    CONNECTIONS_KEPT = 8 * FILES_AT_ONCE
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._settings: tuple[Any, ...] | None = None
+        self._client: Any = None
+
+    def client(self, make_client: Callable[..., Any], options: dict[str, Any]) -> Any:
+        settings = (make_client, tuple(sorted(options.items())))
+        with self._lock:
+            if self._settings != settings:
+                self._client = make_client("s3", **options, config=s3_client_config(connections_kept=self.CONNECTIONS_KEPT))
+                self._settings = settings
+            return self._client
+
+
+SHARED_OBJECT_STORAGE_CLIENT = SharedObjectStorageClient()
+
+
 def configured_object_storage_backend(
     *, private_reads: bool = False, private_writes: bool = False, private_deletes: bool = False,
 ) -> S3CompatibleObjectStorageBackend:
@@ -2203,7 +2238,7 @@ def configured_object_storage_backend(
             aws_access_key_id=read_dotenv_value(OBJECT_STORAGE_ACCESS_KEY_ID_ENV_NAME),
             aws_secret_access_key=read_dotenv_value(OBJECT_STORAGE_SECRET_ACCESS_KEY_ENV_NAME),
         )
-        client = boto3.client("s3", **options, config=s3_client_config())
+        client = SHARED_OBJECT_STORAGE_CLIENT.client(boto3.client, options)
         private_get_object = None
         if private_reads:
             private_get_object = make_single_attempt_s3_get_object(boto3.client, **options)
@@ -9971,6 +10006,10 @@ def pricing_reference_new_revision(reference: dict[str, Any]) -> str:
     return EXACT_PRICING_ORDER_REVISION_PREFIX + revision if exact != legacy else revision
 
 
+def pricing_reference_detail_digest(detail: dict[str, Any]) -> str:
+    return clean_text(detail.get("digest_sha256") or pricing_reference_catalog_digest(detail)).lower().removeprefix("sha256:")
+
+
 def read_stored_pricing_reference(raw: str | bytes, reference_id: str) -> dict[str, Any]:
     try:
         reference = json.loads(raw)
@@ -11753,6 +11792,12 @@ def public_database_profile_summary(profile: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
+def profile_without_details(profile: dict[str, Any]) -> dict[str, Any]:
+    """A company profile's row in the quote page's profile list. Its details, logo included, travel once: in the
+    `defaults` of the same answer's `company_profiles`."""
+    return {key: value for key, value in profile.items() if key not in {"defaults", "quote_detail_presets"}}
+
+
 def company_profile_pack_config(profile: dict[str, Any], layout_filename: str = "", rules_filename: str = "") -> dict[str, Any]:
     profile_id = safe_resource_id(profile.get("id") or profile.get("label"), "")
     label = clean_text(profile.get("label")) or profile_id or "Company Profile"
@@ -12217,6 +12262,9 @@ SQAG_OBJECT_ARTIFACT_METADATA_REQUIRED_COLUMNS = {
     },
     "sqag_quote_publication_versions": SQAG_PUBLICATION_VERSION_REQUIRED_COLUMNS,
 }
+# Every table a staff request's schema checks look at on PostgreSQL.
+SQAG_RUNTIME_CHECKED_TABLES = frozenset(
+    {*SQAG_APP_METADATA_REQUIRED_COLUMNS, *SQAG_OBJECT_ARTIFACT_METADATA_REQUIRED_COLUMNS, *SQAG_RUNTIME_FORENSIC_REQUIRED_COLUMNS})
 SQAG_STORAGE_SQL = """
 create table if not exists sqag_profiles (
   workspace_id text not null,
@@ -12446,6 +12494,7 @@ def sqlite_storage_connection(database_url: str):
     connection = sqlite3.connect(path)
     connection.row_factory = sqlite3.Row
     try:
+        connection.create_function(SQLITE_TEXT_FINGERPRINT, 1, text_fingerprint, deterministic=True)
         connection.execute("pragma foreign_keys = on")
         yield connection
     finally:
@@ -12481,6 +12530,15 @@ class PostgresConnectionAdapter:
 
     def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> Any:
         return self._connection.execute(postgres_query(sql), tuple(params or ()))
+
+    def statements_stand_alone(self, alone: bool) -> None:
+        """With True each statement is its own transaction, so a read needs no round trip to end one. This is the
+        driver's setting, not the database session's: nothing is sent for it."""
+        self._connection.autocommit = alone
+
+    @property
+    def commits_each_statement(self) -> bool:
+        return getattr(self._connection, "autocommit", False) is True
 
     def commit(self) -> None:
         self._connection.commit()
@@ -13082,7 +13140,7 @@ class LocalSqagStorage:
     def company_id(self) -> str:
         return self.workspace()["company"]["id"]
 
-    def list_profiles(self) -> list[dict[str, Any]]:
+    def list_profiles(self, company_profiles: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         return list_profiles()
 
     def list_company_profiles(self) -> list[dict[str, Any]]:
@@ -13328,7 +13386,9 @@ class RequestWork:
     database URL and session role, for at most IDLE_REUSE_SECONDS. An exception
     leaving the block, or a failed rollback, closes that connection for good. A
     nested block gets a second connection, so transactions, locks and visibility
-    stay as they were. Only the thread that created it sees it: other threads
+    stay as they were. A read block takes the same connections, runs plain
+    selects only and opens no transaction, so ending it costs no round trip.
+    Only the thread that created it sees it: other threads
     (job workers, pools that copy the context) open their own connections as
     before. A failed schema check is never recorded. close() closes every
     connection it opened. Without an active RequestWork every caller behaves
@@ -13345,6 +13405,7 @@ class RequestWork:
         self._idle: dict[tuple[Any, ...], list[_RequestWorkConnection]] = {}
         self._open: list[_RequestWorkConnection] = []
         self._schema_ready: set[tuple[Any, ...]] = set()
+        self._schema_facts: dict[tuple[Any, ...], dict[str, Any]] = {}
         self._closed = False
         self._end_stage_before_ai_calls = False
 
@@ -13380,6 +13441,7 @@ class RequestWork:
         idle = [held for connections in work._idle.values() for held in connections]
         work._idle.clear()
         work._schema_ready.clear()
+        work._schema_facts.clear()
         for held in idle:
             work._discard(held)
 
@@ -13419,6 +13481,35 @@ class RequestWork:
             raise
         self._give_back(held)
 
+    @contextlib.contextmanager
+    def read_connection(self, key: tuple[Any, ...], opener: Callable[[], Any]):
+        """The same connections for a block of plain selects. Each statement already saw its own moment."""
+        held = self._checkout(key, opener)
+        stand_alone = getattr(held.connection, "statements_stand_alone", None)
+        try:
+            if stand_alone is not None:
+                if held.connection.in_transaction:  # the role check of a connection just opened
+                    held.connection.rollback()
+                stand_alone(True)
+            yield ReadOnlyConnection(held.connection)
+        except BaseException:
+            self._discard(held)
+            raise
+        try:
+            if stand_alone is not None:
+                stand_alone(False)
+        except Exception:
+            self._discard(held)
+            return
+        self._keep(held)
+
+    def schema_facts(self, key: tuple[Any, ...]) -> dict[str, Any]:
+        """The columns and forensic objects read so far in this request; every check still judges its own list."""
+        return self._schema_facts.setdefault(key, {"tables": set(), "columns": []})
+
+    def forget_schema_facts(self, key: tuple[Any, ...]) -> None:
+        self._schema_facts.pop(key, None)
+
     def schema_ready(self, key: tuple[Any, ...]) -> bool:
         return key in self._schema_ready
 
@@ -13429,6 +13520,7 @@ class RequestWork:
         self._closed = True
         self._idle.clear()
         self._schema_ready.clear()
+        self._schema_facts.clear()
         for held in list(self._open):
             self._discard(held)
 
@@ -13439,7 +13531,8 @@ class RequestWork:
         now = self._clock()
         while idle:
             held = idle.pop()
-            if now - held.returned_at <= self.IDLE_REUSE_SECONDS:
+            # One still committing each statement by itself would leave a failed save half written.
+            if now - held.returned_at <= self.IDLE_REUSE_SECONDS and not getattr(held.connection, "commits_each_statement", False):
                 return held
             self._discard(held)
         manager = opener()
@@ -13454,6 +13547,12 @@ class RequestWork:
         try:
             held.connection.rollback()
         except Exception:
+            self._discard(held)
+            return
+        self._keep(held)
+
+    def _keep(self, held: _RequestWorkConnection) -> None:
+        if self._closed:
             self._discard(held)
             return
         held.returned_at = self._clock()
@@ -13510,6 +13609,17 @@ class DatabaseSqagStorage:
         if work is not None:
             return work.connection(self._connection_key(), self._open_connection)
         return self._open_connection()
+
+    @contextlib.contextmanager
+    def read_connection(self):
+        """A connection for plain selects only. A block that writes, locks or uses a savepoint needs `connection()`."""
+        work = RequestWork.current()
+        if work is not None:
+            with work.read_connection(self._connection_key(), self._open_connection) as connection:
+                yield connection
+            return
+        with self.connection() as connection:
+            yield ReadOnlyConnection(connection)
 
     def _connection_key(self) -> tuple[Any, ...]:
         return (self.database_family, self.database_url, self.expected_session_role)
@@ -13599,7 +13709,7 @@ class DatabaseSqagStorage:
 
     def quote_spend_summary(self, session_id: str, metadata: dict[str, Any]) -> dict[str, Any]:
         incarnation = quote_spend_incarnation(metadata)
-        with self.connection() as connection:
+        with self.read_connection() as connection:
             rows = self._quote_spend_query(connection,
                 "select session_id, incarnation, category, attempts_json from public.sqag_quote_ai_spend "
                 "where workspace_id = ? and session_id = ?",
@@ -13684,15 +13794,13 @@ class DatabaseSqagStorage:
     ) -> None:
         objects: dict[str, set[str]] = {}
         try:
-            with self.connection() as connection:
-                if self.database_family == "postgres_compatible":
-                    rows = self._postgres_schema_columns(connection, set(required))
-                    if reason in {
-                        "storage_forensics_database_not_migrated",
-                        "storage_runtime_forensics_not_migrated",
-                    }:
-                        objects = self._postgres_forensic_schema_objects(connection)
-                else:
+            if self.database_family == "postgres_compatible":
+                rows, objects = self._postgres_schema_facts(set(required), forensic_objects=reason in {
+                    "storage_forensics_database_not_migrated",
+                    "storage_runtime_forensics_not_migrated",
+                })
+            else:
+                with self.connection() as connection:
                     if require_telemetry_successor and (
                         classify_sqlite_telemetry_schema(connection)
                         != SQLITE_TELEMETRY_SUCCESSOR_010
@@ -13751,12 +13859,36 @@ class DatabaseSqagStorage:
                 )
             )
         if missing or missing_tables or missing_objects:
+            work = RequestWork.current()
+            if work is not None:
+                work.forget_schema_facts(self._connection_key())  # a check that failed asks again next time
             message = "SQAG database storage migration has not been applied."
             if reason == "storage_artifact_database_not_migrated":
                 message = "SQAG artifact storage migration has not been applied."
             if reason == "storage_object_artifact_database_not_migrated":
                 message = "SQAG object artifact metadata migration has not been applied."
             raise SqagStorageAccessError(message, status=503, reason=reason)
+
+    def _postgres_schema_facts(
+        self, tables: set[str], *, forensic_objects: bool,
+    ) -> tuple[list[dict[str, str]], dict[str, set[str]]]:
+        """The columns of these tables and, when asked, the forensic objects. Within one request the columns of every
+        table the app checks are read together, so the request's next check needs no question of its own."""
+        work = RequestWork.current()
+        known: dict[str, Any] = {"tables": set(), "columns": []}
+        if work is not None:
+            known = work.schema_facts(self._connection_key())
+        unknown = tables - known["tables"]
+        if unknown or (forensic_objects and "objects" not in known):
+            with self.read_connection() as connection:
+                if unknown:
+                    if work is not None:
+                        unknown |= SQAG_RUNTIME_CHECKED_TABLES - known["tables"]
+                    known["columns"] = [*known["columns"], *self._postgres_schema_columns(connection, unknown)]
+                    known["tables"] |= unknown
+                if forensic_objects and "objects" not in known:
+                    known["objects"] = self._postgres_forensic_schema_objects(connection)
+        return known["columns"], known.get("objects", {}) if forensic_objects else {}
 
     def _sqlite_schema_columns(self, connection: Any, tables: set[str]) -> list[dict[str, str]]:
         rows: list[dict[str, str]] = []
@@ -13877,7 +14009,7 @@ class DatabaseSqagStorage:
         return runtime
 
     def _read_payloads(self, table: str, id_column: str) -> list[dict[str, Any]]:
-        with self.connection() as connection:
+        with self.read_connection() as connection:
             rows = connection.execute(f"select payload_json from {table} where workspace_id = ? order by {id_column} collate nocase", (self.workspace_id,)).fetchall()
         payloads: list[dict[str, Any]] = []
         for row in rows:
@@ -13894,7 +14026,7 @@ class DatabaseSqagStorage:
         return isinstance(payload, Mapping) and payload.get(DELETED_PROFILE_MARKER_KEY) is True
 
     def _read_payload(self, table: str, id_column: str, item_id: str) -> dict[str, Any] | None:
-        with self.connection() as connection:
+        with self.read_connection() as connection:
             row = connection.execute(f"select payload_json from {table} where workspace_id = ? and {id_column} = ?", (self.workspace_id, item_id)).fetchone()
         if not row:
             return None
@@ -14183,10 +14315,11 @@ class DatabaseSqagStorage:
             return self._public_access_profile(existing)
         return self._run_storage_transaction(change)
 
-    def list_profiles(self) -> list[dict[str, Any]]:
+    def list_profiles(self, company_profiles: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """The profiles this person may read. A caller that has their `list_company_profiles` hands it over."""
         profiles = [
             public_database_profile_summary(profile)
-            for profile in self.list_company_profiles()
+            for profile in (self.list_company_profiles() if company_profiles is None else company_profiles)
             if safe_resource_id(profile.get("id") or profile.get("label"), "")
         ]
         return sorted(profiles, key=lambda item: (clean_text(item.get("label") or item.get("id")).casefold(), clean_text(item.get("id")).casefold()))
@@ -14588,7 +14721,7 @@ class DatabaseSqagStorage:
 
     def _pricing_reference_record(self, reference_id: str) -> tuple[dict[str, Any] | None, str | None]:
         try:
-            with self.connection() as connection:
+            with self.read_connection() as connection:
                 return self._read_pricing_reference_for_save(connection, reference_id)
         except SqagStorageAccessError:
             raise
@@ -14791,6 +14924,11 @@ class DatabaseSqagStorage:
             return None
         reference, _ = self._pricing_reference_record(safe_id)
         return self._company_pricing_reference_detail(reference) if reference is not None else None
+
+    def pricing_reference_digest(self, reference_id: str, source: str = "") -> str | None:
+        """The digest a published quote's proof names, of the pricing reference as saved now; None when it is gone."""
+        detail = self.pricing_reference_detail(reference_id, source=source)
+        return pricing_reference_detail_digest(detail) if isinstance(detail, dict) else None
 
     def admin_pricing_reference_detail(self, reference_id: str, source: str = "") -> tuple[dict[str, Any] | None, str | None]:
         """A company pack's detail with its quote template tag, and the save revision of that same read, for admin
@@ -15015,7 +15153,7 @@ class DatabaseSqagStorage:
         query += " order by artifact_kind"
         if connection is not None:
             return connection.execute(query, tuple(params)).fetchall()
-        with self.connection() as read_connection:
+        with self.read_connection() as read_connection:
             return read_connection.execute(query, tuple(params)).fetchall()
 
     def _object_artifact_row(self, owner_type: str, owner_id: str, artifact_kind: str) -> sqlite3.Row | None:
@@ -16013,25 +16151,48 @@ class DatabaseSqagStorage:
         return cursor.rowcount
 
     def _read_object_file_artifact(self, owner_type: str, owner_id: str, artifact_kind: str) -> dict[str, Any] | None:
-        row = self._object_artifact_row(owner_type, owner_id, artifact_kind)
-        if not row:
-            return None
-        object_metadata = self._object_metadata_from_row(row)
-        try:
-            content = configured_object_storage_backend().retrieve_artifact(object_metadata, workspace_id=self.workspace_id)
-        except ObjectStorageContractError:
-            return None
-        if not content or len(content) != object_metadata.size_bytes:
-            return None
-        current = self._object_artifact_row(owner_type, owner_id, artifact_kind)
-        if not current or clean_text(current["artifact_id"]) != clean_text(row["artifact_id"]):
-            return None
+        safe_kind = safe_resource_id(artifact_kind, "")
+        return self._read_object_file_artifacts(owner_type, owner_id, [safe_kind]).get(safe_kind) if safe_kind else None
+
+    def _read_object_file_artifacts(self, owner_type: str, owner_id: str, artifact_kinds: list[str]) -> dict[str, dict[str, Any]]:
+        """The files of these kinds that are readable and still the owner's once their bytes are here, read side by side."""
+        only_kind = artifact_kinds[0] if len(artifact_kinds) == 1 else ""
+
+        def usable_rows() -> dict[str, Any]:
+            return {
+                clean_text(row["artifact_kind"]): row
+                for row in self._active_object_artifact_rows(owner_type, owner_id, artifact_kind=only_kind)
+                if len(clean_text(row["checksum_sha256"])) == 64 and clean_text(row["object_key_ref"])
+            }
+
+        rows = {kind: row for kind, row in usable_rows().items() if kind in artifact_kinds}
+        if not rows:
+            return {}
+        files = {kind: self._object_metadata_from_row(row) for kind, row in rows.items()}
+        contents: dict[str, bytes] = {}
+        with FilesAhead(self._retrieve_object, files.values(), size=stored_file_size) as ahead:
+            for kind, object_metadata in files.items():
+                try:
+                    content = ahead.take(object_metadata)
+                except ObjectStorageContractError:
+                    continue
+                if content and len(content) == object_metadata.size_bytes:
+                    contents[kind] = content
+        current = usable_rows() if contents else {}
         return {
-            "filename": row["filename"],
-            "content_type": row["content_type"],
-            "size_bytes": object_metadata.size_bytes,
-            "content": content,
+            kind: {
+                "filename": rows[kind]["filename"],
+                "content_type": rows[kind]["content_type"],
+                "size_bytes": files[kind].size_bytes,
+                "content": content,
+            }
+            for kind, content in contents.items()
+            if kind in current and clean_text(current[kind]["artifact_id"]) == clean_text(rows[kind]["artifact_id"])
         }
+
+    def _retrieve_object(self, object_metadata: ObjectArtifactMetadata) -> bytes:
+        """One stored file's bytes. The store checks their size and SHA-256 against the record."""
+        return configured_object_storage_backend().retrieve_artifact(object_metadata, workspace_id=self.workspace_id)
 
     def profile_layout_artifact(self, profile_id: str) -> dict[str, Any] | None:
         artifact_mode = configured_artifact_storage_mode()
@@ -16219,17 +16380,20 @@ class DatabaseSqagStorage:
         expected_filename = QUOTE_SESSION_EXPORT_KINDS.get(safe_kind)
         if not safe_id or not expected_filename:
             return None
-        with self.connection() as connection:
-            row = connection.execute(
-                "select artifact_id, workspace_id, owner_type, owner_id, platform_user_id, session_id, job_id, artifact_kind, filename, content_type, size_bytes, checksum_sha256, object_provider_type, object_key_ref, status, retention_status, created_at, updated_at, deleted_at "
-                "from sqag_object_artifacts where workspace_id = ? and owner_type = ? and owner_id = ? and artifact_kind = ? and status = ? and retention_status = ? and deleted_at is null",
-                (self.workspace_id, "generated_quote", safe_id, safe_kind, "active", "active"),
-            ).fetchone()
+        row = self._stored_object_quote_artifact_row(safe_id, safe_kind)
         if not row or clean_text(row["filename"]) != expected_filename or clean_text(row["session_id"]) != safe_id:
             return None
         if len(clean_text(row["checksum_sha256"])) != 64 or not clean_text(row["object_key_ref"]):
             return None
         return row
+
+    def _stored_object_quote_artifact_row(self, session_id: str, kind: str) -> Any | None:
+        with self.read_connection() as connection:
+            return connection.execute(
+                f"select {OBJECT_FILE_COLUMNS} from sqag_object_artifacts where workspace_id = ? and owner_type = ? "
+                "and owner_id = ? and artifact_kind = ? and status = ? and retention_status = ? and deleted_at is null",
+                (self.workspace_id, "generated_quote", session_id, kind, "active", "active"),
+            ).fetchone()
 
     def _object_quote_artifact_rows_for_session(self, session_id: str) -> list[sqlite3.Row]:
         safe_id = safe_quote_session_id(session_id, "")
@@ -16517,12 +16681,15 @@ class DatabaseSqagStorage:
             return {}
         payload.update(profile_id=profile_id, profile_source=profile_source,
                        quote_company_profile={"id": profile_id, "source": profile_source})
+        authority = self._live_authority_as_owner(owner_id, payload)
+        return authority if quote_session_publication_authority_matches(persisted, authority) else {}
+
+    def _live_authority_as_owner(self, owner_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         # Viewer policy grants reads only; do not change the caller's identity.
         owner_reader = copy.copy(self)
         owner_reader.user_id = owner_id
         owner_reader.role = "viewer"
-        authority = database_current_publication_authority(owner_reader, payload)
-        return authority if quote_session_publication_authority_matches(persisted, authority) else {}
+        return database_current_publication_authority(owner_reader, payload)
 
     def historical_publication_profile(self, metadata):
         """Verify run-bound historical authority without opening the live library.
@@ -16535,48 +16702,36 @@ class DatabaseSqagStorage:
         session_id = safe_quote_session_id(metadata.get("session_id"), "")
         if not run_id or not session_id:
             return {}
-        with self.connection() as connection:
-            version = self._publication_version_row(run_id, connection)
-            if not version or version["state"] != "published" or version["session_id"] != session_id:
-                return {}
-            try:
-                version_metadata = json.loads(version["metadata_json"])
-            except (TypeError, ValueError):
-                return {}
-            if version_metadata.get("publication", {}).get("proof") != publication.get("proof"):
-                return {}
-            run = connection.execute(
+        version = self._publication_version_row(run_id)
+        if not version or version["state"] != "published" or version["session_id"] != session_id:
+            return {}
+        try:
+            version_metadata = json.loads(version["metadata_json"])
+        except (TypeError, ValueError):
+            return {}
+        if version_metadata.get("publication", {}).get("proof") != publication.get("proof"):
+            return {}
+        run = self._completed_generation_run_row(run_id)
+        if not run or run["quote_session_id"] != session_id or run["job_id"] != publication.get("job_id"):
+            return {}
+        return self._recorded_profile_authority(run_id, publication.get("job_id"))
+
+    def _completed_generation_run_row(self, run_id: str) -> Any | None:
+        with self.read_connection() as connection:
+            return connection.execute(
                 "select job_id, quote_session_id from sqag_generation_runs "
                 "where workspace_id = ? and run_id = ? and completed_at is not null and deletion_state = 'active'",
                 (self.workspace_id, run_id),
             ).fetchone()
-            if not run or run["quote_session_id"] != session_id or run["job_id"] != publication.get("job_id"):
-                return {}
+
+    def _recorded_profile_authority(self, run_id: str, job_id: Any) -> dict[str, Any]:
+        with self.read_connection() as connection:
             rows = connection.execute(
                 "select evidence_type, evidence_json, evidence_sha256 from sqag_generation_evidence "
                 "where workspace_id = ? and run_id = ?",
                 (self.workspace_id, run_id),
             ).fetchall()
-        manifests = []
-        saved_copies = []
-        for row in rows:
-            raw = row["evidence_json"]
-            if not isinstance(raw, str) or hashlib.sha256(raw.encode("utf-8")).hexdigest() != row["evidence_sha256"]:
-                return {}
-            try:
-                evidence = json.loads(raw)
-            except ValueError:
-                return {}
-            if row["evidence_type"] == "generation_manifest":
-                manifests.append(evidence)
-            elif row["evidence_type"] == PUBLICATION_AUTHORITY_EVIDENCE_TYPE:
-                saved_copies.append(evidence)
-        if len(manifests) != 1 or not isinstance(manifests[0], dict) or manifests[0].get("schema") != EVIDENCE_SCHEMA_VERSION:
-            return {}
-        manifest = publication_manifest_with_saved_copy(manifests[0], saved_copies, run_id=run_id,
-                                                        job_id=publication.get("job_id"), workspace_id=self.workspace_id)
-        return historical_profile_authority(manifest, run_id=run_id,
-                                            job_id=publication.get("job_id"), workspace_id=self.workspace_id)
+        return recorded_profile_authority(rows, run_id=run_id, job_id=job_id, workspace_id=self.workspace_id)
 
     def _publication_version_row(
         self,
@@ -16593,7 +16748,22 @@ class DatabaseSqagStorage:
         params = (self.workspace_id, safe_run_id, "active")
         if connection is not None:
             return connection.execute(query, params).fetchone()
-        with self.connection() as read_connection:
+        with self.read_connection() as read_connection:
+            return read_connection.execute(query, params).fetchone()
+
+    def _publication_version_object_row(
+        self, version: Any, session_id: str, run_id: str, kind: str, connection: Any | None = None,
+    ) -> Any | None:
+        owner_type, owner_id = publication_version_file_owner(version, session_id, run_id)
+        query = (
+            "select * from sqag_object_artifacts where workspace_id = ? "
+            "and owner_type = ? and owner_id = ? and artifact_kind = ? "
+            "and status = ? and retention_status = ? and deleted_at is null"
+        )
+        params = (self.workspace_id, owner_type, owner_id, kind, "active", "active")
+        if connection is not None:
+            return connection.execute(query, params).fetchone()
+        with self.read_connection() as read_connection:
             return read_connection.execute(query, params).fetchone()
 
     def _publication_version_artifact(
@@ -16638,25 +16808,9 @@ class DatabaseSqagStorage:
             or version_export.get("state") == "superseded"
         ):
             return None
-        artifact_source = clean_text(version["artifact_source"])
         mode = clean_text(version["artifact_storage_mode"])
         if mode == "object":
-            owner_type = "generated_quote" if artifact_source == "legacy_current" else "generated_quote_version"
-            owner_id = safe_id if artifact_source == "legacy_current" else safe_run_id
-            query = (
-                "select * from sqag_object_artifacts where workspace_id = ? "
-                "and owner_type = ? and owner_id = ? and artifact_kind = ? "
-                "and status = ? and retention_status = ? and deleted_at is null"
-            )
-            params = (
-                self.workspace_id, owner_type, owner_id,
-                safe_kind, "active", "active",
-            )
-            if connection is not None:
-                row = connection.execute(query, params).fetchone()
-            else:
-                with self.connection() as read_connection:
-                    row = read_connection.execute(query, params).fetchone()
+            row = self._publication_version_object_row(version, safe_id, safe_run_id, safe_kind, connection)
             if not row or clean_text(row["filename"]) != expected_filename:
                 return None
             object_metadata = self._object_metadata_from_row(row)
@@ -16670,9 +16824,7 @@ class DatabaseSqagStorage:
             }
             if include_content:
                 try:
-                    content = configured_object_storage_backend().retrieve_artifact(
-                        object_metadata, workspace_id=self.workspace_id,
-                    )
+                    content = self._retrieve_object(object_metadata)
                 except ObjectStorageContractError:
                     return None
                 if len(content) != object_metadata.size_bytes or artifact_checksum(content) != object_metadata.checksum_sha256:
@@ -16696,7 +16848,7 @@ class DatabaseSqagStorage:
         if connection is not None:
             row = connection.execute(query, params).fetchone()
         else:
-            with self.connection() as read_connection:
+            with self.read_connection() as read_connection:
                 row = read_connection.execute(query, params).fetchone()
         if not row or clean_text(row["filename"]) != expected_filename:
             return None
@@ -16818,6 +16970,21 @@ class DatabaseSqagStorage:
             "content": content,
         }
 
+    def _current_publication_proof(self, metadata: dict[str, Any]) -> dict[str, Any] | None:
+        """The quote's published proof, when it holds now: against the quote's own text, the profile its files were
+        made with and its pricing reference as saved."""
+        return quote_session_current_v2_publication_proof(
+            metadata,
+            quote_session_proof_patch(metadata),
+            workspace_id=self.workspace_id,
+            owner_id=self._quote_session_owner_id(metadata),
+            authority=database_current_publication_authority_for_metadata(self, metadata),
+        )
+
+    def known_publication_identities(self, metadata: dict[str, Any]) -> dict[str, tuple[Any, ...] | None] | None:
+        """Each file's identity when it is already worked out from exactly this quote text, else None."""
+        return None
+
     def quote_session_export_artifact(self, session_id: str, kind: str, *, require_current_proof: bool | None = None, expected_projection_identity: tuple[Any, ...] | None = None, expected_publication: str | None = None) -> dict[str, Any] | None:
         artifact_mode = configured_artifact_storage_mode()
         if artifact_mode not in {"database", "object"}:
@@ -16843,17 +17010,7 @@ class DatabaseSqagStorage:
             ):
                 return None
         if require_current_proof:
-            current_authority = database_current_publication_authority_for_metadata(self, metadata)
-            publication_proof = quote_session_current_v2_publication_proof(
-                metadata,
-                {
-                    "status": copy.deepcopy(metadata.get("status")) if isinstance(metadata.get("status"), dict) else {},
-                    "draft_state": copy.deepcopy(metadata.get("draft_state")) if isinstance(metadata.get("draft_state"), dict) else {},
-                },
-                workspace_id=self.workspace_id,
-                owner_id=self._quote_session_owner_id(metadata),
-                authority=current_authority,
-            )
+            publication_proof = self._current_publication_proof(metadata)
             if publication_proof is None:
                 return None
         export = metadata.get("exports", {}).get(safe_kind) if metadata else None
@@ -16893,7 +17050,7 @@ class DatabaseSqagStorage:
                 return None
             object_metadata = self._object_metadata_from_row(row)
             try:
-                content = configured_object_storage_backend().retrieve_artifact(object_metadata, workspace_id=self.workspace_id)
+                content = self._retrieve_object(object_metadata)
             except ObjectStorageContractError:
                 return None
             if not content or len(content) != object_metadata.size_bytes:
@@ -16932,9 +17089,13 @@ class DatabaseSqagStorage:
         self, metadata: dict[str, Any], *, include_draft_state: bool = False,
         draft_files: list[dict[str, Any]] | None = None, include_draft_version: bool = False,
     ) -> dict[str, Any]:
-        return QuotePublicationReadView(self, metadata=metadata).project_saved(
+        return QuotePublicationReadView(self.one_answer_reads(), metadata=metadata).project_saved(
             include_draft_state=include_draft_state, draft_files=draft_files, include_draft_version=include_draft_version,
         )
+
+    def one_answer_reads(self) -> "OneAnswerQuoteStorage":
+        """This storage for one answer about saved quotes: the same rules, each row and each proof read once."""
+        return OneAnswerQuoteStorage(self)
 
     def can_view_other_user_quote_sessions(self) -> bool:
         return self.role == "admin"
@@ -16995,7 +17156,7 @@ class DatabaseSqagStorage:
         safe_id = safe_quote_session_id(session_id, "")
         if not safe_id:
             return {}, []
-        with self.connection() as connection:
+        with self.read_connection() as connection:
             row = connection.execute(
                 "select metadata_json, draft_files_json from sqag_quote_sessions where workspace_id = ? and session_id = ?",
                 (self.workspace_id, safe_id),
@@ -17264,21 +17425,20 @@ class DatabaseSqagStorage:
                 status=503,
                 reason="object_draft_recovery_required",
             )
+        kinds = [safe_resource_id(record.get("artifact_kind"), "") for record in records]
+        if any(not kind.startswith("uploaded_reference_") for kind in kinds):
+            raise SqagStorageAccessError(
+                QUOTE_ARTIFACT_STORAGE_UNAVAILABLE_MESSAGE,
+                status=503,
+                reason="object_artifact_storage_unavailable",
+            )
+        try:
+            artifacts = self._read_object_file_artifacts("uploaded_reference", session_id, kinds) if kinds else {}
+        except Exception as exc:
+            raise self._storage_unavailable_error(exc) from exc
         hydrated: list[dict[str, Any]] = []
-        for record in records:
-            artifact_kind = safe_resource_id(record.get("artifact_kind"), "")
-            if not artifact_kind.startswith("uploaded_reference_"):
-                raise SqagStorageAccessError(
-                    QUOTE_ARTIFACT_STORAGE_UNAVAILABLE_MESSAGE,
-                    status=503,
-                    reason="object_artifact_storage_unavailable",
-                )
-            try:
-                artifact = self._read_object_file_artifact(
-                    "uploaded_reference", session_id, artifact_kind,
-                )
-            except Exception as exc:
-                raise self._storage_unavailable_error(exc) from exc
+        for record, artifact_kind in zip(records, kinds):
+            artifact = artifacts.get(artifact_kind)
             if (
                 artifact is None
                 or int(record.get("size") or 0) != int(artifact["size_bytes"])
@@ -18525,39 +18685,30 @@ class DatabaseSqagStorage:
         creators = {
             privacy_safe_tracking_id(identity.user_id): identity.email for identity in staff_policy.identities
         } if staff_dashboard else {}
-        with self.connection() as connection:
-            rows = connection.execute("select metadata_json from sqag_quote_sessions where workspace_id = ?", (self.workspace_id,)).fetchall()
-        sessions: list[dict[str, Any]] = []
-        for row in rows:
-            try:
-                metadata = json.loads(row["metadata_json"])
-            except (TypeError, json.JSONDecodeError):
-                continue
-            if not isinstance(metadata, dict):
-                continue
-            if self._quote_session_visible_to_current_user(metadata):
-                session = self._public_quote_session(metadata)
-            elif staff_dashboard and self.can_view_other_user_quote_sessions():
-                # Extra dashboard rows are summaries. Never resolve artifacts or draft files here.
-                normalized = normalized_quote_session_metadata(metadata)
-                if not normalized:
+        reads = self.one_answer_reads()
+        quotes = reads.listed_quotes()
+        shown = [quote for quote in quotes if self._quote_session_visible_to_current_user(quote["metadata"])]
+        listed = list(zip(shown, reads.projected_quotes(shown)))
+        if staff_dashboard and self.can_view_other_user_quote_sessions():
+            # Extra dashboard rows are summaries. Never resolve artifacts or draft files here.
+            for quote in quotes:
+                if self._quote_session_visible_to_current_user(quote["metadata"]):
                     continue
-                session = {key: normalized[key] for key in (
-                    "session_id", "created_at", "updated_at", "customer_summary",
-                    "quote_company_profile", "pricing_reference", "commercials",
-                )}
-                session["draft_progress"] = quote_session_draft_progress(normalized["draft_state"])
-                session["dashboard_summary_only"] = True
-            else:
-                continue
+                if "failure" in quote:
+                    raise quote["failure"]
+                if quote["short_row"]:
+                    listed.append((quote, quote["short_row"]))
+        sessions: list[dict[str, Any]] = []
+        for quote, session in listed:
             if session:
                 if staff_dashboard:
-                    session["created_by"] = creators.get(self._quote_session_owner_id(metadata), "")
+                    session["created_by"] = creators.get(self._quote_session_owner_id(quote["metadata"]), "")
                 sessions.append(session)
         return sorted(sessions, key=lambda item: (iso_timestamp_sort_value(item.get("updated_at")), clean_text(item.get("session_id")).casefold()), reverse=True)
 
     def get_quote_session(self, session_id: str, *, include_draft_state: bool = False) -> dict[str, Any] | None:
-        metadata, draft_files = self._read_quote_session_metadata(session_id)
+        reads = self.one_answer_reads()
+        metadata, draft_files = reads._read_quote_session_metadata(session_id)
         if not metadata:
             return None
         if include_draft_state and configured_artifact_storage_mode() == "object":
@@ -18565,7 +18716,7 @@ class DatabaseSqagStorage:
                 safe_quote_session_id(session_id, ""),
                 draft_files,
             )
-        session = self._public_quote_session(metadata, include_draft_state=include_draft_state, draft_files=draft_files)
+        session = reads._public_quote_session(metadata, include_draft_state=include_draft_state, draft_files=draft_files)
         if session:
             if not self._quote_session_editable_by_current_user(metadata):
                 # Visible to this admin but made by someone else: the page opens it without any editing.
@@ -18951,10 +19102,13 @@ class DatabaseSqagStorage:
                 )
             )
 
-        return self._delete_quote_session_with_publications(
+        deleted = self._delete_quote_session_with_publications(
             safe_id,
             authorize=authorize,
         )
+        if deleted:
+            CONTENT_FACTS.forget_quote(self.workspace_id, safe_id)
+        return deleted
 
     def quote_publication_version_is_current(
         self, run_id: str, session_id: str = ""
@@ -19112,16 +19266,338 @@ class DatabaseSqagStorage:
                 )
             )
 
-        return self._delete_quote_session_with_publications(
+        deleted = self._delete_quote_session_with_publications(
             safe_id,
             authorize=authorize,
             finalize_graph=finalize_graph,
             already_absent_is_success=True,
         )
+        if deleted:
+            CONTENT_FACTS.forget_quote(self.workspace_id, safe_id)
+        return deleted
 
     def quote_session_export_file_path(self, session_id: str, kind: str) -> Path | None:
         _ = session_id, kind
         return None
+
+
+def recorded_profile_authority(rows: Iterable[Any], *, run_id: str, job_id: Any, workspace_id: str) -> dict[str, Any]:
+    """The profile a run recorded, when every one of its evidence texts is still the recorded one."""
+    manifests = []
+    saved_copies = []
+    for row in rows:
+        raw = row["evidence_json"]
+        if not isinstance(raw, str) or hashlib.sha256(raw.encode("utf-8")).hexdigest() != row["evidence_sha256"]:
+            return {}
+        try:
+            evidence = json.loads(raw)
+        except ValueError:
+            return {}
+        if row["evidence_type"] == "generation_manifest":
+            manifests.append(evidence)
+        elif row["evidence_type"] == PUBLICATION_AUTHORITY_EVIDENCE_TYPE:
+            saved_copies.append(evidence)
+    if len(manifests) != 1 or not isinstance(manifests[0], dict) or manifests[0].get("schema") != EVIDENCE_SCHEMA_VERSION:
+        return {}
+    manifest = publication_manifest_with_saved_copy(manifests[0], saved_copies, run_id=run_id,
+                                                    job_id=job_id, workspace_id=workspace_id)
+    return historical_profile_authority(manifest, run_id=run_id, job_id=job_id, workspace_id=workspace_id)
+
+
+def publication_version_file_owner(version: Any, session_id: str, run_id: str) -> tuple[str, str]:
+    """Where a published version's files are recorded: under the quote for one published before versions had files."""
+    if clean_text(version["artifact_source"]) == "legacy_current":
+        return "generated_quote", session_id
+    return "generated_quote_version", run_id
+
+
+def stored_file_size(file: ObjectArtifactMetadata) -> int:
+    """A stored file's bytes as its record gives them, known before it is read."""
+    return max(0, file.size_bytes)
+
+
+def publication_version_rule_text(raw: Any) -> str:
+    """A version's stored text with only what the version rules read: its proof and its files."""
+    try:
+        metadata = json.loads(str(raw or ""))
+    except (TypeError, json.JSONDecodeError):
+        return ""  # unreadable to the rules, as the stored text is
+    if not isinstance(metadata, dict):
+        return "{}"
+    kept: dict[str, Any] = {key: metadata[key] for key in ("exports",) if key in metadata}
+    if "publication" in metadata:
+        publication = metadata["publication"]
+        # Anything but an object stays as it is: the rules refuse the quote for it.
+        kept["publication"] = {"proof": publication.get("proof")} if isinstance(publication, dict) else publication
+    return json.dumps(kept, ensure_ascii=True, separators=(",", ":"))
+
+
+def stored_pricing_reference_digest(raw: Any, reference_id: str) -> str:
+    reference = read_stored_pricing_reference(raw, reference_id)
+    reference.setdefault("id", reference_id)
+    return pricing_reference_detail_digest(DatabaseSqagStorage._company_pricing_reference_detail(reference))
+
+
+# What saved quotes' stored texts work out to, kept while this process runs. Nothing about who may see what.
+CONTENT_FACTS = ContentFacts()
+
+
+class OneAnswerQuoteStorage(DatabaseSqagStorage):
+    """The database storage for one answer about saved quotes: every rule is the storage's own, and each stored row
+    and each proof is read once for all of them (#429).
+
+    Made for one answer and dropped with it. Who may see a quote, whether its proof holds against the profile and
+    pricing reference of now, and every PDF's bytes are decided or read anew each time. A row this answer never
+    asked for in a group is read by the storage itself, as before. Files are delivered by the plain storage.
+    """
+
+    # What the rules read of a saved quote besides its draft.
+    _LISTED_KEYS = ("session_id", "created_at", "updated_at", "owner", "status", "exports", "publication",
+                    "quote_company_profile", "pricing_reference")
+
+    def __init__(self, storage: DatabaseSqagStorage) -> None:
+        self.__dict__.update(storage.__dict__)
+        self._stored = StoredQuoteReads(
+            workspace_id=self.workspace_id, database_family=self.database_family, read_block=self.read_connection,
+            memory=CONTENT_FACTS, older_files=configured_artifact_storage_mode() == "object",
+            rules=QuoteReadRules(
+                quote=self._listed_quote, version=publication_version_rule_text, price_list=stored_pricing_reference_digest,
+                profile=lambda rows, run_id, job_id: recorded_profile_authority(
+                    rows, run_id=run_id, job_id=job_id, workspace_id=self.workspace_id),
+            ),
+        )
+        self._quotes: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
+        self._listed: dict[str, dict[str, Any]] = {}
+        self._publications_to_read: list[dict[str, Any]] = []
+        self._proofs: dict[str, tuple[dict[str, Any], dict[str, Any] | None]] = {}
+        self._profile_rows: dict[str, dict[str, Any] | None] = {}
+        self._profile_files: dict[tuple[str, str], dict[str, Any] | None] = {}
+        self._live_authorities: dict[tuple[str, str], dict[str, Any]] = {}
+        self._files_ahead: FilesAhead | None = None
+        self._older_files_to_check: list[tuple[str, str, Any]] | None = None
+
+    def one_answer_reads(self) -> "OneAnswerQuoteStorage":
+        return self
+
+    # --- the list ---
+
+    def listed_quotes(self) -> list[dict[str, Any]]:
+        """Every saved quote of the workspace: what the access rules read of it, and what its own text says."""
+        quotes = self._stored.quotes()
+        # A text that carries another quote's id must not stand in for that quote.
+        self._listed = {quote["metadata"]["session_id"]: quote for quote in quotes if quote["readable"]}
+        return quotes
+
+    def _listed_quote(self, row_session_id: str, raw: Any, raw_draft_files: Any) -> tuple[dict[str, Any] | None, bool]:
+        try:
+            metadata = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            return None, False
+        if not isinstance(metadata, dict):
+            return None, False
+        try:
+            json.loads(raw_draft_files or "[]")
+            readable = safe_quote_session_id(metadata.get("session_id"), "") == row_session_id
+        except (TypeError, json.JSONDecodeError):
+            readable = False  # the storage reads no such quote back, so none of its files is offered
+        progress = quote_session_draft_progress(metadata.get("draft_state") if isinstance(metadata.get("draft_state"), dict) else {})
+        quote: dict[str, Any] = {
+            "metadata": {
+                **{key: metadata[key] for key in self._LISTED_KEYS if key in metadata},
+                "draft_state": {"activeSidePanel": progress["active_side_panel"], "workflowStage": progress["workflow_stage"]} if progress else {},
+            },
+            "readable": readable, "saved": {}, "short_row": {}, "identities": {}, "own_proof": False,
+        }
+        try:
+            quote["saved"] = saved_quote_projection(normalized_quote_session_metadata(metadata))
+            if public := quote["saved"].get("public"):
+                # What an admin gets of other people's drafts, apart from the full row; who gets which is asked each time.
+                quote["short_row"] = {**{key: public[key] for key in (
+                    "session_id", "created_at", "updated_at", "customer_summary",
+                    "quote_company_profile", "pricing_reference", "commercials",
+                )}, "draft_progress": public.get("draft_progress", {}), "dashboard_summary_only": True}
+            if readable:
+                quote["identities"] = {kind: identity for kind in QUOTE_SESSION_EXPORT_KINDS
+                                       if (identity := quote_publication_projection_identity(metadata, self, kind)) is not None}
+                quote["own_proof"] = quote_session_current_v2_publication_proof(
+                    metadata, quote_session_proof_patch(metadata), workspace_id=self.workspace_id,
+                    owner_id=self._quote_session_owner_id(metadata), authority=None, require_authority=False,
+                ) is not None
+        except Exception as exc:
+            quote["failure"] = exc  # fails the answers that show this quote, and no one else's
+            return quote, False
+        # A quote without a date gets the time of now, which must not be remembered.
+        return quote, bool(dashboard_safe_text(metadata.get("created_at")))
+
+    def projected_quotes(self, quotes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """These listed quotes as the list shows them. Every PDF is read and checked before its link shows."""
+        for quote in quotes:
+            if "failure" in quote:
+                raise quote["failure"]
+        self._publications_to_read[:] = [quote["metadata"] for quote in quotes if quote["identities"]]
+        pdfs = [self._pdf_to_check(quote) for quote in quotes]
+        self._older_files_to_check = []
+        with FilesAhead(super()._retrieve_object, [pdf for pdf in pdfs if pdf is not None], size=stored_file_size) as ahead:
+            self._files_ahead = ahead
+            try:
+                sessions = []
+                for quote, pdf in zip(quotes, pdfs):
+                    sessions.append(self._projected(quote))
+                    ahead.leave(pdf)
+            finally:
+                self._files_ahead = None
+                checks, self._older_files_to_check = self._older_files_to_check, None
+        for session_id in self._older_files_changed(checks):
+            # Its file was replaced while it was read: this quote is answered again, with a check of its own.
+            for index, quote in enumerate(quotes):
+                if quote["metadata"].get("session_id") == session_id:
+                    sessions[index] = self._projected(quote)
+        return sessions
+
+    def _projected(self, quote: dict[str, Any]) -> dict[str, Any]:
+        return QuotePublicationReadView(self, metadata=quote["metadata"], saved=quote["saved"]).project_saved()
+
+    def _pdf_to_check(self, quote: dict[str, Any]) -> ObjectArtifactMetadata | None:
+        """The PDF the rules will ask for, so that it can be read ahead. Only a head start: they still decide."""
+        metadata = quote["metadata"]
+        if "pdf" not in quote["identities"] or not quote_session_has_current_v2_publication(metadata, storage=self):
+            return None
+        session_id, run_id = metadata["session_id"], metadata["publication"]["run_id"]
+        version = self._publication_version_row(run_id)
+        if version is None:
+            row = self._object_quote_artifact_row(session_id, "pdf") if configured_artifact_storage_mode() == "object" else None
+        elif version["artifact_storage_mode"] == "object" and self._publication_version_artifact(session_id, run_id, "pdf", include_content=False):
+            row = self._publication_version_object_row(version, session_id, run_id, "pdf")
+        else:
+            row = None
+        return self._object_metadata_from_row(row) if row else None
+
+    def _older_files_changed(self, checks: list[tuple[str, str, Any]]) -> list[str]:
+        if not checks:
+            return []
+        self._stored.read_files_again(dict.fromkeys(("generated_quote", session_id) for session_id, _kind, _row in checks))
+        return [session_id for session_id, kind, row in checks
+                if not super(OneAnswerQuoteStorage, self)._object_quote_artifact_row_is_current(session_id, kind, row)]
+
+    # --- the storage's reads, each made once for this answer ---
+
+    def _read_quote_session_metadata_for_workspace(self, session_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        safe_id = safe_quote_session_id(session_id, "")
+        if safe_id in self._listed:
+            return self._listed[safe_id]["metadata"], []
+        if safe_id not in self._quotes:
+            self._quotes[safe_id] = super()._read_quote_session_metadata_for_workspace(safe_id)
+            if self._quotes[safe_id][0]:
+                self._publications_to_read.append(self._quotes[safe_id][0])
+        return self._quotes[safe_id]
+
+    def _read_publications(self) -> None:
+        wanted = []
+        for metadata in self._publications_to_read:
+            publication = metadata.get("publication") if isinstance(metadata.get("publication"), dict) else {}
+            run_id = safe_reference(publication.get("run_id"), "run-")
+            if not run_id:
+                continue
+            selection = explicit_pricing_reference_selection(quote_session_authority_payload(metadata))
+            wanted.append(PublicationWanted(
+                session_id=safe_quote_session_id(metadata.get("session_id"), ""), run_id=run_id,
+                price_list_id=selection["id"] if selection["ok"] and selection["source"] == "company" else ""))
+        self._publications_to_read.clear()
+        self._stored.read_publications(wanted)
+
+    def _publication_version_row(self, run_id: str, connection: Any | None = None) -> Any | None:
+        if connection is None:
+            self._read_publications()
+            row = self._stored.version_row(safe_reference(run_id, "run-"))
+            if row is not NOT_READ:
+                return row
+        return super()._publication_version_row(run_id, connection)
+
+    def _completed_generation_run_row(self, run_id: str) -> Any | None:
+        row = self._stored.run_row(run_id)
+        return super()._completed_generation_run_row(run_id) if row is NOT_READ else row
+
+    def _recorded_profile_authority(self, run_id: str, job_id: Any) -> dict[str, Any]:
+        authority = self._stored.profile_authority(run_id)
+        return super()._recorded_profile_authority(run_id, job_id) if authority is NOT_READ else authority
+
+    def _publication_version_object_row(
+        self, version: Any, session_id: str, run_id: str, kind: str, connection: Any | None = None,
+    ) -> Any | None:
+        if connection is None:
+            row = self._stored.file_row(*publication_version_file_owner(version, session_id, run_id), kind)
+            if row is not NOT_READ:
+                return row
+        return super()._publication_version_object_row(version, session_id, run_id, kind, connection)
+
+    def _stored_object_quote_artifact_row(self, session_id: str, kind: str) -> Any | None:
+        row = self._stored.file_row("generated_quote", session_id, kind)
+        return super()._stored_object_quote_artifact_row(session_id, kind) if row is NOT_READ else row
+
+    def _object_quote_artifact_row_is_current(self, session_id: str, kind: str, row: sqlite3.Row) -> bool:
+        if self._older_files_to_check is not None:
+            self._older_files_to_check.append((session_id, kind, row))  # one question for the whole list, after its files
+            return True
+        self._stored.read_files_again([("generated_quote", session_id)])
+        return super()._object_quote_artifact_row_is_current(session_id, kind, row)
+
+    def pricing_reference_digest(self, reference_id: str, source: str = "") -> str | None:
+        if clean_text(source).lower() in {"", "company"}:
+            self._read_publications()
+            digest = self._stored.price_list_digest(reference_id)
+            if digest is not NOT_READ:
+                return digest
+        return super().pricing_reference_digest(reference_id, source)
+
+    def _read_payload(self, table: str, id_column: str, item_id: str) -> dict[str, Any] | None:
+        if table != "sqag_profiles":
+            return super()._read_payload(table, id_column, item_id)
+        if item_id not in self._profile_rows:
+            self._profile_rows[item_id] = super()._read_payload(table, id_column, item_id)
+        return copy.deepcopy(self._profile_rows[item_id])  # as stored: who may read it is decided by the caller each time
+
+    def _read_object_file_artifact(self, owner_type: str, owner_id: str, artifact_kind: str) -> dict[str, Any] | None:
+        if owner_type != "profile":
+            return super()._read_object_file_artifact(owner_type, owner_id, artifact_kind)
+        key = (owner_id, artifact_kind)
+        if key not in self._profile_files:
+            self._profile_files[key] = super()._read_object_file_artifact(owner_type, owner_id, artifact_kind)
+        return self._profile_files[key]
+
+    def _retrieve_object(self, object_metadata: ObjectArtifactMetadata) -> bytes:
+        ahead = self._files_ahead
+        return super()._retrieve_object(object_metadata) if ahead is None else ahead.take(object_metadata)
+
+    # --- each proof once ---
+
+    def known_publication_identities(self, metadata: dict[str, Any]) -> dict[str, tuple[Any, ...] | None] | None:
+        quote = self._listed_quote_of(metadata)
+        return None if quote is None else {kind: tuple(identity) for kind, identity in quote["identities"].items()}
+
+    def _listed_quote_of(self, metadata: dict[str, Any]) -> dict[str, Any] | None:
+        session_id = metadata.get("session_id") if isinstance(metadata, dict) else None
+        quote = self._listed.get(session_id) if isinstance(session_id, str) else None
+        return quote if quote is not None and quote["metadata"] == metadata else None
+
+    def _current_publication_proof(self, metadata: dict[str, Any]) -> dict[str, Any] | None:
+        session_id = clean_text(metadata.get("session_id"))
+        known = self._proofs.get(session_id)
+        if known is None or known[0] != metadata:
+            quote = self._listed_quote_of(metadata)
+            if quote is None:
+                proof = super()._current_publication_proof(metadata)
+            else:
+                # The quote's own text was judged when it was read; what is left is the profile and pricing reference of now.
+                proof = metadata["publication"]["proof"] if quote["own_proof"] and quote_session_publication_authority_matches(
+                    metadata, database_current_publication_authority_for_metadata(self, metadata)) else None
+            self._proofs[session_id] = known = (metadata, proof)
+        return known[1]
+
+    def _live_authority_as_owner(self, owner_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        key = (owner_id, json.dumps(payload, sort_keys=True))
+        if key not in self._live_authorities:
+            self._live_authorities[key] = super()._live_authority_as_owner(owner_id, payload)
+        return self._live_authorities[key]
 
 
 def artifact_storage_for_auth_session(session: dict[str, Any] | None) -> DatabaseSqagStorage | None:
@@ -33725,6 +34201,13 @@ def quote_session_current_v2_publication_proof(
     return proof
 
 
+def quote_session_proof_patch(metadata: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "status": copy.deepcopy(metadata.get("status")) if isinstance(metadata.get("status"), dict) else {},
+        "draft_state": copy.deepcopy(metadata.get("draft_state")) if isinstance(metadata.get("draft_state"), dict) else {},
+    }
+
+
 def quote_publication_projection_identity(
     metadata: dict[str, Any],
     storage: LocalSqagStorage | DatabaseSqagStorage,
@@ -33734,6 +34217,9 @@ def quote_publication_projection_identity(
     if kind not in QUOTE_SESSION_EXPORT_KINDS or not isinstance(metadata, dict):
         return None
     database = isinstance(storage, DatabaseSqagStorage)
+    known = storage.known_publication_identities(metadata) if database else None
+    if known is not None:
+        return known.get(kind)
     workspace_id = storage.workspace_id if database else "local-workspace"
     owner_id = storage._quote_session_owner_id(metadata) if database else "local-user"
     proof = quote_session_current_v2_publication_proof(
@@ -33967,8 +34453,8 @@ def database_publication_authority_for_payload(
         return {}
     profile_source, raw_profile_id = profile_identity_parts(profile_id, "company")
     profile_detail = storage.profile_detail(raw_profile_id, source="company")
-    pricing_detail = storage.pricing_reference_detail(selection["id"], source=selection["source"])
-    if not isinstance(profile_detail, dict) or not isinstance(pricing_detail, dict):
+    pricing_digest = storage.pricing_reference_digest(selection["id"], source=selection["source"])
+    if not isinstance(profile_detail, dict) or pricing_digest is None:
         return {}
     layout = storage.profile_layout_artifact(raw_profile_id)
     layout_bytes = layout.get("content") if isinstance(layout, dict) and isinstance(layout.get("content"), bytes) else b""
@@ -33982,10 +34468,7 @@ def database_publication_authority_for_payload(
         "pricing_reference": {
             "id": selection["id"],
             "source": selection["source"],
-            "digest": clean_text(
-                pricing_detail.get("digest_sha256")
-                or pricing_reference_catalog_digest(pricing_detail)
-            ).lower().removeprefix("sha256:"),
+            "digest": pricing_digest,
         },
         "profile": {
             "id": profile_identity_value(profile_id, profile_source),
@@ -34053,7 +34536,7 @@ def database_current_publication_authority(
     payload: dict[str, Any],
 ) -> dict[str, Any]:
     try:
-        return database_publication_authority_for_payload(storage, payload)
+        return database_publication_authority_for_payload(storage.one_answer_reads(), payload)
     except (OSError, ValueError, SqagStorageAccessError):
         return {}
 
@@ -34090,12 +34573,11 @@ def database_current_publication_authority_for_metadata(
     selection = explicit_pricing_reference_selection(payload)
     if not selection.get("ok"):
         return {}
-    pricing = storage.pricing_reference_detail(selection["id"], source=selection["source"])
-    if not isinstance(pricing, dict):
+    pricing_digest = storage.pricing_reference_digest(selection["id"], source=selection["source"])
+    if pricing_digest is None:
         return {}
     return {"profile": historical_profile, "pricing_reference": {
-        "id": selection["id"], "source": selection["source"],
-        "digest": clean_text(pricing.get("digest_sha256") or pricing_reference_catalog_digest(pricing)).lower().removeprefix("sha256:"),
+        "id": selection["id"], "source": selection["source"], "digest": pricing_digest,
     }}
 
 
@@ -34625,9 +35107,11 @@ def quote_session_has_current_v2_publication(
     if not quote_session_is_published(metadata):
         return False
     if isinstance(storage, DatabaseSqagStorage):
+        if not authority:
+            return storage._current_publication_proof(metadata) is not None
         workspace_id = storage.workspace_id
         owner_id = storage._quote_session_owner_id(metadata)
-        current_authority = authority or database_current_publication_authority_for_metadata(storage, metadata)
+        current_authority = authority
     else:
         workspace_id = "local-workspace"
         owner_id = "local-user"
@@ -34636,10 +35120,7 @@ def quote_session_has_current_v2_publication(
         )
     return quote_session_current_v2_publication_proof(
         metadata,
-        {
-            "status": copy.deepcopy(metadata.get("status")) if isinstance(metadata.get("status"), dict) else {},
-            "draft_state": copy.deepcopy(metadata.get("draft_state")) if isinstance(metadata.get("draft_state"), dict) else {},
-        },
+        quote_session_proof_patch(metadata),
         workspace_id=workspace_id,
         owner_id=owner_id,
         authority=current_authority,
@@ -35182,6 +35663,25 @@ def quote_session_draft_progress(draft_state: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def saved_quote_projection(normalized: dict[str, Any]) -> dict[str, Any]:
+    """What a saved quote's own text says of it, before any file or setting is looked at and without its draft."""
+    if not normalized:
+        return {}
+    public = copy.deepcopy({key: value for key, value in normalized.items() if key not in {"publication", "owner", "draft_state", "draft_files"}})
+    public["pricing_ledger"] = public_pricing_ledger(normalized)
+    draft = normalized.get("draft_state") if isinstance(normalized.get("draft_state"), dict) else {}
+    public["has_draft_state"] = bool(draft)
+    progress = quote_session_draft_progress(draft)
+    if progress:
+        public["draft_progress"] = progress
+    stale = {}
+    for kind, filename in QUOTE_SESSION_EXPORT_KINDS.items():
+        export = public["exports"].get(kind)
+        export = export if isinstance(export, dict) else {}
+        stale[kind] = bool(export.get("filename") == filename and quote_session_export_is_stale(normalized, export))
+    return {"public": public, "stale": stale}
+
+
 class QuotePublicationReadView:
     """One response owns admitted scope, a copied snapshot and verified facts."""
 
@@ -35189,8 +35689,10 @@ class QuotePublicationReadView:
         self, storage: LocalSqagStorage | DatabaseSqagStorage, *,
         metadata: dict[str, Any] | None = None,
         job_snapshot: dict[str, Any] | None = None,
+        saved: dict[str, Any] | None = None,
     ) -> None:
         self.storage = storage
+        self.saved = saved  # saved_quote_projection of the quote's text, when the caller has it already
         self.metadata = copy.deepcopy(metadata) if isinstance(metadata, dict) else None
         self.job = job_snapshot
         self.facts: dict[str, dict[str, Any]] = {}
@@ -35265,25 +35767,19 @@ class QuotePublicationReadView:
         draft_files: list[dict[str, Any]] | None = None, include_draft_version: bool = False,
     ) -> dict[str, Any]:
         self._resolve()
-        normalized = normalized_quote_session_metadata(self.metadata or {})
-        if not normalized:
+        if self.saved is not None and not include_draft_state and not include_draft_version:
+            saved = self.saved
+        else:
+            normalized = normalized_quote_session_metadata(self.metadata or {})
+            saved = saved_quote_projection(normalized)
+        if not saved:
             return {}
-        public = copy.deepcopy(normalized)
-        public.pop("publication", None)
-        public.pop("owner", None)
-        public["pricing_ledger"] = public_pricing_ledger(normalized)
+        public = copy.deepcopy(saved["public"])
         if include_draft_state or include_draft_version:
             public["draft_version"] = quote_session_draft_version(normalized, pricing_ledger_scope_for_storage(self.storage))
-        draft = normalized.get("draft_state") if isinstance(normalized.get("draft_state"), dict) else {}
-        public["has_draft_state"] = bool(draft)
-        progress = quote_session_draft_progress(draft)
-        if progress:
-            public["draft_progress"] = progress
         if include_draft_state:
+            public["draft_state"] = copy.deepcopy(normalized["draft_state"])
             public["draft_files"] = copy.deepcopy(draft_files or []) if isinstance(self.storage, DatabaseSqagStorage) else read_quote_session_draft_files(normalized["session_id"], normalized)
-        else:
-            public.pop("draft_state", None)
-            public.pop("draft_files", None)
         has_stale = False
         has_available = False
         for kind, filename in QUOTE_SESSION_EXPORT_KINDS.items():
@@ -35292,7 +35788,7 @@ class QuotePublicationReadView:
             fact = self.facts.get(kind, {})
             recorded = export.get("filename") == filename
             eligible = fact.get("eligible") is True
-            stale = bool(recorded and quote_session_export_is_stale(normalized, export))
+            stale = saved["stale"][kind]
             export.update({
                 "filename": filename if recorded else None,
                 "exists": True if eligible else None if recorded else False,
@@ -35368,6 +35864,8 @@ def projected_public_job(snapshot: dict[str, Any], auth_session: dict[str, Any] 
     ):
         return public_job(snapshot)
     storage = quote_session_storage_for_auth_session(auth_session)
+    if isinstance(storage, DatabaseSqagStorage):
+        storage = storage.one_answer_reads()
     return QuotePublicationReadView(storage, job_snapshot=snapshot).project_job()
 
 
@@ -39515,20 +40013,30 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             try:
                 workspace = storage.workspace()
                 company_profiles = []
+                stored_profiles = None
                 if self.current_permissions().get("canGenerateQuote"):
+                    stored_profiles = storage.list_company_profiles()
                     company_profiles = [
                         public_database_profile_summary(profile)
-                        for profile in storage.list_company_profiles()
+                        for profile in stored_profiles
                         if isinstance(profile, dict)
                         and safe_resource_id(profile.get("id") or profile.get("label"), "")
                     ]
+                    for profile in company_profiles:
+                        profile["quote_detail_presets"] = [
+                            {key: value for key, value in preset.items() if key != "details"}
+                            for preset in profile["quote_detail_presets"]
+                        ]
                     company_profiles.sort(
                         key=lambda item: (
                             clean_text(item.get("label") or item.get("id")).casefold(),
                             clean_text(item.get("id")).casefold(),
                         )
                     )
-                available_profiles = storage.list_profiles()
+                available_profiles = [
+                    profile_without_details(profile) if stored_profiles is not None and profile.get("source") == "company" else profile
+                    for profile in storage.list_profiles(stored_profiles)
+                ]
                 default_profile_id = workspace_profile_pack_id(workspace)
                 if isinstance(storage, DatabaseSqagStorage) and not any(
                     item["id"] == default_profile_id for item in available_profiles
@@ -39697,11 +40205,12 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if storage is None:
                 return
             workspace = storage.workspace()
+            company_profiles = storage.list_company_profiles()
             self.send_json({
                 "company_id": workspace["company"]["id"],
                 "workspace": workspace,
-                "profiles": storage.list_profiles(),
-                "company_profiles": storage.list_company_profiles(),
+                "profiles": storage.list_profiles(company_profiles),
+                "company_profiles": company_profiles,
             })
             return
         if path == "/api/pricing-reference/template.xlsx":

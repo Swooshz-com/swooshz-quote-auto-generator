@@ -17,6 +17,7 @@ from unittest import mock
 
 from tests import test_runtime_privilege_contract as runtime
 from webapp import server as s
+from webapp.stored_quote_reads import ReadOnlyViolation
 
 WORKSPACE = "workspace-request-work"
 
@@ -241,7 +242,69 @@ class EngineRows:
                 self.db.ident(connection)
         return {"opened": self.counter.opened, "left_open": self.counter.opened - self.counter.closed}
 
+    def row_read_blocks_and_writing_blocks_share_one_connection(self):
+        """A write right after a read block still opens a transaction, and is still dropped when nobody commits it."""
+        storage = self.db.storage()
+        seen = []
+        with s.RequestWork.scope():
+            for _ in range(2):
+                with storage.read_connection() as connection:
+                    seen.append(connection.execute("select 1 as one").fetchone()["one"])
+                with storage.connection() as connection:
+                    self.db.write(connection)
+                    seen.append((connection.in_transaction, self.db.sees_write(connection)))
+                with storage.connection() as connection:
+                    seen.append(self.db.sees_write(connection))
+            opened_inside = self.counter.opened
+        return {"opened": opened_inside, "seen": seen, "left_open": self.counter.opened - self.counter.closed}
+
+    def row_read_block_refuses_everything_but_a_plain_select(self):
+        storage = self.db.storage()
+        refused = []
+        with s.RequestWork.scope():
+            for sql in ("update probe set x = 1", "select 1 for update", "commit"):
+                try:
+                    with storage.read_connection() as connection:
+                        connection.execute(sql)
+                except ReadOnlyViolation:
+                    refused.append(sql.split()[0])
+            with storage.connection() as connection:
+                usable = self.db.sees_write(connection)
+        return {"refused": refused, "usable": usable, "left_open": self.counter.opened - self.counter.closed}
+
+    def row_read_block_beside_a_writing_block_gets_its_own_connection(self):
+        storage = self.db.storage()
+        with s.RequestWork.scope():
+            with storage.connection() as outer:
+                self.db.write(outer)
+                with storage.read_connection() as inner:
+                    inner.execute("select 1").fetchone()
+                still_writing = self.db.sees_write(outer) and outer.in_transaction
+            opened_inside = self.counter.opened
+        return {"opened": opened_inside, "still_writing": still_writing, "left_open": self.counter.opened - self.counter.closed}
+
+    def row_failed_read_closes_the_connection(self):
+        storage = self.db.storage()
+        with s.RequestWork.scope():
+            raised = False
+            try:
+                with storage.read_connection() as connection:
+                    connection.execute("select missing_column from missing_table")
+            except Exception:
+                raised = True
+            closed_at_failure = self.counter.closed
+            with storage.connection() as connection:
+                usable = not self.db.sees_write(connection)
+        return {"raised": raised, "closed_at_failure": closed_at_failure, "usable": usable,
+                "left_open": self.counter.opened - self.counter.closed}
+
     ROWS = (
+        ("row_read_blocks_and_writing_blocks_share_one_connection",
+         {"opened": 1, "seen": [1, (True, True), False] * 2, "left_open": 0}),
+        ("row_read_block_refuses_everything_but_a_plain_select",
+         {"refused": ["update", "select", "commit"], "usable": False, "left_open": 0}),
+        ("row_read_block_beside_a_writing_block_gets_its_own_connection", {"opened": 2, "still_writing": True, "left_open": 0}),
+        ("row_failed_read_closes_the_connection", {"raised": True, "closed_at_failure": 1, "usable": True, "left_open": 0}),
         ("row_sequential_blocks_share_one_connection", {"opened": 1, "same": True, "left_open": 0}),
         ("row_uncommitted_work_is_dropped_on_return", {"same": True, "seen": False, "left_open": 0}),
         ("row_nested_block_gets_its_own_connection", {"opened": 2, "other": True, "held": True, "left_open": 0}),
@@ -283,11 +346,12 @@ class PostgresRequestWorkTest(EngineRows, unittest.TestCase):
         storage = self.db.storage(role=s.SQAG_MAINTENANCE_DATABASE_ROLE)
         with s.RequestWork.scope() as work:
             for _ in range(2):
-                with self.assertRaises(s.SqagStorageAccessError) as refused:
-                    with storage.connection():
-                        self.fail("SQL ran after a role mismatch")
-                self.assertEqual((refused.exception.status, refused.exception.reason),
-                                 (503, "storage_postgres_session_role_mismatch"))
+                for block in (storage.connection, storage.read_connection):
+                    with self.assertRaises(s.SqagStorageAccessError) as refused:
+                        with block():
+                            self.fail("SQL ran after a role mismatch")
+                    self.assertEqual((refused.exception.status, refused.exception.reason),
+                                     (503, "storage_postgres_session_role_mismatch"))
             self.assertEqual(work.open_connections, 0)
 
 
@@ -380,6 +444,25 @@ class DriverRowsTest(unittest.TestCase):
             self.blocks(1)
         return {"closed_at_stage": closed_at_stage, "open_at_stage": open_at_stage, "physical": len(self.driver.raw)}
 
+    def row_connection_the_driver_did_not_set_back_is_not_used_again(self):
+        """Left as a read block had it, every statement of a save would be final by itself."""
+        seen = []
+        for fault in (None, OSError("synthetic driver fault")):
+            self.driver.raw.clear()
+            real = s.PostgresConnectionAdapter.statements_stand_alone
+
+            def stuck(adapter, alone):
+                if alone:
+                    real(adapter, True)
+                elif fault:
+                    raise fault
+            with mock.patch.object(s.PostgresConnectionAdapter, "statements_stand_alone", stuck), s.RequestWork.scope():
+                with self.storage.read_connection() as connection:
+                    connection.execute("select 1")
+                self.blocks(1)
+            seen.append([getattr(raw, "autocommit", False) for raw in self.driver.raw])
+        return seen
+
     def row_nested_scope_reuses_the_outer_work(self):
         with s.RequestWork.scope() as outer:
             with s.RequestWork.scope() as inner:
@@ -400,6 +483,7 @@ class DriverRowsTest(unittest.TestCase):
         ("row_idle_too_long_is_replaced",
          {"reused_at_limit": 1, "first_closed_at_limit": False, "physical": 2, "first_closed": True, "all_closed": True}),
         ("row_end_stage_closes_idle_connections", {"closed_at_stage": True, "open_at_stage": 0, "physical": 2}),
+        ("row_connection_the_driver_did_not_set_back_is_not_used_again", [[True, False], [True, False]]),
         ("row_nested_scope_reuses_the_outer_work", {"same": True, "still_active": True, "physical": 1, "after": None}),
     )
 
@@ -417,6 +501,59 @@ class DriverRowsTest(unittest.TestCase):
         self.assertTrue(all(raw.closed for raw in self.driver.raw))
         self.assertTrue(all(raw.statements.count(self.ROLE_QUERY) == 1 for raw in self.driver.raw))
         self.assertTrue(all(raw.rollback_calls == 0 for raw in self.driver.raw))
+
+
+class PostgresSchemaQuestionsTest(unittest.TestCase):
+    """The columns and the forensic objects are asked for once per request; every check judges its own list."""
+
+    COLUMNS = {**s.SQAG_APP_METADATA_REQUIRED_COLUMNS, **s.SQAG_OBJECT_ARTIFACT_METADATA_REQUIRED_COLUMNS,
+               **s.SQAG_RUNTIME_FORENSIC_REQUIRED_COLUMNS}
+
+    def setUp(self):
+        self.questions = []
+        self.columns = {table: set(columns) for table, columns in self.COLUMNS.items()}
+        self.objects = {"indexes": set(s.SQAG_FORENSIC_REQUIRED_INDEXES), "unique_indexes": set(s.SQAG_FORENSIC_REQUIRED_UNIQUE_INDEXES),
+                        "triggers": set(s.SQAG_FORENSIC_REQUIRED_TRIGGERS), "routines": set(s.SQAG_FORENSIC_POSTGRES_REQUIRED_ROUTINES)}
+
+        def columns(_storage, _connection, tables):
+            self.questions.append("columns")
+            return [{"table_name": table, "column_name": column} for table in tables for column in self.columns.get(table, ())]
+
+        def objects(_storage, _connection):
+            self.questions.append("objects")
+            return self.objects
+        for name, answer in (("_postgres_schema_columns", columns), ("_postgres_forensic_schema_objects", objects)):
+            patcher = mock.patch.object(s.DatabaseSqagStorage, name, answer)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(s, "postgres_driver_connection_factory", return_value=FakeDriver().connect)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.storage = s.DatabaseSqagStorage(DriverRowsTest.URL, WORKSPACE, role="admin", user_id="request-work-user",
+                                             expected_session_role=s.SQAG_RUNTIME_DATABASE_ROLE)
+
+    def every_check(self):
+        for check in (self.storage.ensure_ready, self.storage.ensure_object_artifact_ready, self.storage.ensure_runtime_forensic_ready):
+            check()
+
+    def test_one_request_asks_once_and_the_next_asks_again(self):
+        for _ in range(2):
+            with s.RequestWork.scope():
+                self.every_check()
+        self.assertEqual(self.questions, ["columns", "objects"] * 2)
+
+    def test_a_missing_part_is_refused_by_the_check_that_needs_it_and_asked_for_again(self):
+        self.columns["sqag_object_artifacts"].discard("checksum_sha256")
+        self.objects["triggers"].clear()
+        with s.RequestWork.scope():
+            self.storage.ensure_ready()
+            for check, reason in ((self.storage.ensure_object_artifact_ready, "storage_object_artifact_database_not_migrated"),
+                                  (self.storage.ensure_runtime_forensic_ready, "storage_runtime_forensics_not_migrated")):
+                with self.subTest(reason), self.assertRaises(s.SqagStorageAccessError) as refused:
+                    check()
+                self.assertEqual((refused.exception.status, refused.exception.reason), (503, reason))
+            self.columns["sqag_object_artifacts"].add("checksum_sha256")
+            self.storage.ensure_object_artifact_ready()  # migrated meanwhile: the failed answer was not kept
 
 
 class SchemaCheckRowsTest(unittest.TestCase):
