@@ -59,6 +59,8 @@ const QUOTE_SESSION_FILE_STORE_NAME = "reference_files";
 const QUOTE_SESSION_FILE_DB_VERSION = 1;
 // How long a page waits for the earlier build's file store (EarlierSessionFileStore) before it goes on without it.
 const EARLIER_SESSION_FILES_WAIT_MS = 2000;
+// How long a page that signs out, or that leaves for somebody else's sign-in, waits for the browser to clear its files.
+const CLEAR_STORED_WORK_LIMIT_MS = 5000;
 const QUOTE_SESSION_STATE_VERSION = 5;
 const QUOTE_COMMERCIAL_SNAPSHOT_SCHEMA = "swooshz.quote-commercial-snapshot.v2";
 const QUOTE_COMMERCIAL_SNAPSHOT_VERSION = 2;
@@ -380,6 +382,8 @@ const state = {
   // Logout is saving or asking (#209); a sign-in that ends meanwhile waits for staff's answer.
   isAskingToLogOut: false,
   signInEndedAtLogout: false,
+  // Another window of this browser signed out, and nobody has signed in there again as far as this page knows (#209).
+  signedOutElsewhere: false,
   authenticationRecoveryRequested: false,
   authenticationRecoveryBoot: false,
   browserRecoveryFileOperations: 0,
@@ -1476,8 +1480,9 @@ function safeLastSelectionJson() {
   }
 }
 
-function clearLastSelectionState() {
+function clearLastSelectionState(keepScope = "") {
   try {
+    if (keepScope && BrowserTabRecovery.scopeOf(window.localStorage, LAST_SELECTION_STORAGE_KEY) === keepScope) return;
     window.localStorage.removeItem(LAST_SELECTION_STORAGE_KEY);
   } catch {
     // Ignore storage failures; the quote flow does not depend on last-used defaults.
@@ -4961,18 +4966,19 @@ function applyDefaultQuoteCompanyFields() {
 // which survives a refresh and a new sign-in in that tab; every localStorage record and stored file carries the id,
 // so a refresh brings back only this tab's quote. A new tab has no id and opens the Dashboard. A browser's "Duplicate
 // tab" copies the id: the copy asks on a BroadcastChannel and, when the source tab answers, takes a new id and opens
-// the Dashboard. Logout and a change of signed-in user remove every tab's records (removeAllRecords).
+// the Dashboard. Logout removes every tab's records, and a change of signed-in user those of everyone else (removeRecords).
 class BrowserTabRecovery {
   // quoteRecordKeys: the records that go with a quote copy, the copy itself (quoteRecordKey) included.
   // isHeldQuote(record, tabId): the quote record holds work its quote lacks; the idle clean-up keeps it.
-  // onSignIn(scope): a page of this browser opened under this sign-in's scope.
-  constructor({ recordKeys, legacyKeys, quoteRecordKey, quoteRecordKeys = [quoteRecordKey], isHeldQuote = () => false, onSignIn = () => {}, windowRef = window, now = () => Date.now() }) {
+  // onSignIn(scope): a page of this browser opened under this sign-in's scope. onSignOut(scope): one signed out of it.
+  constructor({ recordKeys, legacyKeys, quoteRecordKey, quoteRecordKeys = [quoteRecordKey], isHeldQuote = () => false, onSignIn = () => {}, onSignOut = () => {}, windowRef = window, now = () => Date.now() }) {
     this.recordKeys = recordKeys;
     this.legacyKeys = legacyKeys;
     this.quoteRecordKey = quoteRecordKey;
     this.quoteRecordKeys = quoteRecordKeys;
     this.isHeldQuote = isHeldQuote;
     this.onSignIn = onSignIn;
+    this.onSignOut = onSignOut;
     this.window = windowRef;
     this.now = now;
     this.tabId = "";
@@ -5086,20 +5092,13 @@ class BrowserTabRecovery {
   // Removes the records of tabs not seen for a day. Returns their ids, so their stored files go too. A tab holding work
   // its quote lacks keeps everything: that tab (one the browser discarded or froze, or a computer asleep for a day)
   // reopens it, and so does Modify quote. So does a tab whose copy cannot be read. Logout and another sign-in
-  // still remove both (removeAllRecords).
+  // still remove both (removeRecords).
   removeIdleTabRecords() {
     const storage = this.window.localStorage;
     const idle = new Set();
     try {
-      const byTab = new Map();
-      for (const key of BrowserTabRecovery.storageKeys(storage)) {
-        const tabId = this.tabIdOfKey(key);
-        if (!tabId || tabId === this.tabId) continue;
-        if (!byTab.has(tabId)) byTab.set(tabId, []);
-        byTab.get(tabId).push(key);
-      }
-      for (const [tabId, keys] of byTab) {
-        if (!this.isIdle(tabId) || this.holdsKeptQuote(storage, tabId)) continue;
+      for (const [tabId, keys] of this.keysByTab(storage)) {
+        if (tabId === this.tabId || !this.isIdle(tabId) || this.holdsKeptQuote(storage, tabId)) continue;
         keys.forEach((key) => storage.removeItem(key));
         idle.add(tabId);
       }
@@ -5120,38 +5119,44 @@ class BrowserTabRecovery {
     return unreadable || Boolean(value && this.isHeldQuote(value, tabId));
   }
 
-  // Other tabs' quote copies for which isWanted(record, tabId) holds, the newest first: [{ tabId, record }]. A copy that cannot be
-  // read says nothing either way, so it is left out.
-  otherTabCopies(isWanted) {
+  // Other tabs' quote copies for which isWanted(record, tabId) holds, the newest first: [{ tabId, record }]; own: this tab's too.
+  // A copy that cannot be read says nothing either way, so it is left out.
+  otherTabCopies(isWanted, { own = false } = {}) {
     const storage = this.window.localStorage;
     const found = [];
     try {
       for (const key of BrowserTabRecovery.storageKeys(storage)) {
         const tabId = key.startsWith(`${this.quoteRecordKey}:`) ? this.tabIdOfKey(key) : "";
-        const record = tabId && tabId !== this.tabId ? BrowserTabRecovery.readRecord(storage, key).value : null;
+        const record = tabId && (own || tabId !== this.tabId) ? BrowserTabRecovery.readRecord(storage, key).value : null;
         if (record && isWanted(record, tabId)) found.push({ tabId, record });
       }
     } catch { /* Without the records nothing is known of other tabs. */ }
     return found.sort((a, b) => String(b.record.savedAt).localeCompare(String(a.record.savedAt)));
   }
 
-  // Every tab's records and the earlier build's copy: Logout and a change of signed-in user. keepOwn leaves this tab's
-  // records. Returns the ids of the tabs whose records went.
-  removeAllRecords({ keepOwn = false } = {}) {
-    const storage = this.window.localStorage;
-    const removed = new Set();
+  // Every tab's records and the earlier build's copy: Logout. With keepScope, the tabs of that sign-in keep theirs: somebody
+  // else signed in, and what is theirs is not for the earlier person's window to clear (#209).
+  removeRecords(keepScope = "") {
     try {
-      for (const key of BrowserTabRecovery.storageKeys(storage)) {
-        const tabId = this.tabIdOfKey(key);
-        if (!tabId || (keepOwn && tabId === this.tabId)) continue;
-        storage.removeItem(key);
-        removed.add(tabId);
+      const storage = this.window.localStorage;
+      for (const keys of this.keysByTab(storage).values()) {
+        const scopes = keys.map((key) => BrowserTabRecovery.scopeOf(storage, key)).filter(Boolean);
+        if (!keepScope || !scopes.length || scopes.some((scope) => scope !== keepScope)) keys.forEach((key) => storage.removeItem(key));
       }
       Object.values(this.legacyKeys).forEach((key) => storage.removeItem(key));
     } catch {
       // Scope checks still deny restoring anything left behind.
     }
-    return [...removed];
+  }
+
+  // The keys of every tab's records, by tab id.
+  keysByTab(storage) {
+    const byTab = new Map();
+    for (const key of BrowserTabRecovery.storageKeys(storage)) {
+      const tabId = this.tabIdOfKey(key);
+      if (tabId) byTab.set(tabId, [...(byTab.get(tabId) || []), key]);
+    }
+    return byTab;
   }
 
   // True when any tab's record, or the earlier build's copy, was saved under another sign-in's scope.
@@ -5161,10 +5166,8 @@ class BrowserTabRecovery {
     try {
       for (const key of BrowserTabRecovery.storageKeys(storage)) {
         if (!legacy.has(key) && !this.tabIdOfKey(key)) continue;
-        const { value, text } = BrowserTabRecovery.readRecord(storage, key);
-        // A record cut short still names its sign-in near its start.
-        const recordScope = value ? value.browserRecoveryScope : text.match(/"browserRecoveryScope":"([^"\\]+)"/)?.[1];
-        if (typeof recordScope === "string" && recordScope && recordScope !== scope) return true;
+        const recordScope = BrowserTabRecovery.scopeOf(storage, key);
+        if (recordScope && recordScope !== scope) return true;
       }
     } catch {
       // Unreadable storage restores nothing either; each read still checks its own scope.
@@ -5186,6 +5189,7 @@ class BrowserTabRecovery {
       this.channel.onmessage = (event) => {
         const message = event.data;
         if (message?.type === "signed-in" && typeof message.scope === "string") this.onSignIn(message.scope);
+        if (message?.type === "signed-out" && typeof message.scope === "string") this.onSignOut(message.scope);
         if (message?.type === "tab-probe" && message.id === this.tabId && typeof message.nonce === "string") {
           this.channel.postMessage({ type: "tab-live", id: this.tabId, nonce: message.nonce });
         }
@@ -5195,9 +5199,17 @@ class BrowserTabRecovery {
     }
   }
 
-  // Tells this browser's other open pages which sign-in this one opened under.
+  // Tells this browser's other open pages which sign-in this one opened under, or signed out of.
   announceSignIn(scope) {
-    try { this.channel?.postMessage({ type: "signed-in", scope }); } catch { /* Their next request finds it out. */ }
+    this.announce({ type: "signed-in", scope });
+  }
+
+  announceSignOut(scope) {
+    this.announce({ type: "signed-out", scope });
+  }
+
+  announce(message) {
+    try { this.channel?.postMessage(message); } catch { /* Their next request finds it out. */ }
   }
 
   // True when another open tab answers that it holds this id (this tab is its copy).
@@ -5246,6 +5258,13 @@ class BrowserTabRecovery {
     try { value = JSON.parse(text); } catch { /* Unreadable below. */ }
     if (!value || typeof value !== "object" || Array.isArray(value)) value = null;
     return { value, text, unreadable: !value };
+  }
+
+  // The sign-in a stored record names, or "". One cut short still names it near its start.
+  static scopeOf(storage, key) {
+    const { value, text } = BrowserTabRecovery.readRecord(storage, key);
+    const scope = value ? value.browserRecoveryScope : text.match(/"browserRecoveryScope":"([^"\\]+)"/)?.[1];
+    return typeof scope === "string" ? scope : "";
   }
 
   static storageKeys(storage) {
@@ -5308,7 +5327,16 @@ const browserTabRecovery = new BrowserTabRecovery({
   quoteRecordKeys: [QUOTE_SESSION_STORAGE_KEY, OWN_SAVES_STORAGE_KEY],
   isHeldQuote: savedQuoteCopyIsUnsaved,
   onSignIn: (scope) => {
-    if (currentBrowserRecoveryScope() && scope !== currentBrowserRecoveryScope()) leaveForAnotherSignIn();
+    if (scope === currentBrowserRecoveryScope()) state.signedOutElsewhere = false;
+    else if (currentBrowserRecoveryScope()) leaveForAnotherSignIn(scope);
+  },
+  // Asking who is signed in takes this page to the Signed out page, as any ended sign-in takes it to the sign-in form. A
+  // message that comes late, to a window the browser had put to sleep, may find the same person signed in again: then the
+  // page stays as it is. So does one with something half done, which can go on once the same person is signed in again.
+  onSignOut: (scope) => {
+    if (!scope || scope !== currentBrowserRecoveryScope()) return;
+    state.signedOutElsewhere = true;
+    if (!entryIsHalfDone()) logout.session();
   },
 });
 
@@ -5701,16 +5729,19 @@ const earlierSessionFiles = new EarlierSessionFileStore({
 // The earlier build's files at boot (#209): { otherScope, files }. The files this tab's copy names (adoptLegacyRecords)
 // are read first, by key, and moved to this tab's own files, so however much the store holds they do not wait for the
 // pass over all of it. That pass then removes what no copy names, and tells whether a file was saved under another
-// sign-in's scope (otherScope): the caller then purges every tab's copies and files. A store that answers late never
-// holds the page: files gives what was read once it is, for the open page to load (DraftFileContents), files not moved
-// stay for the next refresh, and another sign-in's file still purges what other tabs left.
+// sign-in's scope (otherScope): the caller then clears what other sign-ins left. A store that answers late never holds the
+// page: files gives what was read once it is, for the open page to load (DraftFileContents), files not moved stay for the
+// next refresh, and another sign-in's file still clears what they left.
 async function settleEarlierSessionFiles(scope) {
   const recoveryEpoch = browserRecoveryEpoch;
   const files = earlierSessionFiles.read(sessionFileKeysOfCopy(safeSessionJson()), scope);
   const sweep = earlierSessionFiles.sweep(scope, sessionFileKeysNamedByCopies);
   const moved = files.then((read) => moveEarlierSessionFiles(read, scope, recoveryEpoch));
   const otherScope = await earlierSessionFiles.soon(Promise.all([sweep, moved]).then(([found]) => found));
-  if (otherScope === null) sweep.then((late) => (late ? purgeOtherTabsRecoveryState(scope) : null)).catch(() => {});
+  if (otherScope === null) {
+    sweep.then((late) => (late && currentBrowserRecoveryScope() === scope && !state.isSigningOut && !state.isRecoveryScopeTransitioning
+      ? clearStoredWork(scope) : null));
+  }
   return { otherScope: otherScope === true, files };
 }
 
@@ -5728,13 +5759,22 @@ async function moveEarlierSessionFiles(files, scope, recoveryEpoch) {
   await earlierSessionFiles.remove(files.map((file) => file.session_file_key).filter((key) => !namedElsewhere.has(key)));
 }
 
-// Every tab's stored files and the earlier build's: Logout and a change of signed-in user.
-function clearAllSessionFiles() {
+// Every tab's stored files and the earlier build's: Logout. With keepScope, a change of signed-in user, the files saved under
+// that sign-in stay; each file names its own.
+function clearAllSessionFiles(keepScope = "") {
   sessionFileScopes.forget();
   const earlierCleared = earlierSessionFiles.soon(earlierSessionFiles.clear());
   return openSessionFileDb().then((db) => new Promise((resolve, reject) => {
     const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite");
-    transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME).clear();
+    const store = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME);
+    if (!keepScope) store.clear();
+    else {
+      store.openCursor().onsuccess = ({ target: { result: cursor } }) => {
+        if (!cursor) return;
+        if (cursor.value.browserRecoveryScope !== keepScope) cursor.delete();
+        cursor.continue();
+      };
+    }
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => reject(transaction.error || new Error("Could not clear session files"));
     transaction.onabort = () => reject(transaction.error || new Error("Session file clearing aborted"));
@@ -6756,22 +6796,22 @@ function clearSessionState() {
   clearSessionFiles().catch(() => {});
 }
 
-// Every tab's copies, views, unfinished Dashboard actions, sign-in markers and files, and the earlier build's.
-async function purgeBrowserRecoveryState() {
+// Every tab's copies, views, unfinished Dashboard actions, sign-in markers and files, and the earlier build's. With
+// keepScope, that sign-in's own stay. Browser storage that cannot be cleared stops nothing: every read checks its sign-in.
+async function clearStoredWork(keepScope = "") {
+  browserTabRecovery.removeRecords(keepScope);
+  clearLastSelectionState(keepScope);
+  try { await clearAllSessionFiles(keepScope); } catch { /* The next page of this browser clears them. */ }
+}
+
+// The person on this page leaves it, by Logout or as somebody else signed in (keepScope): the page keeps nothing of its
+// quote, nor does the browser. A file store that another window holds is waited for only so long; the next page of this
+// browser reads whose files are left (sessionFileScopes) and clears them.
+async function purgeBrowserRecoveryState(keepScope = "") {
   browserRecoveryEpoch += 1;
   forgetRecoveryAcknowledgedDraft();
   ownQuoteSaves.forget();
-  browserTabRecovery.removeAllRecords();
-  clearLastSelectionState();
-  await clearAllSessionFiles().catch(() => {});
-}
-
-// Another sign-in's file found in the earlier build's store after this page opened: other tabs' copies and files and the
-// earlier build's go, as at boot. This tab's copy was checked against its own sign-in at boot, so it and its work stay.
-async function purgeOtherTabsRecoveryState(scope) {
-  if (currentBrowserRecoveryScope() !== scope || state.isSigningOut || state.isRecoveryScopeTransitioning) return;
-  const tabIds = browserTabRecovery.removeAllRecords({ keepOwn: true });
-  await Promise.all([clearSessionFiles(tabIds), earlierSessionFiles.clear()]);
+  await Promise.race([clearStoredWork(keepScope), new Promise((resolve) => { window.setTimeout(resolve, CLEAR_STORED_WORK_LIMIT_MS); })]);
 }
 
 function saveSessionState() {
@@ -7536,7 +7576,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
 async function restoreSessionState() {
   const { value: saved, unreadable } = savedQuoteCopy();
   if (saved && saved.browserRecoveryScope !== currentBrowserRecoveryScope()) {
-    await purgeBrowserRecoveryState();
+    await clearStoredWork(currentBrowserRecoveryScope());
     return false;
   }
   if (unreadable || (saved && saved.version !== QUOTE_SESSION_STATE_VERSION)) {
@@ -19279,16 +19319,20 @@ function pricedRowsAreComplete(sentRows) {
   };
 }
 
-// Another person signed in on this browser: this page's quote, and every copy, goes from the screen and the browser.
-async function leaveForAnotherSignIn() {
+// Another person (scope) signed in on this browser: this page's quote, and every copy but theirs, goes from the screen and
+// the browser.
+async function leaveForAnotherSignIn(scope) {
   if (state.isRecoveryScopeTransitioning) return;
   state.isRecoveryScopeTransitioning = true;
   state.isBooting = true;
   state.csrfToken = "";
   clearQuoteSessionDraftSaveTimer();
   markPageUnloading();
-  await purgeBrowserRecoveryState();
-  window.location.reload();
+  try {
+    await purgeBrowserRecoveryState(scope);
+  } finally {
+    window.location.reload();
+  }
 }
 
 async function applySessionData(data = {}) {
@@ -19297,10 +19341,11 @@ async function applySessionData(data = {}) {
   if (!data.csrf_token || !nextRecoveryScope) return false;
   const previousRecoveryScope = currentBrowserRecoveryScope();
   if (previousRecoveryScope && previousRecoveryScope !== nextRecoveryScope) {
-    await leaveForAnotherSignIn();
+    await leaveForAnotherSignIn(nextRecoveryScope);
     return false;
   }
   state.isRecoveryScopeTransitioning = false;
+  state.signedOutElsewhere = false;
   state.csrfHeaderName = data.csrf_header || CSRF_HEADER_NAME;
   state.csrfToken = data.csrf_token;
   state.authRequired = Boolean(data.auth_required);
@@ -19418,6 +19463,13 @@ async function sessionAllowsDownload() {
   return status !== 401;
 }
 
+// Something half typed or half done that neither the quote nor the browser's copy of it holds: a window with it stays open.
+function entryIsHalfDone() {
+  return Boolean(state.browserRecoveryFileOperations || pricingReferenceShouldWarnBeforeUnload()
+    || String(elements.basisChatPrompt?.value || "").trim()
+    || (elements.profileNameModal?.hidden === false && elements.profileNameInput.value.trim()));
+}
+
 async function recoverRequiredAuthentication(status, data = {}) {
   if (status !== 401 || data?.status !== "auth_required") return false;
   if (state.isSigningOut || state.isRecoveryScopeTransitioning || state.isPageUnloading) return true;
@@ -19446,7 +19498,9 @@ async function recoverRequiredAuthentication(status, data = {}) {
     && !state.isSigningOut && !state.isRecoveryScopeTransitioning && !state.isPageUnloading;
   authenticationRecoveryPromise = (async () => {
     try {
-      await Logout.settledElsewhere();
+      // A copy kept now would be cleared with what the other window is still clearing.
+      if (!await Logout.settledElsewhere()) throw new Error("Another window is still signing out.");
+      const { signedOutElsewhere } = state;
       // Clean boot has not adopted a draft: retain existing records verbatim,
       // but fence their operation intents until verified-scope restoration.
       const cleanBoot = (state.isBooting || state.authenticationRecoveryBoot) && !scope && !state.quoteSessionId
@@ -19455,15 +19509,17 @@ async function recoverRequiredAuthentication(status, data = {}) {
         && !["clientName", "projectTitle", "showName", "projectNumber"].some(name => String(elements[name]?.value || "").trim());
       if (cleanBoot) state.authenticationRecoveryBoot = true;
       else if (!state.isBooting && !appIsBusy()) keepOpenEntries();
-      if (!cleanBoot && (state.isBooting || !scope || state.browserRecoveryFileOperations || pricingReferenceShouldWarnBeforeUnload()
-        || String(elements.basisChatPrompt?.value || "").trim()
-        || commitActiveOutputEditor() === "blocked")) throw new Error("Recovery checkpoint blocked.");
+      if (!cleanBoot && (state.isBooting || !scope || entryIsHalfDone() || commitActiveOutputEditor() === "blocked")) throw new Error("Recovery checkpoint blocked.");
       clearQuoteSessionDraftSaveTimer();
       if (!isCurrent()) return false;
       browserTabRecovery.touch();
-      window.localStorage.setItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY), "1");
-      if (window.localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) !== "1") throw new Error("Recovery marker failed.");
-      if (!cleanBoot) {
+      // Logout in another window cleared the browser: with nothing unsaved here, it stays cleared.
+      const nothingToKeep = signedOutElsewhere && clearedCopyStaysCleared();
+      if (!nothingToKeep) {
+        window.localStorage.setItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY), "1");
+        if (window.localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) !== "1") throw new Error("Recovery marker failed.");
+      }
+      if (!cleanBoot && !nothingToKeep) {
         const snapshot = authenticationRecoveryDraftSnapshot();
         const draftKey = JSON.stringify({ ...snapshot, savedAt: "" });
         const fileRecords = sessionFileRecordsFromDraft();
@@ -19487,7 +19543,9 @@ async function recoverRequiredAuthentication(status, data = {}) {
       }
       if (!isCurrent()) return false;
       markPageUnloading();
-      window.location.assign("/login");
+      // A sign-in form works for 10 minutes and only the last one a browser opened does, so after a Logout in another window
+      // this one opens none until staff press Sign in again.
+      window.location.assign(signedOutElsewhere ? "/signed-out" : "/login");
       return true;
     } catch (_error) {
       if (isCurrent()) renderMessages([withErrorCode("Sign in is required. Keep this page open, resolve pending edits or browser storage, then try Dashboard again.", "AUTH_REQUIRED")], "error", { anyView: true });
@@ -19508,17 +19566,23 @@ async function postJson(url, payload, options = {}) {
   const superseded = () => ({ ok: false, status: 409, data: { status: "conflict", request_superseded: true } });
   if (!requestIsCurrent()) return superseded();
   if (state.authenticationRecoveryRequested || state.isSigningOut || state.isRecoveryScopeTransitioning) return { ok: false, status: 401, data: { status: "auth_required" } };
+  const sentToken = state.csrfToken;
   let response;
   try {
     response = await fetchPostJsonResponse(url, payload, options);
   } catch (error) {
     if (!requestIsCurrent()) return superseded();
     // A signed-out request is refused before its body is read, which cuts off a large one, such as a save with a new
-    // picture, before the refusal arrives. A small request tells, and starts the sign-in recovery.
+    // picture, before the refusal arrives. A small request tells, and starts the sign-in recovery. So is one with the token
+    // of before the same person signed in again in another window: it is sent once more with the new one, as after a 403.
     if (state.authRequired && !state.isPageUnloading) {
       const session = await getJson("/api/session", { logFetchFailure: false, signal: AbortSignal.timeout(5000) });
       if (session.status === 401) return session;
       if (!requestIsCurrent()) return superseded();
+      const newToken = session.ok ? session.data?.csrf_token : "";
+      if (newToken && newToken !== sentToken && !options.tokenRenewed && await applySessionData(session.data)) {
+        return postJson(url, payload, { ...options, tokenRenewed: true });
+      }
     }
     return postJsonFetchFailure(url, error);
   }
@@ -25865,9 +25929,12 @@ function handleBeforeUnload(event) {
   return "";
 }
 
-// Signing out did not go through: staff are still signed in, so a shared computer is not safe to leave.
-function showLogoutFailure(data) {
-  renderMessages([failureMessage("You are still signed in. Please try Logout again.", data)], "error", { source: "logout", anyView: true });
+// Signing out did not go through: staff are still signed in, or may be, so a shared computer is not safe to leave. known: the
+// server said that they are.
+function showLogoutFailure(data, { known }) {
+  const message = known ? failureMessage("You are still signed in. Please try Logout again.", data)
+    : failureMessage("You may still be signed in. Please try Logout again.", data);
+  renderMessages([message], "error", { source: "logout", anyView: true });
 }
 
 // Logout (#209). Signing out clears every tab's copies in this browser, so work the server lacks is saved first. Only
@@ -25876,8 +25943,12 @@ class Logout {
   // The save and the files still being read get this long together, so a slow server never keeps staff waiting.
   static SAVE_LIMIT_MS = 20000;
   static LOCK = "swooshz_sign_out_v1";
-  // A window that finds its sign-in ended waits this long at most for a sign-out still clearing copies in another one.
-  static ELSEWHERE_LIMIT_MS = 10000;
+  // The server gets this long to sign out, and then this long to say whether it did.
+  static ANSWER_LIMIT_MS = 10000;
+  static SESSION_LIMIT_MS = 5000;
+  // A window that finds its sign-in ended waits this long at most for a sign-out still clearing copies in another one:
+  // longer than a sign-out takes, which is one ANSWER_LIMIT_MS, two SESSION_LIMIT_MS and CLEAR_STORED_WORK_LIMIT_MS.
+  static ELSEWHERE_LIMIT_MS = 30000;
   static NOT_SAVED = "Your last changes to this quote are not saved and will be lost.";
   static MAY_NOT_BE_SAVED = "Your last changes to this quote may not be saved and may be lost.";
   static SAVING = { title: "Saving your quote", message: "Saving the current quote before logging out." };
@@ -26000,10 +26071,16 @@ class Logout {
 
   static copyKey = ({ tabId, record }) => `${tabId} ${record.savedAt}`;
 
+  // The browser's copies that this page does not hold itself: other tabs', and its own while it has not opened that one, as
+  // behind "Workspace unavailable".
+  static storedCopies(isWanted) {
+    return browserTabRecovery.otherTabCopies(isWanted, { own: state.isBooting });
+  }
+
   // A tab closed as its last save went out never heard that it arrived, and a quote deleted since cannot be opened again.
   async askAboutOtherTabs() {
     try {
-      this.otherTabs = new Map(await Promise.all(browserTabRecovery.otherTabCopies(savedQuoteCopyIsUnsaved)
+      this.otherTabs = new Map(await Promise.all(Logout.storedCopies(savedQuoteCopyIsUnsaved)
         .map(async (copy) => [Logout.copyKey(copy), await askAboutOtherTabCopy(copy).catch(() => "unknown")])));
     } catch { /* A browser that refuses its storage: losses() then asks. */ }
   }
@@ -26034,8 +26111,10 @@ class Logout {
       add("message", "Your Re message is not sent and will be lost.");
     }
     const saidOf = (copy) => this.otherTabs.get(Logout.copyKey(copy));
-    const unsavedElsewhere = browserTabRecovery.otherTabCopies(recoveryRecordIsUnsaved)
+    const unsavedCopies = Logout.storedCopies(recoveryRecordIsUnsaved)
       .filter((copy) => saidOf(copy) !== "saved" || recoveryRecordAwaitsAnswer(copy.record));
+    const unsavedElsewhere = unsavedCopies.filter(({ tabId }) => tabId !== browserTabRecovery.id);
+    if (unsavedElsewhere.length < unsavedCopies.length) add("unsaved", Logout.NOT_SAVED);
     const isDeleted = (copy) => saidOf(copy) === "gone" && otherTabCopyWasSaved(copy);
     if (unsavedElsewhere.some(isDeleted)) {
       add("deleted quote", "A quote in another tab was deleted, or you can no longer open it. Its last changes may not be saved and may be lost.",
@@ -26044,19 +26123,23 @@ class Logout {
     const elsewhere = unsavedElsewhere.filter((copy) => !isDeleted(copy));
     if (elsewhere.length) {
       const canBeOpened = elsewhere.some((copy) => savedQuoteCopyIsUnsaved(copy.record, copy.tabId) && saidOf(copy) !== "gone");
-      add("other tab", "Work in another tab is not saved and will be lost.",
+      add("other tab", "Work in another tab is not saved and may be lost.",
         `Finish or save it in that tab first.${canBeOpened ? " If that tab is closed, press Modify quote on its quote in the Dashboard." : ""}`);
     }
     return losses;
   }
 
   // Resolves once no other window of this browser is signing out, so the copy a window then keeps is not cleared with it.
+  // False when one still is after ELSEWHERE_LIMIT_MS.
   static async settledElsewhere() {
     const locks = window.navigator?.locks;
-    if (!locks) return;
+    if (!locks) return true;
     try {
       await locks.request(Logout.LOCK, { signal: AbortSignal.timeout(Logout.ELSEWHERE_LIMIT_MS) }, () => {});
-    } catch { /* Too slow: this window keeps its copy now. */ }
+      return true;
+    } catch (error) {
+      return error?.name !== "TimeoutError";
+    }
   }
 
   // Other windows wait for this one's clearing (settledElsewhere); it waits for none.
@@ -26072,38 +26155,64 @@ class Logout {
     state.signInEndedAtLogout = false;
     // Each try says its own outcome, also when staff closed the last one's.
     renderMessages([], "", { source: "logout" });
-    const headers = state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {};
-    let signedOut = false;
-    try {
-      const response = await fetch(this.link.getAttribute("href") || "/logout", {
-        method: "POST",
-        headers,
-        credentials: "same-origin",
-        redirect: "manual",
-      });
-      if (response.status === 401 && (await jsonFromResponse(response))?.status === "auth_required") {
-        // The session already ended; finish signing out as a 204 would.
-        await this.leave("/signed-out");
-        return;
-      }
-      if (!response.ok) {
-        state.isSigningOut = false;
-        showLogoutFailure(await jsonFromResponse(response));
-        return;
-      }
-      signedOut = true;
-      await this.leave(response.headers.get("X-SQAG-Logout-Location") || "/signed-out");
-    } catch (_error) {
+    const signal = AbortSignal.timeout(Logout.ANSWER_LIMIT_MS);
+    let tried = await this.attempt(signal);
+    // Signing in again in another window changed the sign-in's token, as postJson finds too. session() took the new one.
+    if (tried.status === 403 && tried.now === "signed in") tried = await this.attempt(signal);
+    if (tried.now === "signed out") await this.leave(tried.location || "/signed-out");
+    else if (tried.now !== "somebody else") {
       state.isSigningOut = false;
-      if (!signedOut) showLogoutFailure({ fetch_failed: true });
+      showLogoutFailure(tried.data, { known: tried.now === "signed in" });
     }
   }
 
-  // The server has signed out by now, so a copy that cannot be cleared here never keeps the page open.
+  // One request to sign out, and what this page's sign-in then is (now, as session() says it). Any other refusal, or no
+  // answer, does not say whether staff are still signed in, so that is asked.
+  async attempt(signal) {
+    try {
+      const response = await fetch(this.link.getAttribute("href") || "/logout", {
+        method: "POST",
+        headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {},
+        credentials: "same-origin",
+        redirect: "manual",
+        signal,
+      });
+      if (response.ok) return { now: "signed out", location: response.headers.get("X-SQAG-Logout-Location") };
+      const data = await jsonFromResponse(response);
+      // The session had already ended.
+      if (response.status === 401 && data?.status === "auth_required") return { now: "signed out" };
+      return { status: response.status, data, now: await this.session() };
+    } catch {
+      return { data: { fetch_failed: true }, now: await this.session() };
+    }
+  }
+
+  // What the server says of this page's sign-in: "signed in", and its token is taken as it is now; "signed out"; "somebody
+  // else", for whom this page then leaves, as their sign-in is not this page's to end; or "" without an answer.
+  async session() {
+    const { ok, status, data } = await getJson("/api/session", { logFetchFailure: false, signal: AbortSignal.timeout(Logout.SESSION_LIMIT_MS) });
+    if (status === 401 && data?.status === "auth_required") return "signed out";
+    const scope = ok ? String(data?.browser_recovery_scope || "").trim() : "";
+    if (!scope || !data.csrf_token) return "";
+    if (scope !== currentBrowserRecoveryScope()) {
+      await leaveForAnotherSignIn(scope);
+      return "somebody else";
+    }
+    state.csrfToken = data.csrf_token;
+    state.signedOutElsewhere = false;
+    return "signed in";
+  }
+
+  // The server has signed out by now, so a copy that cannot be cleared here never keeps the page open. The other windows
+  // hear of it once the copies are cleared, so what they keep then stays.
   async leave(location) {
     markPageUnloading();
-    await purgeBrowserRecoveryState().catch(() => {});
-    window.location.assign(location);
+    try {
+      await purgeBrowserRecoveryState();
+    } finally {
+      browserTabRecovery.announceSignOut(currentBrowserRecoveryScope());
+      window.location.assign(location);
+    }
   }
 }
 
@@ -26708,22 +26817,21 @@ async function boot() {
   // This tab's id comes first: every record read below is this tab's own. A duplicated tab starts with none.
   const { duplicate, takenFrom } = await browserTabRecovery.start();
   if (takenFrom) await takeSessionFilesOf(takenFrom).catch(() => {});
-  let adoptedLegacyCopy = !duplicate && browserTabRecovery.adoptLegacyRecords();
+  const adoptedLegacyCopy = !duplicate && browserTabRecovery.adoptLegacyRecords();
   let earlierFiles = Promise.resolve([]);
   try {
     sessionReady = await initializeSession();
     if (!sessionReady) return;
     void whatsNewPanel.load();
-    // Another sign-in's copy or files in any tab, even one this fresh tab never held, are all removed first (#209).
+    // Another sign-in's copies and files, in any tab, are removed first; this person's own stay (#209), also the files of the
+    // earlier build's store that this tab's copy names.
     const recoveryScope = currentBrowserRecoveryScope();
     if (recoveryScope) {
       browserTabRecovery.announceSignIn(recoveryScope);
-      let otherScope = browserTabRecovery.holdsOtherScope(recoveryScope) || await sessionFileScopes.holdsOtherScope(recoveryScope);
-      if (!otherScope) ({ otherScope, files: earlierFiles } = await settleEarlierSessionFiles(recoveryScope));
-      if (otherScope) {
-        await purgeBrowserRecoveryState();
-        adoptedLegacyCopy = false;
-      }
+      const left = browserTabRecovery.holdsOtherScope(recoveryScope) || await sessionFileScopes.holdsOtherScope(recoveryScope);
+      const earlier = await settleEarlierSessionFiles(recoveryScope);
+      earlierFiles = earlier.files;
+      if (left || earlier.otherScope) await clearStoredWork(recoveryScope);
     }
     // Whether a copy holds unsaved work is known only for the person signed in.
     clearSessionFiles(browserTabRecovery.removeIdleTabRecords()).catch(() => {});

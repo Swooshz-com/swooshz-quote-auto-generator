@@ -43,7 +43,7 @@ async function check(mode) {
     sessionFileScopes: { holdsOtherScope: async () => false },
     settleEarlierSessionFiles: async (scope) => { calls.push(['earlier-files', scope]); return { otherScope: false, files: Promise.resolve(['earlier-file']) }; },
     draftFileContents: { load: async (files) => calls.push(['load-earlier-files', ...files]) },
-    purgeBrowserRecoveryState: async () => calls.push(['purge']),
+    clearStoredWork: async () => calls.push(['purge']),
     clearSessionFiles: async () => {},
     reconcileRestoredQuoteWithServer: async () => calls.push(['reconcile']),
     initializeSession: async () => mode !== 'session-failed',

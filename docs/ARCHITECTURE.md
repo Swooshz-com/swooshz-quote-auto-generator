@@ -364,7 +364,9 @@ contributor who commits private data by mistake.
 - `block_unsafe_post` guards changes, deletes and the support feedback detail
   and evidence reads (the feedback list has only the sign-in and permission
   checks): an `Origin` or `Referer`, when sent, must match the host, the CSRF
-  header must be right, and a rate limit applies.
+  header must be right, and a rate limit applies: by client address, and for the
+  three quote save routes by client address and signed-in person
+  (`rate_limit_client_id`).
 
 Cross-origin preflight is refused outside the Platform finalisation and quote
 API admission routes. `send_security_headers` sets no-store, nosniff, frame denial,
