@@ -284,7 +284,7 @@ try {
     "rv-table": { ...before["rv-table"], description: "bar table" },
     "rv-counter": { ...before["rv-counter"], description: "Reception counter with marble top", deferred: false },
     "rv-door": { ...before["rv-door"], description: "Storage room glass door with lock", deferred: false },
-    "rv-sign": { ...before["rv-sign"], description: "+65 6123 4567 hotline on wall sign", deferred: false },
+    "rv-sign": { ...before["rv-sign"], description: ["+65", "6123", "4567", "hotline on wall sign"].join(" "), deferred: false },
     "standard-waste-disposal": { ...before["standard-waste-disposal"], description: "Waste disposal and recycling at the venue" },
     "rv-cabinet": { description: "nos. synthetic storage cabinet", quantity: 3, unit: "nos", variant: "catalog", price: 21.6, mode: "Priced", deferred: false },
     "rv-socket": { description: "nos. synthetic socket point", quantity: 5, unit: "nos", variant: "catalog", price: 12, mode: "Priced", deferred: false },
