@@ -12926,7 +12926,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
 
         data_url = webapp.compressed_prompt_image_data_url(source.getvalue())
 
-        self.assertTrue(data_url.startswith("data:image/webp;base64,"))
+        self.assertTrue(data_url.startswith("data:image/jpeg;base64,"))
 
     def test_prompt_image_encoder_converts_rgba_to_bounded_jpeg(self):
         from PIL import Image
@@ -13830,7 +13830,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             [
                 synthetic_image("JPEG", color="red"),
                 synthetic_image("JPEG", color="blue"),
-                synthetic_image("JPEG"),
+                webapp.ai_image_copy_for_upload(base64.b64decode(synthetic_image("JPEG").partition(",")[2])),
             ],
         )
         self.assertIn("Rendered PDF page images follow", json.dumps(content))
@@ -13887,7 +13887,8 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(len(input_files), 1)
         self.assertEqual(input_files[0]["filename"], "synthetic-deck.pdf")
         self.assertEqual(len(uploaded_images), 2)
-        self.assertEqual(uploaded_images[-1]["image_url"], synthetic_image("JPEG"))
+        self.assertEqual(uploaded_images[-1]["image_url"],
+                         webapp.ai_image_copy_for_upload(base64.b64decode(synthetic_image("JPEG").partition(",")[2])))
 
     def test_openai_request_ignores_local_catalog_visuals(self):
         response = FixtureHttpResponse(responses_envelope(SYNTHETIC_DRAFT_CONFIG["OPENROUTER_DRAFT_MODEL"], json.dumps({'quote_basis': {}, 'line_items': []})))
