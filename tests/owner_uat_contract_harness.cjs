@@ -1,6 +1,8 @@
 const fs = require('fs');
 // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
-const RECOVERY_ACK_STUB = "var recoveryAcknowledgedDraft = { sessionId: '', version: '', fingerprint: '' }; function rememberRecoveryAcknowledgedDraft() {}";
+// Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
+const OWN_SAVES_STUB = 'var ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null };';
+const RECOVERY_ACK_STUB = "var recoveryAcknowledgedDraft = { sessionId: '', version: '', fingerprint: '' }; function rememberRecoveryAcknowledgedDraft() {} function setRecoveryAcknowledgedDraft() {} function recoveryDraftFingerprint() { return ''; }";
 const assert = require('assert');
 const source = fs.readFileSync('webapp/static/app.js', 'utf8');
 const input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
@@ -92,7 +94,7 @@ if (input.mode==='reopen') {
   (async()=>{
     for(const type of ['generate','generate_pdf','draft','basis_chat']) {
       let posts=0;const options=[];
-      const c={state:{},blocked:true,commitActiveOutputEditor:value=>{options.push(value);return c.blocked?'blocked':'unchanged';},postJson:async()=>{posts++;return {ok:true,data:{job_id:'synthetic-job'}};}};
+      const c={state:{},ownQuoteSaves:{ page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null },blocked:true,commitActiveOutputEditor:value=>{options.push(value);return c.blocked?'blocked':'unchanged';},postJson:async()=>{posts++;return {ok:true,data:{job_id:'synthetic-job'}};}};
       vm.createContext(c);vm.runInContext(extract('startJob'),c);
       const rejected=await c.startJob(type,{},{});assert.equal(rejected.ok,false);assert.equal(rejected.data.status,'blocked');assert.equal(posts,0);assert.equal(options[0].commit,false);
       c.blocked=false;assert.equal((await c.startJob(type,{},{})).ok,true);assert.equal(posts,1);
@@ -104,9 +106,9 @@ if (input.mode==='reopen') {
   const code = ['validQuoteDraftVersion', 'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'pricingSelectionRefusalReason',
     'selectedCatalogueAuthorityMatches', 'pricingSelectionAcknowledgement', 'rememberPricingSelectionAcknowledgement', 'rememberSavedDraftAsAcknowledged',
     'requireQuoteDraftReopen', 'settlePricingSelection', 'currentReinclusionRows', 'normalizeBasisTag', 'ownAnswer', 'pricedRowsAreComplete', 'pricedFromOldReference', 'refreshLineItemsFromServer', 'requestLineItemPrices', 'reinclusionRowsAtLineQuantity', 'includedBasisLines', 'dropUnusableReinclusions', 'refusedReinclusions', 'withoutReincludedSelection',
-    'saveQuoteSessionDraftState', 'queueQuoteSessionDraftStateSave', 'mergedQuoteSessionSaveOptions',
-    'clearQuoteSessionDraftSaveTimer', 'resumeBlockedOutputDraftSave'].map(extract).join('\n')
-    + '\n' + RECOVERY_ACK_STUB;
+    'saveQuoteSessionDraftState', 'queueQuoteSessionDraftStateSave', 'sendQueuedQuoteSave', 'mergedQuoteSessionSaveOptions',
+    'clearQuoteSessionDraftSaveTimer', 'openBoxHoldsSave', 'resumeBlockedOutputDraftSave'].map(extract).join('\n')
+    + '\n' + RECOVERY_ACK_STUB + '\n' + OWN_SAVES_STUB;
   const turn = () => new Promise(resolve => setImmediate(resolve));
   async function check({ inflight, outcome, queueWhileSelecting = false, blockRetry = false, replacementKind }) {
     const timers = new Map(), writes = [], releases = [], selections = [];
@@ -221,10 +223,15 @@ if (input.mode==='reopen') {
       assert.equal(result.status, 503);
       c.blocked = false;
       c.resumeBlockedOutputDraftSave();
-      assert.equal(fireTimers(), 0, 'an unknown commit must not cause a retry');
-      assert.equal(c.state.pricingDraftVersion, false);
-      assert.equal(c.state.value, queueWhileSelecting ? 3 : 2, 'retain local edits for recovery');
-      assert.deepEqual(writes, []);
+      // The answer does not say whether the choices were saved: the next save goes on from them when they were (#209), so
+      // nothing is held and what was waiting is saved.
+      assert.equal(c.state.pricingDraftVersion, 'a'.repeat(64), 'an unread answer keeps the version the page works from');
+      assert.equal(c.state.value, queueWhileSelecting ? 3 : 2, 'retain local edits');
+      const sent = fireTimers();
+      await turn();
+      assert.equal(sent, 1, 'the kept change is saved once');
+      assert.deepEqual(writes.map(write => write.draft), [c.state.value]);
+      releases.shift()();
     }
   }
   (async () => {
@@ -239,7 +246,7 @@ if (input.mode==='reopen') {
   })().catch(error => { console.error(error); process.exitCode = 1; });
 } else if (input.mode==='temporal') {
   const vm=require('node:vm');
-  const code=['saveQuoteSessionDraftState','queueQuoteSessionDraftStateSave','mergedQuoteSessionSaveOptions','clearQuoteSessionDraftSaveTimer','resumeBlockedOutputDraftSave'].map(extract).join('\n');
+  const code=['saveQuoteSessionDraftState','queueQuoteSessionDraftStateSave','sendQueuedQuoteSave','mergedQuoteSessionSaveOptions','clearQuoteSessionDraftSaveTimer','openBoxHoldsSave','resumeBlockedOutputDraftSave'].map(extract).join('\n')+'\n'+OWN_SAVES_STUB;
   function carrier() {
     const writes=[],releases=[],timers=new Map();let timerId=0;
     const c={state:{quoteSessionId:'session-a',value:1,basisConfirmed:true,outputRows:[{}]},quoteSessionDraftSavePromise:null,quoteSessionDraftSaveTimer:null,blockedOutputDraftSaveOptions:null,blocked:false,Promise,JSON,Number,
@@ -292,7 +299,7 @@ if (input.mode==='reopen') {
   };
   // The product's draft-save debounce for a commit that names no delay of its own.
   const DEBOUNCE_MS=650;
-  const names=['outputIsOlder','changeOutputRow','normalizeUnit','numberOrNull','formatAmount','pricingAuthorityPrice','pricingAuthorityNumber','unitPriceEditKind','roundCommercialCents','quoteFxMultiplier','quoteAmountValue','effectiveOutputUnitPrice','synchronizeOwnedOutputRowPrice','recalculateOutputRow','outputPriceAuthority','outputPriceDenomination','admittedOutputPrice','revokeOutputEditor','resumeBlockedOutputDraftSave','preserveOutputRowIdentity','outputRowIdentity','outputPricingIsDeferred','normalizeBasisTag','currentReinclusionRows','withoutReincludedSelection','retainExcludedBasisPricingRows','revisionNumber','markOutputRowsDirty','commitOutputEditor','handleOutputEditorCommit','commitActiveOutputEditor','queueQuoteSessionDraftStateSave','clearQuoteSessionDraftSaveTimer','mergedQuoteSessionSaveOptions','saveQuoteSessionDraftState'];
+  const names=['outputIsOlder','changeOutputRow','normalizeUnit','numberOrNull','formatAmount','pricingAuthorityPrice','pricingAuthorityNumber','unitPriceEditKind','roundCommercialCents','quoteFxMultiplier','quoteAmountValue','effectiveOutputUnitPrice','synchronizeOwnedOutputRowPrice','recalculateOutputRow','outputPriceAuthority','outputPriceDenomination','admittedOutputPrice','revokeOutputEditor','openBoxHoldsSave','resumeBlockedOutputDraftSave','preserveOutputRowIdentity','outputRowIdentity','outputPricingIsDeferred','normalizeBasisTag','currentReinclusionRows','withoutReincludedSelection','retainExcludedBasisPricingRows','revisionNumber','markOutputRowsDirty','commitOutputEditor','handleOutputEditorCommit','commitActiveOutputEditor','queueQuoteSessionDraftStateSave','sendQueuedQuoteSave','clearQuoteSessionDraftSaveTimer','mergedQuoteSessionSaveOptions','saveQuoteSessionDraftState'];
   if(source.includes('function outputRowFxMultiplier('))names.push('outputRowFxMultiplier');
   const code=names.map(name=>{
     let text=extract(name);
@@ -302,7 +309,7 @@ if (input.mode==='reopen') {
       text=text.replace(mutant[1],mutant[2]);
     }
     return text;
-  }).join('\n')+'\n'+RECOVERY_ACK_STUB;
+  }).join('\n')+'\n'+RECOVERY_ACK_STUB+'\n'+OWN_SAVES_STUB;
   if(input.mutant&&!mutants[input.mutant])throw new Error('Unknown mutant: '+input.mutant);
   const timers=new Map(),delays=new Map(),writes=[],queued=[];let nextTimer=0,depth=0,nested=[];
   const turn=()=>new Promise(resolve=>setImmediate(resolve));

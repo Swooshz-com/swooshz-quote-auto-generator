@@ -16,6 +16,8 @@ const { result, failed } = cases;
 const testCase = cases.testCase.bind(cases);
 const SAVES = "**/api/quote-sessions";
 const LAST_CHANGES = "Your last changes to this quote are not saved and will be lost.";
+// A save was sent and never answered.
+const LAST_CHANGES_UNKNOWN = "Your last changes to this quote may not be saved and may be lost.";
 const ANALYSIS = "The analysis is still running and its answer will be lost.";
 const REPLY = "The AI's reply to your Re message will be lost.";
 const OTHER_TAB = "Work in another tab is not saved and will be lost.";
@@ -91,7 +93,7 @@ async function saving() {
     const cancelled = { customer: await customer(page), ...await logout.stays() };
     await page.unroute(SAVES);
     const again = await logout.press();
-    return { ok: logout.asks(asked, LAST_CHANGES, /^Quote could not be saved\. .+ Code: [A-Z_]+\.$/) && asked.savingShown === "Saving your quote"
+    return { ok: logout.asks(asked, LAST_CHANGES_UNKNOWN, /^Quote could not be saved\. .+ Code: [A-Z_]+\.$/) && asked.savingShown === "Saving your quote"
       && cancelled.customer === "Kept Synthetic Customer" && cancelled.signedIn && cancelled.focus === "topbarLogoutLink" && !cancelled.dialog
       && again.signedOut && (await savedQuote(id)).quoteDetails.client.name === "Kept Synthetic Customer", detail: { asked, cancelled, again } };
   });
@@ -106,7 +108,7 @@ async function saving() {
     await closeNotSaved(page);
     const asked = await logout.press();
     await logout.anyway();
-    return { ok: logout.asks(asked, LAST_CHANGES) && logout.posts === 1 && !(await logout.leftBehind()).length
+    return { ok: logout.asks(asked, LAST_CHANGES_UNKNOWN) && logout.posts === 1 && !(await logout.leftBehind()).length
       && (await savedQuote(id)).quoteDetails.client.name === before, detail: { asked, left: await logout.leftBehind(), posts: logout.posts } };
   });
 
@@ -166,8 +168,8 @@ async function saving() {
     const cancelled = { customer: await customer(page), ...await logout.stays() };
     const again = await logout.press();
     await logout.anyway();
-    return { ok: logout.asks(asked, LAST_CHANGES, "Quote could not be saved because the connection was interrupted. Please try again. Code: CONNECTION_LOST.") && asked.savingShown === "Saving your quote"
-      && cancelled.customer === "Slow Synthetic Customer" && cancelled.signedIn && !cancelled.busy && again.loss === LAST_CHANGES
+    return { ok: logout.asks(asked, LAST_CHANGES_UNKNOWN, "The connection was interrupted, so this page cannot tell whether your last change was saved. Please try again. Code: CONNECTION_LOST.") && asked.savingShown === "Saving your quote"
+      && cancelled.customer === "Slow Synthetic Customer" && cancelled.signedIn && !cancelled.busy && again.loss === LAST_CHANGES_UNKNOWN
       && !(await logout.leftBehind()).length, detail: { asked, cancelled, again } };
   });
 
@@ -415,7 +417,7 @@ async function otherTabs() {
     await savedQuoteReady(page);
     const tab = await otherTab(page);
     const logout = new LogoutPage(tab);
-    const quiet = await tab.evaluate(() => (typeof recoveryRecordIsUnsaved === "function" ? browserTabRecovery.otherTabHolds(recoveryRecordIsUnsaved) : "not asked"));
+    const quiet = await tab.evaluate(() => (typeof recoveryRecordIsUnsaved === "function" ? browserTabRecovery.otherTabCopies(recoveryRecordIsUnsaved).length > 0 : "not asked"));
     await page.route(SAVES, onlyPosts(json(503, { status: "failed", errors: ["Synthetic outage"] })));
     await typeCustomer(page, "Other Tab Synthetic Customer");
     await run.openPanel(page, "images").catch(() => {});
@@ -428,7 +430,7 @@ async function otherTabs() {
     await run.openPanel(page, "images");
     await settled(page);
     const saved = await logout.press();
-    return { ok: quiet === false && logout.asks(asked, OTHER_TAB, "Finish or save it in that tab first.") && kept === "Other Tab Synthetic Customer" && saved.signedOut,
+    return { ok: quiet === false && logout.asks(asked, OTHER_TAB, "Finish or save it in that tab first. If that tab is closed, press Modify quote on its quote in the Dashboard.") && kept === "Other Tab Synthetic Customer" && saved.signedOut,
       detail: { quiet, asked, kept, saved } };
   });
 

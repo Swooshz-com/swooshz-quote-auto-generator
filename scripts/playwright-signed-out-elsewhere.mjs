@@ -2,13 +2,18 @@
 // sign-in form by itself, keeps what was changed there for the same person's next sign-in, a new picture and a running
 // analysis included, and drops all of it, from the screen too, once another person signs in.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
+// The argument is one part (samePerson or anotherPerson), or a piece of a check's name to run by hand.
+import fs from "node:fs/promises";
+import path from "node:path";
 import { signIn } from "./internal-password-browser-test.mjs";
 import { AnalysisCases, basisArrived, json, outcome, reply, settled } from "./lib/analysis-cases.mjs";
 import { LogoutPage } from "./lib/logout-page.mjs";
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("signed-out-elsewhere");
-const cases = new AnalysisCases(run, process.argv[2] || "");
+const only = process.argv[2] || "";
+const parts = { samePerson, anotherPerson };
+const cases = new AnalysisCases(run, Object.hasOwn(parts, only) ? "" : only);
 const { result, failed } = cases;
 const testCase = cases.testCase.bind(cases);
 const SAVES = "**/api/quote-sessions";
@@ -24,8 +29,7 @@ const typeCustomer = (page, name) => page.locator("#clientNameEditor").fill(name
 const reachesSignIn = (page) => page.waitForURL((url) => url.pathname === "/login", { timeout: 20000 }).then(() => "sign-in form",
   () => page.evaluate(() => document.querySelector("#stepMessagePopup")?.innerText.trim() || location.pathname));
 // Signs out in the other window, past its question when it has one.
-const signOutIn = async (other) => {
-  const logout = new LogoutPage(other);
+const signOutIn = async (other, logout = new LogoutPage(other)) => {
   const pressed = await logout.press();
   if (!pressed.signedOut) await logout.anyway();
   return pressed;
@@ -159,6 +163,99 @@ async function samePerson() {
     return { ok: ends === "sign-in form" && saved === CHANGED, detail: { ends, saved } };
   });
 
+  // A window with nothing unsaved, closed or put in the background once the other one signed out: the browser stays cleared.
+  const leave = {
+    closed: async (page) => {
+      const closed = page.waitForEvent("close", { timeout: 15000 });
+      await page.close({ runBeforeUnload: true });
+      await closed;
+    },
+    hidden: async (page) => {
+      await page.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await page.waitForTimeout(500);
+    },
+  };
+  const left = async (logout) => (await logout.leftBehind()).filter((name) => !name.startsWith("swooshz_tab_seen"));
+  await testCase("anUntouchedWindowHiddenOrClosedAfterItKeepsNothing", async (page) => {
+    const { id, other } = await twoWindows(page);
+    const untouched = { hidden: other, closed: await LogoutPage.otherWindow(run, page) };
+    for (const each of Object.values(untouched)) {
+      await run.openDashboardQuote(each, id);
+      await settled(each);
+    }
+    const logout = new LogoutPage(page);
+    const pressed = await signOutIn(page, logout);
+    const kept = { atOnce: await left(logout) };
+    for (const [way, each] of Object.entries(untouched)) {
+      await leave[way](each);
+      kept[way] = await left(logout);
+    }
+    return { ok: pressed.signedOut && Object.values(kept).every((names) => !names.length), detail: { id, pressed, kept } };
+  });
+
+  // A new quote no server holds yet is unsaved work: its window still keeps it.
+  await testCase("aNewQuoteNotSavedYetIsStillKept", async (page) => {
+    await page.locator("#newQuoteButton").click();
+    await page.locator("#imageInput").setInputFiles({ name: "new.png", mimeType: "image/png", buffer: await run.png(page, 320, 200) });
+    await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+    const logout = new LogoutPage(await LogoutPage.otherWindow(run, page));
+    await signOutIn(logout.page, logout);
+    const cleared = await left(logout);
+    await leave.hidden(page);
+    const after = await left(logout);
+    return { ok: !cleared.length && after.some((key) => key.startsWith("swooshz_quote_session")), detail: { cleared, after } };
+  }, { expectedStarts: 0 });
+
+  // So is an analysis whose answer only this window takes.
+  await testCase("aRunningAnalysisIsStillKept", async (page) => {
+    await page.route("**/api/jobs/job-*", (route) => json(200, { status: "running" })(route));
+    await cases.start(page);
+    await page.waitForFunction(() => state.activeJob?.phase === "running" && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
+    const logout = new LogoutPage(await LogoutPage.otherWindow(run, page));
+    await signOutIn(logout.page, logout);
+    const cleared = await left(logout);
+    await leave.hidden(page);
+    const after = await left(logout);
+    return { ok: !cleared.length && after.some((key) => key.startsWith("swooshz_quote_session")), detail: { cleared, after } };
+  });
+  // Two windows on one quote: the AI's question back in one is there again at the next sign-in, and so is what is still open
+  // in a box in the other, which is said then.
+  await testCase("aQuestionOfTheAiAndASizeStillOpenAreStillKept", async (page) => {
+    const { id, other: typing } = await twoWindows(page);
+    await run.openPanel(page, "basis");
+    await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ question: "Which synthetic red?" }));
+    await page.locator("#basisReviewSurface .basis-line-tool").first().click();
+    await page.locator("#basisChatPrompt").fill("should be red");
+    await page.locator("#basisChatSendButton").click();
+    const asked = () => state.basisChat.completionNotice?.kind === "clarification";
+    await page.waitForFunction(asked, null, { timeout: 60000 });
+    await settled(page);
+    await run.openDashboardQuote(typing, id);
+    await run.openPanel(typing, "basis");
+    await settled(typing);
+    const [askedTab, typingTab] = [await page.evaluate(() => browserTabRecovery.id), await typing.evaluate(() => browserTabRecovery.id)];
+    const logout = new LogoutPage(await LogoutPage.otherWindow(run, page));
+    await signOutIn(logout.page, logout);
+    const cleared = await left(logout);
+    const copies = async () => (await left(logout)).filter((key) => key.startsWith("swooshz_quote_session"));
+    await leave.hidden(page);
+    const ofQuestion = await copies();
+    await typing.locator("#basisReviewSurface [data-basis-quantity-edit]").first().click();
+    await typing.locator("#basisReviewSurface .basis-quantity-input").first().fill("none");
+    await leave.closed(typing);
+    const ofBoth = await copies();
+    await page.reload();
+    await signInAt(page);
+    await settled(page);
+    const after = await page.evaluate(() => ({ view: state.activeAppView, text: elements.basisChatMessages.innerText }));
+    const kept = ofQuestion.some((key) => key.endsWith(askedTab)) && ofBoth.some((key) => key.endsWith(typingTab));
+    return { ok: !cleared.length && kept && after.view === "quote" && await page.evaluate(asked) && after.text.includes("Which synthetic red?"),
+      detail: { cleared, askedTab, typingTab, ofQuestion, ofBoth, after } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+
   await testCase("anAnalysisSignedOutHalfWayFinishes", async (page) => {
     const { release, id, other } = await analysisAndWindow(page);
     const asked = await signOutIn(other);
@@ -240,9 +337,8 @@ async function anotherPerson() {
 }
 
 try {
-  await run.start(reply());
-  await samePerson();
-  await anotherPerson();
+  await run.start({ ...reply(), basis_chat_reply: true });
+  for (const [name, checks] of Object.entries(parts)) if (!Object.hasOwn(parts, only) || only === name) await checks();
   result.saves = run.saves.totals();
   if (failed.length) throw new Error("signed-out-elsewhere checks failed: " + JSON.stringify(failed, null, 1));
   run.finish(result);

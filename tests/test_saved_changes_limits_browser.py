@@ -12,7 +12,7 @@ class SavedChangesLimitsBrowserTest(unittest.TestCase):
     test_a_tick_and_confirm_at_once_are_one_save = part('confirmAtOnce')
     test_a_confirm_the_limit_refused_reaches_the_server_after_the_wait = part('confirmRefused')
     test_the_page_and_the_server_agree_after_a_refresh = part('refreshes')
-    test_a_tick_the_server_never_got_goes_with_the_next_save_after_a_refresh = part('unsentRefresh')
+    test_a_tick_the_server_never_got_goes_by_itself_after_a_refresh = part('unsentRefresh')
 
 
 if __name__ == '__main__':

@@ -344,7 +344,7 @@ try {
   await page.locator("#excelGeneratingModal.is-open.is-ready").waitFor({ state: "visible", timeout: 30000 });
   const offline = { dialog: (await page.locator("#excelGeneratingModal").innerText()).replace(/\s+/g, " ").trim(), popup: await popup(page) };
   await page.context().setOffline(false);
-  assert(offline.dialog.includes("Quote could not be saved because the connection was interrupted.") && offline.dialog.includes(" Code: CONNECTION_LOST.") && !offline.popup.shown,
+  assert(offline.dialog.includes("The connection was interrupted, so this page cannot tell whether your last change was saved.") && offline.dialog.includes(" Code: CONNECTION_LOST.") && !offline.popup.shown,
     "Next while offline did not say why once", offline);
   // With that dialog open, Escape does not close a step error behind it.
   await page.evaluate(() => renderMessages(["Synthetic error behind a dialog."], "error"));
@@ -379,7 +379,7 @@ try {
       await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
       const dialog = page.locator("#excelGeneratingModal.is-open.is-ready");
       const said = await dialog.count() ? (await dialog.innerText()).replace(/\s+/g, " ").trim() : "";
-      check(said.includes("Quote not saved Quote could not be saved because the connection was interrupted.") && said.includes(" Code: CONNECTION_LOST."),
+      check(said.includes("Quote not saved The connection was interrupted, so this page cannot tell whether your last change was saved.") && said.includes(" Code: CONNECTION_LOST."),
         `Next on ${step} with a slow lost connection says nothing on press ${press}`, said);
       const kept = await page.evaluate(() => [state.activeSidePanel, elements.quoteDate.value, elements.companySignatory.value]);
       check(kept[0] === step && kept.includes(value + press), `Next on ${step} with a slow lost connection lost the change`, kept);

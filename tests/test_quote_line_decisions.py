@@ -117,8 +117,9 @@ class LocalBackend:
                 self.headers = {"Origin": self.runner.base_url, session["body"]["csrf_header"]: session["body"]["csrf_token"]}
                 yield self
 
-    def call(self, method, path, body=None):
-        response = self.fixture.http_json(self.runner, method, path, body=body, headers=self.headers if body is not None else None)
+    def call(self, method, path, body=None, extra=None):
+        response = self.fixture.http_json(self.runner, method, path, body=body,
+                                          headers={**(self.headers if body is not None else {}), **(extra or {})})
         return response["status"], response["body"]
 
     def record_path(self, session_id):
@@ -148,9 +149,9 @@ class DatabaseBackend:
             self.fixture = fixture
             yield self
 
-    def call(self, method, path, body=None):
+    def call(self, method, path, body=None, extra=None):
         cookie = f"{s.SESSION_COOKIE_NAME}={s.signed_cookie_value(self.fixture.auth)}"
-        headers = {"Cookie": cookie}
+        headers = {"Cookie": cookie, **(extra or {})}
         if body is not None:
             headers.update({"Content-Type": "application/json", "Origin": self.fixture.runner.base_url,
                             s.configured_csrf_header_name(): s.csrf_token_for_cookie_header(cookie)})
