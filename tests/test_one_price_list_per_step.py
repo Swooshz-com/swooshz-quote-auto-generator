@@ -1,7 +1,7 @@
 """One step reads its price list once and answers as it did when every check read it again (#429).
 
 Counts (`StepWorkTest`, and the builder's compiled copy) fail on the code before; so does a list edited right before a
-run's rows are made, which failed the run. The other tests are guards, the code before answered so: a price pick is judged by
+run's rows are made, which failed the run, and one changed after a check or a pick had read it. The other tests are guards, the code before answered so: a price pick is judged by
 the list there is once the quote is locked, refusals come in the same order, a copy a browser sends is never used, a run
 keeps no copy in its record. Real routes, real stored rows, made-up data only.
 """
@@ -164,7 +164,7 @@ class StepWorkTest(OneListCases, unittest.TestCase):
                     answer = quote.call("POST", path, body)
                     work[name, rows] = (meter.settled()["statements"], len(reads)), len(compared)
                 self.assertEqual({choice["status"] for choice in answer["selections"]}, {"selected"})
-        # A pick: once for its checks, once under the quote's lock, and the save reads the live one inside its own transaction.
+        # A pick: once for its checks, once under the quote's lock, and once more as the save looks whether a finished file may stay linked.
         self.assertEqual({key: counts for key, (counts, _compared) in work.items()},
                          {("check", 60): (2, 1), ("check", 240): (2, 1), ("pick", 60): (11, 3), ("pick", 240): (11, 3)})
         for name in ("check", "pick"):
@@ -292,27 +292,49 @@ class RunAtTheWorstMomentTest(OneListCases, unittest.TestCase):
 
 
 class ListChangedAfterItWasReadTest(OneListCases, unittest.TestCase):
-    def test_a_check_and_a_pick_answer_from_the_list_they_were_judged_by_and_the_next_check_finds_the_change(self):
-        """The rows were read from the changed list: none for an edited or deleted one, a storage failure for a damaged one,
-        which a pick then answered although its choice was saved."""
-        make_rows = s.normalize_line_items_for_quote_basis_review
-        for name, change, next_check in (("edited", lambda quote: quote.store_list(quote.dearer_list()), 400),
-                                         ("deleted", lambda quote: quote.delete_list(), 400),
-                                         ("damaged", lambda quote: quote.store_list("{not json"), 503)):
-            for path in (CHECK, SELECT):
-                with self.subTest(name, path=path), self.quote() as quote:
-                    quote.keep(quote.call("POST", SELECT, quote.pick(4))["quote_session"])
-                    body = quote.pick(4) if path == SELECT else quote.request()
-                    unchanged = quote.call("POST", CHECK, quote.request())["line_items"]
+    """The step answers from the list it was judged by; before, its rows were read from the changed one: none for an edited or
+    deleted list, a storage failure for a damaged one, which a pick then answered although its choice was saved."""
 
-                    def rows_after_the_change(*args, **named):
+    def quote_as_stored(self, quote):
+        """The saved quote with its grants, without its times."""
+        saved, _editable = s.read_pricing_ledger_record(quote.fixture.storage, quote.session)
+        for entry in saved["pricing_ledger"]["rows"].values():
+            entry.pop("changed_at")
+        return {key: value for key, value in saved.items() if key not in ("created_at", "updated_at", "workspace_id")}
+
+    def test_no_price_of_the_list_before_gets_further_and_the_quote_is_stored_as_it_was(self):
+        review, storage_failed = "Pricing review required: saved quote commercial state requires review before generation.", \
+            "SQAG storage is not available for this workspace."
+        with self.quote() as quote:
+            quote.keep(quote.call("POST", SELECT, quote.pick(2))["quote_session"])
+            checked = quote.call("POST", CHECK, quote.request())["line_items"]
+            picked = quote.call("POST", SELECT, quote.pick(4))["line_items"]
+            stored = self.quote_as_stored(quote)
+        self.assertEqual([row["effective_unit_price"] for row in picked], [20.0] * 4)
+        changes = {"edited": (lambda quote: quote.store_list(quote.dearer_list()), (400, review)),
+                   "deleted": (lambda quote: quote.delete_list(), (400, review)),
+                   "damaged": (lambda quote: quote.store_list("{not json"), (503, storage_failed))}
+        for path, holder, moment, unchanged in ((CHECK, s, "normalize_line_items_for_quote_basis_review", checked),
+                                                (SELECT, s.DatabaseSqagStorage, "create_or_update_quote_session", picked),
+                                                (SELECT, s, "normalize_line_items_for_quote_basis_review", picked)):
+            for name, (change, refusal) in changes.items():
+                with self.subTest(name, path=path, right_before=moment), self.quote() as quote:
+                    quote.keep(quote.call("POST", SELECT, quote.pick(2))["quote_session"])
+                    body, step = quote.pick(4) if path == SELECT else quote.request(), getattr(holder, moment)
+
+                    def after_the_change(*args, **named):
                         change(quote)
-                        return make_rows(*args, **named)
-                    with mock.patch.object(s, "normalize_line_items_for_quote_basis_review", rows_after_the_change):
+                        return step(*args, **named)
+                    with mock.patch.object(holder, moment, after_the_change):
                         answer = quote.call("POST", path, body)
-                    self.assertEqual([row["effective_unit_price"] for row in answer["line_items"]],
-                                     [row["effective_unit_price"] for row in unchanged])
-                    self.assertEqual(quote.ask("POST", CHECK, quote.request())[0], next_check)
+                    self.assertEqual(answer["line_items"], unchanged)
+                    if path == SELECT:
+                        self.assertEqual(self.quote_as_stored(quote), stored)
+                        quote.keep(answer["quote_session"])
+                    priced = quote.request(line_items=answer["line_items"])
+                    self.assertEqual(self.refused(quote, CHECK, priced), refusal)
+                    for kind in ("generate", "generate_pdf"):
+                        self.assertEqual(self.refused(quote, "/api/jobs", {"type": kind, "job_id": f"job-late-{kind}", "payload": priced}), refusal)
 
 
 class SameRefusalsTest(OneListCases, unittest.TestCase):

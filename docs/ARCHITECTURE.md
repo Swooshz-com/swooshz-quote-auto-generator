@@ -36,7 +36,9 @@ refused where it was before; a pick takes it inside the quote's lock, after the 
 read. A file, its rows and its proof name one pricing reference, except rows to price
 later, which read the live one on purpose (`project_deferred_pricing`). The copy is the
 server's own object, never one from a request, and is dropped before a run's record, a
-save and publishing, which check the live reference (`payload_without_price_list`).
+save and publishing, which read the live one (`payload_without_price_list`). The save of
+a pick reads it to see whether a finished file may stay linked, not to check prices: a
+reference changed after the copy was taken is found by the next price check or start.
 
 The draft prompt also carries the active industry trade know-how pack
 (`webapp/trade_know_how.py`, data in `templates/trade-know-how/`, schema in

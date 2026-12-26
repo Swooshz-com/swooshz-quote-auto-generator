@@ -257,7 +257,8 @@ class RouteBudget:
         # start once before its run record and once after (33 before).
         "normalize line items": (200, 1, 2, 2, 0, 0),
         "start Excel and PDF job": (202, 1, 3, 29, 2, 1),
-        # Once for its checks and once under the quote's lock, the copy that decides; the save reads the live one (36 before).
+        # Once for its checks, once under the quote's lock, the copy that decides, and once as the save looks whether a finished
+        # file may stay linked (36 before).
         "pick a price": (200, 2, 2, 11, 1, 1),
         # 114 statements, was 113: since #435 the worker reads the pricing ledger record of any named
         # quote before a file is built, so a quote the user may not edit is refused first.
