@@ -62,10 +62,12 @@ const daysLater = async (page, id, days) => {
 };
 
 // This page's saves never leave it. A browser sends the last save of a closing page past every test hook, so it is done here.
-const cutOff = (page) => page.evaluate(() => {
+// waiting: they get no answer, not even a failure, whose dialog would close a box that is still open.
+const cutOff = (page, { waiting = false } = {}) => page.evaluate((hangs) => {
   const real = window.fetch;
-  window.fetch = (url, options) => (options?.method === "POST" && String(url).includes("/api/quote-sessions") ? Promise.reject(new TypeError("Synthetic: cut off")) : real(url, options));
-});
+  window.fetch = (url, options) => (options?.method !== "POST" || !String(url).includes("/api/quote-sessions") ? real(url, options)
+    : hangs ? new Promise(() => {}) : Promise.reject(new TypeError("Synthetic: cut off")));
+}, waiting);
 
 // The next saves of this browser arrive, and their answers never do. Returns what ends it.
 const unheard = async (page, times = 1) => {
@@ -291,7 +293,7 @@ async function typing() {
   // Closed with such a box: a new tab says it over the Dashboard's Modify, and the change before it is there.
   await untag(page, "vinyl");
   await openSize("tile", "none");
-  await cutOff(page);
+  await cutOff(page, { waiting: true });
   await closeTabKeeping(page);
   const next = tab;
   await changes.modify(next, quoteId, "basis");
