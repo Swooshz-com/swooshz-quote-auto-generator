@@ -78,7 +78,7 @@ LEG_COMMAND = ('python scripts/ci_test_shard.py --shard ${{{{ matrix.shard }}}} 
                '--report _logs/ci-shards/shard-${{{{ matrix.shard }}}}.json')
 GATE_COMMAND = 'python scripts/check_ci_test_shards.py --of {legs} --reports _logs/ci-shards'
 # The pinned copy runs the Python tests in this many legs; the mutations below start from it.
-LEGS = 11
+LEGS = 12
 MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS + 1)) + ']'
 SHORT_MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS)) + ']'
 LONG_MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS + 2)) + ']'
@@ -86,7 +86,7 @@ GAPPED_MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS +
 # The quote flow job deals the scenarios of one script to its legs (planLegs in scripts/lib/scenario-legs.mjs).
 FLOW_SCRIPT = ROOT / 'scripts/e2e-quote-flow.mjs'
 FLOW_COMMAND = 'npm run playwright:e2e-quote-flow -- --shard ${{{{ matrix.shard }}}} --of {legs}'
-FLOW_LEGS = 2
+FLOW_LEGS = 3
 # The rehearsal job shares its walks and test files out by hand (scripts/lib/rehearsal-legs.mjs).
 REHEARSAL_SCRIPT = ROOT / 'scripts/rehearsal-check-tests.mjs'
 REHEARSAL_COMMAND = 'npm run playwright:rehearsal-check -- --shard ${{{{ matrix.shard }}}} --of {legs}'
@@ -542,7 +542,7 @@ class CoverageMatrixTests(unittest.TestCase):
             *split_job_mutations('rehearsal check', REHEARSAL_COMMAND, REHEARSAL_LEGS, '--list'),
             # A suite of the quote flow job that is not split, run in every leg or in none.
             (f'if: {FIRST_LEG}', f'if: {PREREQUISITES}'),
-            (f'if: {FIRST_LEG}', f'if: {FIRST_LEG.replace("== 1", "== 3")}'),
+            (f'if: {FIRST_LEG}', f'if: {FIRST_LEG.replace("== 1", f"== {FLOW_LEGS + 1}")}'),
             # Issue 462: each waiting check runs and fails when a job it waits for failed.
             ('          TEST_LEGS: ${{ toJSON(needs) }}\n', ''),
             ('--verify-jobs validate\n', '--verify-jobs validate || true\n'),
@@ -598,7 +598,7 @@ class CoverageMatrixTests(unittest.TestCase):
             *split_job_mutations('rehearsal check', REHEARSAL_COMMAND, REHEARSAL_LEGS, '--list'),
             # A suite of the quote flow job that is not split, run in every leg or in none.
             (f'if: {FIRST_LEG}', f'if: {PREREQUISITES}'),
-            (f'if: {FIRST_LEG}', f'if: {FIRST_LEG.replace("== 1", "== 3")}'),
+            (f'if: {FIRST_LEG}', f'if: {FIRST_LEG.replace("== 1", f"== {FLOW_LEGS + 1}")}'),
             # The browser steps run only after the privilege step passed: a condition on it, or another command under
             # its id, would leave a leg with nothing to run and a green result.
             (PRIVILEGE_STEP, PRIVILEGE_STEP.replace('        run:', '        if: matrix.shard == 1\n        run:')),
