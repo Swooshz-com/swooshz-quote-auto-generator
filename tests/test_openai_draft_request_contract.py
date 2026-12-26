@@ -312,9 +312,13 @@ class DraftRequestContractTest(unittest.TestCase):
         self.assert_rejected(self.payload(malformed))
 
     def test_supported_image_formats(self):
-        for format in ("JPEG", "PNG", "WEBP"):
-            url = synthetic_image(format)
-            self.assertEqual(self.capture(self.payload(url))["input"][0]["content"][1]["image_url"], url)
+        for format, sent_as in (("JPEG", "JPEG"), ("PNG", "PNG"), ("WEBP", "JPEG")):
+            url = self.capture(self.payload(synthetic_image(format, color="red")))["input"][0]["content"][1]["image_url"]
+            with self.subTest(format=format), Image.open(io.BytesIO(base64.b64decode(url.partition(",")[2]))) as sent:
+                self.assertTrue(url.startswith(f"data:image/{sent_as.lower()};base64,"))
+                self.assertEqual((sent.format, sent.size), (sent_as, (2, 2)))
+                red, green, blue = sent.convert("RGB").getpixel((0, 0))
+                self.assertTrue(red > 245 and green < 10 and blue < 10)
 
     def test_catalog_and_pdf_page_semantics(self):
         self.catalog.return_value = [{"data_url": self.image, "id": "synthetic"}]
