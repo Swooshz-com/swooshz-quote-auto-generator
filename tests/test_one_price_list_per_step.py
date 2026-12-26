@@ -291,6 +291,30 @@ class RunAtTheWorstMomentTest(OneListCases, unittest.TestCase):
                 self.assertEqual((exports["url"], exports["verified"]), (None, False))
 
 
+class ListChangedAfterItWasReadTest(OneListCases, unittest.TestCase):
+    def test_a_check_and_a_pick_answer_from_the_list_they_were_judged_by_and_the_next_check_finds_the_change(self):
+        """The rows were read from the changed list: none for an edited or deleted one, a storage failure for a damaged one,
+        which a pick then answered although its choice was saved."""
+        make_rows = s.normalize_line_items_for_quote_basis_review
+        for name, change, next_check in (("edited", lambda quote: quote.store_list(quote.dearer_list()), 400),
+                                         ("deleted", lambda quote: quote.delete_list(), 400),
+                                         ("damaged", lambda quote: quote.store_list("{not json"), 503)):
+            for path in (CHECK, SELECT):
+                with self.subTest(name, path=path), self.quote() as quote:
+                    quote.keep(quote.call("POST", SELECT, quote.pick(4))["quote_session"])
+                    body = quote.pick(4) if path == SELECT else quote.request()
+                    unchanged = quote.call("POST", CHECK, quote.request())["line_items"]
+
+                    def rows_after_the_change(*args, **named):
+                        change(quote)
+                        return make_rows(*args, **named)
+                    with mock.patch.object(s, "normalize_line_items_for_quote_basis_review", rows_after_the_change):
+                        answer = quote.call("POST", path, body)
+                    self.assertEqual([row["effective_unit_price"] for row in answer["line_items"]],
+                                     [row["effective_unit_price"] for row in unchanged])
+                    self.assertEqual(quote.ask("POST", CHECK, quote.request())[0], next_check)
+
+
 class SameRefusalsTest(OneListCases, unittest.TestCase):
     def test_refusals_come_in_the_order_they_did_and_a_browsers_copy_is_never_used(self):
         storage_failed = (503, "SQAG storage is not available for this workspace.")
