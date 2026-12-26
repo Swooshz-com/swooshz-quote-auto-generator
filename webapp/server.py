@@ -22126,21 +22126,28 @@ class SourcePicture:
         if not self.format:
             raise ReferenceImageError("invalid_media_format")
         self._layout = JpegLayout.read(raw) if self.format == "JPEG" else None
+        self._png_entries: dict[bytes, bytes] = {}  # a PNG's header and clear tone as the file has them
         readable = self._layout.header if self._layout else self.format != "PNG" or self._png_chunks_are_bounded()
         if not readable:
             raise ReferenceImageError("media_decode_failed")
 
     def _png_chunks_are_bounded(self) -> bool:
-        """No more chunks than Pillow reads in a moment, and no second colour profile for it to unpack."""
+        """No more chunks than Pillow reads in a moment, and no second colour profile for it to unpack.
+
+        Keeps the header and the clear tone on the way, the last of each as Pillow does.
+        """
         profiles, position = 0, 8
         for _ in range(MAX_PNG_CHUNKS):
+            length = int.from_bytes(self.raw[position:position + 4], "big")
             kind = self.raw[position + 4:position + 8]
             profiles += kind == b"iCCP"
             if profiles > 1:
                 return False
+            if kind in (b"IHDR", b"tRNS"):
+                self._png_entries[kind] = self.raw[position + 8:position + 8 + length]
             if len(kind) < 4 or kind == b"IEND":
                 return True
-            position += 12 + int.from_bytes(self.raw[position:position + 4], "big")
+            position += 12 + length
         return False
 
     def pillow_image(self, *, as_sent: bool = False) -> Any:
@@ -22159,21 +22166,24 @@ class SourcePicture:
         return prompt_image_dimensions_are_allowed(
             size, self.format, held_whole=bool(self._layout and self._layout.held_whole), catalog=catalog)
 
-    def scale_clear_tone(self, image: Any) -> None:
-        """Turn the tone a grey or colour PNG names as clear into the 0 to 255 the loaded picture is drawn in.
+    def set_clear_tone(self, image: Any) -> None:
+        """Give a loaded PNG the clear tone its own entry names, in the 0 to 255 the picture is drawn in, or none.
 
-        The file, and so Pillow, counts it in its own steps: 0 to 3, 15 or 65535. A 1-bit tone Pillow scales itself,
-        and a palette names its clear colours by their place, not by a tone.
+        What Pillow holds there is not used: it keeps the file's text notes in the same place, and it leaves a tone in
+        the file's own steps, 0 to 3, 15 or 65535.
         """
-        tone = image.info.get("transparency")
-        if self.format != "PNG" or tone is None or image.mode not in {"L", "I;16", "RGB"}:
+        if self.format != "PNG":
             return
-        bits = self.raw[24]  # the header chunk stands first and names it here
-        if bits not in (2, 4, 16):
-            return
-        steps = tone if isinstance(tone, tuple) else (tone,)
-        scaled = tuple(step >> 8 if bits == 16 else step % (1 << bits) * 255 // ((1 << bits) - 1) for step in steps)
-        image.info["transparency"] = scaled if isinstance(tone, tuple) else scaled[0]
+        image.info.pop("transparency", None)
+        entry, bits = self._png_entries.get(b"tRNS", b""), self._png_entries[b"IHDR"][8]
+        if image.mode == "P":
+            if entry.strip(b"\xff"):  # how solid each palette colour is
+                image.info["transparency"] = entry
+        elif image.mode in {"1", "L", "I;16", "RGB"} and bits in (1, 2, 4, 8, 16) and len(entry) >= 2 * len(image.getbands()):
+            most = (1 << bits) - 1
+            steps = [int.from_bytes(entry[at:at + 2], "big") & most for at in range(0, 2 * len(image.getbands()), 2)]
+            tone = tuple(step >> 8 if bits == 16 else step * 255 // most for step in steps)
+            image.info["transparency"] = tone if image.mode == "RGB" else tone[0]
 
 
 EXIF_ORIENTATION_TAG = 0x0112
@@ -22338,7 +22348,7 @@ def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
                 # itself when no eXIf chunk precedes them, and a decode error
                 # swallowed there would leave a partly black image behind.
                 image.load()
-                picture.scale_clear_tone(image)
+                picture.set_clear_tone(image)
                 small = len(raw) <= MAX_AI_IMAGE_BYTES and target == size
                 data_url = prompt_image_data_url_from_pil(image, image_exif_orientation(image),
                                                           small_format=picture.format if small else "")
