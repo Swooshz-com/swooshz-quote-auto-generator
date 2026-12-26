@@ -100,6 +100,18 @@ class RefusedRequestsTest(unittest.TestCase):
     def test_what_staff_changed_is_saved_beside_a_refused_confirm(self):
         self.run_case("confirmAfterAChange", REVIEWS)
 
+    def test_an_analysis_without_a_result_leaves_a_finished_quote_as_it_was(self):
+        self.run_case("analysisAlone", {**self.server_refusals(), **OTHER_REFUSALS, **CONFLICT})
+
+    def test_what_staff_changed_is_saved_before_a_refused_analysis(self):
+        self.run_case("analysisAfterAChange", REVIEWS)
+
+    def test_a_sign_in_that_ends_during_an_analysis_keeps_the_finished_quote(self):
+        self.run_case("analysisAndSignIn", {})
+
+    def test_a_quote_an_earlier_page_saved_as_analyzing_never_takes_another_quotes_step(self):
+        self.run_case("savedWhileAnalysing", {})
+
     def test_an_older_output_names_confirm_and_no_changed_reference(self):
         self.run_case("olderOutput", {})
 
