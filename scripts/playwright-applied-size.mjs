@@ -58,36 +58,37 @@ const workbookRow = (file) => {
 const TYPED = [["standard-project-management-fee", "quantity", "2"], ["standard-project-management-fee", "unit_price_override", "500"],
   ["standard-waste-disposal", "unit", "lot"], ["standard-waste-disposal", "unit_price_override", "120"], ["as-structure", "unit_price_override", "40"]];
 const typedServicePrices = async () => {
-  const page = await run.signedInPage();
+  const page = await run.signedInPage({ address: "198.51.100.1" });
   await run.buildToBasis(page, { knownDetails: "Booth is 93 sqm" });
   await staff.toOutput(page);
   for (const [id, field, value] of TYPED) await staff.typeInOutput(page, id, field, value, { saved: false });
   await staff.idle(page);
   const quoteId = await page.evaluate(() => state.quoteSessionId);
-  const amounts = {};
-  for (const [name, id] of [["copy", await staff.duplicate(page, quoteId)], ["quote", quoteId]]) {
-    if (await page.evaluate(() => state.activeAppView !== "dashboard")) await staff.toDashboard(page);
-    await run.openDashboardQuote(page, id);
-    await run.openPanel(page, "basis");
-    await applySize(page);
-    await staff.toOutput(page);
-    await run.openPanel(page, "basis");
-    await page.locator("#resetQuoteBasisButton").click();
-    await page.locator("#confirmResetDraftButton").click();
-    await staff.toOutput(page);
-    await staff.downloadExcel(page, name + ".xlsx");
-    const row = workbookRow(name + ".xlsx");
-    amounts[name] = { fee: row("Lump sum for project management"), waste: row("Waste disposal / Recycling") };
-    const { fee, waste } = amounts[name];
-    assert(fee?.includes("2 nos") && fee.some((cell) => Number(cell) === 1000), name + ": the workbook lost the fee typed as 2 x 500", amounts[name]);
-    assert(waste?.includes("1 lot") && waste.some((cell) => Number(cell) === 120), name + ": the workbook lost waste disposal typed as 1 lot x 120", amounts[name]);
-  }
+  const copyId = await staff.duplicate(page, quoteId);
   await page.context().close();
-  return amounts;
+  const toWorkbook = async (name, id, address) => {
+    const own = await run.signedInPage({ address });
+    await run.openDashboardQuote(own, id);
+    await run.openPanel(own, "basis");
+    await applySize(own);
+    await staff.toOutput(own);
+    await run.openPanel(own, "basis");
+    await own.locator("#resetQuoteBasisButton").click();
+    await own.locator("#confirmResetDraftButton").click();
+    await staff.toOutput(own);
+    await staff.downloadExcel(own, name + ".xlsx");
+    const row = workbookRow(name + ".xlsx");
+    const [fee, waste] = [row("Lump sum for project management"), row("Waste disposal / Recycling")];
+    assert(fee?.includes("2 nos") && fee.some((cell) => Number(cell) === 1000), name + ": the workbook lost the fee typed as 2 x 500", fee);
+    assert(waste?.includes("1 lot") && waste.some((cell) => Number(cell) === 120), name + ": the workbook lost waste disposal typed as 1 lot x 120", waste);
+    await own.context().close();
+    return { fee, waste };
+  };
+  const [quote, copy] = await Promise.all([toWorkbook("quote", quoteId, "198.51.100.2"), toWorkbook("copy", copyId, "198.51.100.3")]);
+  return { quote, copy };
 };
 
-try {
-  await run.start(scenario);
+const appliedThroughToWorkbook = async () => {
   let page = await run.signedInPage();
   await run.buildToBasis(page, { knownDetails: "Booth is 93 sqm" });
   await check(page, "analysed", 36);
@@ -134,7 +135,14 @@ try {
   const exported = { structure: row("booth structure in system panel"), carpet: row("synthetic carpet tile") };
   assert(exported.structure?.includes("1 lot") && exported.structure.includes("500.0"), "the workbook does not hold the line as drafted", exported);
   assert(exported.carpet?.includes("93 sqm"), "the workbook does not hold the applied area", exported);
-  run.finish({ exported, typedServicePrices: await typedServicePrices() });
+  return exported;
+};
+
+try {
+  await run.start(scenario);
+  // Two staff at once, each with quotes of their own.
+  const [exported, servicePrices] = await Promise.all([appliedThroughToWorkbook(), typedServicePrices()]);
+  run.finish({ exported, servicePrices });
 } catch (error) {
   run.fail(error);
 } finally {
