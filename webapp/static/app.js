@@ -300,6 +300,7 @@ const state = {
   images: [],
   headerLogo: null,
   workflowStage: "needs_images",
+  stageBeforeAnalysis: "",
   activeAppView: "dashboard",
   restorableOverlay: "",
   dashboardOperation: null,
@@ -1642,8 +1643,15 @@ function updateGeneratorCopy() {
 }
 
 function setWorkflowStage(stage) {
+  if (stage === "analyzing" && state.workflowStage !== "analyzing") state.stageBeforeAnalysis = state.workflowStage;
   state.workflowStage = stage;
   document.body.dataset.workflowStage = stage;
+}
+
+// The step the quote is at, as it is saved. "analyzing" is only this page waiting: the quote keeps the step from before until
+// a result is there, so an analysis that is refused, or never starts, leaves it as it was (#250).
+function quoteWorkflowStage() {
+  return state.workflowStage === "analyzing" ? state.stageBeforeAnalysis : state.workflowStage;
 }
 
 function parseTimestampMs(value) {
@@ -6310,7 +6318,7 @@ function buildSessionSnapshot() {
     quoteCommercialTouched: normalizeQuoteCommercialTouched(state.quoteCommercialTouched || {}),
     images: state.images.slice(0, MAX_REFERENCE_IMAGES).map(sessionImageMetadata),
     quoteDetails: quoteDetailsWithSessionLogoMetadata(collectQuoteDetails()),
-    workflowStage: state.workflowStage,
+    workflowStage: quoteWorkflowStage(),
     quoteBasis: persistedBasis.quote_basis,
     quoteBasisSections: persistedBasis.quote_basis_sections,
     lineItems: currentReinclusionRows(),
@@ -6934,7 +6942,8 @@ function restoredWorkflowStage(saved = {}) {
     || state.quoteBasisSections.length
     || Object.values(state.quoteBasis || {}).some((value) => splitLines(value).length > 0)
   );
-  const savedStage = String(saved.workflowStage || "").trim();
+  // An earlier page saved "analyzing" for a quote that was only waiting for its analysis: no step of its own (#250).
+  const savedStage = String(saved.workflowStage || "").trim().replace(/^analyzing$/, "");
   if (quoteOutputProgressForNavigation() || state.basisConfirmed) {
     return ["generating", "pricing_review", "completed"].includes(savedStage) ? savedStage : "pricing_review";
   }
@@ -6942,6 +6951,13 @@ function restoredWorkflowStage(saved = {}) {
   if (hasRestoredProgress) return "basis_review";
   if (state.images.length) return "ready_to_analyze";
   return "needs_images";
+}
+
+// The step after a new sign-in, or when the work under way cannot be taken up again: a confirmed, finished quote is still
+// finished (#250), and any other step is worked out again from what the quote holds.
+function restoredIdleStage(saved = {}) {
+  const finished = saved.basisConfirmed === true && saved.workflowStage === "completed";
+  return restoredWorkflowStage({ ...saved, workflowStage: finished ? "completed" : "" });
 }
 
 function furthestQuoteSessionSidePanel(saved = {}) {
@@ -7465,8 +7481,8 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   }
   updateDownloadButton();
   setResultStatus(state.aiFailed ? "No usable AI draft" : state.downloadFile ? "Completed" : "No job yet", state.aiFailed ? "is-bad" : state.downloadFile ? "is-ok" : "");
-  setWorkflowStage(restoredWorkflowStage(rejectedRestoredActiveJob || options.suppressAutomaticOperations === true
-    ? { ...restoredState, workflowStage: "" } : restoredState));
+  setWorkflowStage(rejectedRestoredActiveJob || options.suppressAutomaticOperations === true
+    ? restoredIdleStage(restoredState) : restoredWorkflowStage(restoredState));
   forgetQuoteErrors();
   if (state.aiFailed) {
     showAiFailureBanner();
@@ -19350,7 +19366,7 @@ function authenticationRecoveryDraftSnapshot() {
   snapshot.activeJob = jobKeptForSignIn(snapshot.activeJob);
   if (snapshot.activeJob?.type !== "basis_chat" && !basisChatReplyWaits(snapshot.basisChat, snapshot.activeJob)) snapshot.basisChat = null;
   snapshot.restorableOverlay = overlayKeptForSignIn(snapshot.restorableOverlay, snapshot.activeJob, snapshot.basisChat);
-  snapshot.workflowStage = restoredWorkflowStage({ ...snapshot, workflowStage: "" });
+  snapshot.workflowStage = restoredIdleStage(snapshot);
   return snapshot;
 }
 
@@ -20020,12 +20036,15 @@ async function ensureQuoteSession(options = {}) {
   if (options.synchronizeDraft === true && quoteSessionDraftStateCanSave()) {
     clearQuoteSessionDraftSaveTimer();
     let referenceTaken = false;
+    // Before an analysis also a quote with nothing new is sent once, so one changed elsewhere is refused before the AI is
+    // paid. Not with a pricing review: the server would drop the quote's prices, and refuses the analysis itself (#250).
+    let sendUnchanged = options.sendUnchanged === true && !quoteCommercialReviewRequired();
     while (true) {
       const draftState = currentQuoteSessionDraftState();
       const draftFiles = sessionFileRecordsFromDraft();
       const draftKey = quoteSessionDraftComparisonKey(draftState);
       const currentSessionId = safeQuoteSessionId(state.quoteSessionId || "");
-      if (quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
+      if (!sendUnchanged && quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
         state.quoteSessionLoadError = "";
         return currentSessionId;
       }
@@ -20035,6 +20054,7 @@ async function ensureQuoteSession(options = {}) {
         draftFiles,
         saveFailure: options.saveFailure,
         referenceTaken,
+        sendUnchanged,
       });
       // The save took the pricing reference's new tax: the draft is made again with it, once. New items or prices also
       // end the Customer step's own save, so staff press Next there first.
@@ -20043,6 +20063,7 @@ async function ensureQuoteSession(options = {}) {
         continue;
       }
       if (!session || !safeQuoteSessionId(session.session_id || state.quoteSessionId)) return "";
+      sendUnchanged = false;
     }
   }
   if (safeQuoteSessionId(state.quoteSessionId) && validQuoteDraftVersion(state.pricingDraftVersion)) return state.quoteSessionId;
@@ -20091,7 +20112,7 @@ async function saveQuoteSessionDraftState(options = {}) {
     if (listIncomplete || (priorSave && !options.draftState && !Array.isArray(options.draftFiles))) {
       draftFiles = copyFileRecords(sessionFileRecordsFromDraft());
     }
-    if (!(options.withOwedList && draftFileContents.listIsOwed()) && quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
+    if (!options.sendUnchanged && !(options.withOwedList && draftFileContents.listIsOwed()) && quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
       return { session_id: currentSessionId };
     }
     // A box may have been opened while this one waited its turn.
@@ -23096,7 +23117,8 @@ function showQuoteBeforeAnalysis(emptyStage = "") {
     setWorkflowStage("basis_review");
     renderClarificationQuestions();
   } else if (state.quoteBasisSections.some((section) => (section.lines || []).length)) {
-    setWorkflowStage(restoredWorkflowStage());
+    // A confirmed quote keeps the step it had, whichever that is, so nothing of it counts as changed (#250).
+    setWorkflowStage(state.basisConfirmed ? quoteWorkflowStage() : restoredWorkflowStage());
     updateQuoteBasisCard(state.draftSource || "restored");
   } else {
     setWorkflowStage(emptyStage || restoredWorkflowStage());
@@ -23228,8 +23250,9 @@ async function handleDraftBasis(options = {}) {
   syncControlStates();
   const saveFailure = {};
   const synchronizedSessionId = await ensureQuoteSession({
-    quoteGenerated: false,
+    quoteGenerated: true,
     synchronizeDraft: true,
+    sendUnchanged: true,
     saveFailure,
   });
   // Read after the save, which may take a changed pricing reference's tax.
@@ -24279,8 +24302,9 @@ async function ensureSavedServerJobStarted(activeJob) {
   const synchronizedSessionId = alreadySubmitted
     ? (validQuoteDraftVersion(submittedVersion) && state.pricingDraftVersion === submittedVersion ? state.quoteSessionId : "")
     : await ensureQuoteSession({
-      quoteGenerated: !isDraft,
+      quoteGenerated: true,
       synchronizeDraft: true,
+      sendUnchanged: isDraft,
       saveFailure,
     });
   if (!synchronizedSessionId) {

@@ -2372,12 +2372,15 @@ order by table_namespace.nspname, table_class.relname, t.tgname, t.oid
     return tuple(result)
 
 
-def _fetch_public_routines(
+def _routine_name_filter(names: Sequence[str] | None) -> tuple[str, tuple[Any, ...]]:
+    return ("and p.proname = any(?)", (list(names),)) if names is not None else ("", ())
+
+
+def _fetch_public_routine_definitions(
     connection: Any,
     names: Sequence[str] | None = None,
-) -> tuple[dict[tuple[str, str, str], list[dict[str, Any]]], dict[tuple[str, str, str], list[dict[str, Any]]]]:
-    name_filter = "and p.proname = any(?)" if names is not None else ""
-    params = (list(names),) if names is not None else ()
+) -> dict[tuple[str, str, str], list[dict[str, Any]]]:
+    name_filter, params = _routine_name_filter(names)
     rows = connection.execute(
         f"""
 select p.oid as function_oid, n.nspname as schema_name, p.proname,
@@ -2445,7 +2448,15 @@ order by p.proname, identity_arguments, p.oid
                 "owner": str(_row_value(row, "owner") or ""),
             }
         )
+    return grouped
 
+
+def _fetch_public_routines(
+    connection: Any,
+    names: Sequence[str] | None = None,
+) -> tuple[dict[tuple[str, str, str], list[dict[str, Any]]], dict[tuple[str, str, str], list[dict[str, Any]]]]:
+    grouped = _fetch_public_routine_definitions(connection, names)
+    name_filter, params = _routine_name_filter(names)
     acl_rows = connection.execute(
         f"""
 select n.nspname as schema_name, p.proname,
@@ -2760,6 +2771,21 @@ def _routine_matches(
         if any(item[0] == "sqag_migrator" and item[1:] != ("EXECUTE", False) for item in actual_acl):
             return False
     return True
+
+
+def trigger_routines_match(
+    connection: Any,
+    names: Sequence[str],
+    migrations: Sequence[Migration],
+) -> bool:
+    """Whether each named trigger function exists once and is, text included, the one its migration creates.
+
+    Reads no privileges: the privilege validator owns those."""
+    observed = _fetch_public_routine_definitions(connection, names)
+    specs = [ROUTINE_SPECS_BY_KEY[("public", name, "")] for name in names]
+    return observed.keys() == {spec.key for spec in specs} and all(
+        len(observed[spec.key]) == 1 and _routine_matches(observed[spec.key][0], spec, (), migrations) for spec in specs
+    )
 
 
 def _object_key(kind: str, value: Any) -> str:

@@ -811,6 +811,15 @@ class ForensicStore:
             self.connection.commit()
         return result
 
+    def require_telemetry_append(self) -> None:
+        """Raise when the database would refuse a telemetry event now: store one and take it back.
+
+        The rollback also gives back the workspace's next source sequence, so the feed shows no gap."""
+        try:
+            self.append_telemetry_event("validation", "requested", purpose="activity_record_check", commit=False)
+        finally:
+            self.connection.rollback()
+
     def _append_telemetry_event_impl(
         self,
         event_type: str,

@@ -25398,7 +25398,7 @@ eval([
   "isPlainObject", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions",
   "currentReinclusionRows",
   "withoutReincludedSelection",
-  "buildSessionSnapshot",
+  "quoteWorkflowStage", "buildSessionSnapshot",
   "detachedBasisChatAuthorityValue",
   "basisChatBrowserSnapshot",
   "activeJobBrowserSnapshot",
@@ -29601,7 +29601,7 @@ const basisChatBrowserSnapshot = () => null;
 // Retain production validation and null handling rather than an identity adapter.
 required.push("normalizeActiveJob", "activeJobMaxAgeMs");
 if (scenario.originalBoundary) required.push("clearActiveJob", "activeJobBrowserSnapshot");
-if (scenario.originalBoundary || scenario.path === "duplicate") required.push("saveSessionState", "buildSessionSnapshot");
+if (scenario.originalBoundary || scenario.path === "duplicate") required.push("saveSessionState", "quoteWorkflowStage", "buildSessionSnapshot");
 if (scenario.path === "duplicate") required.push(
   "quoteSessionSnapshotForRestoration",
   "applyQuoteSessionSnapshot", "forgetQuoteErrors", "activeJobBrowserSnapshot", "mergeDashboardDraftImagesWithAvailablePayloads",

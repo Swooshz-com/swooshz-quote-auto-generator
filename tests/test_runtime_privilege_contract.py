@@ -28,7 +28,7 @@ from webapp import server as webapp
 from webapp import postgres_migrations as migration_contract
 from scripts import migrate_sqag_storage as migration_cli
 from scripts import preflight_sqag_migrations as preflight
-from webapp.forensics import ForensicStore
+from webapp.forensics import ForensicStore, TelemetryUnavailableError
 from webapp.postgres_migrations import (
     apply_postgres_migrations,
     inspect_postgres_migrations,
@@ -598,7 +598,7 @@ class RuntimePrivilegeContractStaticTest(unittest.TestCase):
         self.assertIn("storage.ensure_retention_ready()", retention_source)
         self.assertNotIn("storage.ensure_ready()", retention_source)
         server_source = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
-        self.assertIn("pg_catalog.pg_proc", server_source)
+        self.assertIn("trigger_routines_match(connection, ", server_source)
         self.assertNotIn("information_schema.routines", server_source)
 
     def test_fixed_search_path_and_sensitive_observation_boundaries_are_source_bound(self):
@@ -2536,9 +2536,13 @@ order by object_kind, object_schema, object_name, object_type
         self._execute_admin("drop routine if exists public.sqag_quote_api_reject_binding_change()")
         self._execute_admin("drop routine if exists public.sqag_reject_immutable_change()")
         self._execute_admin("drop routine if exists public.sqag_require_retention_delete_authorization()")
-        self._execute_admin("create function public.sqag_reject_immutable_change() returns trigger language plpgsql security invoker as $$ begin return old; end $$;")
-        self._execute_admin("create function public.sqag_require_retention_delete_authorization() returns trigger language plpgsql security invoker as $$ begin return old; end $$;")
+        manifest = migration_contract.migration_manifest(ROOT / "migrations")
         for routine in ("sqag_reject_immutable_change", "sqag_require_retention_delete_authorization"):
+            # The text its migration gives it: every check compares it (#306).
+            body = migration_contract._canonical_routine_body(
+                migration_contract.ROUTINE_SPECS_BY_KEY[("public", routine, "")], manifest)
+            self._execute_admin(
+                f"create function public.{routine}() returns trigger language plpgsql security invoker as $guard${body}$guard$")
             self._execute_admin(f"alter function public.{routine}() owner to sqag_migrator")
             self._execute_admin(f"revoke all privileges on function public.{routine}() from public, sqag_runtime, sqag_maintenance")
             self._execute_admin(f"grant execute on function public.{routine}() to sqag_migrator")
@@ -2708,6 +2712,17 @@ order by object_kind, object_schema, object_name, object_type
                 ),
                 self._restore_canonical_forensic_routines,
                 "admission trigger execute escalation " + role,
+            )
+
+    def test_real_pg17_an_emptied_older_guard_function_is_found(self):
+        """Its triggers stay in place and switched on, so only the function's text shows it (#306)."""
+        self.assertEqual(self._verify()["status"], "verified")
+        for routine in ("sqag_reject_immutable_change", "sqag_require_retention_delete_authorization"):
+            self._red_then_restore(
+                lambda routine=routine: self._execute_admin(
+                    f"create or replace function public.{routine}() returns trigger language plpgsql as $$ begin return old; end $$"),
+                self._restore_canonical_forensic_routines,
+                "older guard function body " + routine,
             )
 
     def test_real_pg17_record_guard_drift_is_found(self):
@@ -5292,6 +5307,48 @@ order by object_kind, object_schema, object_name, object_type
             ),
             "telemetry default ACL authority",
         )
+
+    def test_real_pg17_the_check_before_an_ai_call_keeps_no_record_and_no_number(self):
+        """`require_telemetry_append` as the live app runs it before every paid AI step: as sqag_runtime (#306)."""
+        workspace = "workspace-record-check"
+        runtime_url = safe_postgres_url("sqag_runtime", self.database_name)
+
+        def with_store(use):
+            with webapp.postgres_storage_connection(runtime_url, expected_role=webapp.SQAG_RUNTIME_DATABASE_ROLE) as connection:
+                return use(ForensicStore(connection, workspace, "actor-record-check", actor_key_version_value="test-v1"))
+
+        def check():
+            with_store(lambda store: store.require_telemetry_append())
+
+        def record():
+            return with_store(lambda store: store.append_telemetry_event("configuration", "completed"))["source_sequence"]
+
+        def stored():
+            """The numbers of the committed records, and the counter: (next number, highest number)."""
+            events = self._admin_rows(
+                "select source_sequence from public.sqag_telemetry_events where workspace_id = %s order by source_sequence", (workspace,))
+            counter = self._admin_rows(
+                "select next_source_sequence, high_watermark from public.sqag_telemetry_source_state where workspace_id = %s", (workspace,))
+            return [row["source_sequence"] for row in events], [(row["next_source_sequence"], row["high_watermark"]) for row in counter]
+
+        check()
+        self.assertEqual(stored(), ([], []), "a workspace with no record yet")
+        self.assertEqual(record(), 1)
+        check()
+        check()
+        self.assertEqual(stored(), ([1], [(2, 1)]))
+        self.assertEqual(record(), 2)
+        self.assertEqual(stored(), ([1, 2], [(3, 2)]))
+        state = "update public.sqag_telemetry_source_state set reconciliation_state = %s where workspace_id = %s"
+        for unsound in ("reconciling", "inconsistent"):
+            with self.subTest(state=unsound):
+                self._execute_admin(state, (unsound, workspace))
+                with self.assertRaises(TelemetryUnavailableError):
+                    check()
+                self.assertEqual(stored(), ([1, 2], [(3, 2)]))
+        self._execute_admin(state, ("healthy", workspace))
+        check()
+        self.assertEqual(record(), 3)
 
     def test_maintenance_projection_retention_and_cleanup_receipt(self):
         runtime_url = safe_postgres_url("sqag_runtime", self.database_name)

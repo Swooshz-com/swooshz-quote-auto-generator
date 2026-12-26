@@ -125,8 +125,8 @@ from webapp.object_storage import (
     make_single_attempt_s3_put_object,
     s3_client_config,
 )
-from webapp.postgres_migrations import (EXPECTED_TRIGGER_ROUTINE_LINKS, TRIGGER_SPECS_BY_KEY, _fetch_public_triggers,
-    _trigger_identity, _trigger_matches)
+from webapp.postgres_migrations import (EXPECTED_TRIGGER_ROUTINE_LINKS, TRIGGER_SPECS_BY_KEY, Migration,
+    _fetch_public_triggers, _trigger_identity, _trigger_matches, migration_manifest, trigger_routines_match)
 from webapp.quote_ai_spend import (
     OPERATIONS as QUOTE_SPEND_OPERATIONS,
     QuoteSpendBinding, QuoteSpendOperation, QuoteSpendReplay, QuoteSpendUnavailable, spend_summary,
@@ -1786,6 +1786,8 @@ def log_meaning(event: str, details: dict[str, Any], context: str) -> str:
         meaning = "Protected-mode AI quote-basis drafting was blocked because a real remote AI draft was unavailable or failed."
     elif event in {"ai_draft_fallback_used", "ai_draft_remote_unconfigured"}:
         meaning = "Remote AI analysis was unavailable or unconfigured, so the app used or offered a local fallback path."
+    elif event == "forensic_persistence_failed" and reason == "activity_record_refused":
+        meaning = "What was done stands and was answered as usual, but its activity record was not stored. Check details.cause, details.purpose and details.action_reference, then the forensic_schema line of the health check."
     elif event == "quote_artifact_storage_blocked":
         meaning = "Protected-mode quote artifact storage was blocked because local filesystem artifact storage is local-UAT only."
     elif event == "quote_session_runtime_storage_blocked":
@@ -12797,6 +12799,12 @@ def postgres_storage_connection(
         connection.close()
 
 
+@functools.lru_cache(maxsize=1)
+def bundled_migration_manifest() -> tuple[Migration, ...]:
+    """The migration files this release carries, listed once. A function's text is still read from its file at each check."""
+    return migration_manifest(PROJECT_ROOT / "migrations")
+
+
 def sqag_storage_migration_sql(*, include_telemetry: bool = True) -> str:
     sql_parts: list[str] = []
     for path in SQAG_STORAGE_MIGRATION_PATHS:
@@ -12837,7 +12845,7 @@ def apply_sqag_storage_migrations(database_url: str | None = None) -> dict[str, 
             connection.commit()
         return
     if family == "postgres_compatible":
-        from .postgres_migrations import apply_postgres_migrations, migration_manifest
+        from .postgres_migrations import apply_postgres_migrations
 
         with postgres_storage_connection(url, expected_role=SQAG_MIGRATOR_DATABASE_ROLE) as connection:
             try:
@@ -12949,10 +12957,10 @@ QUOTE_TEMPLATE_REFUSAL_REASONS = frozenset({
 })
 
 
-def storage_access_error_payload(exc: SqagStorageAccessError) -> dict[str, Any]:
+def storage_access_error_payload(exc: SqagStorageAccessError, *, job_id: str = "") -> dict[str, Any]:
     """The staff answer for a refused storage call. It also ends up inside job results, which carry no HTTP status, so
-    its code is set here."""
-    payload = _storage_access_error_answer(exc)
+    its code is set here. The job id goes to the log line only."""
+    payload = _storage_access_error_answer(exc, job_id)
     payload["error_code"] = error_codes.reason_code(exc.reason) or error_codes.status_code(exc.status)
     return payload
 
@@ -12981,9 +12989,16 @@ def settings_refusal_answer(exc: ValueError) -> dict[str, Any]:
     return {"status": "blocked", "errors": safe_error_messages([str(exc)]), **({"reason": reason} if reason else {})}
 
 
-def _storage_access_error_answer(exc: SqagStorageAccessError) -> dict[str, Any]:
+def storage_refusal_log_details(error_reference: str, exc: SqagStorageAccessError, **details: Any) -> dict[str, Any]:
+    """What a storage refusal's log line holds: the kind and the place in the code of the fault behind it, when there is
+    one, so a lost connection, a right taken away and a fault in our own code are told apart. Never the fault's words."""
+    return unexpected_error_log_details(error_reference, exc.__cause__ or exc, **details)
+
+
+def _storage_access_error_answer(exc: SqagStorageAccessError, job_id: str) -> dict[str, Any]:
     error_reference = new_error_reference()
-    write_local_log("server_error", {"error_reference": error_reference, "reason": exc.reason, "status": exc.status, "errors": safe_error_messages([str(exc)])})
+    write_local_log("server_error", storage_refusal_log_details(
+        error_reference, exc, reason=exc.reason, status=exc.status, errors=safe_error_messages([str(exc)]), job_id=job_id))
     if exc.reason in STAFF_REFUSAL_REASONS:
         # The page says what to do for these reasons (FAILURE_REASON_MESSAGES in app.js).
         return {
@@ -13453,7 +13468,7 @@ class RequestWork:
     @contextlib.contextmanager
     def end_stage_before_ai_calls(cls):
         """Within the active RequestWork, end the stage at each `before_ai_call`, so no connection
-        stays open through a paid AI call. Staff routes and jobs never ask for it."""
+        stays open through a paid AI call. Staff steps never ask for it: `require_ai_attempt_record` ends theirs."""
         work = cls.current()
         if work is None:
             yield
@@ -13941,38 +13956,8 @@ class DatabaseSqagStorage:
         ).fetchall()
         trigger_rows = _fetch_public_triggers(connection)
         routine_names = sorted(SQAG_FORENSIC_POSTGRES_REQUIRED_ROUTINES)
-        routine_placeholders = ", ".join("?" for _ in routine_names)
-        routine_rows = connection.execute(
-            "select n.nspname as schema_name, p.proname as name, p.prokind as kind, "
-            "pg_get_function_identity_arguments(p.oid) as identity_arguments, "
-            "pg_get_function_result(p.oid) as result_type, "
-            "p.prosecdef as security_definer, owner.rolname as owner "
-            "from pg_catalog.pg_proc p "
-            "join pg_catalog.pg_namespace n on n.oid = p.pronamespace "
-            "join pg_catalog.pg_roles owner on owner.oid = p.proowner "
-            f"where n.nspname = 'public' and p.proname in ({routine_placeholders}) "
-            "order by p.proname, p.oid",
-            tuple(routine_names),
-        ).fetchall()
-        routine_by_name: dict[str, list[Any]] = {}
-        for row in routine_rows:
-            routine_by_name.setdefault(clean_text(row["name"]), []).append(row)
-        canonical_routines = True
-        for routine_name in routine_names:
-            candidates = routine_by_name.get(routine_name, [])
-            if len(candidates) != 1:
-                canonical_routines = False
-                continue
-            row = candidates[0]
-            if (
-                clean_text(row["schema_name"]) != "public"
-                or clean_text(row["kind"]) != "f"
-                or clean_text(row["identity_arguments"])
-                or clean_text(row["result_type"]).lower() != "trigger"
-                or clean_text(row["owner"]) != SQAG_MIGRATOR_DATABASE_ROLE
-                or bool(row["security_definer"])
-            ):
-                canonical_routines = False
+        # The functions the guards run, text included: a guard whose function was emptied guards nothing (#306).
+        canonical_routines = trigger_routines_match(connection, routine_names, bundled_migration_manifest())
         # Runtime has no ledger access. Admission is validated by the ledger-aware
         # migrator/privilege verifier, independently of forensic readiness.
         forensic_links = {
@@ -21611,6 +21596,7 @@ def gateway_attempt(configuration, operation, attempt, status, duration, details
 
 
 def gateway_request(gateway: AiGateway, operation: str, body: dict[str, Any], *, send_budget=None, draft_batch=False, response_contract=None) -> dict[str, Any]:
+    require_ai_attempt_record()
     RequestWork.before_ai_call()
     try:
         return gateway.request(operation, body, **({"send_budget": send_budget} if send_budget is not None else {}),
@@ -31820,6 +31806,9 @@ class OpenAIDraftRequest:
 
     def synthesize(self, plan, observations, budget):
         configuration = self.configuration
+        # Notes that all say no booth are refused whatever the last request would answer, so it is not sent or paid for (#250).
+        if booth_shown_in_files(None, self.payload, observations) is False:
+            require_booth_shown({"booth_shown": False})
         begin_ai_transport_operation("draft_quote_basis", AI_PROVIDER_OPENROUTER, configuration.model)
         text = plan.synthesis_prompt + json.dumps(observations, ensure_ascii=False)
         body = draft_request_body(
@@ -31837,9 +31826,7 @@ class OpenAIDraftRequest:
                 if exc.diagnostics.get("failure_boundary") == "provider_response_schema":
                     raise
                 raise DraftBatchError("synthesis_provider_failure") from exc
-            return self.normalize_response(data, fingerprint, quantity_repair=self.quantity_repair(budget),
-                                           booth_answer=lambda answer: booth_shown_by_notes(
-                                               answer, observations, has_model=model_intake.has_model(self.payload)))
+            return self.normalize_response(data, fingerprint, quantity_repair=self.quantity_repair(budget), observations=observations)
 
         budget.next_stage(synthesis=True)
         try:
@@ -31847,10 +31834,10 @@ class OpenAIDraftRequest:
         except AIModelOutputError as exc:
             return repair_draft_synthesis(exc, body, send_synthesis, budget)
 
-    def normalize_response(self, data, fingerprint, *, quantity_repair=None, booth_answer=None):
+    def normalize_response(self, data, fingerprint, *, quantity_repair=None, observations=None):
         return normalize_draft_response(
             data, fingerprint, self.payload, self.auth_session,
-            response_contract=self.configuration.response_contract, quantity_repair=quantity_repair, booth_answer=booth_answer,
+            response_contract=self.configuration.response_contract, quantity_repair=quantity_repair, observations=observations,
         )
 
     def record_usage(self, budget):
@@ -31919,7 +31906,7 @@ def draft_trade_know_how_pack() -> trade_know_how.TradeKnowHowPack:
 
 
 def normalize_draft_response(data, shape_fingerprint, payload, auth_session, *, response_contract=None, quantity_repair=None,
-                             booth_answer=None):
+                             observations=None):
     response_diagnostics = openai_response_failure_diagnostics(data)
     for key in ("provider_error_class", "provider_error_code"):
         response_diagnostics.pop(key, None)
@@ -31965,8 +31952,7 @@ def normalize_draft_response(data, shape_fingerprint, payload, auth_session, *, 
         ) from exc
     try:
         if isinstance(parsed, dict):
-            if booth_answer is not None:
-                parsed["booth_shown"] = booth_answer(parsed.get("booth_shown"))
+            parsed["booth_shown"] = booth_shown_in_files(parsed.get("booth_shown"), payload, observations)
             require_booth_shown(parsed)
             # Contract faults in the first answer keep their own repair; sizing only follows an admissible answer.
             parsed = complete_predicted_quantities(
@@ -32109,15 +32095,18 @@ def unpack_ai_draft(
     return basis, line_items, project, sections
 
 
-def booth_shown_by_notes(answer: Any, observations: list[dict[str, str]], *, has_model: bool) -> Any:
-    """booth_shown for an upload read in batches (#250). The last request saw no page, only the notes, so their labels decide:
-    one page with a booth is enough, and all pages without one is none, unless a 3D model was read too. With a label missing
-    nothing is said, whatever the answer: that request takes a note without one for a booth."""
+def booth_shown_in_files(answer: Any, payload: dict[str, Any], observations: list[dict[str, str]] | None = None) -> Any:
+    """Whether the uploaded files show a booth (#250). A 3D model that was read is the booth, whatever the AI answers. For an
+    upload read in batches (observations) the last request saw no page, only the notes, so their labels decide: one page with
+    a booth is enough, and all pages without one is none. With a label missing nothing is said, whatever the answer: that
+    request takes a note without one for a booth. Any other upload is judged by the answer."""
+    if model_intake.has_model(payload):
+        return True
+    if observations is None:
+        return answer
     labels = [BOOTH_LABEL.match(row["observation"]) for row in observations]
     if any(label and not label[1] for label in labels):
         return True
-    if has_model:
-        return answer
     return False if all(labels) else None
 
 
@@ -32128,8 +32117,9 @@ def require_booth_shown(parsed: dict[str, Any]) -> None:
     if not isinstance(shown, bool):
         write_local_log("draft_booth_shown_left_out", {})
     elif not shown:
-        raise OpenAIAnalysisError("AI analysis found no booth in the uploaded files.",
-                                  diagnostics={"normalization_rule": NO_BOOTH_SHOWN_RULE})
+        # The boundary makes it this app's refusal, never a provider failure that a local starter draft stands in for.
+        raise OpenAIAnalysisError("AI analysis found no booth in the uploaded files.", diagnostics={
+            "failure_boundary": "application_normalization", "normalization_rule": NO_BOOTH_SHOWN_RULE})
 
 
 def require_usable_ai_basis(provider: str, basis: dict[str, str], sections: list[dict[str, Any]]) -> None:
@@ -36815,12 +36805,15 @@ def set_job_state(job_id: str, **updates: Any) -> None:
 
 
 def finish_draft_job(job_id: str, payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> None:
+    refusal = None
     try:
         result = draft_quote_basis(payload, auth_session=auth_session)
     except OpenAIAnalysisError as exc:
         error_reference = new_error_reference()
         result = failed_result_payload(error_reference, exception=exc)
         write_local_log("draft_failed", ai_error_log_details(error_reference, exc, job_id=job_id))
+    except SqagStorageAccessError as exc:
+        result = refusal = storage_access_error_payload(exc, job_id=job_id)
     except Exception as exc:  # pragma: no cover - defensive worker boundary
         error_reference = new_error_reference()
         result = failed_result_payload(error_reference)
@@ -36845,6 +36838,9 @@ def finish_draft_job(job_id: str, payload: dict[str, Any], auth_session: dict[st
         )
         if clean_text(result.get("status")) != "failed" or client_status == "failed":
             result["status"] = client_status
+        if refusal is not None:
+            # Closing the run can need the same refused record; staff still get this refusal and its reference (#306).
+            result = {**refusal, "generation_run_id": generation_run_id}
     result.pop("_forensic_pricing_counts", None)
     result["job_id"] = job_id
     result_status = clean_text(result.get("status"))
@@ -36928,6 +36924,9 @@ def finish_basis_chat_job(
         result = basis_chat_failed_result(error_reference, exc)
         write_local_log("basis_chat_failed", ai_error_log_details(error_reference, exc, job_id=job_id))
         set_job_state(job_id, status="failed", result=result, errors=result["errors"], error_reference=error_reference)
+    except SqagStorageAccessError as exc:
+        result = storage_access_error_payload(exc, job_id=job_id)
+        set_job_state(job_id, status="failed", result=result, errors=result["errors"], error_reference=result["error_reference"])
     except Exception as exc:  # pragma: no cover - defensive worker boundary
         error_reference = new_error_reference()
         result = failed_result_payload(error_reference)
@@ -37029,19 +37028,13 @@ def telemetry_feed_for_auth_session(
     return result
 
 
-def append_runtime_telemetry(
-    auth_session: dict[str, Any] | None,
-    event_type: str,
-    event_status: str,
-    **fields: Any,
-) -> dict[str, Any]:
+@contextlib.contextmanager
+def activity_record_store(auth_session: dict[str, Any] | None):
+    """The store an activity record goes to. Whatever stops the record is one storage refusal, the database's own error
+    included, so every caller can answer it."""
     try:
         with forensic_store_for_auth_session(auth_session) as store:
-            return store.append_telemetry_event(
-                event_type,
-                event_status,
-                **fields,
-            )
+            yield store
     except SqagStorageAccessError:
         raise
     except (TelemetryConflictError, TelemetryUnavailableError) as exc:
@@ -37056,6 +37049,50 @@ def append_runtime_telemetry(
             status=503,
             reason="telemetry_persistence_failed",
         ) from exc
+
+
+def append_runtime_telemetry(
+    auth_session: dict[str, Any] | None,
+    event_type: str,
+    event_status: str,
+    **fields: Any,
+) -> dict[str, Any]:
+    with activity_record_store(auth_session) as store:
+        return store.append_telemetry_event(event_type, event_status, **fields)
+
+
+def record_stored_change(auth_session: dict[str, Any] | None, event_type: str, event_status: str, **fields: Any) -> None:
+    """The activity record of something already done: a refused record is logged for operators and never undoes, or
+    answers as failed, what is stored. A step that must not happen without its record uses append_runtime_telemetry."""
+    try:
+        append_runtime_telemetry(auth_session, event_type, event_status, **fields)
+    except SqagStorageAccessError as exc:
+        write_local_log("forensic_persistence_failed", storage_refusal_log_details(
+            new_error_reference(), exc, reason="activity_record_refused", cause=exc.reason,
+            event_type=log_event_name(event_type),
+            **{key: fields.get(key) for key in ("purpose", "operation_route", "action_reference")},
+        ))
+
+
+def require_ai_attempt_record() -> None:
+    """Refuse an AI step before its paid call when the database would refuse the record of it (#306).
+
+    One record is stored and taken back, so a broken guard and a record the database refuses are both found. Work with
+    no staff session writes no record (log_ai_call_attempt), so it needs none here."""
+    auth_session = getattr(AI_LOG_TRACKING_CONTEXT, "auth_session", None)
+    if not isinstance(auth_session, dict):
+        return
+    try:
+        with activity_record_store(auth_session) as store:
+            store.require_telemetry_append()
+    except SqagStorageAccessError:
+        owner = current_ai_transport_owner()
+        if owner is not None:
+            # Nothing was sent and no record can be stored: the operation must not try to record itself as it ends.
+            owner.validation_recorded = True
+        raise
+    # The record after the call reads the guards again, and no connection of this check waits through the call.
+    RequestWork.end_stage()
 
 
 def append_ai_attempt_telemetry(
@@ -37178,7 +37215,7 @@ def append_ai_attempt_telemetry(
     run_reference = safe_reference(record.get("run_id"), "run-")
     session_reference = safe_telemetry_label(record.get("session_id")) or ""
     action_reference = safe_telemetry_label(record.get("error_reference")) or ""
-    with forensic_store_for_auth_session(auth_session) as store:
+    with activity_record_store(auth_session) as store:
         return store.append_telemetry_event(
             "validation" if zero_send else "ai_provider_attempt",
             "blocked" if zero_send else status,
@@ -40599,11 +40636,16 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if not allowed:
                 self.send_json(error, status=403)
                 return
-            with ai_log_tracking_scope(
-                request_ai_tracking,
-                auth_session=auth_session,
-            ):
-                self.send_json(pricing_reference_import_preview(payload))
+            try:
+                with ai_log_tracking_scope(
+                    request_ai_tracking,
+                    auth_session=auth_session,
+                ):
+                    preview = pricing_reference_import_preview(payload)
+            except SqagStorageAccessError as exc:
+                self.send_json(storage_access_error_payload(exc), status=exc.status)
+                return
+            self.send_json(preview)
             return
 
         if parsed.path == "/api/settings/pricing-references":
@@ -40664,7 +40706,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     reference, metadata_enrichment_status = pricing_reference_with_ai_metadata_before_save(reference)
                 saved = storage.save_pricing_reference(reference, before_save=before_save)
                 save_revision = saved.pop(PRICING_REFERENCE_SAVE_REVISION_KEY)
-                append_runtime_telemetry(
+                record_stored_change(
                     auth_session,
                     "pricing_change",
                     "completed",
@@ -40672,7 +40714,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     operation_route=parsed.path,
                     purpose="pricing_reference_saved",
                 )
-                append_runtime_telemetry(
+                record_stored_change(
                     auth_session,
                     "operator_action",
                     "completed",
@@ -40736,7 +40778,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     saved = storage.change_profile_access(profile["id"], payload.get("access"), revision=revision)
                 else:
                     saved = storage.save_profile(profile, operation=operation, revision=revision, save_key=save_key)
-                append_runtime_telemetry(
+                record_stored_change(
                     auth_session,
                     "profile_change",
                     "completed",
@@ -40744,7 +40786,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     operation_route=parsed.path,
                     purpose="profile_saved",
                 )
-                append_runtime_telemetry(
+                record_stored_change(
                     auth_session,
                     "operator_action",
                     "completed",
@@ -40888,7 +40930,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 if self.refuse_save_over_limit(payload):
                     return
                 session = save_quote_session_from_browser(payload, storage)
-                append_runtime_telemetry(
+                record_stored_change(
                     auth_session,
                     "configuration",
                     "completed",
@@ -41453,7 +41495,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         try:
             session = save_quote_line_decisions(request, storage, auth_session)
             session_id = safe_quote_session_id(session.get("session_id"), "")
-            append_runtime_telemetry(
+            record_stored_change(
                 auth_session, "configuration", "completed", action_reference=session_id, session_reference=session_id,
                 operation_route="/api/quote-sessions/line-decisions", purpose="quote_session_saved",
             )
@@ -41566,7 +41608,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     "Quote templates need database storage.", status=503, reason="quote_templates_storage_unavailable",
                 )
             saved = storage.set_pricing_reference_quote_template(reference_id, choice)
-            append_runtime_telemetry(
+            record_stored_change(
                 auth_session,
                 "operator_action",
                 "completed",
@@ -41709,22 +41751,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         event_status: str,
         **fields: Any,
     ) -> None:
-        try:
-            append_runtime_telemetry(
-                self.current_auth_session(),
-                event_type,
-                event_status,
-                **fields,
-            )
-        except SqagStorageAccessError:
-            write_local_log(
-                "forensic_persistence_failed",
-                {
-                    "error_reference": new_error_reference(),
-                    "reason": "telemetry_boundary_persistence_failed",
-                    "event_type": log_event_name(event_type),
-                },
-            )
+        record_stored_change(self.current_auth_session(), event_type, event_status, **fields)
 
     def block_telemetry_feed_rate_limit(self) -> bool:
         client_id = self.client_address[0] if self.client_address else "unknown"

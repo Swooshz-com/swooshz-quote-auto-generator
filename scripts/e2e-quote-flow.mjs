@@ -11,7 +11,7 @@
 // CI runs the scenarios as legs side by side (--shard); --list prints the chosen scenarios and starts nothing.
 import { SyntheticQuoteRun, assert, syntheticPdf } from "./lib/synthetic-quote-run.mjs";
 import { QuoteFlow, cannedDraft, fingerprint, same } from "./lib/quote-flow-steps.mjs";
-import { AnalysisCases } from "./lib/analysis-cases.mjs";
+import { AnalysisCases, json } from "./lib/analysis-cases.mjs";
 import { planLegs } from "./lib/scenario-legs.mjs";
 import fs from "node:fs/promises";
 import { parseArgs } from "node:util";
@@ -141,6 +141,18 @@ async function confirmRefused({ page, run }) {
   await page.waitForFunction(() => !appIsBusy() && quoteCommercialReviewRequired(), null, { timeout: 60000 });
   await page.locator("#stepMessagePopupClose").click();
   same(await page.evaluate(() => [state.basisConfirmed, state.workflowStage]), [true, "completed"], "a refused Confirm left the finished quote unconfirmed");
+}
+
+// Re-Analyse is refused, by the server itself or with the answer given, and the finished quote stays finished.
+async function analysisRefused({ page, run }, answer = null) {
+  if (answer) await page.route("**/api/jobs", answer);
+  await run.openPanel(page, "basis");
+  await page.locator("#analyseAgainButton").click();
+  await page.locator("#analysisConfirmStartButton").click();
+  await page.waitForFunction(() => !appIsBusy() && !elements.stepMessagePopup.hidden, null, { timeout: 60000 });
+  await page.locator("#stepMessagePopupClose").click();
+  if (answer) await page.unroute("**/api/jobs", answer);
+  same(await page.evaluate(() => [state.basisConfirmed, state.workflowStage]), [true, "completed"], "a refused Re-Analyse left the finished quote unconfirmed");
 }
 
 // Opens the quote and leaves it without changing anything: after a step tab, after a refresh, and by a new sign-in.
@@ -646,17 +658,24 @@ const scenarios = {
     },
   },
 
-  // A finished quote whose reference changed is opened, refreshed, signed in to again and left with nothing changed: the
-  // server keeps all of it. What staff then change is saved, and Output names Confirm for the price it lacks (#250).
+  // A finished quote whose Re-Analyse or Confirm is refused, or whose reference changed and that is opened, refreshed, signed
+  // in to again and left with nothing changed: the server keeps all of it. What staff then change is saved, and Output names
+  // Confirm for the price it lacks (#250).
   "changed-reference-left-alone": {
-    seconds: 36, // 32 at the slowest of its first three CI runs, with room for a slow one
+    seconds: 44, // 39 in its first CI run with the refused Re-Analyses, with room for a slow one
     draft: mixedDraft,
     async steps(flow) {
       const { page, run } = flow;
       await mixedQuote(flow);
       const id = await flow.quoteId();
+      await analysisRefused(flow, json(429, { status: "blocked", errors: ["Too many requests. Please wait and try again."], error_code: "RATE_LIMITED" }));
+      const other = await flow.secondBrowser(id);
       await flow.changeReference({ cost: 20 });
       const kept = await keptOnServer(flow);
+      await analysisRefused(other);
+      await other.toDashboard();
+      await other.page.context().close();
+      await kept("a refused Re-Analyse");
       await confirmRefused(flow);
       await kept("a refused Confirm Quotation Basis");
       await flow.refresh();
