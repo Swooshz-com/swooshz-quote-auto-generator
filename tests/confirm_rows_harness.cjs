@@ -34,6 +34,7 @@ const given = {
   currentGenerationContext: "() => ({ session_id: state.quoteSessionId, run_id: '' })",
   elements: "{}",
   refusedQuoteSave: "{ hold() {} }",
+  ownQuoteSaves: "{ answered() {} }",
   commitActiveOutputEditor: "() => 'none'",
   appIsBusy: "() => false",
   markOutputRowsDirty: "() => {}",
@@ -103,8 +104,8 @@ vm.runInContext(`
   result.dialogs = dialogs;
   // What a request for prices was answered: what the quote is left as, and what Reset Draft says of it.
   result.answers = (input.answers || []).map((answer) => {
-    Object.assign(state, { quoteSessionId: "quote-synthetic", pricingDraftVersion: false, quoteSaveUnanswered: "CONNECTION_LOST" });
-    const refused = settlePricingSelection(answer, "saved-version");
+    Object.assign(state, { quoteSessionId: "quote-synthetic", pricingDraftVersion: "saved-version", quoteSaveUnanswered: "" });
+    const refused = settlePricingSelection(answer, "saved-version", {});
     const left = [refused, state.pricingDraftVersion, state.quoteSaveUnanswered, resetPricesNotGiven(answer)];
     // Staff move on to another quote, which has its own state.
     transitionGenerationContext("quote-other", "");

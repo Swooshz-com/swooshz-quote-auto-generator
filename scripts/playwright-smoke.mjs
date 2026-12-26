@@ -12,6 +12,7 @@ import { chromium } from "playwright";
 import { SyntheticBrowserBoundary, freshBrowserRun } from "./synthetic-browser-boundary.mjs";
 import { TEST_REFERENCE_FILE_NAME, seedQuoteDraftFromTestFixture } from "./playwright-test-seeded-setup.mjs";
 import { verifyOwnerUatChecks } from "./playwright-owner-uat-checks.mjs";
+import { plantBrowserCopy } from "./lib/browser-copy.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const args = process.argv.slice(2);
@@ -1476,6 +1477,15 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
     };
   });
 
+  // A copy with an interrupted job is not taken as saved, so each refresh saves it again. Answered here, as the app takes
+  // at most 30 quote saves a minute.
+  const savesPattern = "**/api/quote-sessions";
+  await page.route(savesPattern, (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const { session_id, expected_draft_version } = route.request().postDataJSON();
+    return route.fulfill({ json: { status: "saved", quote_session: { session_id, draft_version: expected_draft_version, pricing_ledger: { revision: 0, rows: {} } } } });
+  });
+
   try {
     for (const testCase of cases) {
       const before = await page.evaluate((candidate) => {
@@ -1584,6 +1594,7 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
     }
     if (problems.length) throw new Error(`Expired quote jobs:\n${problems.join("\n")}`);
   } finally {
+    await page.unroute(savesPattern);
     await page.unroute(normalizePattern);
     await page.unroute(jobsPattern);
   }
@@ -3561,7 +3572,9 @@ async function verifyConcurrentInitialDraftSaveUsesSingleSession(page) {
     const afterIds = (afterData.quote_sessions || []).map((session) => session.session_id);
     const createdIds = afterIds.filter((sessionId) => !beforeIds.has(sessionId));
     await Promise.all(createdIds.map((sessionId) => deleteQuoteSessionRecord(sessionId)));
-    window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
+    // As on the Dashboard: a page left with the quote open keeps its copy.
+    clearSessionState();
+    state.activeAppView = "dashboard";
     return {
       createdIds,
       responseIds: responses.map((session) => session?.session_id || ""),
@@ -3621,11 +3634,12 @@ async function verifyInitialDraftSaveReservesSessionIdBeforeNetwork(page) {
   const quoteUrl = baseUrl + "/api/quote-sessions/" + reservation.quoteSessionId;
   if ((await page.request.get(quoteUrl)).status() !== 404) throw new Error("Interrupted first save reached the server.");
   delete reservation.pricingDraftVersion;
-  await page.evaluate((snapshot) => localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(snapshot)), reservation);
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await page.waitForFunction(() => !state.isBooting && !appIsBusy());
+  await plantBrowserCopy(page, reservation);
+  // The page saves that copy by itself as it opens (#209), so the save is waited for from the moment the page is there.
+  await page.reload({ waitUntil: "commit" });
   const retriedSave = page.waitForResponse((response) => response.request().method() === "POST"
-    && new URL(response.url()).pathname === "/api/quote-sessions", { timeout: 15000 });
+    && new URL(response.url()).pathname === "/api/quote-sessions", { timeout: 30000 });
+  await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy());
   await page.locator("#sideNextButton").click();
   const retried = await retriedSave;
   const request = retried.request().postDataJSON();
@@ -3640,7 +3654,9 @@ async function verifyInitialDraftSaveReservesSessionIdBeforeNetwork(page) {
   }
   await page.evaluate(async (sessionId) => {
     await deleteQuoteSessionRecord(sessionId);
-    localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
+    // As on the Dashboard: a page left with the quote open keeps its copy.
+    clearSessionState();
+    state.activeAppView = "dashboard";
   }, reservation.quoteSessionId);
   await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
@@ -3700,7 +3716,9 @@ async function verifyDashboardNewQuoteDoesNotSaveHiddenDraft(page) {
     const afterIds = (afterData.quote_sessions || []).map((session) => session.session_id);
     const createdIds = afterIds.filter((sessionId) => !beforeSet.has(sessionId));
     await Promise.all(createdIds.map((sessionId) => deleteQuoteSessionRecord(sessionId)));
-    window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
+    // As on the Dashboard: a page left with the quote open keeps its copy.
+    clearSessionState();
+    state.activeAppView = "dashboard";
     return { createdIds, afterIds };
   }, beforeIds);
   if (result.createdIds.length !== 1) {

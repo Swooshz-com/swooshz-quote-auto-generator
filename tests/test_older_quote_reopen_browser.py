@@ -47,8 +47,9 @@ class OlderQuoteReopenBrowserTest(unittest.TestCase):
             self.assertFalse(view['dialog'])
             self.assertIs(view['version'], False)
         self.assertFalse(evidence['olderCopyModified']['dialog'])
-        # A copy of a quote the server never saw keeps saving as new, without an error log.
-        self.assertEqual(evidence['olderUnsavedCopy']['version'], 'create')
+        # A copy of a quote the server never saw is saved as new right after the refresh (#209), without an error log.
+        self.assertRegex(evidence['olderUnsavedCopy']['version'], '^[0-9a-f]{64}$')
+        self.assertEqual(evidence['olderUnsavedCopy']['saved'], 200)
 
 
 if __name__ == '__main__':
