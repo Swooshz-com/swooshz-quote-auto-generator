@@ -22036,15 +22036,12 @@ def payload_with_saved_pictures(
 
     A picture that brings its contents stays as it was sent, and a request with nothing else asks storage nothing. An Excel
     or PDF needs only what was recorded of a picture; an analysis needs its bytes, and gets them here, before any AI money
-    is claimed. A Re asks about a line's words and sends the AI no picture, so it goes on whatever became of the files. The
-    server's own facts are dropped from what a browser sends."""
-    images = payload.get("images")
-    if not isinstance(images, list):
+    is claimed. A Re asks about a line's words and sends the AI no picture, so its pictures stay as they came, whatever
+    became of the files."""
+    if job_type == "basis_chat":
         return payload
-    images = [{key: value for key, value in image.items() if key != "_stored_picture"} if isinstance(image, dict) else image for image in images]
-    payload = {**payload, "images": images}
     named = [image for image in image_entries(payload) if not clean_text(image.get("data_url"))]
-    if not named or job_type == "basis_chat" or image_limit_error(payload):
+    if not named or image_limit_error(payload):
         return payload
     saved = SavedReferenceFiles(payload, auth_session)
     records = [saved.of(image) for image in named]
@@ -22056,7 +22053,7 @@ def payload_with_saved_pictures(
         contents = saved.with_contents(records)
         pictures = [contents[record["session_file_key"]] for record in records]
     of_image = {id(image): picture for image, picture in zip(named, pictures)}
-    return {**payload, "images": [of_image.get(id(image), image) for image in images]}
+    return {**payload, "images": [of_image.get(id(image), image) for image in payload["images"]]}
 
 
 def reference_file_mime_type(entry: dict[str, Any]) -> str:
@@ -32988,7 +32985,7 @@ def save_uploaded_images(images: list[dict[str, Any]], job_dir: Path) -> list[di
                 raise ValueError(f"{source_name} is larger than the local upload limit.")
             path.write_bytes(raw)
             size = len(raw)
-        elif stored_picture(image) is None:
+        else:
             path.write_text("", encoding="utf-8")
         saved.append({
             "name": source_name,

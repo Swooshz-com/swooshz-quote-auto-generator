@@ -34,7 +34,7 @@ each read the pricing reference once too (`payload_with_one_price_list`). The co
 taken where that step first read the reference, so a damaged, deleted or edited one is
 refused where it was before; a pick takes it inside the quote's lock, after the quote is
 read. A file, its rows and its proof name one pricing reference, except rows to price
-later, which read the live one on purpose (`project_deferred_pricing`). The copy is the
+later, which read the live one once more on purpose (`project_deferred_pricing`). The copy is the
 server's own object, never one from a request, and is dropped before a run's record, a
 save and publishing, which read the live one (`payload_without_price_list`). The save of
 a pick reads it to see whether a finished file may stay linked, not to check prices. A

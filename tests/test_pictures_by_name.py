@@ -85,11 +85,14 @@ class PicturesByNameTest(unittest.TestCase):
 
     def test_only_a_reference_picture_saved_with_this_quote_is_taken(self):
         other = self.another_quote([self.file("render-of-another")])
+        # Too many keep the words they had, whether or not they are saved.
+        status, answer, handed = self.start("generate", [self.named(f"render-{number}") for number in range(s.MAX_REFERENCE_IMAGES + 1)])
+        self.assertEqual((status, answer["errors"], handed), (400, [f"Please upload no more than {s.MAX_REFERENCE_IMAGES} reference files."], None))
         for kind in ("generate", "draft"):
             for name, image in (("another quote's picture", self.named("render-of-another")), ("the logo", self.named("logo-1")),
                                 ("no such picture", self.named("render-9")), ("only a name", {"name": "render-1.png", "type": "image/png"}),
                                 ("facts a browser made up", {"name": "x.png", "type": "image/png", "_stored_picture": {"size": 9, "sha256": "0" * 64}}),
-                                ("one of two", self.named("render-1"))):
+                                ("contents of only spaces", self.named("render-9", data_url="  ")), ("one of two", self.named("render-1"))):
                 with self.subTest(name, kind=kind):
                     self.assert_refused(kind, [self.named("render-9"), image] if name == "one of two" else [image])
         self.assertEqual(self.start("generate", [self.named("render-of-another")], other)[0], 202)

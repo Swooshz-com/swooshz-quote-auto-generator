@@ -164,9 +164,21 @@ class StepWorkTest(OneListCases, unittest.TestCase):
                     answer = quote.call("POST", path, body)
                     work[name, rows] = (meter.settled()["statements"], len(reads)), len(compared)
                 self.assertEqual({choice["status"] for choice in answer["selections"]}, {"selected"})
-        # A pick: once for its checks, once under the quote's lock, and once more as the save looks whether a finished file may stay linked.
+                if rows == 60:
+                    quote.keep(answer["quote_session"])
+                    later, new = quote.pick(1), quote.request()
+                    later["line_items"][1]["deferred_pricing"] = "synthetic-offer"
+                    new.pop("quote_session")
+                    for name, path, body in (("check, a row to price later", CHECK, later), ("pick, a row to price later", SELECT, later),
+                                             ("check of a quote not saved yet", CHECK, new)):
+                        meter.settled(), meter.reset(), reads.clear()
+                        quote.call("POST", path, body)
+                        work[name, rows] = (meter.settled()["statements"], len(reads)), 0
+        # A row to price later reads the live list once more, on purpose. A pick: once for its checks, once under the quote's lock, and once more as the save looks whether a finished file may stay linked.
         self.assertEqual({key: counts for key, (counts, _compared) in work.items()},
-                         {("check", 60): (2, 1), ("check", 240): (2, 1), ("pick", 60): (11, 3), ("pick", 240): (11, 3)})
+                         {("check", 60): (2, 1), ("check", 240): (2, 1), ("pick", 60): (11, 3), ("pick", 240): (11, 3),
+                          ("check, a row to price later", 60): (3, 2), ("pick, a row to price later", 60): (12, 4),
+                          ("check of a quote not saved yet", 60): (1, 1)})
         for name in ("check", "pick"):
             self.assertLess(work[name, 240][1], 2 * 240 * 240, work)
 
@@ -263,7 +275,10 @@ class RunAtTheWorstMomentTest(OneListCases, unittest.TestCase):
                         quote.store_list(dearer)
                     return render(*args, **named)
                 quote.fixture.generator.side_effect = builder
-                with mock.patch.object(s, "run_job_worker", lambda *args: handed.append(args)), mock.patch.object(s, "render_quote_files", rows_made):
+                with mock.patch.object(s, "run_job_worker", lambda *args: handed.append(args)), mock.patch.object(
+                        s, "render_quote_files", rows_made), mock.patch.object(
+                        s.DatabaseSqagStorage, "create_or_update_quote_session", autospec=True,
+                        side_effect=s.DatabaseSqagStorage.create_or_update_quote_session) as saves:
                     # What a browser puts under the server's own key is dropped, and the server's own copy never leaves the start.
                     quote.call("POST", "/api/jobs", {"type": "generate", "job_id": job, "payload": quote.request(
                         _pricing_reference_snapshot={"reference_id": "from-a-browser", "detail_json": dearer})})
@@ -274,6 +289,7 @@ class RunAtTheWorstMomentTest(OneListCases, unittest.TestCase):
                     worker(*handed[0])
                 done = s.get_job(job, quote.fixture.auth)
                 self.assertEqual(done["status"], "completed", done.get("errors"))
+                self.assertEqual({"_pricing_reference_snapshot" in saved.args[1] for saved in saves.call_args_list}, {False})
                 first = json.loads(began_with)["items"][0]
                 listed = {item["id"]: item for item in json.loads(built["--template"])["items"]}
                 self.assertEqual(listed[first["id"]]["sale_unit_price"], first["sale_unit_price"])
@@ -373,6 +389,79 @@ class ListChangedWhileAJobIsCheckedTest(OneListCases, unittest.TestCase):
                     done = s.get_job(body["job_id"], quote.fixture.auth)
                     self.assertEqual((done["status"], done["errors"][0][:len(run_ends[1])]), run_ends)
                     quote.fixture.generator.assert_not_called()
+
+
+class RowsAndLinesTest(OneListCases, unittest.TestCase):
+    """Which row belongs to which line, and so which row gets a price. Each case goes wrong when its one rule is left out."""
+    PANEL = {"id": "panel", "description": "Panel", "keyword": "panel", "section": "Walls", "unit_hint": "nos",
+             "sale_unit_price": 10.0, "order": 1, "match_terms": ["panel"]}
+
+    def matched(self, rows, line=None, **how):
+        """((the line's item, its tag), each row's item) for a line of the panel and rows whose words say carpet."""
+        line = {"text": "Panel white", "tag": "Include", "quantity": 2, "unit": "nos", "pricing_keyword": "panel", **(line or {})}
+        rows = [{"section": "Walls", "description": "Carpet timber", "quantity": 2, "unit": "sqm", "pricing_keyword": "panel", **row} for row in rows]
+        sections = s.quote_basis_sections_with_catalog_exact_lines([{"id": "walls", "title": "Walls", "lines": [line]}], rows, [self.PANEL], **how)
+        found = sections[0]["lines"][0]
+        priced = s.line_items_with_resolved_basis_catalog(rows, sections, {"panel": self.PANEL}, **how)
+        return (found.get("pricing_keyword"), found["tag"]), [row.get("pricing_keyword") for row in priced]
+
+    def test_a_row_speaks_for_a_line_only_when_it_is_clearly_its_row(self):
+        """A carpet row that is the panel line's row takes the item off the line. Any other row leaves the line alone, and
+        is itself refused the item its words contradict."""
+        theirs, not_theirs = ((None, "Custom"), ["panel"]), (("panel", "Include"), [""])
+        another, one_of_two = {"description": "Carpet white"}, (theirs[0], ["panel", "panel"])
+        for name, rows, line, expected in (
+                ("the only row of the item, no ids", [{}], {}, theirs),
+                ("two rows of the item", [{}, another], {}, (not_theirs[0], ["", ""])),
+                ("line and row each have another id", [{"source_basis_line_id": "b"}], {"id": "a"}, not_theirs),
+                ("a row that names the line", [{"source_basis_line_id": "a"}, another], {"id": "a"}, one_of_two),
+                ("a row with the line's id as its own", [{"id": "a"}, another], {"id": "a"}, one_of_two),
+                ("a row with the line's id as its source", [{"source_line_item_id": "a"}, another], {"id": "a"}, one_of_two)):
+            with self.subTest(name):
+                self.assertEqual(self.matched(rows, line, reviewed_selection=True), expected)
+
+    def test_a_granted_price_goes_only_to_a_row_with_one_line_and_one_name(self):
+        with self.quote() as quote:
+            quote.keep(quote.call("POST", SELECT, quote.pick(1))["quote_session"])
+            granted = quote.draft["lineItems"][0]["source_basis_line_id"]
+            for name, second_line, second_row, price in (
+                    ("one line and one row", None, None, 20.0),
+                    ("two lines with the id", {"id": granted}, None, None),
+                    ("a line that names the id as its source", {"id": "line-new", "source_line_item_id": granted}, None, None),
+                    ("two rows that name the line", None, {"description": "Another made-up row"}, None)):
+                with self.subTest(name):
+                    sent = quote.request()
+                    lines, rows = sent["quote_basis_sections"][0]["lines"], sent["line_items"]
+                    if second_line:
+                        lines.append({**copy.deepcopy(lines[0]), "text": "Another made-up line", **second_line})
+                    if second_row:
+                        rows.append({**copy.deepcopy(rows[0]), **second_row})
+                    for row in rows:
+                        row["pricing_authority"] = {"variant": "none"}
+                    view = s.pricing_ledger_view_for_payload(sent, quote.fixture.auth)
+                    priced = s.line_items_with_confirmed_basis_selections(sent, copy.deepcopy(rows), auth_session=quote.fixture.auth, ledger_view=view)
+                    self.assertEqual({row.get("effective_unit_price") for row in priced if row["source_basis_line_id"] == granted}, {price})
+                    # What staff see. The check gives a row named twice no price of its own accord, so only the line above holds that rule.
+                    shown = quote.call("POST", CHECK, sent)["line_items"]
+                    self.assertEqual({row.get("effective_unit_price") for row in shown if row["source_basis_line_id"] == granted}, {price} if not second_row else set())
+
+
+class CopyAsStoredTest(OneListCases, unittest.TestCase):
+    def test_a_run_gets_the_lists_rows_from_the_copy_as_from_the_live_list(self):
+        """Their fields in the same order too, as a list without its own order of rows is written by it."""
+        with self.quote() as quote:
+            for shape in ("as saved", "without an order"):
+                stored = json.loads(quote.stored_list())
+                for item in stored["items"] if shape == "without an order" else ():
+                    for key in ("category_order", "item_order", "order"):
+                        item.pop(key, None)
+                quote.store_list(json.dumps(stored))
+                with self.subTest(shape):
+                    asked, auth = quote.request(), quote.fixture.auth
+                    live = s.payload_with_database_pricing_reference_detail(asked, auth_session=auth)
+                    copied = s.payload_with_database_pricing_reference_detail(s.payload_with_one_price_list(asked, auth), auth_session=auth)
+                    self.assertIn("_pricing_reference_snapshot", copied)
+                    self.assertEqual(json.dumps(s.payload_without_price_list(copied)), json.dumps(live))
 
 
 class SameRefusalsTest(OneListCases, unittest.TestCase):
