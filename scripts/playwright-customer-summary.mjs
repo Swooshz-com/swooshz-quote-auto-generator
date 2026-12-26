@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { SyntheticBrowserBoundary } from "./synthetic-browser-boundary.mjs";
+import { plantBrowserCopy } from "./lib/browser-copy.mjs";
 
 const root = new URL("../", import.meta.url);
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=", "base64");
@@ -259,7 +260,7 @@ const cases = [
   }],
   ...[["saved-authority", "EXISTING"], ["recovered-authority", "RECOVERED"]].map(([name, lifecycle]) => [name, 1, async (fixture) => {
     await fixture.overrides();
-    await fixture.page.evaluate(async (lifecycle) => {
+    await plantBrowserCopy(fixture.page, await fixture.page.evaluate(async (lifecycle) => {
       clearQuoteSessionDraftSaveTimer();
       await Promise.all([quoteSessionInitialSavePromise, quoteSessionDraftSavePromise].filter(Boolean));
       // Synthetic saved/recovered fixture using the application's own serializer.
@@ -267,8 +268,8 @@ const cases = [
       saved.quoteCommercialLifecycle = lifecycle;
       saved.quoteDetails.commercial_snapshot.lifecycle = lifecycle;
       saved.quoteDetails.commercial_snapshot.origin = lifecycle === "EXISTING" ? "captured" : "session_recovery";
-      window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(saved));
-    }, lifecycle);
+      return saved;
+    }, lifecycle));
     // A different workspace default must not replace the quote-owned reference.
     fixture.profileData = profiles(0);
     await fixture.page.reload();

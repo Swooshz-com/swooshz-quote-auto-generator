@@ -32,6 +32,7 @@ class SavedSizeCardTest(unittest.TestCase):
         self.drafts = known_details.KnownDetailsDraftTest("test_clear_reading_is_offered_and_nothing_applies_until_apply")
         self.drafts.setUp()
         self.addCleanup(self.drafts.doCleanups)
+        existing.own_request_counts(self)
 
     def analysis(self, session_id, known=KNOWN, longer=None, mosaic=False, carpet=None, more=()):
         """The draft of an analysis that found no booth size, 36 sqm of carpet and the size in Known details, if any."""

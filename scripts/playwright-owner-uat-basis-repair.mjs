@@ -870,10 +870,11 @@ try {
       for (const fault of profileRecoveryFaults) {
         await finishPendingQuoteSaves(page, targetId);
         const outageDiagnosticStarted = performance.now();
-        const storageBeforeOutage = await page.evaluate(() => ({
+        // What the page itself keeps as it is left is what the outage must leave alone.
+        await page.evaluate(() => window.addEventListener("pagehide", () => sessionStorage.setItem("test-as-left", JSON.stringify({
           quote: localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)),
           workspace: localStorage.getItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY)),
-        }));
+        }))));
         const metadataBeforeOutage = await fs.readFile(targetPath, "utf8");
         let profilesRejected = false;
         const rejectProfiles = async (route) => {
@@ -916,6 +917,7 @@ try {
         const startup = await page.evaluate(() => window.__ownerUatStartup.then(() => "finished", () => "failed"));
         await page.unroute("**/static/app.js*", exposeStartup);
         const outageSaves = await draftSaveActivity(page);
+        const storageBeforeOutage = await page.evaluate(() => JSON.parse(sessionStorage.getItem("test-as-left")));
         const outage = await page.evaluate(() => ({
           quote: localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)),
           workspace: localStorage.getItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY)),

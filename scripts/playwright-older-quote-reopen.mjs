@@ -12,6 +12,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { plantBrowserCopy } from "./lib/browser-copy.mjs";
 
 for (const key of Object.keys(process.env)) {
   if (/(API_KEY|TOKEN|SECRET|CREDENTIAL)/i.test(key)) process.env[key] = "";
@@ -150,7 +151,7 @@ async function leaveOlderCopyOnDashboard(page, id) {
   assert(copy?.quoteSessionId === id && Object.prototype.hasOwnProperty.call(copy, "pricingDraftVersion"),
     "Back to Dashboard left no recovery copy of the quote", copy && Object.keys(copy));
   delete copy.pricingDraftVersion;
-  await page.evaluate((older) => window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(older)), copy);
+  await plantBrowserCopy(page, copy);
 }
 async function settledDashboard(page, id) {
   await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 30000 });
@@ -293,7 +294,7 @@ try {
   assert(copy?.quoteSessionId === sessionId && Object.prototype.hasOwnProperty.call(copy, "pricingDraftVersion"),
     "the reopened quote left no recovery copy with its draft version", copy && Object.keys(copy));
   delete copy.pricingDraftVersion;
-  await page.evaluate((older) => window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(older)), copy);
+  await plantBrowserCopy(page, copy);
   const quoteWrites = [];
   page.on("request", (request) => {
     if (request.method() === "POST" && new URL(request.url()).pathname.startsWith("/api/quote-sessions")) quoteWrites.push(new URL(request.url()).pathname);
@@ -369,7 +370,7 @@ try {
   const unsavedId = "quote-" + randomBytes(12).toString("hex");
   unsaved.quoteSessionId = unsavedId;
   delete unsaved.pricingDraftVersion;
-  await page.evaluate((older) => window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(older)), unsaved);
+  await plantBrowserCopy(page, unsaved);
   const unsavedWrites = trackWrites(page);
   const lookup = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/quote-sessions/${unsavedId}`, { timeout: 30000 });
   await page.reload({ waitUntil: "domcontentloaded" });
@@ -379,8 +380,10 @@ try {
   await page.waitForTimeout(1500);
   result.olderUnsavedCopy = await page.evaluate(() => ({ session: state.quoteSessionId, version: state.pricingDraftVersion,
     dialog: document.querySelector("#excelGeneratingModal")?.classList.contains("is-open") === true }));
-  assert(result.olderUnsavedCopy.session === unsavedId && result.olderUnsavedCopy.version === "create" && !result.olderUnsavedCopy.dialog,
-    "an older copy of a quote the server never saw did not keep saving as new", result.olderUnsavedCopy);
+  // What it holds goes to the server right after the refresh, as a new quote (#209).
+  result.olderUnsavedCopy.saved = (await page.request.get(server.baseUrl + "/api/quote-sessions/" + unsavedId)).status();
+  assert(result.olderUnsavedCopy.session === unsavedId && /^[0-9a-f]{64}$/.test(result.olderUnsavedCopy.version) && !result.olderUnsavedCopy.dialog && result.olderUnsavedCopy.saved === 200,
+    "an older copy of a quote the server never saw was not saved as new", result.olderUnsavedCopy);
   assert(!unsavedWrites.errors.length, "the expected 404 for a quote the server never saw was logged as an error", unsavedWrites.errors);
   await page.context().close();
 

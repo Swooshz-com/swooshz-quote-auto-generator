@@ -130,7 +130,8 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Revise basis line | The reply's status could not be read, so the message is kept and may still be running: in the chat, or in the popup when the chat is closed | Message only (said as an unusable reply, and the message was dropped) | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
 | Revise basis line | The quote is too long to save, so Re does not ask the AI: the change could not be kept | Unmapped (no answer, or "thinking" without end) | NEEDS_INPUT |
 | Quote Basis | Start Analysis or Re-Analyse on a quote too long to save: refused before the AI is asked, in the "Quote not saved" dialog; its Continue on this page lets staff shorten the quote | Message only (said as a failed analysis) | NEEDS_INPUT |
-| Quote Basis, Output | A request that may have saved the quote (Confirm, Reset Draft and Use reference price on Output) got no answer or the server failed: the "Quote not saved" dialog and the step say so | Message only (said that another tab had changed the quote) | CONNECTION_LOST, INTERNAL_ERROR |
+| Quote Basis, Output | A request that may have saved the quote (Confirm, Reset Draft and Use reference price on Output) got no answer or the server failed: the step says so, the quote stays open for changes, and the next save goes on from it | Message only (said that another tab had changed the quote) | CONNECTION_LOST, INTERNAL_ERROR |
+| Quote Basis, Output | The same request went through, but the page cannot read the answer: the "Quote not saved" dialog says that it cannot tell, with its two ways out | Message only (said that another tab had changed the quote) | INTERNAL_ERROR |
 | Quote Basis, Output | The same request was refused and saved nothing (signed out, not found, not valid, too many requests, too long): the step gives that reason and the quote stays open for changes | Message only (said that another tab had changed the quote) | AUTH_REQUIRED, NOT_FOUND, INVALID_REQUEST, RATE_LIMITED, NEEDS_INPUT |
 | Quote Basis | Confirm when staff deleted every row in Output and touched no line since: nothing is sent, and the page says how to bring a row back | Unmapped (every deleted row came back) | NEEDS_INPUT |
 | Revise basis line | Re pressed on another line while a message's reply is not read yet | Unmapped (the first message was dropped without a word) | RESULT_NOT_READY |
@@ -145,6 +146,8 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Any step | A save went through without the files or logo staff changed, because the quote's saved files could not be read | Unmapped (nothing was said until Dashboard or Logout, and then only that the quote could not be saved) | By cause: CONNECTION_LOST, INTERNAL_ERROR and the rest of the list |
 | Upload, Customer, Quote Company | Next not saved over a slow, lost connection while an autosave waits | Unmapped ("Preparing Output" closed and nothing was said) | CONNECTION_LOST |
 | Any step | Quote changed elsewhere ("Quote not saved"), or its Save as a new quote not done | Message only | BASIS_STALE, STATE_CONFLICT; PRICING_REFERENCE_UNAVAILABLE when the pricing references could not be read |
+| Any step | A quote opened again after a refresh was deleted, or this person can no longer open it, and the tab holds changes: the "Quote not saved" dialog, with Save as a new quote, and Back to Dashboard asks before it leaves. Without changes the Dashboard opens | Unmapped (nothing was said until the next save, and then a wrong reason) | NOT_FOUND |
+| Any step | Something typed in Output or as a quantity was not a usable amount when the page was refreshed, closed or left: said once when the page or the quote is opened again, with what was typed | Unmapped (it was gone without a word) | NEEDS_INPUT |
 | Dashboard | List or quote could not be opened, copied or read | Message only | By answer, STATE_CONFLICT, INTERNAL_ERROR; PRICING_REFERENCE_UNAVAILABLE for a copy when its pricing reference changed currency, is gone or could not be read; the message says which |
 | Dashboard | Delete not done or not confirmed | Message only | By answer, NOT_FOUND, CONNECTION_LOST |
 | Any step | Back to Dashboard deletes an unfinished quote: refused, or its answer could not be read | Message only (an unread answer was called "not deleted") | By answer, NOT_FOUND; unread: CONNECTION_LOST or RESULT_NOT_READY |
@@ -194,6 +197,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `<div class="basis-empty-state basis-empty-state-error"> <strong>AI analysis did not complete</strong> <p>...</p> </div>` | 2 | A title, step state or short label; the message beside it has the code |
 | `<p class="basis-chat-proposal-summary">This is no longer the same catalogue item, so its catalogue price will not be kept.</p>` | 1 | Information; nothing failed |
 | `A newer version of this pricing reference was saved after you opened it, and it could not be loaded. Your changes are still here. Press Save to try again.` | 1 | Its code is added where it is shown |
+| `A quote in another tab was deleted, or you can no longer open it. Its last changes may not be saved and may be lost.` | 1 | A question before logging out |
 | `AI analysis failed. ...` | 1 | Its code is added where it is shown |
 | `AI failed` | 1 | A title, step state or short label; the message beside it has the code |
 | `Add JPG, PNG, WebP or PDF files only.` | 1 | Its code is added where it is shown |
@@ -225,7 +229,6 @@ state beside a message that has its code, or a text whose code is added where it
 | `PDF unavailable` | 2 | A title, step state or short label; the message beside it has the code |
 | `Pricing reference unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `Quote context could not be verified. This report will be submitted without an automatic link.` | 1 | Information; nothing failed |
-| `Quote could not be saved because the connection was interrupted. Please try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files, or split a very long quote into two, and try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved because there were too many requests. Wait a moment and try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved with a verified acknowledgement. Reopen the saved quote before trying again.` | 1 | Its code is added where it is shown |
@@ -251,6 +254,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it.` | 1 | Its code is added where it is shown |
 | `The analysis result could not be read. It may still be running. Press Re-Analyse to check it again. This does not start a new analysis while the files and details stay the same.` | 1 | Its code is added where it is shown |
 | `The company profile was deleted or is not available. Choose another company profile, or save a new one, then try again.` | 1 | Its code is added where it is shown |
+| `The connection was interrupted, so this page cannot tell whether your last change was saved. Please try again.` | 1 | Its code is added where it is shown |
 | `The connection was interrupted. Check your internet connection, then try again.` | 1 | Its code is added where it is shown |
 | `The export completed but did not return a PDF file.` | 2 | Its code is added where it is shown |
 | `The logo of this company profile cannot be kept. Use a PNG or JPEG logo of 2 MB or less, then save again.` | 1 | Its code is added where it is shown |
@@ -283,7 +287,9 @@ state beside a message that has its code, or a text whose code is added where it
 | `This pricing reference was deleted or is not available. Refresh the page to see the current list.` | 1 | Its code is added where it is shown |
 | `This quote changed in another tab or session. Reopen it to see the latest version, then try again.` | 1 | Its code is added where it is shown |
 | `This quote could not be confirmed as deleted` | 1 | Its code is added where it is shown |
+| `This quote is no longer in the Dashboard: it was deleted, or you can no longer open it. Your work is still on this page. Save as a new quote to keep it.` | 1 | Its code is added where it is shown |
 | `This quote is too long to save: its Quote Basis is over the size one quote can hold. Split it into two quotes.` | 1 | Its code is added where it is shown |
+| `This quote was deleted, or you can no longer open it. Your last changes to it will be lost.` | 1 | A question before going to the Dashboard; the reason beside it has the code |
 | `This quote was not deleted.` | 1 | Its code is added where it is shown |
 | `This removes the local dashboard record and any saved local exports for this quote session. This cannot be undone.` | 1 | A question before deleting |
 | `This removes the selected local dashboard records and any saved local exports for those quote sessions. This cannot be undone.` | 1 | A question before deleting |
