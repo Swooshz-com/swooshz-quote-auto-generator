@@ -1,5 +1,5 @@
 """Signing out in one window while another window of the same browser is open (#209 row 35), in a real browser:
-scripts/playwright-signed-out-elsewhere.mjs. Synthetic data and the mock AI only, no paid AI. Its two parts have a server
+scripts/playwright-signed-out-elsewhere.mjs. Synthetic data and the mock AI only, no paid AI. Its three parts have a server
 and a browser each, so they run side by side."""
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -10,6 +10,13 @@ from tests.rendered_browser_support import owned_browser_evidence_directory
 from tests import test_webapp as fixtures
 
 CHECKS = {
+    'everyWindow': (
+        'logoutWorksAfterSigningInAgainElsewhere',
+        'aLogoutRefusedAgainIsSaid',
+        'aLogoutTheServerNeverAnswersIsSaid',
+        'aFileStoreAnotherWindowHoldsDoesNotStopLogout',
+        'aVerySlowSignOutNeverTakesTheChange',
+    ),
     'samePerson': (
         'theChangeIsThereAfterSigningInAgain',
         'aPictureAddedAfterItIsKept',
@@ -25,6 +32,7 @@ CHECKS = {
     'anotherPerson': (
         'theNextPersonsWorkIsLeftAlone',
         'aWindowWithoutItsStorageLeavesToo',
+        'anOldWindowsLogoutDoesNotSignTheNextPersonOut',
         'anotherPersonNeverSeesTheOpenQuote',
         'anotherPersonInTheSameWindowGetsNothing',
         'anotherPersonInTheOtherWindowGetsNothing',
@@ -37,7 +45,7 @@ CHECKS = {
 class SignedOutElsewhereBrowserTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        node = fixtures.require_node(cls('test_the_same_person_signs_in_again_with_its_work'))
+        node = fixtures.require_node(cls('test_every_window_signs_out'))
         pool = ThreadPoolExecutor(len(CHECKS))
         cls.addClassCleanup(pool.shutdown, cancel_futures=True)
         cls.runs = {part: pool.submit(cls.run_script, node, part) for part in CHECKS}
@@ -57,6 +65,9 @@ class SignedOutElsewhereBrowserTest(unittest.TestCase):
         self.assertIn('"status": "PASS"', result.stdout)
         for name in CHECKS[part]:
             self.assertIn(f'"{name}": true', result.stdout, name)
+
+    def test_every_window_signs_out(self):
+        self.passes('everyWindow')
 
     def test_the_same_person_signs_in_again_with_its_work(self):
         self.passes('samePerson')

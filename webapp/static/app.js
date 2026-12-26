@@ -19466,7 +19466,8 @@ async function recoverRequiredAuthentication(status, data = {}) {
     && !state.isSigningOut && !state.isRecoveryScopeTransitioning && !state.isPageUnloading;
   authenticationRecoveryPromise = (async () => {
     try {
-      await Logout.settledElsewhere();
+      // A copy kept now would be cleared with what the other window is still clearing.
+      if (!await Logout.settledElsewhere()) throw new Error("Another window is still signing out.");
       // Clean boot has not adopted a draft: retain existing records verbatim,
       // but fence their operation intents until verified-scope restoration.
       const cleanBoot = (state.isBooting || state.authenticationRecoveryBoot) && !scope && !state.quoteSessionId
@@ -25885,9 +25886,12 @@ function handleBeforeUnload(event) {
   return "";
 }
 
-// Signing out did not go through: staff are still signed in, so a shared computer is not safe to leave.
-function showLogoutFailure(data) {
-  renderMessages([failureMessage("You are still signed in. Please try Logout again.", data)], "error", { source: "logout", anyView: true });
+// Signing out did not go through: staff are still signed in, or may be, so a shared computer is not safe to leave. known: the
+// server said that they are.
+function showLogoutFailure(data, { known }) {
+  const message = known ? failureMessage("You are still signed in. Please try Logout again.", data)
+    : failureMessage("You may still be signed in. Please try Logout again.", data);
+  renderMessages([message], "error", { source: "logout", anyView: true });
 }
 
 // Logout (#209). Signing out clears every tab's copies in this browser, so work the server lacks is saved first. Only
@@ -25896,8 +25900,12 @@ class Logout {
   // The save and the files still being read get this long together, so a slow server never keeps staff waiting.
   static SAVE_LIMIT_MS = 20000;
   static LOCK = "swooshz_sign_out_v1";
-  // A window that finds its sign-in ended waits this long at most for a sign-out still clearing copies in another one.
-  static ELSEWHERE_LIMIT_MS = 10000;
+  // The server gets this long to sign out, and then this long to say whether it did.
+  static ANSWER_LIMIT_MS = 10000;
+  static SESSION_LIMIT_MS = 5000;
+  // A window that finds its sign-in ended waits this long at most for a sign-out still clearing copies in another one:
+  // longer than a sign-out takes, which is one ANSWER_LIMIT_MS, two SESSION_LIMIT_MS and CLEAR_STORED_WORK_LIMIT_MS.
+  static ELSEWHERE_LIMIT_MS = 30000;
   static NOT_SAVED = "Your last changes to this quote are not saved and will be lost.";
   static MAY_NOT_BE_SAVED = "Your last changes to this quote may not be saved and may be lost.";
   static SAVING = { title: "Saving your quote", message: "Saving the current quote before logging out." };
@@ -26071,12 +26079,16 @@ class Logout {
   }
 
   // Resolves once no other window of this browser is signing out, so the copy a window then keeps is not cleared with it.
+  // False when one still is after ELSEWHERE_LIMIT_MS.
   static async settledElsewhere() {
     const locks = window.navigator?.locks;
-    if (!locks) return;
+    if (!locks) return true;
     try {
       await locks.request(Logout.LOCK, { signal: AbortSignal.timeout(Logout.ELSEWHERE_LIMIT_MS) }, () => {});
-    } catch { /* Too slow: this window keeps its copy now. */ }
+      return true;
+    } catch (error) {
+      return error?.name !== "TimeoutError";
+    }
   }
 
   // Other windows wait for this one's clearing (settledElsewhere); it waits for none.
@@ -26092,37 +26104,57 @@ class Logout {
     state.signInEndedAtLogout = false;
     // Each try says its own outcome, also when staff closed the last one's.
     renderMessages([], "", { source: "logout" });
-    const headers = state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {};
-    let signedOut = false;
+    const signal = AbortSignal.timeout(Logout.ANSWER_LIMIT_MS);
+    let tried = await this.attempt(signal);
+    // Signing in again in another window changed the sign-in's token, as postJson finds too. session() took the new one.
+    if (tried.status === 403 && tried.now === "signed in") tried = await this.attempt(signal);
+    if (tried.now === "signed out") await this.leave(tried.location || "/signed-out");
+    else if (tried.now !== "somebody else") {
+      state.isSigningOut = false;
+      showLogoutFailure(tried.data, { known: tried.now === "signed in" });
+    }
+  }
+
+  // One request to sign out, and what this page's sign-in then is (now, as session() says it). Any other refusal, or no
+  // answer, does not say whether staff are still signed in, so that is asked.
+  async attempt(signal) {
     try {
       const response = await fetch(this.link.getAttribute("href") || "/logout", {
         method: "POST",
-        headers,
+        headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {},
         credentials: "same-origin",
         redirect: "manual",
+        signal,
       });
-      if (response.status === 401 && (await jsonFromResponse(response))?.status === "auth_required") {
-        // The session already ended; finish signing out as a 204 would.
-        await this.leave("/signed-out");
-        return;
-      }
-      if (!response.ok) {
-        state.isSigningOut = false;
-        showLogoutFailure(await jsonFromResponse(response));
-        return;
-      }
-      signedOut = true;
-      await this.leave(response.headers.get("X-SQAG-Logout-Location") || "/signed-out");
-    } catch (_error) {
-      state.isSigningOut = false;
-      if (!signedOut) showLogoutFailure({ fetch_failed: true });
+      if (response.ok) return { now: "signed out", location: response.headers.get("X-SQAG-Logout-Location") };
+      const data = await jsonFromResponse(response);
+      // The session had already ended.
+      if (response.status === 401 && data?.status === "auth_required") return { now: "signed out" };
+      return { status: response.status, data, now: await this.session() };
+    } catch {
+      return { data: { fetch_failed: true }, now: await this.session() };
     }
+  }
+
+  // What the server says of this page's sign-in: "signed in", and its token is taken as it is now; "signed out"; "somebody
+  // else", for whom this page then leaves, as their sign-in is not this page's to end; or "" without an answer.
+  async session() {
+    const { ok, status, data } = await getJson("/api/session", { logFetchFailure: false, signal: AbortSignal.timeout(Logout.SESSION_LIMIT_MS) });
+    if (status === 401 && data?.status === "auth_required") return "signed out";
+    const scope = ok ? String(data?.browser_recovery_scope || "").trim() : "";
+    if (!scope || !data.csrf_token) return "";
+    if (scope !== currentBrowserRecoveryScope()) {
+      await leaveForAnotherSignIn(scope);
+      return "somebody else";
+    }
+    state.csrfToken = data.csrf_token;
+    return "signed in";
   }
 
   // The server has signed out by now, so a copy that cannot be cleared here never keeps the page open.
   async leave(location) {
     markPageUnloading();
-    await purgeBrowserRecoveryState().catch(() => {});
+    await purgeBrowserRecoveryState();
     window.location.assign(location);
   }
 }

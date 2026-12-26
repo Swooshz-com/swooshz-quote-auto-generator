@@ -2,7 +2,7 @@
 // sign-in form by itself, keeps what was changed there for the same person's next sign-in, a new picture and a running
 // analysis included, and drops all of it, from the screen too, once another person signs in.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
-// The argument is one part (samePerson or anotherPerson), or a piece of a check's name to run by hand.
+// The argument is one part (everyWindow, samePerson or anotherPerson), or a piece of a check's name to run by hand.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { signIn } from "./internal-password-browser-test.mjs";
@@ -12,7 +12,7 @@ import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("signed-out-elsewhere");
 const only = process.argv[2] || "";
-const parts = { samePerson, anotherPerson };
+const parts = { everyWindow, samePerson, anotherPerson };
 const cases = new AnalysisCases(run, Object.hasOwn(parts, only) ? "" : only);
 const { result, failed } = cases;
 const testCase = cases.testCase.bind(cases);
@@ -44,6 +44,8 @@ const hearsNothing = (page, ...what) => page.evaluate((names) => names.forEach((
 const missesTheSignOut = (page) => hearsNothing(page, "onSignOut");
 // The server's answer to a save, as if it were down: what is typed stays unsaved.
 const savesFail = (page) => page.route(SAVES, onlyPosts(json(503, { status: "failed", errors: ["Synthetic outage"] })));
+const popup = (page) => page.waitForFunction(() => document.querySelector("#stepMessagePopup")?.hidden === false, null, { timeout: 20000 })
+  .then(() => page.evaluate(() => document.querySelector("#stepMessagePopup").innerText.replace(/\s+/g, " ").trim()), () => "");
 // Types a customer the server refuses to save, and closes the page's word on that.
 const typeUnsaved = async (page, name) => {
   await savesFail(page);
@@ -102,6 +104,100 @@ const leave = {
     await page.waitForTimeout(500);
   },
 };
+
+async function everyWindow() {
+  // Row 37. Signing in again in the second window, without signing out, changes the sign-in under the first one.
+  await testCase("logoutWorksAfterSigningInAgainElsewhere", async (page) => {
+    const { other } = await twoWindows(page);
+    await signInAt(other);
+    const logout = new LogoutPage(page);
+    const pressed = await logout.press();
+    return { ok: pressed.signedOut && logout.posts === 2, detail: { pressed, posts: logout.posts } };
+  });
+
+  // The new token is taken once: a server that goes on refusing is asked twice, and the page says so.
+  await testCase("aLogoutRefusedAgainIsSaid", async (page) => {
+    const logout = new LogoutPage(page);
+    await page.route("**/logout", json(403, { status: "blocked", errors: ["Synthetic refusal"], error_code: "CSRF_INVALID" }));
+    await page.locator("#topbarLogoutLink").click();
+    const said = await popup(page);
+    await page.waitForTimeout(500);
+    return { ok: /You are still signed in\. Please try Logout again\. .*Code: CSRF_INVALID\.$/.test(said) && logout.posts === 2, detail: { said, posts: logout.posts } };
+  }, { expectedStarts: 0 });
+
+  // Row 43. The server never answers: the page says so instead of waiting for good, and Logout can be pressed again.
+  await testCase("aLogoutTheServerNeverAnswersIsSaid", async (page) => {
+    const logout = new LogoutPage(page);
+    await page.evaluate(() => { Object.assign(Logout, { ANSWER_LIMIT_MS: 1500, SESSION_LIMIT_MS: 1500 }); });
+    const said = {};
+    await page.route("**/logout", () => {});
+    await page.locator("#topbarLogoutLink").click();
+    said.stillIn = await popup(page);
+    if (!said.stillIn) return { ok: false, detail: { said } };
+    await page.locator("#stepMessagePopupClose").click();
+    // Now the server does not say either whether staff are still signed in.
+    await page.route("**/api/session", () => {});
+    await page.locator("#topbarLogoutLink").click();
+    said.unknown = await popup(page);
+    if (said.unknown) await page.locator("#stepMessagePopupClose").click();
+    await page.unroute("**/api/session");
+    await page.unroute("**/logout");
+    // The server signs out, and only its answer is lost.
+    await page.route("**/logout", async (route) => { await route.fetch(); });
+    const pressed = await logout.press();
+    return { ok: /You are still signed in\. Please try Logout again\. Code: CONNECTION_LOST\.$/.test(said.stillIn)
+      && /You may still be signed in\. Please try Logout again\. Code: CONNECTION_LOST\.$/.test(said.unknown) && pressed.signedOut,
+    detail: { said, pressed } };
+  }, { expectedStarts: 0 });
+
+  // Another window holds the browser's file store, as with a large write: Logout does not wait for it for good.
+  await testCase("aFileStoreAnotherWindowHoldsDoesNotStopLogout", async (page) => {
+    const other = await LogoutPage.otherWindow(run, page);
+    await other.evaluate(async () => {
+      const db = await openSessionFileDb();
+      const store = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite").objectStore(QUOTE_SESSION_FILE_STORE_NAME);
+      const hold = () => { store.count().onsuccess = hold; };
+      hold();
+    });
+    // The session already ended, so no answer of the server clears the browser and closes the other window's store.
+    await page.context().clearCookies();
+    const pressed = await new LogoutPage(page).press();
+    return { ok: pressed.signedOut, detail: { pressed } };
+  }, { expectedStarts: 0 });
+
+  // Row 38. The other window's sign-out takes longer than this one waits: the change is not stored to be cleared with it.
+  // This window says that it is still needed, and keeps the change once the sign-out is through.
+  await testCase("aVerySlowSignOutNeverTakesTheChange", async (page) => {
+    const { id, other } = await twoWindows(page);
+    // A window waits longer than the longest sign-out: one answer, two questions and the clearing.
+    const waitsLonger = await page.evaluate(() => (typeof CLEAR_STORED_WORK_LIMIT_MS === "number"
+      && Logout.ELSEWHERE_LIMIT_MS > Logout.ANSWER_LIMIT_MS + 2 * Logout.SESSION_LIMIT_MS + CLEAR_STORED_WORK_LIMIT_MS));
+    await page.evaluate(() => { Logout.ELSEWHERE_LIMIT_MS = 2000; });
+    let answer = null;
+    const revoked = new Promise((resolve) => {
+      other.route("**/logout", async (route) => {
+        const response = await route.fetch();
+        const held = new Promise((done) => { answer = done; });
+        resolve();
+        await held;
+        await route.fulfill({ response });
+      });
+    });
+    await other.locator("#topbarLogoutLink").click();
+    await revoked;
+    await typeCustomer(page, CHANGED);
+    const said = await popup(page);
+    answer();
+    await other.waitForURL("**/signed-out", { timeout: 20000 });
+    if (said) await page.locator("#stepMessagePopupClose").click();
+    await page.locator("#backToDashboardButton").click({ timeout: 5000 }).catch(() => {});
+    const ends = await reachesSignIn(page);
+    await signInAt(page);
+    await settled(page);
+    const saved = await savedCustomer(id);
+    return { ok: waitsLonger && said.includes("Sign in is required. Keep this page open") && ends === "sign-in form" && saved === CHANGED, detail: { waitsLonger, said, ends, saved } };
+  });
+}
 
 async function samePerson() {
   await testCase("theChangeIsThereAfterSigningInAgain", async (page) => {
@@ -339,6 +435,18 @@ async function anotherPerson() {
     await signOutIn(other);
     await signInAt(other, ...ANOTHER_PERSON);
     return { ok: await leavesByItself(page, id), detail: { url: page.url() } };
+  });
+
+  // Row 37. Somebody else signed in, which the first window missed: its Logout is not theirs, so they stay signed in.
+  await testCase("anOldWindowsLogoutDoesNotSignTheNextPersonOut", async (page) => {
+    const { id, other } = await twoWindows(page);
+    await hearsNothing(page);
+    await signOutIn(other);
+    await signInAt(other, ...ANOTHER_PERSON);
+    await page.locator("#topbarLogoutLink").click();
+    const left = await leavesByItself(page, id);
+    const session = await other.evaluate(() => fetch("/api/session").then((response) => response.status));
+    return { ok: left && session === 200, detail: { left, session } };
   });
 
   // The change is still on the first window's screen, not saved, when another person signs in.
