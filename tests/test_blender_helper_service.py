@@ -978,6 +978,35 @@ class DrawnTests(unittest.TestCase):
             self.assertEqual({node.thing.name: [below.thing.name for below in node.below] for node in drawn.nodes},
                              {"shelf": ["board"], "board": ["pot"], "pot": []})
 
+    def test_a_copy_without_a_face_does_not_count_in_a_cut(self):
+        # It is not in the .glb already: cutting it alone would leave the file too large, and the app would refuse it.
+        lawn, blade, line = FileObject("lawn"), FileObject("blade"), FileObject("line")
+        line.loop_triangles = []
+        drawn = self.drawn((lawn, 0), *((blade, 1, lawn, (index,)) for index in range(20)),
+                           *((line, 1, lawn, (20 + index,)) for index in range(3)))
+        self.assertEqual((len(drawn.nodes), drawn.missing), (21, False))
+        self.assertTrue(drawn.cut(1))
+        self.assertEqual((len(drawn.nodes), drawn.missing), (20, True))
+
+    def test_a_thing_that_places_only_things_without_a_face_is_out(self):
+        crate, line, post = FileObject("crate"), FileObject("line"), FileObject("post")
+        crate.loop_triangles = line.loop_triangles = post.loop_triangles = []
+        drawn = self.drawn((crate, 0), (line, 1, crate, (0,)), (FileObject("cup"), 2), (post, 3), (FileObject("knob"), 4, post, (0,)))
+        self.assertEqual(self.tree(drawn), [("cup", None), ("post", None), ("knob", "post")])
+
+    def test_a_thing_keeps_its_name_when_what_it_placed_is_cut_and_not_when_that_drew_nothing(self):
+        # The knob still counts in the shelf's size, also when it goes before the copy that placed it.
+        shelf, copy, knob = FileObject("shelf"), placed_collection("copy"), FileObject("knob")
+        shelf.loop_triangles = []
+        drawn = self.drawn((shelf, 0), (copy, 1, shelf, (0,)), *((knob, 1, shelf, (index, 0)) for index in range(3)))
+        for times in (2, 1, 1):
+            drawn.cut(times)
+        self.assertEqual((self.tree(drawn), drawn.missing), ([("shelf", None)], True))
+        drawn = self.drawn((shelf, 0), *((FileObject("marker", type="EMPTY"), 1, shelf, (index,)) for index in range(3)))
+        self.assertEqual(len(drawn.nodes), 4)
+        drawn.cut(3)
+        self.assertEqual((self.tree(drawn), drawn.missing), ([], False))
+
     def test_a_part_of_a_placed_collection_keeps_its_child(self):
         copy, seat = placed_collection("copy"), FileObject("seat")
         drawn = self.drawn((copy, 0), (seat, 1, copy, (0,)), (FileObject("back", seat), 2, copy, (1,)))
