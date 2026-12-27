@@ -14604,6 +14604,7 @@ function pricingSelectionReviewMessage(row, rows) {
   if (issues.length !== 1) return "";
   const messages = {
     unit_review_required: "The selected reference uses a different quantity unit. Review the unit and enter a price manually if needed.",
+    unit_missing: "The analysis gave this item's quantity no unit, so the reference price was not used. Check the quantity and unit, then enter a price manually.",
     contradiction: "The selected reference does not match this item's details. Review the item and choose another reference or enter a price manually.",
     not_in_catalogue: "The selected reference is unavailable. Choose another reference or enter a price manually.",
     reference_changed: "The pricing reference has changed. Select a current reference or enter a price manually.",
@@ -18664,6 +18665,12 @@ function pricingSelectionRefusalReason(reason) {
   return ["unit_review_required", "contradiction", "not_in_catalogue", "reference_changed", "ineligible"].includes(reason);
 }
 
+// The refused selection as Output keeps it. `selection_reasons` has the reason that pages opened before it was known
+// cannot take: the size had no unit.
+function pricingSelectionIssue(data, { source_basis_line_id, reason }) {
+  return { source_basis_line_id, reason: data.selection_reasons?.[source_basis_line_id] === "unit_missing" ? "unit_missing" : reason };
+}
+
 function unchangedDraftLedgerMatches(session, submittedVersion) {
   if (session.draft_version !== submittedVersion) return true;
   const known = state.pricingLedgerRevisions[session.session_id];
@@ -18947,7 +18954,7 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
   if (!result.ok) return result;
   state.pricingIssues = (Array.isArray(result.data.selections) ? result.data.selections : [])
     .filter((entry) => entry?.status === "refused" && typeof entry.source_basis_line_id === "string" && pricingSelectionRefusalReason(entry.reason))
-    .map((entry) => ({ source_basis_line_id: entry.source_basis_line_id, reason: entry.reason }));
+    .map((entry) => pricingSelectionIssue(result.data, entry));
   state.lineItems = retainExcludedBasisPricingRows(
     withTypedPricesInOtherCurrency(acknowledgedRows || result.data.line_items.map(normalizeLineItem), state.lineItems), { confirmed: true });
   state.outputRows = [];
@@ -19059,7 +19066,7 @@ function refusedReinclusions(result, selections) {
   const requested = new Set(selections.filter((entry) => entry.reinclude).map((entry) => entry.source_basis_line_id));
   return refused.every((entry) => isPlainObject(entry) && entry.status === "refused"
     && requested.has(entry.source_basis_line_id) && pricingSelectionRefusalReason(entry.reason))
-    ? refused.map(({ source_basis_line_id, reason }) => ({ source_basis_line_id, reason })) : [];
+    ? refused.map((entry) => pricingSelectionIssue(result.data, entry)) : [];
 }
 
 function openBlockingClarifications(questions = [], findings = [], project = {}) {
