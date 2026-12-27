@@ -138,6 +138,52 @@ const cases = {
     return { ids, removed, kept: Object.keys(localStorage.snapshot()).sort() };
   },
 
+  // #209 rows 42 and 68: the records left for a sign-in (keepScope; "" is Logout), and storage the browser refuses.
+  recordsByPerson() {
+    const tab = (letter) => letter.repeat(32);
+    const copy = (scope) => JSON.stringify({ version: 1, browserRecoveryScope: scope, quoteSessionId: "quote-synthetic-1" });
+    const recordNames = ["QUOTE_SESSION_STORAGE_KEY", "WORKSPACE_VIEW_STORAGE_KEY", "DASHBOARD_OPERATION_STORAGE_KEY", "AUTH_RECOVERY_STORAGE_KEY", "OWN_SAVES_STORAGE_KEY"];
+    const tabs = (window) => new Function("window", `
+      ${[...recordNames, "TAB_SEEN_STORAGE_KEY", "TAB_RECORD_MAX_IDLE_MS"].map(constant).join("\n")}
+      ${["LEGACY_TAB_RECORD_KEYS", "BrowserTabRecovery"].map(extract).join("\n")}
+      return new BrowserTabRecovery({ recordKeys: [${recordNames.join(", ")}], legacyKeys: LEGACY_TAB_RECORD_KEYS, quoteRecordKey: QUOTE_SESSION_STORAGE_KEY, windowRef: window });
+    `)(window);
+    const left = (keepScope) => {
+      const localStorage = syntheticStorage({
+        [`swooshz_quote_session_v2:${tab("a")}`]: copy("first"), [`swooshz_workspace_view_v2:${tab("a")}`]: copy("first"), [`swooshz_tab_seen_v1:${tab("a")}`]: "1",
+        [`swooshz_quote_session_v2:${tab("b")}`]: copy("next"), [`swooshz_workspace_view_v2:${tab("b")}`]: copy("next"),
+        [`swooshz_auth_recovery_v2:${tab("b")}`]: "1", [`swooshz_tab_seen_v1:${tab("b")}`]: "1",
+        // Cut short: its person is still named, or nobody is.
+        [`swooshz_quote_session_v2:${tab("c")}`]: copy("next").slice(0, -9), [`swooshz_quote_session_v2:${tab("d")}`]: '{"version":1,"custo',
+        swooshz_other_app: "kept",
+      });
+      tabs({ localStorage }).removeRecords(keepScope);
+      return Object.keys(localStorage.snapshot()).map((key) => key.replace(/:(.).*$/, ":$1")).sort();
+    };
+    tabs({ get localStorage() { throw new Error("Synthetic: the browser refuses its storage"); } }).removeRecords("next");
+    return { signedOut: left(""), next: left("next") };
+  },
+
+  // #209 row 36: what each window hears when another signs out and one opens, and a browser without the channel.
+  windowsTellEachOther() {
+    const channels = [];
+    class BroadcastChannel {
+      constructor() { channels.push(this); }
+      postMessage(data) { channels.filter((other) => other !== this).forEach((other) => other.onmessage?.({ data })); }
+    }
+    const windowOf = (window) => new Function("window", `
+      const TAB_CHANNEL_NAME = "synthetic";
+      ${extract("BrowserTabRecovery")}
+      const heard = [];
+      const tab = new BrowserTabRecovery({ recordKeys: [], legacyKeys: {}, quoteRecordKey: "", onSignIn: (scope) => heard.push(["in", scope]), onSignOut: (scope) => heard.push(["out", scope]), windowRef: window });
+      tab.answerProbes();
+      return { tab, heard };
+    `)(window);
+    const [one, two, without] = [windowOf({ BroadcastChannel }), windowOf({ BroadcastChannel }), windowOf({})];
+    [one, without].forEach(({ tab }) => { tab.announceSignOut("first"); tab.announceSignIn("next"); });
+    return { one: one.heard, two: two.heard, without: without.heard };
+  },
+
   // PR 522 G2d L8: the boot sign-in check answers from the stored-file scope list and reads no file while it has one.
   fileScopes() {
     const localStorage = syntheticStorage();
@@ -673,7 +719,7 @@ const cases = {
       const currentBrowserRecoveryScope = () => "scope-a";
       const safeSessionJson = () => ({}), sessionFileKeysOfCopy = () => ["image-1"], sessionFileKeysNamedByCopies = () => new Set();
       const persistSessionFiles = async (files) => { stored.push(...files.map((file) => file.session_file_key)); };
-      const purgeOtherTabsRecoveryState = async () => {};
+      const clearStoredWork = async () => {}, state = {};
       const earlierSessionFiles = { read: () => answer, sweep: () => answer.then(() => false), remove: async () => {}, soon: (promise) => promise };
       ${["settleEarlierSessionFiles", "moveEarlierSessionFiles"].map(extract).join("\n")}
       return { settle: () => settleEarlierSessionFiles("scope-a"), clear() { browserRecoveryEpoch += 1; } };

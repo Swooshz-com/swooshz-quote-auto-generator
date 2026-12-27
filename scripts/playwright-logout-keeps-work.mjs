@@ -20,7 +20,7 @@ const LAST_CHANGES = "Your last changes to this quote are not saved and will be 
 const LAST_CHANGES_UNKNOWN = "Your last changes to this quote may not be saved and may be lost.";
 const ANALYSIS = "The analysis is still running and its answer will be lost.";
 const REPLY = "The AI's reply to your Re message will be lost.";
-const OTHER_TAB = "Work in another tab is not saved and will be lost.";
+const OTHER_TAB = "Work in another tab is not saved and may be lost.";
 
 const customer = (page) => page.evaluate(() => elements.clientName.value);
 const typeCustomer = async (page, name) => {
@@ -152,6 +152,17 @@ async function saving() {
     const out = await logout.anyway().then(() => true, () => false);
     return { ok: logout.asks(asked, LAST_CHANGES, /Code: INTERNAL_ERROR\.$/) && logout.asks(again, LAST_CHANGES) && out && logout.posts === 1
       && !(await logout.leftBehind()).length, detail: { asked, again, out, posts: logout.posts } };
+  });
+
+  // Nothing of the browser's storage can be reached: the server has signed out, so the page leaves all the same.
+  await testCase("aBrowserThatRefusesItsStorageStillLogsOut", async (page) => {
+    const logout = new LogoutPage(page);
+    await savedQuoteReady(page);
+    await page.evaluate(() => ["localStorage", "sessionStorage", "indexedDB"].forEach((name) => Object.defineProperty(window, name, { configurable: true,
+      get() { throw new Error("Synthetic: the browser refuses its storage"); } })));
+    const pressed = await logout.press();
+    if (!pressed.signedOut) await logout.anyway();
+    return { ok: page.url().endsWith("/signed-out") && logout.posts === 1, detail: { pressed, url: page.url(), posts: logout.posts } };
   });
 
   // A server that never answers the save: the Saving window ends by itself, and staff can still log out.
@@ -433,6 +444,28 @@ async function otherTabs() {
     return { ok: quiet === false && logout.asks(asked, OTHER_TAB, "Finish or save it in that tab first. If that tab is closed, press Modify quote on its quote in the Dashboard.") && kept === "Other Tab Synthetic Customer" && saved.signedOut,
       detail: { quiet, asked, kept, saved } };
   });
+
+  // Row 39. Behind "Workspace unavailable" the page has not opened its own copy, and Logout is reached by the keyboard.
+  await testCase("thisTabsUnopenedCopyIsAsked", async (page) => {
+    await page.locator("#newQuoteButton").click();
+    await page.locator("#imageInput").setInputFiles({ name: "new-render.png", mimeType: "image/png", buffer: await run.png(page, 640, 480) });
+    await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+    await page.route("**/api/profiles", json(503, { status: "failed", errors: ["Synthetic outage"] }));
+    await page.reload();
+    await page.waitForFunction(() => typeof elements !== "undefined" && elements.dashboardLoadingTitle.textContent === "Workspace unavailable", null, { timeout: 30000 });
+    await page.locator("#topbarLogoutLink").focus();
+    await page.keyboard.press("Enter");
+    const asked = await page.waitForFunction(() => !elements.resetDraftConfirmModal.hidden, null, { timeout: 15000 })
+      .then(() => page.evaluate(() => document.querySelector("#resetDraftConfirmText strong").textContent), () => "");
+    if (!asked) return { ok: false, detail: { asked, url: page.url() } };
+    // The question is over the page's own message, so staff can answer it.
+    await page.locator("#cancelResetDraftButton").click({ timeout: 5000 });
+    await page.unroute("**/api/profiles");
+    await page.reload();
+    await LogoutPage.booted(page);
+    const kept = await page.evaluate(() => ({ view: state.activeAppView, files: state.images.filter((image) => referenceFileHasPayload(image)).length }));
+    return { ok: asked === LAST_CHANGES && kept.view === "quote" && kept.files === 1, detail: { asked, kept } };
+  }, { expectedStarts: 0 });
 
   await testCase("anotherTabsAnalysisIsAsked", async (page) => {
     await cases.holdStatus(page);
