@@ -15594,7 +15594,8 @@ function basisUnmatchedOffer(line, row, section) {
   if (!analysed || !now || analysed.source !== now.source || analysed.id !== now.id) return "";
   // A row that lost its receipt when staff typed another size, as in an earlier release, has the analysis' one again.
   const ids = new Set([line.id, line.source_line_item_id].filter(Boolean));
-  const [analysisRow] = (state.originalAnalysisSnapshot?.line_items || []).filter((item) => ids.has(item?.source_basis_line_id));
+  const [analysisRow] = basisPricingIndex ? indexedBasisEntries(basisPricingIndex.snapshotRows, ids)
+    : (state.originalAnalysisSnapshot?.line_items || []).filter((item) => ids.has(item?.source_basis_line_id));
   const receipt = row.unmatched_pricing_offer || row.deferred_pricing || analysisRow?.unmatched_pricing_offer || analysisRow?.deferred_pricing || "";
   if (!/^[0-9a-f]{64}$/.test(receipt)) return "";
   // At any size staff typed since: the server checks the line at the size it has now (`project_deferred_pricing`).

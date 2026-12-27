@@ -97,6 +97,11 @@ class TypedSizeStaysLaterTest(unittest.TestCase):
         for end, then in ((-6, "at once"), (-4, "confirmed again"), (None, "opened again")):
             with self.subTest(then=then):
                 self.assert_later(shown[:end], **sizes)
+        # The Dashboard goes on with the total of the priced lines: 36 sqm carpet at 14.40 and 12 sqm graphic at 21.
+        _, saved = self.quotes.page(self.backend, ["open", f"quote-typed-size-{self.made}"], ["save", None], known=KNOWN)
+        self.assertTrue(saved["saved"])
+        total = self.backend.call("GET", f"/api/quote-sessions/quote-typed-size-{self.made}")[1]["quote_session"]["commercials"]
+        self.assertEqual(total["subtotal"], 770.4, total)
 
     def test_a_size_typed_in_both_places_reaches_the_excel(self):
         shown = self.quote(*ANSWERS, ["type", ["canopy", "6"]], ["tick", None], ["confirm", None], ["output", ["canopy", "quantity", "8"]], ["output", ["crew", "unit", "cartons"]],
