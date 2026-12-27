@@ -338,6 +338,7 @@ const state = {
   dashboardSelectedSessionIds: [],
   dashboardActiveSessionId: "",
   quoteSessionDeletePendingIds: [],
+  quoteSessionDeletePicked: [],
   quoteSessionDeleteBulk: false,
   quoteSessionDeleteBusy: false,
   quoteBasis: { ...EMPTY_BASIS },
@@ -22821,8 +22822,21 @@ function dropDeletedQuoteSession(sessionId) {
   renderQuoteDashboard();
 }
 
-// What staff read when some deletes were not confirmed: `listed` are still in the fresh list, `missing` are in neither
-// the list nor a confirmed reply (the list leaves out quotes this user cannot see, so absence proves nothing).
+// The quotes a message names, in the words their cards show. The message dialog does not scroll, so a phone holds five
+// names, each cut at 40 characters and at 20 without a space. A quote with no kept entry has only its reference.
+function quoteSessionDeleteNames(sessions) {
+  const cut = (text, longest) => (text.length > longest ? `${text.slice(0, longest - 3).trimEnd()}...` : text);
+  const short = (text) => cut(text, 40).replace(/\S{21,}/g, (word) => cut(word, 20));
+  const names = sessions.slice(0, 5).map((session) => {
+    const reference = `(Ref ${dashboardShortSessionReference(session)})`;
+    if (!session.customer_summary) return reference;
+    return `${short(dashboardSessionCustomerText(session))}, ${short(dashboardSessionProjectText(session))} ${reference}`;
+  });
+  return `${names.join("; ")}${sessions.length > names.length ? ` and ${sessions.length - names.length} more` : ""}`;
+}
+
+// What staff read when some deletes were not confirmed: `listed` are still in the fresh list, `missing` (their entries)
+// are in neither the list nor a confirmed reply (the list leaves out quotes this user cannot see, so absence proves nothing).
 function quoteSessionDeleteOutcomeMessage({ total, deleted, listed, missing, listRead, failure }) {
   const some = (count) => `${count} of the ${total} selected quotes`;
   const reference = errorReferenceFrom(failure);
@@ -22837,8 +22851,8 @@ function quoteSessionDeleteOutcomeMessage({ total, deleted, listed, missing, lis
   }
   const parts = [];
   if (listed) parts.push(total === 1 ? "This quote was not deleted." : `${some(listed)} ${listed === 1 ? "was" : "were"} not deleted.`);
-  if (missing) {
-    parts.push(`${total === 1 ? "This quote" : some(missing)} could not be confirmed as deleted. ${missing === 1 ? "It is" : "They are"} no longer in the list.`);
+  if (missing.length) {
+    parts.push(`${total === 1 ? "This quote" : some(missing.length)} could not be confirmed as deleted. ${missing.length === 1 ? "It is" : "They are"} no longer in the list: ${quoteSessionDeleteNames(missing)}.`);
   }
   if (listed) parts.push(genericFailureMessage(failure));
   else parts.push(`Contact support if this keeps happening.${reference ? ` Reference: ${reference}.` : ""}`);
@@ -22852,7 +22866,7 @@ function backDeleteNotConfirmedMessage(answer) {
   if (answer?.unread || data.fetch_failed === true) {
     return failureMessage("This quote could not be confirmed as deleted. Please try again. Contact support if this keeps happening.", data, "RESULT_NOT_READY");
   }
-  return quoteSessionDeleteOutcomeMessage({ total: 1, deleted: 0, listed: 1, missing: 0, listRead: true, failure: data });
+  return quoteSessionDeleteOutcomeMessage({ total: 1, deleted: 0, listed: 1, missing: [], listRead: true, failure: data });
 }
 
 function showQuoteSessionDeleteNotConfirmedModal(message) {
@@ -22879,6 +22893,7 @@ function quoteSessionDeletePendingIds() {
 function hideQuoteSessionDeleteModal() {
   if (state.quoteSessionDeleteBusy) return;
   state.quoteSessionDeletePendingIds = [];
+  state.quoteSessionDeletePicked = [];
   state.quoteSessionDeleteBulk = false;
   if (elements.quoteSessionDeleteError) {
     elements.quoteSessionDeleteError.hidden = true;
@@ -22924,6 +22939,8 @@ function requestQuoteSessionDelete(sessionIds, options = {}) {
   if (appIsBusy() || state.quoteSessionDeleteBusy) return;
   const ids = Array.isArray(sessionIds) ? sessionIds : [sessionIds];
   state.quoteSessionDeletePendingIds = ids.map((value) => safeQuoteSessionId(value || "")).filter(Boolean);
+  // Kept for every retry: the list is read again after a failure and may no longer hold them.
+  state.quoteSessionDeletePicked = state.quoteSessionDeletePendingIds.map(dashboardSessionById).filter(Boolean);
   state.quoteSessionDeleteBulk = Boolean(options.bulk);
   if (elements.quoteSessionDeleteError) {
     elements.quoteSessionDeleteError.hidden = true;
@@ -22971,7 +22988,8 @@ async function confirmQuoteSessionDelete() {
       total: sessionIds.length,
       deleted: sessionIds.length - unconfirmedIds.length,
       listed: retryIds.length,
-      missing: unconfirmedIds.length - retryIds.length,
+      missing: unconfirmedIds.filter((sessionId) => !retryIds.includes(sessionId))
+        .map((sessionId) => state.quoteSessionDeletePicked.find((session) => session.session_id === sessionId) || { session_id: sessionId }),
       listRead,
       failure,
     });
@@ -22991,6 +23009,7 @@ async function confirmQuoteSessionDelete() {
   }
   state.quoteSessionDeleteBusy = false;
   state.quoteSessionDeletePendingIds = [];
+  state.quoteSessionDeletePicked = [];
   state.quoteSessionDeleteBulk = false;
   if (elements.quoteSessionDeleteModal) {
     elements.quoteSessionDeleteModal.classList.remove("is-open");
