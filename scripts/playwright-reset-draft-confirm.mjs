@@ -83,6 +83,27 @@ try {
   await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
   await idle(page);
 
+  // Quote Company: a typed signatory. The currency, rate and tax are Customer's, so they and the total stay.
+  await run.openPanel(page, "customer");
+  await page.locator("#quoteCurrency").selectOption("USD");
+  for (const [selector, value] of [["#quoteExchangeRate", "0.74"], ["#quoteTaxRate", "8"]]) {
+    await page.locator(selector).fill(value);
+    await page.locator(selector).blur();
+  }
+  await idle(page);
+  const company = () => page.evaluate(() => {
+    syncRichTextSources();
+    return { signatory: elements.companySignatory.value, money: [elements.quoteCurrency, elements.quoteExchangeRate, elements.quoteTaxRate].map((field) => field.value),
+      total: matchSummaryStats(state.outputRows).total };
+  });
+  await checkStep(page, {
+    step: "quote_company", panel: "quote_company", buttonId: "clearQuoteCompanyButton", cancel: "a click beside the dialog",
+    change: () => page.locator("#companySignatoryEditor").fill("Changed Synthetic Signatory"),
+    probe: company,
+    changed: ({ signatory, money, total }) => signatory === "Changed Synthetic Signatory" && money.join() === "USD,0.74,8" && total > 0,
+    cleared: ({ signatory, money, total }, before) => signatory !== "Changed Synthetic Signatory" && money.join() === "USD,0.74,8" && total === before.total,
+  });
+
   // Output: a typed quantity.
   await checkStep(page, {
     step: "output", panel: "output", buttonId: "resetOutputButton", cancel: "button",
@@ -108,16 +129,6 @@ try {
     changed: (tags) => tags.spotlight === "Exclude",
     // Reset returns every line, the standard rows too, to Confirm as the analysis left them.
     cleared: (tags) => Object.values(tags).every((tag) => tag === "Confirm"),
-  });
-
-  // Quote Company: a typed signatory.
-  const signatory = () => page.evaluate(() => { syncRichTextSources(); return elements.companySignatory.value; });
-  await checkStep(page, {
-    step: "quote_company", panel: "quote_company", buttonId: "clearQuoteCompanyButton", cancel: "a click beside the dialog",
-    change: () => page.locator("#companySignatoryEditor").fill("Changed Synthetic Signatory"),
-    probe: signatory,
-    changed: (value) => value === "Changed Synthetic Signatory",
-    cleared: (value) => value !== "Changed Synthetic Signatory",
   });
 
   // Customer: a typed client name; its Reset Draft also clears Quote Basis and Output.
