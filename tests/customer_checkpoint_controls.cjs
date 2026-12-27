@@ -203,7 +203,7 @@ const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "ste
   "quoteDraftHasAiAnalysis", "quoteDraftHasOutputState", "quoteHasDerivedResults", "quoteDependencyChangesForNext",
   "quoteDependencyChangeCopy", "hideQuoteDependencyConfirmModal", "cancelQuoteDependencyChange", "requestQuoteDependencyChangeConfirmation",
   "confirmQuoteDependencyChange", "missingCustomerFields", "customerDetailsBlockReason",
-  "missingQuoteCompanyFields", "missingDetailFields", "startAnalysisBlockReason", "quoteCompanyDetailsBlockReason",
+  "pictureLogoDataUrl", "missingQuoteCompanyFields", "missingDetailFields", "startAnalysisBlockReason", "quoteCompanyDetailsBlockReason",
   "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "currentReinclusionRows", "withoutReincludedSelection", "outputIsOlder", "quoteLineItems", "quoteWorkflowStage", "buildSessionSnapshot", "currentAnalysisFindings", "pendingReinclusionTagged", "pendingReinclusionDraftBasis", "recordSavedExclusions", "currentQuoteSessionDraftState", "currentQuoteSessionPayload", "buildPayload",
   "quoteSessionDraftComparisonKey", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "recoveryAcknowledgement", "draftApartFromPricingReview", "onlyPricingReviewChangedDraft", "quoteSessionDraftIsConfirmed", "saveCurrentQuoteSession",
   "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
@@ -239,7 +239,7 @@ function fresh() {
   elements.quoteDependencyConfirmModal.hidden = true;
   elements.clientName.value = "Synthetic Customer";
   elements.knownDetails.value = "";
-  state.headerLogo = {data_url: "synthetic"};
+  state.headerLogo = {data_url: "data:image/png;base64,iVBORw0KGgo="};
   updateSidePanelNav();
 }
 function selectB() {elements.profileSelect.value = "company::reference-b"; handleProfileSelectionChange();}

@@ -2115,9 +2115,19 @@ const PROFILE_LOGO_TYPES = new Set(["image/png", "image/jpeg"]);
 function profileLogoFileRefusal(file = {}) {
   const type = String(file.type || "").toLowerCase();
   if (!PROFILE_LOGO_TYPES.has(type) || !(Number(file.size) <= PROFILE_LOGO_MAX_BYTES)) {
-    return "Use a PNG or JPEG logo of 2 MB or less.";
+    return PROFILE_LOGO_REFUSAL;
   }
   return "";
+}
+
+const PROFILE_LOGO_REFUSAL = "Use a PNG or JPEG logo of 2 MB or less.";
+
+// A logo's data under the type its first bytes have, or "" when it is neither a PNG nor a JPEG: a renamed file keeps the
+// type of its new name, and the Excel would hold a picture that no program can show.
+function pictureLogoDataUrl(dataUrl = "") {
+  const content = String(dataUrl || "").replace(/^data:[^,]*,/, "");
+  const type = content.startsWith("iVBORw0KGgo") ? "image/png" : content.startsWith("/9j/") ? "image/jpeg" : "";
+  return type ? `data:${type};base64,${content}` : "";
 }
 
 // The analysis takes these types only (the server refuses others, such as GIF, when it starts).
@@ -18253,6 +18263,8 @@ function missingCustomerFields() {
   if (!elements.projectTitle.value.trim()) missing.push("Quotation Title");
   if (!elements.showName.value.trim()) missing.push("Show name");
   if (!elements.quoteDate.value.trim()) missing.push("Quote date");
+  // A year typed as 27 stays the year 27, which no Excel date can be (the server's QUOTE_DATE_YEARS).
+  else if (!/^20\d{2}-/.test(elements.quoteDate.value.trim())) missing.push("Quote date with a year from 2000 to 2099");
   if (!elements.projectNumber.value.trim()) missing.push("Project number");
   // A rate that is needed and not above 0 is refused, never read as 1 (#442).
   if (collectQuoteExchangeRate() === null) missing.push("Exchange rate above 0");
@@ -18264,6 +18276,7 @@ function missingQuoteCompanyFields() {
   const missing = [];
   const hasLines = (value) => splitLines(value).length > 0;
   if (!state.headerLogo?.data_url) missing.push("Header logo");
+  else if (!pictureLogoDataUrl(state.headerLogo.data_url)) missing.push("Header logo in PNG or JPEG");
   if (!hasLines(elements.headerDetails.value)) missing.push("Header details");
   if (!elements.quoteCompanyName.value.trim()) missing.push("Quotation Company");
   if (!elements.acceptanceText.value.trim()) missing.push("Acceptance text");
@@ -26286,10 +26299,17 @@ function wireEvents() {
         event.target.value = "";
         return;
       }
-      const { dataUrl, contentFingerprint } = read;
+      const { contentFingerprint } = read;
+      const dataUrl = pictureLogoDataUrl(read.dataUrl);
+      if (!dataUrl) {
+        renderPresetStatus(PROFILE_LOGO_REFUSAL);
+        showFileRefusal(PROFILE_LOGO_REFUSAL, "UNSUPPORTED_MEDIA");
+        event.target.value = "";
+        return;
+      }
       state.headerLogo = {
         name: file.name,
-        type: file.type,
+        type: dataUrl.slice("data:".length, dataUrl.indexOf(";")),
         size: file.size,
         content_fingerprint: contentFingerprint,
         data_url: dataUrl,

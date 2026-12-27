@@ -204,6 +204,12 @@ try {
     return page.evaluate(() => ({ disabled: elements.sideNextButton.getAttribute("aria-disabled") === "true", reason: elements.sideNextButton.title,
       field: elements.quoteExchangeRate.validationMessage, rate: collectQuoteExchangeRate() }));
   };
+  // A year typed as 27 stays the year 27, which no Excel can hold.
+  const today = await page.locator("#quoteDate").inputValue();
+  await page.locator("#quoteDate").fill("0027-06-06");
+  const year27 = await next();
+  assert(year27.disabled && year27.reason.includes("Quote date with a year from 2000 to 2099"), "Next goes on with the year 27", year27);
+  await page.locator("#quoteDate").fill(today);
   const sameCurrency = await next();
   assert(!sameCurrency.disabled && sameCurrency.rate === 1, "the reference currency does not keep a rate of 1", sameCurrency);
   await page.locator("#quoteCurrency").selectOption("USD");
