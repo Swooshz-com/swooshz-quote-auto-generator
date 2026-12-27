@@ -93,5 +93,54 @@ const cases = {
       }
     }
   },
+
+  // After a Re-Analyse every line is back at Confirm: one that kept a typed price or Included says so too.
+  pill() {
+    const app = page(["normalizeBasisTag", "isCustomPricingBasisLine", "isPendingAiProposalLine", "basisTagLabel", "basisLinePillLabel"], {
+      STANDARD_SERVICE_ROWS: [{ id: "management" }], typedPriceInOtherCurrency: () => null, basisPricingRow: () => null });
+    const row = (variant) => ({ pricing_authority: { variant } });
+    for (const variant of ["manual", "included", "catalog", "none"]) {
+      for (const id of ["counter", "management"]) assert.strictEqual(app.basisLinePillLabel({ id, tag: "Confirm" }, row(variant)), "Confirm", `${id} ${variant}`);
+    }
+    assert.strictEqual(app.basisLinePillLabel({ tag: "Include" }, row("manual")), "Manual price");
+    assert.strictEqual(app.basisLinePillLabel({ tag: "Include" }, row("included")), "Included");
+    assert.strictEqual(app.basisLinePillLabel({ tag: "Custom", custom_pricing: true }, row("none")), "AI Confirm");
+    assert.strictEqual(app.basisLinePillLabel({ tag: "Exclude" }, row("manual")), "Exclude");
+  },
+
+  // Output stands in the order the files print: by section, then by the pricing reference, then as Quote Basis has them.
+  order() {
+    const app = page(["numberOrNull", "orderNumber", "categoryOrderValue", "pricingReferenceOrder", "compareOrderValues", "sortOutputRows", "basisOrderValue"], {
+      state: { outputSortMode: "pricing_reference", outputRows: [] }, currentPricingReference: () => null,
+      canonicalPricingAuthorityText: (value) => String(value || "") });
+    const row = (name, section, line, item) => ({ description: name, section: "S" + section, basis_order: app.basisOrderValue(section, line),
+      category_order: item ? section + 1 : "", item_order: item || "" });
+    const shown = (rows) => plain(app.sortOutputRows(rows)).map((entry) => entry.description);
+    // The item picked on Quote Basis is the list's 1st, its line stood last.
+    assert.deepStrictEqual(shown([row("third", 0, 0, 3), row("fourth", 0, 1, 4), row("picked", 0, 2, 1)]), ["picked", "third", "fourth"]);
+    // Lines on no listed item follow the listed ones of their own section, in their own order, and never leave the section.
+    assert.deepStrictEqual(shown([row("b own", 1, 0), row("a own 2", 0, 3), row("a own 1", 0, 0), row("a listed", 0, 2, 2), row("b listed", 1, 1, 1)]),
+      ["a listed", "a own 1", "a own 2", "b listed", "b own"]);
+  },
+
+  // The panel of an Output a Quote Basis change emptied says why it is empty and what to press, as its buttons do.
+  emptied() {
+    const text = { strong: "No output rows yet", p: "Confirm the quotation basis to review pricing rows before Excel download." };
+    const parts = { strong: { textContent: text.strong }, p: { textContent: text.p } };
+    const pill = {};
+    const state = { basisConfirmed: false, outputRows: [], heldOutput: null };
+    const app = page(["updateOutputHeader", "outputHeaderStatus", "outputWaitsForConfirm"], {
+      state, elements: { outputStatusPill: pill, pricingEmptyState: { querySelector: (selector) => parts[selector] } }, syncQuoteCommercialContextPills: nothing },
+    ["OLDER_OUTPUT_REASON", "NO_OUTPUT_ROWS_TEXT"]);
+    const shown = () => [pill.textContent, parts.strong.textContent, parts.p.textContent];
+    app.updateOutputHeader();
+    assert.deepStrictEqual(shown(), ["Draft", text.strong, text.p]);
+    state.heldOutput = { rows: [], confirmedRows: [], lines: [] };
+    app.updateOutputHeader();
+    assert.deepStrictEqual(shown(), ["Confirm Quote Basis", "Confirm Quote Basis", "Quote Basis changed since this Output was made. On the Quote Basis step, press Confirm Quotation Basis."]);
+    state.heldOutput = null;
+    app.updateOutputHeader();
+    assert.deepStrictEqual(shown(), ["Draft", text.strong, text.p]);
+  },
 };
 cases[process.argv[2]]();

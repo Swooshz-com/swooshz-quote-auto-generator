@@ -13142,7 +13142,7 @@ const QUESTIONS_FIRST_REASON = "On the Quote Basis step, answer all clarificatio
 // Output (outputIsOlder) no row is final before Confirm, whether its reference changed or not.
 function pricesWaitForConfirm() {
   if (state.quoteViewOnly || quoteCommercialReviewRequired()) return false;
-  if (outputIsOlder()) return true;
+  if (outputIsOlder() || outputWaitsForConfirm()) return true;
   const confirmed = new Map((state.originalOutputRows || []).map((row) => [row.source_basis_line_id, row]));
   const chosenAgain = state.quoteCommercialSnapshot?.origin === "explicit_reselection";
   // A typed price that no longer counts is staff's to give again: Confirm brings in none for its row (#209).
@@ -13160,7 +13160,7 @@ function downloadButtonBlockReason(validation, fileReady) {
     if (!pricesWaitForConfirm()) return "Price every row first.";
     // An analysis that only asked left no lines for Confirm to take, also once its questions are answered.
     if ((state.blockingClarificationQuestions || []).length) return QUESTIONS_FIRST_REASON;
-    return outputIsOlder() ? OLDER_OUTPUT_REASON : PRICE_CHANGED_REASON;
+    return outputIsOlder() || outputWaitsForConfirm() ? OLDER_OUTPUT_REASON : PRICE_CHANGED_REASON;
   }
   if (quoteCommercialReviewRequired()) return COMMERCIAL_DETAILS_REASON;
   if (state.isGenerating || state.isPreparingOutput) return "Preparing the quote...";
@@ -14084,13 +14084,13 @@ function sortOutputRows(rows = state.outputRows, mode = "pricing_reference") {
       const aBasisOrder = orderNumber(a.row.basis_order);
       const bBasisOrder = orderNumber(b.row.basis_order);
       if (aBasisOrder !== null || bBasisOrder !== null) {
-        return compareOrderValues([
-          aBasisOrder ?? 999999,
-          ...pricingReferenceOrder(a.row, a.index, appendedOrders),
-        ], [
-          bBasisOrder ?? 999999,
-          ...pricingReferenceOrder(b.row, b.index, appendedOrders),
-        ])
+        // Within a section by the pricing reference, as the files are (server.py `line_item_pricing_reference_order`), so a line
+        // whose item was picked on Quote Basis stands where the quote prints it; then as Quote Basis has them.
+        const basisOrder = (order, row, index) => [
+          order === null ? 999999 : Math.floor(order / 100000), // the section, see basisOrderValue
+          ...pricingReferenceOrder(row, order ?? 999999, appendedOrders), index,
+        ];
+        return compareOrderValues(basisOrder(aBasisOrder, a.row, a.index), basisOrder(bBasisOrder, b.row, b.index))
           || sectionCompare
           || descriptionCompare
           || a.index - b.index;
@@ -14406,6 +14406,11 @@ function retainExcludedBasisPricingRows(rows, { confirmed = false } = {}) {
 // opened again does: they are no longer the quote's lines, which state.lineItems holds (#209).
 function outputIsOlder(draft = state) {
   return !draft.basisConfirmed && Boolean(draft.outputRows?.length) && !draft.originalOutputRows?.length;
+}
+
+// A Quote Basis change that rebuilds the lines (a typed quantity, Re, Add line) takes the rows out of Output until Confirm.
+function outputWaitsForConfirm(draft = state) {
+  return !draft.basisConfirmed && !draft.outputRows?.length && Boolean(draft.heldOutput);
 }
 
 function outputRowsAreTheLines() {
@@ -14733,14 +14738,17 @@ function outputPricingSourceLabel() {
 
 function outputHeaderStatus(rows = state.outputRows) {
   const safeRows = Array.isArray(rows) ? rows : [];
-  if (!safeRows.length) return { label: "Draft", className: "is-empty" };
-  // Rows built before the latest Quote Basis edits are not ready until Quote Basis is confirmed again.
+  if (!safeRows.length && !outputWaitsForConfirm()) return { label: "Draft", className: "is-empty" };
+  // Rows built before the latest Quote Basis edits, or taken out by them, are not ready until Quote Basis is confirmed again.
   if (!state.basisConfirmed) return { label: "Confirm Quote Basis", className: "is-warn" };
   const stats = matchSummaryStats(safeRows);
   return stats.totalPending
     ? { label: "Needs pricing", className: "is-warn" }
     : { label: "Ready", className: "is-ok" };
 }
+
+// The empty Output's own words (index.html), and those of one a Quote Basis change emptied.
+const NO_OUTPUT_ROWS_TEXT = ["No output rows yet", "Confirm the quotation basis to review pricing rows before Excel download."];
 
 function updateOutputHeader(rows = state.outputRows) {
   const headings = elements.pricingMatchesBody?.closest?.("table")?.querySelectorAll("thead th");
@@ -14757,6 +14765,11 @@ function updateOutputHeader(rows = state.outputRows) {
   if (elements.outputStatusPill) {
     elements.outputStatusPill.textContent = status.label;
     elements.outputStatusPill.className = `output-status-pill ${status.className}`;
+  }
+  const [title, text] = outputWaitsForConfirm() ? [status.label, OLDER_OUTPUT_REASON] : NO_OUTPUT_ROWS_TEXT;
+  if (elements.pricingEmptyState) {
+    elements.pricingEmptyState.querySelector("strong").textContent = title;
+    elements.pricingEmptyState.querySelector("p").textContent = text;
   }
   if (elements.outputSourceLabel) {
     elements.outputSourceLabel.textContent = outputPricingSourceLabel();
@@ -15388,12 +15401,12 @@ function hasPricingReferenceDescription(line = {}) {
 
 function basisLinePillLabel(line = {}, pricingRow = basisPricingRow(line)) {
   const tag = normalizeBasisTag(line.tag);
+  if (isPendingAiProposalLine(line)) return "AI Confirm";
+  // An undecided line asks for its decision, also one that kept a typed price or Included: the tick says which it has.
+  if (tag === "Confirm") return basisTagLabel(tag);
   const variant = pricingRow?.pricing_authority?.variant;
   if (tag !== "Exclude" && variant === "manual" && !typedPriceInOtherCurrency(pricingRow)) return "Manual price";
-  // An undecided standard row asks for a decision (owner, 25 Nov 2026); a tick makes it Included.
-  if (tag !== "Exclude" && variant === "included"
-    && (tag !== "Confirm" || !STANDARD_SERVICE_ROWS.some((row) => row.id === line.id))) return "Included";
-  if (isPendingAiProposalLine(line)) return "AI Confirm";
+  if (tag !== "Exclude" && variant === "included") return "Included";
   return basisTagLabel(tag);
 }
 
@@ -25190,6 +25203,10 @@ function setSidePanel(panelName, options = {}) {
     // The tax, currency or rate may have changed on Customer since the totals were last written (#209).
     renderPricingMatches(state.outputRows);
     renderMatchSummary({ pricing_matches: state.outputRows });
+  } else if (nextPanel === "output" && nextPanel !== previousPanel && outputWaitsForConfirm()) {
+    // The rows this change took out were still on the page, with their old quantities and total.
+    renderPricingMatches([]);
+    renderMatchSummary({ pricing_matches: [] });
   }
   elements.sideWorkspace.setAttribute("aria-hidden", "false");
   updateSidePanelNav();

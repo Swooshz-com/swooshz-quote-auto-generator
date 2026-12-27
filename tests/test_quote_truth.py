@@ -24,6 +24,15 @@ class PageSaysWhatHoldsTest(unittest.TestCase):
     def test_a_profile_file_of_blank_parts_is_no_company_profile(self):
         self.run_case("import")
 
+    def test_an_undecided_line_reads_confirm_whatever_price_it_kept(self):
+        self.run_case("pill")
+
+    def test_output_stands_in_the_order_the_files_print(self):
+        self.run_case("order")
+
+    def test_an_output_emptied_by_a_quote_basis_change_says_so(self):
+        self.run_case("emptied")
+
 
 if __name__ == "__main__":
     unittest.main()
