@@ -81,8 +81,23 @@ try {
   await page.getByLabel("Password",{exact:true}).fill("synthetic-browser-admin-password");
   await page.getByRole("button",{name:"Sign in",exact:true}).click();
   await assertAuthLayout("Could not sign in", page.getByRole("link", { name: "Try again", exact: true }));
-  assert.match(await page.locator("#authPageMessage").innerText(), refusedWith(
-    "This sign-in form has expired, usually because it was left open too long. Press Try again to open a new form, then sign in.", "AUTH_REQUIRED"));
+  const formExpired = refusedWith("This sign-in form has expired, usually because it was left open too long, or because another one was opened in this browser. "
+    + "Press Try again to open a new form, then sign in.", "AUTH_REQUIRED");
+  assert.match(await page.locator("#authPageMessage").innerText(), formExpired);
+  // The form is open in two tabs: the older one is refused, and the newest still signs in (#209).
+  const newest = await context.newPage();
+  await page.goto(base + "/login");
+  await newest.goto(base + "/login");
+  for (const [tab, opens] of [[page, "/login"], [newest, "/"]]) {
+    await tab.getByLabel("Email",{exact:true}).fill("alpha-admin" + "@" + "example.test");
+    await tab.getByLabel("Password",{exact:true}).fill("synthetic-browser-admin-password");
+    const answered = tab.waitForResponse(r=>r.url()===base+"/login"&&r.request().method()==="POST");
+    await tab.getByRole("button",{name:"Sign in",exact:true}).click();
+    assert.equal((await answered).status(), opens === "/" ? 302 : 403);
+    await tab.waitForURL(base + opens);
+  }
+  assert.match(await page.locator("#authPageMessage").innerText(), formExpired);
+  await newest.close();
   await page.setViewportSize({ width: 1280, height: 800 });
   await signIn(page,base);
   const session=await (await context.request.get(base+"/api/session")).json();
