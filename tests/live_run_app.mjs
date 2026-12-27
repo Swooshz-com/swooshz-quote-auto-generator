@@ -104,6 +104,18 @@ export class StaffsApp {
   async close() { await this.run.close(); }
 }
 
+// For a steps file: runs a step of the run once for each fault, on a page that has it from the Dashboard on, and returns what
+// the step says of each. faults: { name: a function that changes the app's page }.
+export async function saysOf({ run }, kit, app, faults) {
+  const said = {};
+  for (const [name, plant] of Object.entries(faults)) {
+    app.home = async () => { await Object.getPrototypeOf(app).home.call(app); await app.page.evaluate(plant); };
+    said[name] = await run(kit, app).then(() => "nothing", (error) => error.message.split(":")[0]);
+  }
+  delete app.home;
+  return said;
+}
+
 export const outputOf = (settings) => {
   const logs = path.join(settings.work, "live-run");
   const out = path.join(logs, fs.readdirSync(logs)[0]);

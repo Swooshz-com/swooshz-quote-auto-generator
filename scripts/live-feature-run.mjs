@@ -36,8 +36,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CHECKLIST = path.join(root, "docs", "internal-uat.md");
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const RATE_LIMIT_MS = 61000;
-// The app lets one address save a quote 30 times a minute, and both sign-ins of a run have the same address. A step makes up
-// to 9 saves, so it starts when the run made at most this many in the last minute: else its own haste gets it refused.
+// The app lets one person save a quote 30 times a minute. A step makes up to 9 saves, so it starts when the run, with both
+// its sign-ins, made at most this many in the last minute: else its own haste gets it refused.
 const SAVES_BEFORE_A_STEP = 21;
 const STAFF_LIVE = { email: "SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL", password: "SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD" };
 const STAFF_REHEARSAL = { email: "SQAG_REHEARSAL_STAFF_LOGIN_EMAIL", password: "SQAG_REHEARSAL_STAFF_LOGIN_PASSWORD" };
@@ -202,6 +202,8 @@ class StepRunner {
       const boxes = app.notices.length;
       try {
         const saw = await item.run(kit, app);
+        // Its last save can still be refused. What it saw is then on this page only, so it is no pass.
+        must(!(await app.boxAtTheEnd()), "a box of the app is open at its end", app.notices.at(-1)?.title);
         const seconds = Math.round((Date.now() - started) / 1000);
         const result = checklist.record(item, seat, { result: "PASS", seconds, ...(saw ? { saw } : {}) });
         return live.print(`${result.padEnd(8)} ${item.lines.join(" ")} (${seat}, ${seconds} s)  ${item.name}`);

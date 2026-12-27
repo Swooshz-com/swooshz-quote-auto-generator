@@ -214,7 +214,8 @@ def set_rights(args: argparse.Namespace, env: Mapping[str, str], connect: Callab
     record["guard_checked_at"] = guarded["checked_at"]
     value, checked = guarded_url(env, args.database_url_env, guarded, rehearsal_map)
     record.update(endpoint_id=checked["endpoint_id"], branch_name=checked["branch_name"], neon_api=checked["neon_api"])
-    if str(checked["branch_name"]).startswith("rehearsal-copy-"):
+    # Whatever its exact name: the rehearsal's schema-only branch never says "copy".
+    if "copy" in str(checked["branch_name"]).casefold():
         raise guard.GuardRefusal("a branch with data has live's rights already: set none there")
     with connect(value) as connection:
         database, rights = apply_rights(connection)

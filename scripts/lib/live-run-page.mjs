@@ -112,6 +112,18 @@ export class AppPage extends QuoteFlow {
     this.notices.push({ title, limited: /there were too many requests\./.test(await this.text("#excelGeneratingMessage")) });
   }
 
+  // The end of a step: waits for a save still on its way, then says whether a box such as "Quote not saved" is open, and
+  // writes it down, so that it is this step's and not the next one's. A page outside the app has neither.
+  async boxAtTheEnd() {
+    const { page } = this;
+    if (page.isClosed()) return false;
+    await page.waitForFunction(() => typeof appIsBusy !== "function" || document.querySelector("#excelGeneratingModal.is-ready")
+      || (!appIsBusy() && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise));
+    const before = this.notices.length;
+    await this.noteBox();
+    return this.notices.length > before;
+  }
+
   // After the wait for the request limit, before a step is tried again: the box of a save that the limit refused in the
   // first try is closed and written down on its own. from: how many boxes there were before that try. Any other box stays.
   async closeWaitedOut(from) {
@@ -304,6 +316,11 @@ export class AppPage extends QuoteFlow {
     }, [section, index]);
   }
 
+  // What the page shows of a line's decision, such as Include, Exclude or Confirm.
+  linePill(line) {
+    return this.#control(line, '[data-basis-tag="Exclude"]').evaluate((button) => button.closest("li").querySelector(".basis-line-pill").innerText.trim());
+  }
+
   // The tick or the X on a line; returns how long the page took, in milliseconds.
   async decide(line, yes) {
     const started = Date.now();
@@ -427,6 +444,21 @@ export class AppPage extends QuoteFlow {
     return on;
   }
 
+  // Does this, and returns what it gave and the boxes the app showed meanwhile, each as its title and words. One can be
+  // gone within a moment.
+  async boxesDuring(action) {
+    await this.page.evaluate(() => {
+      const box = document.querySelector("#excelGeneratingModal");
+      const words = (part) => document.querySelector(`#excelGenerating${part}`).textContent.trim();
+      window.liveRunBoxes = [];
+      window.liveRunBoxWatch?.disconnect();
+      window.liveRunBoxWatch = new MutationObserver(() => { if (!box.hidden) window.liveRunBoxes.push(`${words("Title")}|${words("Message")}`); });
+      window.liveRunBoxWatch.observe(box, { attributes: true, childList: true, characterData: true, subtree: true });
+    });
+    const given = await action();
+    return [given, await this.page.evaluate(() => [...new Set(window.liveRunBoxes)])];
+  }
+
   // The box that says the Excel or PDF is ready: its title, its words and its buttons in their order.
   async readyBox() {
     await this.page.locator("#excelGeneratingModal.is-ready").waitFor({ state: "visible" });
@@ -442,9 +474,9 @@ export class AppPage extends QuoteFlow {
     await this.idle();
   }
 
-  // What the Excel holds, whatever its template's layout: every cell's words by column, and every formula's value.
+  // What the Excel holds, whatever its template's layout: every cell on its own, their words by column, and every formula's value.
   async workbook(bytes) {
     const { columns, formulas } = await this.readFile("xlsx", bytes, "xlsx-cells");
-    return { words: Object.values(columns).map((cells) => cells.join(" ")).join("\n"), formulas };
+    return { cells: Object.values(columns).flat(), words: Object.values(columns).map((cells) => cells.join(" ")).join("\n"), formulas };
   }
 }

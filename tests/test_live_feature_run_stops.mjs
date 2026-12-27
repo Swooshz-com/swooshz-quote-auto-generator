@@ -101,8 +101,15 @@ test("no staff sign-in, no paid AI, a save over the request limit, one answered 
   const [, real] = app.quotes.at(-1);
   const steps = path.join(app.work, "bad-steps.mjs");
   const remove = `{ method: "DELETE", headers: { [session.csrf_header]: session.csrf_token } }`;
-  fs.writeFileSync(steps, `let tries = 0;
-  export default ({ step }) => [step("admin", "DB-06", "Its first try is over the request limit, so the page's own save is refused twice and its box opens", async (kit, app) => {
+  const from = (file) => JSON.stringify(new URL(file, import.meta.url).href);
+  fs.writeFileSync(steps, `import { CORE_STEPS } from ${from("../scripts/lib/live-run-steps.mjs")};
+  import { saysOf } from ${from("live_run_app.mjs")};
+  let tries = 0;
+  export default ({ step }) => [step("admin", "CU-03", "A new quote on a page with a fault", (kit, app) => saysOf(CORE_STEPS.find(({ lines }) => lines.includes("CU-07")), kit, app, {
+    "UP-02": () => { const real = renderFiles; renderFiles = () => { real(); document.querySelectorAll("#fileList strong").forEach((name) => { name.textContent = ""; }); }; },
+    "CU-01": () => { selectedPricingReferenceTaxText = () => "GST 0%"; },
+    "CU-07": () => { const real = collectQuoteDetails; collectQuoteDetails = () => ({ ...real(), quote_date: "" }); },
+  })), step("admin", "DB-06", "Its first try is over the request limit, so the page's own save is refused twice and its box opens", async (kit, app) => {
     await app.openQuote(kit.have.draft);
     if ((tries += 1) > 1) return { tries };
     await app.panel("customer");
@@ -113,7 +120,7 @@ test("no staff sign-in, no paid AI, a save over the request limit, one answered 
     await app.page.locator("#showName").fill("TEST show over the limit");
     await app.page.locator("#showName").press("Tab");
     await app.page.locator("#excelGeneratingModal.is-ready").waitFor();
-    throw new Error("the save is refused");
+    return { tries };
   }), step("admin", "DB-10", "Another person saves the quote first, so the page's own save is refused and its box opens", async (kit, app) => {
     await app.openQuote(kit.have.draft);
     await app.panel("customer");
@@ -162,8 +169,12 @@ test("no staff sign-in, no paid AI, a save over the request limit, one answered 
   const printed = [];
   assert.equal(await drive(settings, (line) => printed.push(line), { wait }).finally(front.close), 1);
   const { out, result, row } = outputOf(settings);
-  assert.deepEqual([row("DB-10", "A").steps[0].saw, row("DB-05", "A").result, result.notices], [{ open: "Quote not saved" }, "PASS", ["Quote not saved"]], printed.join("\n"));
-  // The box of the first try before the wait of the request limit is named on its own; the one above is what fails the run.
+  // Each fault of the page fails the line it is a fault of.
+  assert.deepEqual(row("CU-03", "A").steps[0].saw, { "UP-02": "not every file is listed by its name with a remove button", "CU-01": "Reference basis does not show the price list's currency and tax", "CU-07": "the Customer step is not saved on the server" }, printed.join("\n"));
+  // A step that ends with that box open is no pass, whatever it saw.
+  assert.deepEqual([row("DB-10", "A").steps[0].reason, row("DB-05", "A").result, result.notices], ['a box of the app is open at its end: "Quote not saved"', "PASS", ["Quote not saved"]], printed.join("\n"));
+  // The box a first try ends with is that try's, not the next step's: after the wait of the request limit the step is done
+  // again, and its box is named on its own. The one above is what fails the run.
   assert.deepEqual([row("DB-06", "A").steps[0].saw, front.limited(), waits, result.waited_out], [{ tries: 2 }, 2, [61000], ["Quote not saved"]], printed.join("\n"));
   assert.equal(front.lost(), "POST /api/quote-sessions 200", "the app saved the quote, and the run was told 502");
   assert.deepEqual(row("DB-04", "A").steps[0].saw, { answers: [502, 409] });

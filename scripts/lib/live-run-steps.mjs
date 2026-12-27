@@ -19,9 +19,14 @@ export class NotRun extends Error {}
 export const PRICES = [["Flooring", "TEST needle punch carpet", "sqm", 10, 2, "carpet floor"], ["Flooring", "TEST raised platform", "sqm", 20, 2, "platform"],
   ["Structure", "TEST painted back wall panel", "sqm", 30, 2, "wall partition"], ["Furniture", "TEST reception counter", "no", 100, 2, "counter desk"],
   ["Electrical", "TEST LED arm light", "no", 15, 2, "light spotlight"], ["Graphics", "TEST printed graphic panel", "sqm", 25, 2, "graphic print"]];
+const savedUnit = (unit) => (unit === "no" ? "nos" : unit); // The app's own word for it.
 const CSV = ["section,description,unit_hint,internal_cost,markup_multiplier,remarks", ...PRICES.map((row) => row.join(","))].join("\n");
 const CUSTOMER = { "#clientNameEditor": "TEST - live check, please ignore", "#clientAttentionEditor": "Test Team", "#clientTitleEditor": "Test Lead",
   "#clientAddressEditor": "Test address", "#projectTitleEditor": "TEST booth", "#showName": "TEST show" };
+// Where the server keeps each box of the Customer step.
+const SAVED_AS = { "#clientNameEditor": ["client", "name"], "#clientAttentionEditor": ["client", "attention"], "#clientTitleEditor": ["client", "title"],
+  "#clientAddressEditor": ["client", "address"], "#projectTitleEditor": ["project", "title"], "#showName": ["project", "show_name"],
+  "#projectNumberEditor": ["project_number"], "#quoteDate": ["quote_date"] };
 // Words that would be a formula in a sheet, where a quote in another currency has its client, title, terms and notes.
 const FORMULAS = { "#clientNameEditor": "=1+1 TEST - live check, please ignore", "#projectTitleEditor": "+1 TEST booth", "#paymentTermsEditor": "-1 TEST payment terms", "#standardNotesEditor": "@SUM(1) TEST note" };
 const [CARPET, , WALL, COUNTER, LIGHT] = PRICES.map(([, name]) => name);
@@ -99,10 +104,40 @@ const squash = (text) => String(text).replace(/\s+/g, "");
 const amount = (card) => Number(card.replace(/[^0-9.]/g, ""));
 const bothSeats = (make) => ["admin", "staff"].flatMap(make);
 
+const taxWords = ({ label, rate }) => `${label} ${Number((rate * 100).toFixed(2))}%`;
+const readJson = async (app, route) => (await app.page.request.get(app.window.baseUrl + route)).json();
+const priceLists = async (app) => (await readJson(app, "/api/settings/pricing-references")).pricing_references;
+const quoteList = async (app) => (await readJson(app, "/api/quote-sessions")).quote_sessions;
+const cardsOf = (app) => app.page.locator("#dashboardSessionsList [data-quote-session-id]").evaluateAll((cards) => cards.map((card) => card.dataset.quoteSessionId));
+
+// Output's table shows these rows of the quote, each in its place, with its price and amount.
+async function mustBeInTheTable(app, rows) {
+  const { rows: table } = await app.output();
+  const same = (shown, held) => squash(shown).toLowerCase() === squash(String(held ?? "").trim() || "???").toLowerCase();
+  const wrong = (row, [section, description, quantity, price, sum]) => {
+    if (!same(section, row.section) || !same(description, row.description) || parseFloat(quantity) !== row.quantity || !same(quantity.replace(/^\S+/, ""), row.unit)) return true;
+    if (row.mode === "Included") return !price.startsWith("Included") || !sum.startsWith("Included");
+    if (row.shown === null) return !/^(\?\?\?|-)/.test(price);
+    return Math.abs(amount(price) - row.shown) > 0.005 || Math.abs(amount(sum) - Math.round(row.shown * row.quantity * 100) / 100) > 0.011;
+  };
+  const places = rows.flatMap((row, at) => (!table[at] || wrong(row, table[at]) ? [at + 1] : []));
+  must(table.length === rows.length && !places.length, "Output's table does not show the quote's rows", { rows: rows.length, shown: table.length, wrong_at: places });
+}
+
 // Output on the screen, as the Excel or the PDF must have it: every row, and the two totals.
 async function onScreen(app) {
   const { subtotal, total, later } = await app.shownTotals();
-  return { rows: await app.rows(), subtotal: amount(subtotal), total: amount(total), later };
+  const rows = await app.rows();
+  await mustBeInTheTable(app, rows);
+  return { rows, subtotal: amount(subtotal), total: amount(total), later };
+}
+
+// How many rows a file leaves out, by the first letters of their words. Each place in it counts for one row, the longest
+// first: one row's words can be the start of another's.
+function rowsMissing(rows, words, letters = Infinity) {
+  let left = squash(words);
+  const wanted = rows.map((row) => squash(row.description).slice(0, letters)).sort((a, b) => b.length - a.length);
+  return wanted.filter((text) => { const at = left.indexOf(text); if (at >= 0) left = `${left.slice(0, at)}\n${left.slice(at + text.length)}`; return at < 0; }).length;
 }
 
 // The subtotal is the sum of the rows, with nothing for one that is Included or priced later.
@@ -130,26 +165,40 @@ async function startQuote(kit, app, number, priceList) {
   await page.locator("#imageIntake").waitFor({ state: "visible" });
   await page.locator("#imageInput").setInputFiles(files);
   await page.waitForFunction((count) => state.images.length === count, files.length);
-  must((await page.locator("#fileList [data-remove-image]").count()) === files.length, "not every file is listed with a remove button");
-  must(/ added\./.test(await app.text("#imageUploadStatus")), "the page does not say that the files were added");
+  const shown = await page.locator("#fileList .file-item").evaluateAll((items) => items.map((item) => [item.querySelector("strong").innerText.trim(), item.querySelectorAll("button[data-remove-image]").length]));
+  must(JSON.stringify(shown) === JSON.stringify(files.map(({ name }) => [name, 1])), "not every file is listed by its name with a remove button", shown.length);
+  must((await app.text("#imageUploadStatus")) === `${files.length} new reference files added.`, "the page does not say that the files were added");
   await app.next("customer");
-  const { pricing_references: saved } = await (await kit.admin.page.request.get(`${app.window.baseUrl}/api/settings/pricing-references`)).json();
+  const saved = await priceLists(kit.admin);
   const listed = await page.locator("#profileSelect option:not([value=''])").allTextContents();
   must(listed.sort().join("\n") === saved.map(({ label }) => label).sort().join("\n"), "Customer does not list the workspace's price lists", [listed.length, saved.length]);
   const list = priceList ? page.locator("#profileSelect option").filter({ hasText: priceList }) : page.locator("#profileSelect option:not([disabled]):not([value=''])").first();
   const value = await list.getAttribute("value");
   await page.locator("#profileSelect").selectOption(value);
   must((await app.text("#selectedPricingReferenceSummary")) === "Selected. Continue to apply this pricing reference.", "the page does not say that the price list is selected");
-  must((await app.text("[data-reference-basis-currency]")) === "SGD" && /\S/.test(await app.text("[data-reference-basis-tax]")), "Reference basis does not show the price list's currency and tax");
+  const { pricingReferenceId, source } = await page.evaluate((option) => pricingReferenceSelectionFromValue(option), value);
+  const picked = saved.find((reference) => reference.id === pricingReferenceId && reference.source === source);
+  must(picked, "the picked price list is not one of the server's");
+  const basis = [picked.currency, taxWords(picked.tax)];
+  const mustShowBasis = async () => {
+    const shown = [await app.text("[data-reference-basis-currency]"), await app.text("[data-reference-basis-tax]")];
+    must(shown.join() === basis.join(), "Reference basis does not show the price list's currency and tax", shown);
+  };
+  await mustShowBasis();
   const typed = { ...CUSTOMER, "#projectNumberEditor": number, "#quoteDate": new Date().toISOString().slice(0, 10) };
   await app.fill(typed);
   await app.next("quote_company");
-  must(await page.evaluate((picked) => pricingReferenceSelectValue(currentPricingReference()) === picked, value), "the quote does not use the picked price list");
   const id = await app.quoteId();
-  const draft = JSON.stringify((await app.server(id)).draft_state);
-  const unsaved = Object.entries(typed).filter(([, value]) => !draft.includes(value)).map(([box]) => box);
+  const { pricing_reference: used, draft_state: { quoteDetails: details } } = await app.server(id);
+  must(used.id === picked.id && used.source === picked.source, "the quote does not use the picked price list");
+  const unsaved = Object.entries(typed).filter(([box, words]) => SAVED_AS[box].reduce((part, key) => part?.[key], details) !== words).map(([box]) => box);
   must(!unsaved.length, "the Customer step is not saved on the server", unsaved);
-  return id;
+  must(details.currency === picked.currency && taxWords(details.tax) === taxWords(picked.tax), "the quote is not saved with the price list's currency and tax", [details.currency, details.tax]);
+  // The page writes Reference basis anew once the price list is the quote's.
+  await app.panel("customer");
+  await mustShowBasis();
+  await app.panel("quote_company");
+  return { quote: id, own_price_list: Boolean(priceList), files: files.length, basis, boxes_saved: Object.keys(typed).length };
 }
 
 // Signed out, before each sign-in.
@@ -220,14 +269,16 @@ const onQuoteCompany = (seat) => [
     await app.fill({ "#companySignatoryEditor": "TEST other signatory" });
     await app.saveProfileAs(name);
     must((await app.text("#profileOverwriteTitle")) === `Overwrite "${name}"?`, "the same name does not ask to overwrite");
+    // Who signs, in each profile of this name that the server has.
+    const signs = async () => (await readJson(app, "/api/settings/profiles")).company_profiles.filter(({ label }) => label === name).map(({ defaults }) => defaults.signature.company_signatory).join();
     await page.locator("#cancelProfileOverwriteButton").click();
     await page.locator("#profileOverwriteModal").waitFor({ state: "hidden" });
+    must((await signs()) === COMPANY["#companySignatoryEditor"], "Cancel did not leave the profile as it was");
     await page.locator("#confirmProfileNameButton").click();
     await page.locator("#confirmProfileOverwriteButton").click();
     await app.profileSaved();
     must((await app.profileOption(name).count()) === 1, "the profile is not listed once");
-    const { company_profiles: saved } = await (await page.request.get(`${app.window.baseUrl}/api/settings/profiles`)).json();
-    must(JSON.stringify(saved.filter(({ label }) => label === name)).includes("TEST other signatory"), "Overwrite did not replace the profile");
+    must((await signs()) === "TEST other signatory", "Overwrite did not replace the profile");
     kit.have.profile = name;
     return { listed: 1, no_name: "refused", same_name: "asked, Cancel, then replaced" };
   }),
@@ -251,7 +302,7 @@ const onQuoteCompany = (seat) => [
     must((await app.profileOption(`${name} import`).count()) === 0, "the deleted profile is still listed");
     must((await app.profileOption(name).count()) === 1, "another profile went with it");
     return { exported_bytes: exported.buffer.length, wrong_file: "refused" };
-  }, { skips: "the same name on import, a profile template, the keyboard, the words of the question and after Delete, the quote's fields after Delete" }),
+  }, { skips: "the same name on import, a profile template, the keyboard, the words of the question and after Delete, the quote's fields after Delete, what the imported profile holds" }),
 ];
 
 const onQuantities = (seat) => [
@@ -261,10 +312,10 @@ const onQuantities = (seat) => [
     if (!line) throw new NotRun("the analysis gave no line with a quantity to change");
     const typed = [["7", "Enter", 7], ["8", "Escape", 7], ["9", null, 9]];
     for (const [value, key, kept] of typed) {
-      must(Number(await app.quantity(line, value, key)) === kept, `the quantity is wrong after ${key ?? "clicking away"}`);
+      must(Number(await app.quantity(line, value, key)) === kept && parseFloat(await app.quantityLabel(line)) === kept, `the quantity is wrong after ${key ?? "clicking away"}`);
     }
     await app.openQuote(id);
-    must(Number((await app.lineNow(line)).quantity) === 9, "the quantity is not there after reopening");
+    must(Number((await app.lineNow(line)).quantity) === 9 && parseFloat(await app.quantityLabel(line)) === 9, "the quantity is not there after reopening");
     return { kept: [7, 9], given_up: 8 };
   }),
 ];
@@ -281,7 +332,9 @@ const onListPrices = (seat) => [
     const cells = await app.page.locator('#pricingMatchesBody td[data-output-label^="Reference price"] .output-cell-text').allInnerTexts();
     const shown = (await app.rows()).map((row, at) => [PRICES.find(([, name]) => name === row.listed), cells[at]]).filter(([, cell]) => cell !== "Unavailable");
     must(shown.every(([price, cell]) => price && Math.abs(amount(cell) - price[3] * price[4]) < 0.005), "a reference price is not the price list's", shown.map(([price, cell]) => [price?.[1], cell]));
-    must(shown.length || !kit.have.rate, "no row shows a reference price");
+    // A row in the list's own words, section and unit always has one.
+    const own = (await app.rows()).filter((row, at) => PRICES.some(([section, name, unit]) => [section, name, savedUnit(unit)].join() === [row.section, row.description, row.unit].join()) && cells[at] === "Unavailable");
+    must(!own.length && (shown.length || !kit.have.rate), "a row of the price list shows no reference price", own.length);
     return { rows_from_the_list: priced.length, reference_prices: shown.length, rate: kit.have.rate ?? 1 };
   }),
 ];
@@ -389,20 +442,21 @@ const onFiles = (seat, which, texts = []) => [
     if ((await app.quoteId()) !== id) await app.openQuote(id);
     const typed = await app.priceEveryRow();
     const started = Date.now();
-    const bytes = await app.excel();
+    const [bytes, boxes] = await app.boxesDuring(() => app.excel());
     const seconds = Math.round((Date.now() - started) / 1000);
+    must(boxes.includes("Regenerating Excel|Building the workbook from the current reviewed rows."), "the box of the Excel has other words", boxes);
     await page.locator("#excelGeneratingModal").waitFor({ state: "hidden" });
     await app.idle();
-    const { words, formulas } = await app.workbook(bytes);
+    const { cells, words, formulas } = await app.workbook(bytes);
     const { rows, subtotal, total, later } = await onScreen(app);
-    const missing = rows.filter((row) => !squash(words).includes(squash(row.description)));
-    must(!missing.length, "a row is missing from the Excel", { rows: rows.length, missing: missing.length });
+    const missing = rowsMissing(rows, words);
+    must(!missing, "a row is missing from the Excel", { rows: rows.length, missing });
     const values = formulas.map(({ value }) => Number(value));
     must([subtotal, total].every((shown) => values.some((value) => Math.abs(value - shown) < 0.006)), "the Excel's totals are not formulas that give the app's totals", { app: [subtotal, total], excel: values });
     // Its formulas are sums of cells and a rate times a cell: no typed words among them.
     must(formulas.every(({ formula }) => /^=?(SUM\([A-Z\d:,]+\)|ROUND\([A-Z]+\d+\*[\d.]+,2\))$/.test(squash(formula))), "typed words became a formula", formulas.length);
     if (kit.have.tagged && kit.have.label) {
-      must(squash(words).includes(kit.have.label), "the Excel does not use the price list's template");
+      must(cells.includes(kit.have.label), "the Excel does not use the price list's template");
       kit.have.labelled = true;
     }
     mustBeForCustomers(words, "Excel", texts);
@@ -415,10 +469,13 @@ const onFiles = (seat, which, texts = []) => [
     kit.need("excel", "the run's quote with its Excel");
     const { page } = app;
     const started = Date.now();
-    await page.locator("#sideViewPdfButton").click();
-    // The box "Generating PDF" is open from the press until the app has its PDF or gives up, as it does over the request limit.
-    await page.waitForFunction(() => { const box = document.querySelector("#excelGeneratingModal"); return box.classList.contains("is-ready") || (box.hidden && !appIsBusy()); }, null, { timeout: SAVE_MS });
+    const [, boxes] = await app.boxesDuring(async () => {
+      await page.locator("#sideViewPdfButton").click();
+      // The box "Generating PDF" is open from the press until the app has its PDF or gives up, as it does over the request limit.
+      await page.waitForFunction(() => { const box = document.querySelector("#excelGeneratingModal"); return box.classList.contains("is-ready") || (box.hidden && !appIsBusy()); }, null, { timeout: SAVE_MS });
+    });
     must(await page.locator("#excelGeneratingModal.is-ready").isVisible(), "the app made no PDF");
+    must(boxes.includes("Generating PDF|Building the workbook first, then preparing its PDF export."), "the box before the PDF has other words", boxes);
     must((await app.readyBox()) === "PDF ready|Your PDF is ready. Click Open PDF to view it in a new tab.|Close,Open PDF", "the box of the PDF has other words");
     const opened = app.window.context.waitForEvent("page");
     await page.locator("#excelGeneratingActionButton").click();
@@ -434,15 +491,18 @@ const onFiles = (seat, which, texts = []) => [
     must(!odd.length, "the PDF uses other fonts", odd);
     const seconds = Math.round((Date.now() - started) / 1000);
     const words = (await app.readFile("pdf", bytes)).lines.join(" ");
-    const printed = squash(words);
+    // Without the words that look like formulas: one of them holds the template's label too.
+    const printed = texts.reduce((left, text) => left.replaceAll(squash(text), "|"), squash(words));
     const { rows, subtotal, total } = await onScreen(app);
-    const missing = rows.filter((row) => !printed.includes(squash(row.description).slice(0, 18)));
-    must(!missing.length, "a row is missing from the PDF", { rows: rows.length, missing: missing.length });
-    must([subtotal, total].every((shown) => printed.includes(shown.toLocaleString("en-US", { minimumFractionDigits: 2 }))), "the PDF does not show the app's totals");
+    const missing = rowsMissing(rows, words, 18);
+    must(!missing, "a row is missing from the PDF", { rows: rows.length, missing });
+    // Whole amounts only: 234.50 is not in 1,234.50.
+    const amounts = words.match(/\d[\d,]*\.\d{2}(?!\d)/g) ?? [];
+    must([subtotal, total].every((shown) => amounts.includes(shown.toLocaleString("en-US", { minimumFractionDigits: 2 }))), "the PDF does not show the app's totals");
     if (kit.have.tagged && kit.have.label) must(printed.includes(kit.have.label), "the PDF does not use the price list's template");
     mustBeForCustomers(words, "PDF", texts);
     return { pages, bytes: bytes.length, seconds, rows: rows.length };
-  }, { skips: { ...(texts.length ? { "RU-04": "a line's text through Re" } : {}), "XP-06": "a blank page, the signature's place" } }),
+  }, { skips: { ...(texts.length ? { "RU-04": "a line's text through Re" } : {}), "XP-06": "a row's words after the first 18 letters, its quantity and price, a blank page, the signature's place" } }),
 ];
 
 const onFinishedQuote = (seat) => [
@@ -466,7 +526,7 @@ const onFinishedQuote = (seat) => [
       await other.openQuote(id);
       const there = await onScreen(other);
       mustBeSameRows(before.rows, there.rows, "another browser shows other rows");
-      must(there.total === before.total, "another browser shows another total");
+      must(there.subtotal === before.subtotal && there.total === before.total, "another browser shows other totals");
       must((await other.step()) === step, "another browser opens the quote at another step", await other.step());
     } finally {
       await other.window.close();
@@ -563,7 +623,9 @@ const onMadeUpBasis = (seat, meanwhile = []) => [
     await app.tickAll();
     const wanted = [["test-sized-note", 2], ["test-no-size", 1], [SERVICE, 1], ["standard-waste-disposal", 1]];
     for (const { id: line, quantity } of MADE_UP) if (quantity) wanted.push([line, Number((await app.lineNow(await app.lineOf(line))).quantity)]);
-    const rows = await app.confirmBasis();
+    const [rows, boxes] = await app.boxesDuring(() => app.confirmBasis());
+    must(boxes.some((box) => box.startsWith("Preparing Output|")), "the box Preparing Output did not show", boxes);
+    await mustBeInTheTable(app, rows);
     must(rows.length === wanted.length && wanted.every(([line, quantity]) => rows.some((row) => row.id === line && row.quantity === quantity && row.unit)), "Output does not have the lines that were confirmed", rows.map((row) => [row.id, row.quantity]));
     must(["test-sized-note", "test-no-size"].every((line) => rows.find((row) => row.id === line).unit === "nos"), "a size without a unit of the list is not in nos");
     kit.have.output ??= id;
@@ -600,9 +662,11 @@ const onMadeUpBasis = (seat, meanwhile = []) => [
       const { on, says } = await page.locator(button).evaluate((item) => ({ on: !item.disabled && item.getAttribute("aria-disabled") !== "true", says: item.title }));
       must(!on && says === "Price every row first.", "a row with no price does not hold the files", { button, on, says });
     }
-    const message = await app.text("#pricingReviewMessages");
-    must(message.includes(`Row ${(await app.rows()).findIndex((row) => row.id === "test-wall") + 1}:`), "the review messages do not name the row with no price");
+    // Each row with no price by its number, and no other.
+    const unpriced = (await app.rows()).flatMap((row, at) => (row.shown === null ? [`Row ${at + 1}: Unit price is required.`] : []));
+    must((await app.text("#pricingReviewMessages")) === unpriced.join(" "), "the review messages do not name the rows with no price", unpriced.length);
     await app.typeCell("test-wall", "unit_price_override", "41.5");
+    await onScreen(app);
     return { list_price: listed, refused: ["abc", "-5"], files: "Price every row first." };
   }),
   step(seat, "DB-11", "Typed prices in USD on an SGD list, one of them on a standard service row, stay in a copy and through another Confirm", async (kit, app) => {
@@ -644,7 +708,12 @@ export const CORE_STEPS = [
     await app.settings("import");
     await page.locator("#pricingReferenceFile").setInputFiles({ name: "test-prices.csv", mimeType: "text/csv", buffer: Buffer.from(CSV) });
     await page.getByRole("button", { name: `Review ${PRICES.length} Rows` }).first().click({ timeout: SAVE_MS });
-    must((await page.locator("#pricingReferenceTableBody tr").count()) === PRICES.length, "the import does not show the file's rows");
+    const shown = await page.locator("#pricingReferenceTableBody tr").evaluateAll((rows) => rows.map((row) => ["section", "description", "unit_hint", "internal_cost", "markup_multiplier", "remarks"].map((field) => {
+      const { value } = row.querySelector(`[data-preview-field="${field}"]`);
+      return /^[\d.]+$/.test(value) ? Number(value) : value;
+    }).join("|")));
+    const wrong = PRICES.flatMap(([section, name, unit, ...rest], at) => (shown[at] === [section, name, savedUnit(unit), ...rest].join("|") ? [] : [shown[at]]));
+    must(shown.length === PRICES.length && !wrong.length, "the import does not show the file's rows", { rows: shown.length, wrong });
     await page.locator("#pricingReferenceTableCloseButton").click();
     const save = page.locator("#pricingReferenceSaveButton");
     await page.locator("#pricingReferenceName").fill("");
@@ -655,8 +724,10 @@ export const CORE_STEPS = [
     await save.click();
     await page.waitForFunction(() => /Saved successfully/i.test(document.querySelector("#pricingReferenceModal").innerText) && !state.pricingReferenceSaveBusy, null, { timeout: SAVE_MS });
     kit.have.priceList = name;
+    const saved = (await priceLists(app)).filter(({ label }) => label === name).map(({ item_count: rows, currency, tax }) => [rows, currency, taxWords(tax)].join());
+    must(saved.join("; ") === `${PRICES.length},SGD,GST 9%`, "the price list is not saved as it was filled in", saved);
     await app.closeSettings();
-    return { rows: PRICES.length };
+    return { rows: PRICES.length, saved: saved[0] };
   }, { usd: AI_DRAFT_RESERVE_USD + AI_PRICING_ENRICHMENT_USD, skips: { "PR-03": "an .xlsx and a .md file, a file with rows to fix", "PR-04": "a custom currency, the same name again, why Save Reference is off" } }),
   step("admin", "QT-02", "Copy the Standard template; a name is needed", async (kit, app) => {
     const { page } = app;
@@ -667,7 +738,7 @@ export const CORE_STEPS = [
     await page.locator("#qtEditorView").waitFor({ state: "visible" });
     await page.locator("#qtNameInput").fill("");
     await page.locator("#qtSaveButton").click();
-    must(/name/i.test(await app.text("#qtNameError")), "a template with no name is not refused");
+    must((await app.text("#qtNameError")) === "Give the template a name.", "a template with no name is not refused");
     await page.locator("#qtNameInput").fill(name);
     await page.locator("#qtSaveButton").click();
     await app.templateRow(name).waitFor();
@@ -700,19 +771,21 @@ export const CORE_STEPS = [
     await app.settings("manage");
     await app.pickPriceList(list);
     await page.locator("#pricingReferenceTemplateSelect:enabled").selectOption({ label: template });
-    await page.waitForFunction((name) => document.querySelector("#pricingReferenceModal").innerText.includes(`now use ${name}`), template);
+    await page.waitForFunction((says) => document.querySelector("#pricingReferenceModal").innerText.includes(says), `Quotes priced with "${list}" now use ${template}.`);
     kit.have.tagged = true;
     await app.closeSettings();
     return { says: "now use the run's template" };
   }, { skips: "the keyboard, a built-in price list, the names in the list, the box once the template is deleted" }),
   step("admin", "UP-02 CU-01 CU-07", "A new quote: four kinds of file, a price list, the Customer step saved", async (kit, app) => {
-    kit.have.draft = await startQuote(kit, app, `T-${kit.tag}`, kit.have.priceList);
-    return { quote: kit.have.draft, own_price_list: Boolean(kit.have.priceList) };
+    const seen = await startQuote(kit, app, `T-${kit.tag}`, kit.have.priceList);
+    kit.have.draft = seen.quote;
+    return seen;
   }),
   ...onQuoteCompany("admin"),
   step("staff", "UP-02 CU-01 CU-07", "Staff: a new quote with four kinds of file, the Customer step saved", async (kit, app) => {
-    kit.have.draft = await startQuote(kit, app, `T-${kit.tag}-S`, kit.have.priceList);
-    return { quote: kit.have.draft, own_price_list: Boolean(kit.have.priceList) };
+    const seen = await startQuote(kit, app, `T-${kit.tag}-S`, kit.have.priceList);
+    kit.have.draft = seen.quote;
+    return seen;
   }),
   step("staff", "QC-04", "Staff: a profile of their own, which an admin does not see, and a shared one they cannot delete", async (kit, app) => {
     const { page } = app;
@@ -774,13 +847,15 @@ export const CORE_STEPS = [
     const mustBeTicked = async (line, message) => {
       const now = decisionOf(await app.lineNow(line));
       must(["Include", "Custom"].includes(now.tag) && !now.undecided, message, now);
+      const pill = await app.linePill(line);
+      must(!/^(Confirm|AI Confirm|Exclude)$/.test(pill), "the page does not show the tick", pill);
     };
     const first = (await app.findLine("undecided")) ?? (await app.findLine("ticked"));
     const ms = [await app.decide(first, true)];
     await mustBeTicked(first, "the tick did not take");
     const other = (await app.findLine("undecided")) ?? first;
     ms.push(await app.decide(other, false));
-    must((await app.lineNow(other)).tag === "Exclude", "the X did not take");
+    must((await app.lineNow(other)).tag === "Exclude" && (await app.linePill(other)) === "Exclude", "the X did not take");
     ms.push(await app.decide(other, true));
     await mustBeTicked(other, "the tick did not come back");
     await app.idle();
@@ -821,7 +896,7 @@ export const CORE_STEPS = [
     must(seen.undecided > 0 && !kept, "a line kept its old decision", { ...seen, ...(kept ? { line: decisionOf(await app.lineNow(kept)) } : {}) });
     await app.confirmRefused();
     return seen;
-  }, { usd: AI_DRAFT_RESERVE_USD, skips: { "AN-05": "an analysis that fails, whether a line is doubled" } }),
+  }, { usd: AI_DRAFT_RESERVE_USD, skips: { "AN-05": "an analysis that fails, whether a line is doubled, a line with an X before" } }),
   step("admin", "AN-05", "After that Re-Analyse, Confirm keeps the price typed on a standard service row", async (kit, app) => {
     const before = kit.need("service", "a price typed on a service row before the Re-Analyse");
     await app.panel("basis");
@@ -834,13 +909,21 @@ export const CORE_STEPS = [
   ...onMadeUpBasis("admin"),
   ...onFiles("admin", "typed", Object.values(FORMULAS)),
   ...onMadeUpBasis("staff", [step("admin", "DB-02 DB-15", "Staff's quote at Quote Basis, for the admin: who made it, view only, and Next says why not", async (kit, app) => {
+    const theirs = kit.as("staff").need("typed", "the run's staff quote");
+    const { staff } = kit.seats;
+    const ids = async (seat) => (await quoteList(seat)).map((quote) => quote.session_id);
+    // Every quote the server has, the staff sign-in's own among them. A person may add or delete one while this looks.
+    const before = await ids(app);
     await app.home();
     // What this page still had to save of the admin's own quote is not a save of the one it opens now.
     await app.idle();
     const saves = kit.sent("POST /api/quote-sessions");
-    await app.card(kit.as("staff").need("typed", "the run's staff quote")).click();
-    must(/Created by \S/.test(await app.text("#dashboardSelectedSessionPanel")), "the Dashboard does not say who made the quote");
-    must((await app.card(kit.need("typed", "the admin's second quote")).count()) === 1, "an admin does not see their own quote");
+    const [cards, now] = [await cardsOf(app), await ids(app)];
+    must((await ids(staff)).every((id) => now.includes(id)), "the server does not list every quote of the staff sign-in for an admin");
+    must(before.every((id) => cards.includes(id) || !now.includes(id)) && cards.every((id) => before.includes(id) || now.includes(id)), "an admin's Dashboard does not list every quote", { listed: cards.length, on_the_server: now.length });
+    await app.card(theirs).click();
+    const notes = (await app.page.locator("#dashboardSelectedSessionPanel p").allInnerTexts()).map((words) => words.trim().toLowerCase());
+    must(notes.includes(`created by ${staff.window.seat.email}`.toLowerCase()), "the Dashboard does not say who made the quote");
     await openViewOnly(app);
     must((await app.text("body")).includes("View only: this quote was made by another staff member. You can read every step and download its files, but not change it."), "the quote does not say that it is view only");
     const on = await app.controlsOn(["images", "customer", "quote_company", "basis"]);
@@ -849,12 +932,15 @@ export const CORE_STEPS = [
     const said = [];
     for (let press = 0; press < 2; press += 1) {
       await app.page.locator("#sideNextButton").click({ force: true });
-      await app.page.locator("#stepMessagePopup:not([hidden])").waitFor();
-      said.push((await app.text("#stepMessagePopupMessages")).trim());
+      await app.page.locator("#stepMessagePopup.is-error:not([hidden])").waitFor();
+      said.push(await app.text("#stepMessagePopupMessages"));
+      // Closed, so that the next press has to show it again.
+      await app.page.locator("#stepMessagePopupClose").click();
+      await app.page.locator("#stepMessagePopup").waitFor({ state: "hidden" });
     }
-    must(said.every((words) => words.includes("This quote has no Output yet.") && words.includes("STATE_CONFLICT")), "Next does not say why it stops", said);
+    must(said.every((words) => words === "This step is blocked. This quote has no Output yet. Code: STATE_CONFLICT."), "Next does not say why it stops", said);
     must(kit.sent("POST /api/quote-sessions") === saves, "looking at the quote saved it");
-    return { note: "View only", controls_on: on, said: said[0], saves: 0 };
+    return { quotes_listed: cards.length, made_by: "the staff sign-in", note: "View only", controls_on: on, said: said[0], saves: 0 };
   }), ...onQuantities("staff")]),
   ...onOutput("staff"),
   ...onFiles("staff", "typed", Object.values(FORMULAS)),
@@ -892,10 +978,9 @@ export const CORE_STEPS = [
     must((await app.card(kit.need("typed", "the staff sign-in's own quote")).count()) === 1, "staff do not see their own quote");
     must((await app.card(id).count()) === 0, "staff see the admin's quote");
     // Who made each quote is told to an admin only.
-    const { quote_sessions: all } = await (await kit.admin.page.request.get(`${app.window.baseUrl}/api/quote-sessions`)).json();
-    const maker = new Map(all.map((quote) => [quote.session_id, quote.created_by]));
-    const listed = await app.page.locator("#dashboardSessionsList [data-quote-session-id]").evaluateAll((cards) => cards.map((card) => card.dataset.quoteSessionId));
-    must(listed.every((quote) => maker.get(quote) === maker.get(kit.have.typed)), "staff see a quote that another person made");
+    const maker = new Map((await quoteList(kit.admin)).map((quote) => [quote.session_id, quote.created_by]));
+    const listed = await cardsOf(app);
+    must(maker.get(kit.have.typed) && listed.every((quote) => maker.get(quote) === maker.get(kit.have.typed)), "staff see a quote that another person made");
     const { url } = (await kit.admin.server(id)).exports.xlsx;
     const answers = [];
     for (const address of [`/api/quote-sessions/${id}`, url]) answers.push((await app.page.request.get(new URL(address, app.window.baseUrl).href)).status());

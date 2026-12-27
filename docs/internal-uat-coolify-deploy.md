@@ -309,7 +309,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      Remove-Item Env:SQAG_REHEARSAL_OWNER_DATABASE_URL
      ```
 
-     A branch with data (step 8) brings these rights with it: the script refuses it.
+     A branch with data (step 8) brings these rights with it: the script
+     refuses every branch with "copy" in its name.
    - Before the role password reset, check that the migrator URL you hold is
      the guarded branch's, with the guard only (`--step check`). Then reset
      the roles' passwords on the branch the result names: its `branch_id`,
@@ -656,10 +657,23 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      answer may be later. A click on a line already in that state is
      recorded in `clicks_with_nothing_to_change`; one that changes nothing
      although a line was not in that state fails. A failure that names the
-     number of writes, renders, rows or bytes is real on any computer. "sent a
-     quote save after the 1500 ms click window" on its own can be a busy
-     computer: run Pass A once more with nothing else running, and hold if it
-     comes back. Both quotes are probed even
+     number of writes, renders, rows or bytes is real on any computer, but for
+     these two, which a healthy release can give:
+     - **A busy computer.** The five clicks of a `burst` came too far apart, so
+       the page saved twice in place of once. That one burst then gives these
+       four messages together, and no other: "wrote the quote to browser
+       storage more than once per click that changed it", "serialised too much
+       data", "saved the quote more than once" and "sent a quote save after
+       the 1500 ms click window". The last one can also come on its own. Run
+       Pass A once more with nothing else running, and hold if it comes back.
+     - **A redrawn list.** "rebuilt unchanged basis rows" with `kept_rows` 0,
+       and no other message, on a quote with duplicate lines: the click made
+       the note about them ("Possible duplicate: ...") come or go, and the
+       page then draws the whole list again. This is no fault and holds
+       nothing: write down the quote's id and count that check as passed. On a
+       quote without duplicate lines it is real.
+
+     Both quotes are probed even
      when the first fails, and a failed step keeps all its facts in its
      `detail` (sizes, budgets, lock, samples, every failure in `failures`);
      its `error` is cut. Pass A passes only if all three

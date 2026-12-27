@@ -378,9 +378,10 @@ class RightsTests(Base):
         for label, value, branch, reason in (
             ("live's own branch", url(PRODUCTION_ENDPOINT), "rehearsal-0000001", "recorded production endpoint"),
             ("another branch", url(OTHER_ENDPOINT), "rehearsal-0000001", "not on the guarded branch"),
-            ("the copy with data", url(COPY_ENDPOINT), "rehearsal-copy-0000001", "has live's rights already"),
+            *(("a copy with data", url(COPY_ENDPOINT), name, "has live's rights already") for name in (
+                "rehearsal-copy-0000001", "rehearsal-copy", "rehearsal-Copy-abc", "rehearsal-copyabc", "rehearsal-abc-COPY")),
         ):
-            with self.subTest(label):
+            with self.subTest(label, branch=branch):
                 code, opened, record, _ = self.set_rights(value, dburl.LIVE_RIGHTS, branch)
                 self.assertEqual((code, opened, record["status"]), (2, [], "refused"))
                 self.assertIn(reason, record["reason"])
