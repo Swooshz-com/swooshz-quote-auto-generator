@@ -12762,7 +12762,8 @@ function buildPayload(options = {}) {
     quote_basis_sections: persistedBasis.quote_basis_sections,
     line_items: includeDraftContext ? quoteLineItems() : [],
     ...(isPlainObject(state.originalAnalysisSnapshot?.pricing_analysis_seal) ? { pricing_analysis_seal: state.originalAnalysisSnapshot.pricing_analysis_seal } : {}),
-    analysis_findings: currentAnalysisFindings(),
+    // What staff priced is not for the AI.
+    analysis_findings: currentAnalysisFindings().filter((finding) => finding.id !== TYPED_PRICES_FINDING),
     blocking_clarification_questions: state.blockingClarificationQuestions,
     view_pdf: options.viewPdf === true,
     quote_text: {
@@ -16348,7 +16349,9 @@ function applyKnownDetailsSize(proposal) {
   state.quoteBasis = { ...state.quoteBasis, ...quoteBasisFromSections(sections) };
   applyStandardServiceRows(standardDecisions, new Map([...linesBefore].map(([id, line]) => [id, linesAfter.get(id) || line])));
   state.boothDimensions = normalizeBoothDimensions(applied.project);
-  state.analysisFindings = knownDetailsPassedItemFindings(applied.analysis_findings || [], linesBefore, sections, proposal.passed_items);
+  // A size changes no price staff gave, so what the analysis said about those stays.
+  state.analysisFindings = [...knownDetailsPassedItemFindings(applied.analysis_findings || [], linesBefore, sections, proposal.passed_items),
+    ...typedPriceFindings(state.analysisFindings)];
   captureOriginalAnalysisSnapshot({
     ...applied, source: snapshot?.source, analysis_mode: snapshot?.analysis_mode, warnings: snapshot?.warnings,
   }, appliedRows);
@@ -18297,16 +18300,91 @@ function applyDraftLineItems(lineItems = []) {
   state.outputErrors = [];
 }
 
+// The price staff gave a row counts for the row as it read then, and an analysis writes every row anew. The server gives a
+// price back only where the rows it was sent read as the new ones; here one goes back where staff had changed the row's own
+// words or section, or Reset Draft had set Output aside (#445 row 50): the line reads as in the last analysis (analysed),
+// with the same item and, for a typed price, the same unit. before: the quote's rows with staff's prices, the latest first.
+function withTypedPricesAfterAnalysis(rows, before, analysed) {
+  const [givenOf, analysedOf] = [firstRowOfEachLine(before), copiedSourceRows(analysed)];
+  const words = ({ section, description, unit }) => JSON.stringify([section, description, unit]);
+  return rows.map((row) => {
+    const [given, was] = [givenOf.get(HeldOutput.idOf(row)), analysedOf(row)];
+    if (!staffPriceOf(given) || staffPriceOf(row) || !was) return row;
+    const [now, own, then] = [row, given, was].map(pricingAuthorityContext);
+    if (words(now) !== words(then) || now.pricing_keyword !== own.pricing_keyword) return row;
+    const authority = typedPriceAuthority(heldPriceAuthority(given), row, { unitChanged: own.unit !== now.unit });
+    if (!authority) return row;
+    const { deferred_pricing, unmatched_pricing_offer, ...rest } = row;
+    return normalizeLineItem({ ...rest, status: authority.variant === "manual" ? "manual-price" : "", pricing_authority: authority });
+  });
+}
+
+function firstRowOfEachLine(rows) {
+  const byLine = new Map();
+  rows.forEach((row) => { if (!byLine.has(HeldOutput.idOf(row))) byLine.set(HeldOutput.idOf(row), row); });
+  return byLine;
+}
+
+// The price staff gave this row, "" for none: typed, in any currency, or Included.
+function staffPriceOf(row) {
+  const held = row && heldPriceAuthority(row);
+  return ["manual", "included"].includes(held?.variant) ? HeldOutput.price({ pricing_authority: held }) : "";
+}
+
 // A successful analysis replaces every line, so the standard rows are back at Confirm like the others (owner,
-// INT-SQAG-202612170011).
+// INT-SQAG-202612170011). A price staff gave a line that reads as before stays, except of a row they deleted in Output.
 function applyAnalysedDraft(data = {}) {
   // Output has no row for an X'd line; the quote's own rows still do. What staff typed in an Output that a change of Quote
   // Basis set aside is still theirs, as at the next Confirm (#445).
-  const serviceRows = state.lineItems.filter((item) => STANDARD_SERVICE_ROWS.some((row) => row.id === item.source_basis_line_id));
-  const before = [...(state.heldOutput ? HeldOutput.typedBack(serviceRows) : quoteLineItems()), ...state.lineItems];
+  const before = [...(state.heldOutput ? HeldOutput.typedBack(state.lineItems) : quoteLineItems()), ...state.lineItems];
+  const notPriced = new Set([...HeldOutput.deletedIds(), ...STANDARD_SERVICE_ROWS.map((row) => row.id), ""]);
+  const pricedRows = (rows) => rows.filter((row) => !notPriced.has(HeldOutput.idOf(row)));
+  const typedIn = pricedRows([...(state.outputRows.length ? state.outputRows : state.heldOutput?.rows || []), ...before]);
+  const analysed = state.originalAnalysisSnapshot;
+  // Without a Confirm since the last analysis, what that one said about the prices still holds.
+  const saidBefore = state.originalOutputRows.length || state.heldOutput ? [] : typedPriceFindings(analysed?.analysis_findings);
   applyDraftBasis(data);
   applyDraftLineItems(data.line_items || []);
+  state.lineItems = withTypedPricesAfterAnalysis(state.lineItems, pricedRows(before), analysed?.line_items || []);
   applyStandardServiceRows(undecidedStandardServiceRows(), undefined, before);
+  const said = typedPricesAfterAnalysisMessages(firstRowOfEachLine(typedIn));
+  state.analysisFindings = [...state.analysisFindings,
+    ...[...new Set([...saidBefore.map((finding) => finding.text), ...said])].map((text) => ({ id: TYPED_PRICES_FINDING, text }))];
+}
+
+const TYPED_PRICES_FINDING = "typed-prices";
+
+function typedPriceFindings(findings) {
+  return (Array.isArray(findings) ? findings : []).filter((finding) => finding?.id === TYPED_PRICES_FINDING);
+}
+
+// What Analysis Findings say of the prices staff gave (givenOf: by line), now that the analysis has written every line: which
+// one is on a row that reads differently from the one it was given for, which one was not kept, and which line is gone.
+function typedPricesAfterAnalysisMessages(givenOf) {
+  const nowOf = firstRowOfEachLine(state.lineItems);
+  const reads = (row) => JSON.stringify([row.section, row.description].map((words) => canonicalPricingAuthorityText(words || "")));
+  const inBasis = HeldOutput.byId(HeldOutput.lines());
+  const readsNow = new Set(state.lineItems.map(reads));
+  const [reworded, notKept, gone] = [[], [], []];
+  givenOf.forEach((given, id) => {
+    if (!staffPriceOf(given)) return;
+    const now = nowOf.get(id);
+    if (staffPriceOf(now) === staffPriceOf(given)) {
+      if (reads(now) !== reads(given)) reworded.push({ given, now });
+    } else (now || inBasis.has(id) || readsNow.has(reads(given)) ? notKept : gone).push(given);
+  });
+  const one = (rows, single, several) => (rows.length === 1 ? single : several);
+  // More room than the message box has, within what a saved quote keeps of one text (SAVED_DRAFT_TEXT_MAX_CHARS on the server).
+  const words = (text) => shortRowWords({ description: text }, 60);
+  const givenFor = ({ given, now }) => (now.description === given.description ? "it" : words(given.description))
+    + (now.section === given.section ? "" : ` in ${words(given.section)}`);
+  return [
+    reworded.length ? `Re-Analyse put its own words or section back and kept the ${one(reworded, "price", "prices")} given for yours: ${
+      namedInMessage(reworded, (row) => `${words(row.now.description)} (${typedPriceText(row.given)}, given for ${givenFor(row)})`)}. Check ${one(reworded, "its price", "their prices")} in Output after Confirm.` : "",
+    notKept.length ? `Re-Analyse wrote the ${one(notKept, "line", "lines")} anew, so the ${one(notKept, "price given in Output was", "prices given in Output were")} not kept for ${
+      typedPriceNames(notKept, 60)}. Check ${one(notKept, "its price", "their prices")} in Output after Confirm.` : "",
+    gone.length ? `Re-Analyse found no ${one(gone, "line", "lines")} for ${typedPriceNames(gone, 60)}, so ${one(gone, "its price is", "their prices are")} not in the quote.` : "",
+  ].filter(Boolean);
 }
 
 function validQuoteDraftVersion(version) {
@@ -24005,16 +24083,16 @@ function uncountedPriceKey(row) {
 
 // Rows by their words and the price staff gave them. The message box is small, with its X at the top: it names 20 rows, with
 // long words cut short.
-function typedPriceNames(rows) {
-  return namedInMessage(rows, (row) => `${shortRowWords(row)} (${typedPriceText(row)})`);
+function typedPriceNames(rows, longest) {
+  return namedInMessage(rows, (row) => `${shortRowWords(row, longest)} (${typedPriceText(row)})`);
 }
 
 function namedInMessage(rows, nameOf) {
   return rows.slice(0, 20).map(nameOf).join(", ") + (rows.length > 20 ? ` and ${rows.length - 20} more` : "");
 }
 
-function shortRowWords({ description = "" }) {
-  return `"${description.length > 40 ? `${description.slice(0, 37).trim()}...` : description}"`;
+function shortRowWords({ description = "" }, longest = 40) {
+  return `"${description.length > longest ? `${description.slice(0, longest - 3).trim()}...` : description}"`;
 }
 
 function typedPriceText({ pricing_authority: typed }) {

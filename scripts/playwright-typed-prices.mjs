@@ -2,13 +2,16 @@
 // reference changes (#209 rows 55 and 57). What still counts stays. When the quote's currency changed, staff are told
 // before Confirm which typed prices no longer count, and those lines ask for a price until staff type one. Until the new
 // prices are in, the Dashboard shows no amount. Synthetic data, no paid AI.
-// Run one part: node scripts/playwright-typed-prices.mjs waiting|currency|copies|prices|long.
+// They stay through Re-Analyse too, also after Reset Draft. Analysis Findings names one that was given for staff's own words or
+// section, one that cannot stay, and one whose line is gone (#445 row 50).
+// Run one part: node scripts/playwright-typed-prices.mjs waiting|currency|copies|prices|analysis|long.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
+import { SavedChanges } from "./lib/saved-changes.mjs";
 
-const part = ["waiting", "currency", "copies", "prices", "long"].find((name) => name === process.argv[2]);
-assert(part, "say which part to run: waiting, currency, copies, prices or long");
+const part = ["waiting", "currency", "copies", "prices", "analysis", "long"].find((name) => name === process.argv[2]);
+assert(part, "say which part to run: waiting, currency, copies, prices, analysis or long");
 const run = new SyntheticQuoteRun("typed-prices-" + part);
 const staff = new OutputStaff(run);
 const LATER = ["-", "Price to be discussed"], INCLUDED = ["Included", "Included"], ASKED = ["???", "???"];
@@ -227,7 +230,45 @@ const parts = {
     const newer = { ...BEFORE, carpet: ["36.00", "360.00"] };
     await confirmAgain(flow, newer, "after Re-Analyse");
   },
+
+  // The same analysis again: every line has the price staff gave it, on the page and in the Excel.
+  async analysis({ flow, id }) {
+    const { page } = flow;
+    await run.openDashboardQuote(page, id);
+    await run.openPanel(page, "output");
+    const excel = [{ amounts: { carpet: 144, vinyl: 110, door: 1000, chair: "Included", counter: LATER[1] }, totals: [1254, 112.86, 1366.86], currency: "SGD" }];
+    // Staff's own words for two rows, then their prices: new words ask for a price again.
+    for (const [line, field, value] of [["vinyl", "description", "Vinyl floor finish, matt"], ["vinyl", "unit_price_override", "11"], ["chair", "section", "Meeting corner"], ["chair", "unit_price_override", "Included"]]) {
+      await staff.typeInOutput(page, line, field, value, { saved: false });
+    }
+    await staff.idle(page);
+    await flow.analyseAgain(cannedDraft(LINES));
+    same(await findings(page), [`Re-Analyse put its own words or section back and kept the prices given for yours: "${NAMES.vinyl}" (SGD 11.00, given for "Vinyl floor finish, matt"), "${NAMES.chair}" (Included, given for it in "Meeting corner"). Check their prices in Output after Confirm.`],
+      "Re-Analyse does not name exactly the prices given for staff's own words or section");
+    await confirmAgain(flow, BEFORE, "after Re-Analyse of a quote with staff's own words");
+
+    await run.moveTo(page, "203.0.113.13");
+    await run.openPanel(page, "basis");
+    await new SavedChanges(run).resetDraft(page, "resetQuoteBasisButton");
+    await staff.idle(page);
+    await flow.analyseAgain(cannedDraft(LINES));
+    same(await findings(page), [], "Re-Analyse names a price that it kept on the same words");
+    await confirmAgain(flow, BEFORE, "after Reset Draft on Quote Basis and Re-Analyse");
+    await checkExcel(flow, ...excel, "after Reset Draft on Quote Basis and Re-Analyse");
+
+    // The analysis writes another line under the same number, and leaves one out: staff are told of both prices.
+    await run.moveTo(page, "203.0.113.14");
+    await flow.analyseAgain(cannedDraft(LINES.filter(({ id: line }) => line !== "vinyl").map((line) => (line.id === "door" ? { ...line, text: "Lockable storage cabinet" } : line))));
+    same(await findings(page), [`Re-Analyse wrote the line anew, so the price given in Output was not kept for "${NAMES.door}" (SGD 500.00). Check its price in Output after Confirm.`,
+      `Re-Analyse found no line for "${NAMES.vinyl}" (SGD 11.00), so its price is not in the quote.`], "Re-Analyse does not name the prices that it did not keep");
+  },
 };
+
+// What the Analysis Findings on Quote Basis say.
+async function findings(page) {
+  const shown = page.locator("#basisReviewSurface").getByText(/^Re-Analyse (put|wrote|found) /);
+  return (await shown.count()) ? shown.allInnerTexts() : [];
+}
 
 // 200 rows through a change of currency: every row ends right, the message can be read and closed, and Confirm takes about
 // as long as it did before the change.
