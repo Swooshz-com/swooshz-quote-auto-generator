@@ -285,6 +285,8 @@ export class LiveRunGuard {
     this.stopReason = null;
     this.refused = [];
     this.sent = {};
+    // When each quote save left: the app lets one address make only so many in a minute.
+    this.quoteSaves = [];
     this.answers = new Map();
     this.lost = new Set();
   }
@@ -381,6 +383,7 @@ export class LiveRunGuard {
       allowed();
       const listed = plan.before?.();
       this.sent[`${method} ${route}`] = (this.sent[`${method} ${route}`] ?? 0) + 1;
+      if (method === "POST" && route === "/api/quote-sessions") this.quoteSaves.push(Date.now());
       return new Ticket(this, { ...plan, entry: plan.made ? listed : null });
     } catch (error) {
       plan?.job?.(0);

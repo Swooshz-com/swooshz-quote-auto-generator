@@ -148,21 +148,22 @@ export class QuoteFlow {
     await this.idle();
   }
 
-  // Confirm with a line still undecided (#569): refused with the review message, staying on Quote Basis, and the
-  // quote's Output and files unchanged.
-  async confirmRefused() {
+  // Confirm with a line still undecided (#569), or for the reason given: refused with that message, staying on Quote Basis,
+  // and the quote's Output and files unchanged. Returns the message.
+  async confirmRefused(why = "") {
     const quote = () => this.page.evaluate(() => JSON.stringify([state.outputRows, state.downloadFile, state.pdfFile]));
     const before = await quote();
-    assert(await this.page.evaluate(() => unresolvedConfirmLines().length) > 0, "no line is undecided");
+    assert(why || await this.page.evaluate(() => unresolvedConfirmLines().length) > 0, "no line is undecided");
     await this.page.locator("#sideNextButton").click({ force: true }); // a greyed Confirm still answers with its reason
     await this.page.waitForFunction(() => !appIsBusy() && (state.activeSidePanel === "output" || !document.querySelector("#stepMessagePopup").hidden),
       null, { timeout: 60000 });
     await this.idle();
     const seen = await this.page.evaluate(() => ({ step: state.activeSidePanel,
       text: document.querySelector("#stepMessagePopupMessages").innerText.replace(/\s+/g, " ").trim() }));
-    same(seen, { step: "basis", text: "Rows need a decision. Resolve all review lines before confirming quotation basis. Code: NEEDS_INPUT." },
-      "Confirm with an undecided line was not refused with the review message");
+    same(seen, { step: "basis", text: why || "Rows need a decision. Resolve all review lines before confirming quotation basis. Code: NEEDS_INPUT." },
+      `Confirm with ${why ? "that left" : "an undecided line"} was not refused with the review message`);
     same(await quote(), before, "a refused Confirm changed the quote");
+    return seen.text;
   }
 
   async openPriceEditor(description) {
@@ -244,7 +245,9 @@ export class QuoteFlow {
   async excel() {
     const download = this.page.waitForEvent("download", { timeout: 120000 });
     await this.page.locator("#sideDownloadButton").click();
-    const bytes = await fs.readFile(await (await download).path());
+    const file = await download;
+    assert(file.suggestedFilename() === "quotation.xlsx", "the Excel has another name");
+    const bytes = await fs.readFile(await file.path());
     await this.idle();
     return bytes;
   }

@@ -16,7 +16,7 @@ Every rule fails closed:
   PGSSLSNI are refused too;
 - that endpoint id must not be a recorded production endpoint, nor start with one followed
   by "-" (Neon's per-compute hosts of the same endpoint, such as ep-<id>-gvz-pooler);
-- when NEONDB_SWOOSHZ_SQAG_API_KEY (the key's credential-store name) is set, even blank,
+- when NEONDB_SWOOSHZ_API_KEY (the key's credential-store name) is set, even blank,
   which then fails, the Neon API must answer: the map's project is found by its name, or,
   when Neon refuses to list projects (HTTP 404 for a key scoped to one project), by the
   map's neon_project_id, which must name that project. The endpoint's branch must not be
@@ -58,7 +58,7 @@ RESULT_SCHEMA = "sqag-db-guard/v1"
 NEON_API = "https://console.neon.tech/api/v2"
 NEON_TIMEOUT_S = 20
 # The key's credential-store name, so toolkit env run passes it without a name mapping.
-NEON_KEY_ENV = "NEONDB_SWOOSHZ_SQAG_API_KEY"
+NEON_KEY_ENV = "NEONDB_SWOOSHZ_API_KEY"
 NEON_UNREACHABLE = "Neon API unreachable while a key is set"
 # Neon's answer to a project listing with a key scoped to one project.
 LIST_REFUSED_STATUS = 404
@@ -182,7 +182,7 @@ class NeonClient:
 
 
 def neon_client_from_env(env: Mapping[str, str]) -> NeonClient | None:
-    """A client when NEONDB_SWOOSHZ_SQAG_API_KEY is set. A blank key still counts as set, so the API check fails closed."""
+    """A client when NEONDB_SWOOSHZ_API_KEY is set. A blank key still counts as set, so the API check fails closed."""
     return NeonClient(env[NEON_KEY_ENV]) if NEON_KEY_ENV in env else None
 
 
