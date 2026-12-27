@@ -1949,6 +1949,7 @@ const AI_ANALYSIS_BLOCKED_TITLE = "AI analysis blocked.";
 const STEP_BLOCKED_TITLE = "This step is blocked.";
 const ADD_FILES_FOR_STEP_REASON = "Add reference files before opening this step.";
 const ADD_FILES_FOR_ANALYSIS_REASON = "Add at least one reference file before starting analysis.";
+const ANALYSIS_NOT_STARTED_MESSAGE = "The analysis did not start: the connection or your sign-in ended first. Press Re-Analyse to start it.";
 const COMMERCIAL_DETAILS_REASON = "Check the quote's commercial details first.";
 const COPY_REFERENCES_UNREAD_MESSAGE = "The new quote was not made: the pricing references could not be read. Nothing was changed. Try again.";
 const VIEW_ONLY_FILE_REASON = "Only an existing file can be opened in a view-only quote.";
@@ -19868,7 +19869,6 @@ function currentQuoteSessionPayload(options = {}) {
   const details = collectQuoteDetails();
   const selectedProfile = selectedPreset();
   const selectedReference = currentPricingReference();
-  const profile = currentProfile();
   const quoteGenerated = Boolean(options.quoteGenerated ?? quoteSessionHasFreshOutputExports()) && quoteSessionHasFreshOutputExports();
   const payload = {
     session_id: safeQuoteSessionId(options.sessionId || state.quoteSessionId || ""),
@@ -19881,7 +19881,8 @@ function currentQuoteSessionPayload(options = {}) {
     },
     quote_company_profile: {
       id: generationProfileIdForPayload(),
-      display_name: selectedProfile?.name || profile?.label || details.company?.name || "",
+      // Never another profile's name: one the quote does not use says nothing about it.
+      display_name: selectedProfile?.name || details.company?.name || "",
     },
     pricing_reference: {
       id: selectedReference?.id || state.pricingReferenceId || "",
@@ -23282,7 +23283,7 @@ async function handleDraftBasis(options = {}) {
     includeDraftContext: hasFeedback,
   }), operation.id);
   if (started.unanswered) {
-    state.activeJob = { ...operation, phase: "running" };
+    state.activeJob = { ...operation, phase: "running", startUnanswered: true };
     handleInterruptedJobPoll("draft", started);
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_start_unanswered" });
     return;
@@ -23370,7 +23371,11 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
   transitionGenerationContext(state.quoteSessionId, finishedRunId);
 
   if (!polled.ok || ["blocked", "failed"].includes(polled.data.status)) {
-    showDraftRefused(polled.data);
+    if (polled.unknown && job.startUnanswered) {
+      // A start nobody answered, of a run the server does not know, did not reach it.
+      showQuoteBeforeAnalysis();
+      showAiFailureBanner(failureMessage(ANALYSIS_NOT_STARTED_MESSAGE, polled.data, "NOT_FOUND"));
+    } else showDraftRefused(polled.data);
     finish("draft_poll_failed");
     return;
   }
@@ -24418,7 +24423,7 @@ async function resumeSavedJob() {
     if (!restarted.ok) {
       if (restarted.data?.page_unloading || restarted.aborted) return;
       if (isInterruptedJobPoll(restarted)) {
-        state.activeJob = { ...activeJob, phase: "running" };
+        state.activeJob = { ...activeJob, phase: "running", startUnanswered: true };
         handleInterruptedJobPoll("draft", restarted);
         restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_start_unanswered" });
         return;

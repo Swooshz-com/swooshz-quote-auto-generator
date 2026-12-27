@@ -1,0 +1,153 @@
+// A finished quote in a browser check (#250): made, changed and left as staff do, with every fault of a run collected so one
+// does not hide the next. Each part of a script is a run of its own on database storage, as live keeps quotes.
+// Synthetic data, mocked AI reply, loopback only, no paid AI.
+import { QuoteFlow, cannedDraft, same } from "./quote-flow-steps.mjs";
+import { SyntheticQuoteRun, assert } from "./synthetic-quote-run.mjs";
+
+export const DETAILS = { customer: "Synthetic Customer Pte Ltd", project: "Synthetic Booth", projectNumber: "SQ-KEPT" };
+const DRAFT = cannedDraft([
+  { id: "vinyl", section: "Synthetic Floors", text: "sqm synthetic vinyl floor finish", quantity: 8, unit: "sqm", keyword: "synthetic-floors-synthetic-vinyl-floor-finish" },
+  { id: "carpet", section: "Synthetic Floors", text: "sqm synthetic carpet tile", quantity: 36, unit: "sqm", keyword: "synthetic-floors-synthetic-carpet-tile" },
+  { id: "chair", section: "Synthetic Rentals", text: "nos. synthetic cafe chair", quantity: 4, unit: "nos", keyword: "synthetic-rentals-synthetic-cafe-chair" },
+]);
+
+export class FinishedQuoteChecks {
+  constructor(name) {
+    this.run = new SyntheticQuoteRun(name);
+    this.faults = [];
+    this.cost = 20;
+  }
+
+  get page() {
+    return this.flow.page;
+  }
+
+  expect(actual, expected, message) {
+    try { same(actual, expected, message); } catch (error) { this.faults.push(error.message.slice(0, 400)); }
+  }
+
+  async quote(id) {
+    return (await this.run.api(this.page, "GET", `/api/quote-sessions/${id}`)).body.quote_session;
+  }
+
+  // The step message popup's words, or "" while it is closed.
+  said() {
+    return this.page.evaluate(() => (elements.stepMessagePopup.hidden ? "" : elements.stepMessagePopup.querySelector("p").innerText));
+  }
+
+  async closeMessage() {
+    if (await this.said()) await this.page.locator("#stepMessagePopupClose").click();
+  }
+
+  async saidSomething(words, message) {
+    await this.page.waitForFunction(() => !appIsBusy() && !elements.stepMessagePopup.hidden, null, { timeout: 60000 });
+    const text = await this.said();
+    if (!words.test(text)) this.faults.push(`${message}: ${text}`);
+    await this.closeMessage();
+    return text;
+  }
+
+  notBusy() {
+    return this.page.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
+  }
+
+  // A quote with its total and its Excel: one row at its catalogue price, one at a typed price, one Included.
+  async finished(details = DETAILS) {
+    await this.priced(details);
+    await this.flow.excel();
+    await this.page.waitForTimeout(1500); // the save after an Excel is made a moment later
+    await this.flow.idle();
+    const id = await this.flow.quoteId();
+    const { commercials, status, exports } = await this.quote(id);
+    assert(commercials.grand_total > 0 && status.quote_generated && exports.xlsx.exists, "the quote is not finished", { commercials, status });
+    return id;
+  }
+
+  async priced(details = DETAILS) {
+    await this.run.buildToBasis(this.page, { details });
+    await this.run.tickOpenLines(this.page);
+    await this.flow.confirmPricing();
+    await this.flow.typePrice("sqm synthetic vinyl floor finish", "11");
+    await this.flow.setIncluded("nos. synthetic cafe chair");
+  }
+
+  // Returns a check that the server still has the quote as it is now: its total, Generated and its draft.
+  async keeps(id, { files = false } = {}) {
+    const before = await this.quote(id);
+    assert(before.commercials.grand_total > 0 && before.status.quote_generated, "the quote was not finished before", before.status);
+    return async (how) => {
+      await this.page.waitForTimeout(1200);
+      const now = await this.quote(id);
+      this.expect([now.commercials.grand_total, now.status.quote_generated, now.status.draft_modified, now.draft_version, now.quote_company_profile],
+        [before.commercials.grand_total, true, false, before.draft_version, before.quote_company_profile], `${how} changed the finished quote`);
+      if (files) this.expect(now.exports.xlsx, before.exports.xlsx, `${how} took the Excel away`);
+    };
+  }
+
+  async open(id, panel = "") {
+    await this.run.openDashboardQuote(this.page, id);
+    if (panel) await this.run.openPanel(this.page, panel);
+  }
+
+  changeReference() {
+    return this.flow.changeReference({ cost: this.cost += 1 });
+  }
+
+  async reanalyse() {
+    await this.run.openPanel(this.page, "basis");
+    await this.page.locator("#analyseAgainButton").click();
+    await this.page.locator("#analysisConfirmStartButton").click();
+  }
+
+  // Does this while every POST to the route is lost.
+  async dropped(route, during) {
+    const drop = (request) => (request.request().method() === "POST" ? request.abort() : request.fallback());
+    await this.page.route(route, drop);
+    await during();
+    await this.page.unroute(route, drop);
+  }
+
+  async changeProjectNumber() {
+    await this.run.openPanel(this.page, "customer");
+    await this.page.locator("#projectNumberEditor").fill("SQ-CHANGED");
+    await this.page.locator("#projectNumberEditor").press("Tab");
+  }
+
+  // A company profile that an admin can delete, chosen by the quotes of this run.
+  async makeProfile(layout) {
+    const { status, body } = await this.run.api(this.page, "POST", "/api/settings/profiles", { operation: "create", id: "short-life", label: "Short Life", defaults: {},
+      pack: { quotation_layout: { filename: "quotation-layout.xlsx", data_url: "data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64," + layout.toString("base64") } } });
+    assert(status === 200, "the profile was not saved", body);
+    this.run.companyPreset = "company:" + body.profile.id;
+    this.profile = body.profile;
+    await this.flow.refresh();
+  }
+
+  async deleteProfile() {
+    const { id, revision = 0 } = this.profile;
+    const { status, body } = await this.run.api(this.page, "DELETE", `/api/settings/profiles/${id}?source=company&revision=${revision}`, { revision });
+    assert(status === 200, "the profile was not deleted", body);
+  }
+
+  // Runs the part named on the command line.
+  async runPart(parts) {
+    const { run } = this;
+    try {
+      const part = parts[process.argv[2]];
+      assert(part, "no such part", process.argv[2]);
+      await run.start(DRAFT, { storage: "sqlite" });
+      await run.seedDatabase();
+      this.flow = new QuoteFlow(run, await run.signedInPage({ address: "203.0.113.70" }));
+      const started = Date.now();
+      await part(this);
+      assert(!this.faults.length, `${this.faults.length} faults`);
+      run.finish({ part: process.argv[2], seconds: Math.round((Date.now() - started) / 1000) });
+    } catch (error) {
+      // Each fault found, also when a later step then could not go on.
+      for (const fault of this.faults) console.error(`FAULT ${fault.slice(0, 300)}`);
+      run.fail(error);
+    } finally {
+      await run.close();
+    }
+  }
+}

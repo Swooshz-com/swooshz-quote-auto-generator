@@ -28247,6 +28247,71 @@ class PricingSelectionDraft(QuoteDraftPrecondition):
     row_ids: frozenset[str]
 
 
+# Where a page is and how it shows the rows, not what its quote says: each is set again when the quote is opened.
+QUOTE_DRAFT_PAGE_FIELDS = frozenset({"savedAt", "activeAppView", "activeSidePanel", "workflowStage", "outputSortMode"})
+# How a page, an earlier release's too, writes a field that holds nothing; one it leaves out is None here.
+QUOTE_DRAFT_EMPTY_VALUES = ("", None, [], {})
+QUOTE_DRAFT_ROW_LISTS = frozenset({"lineItems", "outputRows", "originalOutputRows", "pricingMatches", "rows", "confirmedRows"})
+
+
+def quote_row_as_staff_left_it(row: Any, saved: Any, *, in_review: bool) -> bool:
+    """Whether a row says what the saved one says. A pricing review itself takes a catalogue price and its amount off."""
+    def said(item: dict[str, Any]) -> dict[str, Any]:
+        return {key: value for key, value in item.items() if key != "output_unit_locked" and value not in QUOTE_DRAFT_EMPTY_VALUES}
+
+    if not isinstance(row, dict) or not isinstance(saved, dict):
+        return row == saved
+    row, saved = said(row), said(saved)
+    if in_review:
+        variants = [item["pricing_authority"].get("variant") if isinstance(item.get("pricing_authority"), dict) else None for item in (saved, row)]
+        for key in ("amount", "pricing_authority") if variants == ["catalog", "historical"] else ("amount",):
+            row.pop(key, None)
+            saved.pop(key, None)
+    return row == saved
+
+
+def quote_draft_as_staff_left_it(draft: Any, saved: Any, *, in_review: bool) -> bool:
+    """Whether a page's draft says what the saved one says, apart from what a page works out by itself: where it is, how it
+    writes an empty field and, in a pricing review, the review and the prices that the review ends. Every other field
+    counts, also one added later: a field wrongly left out here is a change by staff that would be lost."""
+    if not isinstance(draft, dict) or not isinstance(saved, dict):
+        return draft == saved
+    # A page writes pricingMatches as a copy of the rows on Output, or leaves it empty when there are any.
+    copies = {"pricingMatches"} if draft.get("outputRows") and saved.get("outputRows") else set()
+    for key in (draft.keys() | saved.keys()) - QUOTE_DRAFT_PAGE_FIELDS - copies:
+        value, kept = draft.get(key), saved.get(key)
+        if value in QUOTE_DRAFT_EMPTY_VALUES and kept in QUOTE_DRAFT_EMPTY_VALUES:
+            same = True
+        elif key == "heldOutput":
+            same = quote_draft_as_staff_left_it(value, kept, in_review=in_review)
+        elif key in QUOTE_DRAFT_ROW_LISTS and isinstance(value, list) and isinstance(kept, list):
+            same = len(value) == len(kept) and all(
+                quote_row_as_staff_left_it(*pair, in_review=in_review) for pair in zip(value, kept)
+            )
+        else:
+            same = value == kept or (in_review and key == "quoteCommercialReview")
+        if not same:
+            return False
+    return True
+
+
+def save_would_only_take_away(existing: dict[str, Any], patch: dict[str, Any], storage: Any) -> bool:
+    """Whether a page saves a finished quote with nothing in it that staff changed.
+
+    Such a save can only take away: a pricing review that the page learned of ends the total and the files, and a company
+    profile that is gone ends the files. A page that was opened again, or was refused something, cannot always tell what
+    the server holds; the server can, so the rule is here and not in each way a page is left (#250).
+    """
+    draft = quote_session_draft_state(patch)
+    in_review = isinstance(draft.get("quoteCommercialReview"), dict)
+    finished = (existing.get("status") or {}).get("quote_generated") is True
+    if not finished and not (in_review and (existing.get("commercials") or {}).get("grand_total") is not None):
+        return False
+    if not quote_draft_as_staff_left_it(draft, existing.get("draft_state"), in_review=in_review):
+        return False
+    return "draft_files" not in patch or draft_file_checksums(quote_session_draft_files(patch)) == storage.quote_session_file_checksums(existing["session_id"])
+
+
 def save_quote_session_from_browser(payload: dict[str, Any], storage: Any) -> dict[str, Any]:
     if "expected_draft_version" not in payload:
         return storage.create_or_update_quote_session(payload)
@@ -28265,6 +28330,8 @@ def save_quote_session_from_browser(payload: dict[str, Any], storage: Any) -> di
             existing, pricing_ledger_scope_for_storage(storage), expected_version, payload.get(PAGE_SAVES.PAYLOAD_KEY),
         )
         precondition.require_current(existing)
+        if existing and save_would_only_take_away(precondition.expected, patch, storage):
+            return saved_quote_answer(precondition.expected, storage)
         return storage.create_or_update_quote_session(payload, draft_precondition=precondition)
 
 
@@ -36236,6 +36303,12 @@ class QuotePublicationReadView:
         return public
 
 
+def saved_quote_answer(metadata: dict[str, Any], storage: LocalSqagStorage | DatabaseSqagStorage) -> dict[str, Any]:
+    """What a save answers with, for a quote as it is stored."""
+    reads = storage.one_answer_reads() if isinstance(storage, DatabaseSqagStorage) else storage
+    return QuotePublicationReadView(reads, metadata=metadata).project_saved(include_draft_version=True)
+
+
 def public_quote_session(metadata: dict[str, Any], *, include_draft_state: bool = False, include_draft_version: bool = False) -> dict[str, Any]:
     return QuotePublicationReadView(LocalSqagStorage(), metadata=metadata).project_saved(
         include_draft_state=include_draft_state, include_draft_version=include_draft_version,
@@ -41063,6 +41136,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 if self.refuse_save_over_limit(payload):
                     return
                 session = save_quote_session_from_browser(payload, storage)
+                expected_version = payload.get("expected_draft_version")
                 record_stored_change(
                     auth_session,
                     "configuration",
@@ -41070,7 +41144,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     action_reference=safe_quote_session_id(session.get("session_id"), ""),
                     session_reference=safe_quote_session_id(session.get("session_id"), ""),
                     operation_route=parsed.path,
-                    purpose="quote_session_saved",
+                    # A save that would only take away is answered with the quote as it was (save_would_only_take_away).
+                    purpose="quote_session_unchanged" if expected_version and session.get("draft_version") == expected_version else "quote_session_saved",
                 )
             except BasisLinesUndecided:
                 self.send_json(basis_lines_undecided_answer(), status=409)
