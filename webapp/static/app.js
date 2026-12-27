@@ -2064,7 +2064,7 @@ function clearAiFailureBanner() {
 
 // Another quote is on the page: an error staff closed on the last one does not stay closed on this one.
 function forgetQuoteErrors() {
-  ["analysis", "file", "export", "download"].forEach((source) => renderMessages([], "", { source }));
+  ["analysis", "file", "export", "download", CURRENCY_KEPT_SOURCE].forEach((source) => renderMessages([], "", { source }));
   blockedStepMessage.forget();
 }
 
@@ -14239,7 +14239,8 @@ function snapshotOutputRows(rows = state.outputRows) {
   return rows.map((row) => normalizeOutputRow({ ...row }));
 }
 
-function retainExcludedBasisPricingRows(rows, { confirmed = false } = {}) {
+// The ids the quote's rows name their Quote Basis line by: of the lines that are X'd, and of the others.
+function basisLineIdsByUse() {
   const excluded = new Set();
   const active = new Set();
   for (const section of state.quoteBasisSections || []) {
@@ -14249,6 +14250,11 @@ function retainExcludedBasisPricingRows(rows, { confirmed = false } = {}) {
       if (line.source_line_item_id) ids.add(line.source_line_item_id);
     }
   }
+  return { excluded, active };
+}
+
+function retainExcludedBasisPricingRows(rows, { confirmed = false } = {}) {
+  const { excluded, active } = basisLineIdsByUse();
   const currentRows = currentReinclusionRows(state.lineItems || []);
   const pendingReincludes = new Map(currentRows.filter((row) => row.reincluded_catalog_selection)
     .map((row) => [row.source_basis_line_id, row.reincluded_catalog_selection]));
@@ -20682,6 +20688,27 @@ function quoteCommercialFieldChanged(target = null) {
   ].filter(Boolean).includes(target);
 }
 
+const CURRENCY_KEPT_SOURCE = "currency_kept";
+
+// The rows whose price staff typed in the quote's own currency, one for each line. An X'd line is not in the quote.
+function rowsTypedInQuoteCurrency() {
+  const { excluded, active } = basisLineIdsByUse(), currency = collectQuoteCurrency();
+  return [...new Map([...state.lineItems, ...state.outputRows].filter((row) => {
+    const authority = outputPriceAuthority(row), id = HeldOutput.idOf(row);
+    return authority?.variant === "manual" && authority.price_currency === currency && (!excluded.has(id) || active.has(id));
+  }).map((row) => [HeldOutput.idOf(row) || row.description, row])).values()];
+}
+
+// Said in the message window at every choice, also when staff closed it the last time: a choice in the list is two events,
+// and the second one would clear a message on the list itself.
+function sayCurrencyKept(rows) {
+  const currency = collectQuoteCurrency(), one = rows.length === 1;
+  renderMessages([], "", { source: CURRENCY_KEPT_SOURCE });
+  renderMessages([withErrorCode(`The currency is still ${currency}, as ${one ? "a price was" : "prices were"} typed in ${currency} for ${typedPriceNames(rows)}. `
+    + `${hasCompletedQuoteBasis() ? "In Output," : "Confirm the quotation basis first. Then, in Output,"} press Use reference price or Included for ${one ? "this row" : "each of these rows"}. `
+    + "Then choose the currency, and type the price in it where the row needs one.", "NEEDS_INPUT")], "error", { source: CURRENCY_KEPT_SOURCE });
+}
+
 function handleQuoteDetailFieldChange(event = {}) {
   const previousCurrency = collectQuoteCurrency();
   const currencyControl = event.target === elements.quoteCurrency || event.target === elements.quoteCurrencyCustom;
@@ -20692,22 +20719,28 @@ function handleQuoteDetailFieldChange(event = {}) {
   if (currencyControl) {
     const candidate = quoteCurrencyControlValue();
     // Keep collectors on PREVIOUS Q until all committed tags have been checked.
-    const hasQuoteOverride = [...state.outputRows, ...state.lineItems].some((row) => {
-      const authority = outputPriceAuthority(row);
-      return authority?.variant === "manual" && authority.price_currency === previousCurrency;
-    });
-    if (candidate !== previousCurrency && hasQuoteOverride) {
+    const typedRows = candidate === previousCurrency ? [] : rowsTypedInQuoteCurrency();
+    if (typedRows.length) {
       setQuoteCurrencyControls(previousCurrency);
-      elements.quoteCurrency?.setCustomValidity("Resolve quote-currency overrides through Reference price before changing currency.");
-      elements.quoteCurrency?.reportValidity();
+      elements.quoteCurrency?.setCustomValidity("");
+      sayCurrencyKept(typedRows);
       return;
     }
     if (!candidate) { syncQuoteCurrencyCustomInput(); return; }
+    if (candidate !== previousCurrency) renderMessages([], "", { source: CURRENCY_KEPT_SOURCE });
     if (candidate !== previousCurrency && !quoteIsInReferenceCurrency()) {
       state.leftExchangeRates = { ...state.leftExchangeRates, [exchangeRateKey()]: elements.quoteExchangeRate?.value || "" };
     }
+    const sameCurrency = candidate === committedOutputCurrency;
     committedOutputCurrency = candidate;
     elements.quoteCurrency?.setCustomValidity("");
+    syncQuoteCurrencyCustomInput();
+    if (event.target === elements.quoteCurrencyCustom) {
+      const normalizedValue = normalizedCustomCurrencyInput(elements.quoteCurrencyCustom);
+      if (elements.quoteCurrencyCustom.value !== normalizedValue) elements.quoteCurrencyCustom.value = normalizedValue;
+    }
+    // The second event of the same choice, also of a refused one: the quote and its files stay as they are.
+    if (sameCurrency) return;
   }
   const commercialChanged = quoteCommercialFieldChanged(event.target);
   const quoteCompanyChanged = [
@@ -20725,15 +20758,6 @@ function handleQuoteDetailFieldChange(event = {}) {
     elements.stampLabel,
     elements.dateLabel,
   ].filter(Boolean).includes(event.target);
-  if (event.target === elements.quoteCurrency) {
-    syncQuoteCurrencyCustomInput();
-  }
-  if (event.target === elements.quoteCurrencyCustom) {
-    const normalizedValue = normalizedCustomCurrencyInput(elements.quoteCurrencyCustom);
-    if (elements.quoteCurrencyCustom.value !== normalizedValue) {
-      elements.quoteCurrencyCustom.value = normalizedValue;
-    }
-  }
   markQuoteCommercialFieldTouched(event.target);
   // A rate being typed is left alone until staff are done with it.
   const rateField = event.target === elements.quoteExchangeRate;
@@ -23963,7 +23987,9 @@ async function confirmBasis(options = {}) {
 // The rows whose typed price no longer counts, one for each line that is still in the quote. An X'd line has none to say,
 // and a line with a price staff gave it since, or with another item staff chose for it, has its price.
 function uncountedTypedRows() {
-  const rows = state.outputRows.length && !outputIsOlder() ? state.outputRows : [...(state.heldOutput?.rows || []), ...state.lineItems];
+  // A line ticked back in has no row in Output before this Confirm: its price is on the quote's own line.
+  const shown = state.outputRows.length && !outputIsOlder() ? new Set(state.outputRows.map(HeldOutput.idOf)) : null;
+  const rows = shown ? [...state.outputRows, ...state.lineItems.filter((row) => !shown.has(HeldOutput.idOf(row)))] : [...(state.heldOutput?.rows || []), ...state.lineItems];
   const lines = HeldOutput.byId((state.quoteBasisSections || []).flatMap((section) => (section.lines || []).filter(basisLineAllowsOutput))
     .map((line) => ({ ids: [line.id, line.source_line_item_id].filter(Boolean).map(String), keyword: String(line.pricing_keyword || "") })));
   const settled = new Set(rows.filter((row) => ["manual", "included"].includes(normalizePricingAuthority(row.pricing_authority, row)?.variant)).map(HeldOutput.idOf));
@@ -23977,14 +24003,29 @@ function uncountedPriceKey(row) {
   return [HeldOutput.idOf(row), typedPriceCurrency(row.pricing_authority), row.pricing_authority.price].join("\u001f");
 }
 
-// Confirm says them once and goes on when it is pressed again; "" when every typed price counts. The box is small, with its X
-// at the top: it names 20 rows, with long words cut short.
+// Rows by their words and the price staff gave them. The message box is small, with its X at the top: it names 20 rows, with
+// long words cut short.
+function typedPriceNames(rows) {
+  return namedInMessage(rows, (row) => `${shortRowWords(row)} (${typedPriceText(row)})`);
+}
+
+function namedInMessage(rows, nameOf) {
+  return rows.slice(0, 20).map(nameOf).join(", ") + (rows.length > 20 ? ` and ${rows.length - 20} more` : "");
+}
+
+function shortRowWords({ description = "" }) {
+  return `"${description.length > 40 ? `${description.slice(0, 37).trim()}...` : description}"`;
+}
+
+function typedPriceText({ pricing_authority: typed }) {
+  return typed.variant === "included" ? "Included" : `${typedPriceCurrency(typed)} ${formatAmount(typed.price)}`;
+}
+
+// Confirm says them once and goes on when it is pressed again; "" when every typed price counts.
 function uncountedTypedPricesMessage() {
   const rows = uncountedTypedRows();
   if (!rows.length) return "";
-  const names = rows.slice(0, 20).map(({ description, pricing_authority: typed }) => (
-    `"${description.length > 40 ? `${description.slice(0, 37).trim()}...` : description}" (${typedPriceCurrency(typed)} ${formatAmount(typed.price)})`)).join(", ")
-    + (rows.length > 20 ? ` and ${rows.length - 20} more` : "");
+  const names = typedPriceNames(rows);
   return rows.length === 1
     ? `This quote no longer uses the currency of the price typed in Output for ${names}, so it no longer counts. Confirm again to go on, then enter its price in Output.`
     : `This quote no longer uses the currency of the prices typed in Output for ${names}, so they no longer count. Confirm again to go on, then enter their prices in Output.`;

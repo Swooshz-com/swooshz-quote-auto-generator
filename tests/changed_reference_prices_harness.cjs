@@ -139,6 +139,45 @@ const cases = {
     await holds(told('"vinyl floor" (USD 11.00)', true), "in a quote saved after an earlier reset");
   },
 
+  // An X'd line is not in the quote, so its typed price holds no other currency back, before the next Confirm and after it.
+  // Ticked again it asks for a price, and Confirm says what was typed.
+  async xdLine() {
+    run(`
+      updateBasisLines = updateQuoteBasisCard = () => {};
+      const mural = priced("mural", "manual", { price: 9, priceCurrency: "SGD" });
+      const choose = (code) => { elements.quoteCurrency.value = code; ["input", "change"].forEach((type) => handleQuoteDetailFieldChange({ type, target: elements.quoteCurrency })); };
+      const confirmedWithout = (id) => {
+        const left = HeldOutput.withLinesOut(null, { rows: state.outputRows, confirmedRows: state.outputRows, lines: HeldOutput.lines() });
+        const [out, stay] = [(one) => one.source_basis_line_id === id, (one) => one.source_basis_line_id !== id];
+        Object.assign(state, { heldOutput: { rows: left.rows.filter(out), confirmedRows: left.confirmedRows.filter(out), lines: left.lines.filter((one) => one.ids.includes(id)), out: [id] },
+          outputRows: state.outputRows.filter(stay), originalOutputRows: state.originalOutputRows.filter(stay), basisConfirmed: true });
+      };
+    `);
+    for (const confirmed of [false, true]) {
+      const when = confirmed ? "after Confirm" : "before Confirm";
+      run(`take("SGD", "a"); quoteOf([typed, included]); applyBasisTag("floors", "Exclude", 0); ${confirmed ? 'confirmedWithout("vinyl");' : ""} said = []; choose("USD");`);
+      assert.deepEqual(json("[collectQuoteCurrency(), said.filter(Boolean)]"), ["USD", []], "an X'd line holds the currency back " + when);
+      run(`elements.quoteExchangeRate.value = "0.75"; applyBasisTag("floors", "Include", 0);`);
+      assert.deepEqual(json(`state.lineItems.filter((one) => one.source_basis_line_id === "vinyl").map(shown)`), ["???"], "a price in SGD counts in USD " + when);
+      await holds(told(VINYL, true), "for the line ticked again " + when);
+    }
+    // Only the lines that are in the quote are named.
+    run(`take("SGD", "a"); quoteOf([typed, mural, included]); applyBasisTag("floors", "Exclude", 0); said = []; choose("USD");`);
+    assert.deepEqual(json("[collectQuoteCurrency(), said.filter(Boolean).length, said.join().includes('mural floor'), said.join().includes('vinyl floor')]"), ["SGD", 1, true, false]);
+  },
+
+  // Each line with a typed price is named once, at most twenty, and an older price without a currency of its own is no reason.
+  async currencyKept() {
+    run(`
+      const choose = (code) => { elements.quoteCurrency.value = code; ["input", "change"].forEach((type) => handleQuoteDetailFieldChange({ type, target: elements.quoteCurrency })); };
+      quoteOf([older, included]); choose("USD");
+    `);
+    assert.equal(run("collectQuoteCurrency()"), "USD");
+    run(`setQuoteCurrencyControls("SGD"); quoteOf(Array.from({ length: 22 }, (_, n) => priced("many-" + n, "manual", { price: 11, priceCurrency: "SGD" }))); said = []; choose("USD");`);
+    assert.deepEqual(json("said.filter(Boolean)"), [`The currency is still SGD, as prices were typed in SGD for ${Array.from({ length: 20 }, (_, n) => `"many-${n} floor" (SGD 11.00)`).join(", ")} and 2 more. `
+      + "In Output, press Use reference price or Included for each of these rows. Then choose the currency, and type the price in it where the row needs one. Code: NEEDS_INPUT."]);
+  },
+
   // A line that has its price needs no word: typed anew in an older Output, or staff chose another item for it.
   async pricedLines() {
     run(`

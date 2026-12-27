@@ -23,7 +23,7 @@ for (const id of ["quoteDate", "projectNumber", "clientName", "clientAttention",
   "termsHeading", "paymentTerms", "notesHeading", "standardNotes", "acceptanceText", "personLabel", "stampLabel", "dateLabel", "companySignatory", "companyTitle", "companyDateLabel"]) fields[id] = field("Synthetic");
 const ctx = { console, TextEncoder, fields, input: fs.readFileSync(0, "utf8"), finish: (value) => process.stdout.write(JSON.stringify(value)),
   elements: new Proxy({}, { get: (target, key) => (key in fields ? fields[key] : ignored) }), document: { querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
-  window: { localStorage: { setItem() {}, getItem: () => null, removeItem() {} } }, navigator: {}, quoteTemplatesSettings: ignored, pricingReferenceTemplateTag: ignored };
+  window: { localStorage: { setItem() {}, getItem: () => null, removeItem() {} }, setTimeout: () => 0, clearTimeout() {} }, navigator: {}, quoteTemplatesSettings: ignored, pricingReferenceTemplateTag: ignored };
 vm.createContext(ctx);
 vm.runInContext([...classes, ...declarations, ...funcs].join("\n"), ctx);
 vm.runInContext(`
@@ -32,12 +32,15 @@ const emptyPage = JSON.stringify(state);
 ["syncControlStates", "updateDownloadButton", "renderPresetStatus", "renderHeaderLogoPreview", "syncRichTextSources", "restoreRichTextDetails", "applyDefaultQuoteDate", "queueQuoteSessionDraftStateSave",
   "renderProfileOptions", "renderQuoteCommercialReviewState", "persistLastPricingReferenceSelection", "clearGeneratedQuoteState", "setWorkflowStage", "applyQuoteDateFormatFromHtml",
   "syncPricingReferenceContextPills", "saveSessionState", "renderFiles", "renderMatchSummary", "clearPricingReviewMessages", "renderBasisEmptyState", "updateQuoteBasisCard", "setResultStatus",
-  "forgetQuoteErrors", "clearAiFailureBanner", "setSidePanel", "renderPresetOptions", "renderPricingMatches", "renderMatchedOutput", "loadDefaultProfilePreset", "updateOutputHeader",
+  "clearAiFailureBanner", "setSidePanel", "renderPresetOptions", "renderPricingMatches", "renderMatchedOutput", "loadDefaultProfilePreset", "updateOutputHeader",
   "rememberRecoveryAcknowledgedDraft", "confirmServerLoadedQuoteSessionDraft"].forEach((name) => { globalThis[name] = () => {}; });
 persistSessionFiles = async () => {}; restoreSessionImages = async () => []; restoreQuoteDetailsLogo = async (details) => details;
 commitActiveOutputEditor = () => "committed"; collectRichTextDetails = () => ({}); quoteSessionDraftStateCanSave = () => false; canStartAnalysis = () => false;
 let said = [];
-renderMessages = (messages) => { said.push(...messages); };
+// The page's own message window, with stand-ins for its boxes.
+Object.assign(stepMessagePopup, { popup: { hidden: true, classList: { toggle() {}, remove() {} }, setAttribute() {} }, list: {} });
+const showMessages = renderMessages;
+renderMessages = (messages, ...how) => { said.push(...messages); showMessages(messages, ...how); };
 const reference = (id) => ({ id, source: "local", label: id, currency: id.slice(4, 7).toUpperCase(), digest_sha256: "sha256:" + id.charCodeAt(4).toString(16).repeat(32), tax: { label: "GST", rate: 0.09 }, items: [] });
 const references = ["ref-sgd", "ref-sgd-other", "ref-aud", "ref-usd"].map(reference);
 const priceRecord = (id) => { const { currency, source, digest_sha256: digest } = references.find((entry) => entry.id === id); return { currency, source, id, digest }; };
@@ -97,6 +100,14 @@ const steps = {
     const { source_basis_line_id, section, description, quantity, unit } = state.outputRows[0], row = { source_basis_line_id, section, description, quantity, unit, price_mode: "Priced" };
     state.outputRows = [normalizeOutputRow({ ...row, pricing_authority: buildPricingAuthority("manual", row, { price, priceCurrency: collectQuoteCurrency() }) })];
   },
+  includedLine() {
+    const { pricing_authority, ...row } = state.outputRows[0];
+    state.outputRows = [normalizeOutputRow({ ...row, price_mode: "Included", pricing_authority: buildPricingAuthority("included", row) })];
+  },
+  excelMade() { state.downloadFileRevision = state.outputRevision; },
+  closeMessage() { stepMessagePopup.dismiss(); }, // its X
+  // Re-Analyse: the price is on the quote's line, and Output is closed until the next Confirm.
+  analysedAgain() { Object.assign(state, { lineItems: outputRowsToLineItems(), outputRows: [], downloadFile: null, basisConfirmed: false, workflowStage: "basis_review" }); },
   // What Duplicate, Save as a new quote and Confirm send the server for the quote's rows, with the quote as it is saved.
   asked() {
     state.lineItems = outputRowsToLineItems();
@@ -138,7 +149,7 @@ saveDraftAsNewQuote = async (draft, files, sourceId, targetId) => {
   return { session: { session_id: targetId } };
 };
 ["renderQuoteDashboard", "scrollDashboardSessionIntoView", "setDashboardLoadingState"].forEach((name) => { globalThis[name] = () => {}; });
-const shown = () => { const messages = said; said = []; return { currency: collectQuoteCurrency(), tax: fields.quoteTaxRate.value, payee: collectQuoteDetails().quote_text.cheque_payee, next: missingCustomerFields().includes("Exchange rate above 0"), box: fields.quoteExchangeRate.value, rate: collectQuoteDetails().exchange_rate, total: matchSummaryStats(state.outputRows).total, taxed: Number((matchSummaryStats(state.outputRows).total * (1 + collectTaxDetails().rate)).toFixed(2)), price: outputCellDisplayValue(state.outputRows[0], "quoted_unit_price"), uncounted: uncountedTypedPricesMessage(), excel: downloadFileIsFresh(), said: messages }; };
+const shown = () => { const messages = said; said = []; return { currency: collectQuoteCurrency(), tax: fields.quoteTaxRate.value, payee: collectQuoteDetails().quote_text.cheque_payee, next: missingCustomerFields().includes("Exchange rate above 0"), box: fields.quoteExchangeRate.value, rate: collectQuoteDetails().exchange_rate, total: matchSummaryStats(state.outputRows).total, taxed: Number((matchSummaryStats(state.outputRows).total * (1 + collectTaxDetails().rate)).toFixed(2)), price: outputCellDisplayValue(state.outputRows[0], "quoted_unit_price"), uncounted: uncountedTypedPricesMessage(), excel: downloadFileIsFresh(), said: messages, window: stepMessagePopup.isOpen() ? stepMessagePopup.text : "" }; };
 (async () => {
   const results = {};
   for (const [name, { life, currency, walk, reference: own }] of Object.entries(JSON.parse(input))) {

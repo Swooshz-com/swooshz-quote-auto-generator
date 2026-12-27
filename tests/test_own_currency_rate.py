@@ -116,6 +116,40 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
             with self.subTest(life=life):
                 self.assertEqual(seen[-1]["tax"], "101")
 
+    @staticmethod
+    def kept(currency, price, first="In Output,"):
+        return (f'The currency is still {currency}, as a price was typed in {currency} for "Synthetic carpet" ({currency} {price}). {first} press Use reference price or '
+                "Included for this row. Then choose the currency, and type the price in it where the row needs one. Code: NEEDS_INPUT.")
+
+    def assert_said(self, walk, last, expected):
+        """The last steps' currency, what was said, the open message and whether the Excel is still current, for each life of a quote."""
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["currency"], step["said"], step["window"], step["excel"]) for step in seen[-last:]], expected)
+
+    def test_a_currency_refused_for_a_typed_price_says_so_at_every_choice_and_changes_nothing(self):
+        """A choice in the list is two events: the message set at the first was gone at the second, which also put the Excel out of date."""
+        words = self.kept("SGD", "20.00")
+        refused, closed = ("SGD", [words], words, True), ("SGD", [], "", True)
+        self.assert_said([["typed", 20], ["currency", "USD"], ["currency", "USD"], ["closeMessage", None], ["currency", "USD"], ["closeMessage", None], ["currency", "EUR"], ["currency", "__CUSTOM__"]],
+                         7, [refused, refused, closed, refused, closed, refused, refused])
+
+    def test_a_custom_currency_stays_when_another_is_refused(self):
+        words = self.kept("JPY", "20.00")
+        self.assert_said([["custom", "jpy"], ["rate", "110"], ["typed", 20], ["excelMade", None], ["currency", "SGD"], ["custom", "eur"], ["custom", "e"]], 3, [("JPY", [words], words, True)] * 3)
+
+    def test_custom_and_back_to_the_quotes_own_currency_changes_nothing(self):
+        self.assert_said([["currency", "__CUSTOM__"], ["currency", "SGD"]], 1, [("SGD", [], "", True)])
+
+    def test_the_message_goes_once_a_currency_is_taken_or_another_quote_is_opened(self):
+        words = self.kept("SGD", "20.00")
+        self.assert_said([["typed", 20], ["currency", "USD"], ["includedLine", None], ["currency", "USD"]], 2, [("SGD", [], words, True), ("USD", [], "", False)])
+        self.assert_said([["typed", 20], ["currency", "USD"], ["open", {"currency": "SGD", "rate": 1}]], 1, [("SGD", [], "", True)])
+
+    def test_while_output_is_closed_the_message_says_to_confirm_first(self):
+        words = self.kept("SGD", "20.00", "Confirm the quotation basis first. Then, in Output,")
+        self.assert_said([["typed", 20], ["analysedAgain", None], ["currency", "USD"]], 1, [("SGD", [words], words, False)])
+
     def opened(self, *steps, **saved):
         return {life: {"life": life, "currency": "SGD", "walk": [["open", saved], *steps]} for life in LIVES}
 

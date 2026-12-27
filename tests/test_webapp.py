@@ -27162,7 +27162,9 @@ function selectedPricingReferenceCurrency(){return "SGD";}
 function currentPricingReference(){return {};}
 let committedOutputCurrency="";
 function commitActiveOutputEditor(){return "unchanged";}
-function outputPriceAuthority(row){return row.pricing_authority || null;}
+function renderMessages() {}
+const CURRENCY_KEPT_SOURCE = "currency_kept";
+function rowsTypedInQuoteCurrency() { return []; }
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -27268,7 +27270,9 @@ assert.strictEqual(saved, false);
         script = r"""
 let committedOutputCurrency="";
 function commitActiveOutputEditor(){return "unchanged";}
-function outputPriceAuthority(row){return row.pricing_authority || null;}
+function renderMessages() {}
+const CURRENCY_KEPT_SOURCE = "currency_kept";
+function rowsTypedInQuoteCurrency() { return []; }
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -27891,7 +27895,9 @@ for (const references of [
         script = r"""
 let committedOutputCurrency="";
 function commitActiveOutputEditor(){return "unchanged";}
-function outputPriceAuthority(row){return row.pricing_authority || null;}
+function renderMessages() {}
+const CURRENCY_KEPT_SOURCE = "currency_kept";
+function rowsTypedInQuoteCurrency() { return []; }
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
