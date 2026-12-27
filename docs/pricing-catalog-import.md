@@ -49,7 +49,7 @@ The stitcher must preserve casing, all-caps remarks, dimensions, units, and tech
 
 For recognized section-numbered pricing workbooks, bullet or note-style continuation rows belong in remarks, not in the customer-facing pricing reference description. A bullet or note in the description column that says what a price does not include stays in the description.
 
-Remarks are internal. A text stays in the column the file or the admin gave it, whatever it says: no import and no Save Changes puts a remark into the description. When the AI reads a workbook, what each column holds is taken from the sheet's own header row. Remarks that an earlier release put into a description stay there until an admin takes them out.
+Remarks are internal. A text stays in the column the file or the admin gave it, whatever it says: the app never puts a remark into the description, on import or on Save Changes. When the AI reads a sheet and answers a price condition as a remark, the import gives it back to the description only where the file has it in the one cell that also holds the item's name. What a column holds is never guessed: a condition in another cell, or in two cells of the item's rows, stays under remarks. Where the AI itself writes a remark into a description, the app cannot tell, so the admin reviews every row before saving. Remarks go to the AI together with the price list when a quote is drafted. Remarks that an earlier release put into a description stay there until an admin takes them out.
 
 Import cleanup has two layers:
 
@@ -99,7 +99,7 @@ AI normalization returns rows with these fields:
 - `object_families`
 - `warning` or `status`
 
-AI should preserve short technical catalog rows, include aliases/remarks useful for retrieval, and keep commercial notes in remarks instead of the main customer-facing description. AI should derive `match_terms` and `object_families` from the uploaded catalog's own wording, nearby rows, remarks, headers, and product context. Deterministic save-time enrichment may append literal `match_terms`, but it must not replace mandatory AI metadata, overwrite AI-provided values, or generate hardcoded semantic families.
+AI should preserve short technical catalog rows, include aliases/remarks useful for retrieval, and keep each text in the column it comes from: a commercial note in the item's own cell stays in the description, one in a remarks column stays in remarks. AI should derive `match_terms` and `object_families` from the uploaded catalog's own wording, nearby rows, remarks, headers, and product context. Deterministic save-time enrichment may append literal `match_terms`, but it must not replace mandatory AI metadata, overwrite AI-provided values, or generate hardcoded semantic families.
 
 ## Editable preview table
 
