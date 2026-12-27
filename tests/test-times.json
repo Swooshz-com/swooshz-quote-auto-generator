@@ -91,6 +91,7 @@
   "test_typed_prices_after_analysis: 12 s on the builder's computer, not measured on CI yet",
   "test_typed_prices_browser: 114.4 s in run 51636776013, planned above it for the Re-Analyse part it gained since",
   "test_typed_prices_long_browser: rounded up from 40.7 s in run 51626150302, the slower of its first two CI runs",
+  "test_typed_size_stays_later: 135 s on the builder's computer, where test_saved_size_card took 143 s to CI's 53, not measured on CI yet",
   "test_unmatched_line_cost: run 51737910768, the slowest of 6 green runs of main",
   "test_webapp: run 51771070270, the slowest of 6 green runs of main",
   "where: ubuntu-24.04, Python 3.12, one process per leg"
@@ -370,6 +371,7 @@
   "tests/test_typed_prices_after_analysis.py": 13.0,
   "tests/test_typed_prices_browser.py": 155.0,
   "tests/test_typed_prices_long_browser.py": 41.0,
+  "tests/test_typed_size_stays_later.py": 60.0,
   "tests/test_uat_checklist_controls.py": 2.2,
   "tests/test_unexpected_error_diagnostics.py": 0.0,
   "tests/test_unmatched_line_cost.py": 20.0,
