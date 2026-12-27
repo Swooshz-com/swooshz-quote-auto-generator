@@ -29677,11 +29677,12 @@ def named_joiner(text: str, start: int, end: int) -> str:
     return joiner.lastgroup if joiner else ""
 
 
-def named_numbers(text: str) -> tuple[list[re.Match[str]], list[str]]:
+def named_numbers(text: str, doubtful_heights_too: bool) -> tuple[list[re.Match[str]], list[str]]:
     """The numbers of text, an item's name, and what joins each to the next ("x", "slash", "list" or ""), without a height
-    that would hide the two sides: one between them, or one with an x to what follows (#385 row 52).
+    that would hide the two sides (#385 row 52).
 
-    The 4 of "H4m x 8m x 9m" stays: a letter joined to its number may be a code."""
+    One between them is sure: "8mW x 4mH x 9mD". One in front is not, as "H 4m x 8m x 9m" is written like "Hall H 6m x 6m" and
+    "4m in height 6m x 6m". It is left out with doubtful_heights_too only."""
     numbers = list(NAMED_NUMBER_RE.finditer(text))
     joiners = [named_joiner(text, one.end(), two.start()) for one, two in itertools.pairwise(numbers)]
 
@@ -29692,13 +29693,11 @@ def named_numbers(text: str) -> tuple[list[re.Match[str]], list[str]]:
         height, after = numbers[place], numbers[place + 1]
         start = numbers[place - 1].end() if place else 0
         word = NAMED_HEIGHT_RE.search(text, start, height.start())
-        if word and place and not numbers[place - 1]["code"] and not text[start:word.start()].strip(" (["):
-            word = None  # In "4m H 8m" the letter belongs to the number before it, in "Type B2 H 4m" to the one behind.
-        # An area is no height, nor is a side that says which it is: "Hall H 72 sqm", "Hall H W8m x D9m".
-        if any(height[part] for part in ("square", "squared", "side", "before")) or not (
-                word or height["code"] == "h" or (height["other"] or "").lstrip(" ([").startswith("h")):
+        in_front = word or height["code"] == "h"
+        # A side with a name of its own is no height: "Hall H W8m x D9m".
+        if height["side"] or height["before"] or not (in_front or (height["other"] or "").lstrip(" ([").startswith("h")):
             continue
-        between = ""
+        between, sure = "", False
         if place:
             before = numbers[place - 1]
             by_x = joiners[place] == "x" == named_joiner(text, start, word.start() if word else height.start())
@@ -29708,7 +29707,8 @@ def named_numbers(text: str) -> tuple[list[re.Match[str]], list[str]]:
                 between = "x"
             elif all(side["side"] or side["before"] for side in (before, after)):
                 between = "list"
-        if between or (joiners[place] == "x" and not height["code"]):
+            sure = between and measured(before)  # The 2 of "2 x H 6 x 6m" may be a count.
+        if sure or doubtful_heights_too and (between or in_front):
             del numbers[place]
             joiners[max(place - 1, 0):place + 1] = [between] if place else []
     return numbers, joiners
@@ -29717,11 +29717,16 @@ def named_numbers(text: str) -> tuple[list[re.Match[str]], list[str]]:
 def booth_sizes_in(name: str) -> list[float]:
     """Every size that name, a price list item's, gives, each by itself in sqm.
 
-    A width x depth counts as its area, in metres or feet. A bare number is an area where it is joined to one ("36, 54 or 72
-    sqm", "36 - 72 sqm")."""
+    Where a height is doubtful, the name gives the sizes with it and without: staff see a price that comes off without need, but
+    not one that stays at the wrong size."""
     text = clean_customer_quote_line_text(unicodedata.normalize("NFKC", name)).lower()
-    numbers, joiners = named_numbers(text)
-    joiners += ["", ""]
+    return list(dict.fromkeys(size for doubtful_too in (True, False) for size in sizes_of_named_numbers(*named_numbers(text, doubtful_too))))
+
+
+def sizes_of_named_numbers(numbers: list[re.Match[str]], joiners: list[str]) -> list[float]:
+    """A width x depth counts as its area, in metres or feet. A bare number is an area where it is joined to one ("36, 54 or 72
+    sqm", "36 - 72 sqm")."""
+    joiners = [*joiners, "", ""]
 
     def length(number: re.Match[str], unit: str) -> float:
         return booth_length_in_metres(number["number"], number["unit"] or unit)
