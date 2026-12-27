@@ -291,6 +291,50 @@ class QuoteTemplateEditorModelTest(unittest.TestCase):
         self.assertIn("Logo is only on hidden columns, so it would not print. Move it to a column that prints.",
                       [p["text"] for p in results["hide column I"]["problems"]])
 
+    def cut_headings(self, **labels):
+        """The headings the editor names as cut when Standard's item table has these labels."""
+        definition = json.loads(json.dumps(self.standard))
+        for column in next(block for block in definition["blocks"] if block["type"] == "item_table")["columns"]:
+            column["label"] = labels.get(column["key"], column["label"])
+        return self.run_scenarios([{"name": "one", "ops": []}], definition)["one"]["cutHeadings"]
+
+    def test_a_heading_the_print_cuts_is_named(self):
+        """The editor said "Ready to save" and nothing else."""
+        # Bold Calibri 13. Excel's print holds about 67 points centred in Quantity's column, and about 37 on the left of
+        # Pos.'s. Widths read from the font files, not from the code.
+        for labels, cut in (
+            ({"position": "Position number in this quote", "quantity": "Quantity of the items ordered!"}, ["position", "quantity"]),
+            ({"quantity": "Quantity (sqm)"}, ["quantity"]),  # 81.4 points
+            ({"quantity": "UNITS & QTY"}, ["quantity"]),  # 70.2 points: capitals are wider than small letters
+            ({"quantity": "Units & Qty"}, []),
+            ({"position": "Pos. no."}, ["position"]),  # 42.9 points
+            ({"position": "Position"}, ["position"]),  # 44.0 points
+            # Printed whole by Excel.
+            ({"quantity": "COMMENTS"}, []),  # 65.9 points
+            ({"quantity": "No. of items"}, []),  # 66.0 points
+            ({"quantity": "UNIT & QTY"}, []),  # 64.1 points
+            ({"position": "ITEMS"}, []),  # 33.8 points
+            ({"quantity": "AMOUNT"}, []),  # 51.5 points
+            ({}, []),
+            ({"quantity": ""}, []),
+            ({"amount": "Estimated amount for this quote"}, []),  # runs on into the empty cell on its left
+        ):
+            with self.subTest(labels=labels):
+                self.assertEqual(self.cut_headings(**labels), cut)
+
+    def test_the_editor_measures_a_heading_as_the_excel_does(self):
+        printable = "".join(chr(code) for code in range(32, 127))
+        samples = [[text, font] for font in ("Calibri", "Arial") for text in (*printable, "Pos.\u00a0No", "Gr\u00f6\u00dfe", "e\u0301", "\u6570\u91cf", "\U0001f600", "")]
+        completed = subprocess.run(
+            [shutil.which("node"), "tests/quote_template_editor_harness.cjs"],
+            input=json.dumps({"definition": self.standard, "scenarios": [], "textEm": samples}),
+            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=60,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr[-3000:])
+        for (text, font), width in zip(samples, json.loads(completed.stdout), strict=True):
+            with self.subTest(text=text, font=font):
+                self.assertAlmostEqual(width, sum(quote_template.text_em(character, font, True) for character in text))
+
 
 if __name__ == "__main__":
     unittest.main()

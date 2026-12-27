@@ -2135,9 +2135,19 @@ const PROFILE_LOGO_TYPES = new Set(["image/png", "image/jpeg"]);
 function profileLogoFileRefusal(file = {}) {
   const type = String(file.type || "").toLowerCase();
   if (!PROFILE_LOGO_TYPES.has(type) || !(Number(file.size) <= PROFILE_LOGO_MAX_BYTES)) {
-    return "Use a PNG or JPEG logo of 2 MB or less.";
+    return PROFILE_LOGO_REFUSAL;
   }
   return "";
+}
+
+const PROFILE_LOGO_REFUSAL = "Use a PNG or JPEG logo of 2 MB or less.";
+
+// A logo's data under the type its first bytes have, or "" when it is neither a PNG nor a JPEG: a renamed file keeps the
+// type of its new name, and the Excel would hold a picture that no program can show.
+function pictureLogoDataUrl(dataUrl = "") {
+  const content = String(dataUrl || "").replace(/^data:[^,]*,/, "");
+  const type = content.startsWith("iVBORw0KGgo") ? "image/png" : content.startsWith("/9j/") ? "image/jpeg" : "";
+  return type ? `data:${type};base64,${content}` : "";
 }
 
 // The analysis takes these types only (the server refuses others, such as GIF, when it starts).
@@ -18408,6 +18418,8 @@ function missingCustomerFields() {
   if (!elements.projectTitle.value.trim()) missing.push("Quotation Title");
   if (!elements.showName.value.trim()) missing.push("Show name");
   if (!elements.quoteDate.value.trim()) missing.push("Quote date");
+  // A year typed as 27 stays the year 27, which no Excel date can be (the server's QUOTE_DATE_YEARS).
+  else if (!/^20\d{2}-/.test(elements.quoteDate.value.trim())) missing.push("Quote date with a year from 2000 to 2099");
   if (!elements.projectNumber.value.trim()) missing.push("Project number");
   // A rate that is needed and not above 0 is refused, never read as 1 (#442).
   if (collectQuoteExchangeRate() === null) missing.push("Exchange rate above 0");
@@ -18419,6 +18431,7 @@ function missingQuoteCompanyFields() {
   const missing = [];
   const hasLines = (value) => splitLines(value).length > 0;
   if (!state.headerLogo?.data_url) missing.push("Header logo");
+  else if (!pictureLogoDataUrl(state.headerLogo.data_url)) missing.push("Header logo in PNG or JPEG");
   if (!hasLines(elements.headerDetails.value)) missing.push("Header details");
   if (!elements.quoteCompanyName.value.trim()) missing.push("Quotation Company");
   if (!elements.acceptanceText.value.trim()) missing.push("Acceptance text");
@@ -26639,10 +26652,17 @@ function wireEvents() {
         event.target.value = "";
         return;
       }
-      const { dataUrl, contentFingerprint } = read;
+      const { contentFingerprint } = read;
+      const dataUrl = pictureLogoDataUrl(read.dataUrl);
+      if (!dataUrl) {
+        renderPresetStatus(PROFILE_LOGO_REFUSAL);
+        showFileRefusal(PROFILE_LOGO_REFUSAL, "UNSUPPORTED_MEDIA");
+        event.target.value = "";
+        return;
+      }
       state.headerLogo = {
         name: file.name,
-        type: file.type,
+        type: dataUrl.slice("data:".length, dataUrl.indexOf(";")),
         size: file.size,
         content_fingerprint: contentFingerprint,
         data_url: dataUrl,
@@ -27319,6 +27339,9 @@ const QT_RULES = Object.freeze({
   quantityDigits: 3, // MIN_QUANTITY_DIGITS
   quantityDigitEm: 0.55, // QUANTITY_DIGIT_EM
   cellPaddingPt: 6, // CELL_TEXT_PADDING_POINTS
+  // The part of the letter size that a print leaves free in a heading's column, measured in Excel's prints at five fonts
+  // and sizes.
+  headingInsetEm: Object.freeze({ left: 0.36, center: 0.243, right: 0.36 }),
   gridMin: 4, // MIN_GRID_COLUMNS
   gridMax: 12, // MAX_GRID_COLUMNS
   widthMin: 4,
@@ -27430,6 +27453,29 @@ function qtVisibleWidth(t, first, span) { // _visible_width_units
   let total = 0;
   t.grid.columns.slice(first - 1, first - 1 + span).forEach((column) => { if (!column.hidden) total += column.width; });
   return total;
+}
+const QT_BOLD_WIDTHS = Object.freeze({ // TEXT_WIDTHS, bold: from the space to "~", in 2048ths of the text size
+  Calibri: [
+    463, 667, 898, 1020, 1038, 1493, 1443, 478, 638, 638, 1020, 1020, 528, 627, 547, 880, 1038, 1038, 1038, 1038, 1038,
+    1038, 1038, 1038, 1038, 1038, 565, 565, 1020, 1020, 1020, 949, 1840, 1241, 1148, 1084, 1291, 999, 940, 1305, 1292,
+    546, 678, 1120, 866, 1790, 1349, 1385, 1090, 1405, 1153, 968, 1014, 1337, 1211, 1856, 1128, 1064, 979, 665, 880,
+    665, 1020, 1020, 615, 1011, 1099, 857, 1099, 1031, 648, 971, 1099, 503, 523, 983, 503, 1666, 1099, 1101, 1099, 1099,
+    728, 817, 710, 1099, 969, 1526, 941, 970, 814, 704, 973, 704, 1020,
+  ],
+  Arial: [
+    569, 682, 971, 1139, 1139, 1821, 1479, 487, 682, 682, 797, 1196, 569, 682, 569, 569, 1139, 1139, 1139, 1139, 1139,
+    1139, 1139, 1139, 1139, 1139, 682, 682, 1196, 1196, 1196, 1251, 1997, 1479, 1479, 1479, 1479, 1366, 1251, 1593,
+    1479, 569, 1139, 1479, 1251, 1706, 1479, 1593, 1366, 1593, 1479, 1366, 1251, 1479, 1366, 1933, 1366, 1366, 1251,
+    682, 569, 682, 1196, 1139, 682, 1139, 1251, 1139, 1251, 1139, 682, 1251, 1251, 569, 569, 1139, 569, 1821, 1251,
+    1251, 1251, 1251, 797, 1139, 682, 1251, 1139, 1593, 1139, 1139, 1024, 797, 573, 797, 1196,
+  ],
+});
+function qtBoldTextEm(text, font) { // text_em, for the bold headings
+  return Array.from(text).reduce((total, character) => {
+    if (/[\p{Mn}\p{Me}]/u.test(character)) return total;
+    const letter = character === "\u00a0" ? " " : character.normalize("NFD")[0];
+    return total + (QT_BOLD_WIDTHS[font][letter.charCodeAt(0) - 32] ?? 2048) / 2048;
+  }, 0);
 }
 function qtPrintScale(t) { // print_scale
   const paperWidth = t.page.orientation === "portrait" ? QT_RULES.a4Mm[0] : QT_RULES.a4Mm[1];
@@ -27660,6 +27706,26 @@ class QuoteTemplateDraft {
   setTableColumnAlign(column, align) {
     if (column.item_align === column.align) column.item_align = align;
     column.align = align;
+  }
+
+  // The item table's headings that the print cuts: wider than their column and the empty cells beside it that their
+  // alignment lets them run into. Nothing here stops a save.
+  cutHeadings() {
+    const table = this.firstOfType("item_table");
+    if (!table) return [];
+    const { theme, grid } = this.t;
+    const headings = table.columns.filter((column) => column.label);
+    // The digit's exact width, not qtUnitPoints: that is the narrowest any display gives, and names headings that fit.
+    const unit = QT_RULES.digitEm[theme.font] * theme.size_pt;
+    const room = (first, last) => (first > last ? 0 : qtVisibleWidth(this.t, first, last - first + 1) * unit);
+    return headings.filter((column) => {
+      const others = headings.map((other) => other.col);
+      const left = room(Math.max(0, ...others.filter((col) => col < column.col)) + 1, column.col - 1);
+      const right = room(column.col + 1, Math.min(grid.columns.length + 1, ...others.filter((col) => col > column.col)) - 1);
+      const beside = { left: right, right: left }[column.align] ?? 2 * Math.min(left, right);
+      const width = qtBoldTextEm(column.label, table.style?.font || theme.font) * (table.style?.size_pt || theme.size_pt);
+      return width > room(column.col, column.col) + beside - QT_RULES.headingInsetEm[column.align] * theme.size_pt;
+    });
   }
 
   // Everything the reader would refuse, as [{ key, text }]: key names the block to fix (null for the page).
@@ -29302,7 +29368,14 @@ class QuoteTemplatesSettings {
     status.setAttribute("aria-disabled", problems.length ? "false" : "true");
     status.title = problems.length ? "Show what to fix" : "";
     if (this.editor.discardAskedFor !== null && !this.discardAsked()) this.resetCancel();
-    if (!this.noteTimer) this.el("qtFooterNote").textContent = this.discardAsked() ? QT_DISCARD_NOTE : this.isDirty() ? "Unsaved changes" : "";
+    if (!this.noteTimer) this.el("qtFooterNote").textContent = this.footerText();
+  }
+
+  footerText() {
+    if (this.discardAsked()) return QT_DISCARD_NOTE;
+    const cut = this.editor.draft.cutHeadings()[0];
+    const heading = cut ? `The heading "${cut.label}" is wider than its column and will be cut in print. Shorten it or widen column ${qtLetter(cut.col)}.` : "";
+    return [heading, this.isDirty() ? "Unsaved changes" : ""].filter(Boolean).join(" ");
   }
 
   renderAll() {
