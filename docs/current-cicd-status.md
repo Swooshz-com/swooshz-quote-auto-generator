@@ -422,9 +422,9 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     When a step fails (not on cancel), its last step uploads `_logs/browser/` as
     the artifact `browser-flow-diagnostics-N`, kept 14 days (its own name: two
     jobs of one run cannot upload the same one).
-  - `Validate app: Python tests (N/12)` (`validate-python`): a matrix of twelve
+  - `Validate app: Python tests (N/13)` (`validate-python`): a matrix of thirteen
     legs (`fail-fast: false`). Each runs `python scripts/ci_test_shard.py --shard
-    N --of 12`, which discovers exactly as `python -m unittest discover -s tests`
+    N --of 13`, which discovers exactly as `python -m unittest discover -s tests`
     does, refuses when the discovered files differ from
     `git ls-files ':(glob)tests/test*.py'` or one fails to load, deals the files
     to legs by the measured times in `tests/test-times.json` (longest first into
@@ -449,7 +449,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     run was cancelled (see Waiting checks below). Right after checkout its wait
     step runs `node repo/scripts/run-tests.cjs --verify-jobs validate` with
     `TEST_LEGS: ${{ toJSON(needs) }}`, which fails unless all four succeeded. It
-    then runs `python scripts/check_ci_test_shards.py --of 12`, which fails unless
+    then runs `python scripts/check_ci_test_shards.py --of 13`, which fails unless
     every leg reported, all legs ran this commit with the same discovered tests
     and the same plan, each leg ran exactly its planned files, the legs together
     started every discovered test exactly once (tests a class or module set-up
@@ -563,7 +563,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - Boundary A remains repository-only. It performs no live database, provider, credential, Coolify, deployment, or activation mutation.
 - Green CI does not authorise Boundary B or #160; those scopes require their own exact-head authority and verification.
 - Runs the whole `python -m unittest discover -s tests` set without
-  validation-scope overrides, split into the twelve Python test legs and proved
+  validation-scope overrides, split into the thirteen Python test legs and proved
   complete by the `Validate app` job, including fresh and saved
   Modify/restoration browser pricing checks.
 - Runs the actual generated-workbook -> LibreOffice -> PDF -> PDFium raster and
@@ -836,7 +836,7 @@ default-branch rulesets and in `.github/toolkit-programme.json`'s
 
 Last run 2026-12-14 on the waiting-check change (`ci-checkup.cjs --base main`, with `.github/ci-checkup.json`: 20-minute job budget, 10-minute unsharded test job limit, 20 concurrent jobs): 0 GAP, 1 CHECK. What stays open:
 
-- CHECK `speed.slots`: one CI run starts 27 jobs (18 until the seventh Python leg on 19 Dec 2026, 19 until the second quote flow leg on 23 Dec 2026, 20 until the tenth Python leg and 23 until the second rehearsal check leg, both on 24 Dec 2026, 24 until the eleventh Python leg on 25 Dec 2026, 25 until the twelfth Python leg and the third quote flow leg on 26 Dec 2026), over the 20-job limit, but never all at once: 6 start first, 20 run together once the secret scan and the dependency audit pass (one of them is the Blender helper, still going from the first 6), and the two waiting checks take a runner only at the end. The same push starts up to 7 more: `personal-data`, `personal-data-push`, `plain-text`, the programme sweep gate and 3 code scanning jobs, most of them over before the 20 start. The limit is 20 jobs at once. Four green runs read on 26 Dec 2026, with 25 jobs, peaked at 15 to 18 of CI's own jobs, so with 27 a run should peak at 17 to 20 (worked out, not measured). A few legs may still wait up to about 95 s, because code scanning of the same push is still running when they start (worked out too; with 25 jobs, legs started up to 39 s late), and there is no room for another leg; past 20 a leg waits for a free runner. Two full runs side by side still share the 20 runners, and then some legs start later; the concurrency group cancels an older run of the same pull request before the new one starts.
+- CHECK `speed.slots`: one CI run starts 28 jobs (18 until the seventh Python leg on 19 Dec 2026, 19 until the second quote flow leg on 23 Dec 2026, 20 until the tenth Python leg and 23 until the second rehearsal check leg, both on 24 Dec 2026, 24 until the eleventh Python leg on 25 Dec 2026, 25 until the twelfth Python leg and the third quote flow leg on 26 Dec 2026, 27 until the thirteenth Python leg on 28 Dec 2026), over the 20-job limit, but never all at once: 6 start first, 21 are ready together once the secret scan and the dependency audit pass (one of them is the Blender helper, still going from the first 6), and the two waiting checks take a runner only at the end. The same push starts up to 7 more: `personal-data`, `personal-data-push`, `plain-text`, the programme sweep gate and 3 code scanning jobs, most of them over before the 21 start. The limit is 20 jobs at once. Of 24 green runs with 27 jobs read on 28 Dec 2026, the three with the least else running had 19 of CI's own jobs going at most, and their last legs started 274 to 284 s after the first: code scanning of the same push and the programme refresh hold a runner each while they run, and then a leg waits until another job ends, the first of them a quote flow leg after about 280 s. With 28 jobs one more leg should wait like that, up to about 5 minutes (worked out, not measured), and there is no room for another leg; past 20 a leg waits for a free runner. Two full runs side by side still share the 20 runners, and then some legs start later; the concurrency group cancels an older run of the same pull request before the new one starts.
 
 The findings the 2026-12-13 run still showed (GAP `speed.shards` from `main`'s old single-job runs, CHECK `speed.concurrency` on the Toolkit-managed `plain-text.yml` and `personal-data-guard.yml`, CHECK `hygiene.masked` on `toolkit-programme-sweep.yml`, CHECK `scripts.untested` on three manual operator browser scripts) no longer appear.
 
