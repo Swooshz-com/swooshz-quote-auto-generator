@@ -71,7 +71,7 @@
   "test_saved_changes_limits_browser: run 51737910768, the slowest of 6 green runs of main",
   "test_saved_file_list_logout_browser: run 51508479283 at 692ae06 (PR 711), whose leg with it passed",
   "test_saved_file_list_words_browser: from run 51869958249, the first of the pull request with its new steps",
-  "test_saved_size_card: 47.6 s in run 51832608903 at 0dc9115 (PR 731), planned above it for the test of a booth that shrinks",
+  "test_saved_size_card: 53.1 s in run 52107737564 at ab4b40e (PR 762), planned above it",
   "test_service_unsure_lines: run 51750320597, the slowest of 6 green runs of main",
   "test_shared_settings_browser: 26.3 s with 14 cases in run 51507936706, times 1.25 for its 18 cases",
   "test_signed_out_elsewhere_browser: run 51991341329 at 8c54c5e, the slower of PR 750's first two runs",
