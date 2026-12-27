@@ -83,9 +83,11 @@ export class QuoteSaveCounter {
 export class RefusedAnswers {
   static SHOWN = 5;
   static LINE = 260;
+  static READ_MS = 2000;
 
   constructor() {
     this.seen = [];
+    this.reading = new Set();
   }
 
   // answer: a Playwright response. The refusal is listed at once; its reasons follow when they are read.
@@ -95,7 +97,16 @@ export class RefusedAnswers {
     if (status < 400 || !pathname.startsWith("/api/")) return;
     const refusal = { what: `${method} ${pathname} ${status}`, why: "(its answer was not read)" };
     this.seen.push(refusal);
-    answer.json().then(({ reason_code, error_code, errors }) => { refusal.why = JSON.stringify({ reason_code, error_code, errors }); }).catch(() => {});
+    const read = answer.json().then(({ reason_code, error_code, errors }) => { refusal.why = JSON.stringify({ reason_code, error_code, errors }); })
+      .catch(() => {}).finally(() => this.reading.delete(read));
+    this.reading.add(read);
+  }
+
+  // Ends when every reason is read, or after READ_MS: an answer may never end.
+  async read() {
+    let timer;
+    await Promise.race([Promise.all(this.reading), new Promise((resolve) => { timer = setTimeout(resolve, RefusedAnswers.READ_MS); })]);
+    clearTimeout(timer);
   }
 
   text() {
@@ -430,18 +441,25 @@ export class SyntheticQuoteRun {
     console.log(JSON.stringify(result, null, 2));
   }
 
-  // The refused answers come first and last: the tests that start a run print the first 4,000 or the last 2,000 characters.
+  // A run often fails the moment it is refused, while the reason is still being read. close() waits for what is told then.
   fail(error) {
+    process.exitCode = 1;
+    if (!this.refused.reading.size) this.#tell(error);
+    else this.telling = Promise.all([this.telling, this.refused.read()]).then(() => this.#tell(error));
+  }
+
+  // The refused answers come first and last: the tests that start a run print the first 4,000 or the last 2,000 characters.
+  #tell(error) {
     const refused = this.refused.text();
     if (refused) console.error(refused);
     if (this.serverStopped) console.error(this.name + ": " + this.serverStopped);
     console.error(error?.stack || String(error));
     console.error(this.serverErr.slice(-2000));
     if (refused) console.error(refused);
-    process.exitCode = 1;
   }
 
   async close() {
+    await this.telling;
     if (this.browser) await this.browser.close().catch(() => {});
     if (!this.server) return;
     const { child } = this.server;
@@ -450,5 +468,6 @@ export class SyntheticQuoteRun {
     if (stoppedEarly) this.fail(new Error(this.name + ": " + stoppedEarly + " (" + end + ")"));
     // Database mode drops its database and roles as it stops; leaving them behind is a failure.
     else if (this.storage === "database" && end !== 0) this.fail(new Error(this.name + ": the server did not drop its database and stop cleanly (exit " + end + ")"));
+    await this.telling;
   }
 }

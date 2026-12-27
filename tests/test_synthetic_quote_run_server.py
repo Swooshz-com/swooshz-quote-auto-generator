@@ -105,7 +105,8 @@ process.stdout.write(JSON.stringify(results) + "\n", () => process.exit(0));
 """
 
 
-# A page asks a stand-in app that refuses, then the run fails with a long error and a long server log around it.
+# A page asks a stand-in app that refuses, and the run fails before the last reason has arrived, with a long error and a long
+# server log around it.
 REFUSED_SCRIPT = r"""
 import { SyntheticQuoteRun } from "./scripts/lib/synthetic-quote-run.mjs";
 import { createRequire } from "node:module";
@@ -121,22 +122,26 @@ const app = http.createServer((request, response) => {
   const [status, body] = request.url === "/api/jobs" ? [400, { status: "blocked", errors: ["Analysis evidence storage is unavailable."], reason_code: "made_up_reason", error_code: "MADE_UP", quote: "PLANTED WORDS" }]
     : request.url.startsWith("/api/other") ? [409, { errors: ["x".repeat(5000)] }] : [200, {}];
   response.writeHead(status, { "content-type": "application/json" });
+  if (request.headers["x-late"]) { response.flushHeaders(); return setTimeout(() => response.end(JSON.stringify(body)), 400); }
   return response.end(JSON.stringify(body));
 }).listen(0, "127.0.0.1");
 await new Promise((resolve) => app.once("listening", resolve));
 const baseUrl = `http://127.0.0.1:${app.address().port}`;
 const browser = await chromium.launch({ headless: true });
 const run = new SyntheticQuoteRun("refused");
+run.browser = browser;
 run.server = { baseUrl, boundary: { newContext: () => browser.newContext() } };
 const page = await run.signedInPage();
 await page.evaluate(async () => {
   for (let at = 0; at < 9; at += 1) await (await fetch("/api/other-" + at, { method: "POST" })).text();
-  for (let at = 0; at < 2; at += 1) await (await fetch("/api/jobs", { method: "POST" })).text();
+  await (await fetch("/api/jobs", { method: "POST" })).text();
+  await fetch("/api/jobs", { method: "POST", headers: { "x-late": "1" } });
 });
-await browser.close();
-app.close();
 run.serverErr = "GET /static/app.js 200\n".repeat(1000);
 run.fail(new Error("the run waited too long" + "\n  - waiting for a line".repeat(1000)));
+run.server = null;
+await run.close();
+app.close();
 process.exitCode = 0;
 """
 
