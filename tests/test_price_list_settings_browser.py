@@ -8,7 +8,8 @@ import unittest
 from tests.rendered_browser_support import owned_browser_evidence_directory
 from tests import test_webapp as fixtures
 
-CASES = ["importHasNoNameYet", "listThatDoesNotLoad", "importWhileManageLoads", "importBeforeManageLoads", "importTabWhileManageLoads"]
+CASES = ["importHasNoNameYet", "listThatDoesNotLoad", "importWhileManageLoads", "importBeforeManageLoads", "importTabWhileManageLoads",
+         "sectionLetterByLetter", "removeAfterSection", "undoAfterSection", "addRowAfterSection"]
 
 
 class PriceListSettingsBrowserTest(unittest.TestCase):

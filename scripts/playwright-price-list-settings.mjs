@@ -1,5 +1,6 @@
 // Settings > Pricing Reference as an admin uses it (#443): a file still being read never lands under a price list that is
-// loading, and never takes that list's name. The real page on database storage. Synthetic price lists only, no paid AI.
+// loading, and never takes that list's name; an edit, Remove and Undo act on the row they are in, also while its section
+// is typed letter by letter. The real page on database storage. Synthetic price lists only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { cannedDraft, same } from "./lib/quote-flow-steps.mjs";
 
@@ -32,6 +33,28 @@ const save = async (name) => {
   await page.locator("#pricingReferenceSaveButton").click();
   await page.locator("#pricingReferenceManageStatus").getByText("Saved successfully.").waitFor({ timeout: 30000 });
   return page.evaluate(() => state.editingPricingReferenceId);
+};
+const tableRow = (number) => page.locator("#pricingReferenceTableBody tr").nth(number);
+// The rows in Review Rows as the admin reads them, from the boxes themselves, by description.
+let rowNumbers = {};
+const shown = async () => {
+  const rows = await page.locator("#pricingReferenceTableBody tr[data-preview-row]").evaluateAll((trs) => trs.map((tr) =>
+    Object.fromEntries([...tr.querySelectorAll("[data-preview-field]")].map((input) => [input.dataset.previewField, input.value]))));
+  rowNumbers = Object.fromEntries(rows.map((row, number) => [row.description, number]));
+  return rows;
+};
+const box = (description, name) => tableRow(rowNumbers[description]).locator(`[data-preview-field="${name}"]`);
+const review = async () => {
+  await page.locator("[data-pricing-reference-table-open]").filter({ visible: true }).click();
+  return shown();
+};
+const closeReview = () => page.locator("#pricingReferenceTableCloseButton").click();
+const undo = async () => { await page.locator("#pricingReferenceUndoButton").click(); return shown(); };
+const typeSection = async (description, section) => {
+  await box(description, "section").focus();
+  await box(description, "section").press("ControlOrMeta+a");
+  await box(description, "section").pressSequentially(section);
+  await page.keyboard.press("Tab");
 };
 const openSettings = () => page.locator("#settingsButton").click();
 const closeSettings = async () => {
@@ -133,6 +156,67 @@ try {
     same(await tab(), "Import", "the list that finished loading left the Import tab");
     await page.locator("#pricingReferenceManageTab").click();
     assert(await page.locator("#pricingReferenceManageStatus [data-pricing-reference-table-open]").isVisible(), "Manage does not have its list");
+  });
+
+  await check("sectionLetterByLetter", async () => {
+    await importFile(SHAPES);
+    await review();
+    // "Flooring" passes through "Floor", another section of this list.
+    await typeSection("Side wall", "Flooring");
+    await box("Side wall", "internal_cost").fill("21");
+    await box("Back wall", "internal_cost").fill("26");
+    const screen = brief(await shown());
+    same(screen, ["Floor | Base plate | 30", "Flooring | Blue carpet | 10", "Flooring | Side wall | 21", "Walls | Back wall | 26"], "the edits landed on other rows");
+    await closeReview();
+    // Drawn again, the moved row stands with its new section, and the sections keep their order.
+    same((await review()).map((row) => `${row.section} | ${row.description} | ${row.internal_cost}`),
+      ["Floor | Base plate | 30", "Walls | Back wall | 26", "Flooring | Side wall | 21", "Flooring | Blue carpet | 10"], "Review Rows opened again shows other rows");
+    await closeReview();
+    const id = await save("Synthetic Letters");
+    same(brief((await stored(id)).items), screen, "the saved list is not what the admin saw");
+    // The same on the saved list in Manage, back through "Floor" to a section of its own.
+    await open(id);
+    await review();
+    await typeSection("Blue carpet", "Floor");
+    await typeSection("Blue carpet", "Floors");
+    await box("Blue carpet", "internal_cost").fill("11");
+    await box("Side wall", "remarks").fill("Long wall");
+    const changed = brief(await shown());
+    same(changed, ["Floor | Base plate | 30", "Flooring | Side wall | 21", "Floors | Blue carpet | 11", "Walls | Back wall | 26"], "the edits in Manage landed on other rows");
+    await closeReview();
+    await save();
+    const items = (await stored(id)).items;
+    same([brief(items), items.filter((item) => item.remarks.length).map((item) => item.description)], [changed, ["Side wall"]], "Save Changes did not save what the admin saw");
+  });
+
+  await check("removeAfterSection", async () => {
+    await importFile(rowsFile("Structure,Back wall,sqm,30,2,", "Furniture,White chair,nos,8,2,", "Furniture,Round table,nos,40,2,", "Flooring,Blue carpet,sqm,10,2,"));
+    await review();
+    await typeSection("Round table", "Structure");
+    await tableRow(rowNumbers["Round table"]).locator("[data-pricing-reference-remove-row]").click();
+    same(brief(await shown()), ["Flooring | Blue carpet | 10", "Furniture | White chair | 8", "Structure | Back wall | 30"], "Remove took another row");
+    same(brief(await undo()), ["Flooring | Blue carpet | 10", "Furniture | White chair | 8", "Structure | Back wall | 30", "Structure | Round table | 40"], "Undo did not bring the removed row back");
+  });
+
+  await check("undoAfterSection", async () => {
+    await importFile(SHAPES);
+    const before = await review();
+    await typeSection("Back wall", "Floor");
+    await box("Back wall", "internal_cost").fill("99");
+    same(brief(await undo()), ["Floor | Back wall | 25", "Floor | Base plate | 30", "Flooring | Blue carpet | 10", "Walls | Side wall | 20"], "Undo took back another edit");
+    await box("Side wall", "internal_cost").fill("22");
+    same(brief(await shown()), ["Floor | Back wall | 25", "Floor | Base plate | 30", "Flooring | Blue carpet | 10", "Walls | Side wall | 22"], "the edit after Undo landed on another row");
+    await undo();
+    same(await undo(), before, "Undo did not end at the rows of the file");
+  });
+
+  await check("addRowAfterSection", async () => {
+    await importFile(SHAPES);
+    await review();
+    await typeSection("Blue carpet", "Floor");
+    await page.locator("#pricingReferenceAddRowButton").click();
+    const rows = await shown();
+    same([rows.map((row) => row.description), rows.at(-1).section], [["Base plate", "Blue carpet", "Side wall", "Back wall", ""], "Walls"], "the new row is not the last one, under the last section");
   });
 
   assert(Object.values(cases).every((outcome) => outcome === "PASS"), "some checks failed", cases);

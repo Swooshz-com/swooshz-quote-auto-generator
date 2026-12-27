@@ -439,6 +439,7 @@ const state = {
   pricingReferenceEditSnapshot: "",
   pricingReferenceEditUndoStack: [],
   pricingReferenceEditPendingUndoSnapshot: "",
+  pricingReferenceRowBeforeEdit: null,
   pricingReferenceTableOpenedSnapshot: "",
   pricingReferenceEditNotice: "",
   pricingReferenceAutoLoadToken: "",
@@ -11073,6 +11074,22 @@ function sortPricingReferencePreviewItems(items = [], { preserveOrder = false } 
   return ordered.map(({ item }) => item);
 }
 
+// Where a row stands under the section typed into it, worked out from the row as it was before this edit, so the sections
+// its letters pass through leave no trace. With the rows of that section; else, as a new section, where the row was.
+function pricingReferencePlaceInSection(items, rowIndex, before, section) {
+  const sectionKey = pricingReferencePreviewSectionKey(section, rowIndex);
+  const beforeKey = pricingReferencePreviewSectionKey(before.section, rowIndex);
+  const { category_order, category_order_tie } = before;
+  if (sectionKey === beforeKey) return { category_order, category_order_tie };
+  const others = items.filter((_, index) => index !== rowIndex);
+  const peerIn = (key) => items.find((item, index) => index !== rowIndex && pricingReferencePreviewSectionKey(item.section, index) === key);
+  const target = peerIn(sectionKey);
+  if (target) return { category_order: target.category_order, category_order_tie: target.category_order_tie };
+  // At the order limit a new section cannot share the number of the section it leaves.
+  if (String(category_order) === pricingReferenceOrderCeiling() && peerIn(beforeKey)) return nextPricingReferencePosition(others, "category_order");
+  return { category_order, category_order_tie };
+}
+
 function pricingReferenceRowStatus(row = {}) {
   const warnings = [];
   if (!String(row.section || "").trim()) warnings.push("section required");
@@ -11328,7 +11345,8 @@ function blankPricingReferencePreviewItem(index = 0) {
 function addPricingReferenceTableRow() {
   if (!state.pendingPricingReference || pricingReferenceOperationBusy()) return;
   pushPricingReferenceUndoSnapshot(pricingReferenceDraftUndoSnapshot(state.pendingPricingReference));
-  state.pendingPricingReference.items = Array.isArray(state.pendingPricingReference.items) ? state.pendingPricingReference.items : [];
+  // In order first: the new row copies the last row and stands after it.
+  refreshPricingReferencePreviewValidity(state.pendingPricingReference);
   state.pendingPricingReference.items.push(blankPricingReferencePreviewItem(state.pendingPricingReference.items.length));
   state.pricingReferenceSavedNotice = "";
   state.pricingReferenceEditNotice = "Added 1 editable pricing row.";
@@ -11554,6 +11572,8 @@ function renderPricingReferenceTableOverlay(result = state.pendingPricingReferen
 
 function openPricingReferenceTableOverlay() {
   if (!elements.pricingReferenceTableOverlay || pricingReferenceOperationBusy()) return;
+  // Rows whose section changed last time take their place now.
+  refreshPricingReferencePreviewValidity(state.pendingPricingReference);
   renderPricingReferenceTableOverlay(state.pendingPricingReference);
   state.pricingReferenceTableOpenedSnapshot = pricingReferenceDraftUndoSnapshot(state.pendingPricingReference);
   elements.pricingReferenceTableOverlay.hidden = false;
@@ -11577,6 +11597,7 @@ function handlePricingReferencePreviewFocus(event) {
   const input = event.target.closest("[data-preview-field]");
   if (!input || !state.pendingPricingReference?.items) return;
   state.pricingReferenceEditPendingUndoSnapshot = pricingReferenceDraftUndoSnapshot(state.pendingPricingReference);
+  state.pricingReferenceRowBeforeEdit = { ...state.pendingPricingReference.items[Number(input.dataset.previewRow)] };
 }
 
 function handlePricingReferencePreviewInput(event) {
@@ -11591,27 +11612,9 @@ function handlePricingReferencePreviewInput(event) {
   }
   const items = state.pendingPricingReference.items;
   const item = items[rowIndex];
-  const ceiling = pricingReferenceOrderCeiling();
-  const hasSaturatedOrder = ceiling && items.some((row) =>
-    String(row.category_order) === ceiling || String(row.item_order) === ceiling
-      || row.category_order_tie || row.item_order_tie
-  );
-  if (field === "section" && hasSaturatedOrder) {
-    const previousSection = pricingReferencePreviewSectionKey(item.section, rowIndex);
-    const nextSection = pricingReferencePreviewSectionKey(input.value, rowIndex);
-    if (previousSection !== nextSection) {
-      const peers = items.filter((_, index) => index !== rowIndex);
-      const target = items.find((peer, index) => index !== rowIndex
-        && pricingReferencePreviewSectionKey(peer.section, index) === nextSection);
-      if (target) {
-        item.category_order = target.category_order;
-        item.category_order_tie = target.category_order_tie;
-      } else if (String(item.category_order) === ceiling && items.some((peer, index) => (
-        index !== rowIndex && pricingReferencePreviewSectionKey(peer.section, index) === previousSection
-      ))) {
-        Object.assign(item, nextPricingReferencePosition(peers, "category_order"));
-      }
-    }
+  if (field === "section") {
+    const before = state.pricingReferenceRowBeforeEdit?.id === item.id ? state.pricingReferenceRowBeforeEdit : item;
+    Object.assign(item, pricingReferencePlaceInSection(items, rowIndex, before, input.value));
   }
   item[field] = input.value;
   if (PRICING_REFERENCE_METADATA_STALE_FIELDS.has(field)) {
@@ -11619,8 +11622,8 @@ function handlePricingReferencePreviewInput(event) {
     state.pendingPricingReference.items[rowIndex].object_families = "";
   }
   state.pricingReferenceSavedNotice = "";
-  // Keep input indexes stable when moving a row between categories at the limit.
-  refreshPricingReferencePreviewValidity(state.pendingPricingReference, { preserveOrder: hasSaturatedOrder });
+  // The table keeps its row numbers until it is drawn again, so the held rows keep their order until then.
+  refreshPricingReferencePreviewValidity(state.pendingPricingReference, { preserveOrder: true });
   const row = input.closest("tr");
   const status = row?.querySelector(".pricing-preview-status");
   if (status) {
