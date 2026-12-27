@@ -1195,6 +1195,23 @@ class DrawnTests(unittest.TestCase):
         self.assertEqual(self.tree(drawn), [("lawn", None)] + [("sign", "lawn"), ("chair", "lawn")] * 2)
         self.assertTrue(all(node.mesh for node in drawn.nodes))
 
+    def test_a_copy_listed_after_one_that_was_cut_is_not_taken_for_its_shape(self):
+        # The third blade is one copy too many, so the lawn's last copies go while Blender still lists, the first text or
+        # chair with them. The next one's number is that one's with one more before it, as its mesh has it.
+        lawn, blade, sign, chair = (FileObject(name) for name in ("lawn", "blade", "sign", "chair"))
+        sign.type, tag, cup = "FONT", FileObject("tag", sign), FileObject("cup", chair)
+        texts = [(sign, 1, lawn, (9,)), (worked_out(sign), 1, lawn, (0, 9)), (sign, 5, lawn, (0, 3)),
+                 (worked_out(sign), 5, lawn, (0, 0, 3)), (tag, 6, lawn, (1, 3))]
+        chairs = [(chair, 1, lawn, (9,)), (chair, 5, lawn, (0, 3)), (cup, 6, lawn, (1, 3))]
+        for rows, thing, held in ((texts, sign, tag), (chairs, chair, cup)):
+            with self.subTest(thing.name):
+                drawn = self.drawn((lawn, 0), *((blade, 0, lawn, (index,)) for index in range(3)), *rows, most=1)
+                kept = {node.thing: node for node in drawn.nodes}
+                self.assertEqual((kept[thing].places[0].metres, kept[thing].mesh, kept[thing].number),
+                                 (5, f"mesh of {thing.name}", (0, 3)))
+                self.assertIs(kept[held].above, kept[thing])
+                self.assertTrue(drawn.missing)
+
     def test_two_copies_of_a_thing_with_a_mesh_of_its_own_are_two(self):
         # The second number is the first's with one more before it, as a text's own mesh has it; a chair's is another chair.
         lawn, chair = FileObject("lawn"), FileObject("chair")

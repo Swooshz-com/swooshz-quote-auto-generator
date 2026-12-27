@@ -272,6 +272,7 @@ class Node:
         self.groups = groups  # the same for all that stand together, closest first: only there is a parent looked for
         self.placed = []  # the copies this one places, in Blender's order; one that is out only while it places others
         self.mesh, self.places = None, ()  # what it draws, as a mesh of our own, and where (standing)
+        self.shaped = False  # whether Blender has listed its mesh, which a copy too many does not keep
         self.above, self.below = None, []  # what it hangs from in the .glb, and what hangs from it
         self.holds = False  # whether Blender lists copies that it places
         self.drawn = False  # whether a picture shows a shape of its own
@@ -298,7 +299,7 @@ class Node:
         """Whether the thing listed right after this one is its own mesh, as Blender lists a text, curve or metaball.
         Its number is this one's with one more before it; in a collection that Geometry Nodes places whole, Blender has
         by then counted on by one, too."""
-        return (self.thing == thing and self.owner == owner and not self.mesh
+        return (self.thing == thing and self.owner == owner and not self.shaped
                 and len(number) == len(self.number) + 1 and number[2:] == self.number[1:])
 
     def closest_parent(self, beside):
@@ -381,6 +382,7 @@ class Drawn:
             if not corners[shape]:
                 continue
             node.drawn = True
+            node.shaped = obj.type == "MESH"
             if moving and any(slot.material and slot.material.original in moving for slot in obj.material_slots):
                 self.missing = True
             place = instance.matrix_world.copy()
