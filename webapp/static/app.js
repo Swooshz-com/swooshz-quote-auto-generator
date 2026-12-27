@@ -13275,7 +13275,8 @@ function sayDownloadBlocked(fileReady = () => downloadFileIsFresh(state.download
   showBlockedAction(() => downloadButtonBlockReason(rowsValid(), fileReady()), { details: false, title: STEP_BLOCKED_TITLE });
 }
 
-// A PDF already made for these rows opens as it is; Download Excel makes the workbook again on every press.
+// A PDF already made for these rows opens as it is. Download Excel gives the Excel already made only when the server says a
+// run now would make the same one, else it makes a new one, so its rows are read as for a new file.
 function pdfRowsValid() {
   return outputRowsValid(state.outputRows, { newFile: !pdfFileIsFresh(state.pdfFile) });
 }

@@ -7,8 +7,11 @@ scripts/playwright-fast-steps.mjs, part "made". Synthetic data, no paid AI.
 """
 import copy
 import dataclasses
+import shutil
+import tempfile
 import unittest
 from contextlib import contextmanager
+from pathlib import Path
 from unittest import mock
 
 from tests import test_quote_publication_projection as projection
@@ -89,6 +92,38 @@ class ExcelAlreadyMadeTest(unittest.TestCase):
                     with mock.patch.object(s, current, new=changed):
                         self.assertEqual(self.ask(link), (204, b""), part)
                 self.assertEqual(self.ask(link), (200, content), "as it was again")
+
+    def test_what_cannot_be_read_gives_no_file(self):
+        unread = mock.Mock(side_effect=s.SqagStorageAccessError("Synthetic storage failure."))
+        for mode, authority in (("local", "local_current_publication_authority"), ("database", "database_current_publication_authority")):
+            with self.finished_quote(mode) as (link, content):
+                for name in ("resolve_quote_template", authority):
+                    with mock.patch.object(s, name, new=unread):
+                        self.assertEqual(self.ask(link), (204, b""), name)
+                self.assertEqual(self.ask(link), (200, content), "read again")
+
+    def test_a_change_to_any_part_of_the_app_is_another_release(self):
+        # The mark the app works out itself, on a copy of its folders. They are named here, so one left out there is seen.
+        with tempfile.TemporaryDirectory() as folder:
+            copy_of_app = Path(folder)
+            for name in ("webapp", "scripts", "templates"):
+                shutil.copytree(s.PROJECT_ROOT / name, copy_of_app / name, ignore=shutil.ignore_patterns("__pycache__"))
+
+            def mark():
+                with mock.patch.object(s, "PROJECT_ROOT", new=copy_of_app):
+                    return s.app_release_mark.__wrapped__()
+
+            as_it_is = mark()
+            self.assertEqual(as_it_is, s.app_release_mark(), "the same files in another folder")
+            for name in ("scripts/generate_quote.py", "templates/quote-layout/quotation-layout.xlsx",
+                         "templates/quote-template/standard.json", "webapp/server.py", "webapp/static/app.js"):
+                with self.subTest(changed=name):
+                    path = copy_of_app / name
+                    content = path.read_bytes()
+                    path.write_bytes(content + b" ")
+                    self.assertNotEqual(mark(), as_it_is)
+                    path.write_bytes(content)
+                    self.assertEqual(mark(), as_it_is, "put back")
 
     def save_as_finished(self, **changes):
         """What the page saves of a finished quote: "generated" as before, with these changes."""
