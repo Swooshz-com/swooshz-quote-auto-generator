@@ -1269,14 +1269,15 @@ try {
       && same(out.copy, ["a-first.png=a-first", "new-render.png=new-render", "logo=a-logo"]), out);
   }));
 
-  // The sign-in has ended and an unsent chat question keeps the page from going to the sign-in page. The loading screen
-  // closes, so staff can clear the question and go on: all of their work reaches the new quote after the new sign-in.
+  // The sign-in has ended and an unsent chat question in its open box keeps the page from going to the sign-in page. The
+  // loading screen closes, so staff can clear the question and go on: all of their work reaches the new quote after the new
+  // sign-in.
   await scenarioStep("aCopyRefusedByAnEndedSignInGivesThePageBack", () => inBrowser(async (page) => {
     const savedQuotes = async () => (await (await page.request.get(run.server.baseUrl + "/api/quote-sessions")).json()).quote_sessions.map((saved) => saved.session_id);
     const before = await savedQuotes();
     const out = result.copyRefused = { reading: await refusedWhileReading(page, 2000) };
     await page.waitForFunction(() => state.images.length === 2);
-    await page.evaluate(() => { elements.basisChatPrompt.value = "Synthetic question"; });
+    await page.evaluate(() => { elements.basisChatOverlay.hidden = false; elements.basisChatPrompt.value = "Synthetic question"; });
     await page.context().clearCookies();
     await page.locator("#saveAsNewQuoteButton").click();
     await page.waitForFunction(() => state.authenticationRecoveryRequested && !appIsBusy(), null, { timeout: 30000 });

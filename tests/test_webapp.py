@@ -27633,6 +27633,7 @@ assert.strictEqual(workflowStage, "ready_to_analyze");
         script = r"""
 let committedOutputCurrency="";
 function commitActiveOutputEditor(){return "unchanged";}
+function renderMessages() {}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
