@@ -38,7 +38,7 @@ const ANALYSED = [
 ].map(([at, words, quantity]) => ({ section: PRICES[at][0], text: PRICES[at][1] + words, quantity, unit: PRICES[at][2], keyword: slug(`${PRICES[at][0]}-${PRICES[at][1]}`) }));
 const NOT_LISTED = [
   ["Structure", "Slatted timber screen beside the pantry, 1.35 m wide \u00d7 2.4 m high", 3.24, "sqm"],
-  ["Furniture", "Tall round tables with cream tops for the bar area at the open corner", 3, "nos"], ["Services", "Transport of the booth to the hall and back", 1, "lot"],
+  ["Furniture", "Second counter with a cream top for the bar area at the open corner", 3, "nos"], ["Services", "Transport of the booth to the hall and back", 1, "lot"],
 ].map(([section, text, quantity, unit]) => ({ section, text, quantity, unit }));
 const scenario = {
   ...cannedDraft([...ANALYSED, ...NOT_LISTED].map((line, at) => ({ id: `line-${at}`, ...line })), { project: { booth_width: 6, booth_depth: 4 }, profile: "Booth footprint 6m x 4m, two open sides" }),

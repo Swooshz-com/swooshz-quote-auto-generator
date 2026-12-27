@@ -44042,7 +44042,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
         self.assertEqual({row["id"] for row in result["u1"] if row.get("expected") is not None},
                          {"u1-count", "u1-graphic", "u1-carpet", "u1-historical", "u1-confirmed"})
         # Unselected HISTORICAL, review-only and lot-to-pieces rows stay unpriced.
-        self.assertEqual([row["quoted"] for row in result["u1"] if row["id"] in {"u1-review", "u1-legacy", "u1-video"}], ["???", "???", "???"])
+        self.assertEqual([row["quoted"] for row in result["u1"] if row["id"] in {"u1-review", "u1-legacy", "u1-video"}], ["-", "???", "???"])
         self.assertEqual(result["historicalReopen"]["variants"], ["historical", "historical"])
         self.assertEqual(result["historicalReopen"]["receiptFields"], 0)
         self.assertEqual([entry.split(" +")[0] for entry in result["confirm"]["networkDuringConfirm"]].count(

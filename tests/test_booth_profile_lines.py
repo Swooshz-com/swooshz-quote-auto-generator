@@ -176,6 +176,15 @@ class BoothProfileLineTest(unittest.TestCase):
         self.assertNotIn(text, self.quote_lines(result))
         self.assertFalse(any(row.get("source_basis_line_id") == "extra-0" for row in result["line_items"]))
 
+    def test_words_beside_the_booths_own_size_make_a_line_only_with_a_size_of_their_own(self):
+        # With no quantity the page shows such a line as booth text; marked as a thing, staff would have to give it one (#446).
+        text = "Booth footprint 6m x 6m, two open sides"
+        for size, detected in ({"quantity": None, "unit": None}, True), ({"quantity": 2, "unit": "nos"}, False):
+            with self.subTest(size=size):
+                draft = webapp.normalize_ai_draft(self.reply({"text": text, **size}, linked=False), self.drafts.payload(""))
+                [line] = [line for line in self.drafts.basis_lines(draft) if line["id"] == "extra-0"]
+                self.assertIs(webapp.is_informational_dimension_basis_line(line), detected)
+
     def test_contract_carries_the_mark_and_accepts_replies_from_before_it(self):
         schema = contracts.DRAFT_SYNTHESIS.text_format()["format"]["schema"]
         line = schema["properties"]["quote_basis_sections"]["items"]["properties"]["lines"]["items"]
