@@ -2,6 +2,7 @@
 since gets a row again, and a line of a copy that Re changed goes on waiting for its catalogue price. Also the group a copy
 shows a line in, the prices Reset Draft on a copy asks for, and what staff read when a request that may have saved the quote
 got no answer. The page's own functions on made-up quotes (tests/confirm_rows_harness.cjs): no browser, server or paid AI."""
+import copy
 import json
 import subprocess
 import unittest
@@ -265,7 +266,24 @@ class ConfirmRowsTest(unittest.TestCase):
             "never confirmed": ({**quote, "confirmed": []}, False),
         }
         found = self.page(emptied=[case for case, _ in cases.values()])["emptied"]
-        self.assertEqual(dict(zip(cases, found)), {name: empty for name, (_, empty) in cases.items()})
+        self.assertEqual({name: answer["empty"] for name, answer in zip(cases, found)}, {name: empty for name, (_, empty) in cases.items()})
+
+    def test_confirm_asks_no_price_again_for_a_row_that_stays_deleted(self):
+        """Its price asked again would be a change to a finished quote that staff left as it is (#250)."""
+        lines, rows = [line("row-1"), line("row-2")], [priced("row-1"), priced("row-2")]
+        quote = {"lines": lines, "now": lines, "confirmed": rows, "rows": rows[1:]}
+        older = copy.deepcopy(rows[0])
+        older["pricing_authority"]["catalog_digest"] = "sha256:" + "0" * 64
+        cases = {
+            "deleted": (quote, ["row-1"]), "not deleted": ({**quote, "rows": rows}, []), "never confirmed": ({**quote, "confirmed": rows[1:]}, []),
+            "its line changed since": ({**quote, "now": [{**lines[0], "quantity": 9}, lines[1]]}, []),
+            "its line ticked again": ({**quote, "again": ["row-1"]}, []),
+            "its price from an older pricing reference": ({**quote, "confirmed": [older, rows[1]]}, []),
+            "its price lost since": ({**quote, "confirmed": [priced("row-1", "historical"), rows[1]]}, []),
+            "never a catalogue row": ({**quote, "confirmed": [priced("row-1", "manual", pricing_keyword=""), rows[1]]}, ["row-1"]),
+        }
+        found = self.page(emptied=[case for case, _ in cases.values()])["emptied"]
+        self.assertEqual({name: answer["settled"] for name, answer in zip(cases, found)}, {name: settled for name, (_, settled) in cases.items()})
 
 
 if __name__ == "__main__":

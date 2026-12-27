@@ -187,6 +187,8 @@ const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered(
 let entryNotKept = null;
 // So is a message that waits for another box (#209 row 52).
 function otherBoxIsOpen() {return false;}
+// What a refused price says is covered by tests/test_refused_press_browser.py.
+function sayOpenPriceBox() {}
 function queueActionButtonFocus(button) {button?.focus?.();}
 const quoteSavePace = new (eval("(" + source.match(/^class QuoteSavePace \{[^]*?^\}/m)[0] + ")"))();
 function quoteBasisIsTooLong() {return false;}
@@ -204,7 +206,7 @@ const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "ste
   "quoteDependencyChangeCopy", "hideQuoteDependencyConfirmModal", "cancelQuoteDependencyChange", "requestQuoteDependencyChangeConfirmation",
   "confirmQuoteDependencyChange", "missingCustomerFields", "customerDetailsBlockReason",
   "pictureLogoDataUrl", "missingQuoteCompanyFields", "missingDetailFields", "startAnalysisBlockReason", "quoteCompanyDetailsBlockReason",
-  "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "currentReinclusionRows", "withoutReincludedSelection", "outputIsOlder", "quoteLineItems", "quoteWorkflowStage", "buildSessionSnapshot", "currentAnalysisFindings", "pendingReinclusionTagged", "pendingReinclusionDraftBasis", "recordSavedExclusions", "currentQuoteSessionDraftState", "currentQuoteSessionPayload", "buildPayload",
+  "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "currentReinclusionRows", "withoutReincludedSelection", "outputIsOlder", "outputRowsAreTheLines", "quoteLineItems", "quoteWorkflowStage", "buildSessionSnapshot", "currentAnalysisFindings", "pendingReinclusionTagged", "pendingReinclusionDraftBasis", "recordSavedExclusions", "currentQuoteSessionDraftState", "currentQuoteSessionPayload", "buildPayload",
   "quoteSessionDraftComparisonKey", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "recoveryAcknowledgement", "draftApartFromPricingReview", "onlyPricingReviewChangedDraft", "quoteSessionDraftIsConfirmed", "saveCurrentQuoteSession",
   "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
   "validQuoteDraftVersion", "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen",

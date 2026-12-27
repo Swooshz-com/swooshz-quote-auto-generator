@@ -843,9 +843,10 @@ SUPPORTED_TEXT_AI_PROVIDERS = {AI_PROVIDER_OPENROUTER, "openai", AI_PROVIDER_DEE
 QUOTE_ARTIFACT_STORAGE_UNAVAILABLE_MESSAGE = "Quote artifact storage is not available in this environment."
 QUOTE_SESSION_STORAGE_UNAVAILABLE_MESSAGE = "Quote session storage is not available in this environment."
 QUOTE_SESSION_RETIRED_MESSAGE = "This quote session is no longer available. Please start a new quote. Contact support if this keeps happening."
+TOO_MANY_REQUESTS_MESSAGE = "Too many requests in a short time. Wait a minute, then try again."
 # A saved Excel or PDF that cannot be given, said in plain words where the browser shows the answer itself (a View PDF
 # tab). The staff page says the same in its popup (app.js downloadSavedFile).
-SAVED_FILE_GONE_MESSAGE = "This file is no longer available: a newer file replaced it, or the quote was deleted. Open the quote again to get its current file."
+SAVED_FILE_GONE_MESSAGE = "This file is no longer available: a newer file replaced it, its pricing reference changed, or the quote was deleted. Open the quote again to get a current file."
 SAVED_FILE_FAILED_MESSAGE = "The file could not be downloaded. Please try again. Contact support if this keeps happening."
 DEEPSEEK_API_KEY_ENV_NAME = "DEEPSEEK_API_KEY"
 DEFAULT_BOOTH_WIDTH_METRES = 6.0
@@ -979,7 +980,7 @@ def reference_media_request_fits_budget(
     """Allow only admitted reference PDF and image bytes to extend the standard JSON limit.
 
     Images get the cheap header check here; their single full decode happens
-    when the draft validates them. A file over a known limit, or a picture that
+    when the draft validates them. A file over a known limit, or a picture or PDF that
     cannot be read, raises RequestBodyError with its message, unless a quote save's
     held_files (checksums) say the quote already holds it.
     """
@@ -1012,7 +1013,7 @@ def reference_media_request_fits_budget(
         try:
             validate_draft_media(url, header_only=prefix != "data:application/pdf;base64,", pdf_wait=pdf_wait)
         except OpenAIAnalysisError as exc:
-            unreadable = unreadable_picture_message(entry, exc.diagnostics)
+            unreadable = unreadable_file_message(entry, exc.diagnostics)
             message = unreadable or draft_failure_message(exc.diagnostics)
             if not message:
                 return False
@@ -23891,11 +23892,11 @@ class OpenAIAnalysisError(RuntimeError):
         self.diagnostics = diagnostics or {}
 
 
-class UnreadablePictureError(OpenAIAnalysisError):
-    """An uploaded picture the server cannot read. Its message names the file, so it goes to staff and never to a log."""
+class UnreadableFileError(OpenAIAnalysisError):
+    """An uploaded picture or PDF the server cannot read. Its message names the file, so it goes to staff and never to a log."""
 
     def __init__(self, staff_message: str, diagnostics: dict[str, Any]) -> None:
-        super().__init__("An uploaded picture could not be read.", diagnostics)
+        super().__init__("An uploaded picture or PDF could not be read.", diagnostics)
         self.staff_message = staff_message
 
 
@@ -28130,6 +28131,13 @@ class GenerationSuperseded(PricingSelectionConflict):
         super().__init__([], {})
 
 
+class GenerationQuoteGone(PricingSelectionConflict):
+    """The quote was deleted while this run was making its file."""
+
+    def __init__(self) -> None:
+        super().__init__([], {})
+
+
 @dataclass(frozen=True)
 class AdmittedGeneration(QuoteDraftPrecondition):
     """A generation admitted on one draft version of a saved quote (#209 row 6).
@@ -28146,6 +28154,8 @@ class AdmittedGeneration(QuoteDraftPrecondition):
     admissions: Any = None
 
     def require_current(self, metadata: dict[str, Any]) -> None:
+        if not metadata:
+            raise GenerationQuoteGone()
         try:
             super().require_current(metadata)
         except PricingSelectionConflict:
@@ -28236,7 +28246,10 @@ class DatabaseGenerationAdmissions:
         else:
             self._lock(connection, admitted.session_id)
             row = active(connection)
-        if row is None or row["active_run_id"] != admitted.run_id or row["draft_version"] != admitted.draft_version:
+        if row is None:
+            # A quote's admission goes with the quote.
+            raise GenerationQuoteGone()
+        if row["active_run_id"] != admitted.run_id or row["draft_version"] != admitted.draft_version:
             raise GenerationSuperseded()
 
 
@@ -28282,7 +28295,91 @@ class PricingSelectionDraft(QuoteDraftPrecondition):
     row_ids: frozenset[str]
 
 
-def save_quote_session_from_browser(payload: dict[str, Any], storage: Any) -> dict[str, Any]:
+# Where a page is, how it shows the rows and what it says of them (outputErrors), not what its quote says.
+QUOTE_DRAFT_PAGE_FIELDS = frozenset({"savedAt", "activeAppView", "activeSidePanel", "workflowStage", "outputSortMode", "outputErrors"})
+# How a page, an earlier release's too, writes a field that holds nothing; one it leaves out is None here.
+QUOTE_DRAFT_EMPTY_VALUES = ("", None, [], {})
+QUOTE_DRAFT_ROW_LISTS = frozenset({"lineItems", "outputRows", "originalOutputRows", "pricingMatches", "rows", "confirmedRows"})
+
+
+def quote_row_as_staff_left_it(row: Any, saved: Any, *, in_review: bool) -> bool:
+    """Whether a row says what the saved one says. A pricing review itself takes a catalogue price and its amount off."""
+    def said(item: dict[str, Any]) -> dict[str, Any]:
+        return {key: value for key, value in item.items() if key != "output_unit_locked" and value not in QUOTE_DRAFT_EMPTY_VALUES}
+
+    if not isinstance(row, dict) or not isinstance(saved, dict):
+        return row == saved
+    row, saved = said(row), said(saved)
+    if in_review:
+        variants = [item["pricing_authority"].get("variant") if isinstance(item.get("pricing_authority"), dict) else None for item in (saved, row)]
+        for key in ("amount", "pricing_authority") if variants == ["catalog", "historical"] else ("amount",):
+            row.pop(key, None)
+            saved.pop(key, None)
+    return row == saved
+
+
+def quote_rows_by_place(rows: list[Any]) -> list[Any]:
+    """The rows put together by their place in Quote Basis, which each row names. An earlier release saved
+    Output and its lines in the order Sort by showed them in and a later page saves them by place, so where a row stands
+    in the list says nothing of what staff did. Rows that name the same place, or none, keep their order, which counts."""
+    def place(row: Any) -> list[str]:
+        return [clean_text(row.get(key)) if isinstance(row, dict) else "" for key in ("basis_order", "category_order", "item_order")]
+
+    return sorted(rows, key=place)
+
+
+def quote_draft_as_staff_left_it(draft: Any, saved: Any, *, in_review: bool) -> bool:
+    """Whether a page's draft says what the saved one says, apart from what a page works out by itself: where it is, how it
+    writes an empty field and, in a pricing review, the review and the prices that the review ends. Every other field
+    counts, also one added later: a field wrongly left out here is a change by staff that would be lost."""
+    if not isinstance(draft, dict) or not isinstance(saved, dict):
+        return draft == saved
+    # A page writes pricingMatches as a copy of the rows on Output, or leaves it empty when there are any.
+    copies = {"pricingMatches"} if draft.get("outputRows") and saved.get("outputRows") else set()
+    for key in (draft.keys() | saved.keys()) - QUOTE_DRAFT_PAGE_FIELDS - copies:
+        value, kept = draft.get(key), saved.get(key)
+        if value in QUOTE_DRAFT_EMPTY_VALUES and kept in QUOTE_DRAFT_EMPTY_VALUES:
+            same = True
+        elif key == "heldOutput":
+            same = quote_draft_as_staff_left_it(value, kept, in_review=in_review)
+        elif key in QUOTE_DRAFT_ROW_LISTS and isinstance(value, list) and isinstance(kept, list):
+            value, kept = quote_rows_by_place(value), quote_rows_by_place(kept)
+            same = len(value) == len(kept) and all(
+                quote_row_as_staff_left_it(*pair, in_review=in_review) for pair in zip(value, kept)
+            )
+        else:
+            same = value == kept or (in_review and key == "quoteCommercialReview")
+        if not same:
+            return False
+    return True
+
+
+def save_would_only_take_away(existing: dict[str, Any], payload: dict[str, Any], patch: dict[str, Any], storage: Any) -> bool:
+    """Whether a page saves a finished quote with nothing in it that staff changed.
+
+    Such a save can only take away: a pricing review that the page learned of ends the total and the files, and a company
+    profile that is gone ends the files. A page that was opened again, or was refused something, cannot always tell what
+    the server holds; the server can, so the rule is here and not in each way a page is left (#250).
+    """
+    draft = quote_session_draft_state(patch)
+    in_review = isinstance(draft.get("quoteCommercialReview"), dict)
+    finished = (existing.get("status") or {}).get("quote_generated") is True
+    if not finished and not (in_review and (existing.get("commercials") or {}).get("grand_total") is not None):
+        return False
+    if not quote_draft_as_staff_left_it(draft, existing.get("draft_state"), in_review=in_review):
+        return False
+    # The names the Dashboard lists are saved beside the draft, cut to a length and then trimmed.
+    listed = existing.get("customer_summary") or {}
+    if "customer_summary" in patch and any(clean_text(value) != clean_text(listed.get(key)) for key, value in quote_session_customer_summary(payload, patch).items()):
+        return False
+    return "draft_files" not in patch or draft_file_checksums(quote_session_draft_files(patch)) == storage.quote_session_file_checksums(existing["session_id"])
+
+
+def save_quote_session_from_browser(
+    payload: dict[str, Any], storage: Any, *, on_held: Callable[[str], Any] | None = None,
+) -> dict[str, Any]:
+    """on_held is told the draft version the server held before this save, which is newer than the one the page names when
+    the answer to the page's last save was lost."""
     if "expected_draft_version" not in payload:
         return storage.create_or_update_quote_session(payload)
     patch = quote_session_patch_payload(payload)
@@ -28300,6 +28397,10 @@ def save_quote_session_from_browser(payload: dict[str, Any], storage: Any) -> di
             existing, pricing_ledger_scope_for_storage(storage), expected_version, payload.get(PAGE_SAVES.PAYLOAD_KEY),
         )
         precondition.require_current(existing)
+        if existing and on_held:
+            on_held(quote_session_draft_version(precondition.expected, pricing_ledger_scope_for_storage(storage)))
+        if existing and save_would_only_take_away(precondition.expected, payload, patch, storage):
+            return saved_quote_answer(precondition.expected, storage)
         return storage.create_or_update_quote_session(payload, draft_precondition=precondition)
 
 
@@ -30920,9 +31021,9 @@ def validate_draft_references(payload: dict[str, Any]) -> list[dict[str, Any]]:
                     raise DraftBatchError(diagnostics["batch_failure_reason"], source=source,
                                           diagnostics=diagnostics) from None
                 raise OpenAIAnalysisError(str(exc), diagnostics=diagnostics) from None
-            unreadable = unreadable_picture_message(entry, exc.diagnostics)
+            unreadable = unreadable_file_message(entry, exc.diagnostics)
             if unreadable:
-                raise UnreadablePictureError(unreadable, exc.diagnostics) from None
+                raise UnreadableFileError(unreadable, exc.diagnostics) from None
             raise
         encoded = entry["data_url"].partition(",")[2]
         total_bytes += len(encoded) // 4 * 3 - (2 if encoded.endswith("==") else int(encoded.endswith("=")))
@@ -31055,20 +31156,23 @@ REFERENCE_IMAGE_DIMENSION_MESSAGE = (
 )
 
 
-def unreadable_picture_message(entry: dict[str, Any], diagnostics: dict[str, Any]) -> str:
-    """What staff read when the server cannot read this uploaded picture; empty for a PDF or any other reason.
+def unreadable_file_message(entry: dict[str, Any], diagnostics: dict[str, Any]) -> str:
+    """What staff read when the server cannot read this uploaded picture or PDF; empty for any other file or reason.
 
-    It names the picture, so it goes only into the answer to the person who uploaded it.
+    It names the file, so it goes only into the answer to the person who uploaded it.
     """
     mime_type = reference_file_mime_type(entry)
     if (diagnostics.get("request_validation_stage") != "reference_media"
             or diagnostics.get("request_validation_reason") not in {"media_decode_failed", "invalid_media_format"}
-            or not mime_type.startswith("image/")):
+            or not (mime_type.startswith("image/") or mime_type == "application/pdf")):
         return ""
-    other = "JPG" if mime_type == "image/png" else "PNG"
     # Direction marks and other unseen characters can turn the rest of the sentence around or hide part of the name.
     name = "".join(character for character in clean_text(entry.get("name"))
                    if unicodedata.category(character) not in {"Cc", "Cf", "Cs"})
+    if mime_type == "application/pdf":
+        return (f"We could not read {safe_display_filename(name, 'one of the PDFs')}. It is damaged or needs a password. "
+                "Save it again as a PDF without a password, or as pictures, and upload it again.")
+    other = "JPG" if mime_type == "image/png" else "PNG"
     return (f"We could not read {safe_display_filename(name, 'one of the pictures')}. "
             f"Save it in another format, such as {other}, and upload it again.")
 
@@ -36300,6 +36404,12 @@ class QuotePublicationReadView:
         return public
 
 
+def saved_quote_answer(metadata: dict[str, Any], storage: LocalSqagStorage | DatabaseSqagStorage) -> dict[str, Any]:
+    """What a save answers with, for a quote as it is stored."""
+    reads = storage.one_answer_reads() if isinstance(storage, DatabaseSqagStorage) else storage
+    return QuotePublicationReadView(reads, metadata=metadata).project_saved(include_draft_version=True)
+
+
 def public_quote_session(metadata: dict[str, Any], *, include_draft_state: bool = False, include_draft_version: bool = False) -> dict[str, Any]:
     return QuotePublicationReadView(LocalSqagStorage(), metadata=metadata).project_saved(
         include_draft_state=include_draft_state, include_draft_version=include_draft_version,
@@ -36603,7 +36713,7 @@ def generic_referenced_errors(error_reference: str = "") -> list[str]:
 
 def failed_result_payload(error_reference: str, *, exception: BaseException | None = None) -> dict[str, Any]:
     diagnostics = safe_ai_output_diagnostics(getattr(exception, "diagnostics", {}))
-    unreadable = exception.staff_message if isinstance(exception, UnreadablePictureError) else ""
+    unreadable = exception.staff_message if isinstance(exception, UnreadableFileError) else ""
     message = unreadable or draft_failure_message(diagnostics)
     payload = {
         "status": "failed",
@@ -38256,11 +38366,11 @@ def finish_generation_forensics(
             run_id, generation_superseded(enriched.get("job_id", "")), auth_session,
             error_category="superseded_generation", validated_session_id=validated_session,
         )
-    except PricingSelectionConflict:
+    except PricingSelectionConflict as conflict:
         if not atomic_publication:
             raise
         return finish_generation_forensics(
-            run_id, generation_draft_conflict(enriched.get("job_id", "")), auth_session,
+            run_id, generation_draft_conflict(enriched.get("job_id", ""), conflict), auth_session,
             error_category="quote_draft_stale", validated_session_id=validated_session,
         )
     except Exception as exc:
@@ -39064,7 +39174,7 @@ def get_job(job_id: str, auth_session: dict[str, Any] | None = None) -> dict[str
     return projected_public_job(snapshot, auth_session) if snapshot else None
 
 
-GENERATION_CONFLICT_REASON_CODES = frozenset({"quote_draft_stale", "superseded_generation"})
+GENERATION_CONFLICT_REASON_CODES = frozenset({"quote_draft_stale", "superseded_generation", "quote_gone"})
 
 
 def generation_result_http_status(result: dict[str, Any]) -> int:
@@ -39084,6 +39194,11 @@ def generation_superseded(job_id: str) -> dict[str, Any]:
 def generation_draft_conflict(job_id: str, conflict: PricingSelectionConflict | None = None) -> dict[str, Any]:
     if isinstance(conflict, BasisLinesUndecided):
         return {**basis_lines_undecided_answer(), "job_id": job_id, "status": "failed"}
+    if isinstance(conflict, GenerationQuoteGone):
+        return {
+            "job_id": job_id, "status": "failed", "reason_code": "quote_gone", "error_code": "NOT_FOUND",
+            "errors": ["This quote was deleted while its file was being made, so no file was saved."],
+        }
     return {
         "job_id": job_id, "status": "failed", "reason_code": "quote_draft_stale",
         "errors": [PRICING_SELECTION_STALE_MESSAGE],
@@ -39118,10 +39233,14 @@ def refused_quote_line_message(output_dir: Path, payload: dict[str, Any], rows: 
                    f"{advice}, then try again.")
     else:
         return ""
-    # Staff see the row by its place and words in Output, which they sent; the brief may be sorted and worded again.
+    # Staff see the row by its place and words in Output; the brief may be sorted and worded again. The page sends the rows
+    # in the quote's own order and, beside them, the places it shows them at, which Sort by can change (#250).
     line_id = clean_text(row.get("source_basis_line_id"))
     sent = payload.get("line_items") if isinstance(payload.get("line_items"), list) else []
-    places = [(number, item) for number, item in enumerate(sent, start=1)
+    shown_places = payload.get("line_item_places")
+    if not isinstance(shown_places, list) or len(shown_places) != len(sent) or any(type(place) is not int for place in shown_places):
+        shown_places = range(1, len(sent) + 1)
+    places = [(number, item) for number, item in zip(shown_places, sent)
               if line_id and isinstance(item, dict) and clean_text(item.get("source_basis_line_id")) == line_id]
     number, shown = places[0] if len(places) == 1 else (0, row)
     description = clean_text(shown.get("description"))
@@ -41129,7 +41248,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     return
                 if self.refuse_save_over_limit(payload):
                     return
-                session = save_quote_session_from_browser(payload, storage)
+                held_versions: list[str] = []
+                session = save_quote_session_from_browser(payload, storage, on_held=held_versions.append)
                 record_stored_change(
                     auth_session,
                     "configuration",
@@ -41137,7 +41257,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     action_reference=safe_quote_session_id(session.get("session_id"), ""),
                     session_reference=safe_quote_session_id(session.get("session_id"), ""),
                     operation_route=parsed.path,
-                    purpose="quote_session_saved",
+                    # A save that would only take away is answered with the quote as it was (save_would_only_take_away).
+                    purpose="quote_session_unchanged" if session.get("draft_version") in held_versions else "quote_session_saved",
                 )
             except BasisLinesUndecided:
                 self.send_json(basis_lines_undecided_answer(), status=409)
@@ -41995,7 +42116,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
 
     def handle_whats_new(self) -> None:
         """Staff release notes, newest first; reached only after the sign-in guard, opens no database."""
-        if self.block_client_rate_limit("/api/whats-new", "Too many local runner requests. Wait a moment and retry."):
+        if self.block_client_rate_limit("/api/whats-new", TOO_MANY_REQUESTS_MESSAGE):
             return
         try:
             payload = self.server.whats_new.public_payload()
@@ -42613,7 +42734,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     "status": 429,
                 },
             )
-            self.send_json({"status": "blocked", "errors": ["Too many local runner requests. Wait a moment and retry."]}, status=429)
+            self.send_json({"status": "blocked", "errors": [TOO_MANY_REQUESTS_MESSAGE]}, status=429)
             return True
         return False
 

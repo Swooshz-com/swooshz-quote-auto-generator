@@ -373,6 +373,8 @@ const state = {
   aiFailed: false,
   // The failed analysis's own message, with its support reference; a quote reopened after one has none (#250).
   aiFailureMessage: "",
+  // The popup's words for an analysis that was refused or failed; see analysisToRunAgain.
+  analysisNotDone: "",
   draftSource: "",
   lastAnalysisMode: ANALYSIS_MODE_STANDARD,
   pendingAnalysisMode: ANALYSIS_MODE_STANDARD,
@@ -1925,6 +1927,7 @@ function fetchFailureLogDetails(url, details = {}) {
 // shows on every step: Quote Basis and all in it are hidden on the others.
 function showAiRunningBanner(message = ANALYSIS_WAIT_ESTIMATE, startedAt = activeJobStartedAt()) {
   // A new analysis replaces the last one's error, and what kept it from starting.
+  state.analysisNotDone = "";
   renderMessages([], "", { source: "analysis" });
   blockedStepMessage.forget();
   elements.aiFailureBanner.hidden = false;
@@ -1947,7 +1950,18 @@ function aiFailureText(message = "") {
 // A failed analysis is an error in the step message popup, not a banner in the page (owner, #250).
 function showAiFailureBanner(message = "") {
   clearAiFailureBanner();
-  renderMessages([aiFailureText(message)], "error", { source: "analysis" });
+  sayAnalysisNotDone(aiFailureText(message));
+}
+
+function sayAnalysisNotDone(text) {
+  state.analysisNotDone = text;
+  renderMessages([text], "error", { source: "analysis" });
+}
+
+// While Quote Basis holds nothing to confirm: how the last analysis was refused or failed, which is what Confirm says (#250).
+function analysisToRunAgain() {
+  if (state.aiFailed) return aiFailureText(state.aiFailureMessage);
+  return quoteBasisIsEmpty() ? state.analysisNotDone : "";
 }
 
 const AI_ANALYSIS_BLOCKED_TITLE = "AI analysis blocked.";
@@ -1955,6 +1969,8 @@ const AI_ANALYSIS_BLOCKED_TITLE = "AI analysis blocked.";
 const STEP_BLOCKED_TITLE = "This step is blocked.";
 const ADD_FILES_FOR_STEP_REASON = "Add reference files before opening this step.";
 const ADD_FILES_FOR_ANALYSIS_REASON = "Add at least one reference file before starting analysis.";
+const NO_COMPANY_PROFILE_REASON = "Choose a company profile under Current Profile before starting analysis.";
+const ANALYSIS_NOT_STARTED_MESSAGE = "The analysis did not start: the connection or your sign-in ended first. Press Re-Analyse to start it.";
 const COMMERCIAL_DETAILS_REASON = "Check the quote's commercial details first.";
 const COPY_REFERENCES_UNREAD_MESSAGE = "The new quote was not made: the pricing references could not be read. Nothing was changed. Try again.";
 const VIEW_ONLY_FILE_REASON = "Only an existing file can be opened in a view-only quote.";
@@ -1966,6 +1982,7 @@ const BLOCKED_STEP_CODES = new Map([
   [ADD_FILES_FOR_STEP_REASON, "DESIGN_REQUIRED"],
   [ADD_FILES_FOR_ANALYSIS_REASON, "DESIGN_REQUIRED"],
   [COMMERCIAL_DETAILS_REASON, "PRICING_REFERENCE_UNAVAILABLE"],
+  [MISSING_PRICING_REFERENCES_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE"],
   [VIEW_ONLY_FILE_REASON, "SCOPE_DENIED"],
   [VIEW_ONLY_NO_BASIS_REASON, "STATE_CONFLICT"],
   [VIEW_ONLY_NO_OUTPUT_REASON, "STATE_CONFLICT"],
@@ -1986,7 +2003,7 @@ function blockedAnalysisReason(data = {}, errors = []) {
 function showAiBlockedBanner(message = "Complete the required details, then retry analysis.", code = "") {
   const detail = String(message || "").replace(/^AI analysis blocked\.?\s*/i, "").trim() || "Complete the required details, then retry analysis.";
   clearAiFailureBanner();
-  renderMessages([withErrorCode(`${AI_ANALYSIS_BLOCKED_TITLE} ${detail}`, code || blockedStepCode(detail))], "error", { source: "analysis" });
+  sayAnalysisNotDone(withErrorCode(`${AI_ANALYSIS_BLOCKED_TITLE} ${detail}`, code || blockedStepCode(detail)));
 }
 
 // The save before an analysis did not go through, so nothing was analysed or charged. A quote changed elsewhere, or one too
@@ -2070,6 +2087,7 @@ function clearAiFailureBanner() {
 
 // Another quote is on the page: an error staff closed on the last one does not stay closed on this one.
 function forgetQuoteErrors() {
+  state.analysisNotDone = "";
   ["analysis", "file", "export", "download", CURRENCY_KEPT_SOURCE].forEach((source) => renderMessages([], "", { source }));
   blockedStepMessage.forget();
 }
@@ -3832,6 +3850,8 @@ function anotherPricingReferenceListed(deleted) {
 // one, and the new prices arrive only at Confirm. A quote they can only view gives no steps: they cannot change its reference.
 function quoteCommercialReviewText(review = state.quoteCommercialReview) {
   if (state.quoteViewOnly) return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
+  // A new quote in a workspace without a pricing reference took no prices that could have changed.
+  if (!state.pricingReferences?.length && !review?.blocked_identity?.id && !state.pricingReferenceId) return MISSING_PRICING_REFERENCES_MESSAGE;
   if (review?.reason_code === "pricing_reference_digest_mismatch") {
     return `${QUOTE_COMMERCIAL_REVIEW_LEAD} the pricing reference changed after this quote took its prices. On the Customer step, choose the pricing reference, then press Next. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step.`;
   }
@@ -7056,8 +7076,19 @@ function furthestQuoteSessionSidePanel(saved = {}) {
   return SIDE_PANEL_SEQUENCE[Math.max(0, furthestIndex)] || "images";
 }
 
+// After a refresh the step staff were on stays the open one, unless the quote, changed elsewhere meanwhile, does not go that
+// far any more: then the last step up to there that is not blocked opens (#250). Upload never is.
+function keptOrFurthestSidePanel(saved, openPanel) {
+  const furthest = SIDE_PANEL_SEQUENCE.indexOf(furthestQuoteSessionSidePanel(saved));
+  let index = SIDE_PANEL_SEQUENCE.indexOf(openPanel);
+  if (["basis", "output"].includes(openPanel)) index = Math.min(index, furthest);
+  while (sidePanelBlockReason(SIDE_PANEL_SEQUENCE[index])) index -= 1;
+  return SIDE_PANEL_SEQUENCE[index];
+}
+
 function restoredQuoteSessionSidePanel(saved = {}, options = {}) {
-  const panel = options.restoreFurthestPanel === true ? furthestQuoteSessionSidePanel(saved)
+  const panel = SIDE_PANEL_SEQUENCE.includes(options.openPanel) ? keptOrFurthestSidePanel(saved, options.openPanel)
+    : options.restoreFurthestPanel === true ? furthestQuoteSessionSidePanel(saved)
     : SIDE_PANEL_SEQUENCE.includes(saved.activeSidePanel)
     ? saved.activeSidePanel
     : furthestQuoteSessionSidePanel(saved);
@@ -7185,9 +7216,10 @@ function quoteCommercialRestorationReviewReason(saved = {}, normalizedSnapshot =
   ));
   if (containerMalformed) return "invalid_snapshot";
   if (normalizedReview) return normalizedReview.reason_code;
-  if (!detailCandidates.length && !hasProgress && ["", "NEW_UNINITIALISED"].includes(savedLifecycle)) return "";
-  if (!detailCandidates.length) return "missing_snapshot";
-  if (!hasOwn(details, "commercial_snapshot")) return "missing_snapshot";
+  const hasSnapshot = detailCandidates.length > 0 && hasOwn(details, "commercial_snapshot");
+  // A new quote with nothing in it yet has no prices to review.
+  if (!hasSnapshot && !hasProgress && ["", "NEW_UNINITIALISED"].includes(savedLifecycle)) return "";
+  if (!hasSnapshot) return "missing_snapshot";
   const rawSnapshot = details.commercial_snapshot;
   if (!isPlainObject(rawSnapshot) || !normalizedSnapshot) return "invalid_snapshot";
   if (!QUOTE_COMMERCIAL_LIFECYCLES.has(savedLifecycle) || normalizedSnapshot.lifecycle !== savedLifecycle) {
@@ -7395,6 +7427,10 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   state.typedTaxCheckedWith = "";
   state.uncountedPricesSaid = [];
   syncSelectedPricingReference();
+  // A new quote chooses its pricing reference before its first save. One already being saved without any keeps the review it
+  // always had: the server refuses a quote with neither prices nor a review, and what staff typed would not be saved.
+  if (state.quoteSessionDraftSaveStarted && !state.quoteCommercialReview && detailValues.length && !normalizedCommercialSnapshot
+    && !pricingReferenceAuthorityBasis(currentPricingReference())) setQuoteCommercialReview("missing_snapshot", "", "");
   renderProfileOptions();
   renderPresetOptions();
   state.pendingFeedback = String(restoredState.pendingFeedback || "");
@@ -7701,7 +7737,7 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
   const whose = own ? OwnQuoteSaves.whose(own, recoveryDraftFingerprint(quoteSessionDraftComparisonKey()), data.page_saves) : "other";
   if (clean || (whose === "saved" && !recoveryWorkIsOpen())) {
     const view = state.activeAppView;
-    if (await applySavedQuoteSession(session, sessionId, { forceQuoteView: view === "quote" }) === true) {
+    if (await applySavedQuoteSession(session, sessionId, { forceQuoteView: view === "quote", openPanel: state.activeSidePanel }) === true) {
       mergeDashboardQuoteSession({ ...session, has_draft_state: true });
       rememberRestoredQuoteSessionBaseline(sessionId);
       state.activeAppView = view;
@@ -7891,7 +7927,8 @@ function persistLastProfilePresetSelection(value = state.selectedPresetValue) {
 
 function renderPresetStatus(message = "") {
   if (!elements.presetStatus) return;
-  elements.presetStatus.textContent = message || "Currently active: Default";
+  const name = selectedPreset()?.name;
+  elements.presetStatus.textContent = message || (name ? `Currently active: ${name}` : "No company profile chosen");
 }
 
 function profileActionsMenuIsOpen() {
@@ -12829,6 +12866,7 @@ function buildPayload(options = {}) {
     quote_basis: persistedBasis.quote_basis,
     quote_basis_sections: persistedBasis.quote_basis_sections,
     line_items: includeDraftContext ? quoteLineItems() : [],
+    ...(includeDraftContext && outputRowsAreTheLines() ? { line_item_places: outputRowPlaces() } : {}),
     ...(isPlainObject(state.originalAnalysisSnapshot?.pricing_analysis_seal) ? { pricing_analysis_seal: state.originalAnalysisSnapshot.pricing_analysis_seal } : {}),
     // What staff priced is not for the AI.
     analysis_findings: currentAnalysisFindings().filter((finding) => finding.id !== TYPED_PRICES_FINDING),
@@ -13333,7 +13371,7 @@ async function downloadSavedFile(url, fallbackName) {
   if (!ok) {
     // The same words as a View PDF tab reads (server.py SAVED_FILE_GONE_MESSAGE and SAVED_FILE_FAILED_MESSAGE).
     const message = errorCodeFrom(data) === "NOT_FOUND"
-      ? failureMessage("This file is no longer available: a newer file replaced it, or the quote was deleted. Open the quote again to get its current file.", data)
+      ? failureMessage("This file is no longer available: a newer file replaced it, its pricing reference changed, or the quote was deleted. Open the quote again to get a current file.", data)
       : failureMessage("The file could not be downloaded. Please try again. Contact support if this keeps happening.", data);
     renderMessages([message], "error", { source: "download", anyView: true });
     return true;
@@ -14031,10 +14069,11 @@ function compareOrderValues(left = [], right = []) {
   return 0;
 }
 
-function sortOutputRows(rows = state.outputRows) {
+// The quote keeps its rows in pricing reference order; Sort by only changes the order they are shown in (outputRowsShown).
+function sortOutputRows(rows = state.outputRows, mode = "pricing_reference") {
   const copy = rows.map((row, index) => ({ row, index }));
   const appendedOrders = new Map();
-  if (state.outputSortMode === "pricing_reference") {
+  if (mode === "pricing_reference") {
     for (const item of currentPricingReference()?.authority_items || []) {
       if (Array.isArray(item.sort_order) && item.sort_order.length === 5
         && item.sort_order.every((value) => typeof value === "string" && /^[0-9]+$/.test(value))) {
@@ -14046,7 +14085,7 @@ function sortOutputRows(rows = state.outputRows) {
   copy.sort((a, b) => {
     const sectionCompare = compareText(a.row.section).localeCompare(compareText(b.row.section));
     const descriptionCompare = compareText(a.row.description).localeCompare(compareText(b.row.description));
-    if (state.outputSortMode === "pricing_reference") {
+    if (mode === "pricing_reference") {
       const aBasisOrder = orderNumber(a.row.basis_order);
       const bBasisOrder = orderNumber(b.row.basis_order);
       if (aBasisOrder !== null || bBasisOrder !== null) {
@@ -14066,13 +14105,27 @@ function sortOutputRows(rows = state.outputRows) {
         || descriptionCompare
         || a.index - b.index;
     }
-    if (state.outputSortMode === "name") {
+    if (mode === "name") {
       return descriptionCompare || a.index - b.index;
     }
-    if (state.outputSortMode === "category") return sectionCompare || a.index - b.index;
+    if (mode === "category") return sectionCompare || a.index - b.index;
     return sectionCompare || descriptionCompare || a.index - b.index;
   });
   return copy.map((item) => item.row);
+}
+
+function outputRowsShown(rows = state.outputRows) {
+  return sortOutputRows(rows, state.outputSortMode);
+}
+
+// "Row 3" is the third row on the screen: the place each row, in the quote's own order, is shown at.
+function outputRowPlaces(rows = state.outputRows) {
+  const shown = outputRowsShown(rows);
+  return rows.map((row) => shown.indexOf(row) + 1);
+}
+
+function outputRowLabel(row) {
+  return `Row ${outputRowPlaces()[state.outputRows.indexOf(row)]}`;
 }
 
 function resetOutputSortModeToPricingReference() {
@@ -14152,6 +14205,7 @@ function revokeOutputEditor() {
   const pending = activeOutputEditor;
   activeOutputEditor = null;
   if (pending?.editor?.dataset) pending.editor.dataset.outputCommitSuperseded = "true";
+  blockedStepMessage.refresh();
 }
 
 function blockOutputEditor(editor, message) {
@@ -14167,6 +14221,15 @@ function blockOutputEditor(editor, message) {
   }
   if (error) error.textContent = message;
   return "blocked";
+}
+
+// A press that waits for the open price box says why where staff look, and goes back to the box, so that Escape cancels it.
+function sayOpenPriceBox() {
+  const editor = activeOutputEditor?.editor;
+  if (!editor) return;
+  showBlockedAction(() => (activeOutputEditor?.editor === editor ? editor.validationMessage || "" : ""), { title: STEP_BLOCKED_TITLE, details: false });
+  editor.scrollIntoView?.({ block: "center" });
+  editor.focus();
 }
 
 function outputEditorPlaceholder(field = "") {
@@ -14350,8 +14413,12 @@ function outputIsOlder(draft = state) {
   return !draft.basisConfirmed && Boolean(draft.outputRows?.length) && !draft.originalOutputRows?.length;
 }
 
+function outputRowsAreTheLines() {
+  return state.outputRows.length > 0 && !outputIsOlder();
+}
+
 function quoteLineItems() {
-  return state.outputRows.length && !outputIsOlder() ? outputRowsToLineItems() : state.lineItems;
+  return outputRowsAreTheLines() ? outputRowsToLineItems() : state.lineItems;
 }
 
 // Staff changed a row of Output, or deleted it (no row given). Rows of an older Output stay out of the quote's lines:
@@ -14476,7 +14543,7 @@ function outputRowsValid(rows = state.outputRows, { newFile = true, messages = f
   const stopped = messages && Boolean(state.excelStoppedFor) && state.excelStoppedFor === state.quoteSessionId;
   const ownedCommercial = typeof quoteCommercialStateIsOwned === "function" && quoteCommercialStateIsOwned();
   const errors = [];
-  rows.forEach((row, index) => {
+  outputRowsShown(rows).forEach((row, index) => {
     const label = `Row ${index + 1}`;
     if (!String(row.description || "").trim()) errors.push(`${label}: Description is required.`);
     const quantity = numberOrNull(row.quantity);
@@ -14512,7 +14579,7 @@ function outputDeleteRowLabel(index) {
   if (!Number.isInteger(index) || index < 0 || !state.outputRows[index]) return;
   const row = state.outputRows[index];
   const description = String(row.description || "").trim();
-  return description || `Row ${index + 1}`;
+  return description || outputRowLabel(row);
 }
 
 function hideOutputDeleteModal() {
@@ -14591,6 +14658,16 @@ function renderOutputValidationMessages(errors = state.outputErrors) {
   elements.pricingReviewMessages.innerHTML = state.outputErrors
     .map((error) => `<div class="message warn">${escapeHtml(error)}</div>`)
     .join("");
+}
+
+// Sort by moves the rows under the numbers these messages give them, so each message is given its row's new number.
+// placesBefore: outputRowPlaces() before the sort.
+function renumberOutputValidationMessages(placesBefore) {
+  const places = outputRowPlaces();
+  const placeOf = (error) => places[placesBefore.indexOf(Number(/^Row (\d+): /.exec(error)?.[1]))];
+  const moved = state.outputErrors.filter(placeOf).sort((a, b) => placeOf(a) - placeOf(b))
+    .map((error) => error.replace(/^Row \d+/, `Row ${placeOf(error)}`));
+  if (moved.length) renderOutputValidationMessages(state.outputErrors.map((error) => (placeOf(error) ? moved.shift() : error)));
 }
 
 function rowNeedsManualInput(row = {}) {
@@ -14761,8 +14838,9 @@ function renderPricingMatches(rows = []) {
     updateDownloadButton();
     return;
   }
-  elements.pricingMatchesBody.innerHTML = outputRows
-    .map((row, index) => `
+  elements.pricingMatchesBody.innerHTML = outputRowsShown(outputRows)
+    .map((row) => [row, outputRows.indexOf(row)])
+    .map(([row, index]) => `
       <tr data-output-row="${index}">
         ${renderOutputEditCell(row, index, "section")}
         ${renderOutputEditCell(row, index, "description", "output-description-cell")}
@@ -14878,7 +14956,7 @@ function applyOutputIncludedAction(button) {
 
 // "Use reference price" never does nothing: a row it cannot price says why, and the price can still be typed.
 function refuseOutputReferencePricing(index, reason, code = "NEEDS_INPUT") {
-  const label = Number.isInteger(index) && index >= 0 ? `Row ${index + 1}: ` : "";
+  const label = state.outputRows[index] ? `${outputRowLabel(state.outputRows[index])}: ` : "";
   renderOutputValidationMessages([withErrorCode(label + reason, code)]);
   return "unchanged";
 }
@@ -15117,7 +15195,7 @@ function handleOutputCellKeydown(event) {
     }
     if (event.key === "Enter" && editor.tagName !== "TEXTAREA") {
       event.preventDefault();
-      commitOutputEditor(editor);
+      if (commitOutputEditor(editor) === "blocked") sayOpenPriceBox();
       refusedQuoteSave.say();
     }
     return;
@@ -15149,7 +15227,10 @@ function commitActiveOutputEditor(options = {}) {
   const outcome = activeOutputEditor
     ? commitOutputEditor(activeOutputEditor.editor, { commit: options.commit !== false })
     : "unchanged";
-  if (outcome === "blocked") return outcome;
+  if (outcome === "blocked") {
+    if (options.commit !== false) sayOpenPriceBox();
+    return outcome;
+  }
   if (!options.currencyChange && committedOutputCurrency && quoteCurrencyControlValue() !== committedOutputCurrency) {
     elements.quoteCurrency?.setCustomValidity("Complete or cancel the prospective quote currency before continuing.");
     elements.quoteCurrency?.reportValidity();
@@ -15192,6 +15273,12 @@ const EVERY_ROW_DELETED_MESSAGE = "Every row was deleted in Output, so there is 
 // Confirm stopped by rows staff still have to settle, not by the AI analysis. The wording waits for the owner.
 const BASIS_ROWS_NEED_DECISION_TITLE = "Rows need a decision.";
 
+// No line and no question: an analysis has yet to give this quote its basis.
+function quoteBasisIsEmpty(sections = state.quoteBasisSections) {
+  return !(state.blockingClarificationQuestions || []).length
+    && !normalizeQuoteBasisSections(sections.length ? sections : state.quoteBasis).some((section) => (section.lines || []).length);
+}
+
 function unresolvedConfirmLines(sections = state.quoteBasisSections) {
   return basisSections(sections)
     .flatMap((section) => (section.lines || [])
@@ -15215,6 +15302,7 @@ function basisConfirmBlockReason(sections = state.quoteBasisSections) {
   if (hasOpenClarificationQuestion()) {
     return "Answer all clarification questions before confirming quotation basis.";
   }
+  if (quoteBasisIsEmpty(sections)) return "There is no quotation basis to confirm yet. Press Re-Analyse to run the analysis.";
   if (unresolvedConfirmLines(sections).length) return UNRESOLVED_BASIS_LINES_MESSAGE;
   // Confirm fills a blank line with its shown rule size; only a line it cannot fill (more than one output row) blocks.
   return basisSections(sections).some((section) => (section.lines || []).some((line) => basisLineNeedsQuantity(line) && !basisLineQuantityFillable(line)))
@@ -18319,7 +18407,8 @@ function firstMissingDetailsPanel() {
   return missingCustomerFields().length ? "customer" : "quote_company";
 }
 
-function startAnalysisBlockReason() {
+// `starting`: an analysis starts, rather than Next going on to the results a quote already has.
+function startAnalysisBlockReason({ starting = false } = {}) {
   if (quoteCommercialReviewRequired()) return quoteCommercialReviewText();
   if (state.isAnalysisRunning) return "Analysis is already running.";
   if (state.isGenerating) return "Quotation generation is already running.";
@@ -18327,7 +18416,9 @@ function startAnalysisBlockReason() {
   if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_ANALYSIS_REASON;
   if (!hasReferenceFilesForAnalysis()) return "Reference files from this saved quote are unavailable in this browser. Upload the reference images again before starting analysis.";
   return customerDetailsBlockReason("Complete Customer details before starting analysis")
-    || quoteCompanyDetailsBlockReason("Complete Quote Company details before starting analysis");
+    || quoteCompanyDetailsBlockReason("Complete Quote Company details before starting analysis")
+    // The server refuses an analysis without one.
+    || (generationProfileIdForPayload() || (!starting && quoteHasDerivedResults()) ? "" : NO_COMPANY_PROFILE_REASON);
 }
 
 function canStartAnalysis() {
@@ -18591,8 +18682,8 @@ function pricedFromOldReference(row) {
 // Output would ask staff for prices the next press of Confirm fills in, so those rows are asked for here, each once,
 // until none is left (#445). A line ticked back in whose old price is refused, or whose row staff changed or deleted,
 // still asks for one.
-async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices = null } = {}) {
-  const wanted = copiedPrices || (() => true);
+async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices = null, isSettled = () => false } = {}) {
+  const wanted = copiedPrices || ((row) => !isSettled(row));
   const idOf = (row) => String(row?.source_basis_line_id || "");
   const atLastConfirm = new Set(state.originalOutputRows.filter((row) => row.pricing_authority?.variant === "catalog").map(idOf));
   const sent = new Set(state.lineItems.filter((row) => pricedFromOldReference(row) || (!row.reincluded_catalog_selection
@@ -20065,7 +20156,6 @@ function currentQuoteSessionPayload(options = {}) {
   const details = collectQuoteDetails();
   const selectedProfile = selectedPreset();
   const selectedReference = currentPricingReference();
-  const profile = currentProfile();
   const quoteGenerated = Boolean(options.quoteGenerated ?? quoteSessionHasFreshOutputExports()) && quoteSessionHasFreshOutputExports();
   const payload = {
     session_id: safeQuoteSessionId(options.sessionId || state.quoteSessionId || ""),
@@ -20078,7 +20168,8 @@ function currentQuoteSessionPayload(options = {}) {
     },
     quote_company_profile: {
       id: generationProfileIdForPayload(),
-      display_name: selectedProfile?.name || profile?.label || details.company?.name || "",
+      // Never another profile's name: one the quote does not use says nothing about it.
+      display_name: selectedProfile?.name || details.company?.name || "",
     },
     pricing_reference: {
       id: selectedReference?.id || state.pricingReferenceId || "",
@@ -21673,23 +21764,27 @@ async function loadQuoteSessionDetail(sessionId = "") {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   if (!safeSessionId) return null;
   const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(safeSessionId)}`);
-  if (!ok) {
-    if (status === 404 && data?.error === "Not found") quoteSaveConflict.noteGone(safeSessionId);
-    state.quoteSessionLoadError = genericFailureMessage(data);
-    renderQuoteDashboard();
-    return null;
-  }
-  const session = data.quote_session && typeof data.quote_session === "object" ? data.quote_session : null;
+  const session = ok && isPlainObject(data.quote_session) ? data.quote_session : null;
   if (!session || safeQuoteSessionId(session.session_id || "") !== safeSessionId) {
-    state.quoteSessionLoadError = genericFailureMessage(data);
-    renderQuoteDashboard();
+    if (status === 404 && data?.error === "Not found") quoteSaveConflict.noteGone(safeSessionId);
+    dashboardQuoteFailure(safeSessionId, genericFailureMessage(data));
     return null;
   }
-  state.quoteSessionLoadError = "";
   return session;
 }
 
+// One quote could not be opened or copied: the list stays, and the quote's own panel says why, or the popup where that is
+// not open, as after a refresh. On a quote's own steps Reopen says it.
+function dashboardQuoteFailure(sessionId, message) {
+  if (state.activeAppView !== "dashboard") return;
+  state.quoteSessionRestoreError = message;
+  if (safeQuoteSessionId(state.dashboardActiveSessionId || "") !== sessionId) renderMessages([message], "error", { anyView: true });
+  renderQuoteDashboard();
+}
+
 function dashboardRestoreError(message, code = "STATE_CONFLICT") {
+  // Also the reason of a copy's refused save, which is not the list's.
+  state.quoteSessionLoadError = "";
   state.quoteSessionRestoreError = withErrorCode(message || "This quote session does not have saved draft data to modify.", code);
   renderQuoteDashboard();
 }
@@ -21867,7 +21962,7 @@ async function modifyDashboardQuote(sessionId, options = {}) {
 
 // Opens a saved quote as Modify quote does: the server's draft, files and version (view only when the server says so).
 // Returns true, false for a draft this page cannot read, or "no_draft".
-async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuoteView = true } = {}) {
+async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuoteView = true, openPanel = "" } = {}) {
   let draftState = detailedSession?.draft_state && typeof detailedSession.draft_state === "object" ? detailedSession.draft_state : {};
   const hasServerDraft = Object.keys(draftState).length > 0;
   if (!hasServerDraft && safeSessionId === safeQuoteSessionId(state.quoteSessionId) && quoteDraftShouldPersistToDashboard()) draftState = currentQuoteSessionDraftState();
@@ -21884,7 +21979,7 @@ async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuo
   // there is no server draft, in which case this view gets no write baseline.
   if (!hasServerDraft) draftState = hydrateDashboardDraftImagePayloads(draftState, safeSessionId);
   const restored = await applyQuoteSessionSnapshot({ ...draftState, quoteSessionId: safeSessionId }, {
-    sessionId: safeSessionId, forceQuoteView, restoreFurthestPanel: true,
+    sessionId: safeSessionId, forceQuoteView, restoreFurthestPanel: true, openPanel,
     serverDraftVersion: hasServerDraft ? detailedSession.draft_version : "",
     serverPricingLedger: detailedSession.pricing_ledger,
     serverFiles: hasServerDraft && filesKnown ? draftFiles : null,
@@ -22341,7 +22436,8 @@ function dashboardExportAvailabilityItem(session = {}, kind = "xlsx", label = "X
     const statusText = generatedStatus ? `${label} needs regeneration` : `Missing ${label}`;
     return { kind, label, exportInfo, available: false, statusText, className: "is-unavailable" };
   }
-  const statusText = generatedStatus ? `${label} needs regeneration` : `${label} unavailable`;
+  // A file that was never made has nothing to make again.
+  const statusText = generatedStatus && exportInfo.availability !== "not_recorded" ? `${label} needs regeneration` : `${label} unavailable`;
   return { kind, label, exportInfo, available: false, statusText, className: "is-unavailable" };
 }
 
@@ -23504,7 +23600,7 @@ async function handleDraftBasis(options = {}) {
     includeDraftContext: hasFeedback,
   }), operation.id);
   if (started.unanswered) {
-    state.activeJob = { ...operation, phase: "running" };
+    state.activeJob = { ...operation, phase: "running", startUnanswered: true };
     handleInterruptedJobPoll("draft", started);
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_start_unanswered" });
     return;
@@ -23592,7 +23688,11 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
   transitionGenerationContext(state.quoteSessionId, finishedRunId);
 
   if (!polled.ok || ["blocked", "failed"].includes(polled.data.status)) {
-    showDraftRefused(polled.data);
+    if (polled.unknown && job.startUnanswered) {
+      // A start nobody answered, of a run the server does not know, did not reach it.
+      showQuoteBeforeAnalysis();
+      showAiFailureBanner(failureMessage(ANALYSIS_NOT_STARTED_MESSAGE, polled.data, "NOT_FOUND"));
+    } else showDraftRefused(polled.data);
     finish("draft_poll_failed");
     return;
   }
@@ -23949,17 +24049,30 @@ class HeldOutput {
     return Boolean(this.confirmedOf(built)) && !this.ownIds.has(id) && !this.held.again?.includes(id);
   }
 
+  // Any change of the line brings a deleted row back, also words of it that Output does not show.
+  staysDeleted(row) {
+    const id = HeldOutput.idOf(row);
+    return this.isDeleted(row) && !this.changedSince(id).size && this.before.get(id).text === this.now.get(id).text;
+  }
+
+  // A row that stays deleted is what the last Confirm gave: asking its price again would store a change to a quote that
+  // staff left as it is (#250). A row that lost its catalogue price since, as its reference changed, still asks for today's.
+  isSettled(row) {
+    if (!this.staysDeleted(row)) return false;
+    const confirmed = this.confirmedOf(row);
+    return !pricedFromOldReference(confirmed) && !(confirmed.pricing_keyword && confirmed.pricing_authority?.variant === "historical");
+  }
+
   // Whether a Confirm now would leave Output empty: every line in the quote is one whose row staff deleted, unchanged since.
   static everyRowDeleted() {
     const [held, rows] = [new HeldOutput(state.heldOutput), includedBasisOutputRows()];
-    return rows.length > 0 && rows.every((row) => held.isDeleted(row) && !held.deletedRow(row).row);
+    return rows.length > 0 && rows.every((row) => held.staysDeleted(row));
   }
 
-  // Any change of the line brings the row back, also words of it that Output does not show. Reset Draft on Output has it.
+  // Reset Draft on Output has the row.
   deletedRow(built) {
-    const id = HeldOutput.idOf(built);
-    if (this.changedSince(id).size || this.before.get(id).text !== this.now.get(id).text) return { row: built, confirmed: built, replaced: ["Deleted row"] };
-    return { row: null, confirmed: built, replaced: [] };
+    if (!this.staysDeleted(built)) return { row: built, confirmed: built, replaced: ["Deleted row"] };
+    return { row: null, confirmed: this.isSettled(built) ? this.confirmedOf(built) : built, replaced: [] };
   }
 
   keptRow(built) {
@@ -24022,10 +24135,12 @@ async function confirmBasis(options = {}) {
   if (!restoredOperation) fillPredictedBasisQuantities();
   blockedStepMessage.forget();
   // A failed analysis leaves nothing to confirm but its placeholder line: say the failure again, on every press (#250).
-  if (state.aiFailed) {
-    setWorkflowStage("basis_review");
+  const failedAnalysis = analysisToRunAgain();
+  if (failedAnalysis) {
+    if (state.aiFailed) setWorkflowStage("basis_review");
+    clearAiFailureBanner();
     renderMessages([], "", { source: "analysis" });
-    showAiFailureBanner(state.aiFailureMessage);
+    sayAnalysisNotDone(failedAnalysis);
     syncControlStates();
     if (restoredOperation) clearActiveJob();
     return;
@@ -24091,7 +24206,7 @@ async function confirmBasis(options = {}) {
   const typed = new HeldOutput(heldOutput);
   try {
     state.lineItems = typed.basisRows(state.lineItems);
-    const refreshed = await refreshLineItemsFromServer({ waitForPaint: true });
+    const refreshed = await refreshLineItemsFromServer({ waitForPaint: true, isSettled: (row) => typed.isSettled(row) });
     if (!refreshed.ok) {
       state.lineItems = typed.ownRows(state.lineItems);
       if (refreshed.data?.page_unloading) {
@@ -24505,6 +24620,10 @@ function generationFailureMessages(data, submittedVersion, blocked = false) {
     return quoteSaveConflict.reportRun({ message, title: "Excel stopped" }) ? [] : [message];
   }
   if (data?.basis_undecided === true) return [withErrorCode(UNRESOLVED_BASIS_LINES_MESSAGE, "NEEDS_INPUT")];
+  if (data?.reason_code === "quote_gone") {
+    if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen("NOT_FOUND");
+    return quoteSaveConflict.report() ? [] : [withErrorCode(QUOTE_GONE_MESSAGE, "NOT_FOUND")];
+  }
   if (data?.reason_code === "quote_draft_stale") {
     if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen();
     // Said in the "Quote not saved" dialog when this page holds the work (#209).
@@ -24657,7 +24776,7 @@ async function resumeSavedJob() {
     if (!restarted.ok) {
       if (restarted.data?.page_unloading || restarted.aborted) return;
       if (isInterruptedJobPoll(restarted)) {
-        state.activeJob = { ...activeJob, phase: "running" };
+        state.activeJob = { ...activeJob, phase: "running", startUnanswered: true };
         handleInterruptedJobPoll("draft", restarted);
         restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_start_unanswered" });
         return;
@@ -24819,9 +24938,9 @@ function requestStartAnalysis(mode = "standard") {
     void resumeSavedJob();
     return;
   }
-  const reason = startAnalysisBlockReason();
-  if (reason) {
-    showBlockedAction(startAnalysisBlockReason);
+  const blockReason = () => startAnalysisBlockReason({ starting: true });
+  if (blockReason()) {
+    showBlockedAction(blockReason);
     syncControlStates();
     return;
   }
@@ -25079,7 +25198,7 @@ function nextStepBlockReason(step = state.activeSidePanel) {
   if (!state.quoteViewOnly) {
     if (step === "quote_company") return startAnalysisBlockReason();
     // A failed analysis is what Confirm says (#250).
-    if (step === "basis") return state.aiFailed ? aiFailureText(state.aiFailureMessage) : basisConfirmBlockReason();
+    if (step === "basis") return analysisToRunAgain() || basisConfirmBlockReason();
     if (step === "customer") return customerNextBlockReason();
   }
   return sidePanelBlockReason(SIDE_PANEL_SEQUENCE[Math.min(Math.max(0, SIDE_PANEL_SEQUENCE.indexOf(step)) + 1, SIDE_PANEL_SEQUENCE.length - 1)]);
@@ -25963,7 +26082,7 @@ async function goToNextSidePanel(options = {}) {
   const index = activeSidePanelIndex();
   const step = state.activeSidePanel;
   // Confirm after a failed analysis says that failure, not that the placeholder line it left needs a decision (#250).
-  if (step === "basis" && state.aiFailed && !state.quoteViewOnly) return confirmBasis();
+  if (step === "basis" && analysisToRunAgain() && !state.quoteViewOnly) return confirmBasis();
   if (state.quoteViewOnly && !nextStepBlockReason(step)) return setSidePanel(SIDE_PANEL_SEQUENCE[Math.min(index + 1, SIDE_PANEL_SEQUENCE.length - 1)], { notify: true });
   if (nextStepBlockReason(step)) {
     elements.sideNextButton.blur();
@@ -26687,7 +26806,7 @@ function wireEvents() {
   elements.deletePricingReferenceButton?.addEventListener("click", requestSelectedPricingReferenceDelete);
   elements.cancelPricingReferenceDeleteButton?.addEventListener("click", hidePricingReferenceDeleteConfirm);
   elements.confirmPricingReferenceDeleteButton?.addEventListener("click", deleteSelectedPricingReference);
-  elements.outputSortMode?.addEventListener("change", () => { if (commitActiveOutputEditor() === "blocked") { elements.outputSortMode.value = state.outputSortMode; return; } state.outputSortMode = elements.outputSortMode.value; renderPricingMatches(state.outputRows); renderMatchSummary({ pricing_matches: state.outputRows }); syncControlStates(); });
+  elements.outputSortMode?.addEventListener("change", () => { if (commitActiveOutputEditor() === "blocked") { elements.outputSortMode.value = state.outputSortMode; return; } const places = outputRowPlaces(); state.outputSortMode = elements.outputSortMode.value; renderPricingMatches(state.outputRows); renumberOutputValidationMessages(places); renderMatchSummary({ pricing_matches: state.outputRows }); syncControlStates(); });
   elements.pricingReferenceForm.addEventListener("submit", savePricingReferenceFromModal);
   elements.exportPricingReferenceButton?.addEventListener("click", exportSelectedPricingReference);
   elements.pricingReferenceTemplateButton.addEventListener("click", downloadPricingReferenceTemplate);
