@@ -1,7 +1,7 @@
 // What a refused press says, what the Dashboard says of a finished quote, and where a refresh opens it (#250).
 // Each part is a run of its own. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import { DETAILS, FinishedQuoteChecks } from "./lib/finished-quote.mjs";
-import { QuoteFlow } from "./lib/quote-flow-steps.mjs";
+import { QuoteFlow, same } from "./lib/quote-flow-steps.mjs";
 import { assert } from "./lib/synthetic-quote-run.mjs";
 
 // What the Dashboard and Output say of a finished quote: sorted, its files, and one quote that cannot be opened or copied.
@@ -179,7 +179,7 @@ async function messages(checks) {
 
 // The step a refresh opens: the one staff were on, but never one the quote does not go as far as any more.
 async function refresh(checks) {
-  const id = await checks.finished();
+  await checks.finished();
   // files-7: a refresh right after typing opens the same step with the text.
   for (const [panel, field, value] of [["quote_company", "#companyTitleEditor", "Synthetic late title"], ["images", "#knownDetails", "Synthetic detail typed late"]]) {
     await checks.run.openPanel(checks.page, panel);
@@ -188,9 +188,11 @@ async function refresh(checks) {
     await checks.flow.refresh();
     checks.expect(await checks.page.evaluate((selector) => [state.activeSidePanel, String(document.querySelector(selector).value ?? document.querySelector(selector).innerText).trim()], field), [panel, value], "a refresh right after typing opens another step");
   }
-  await checks.flow.toDashboard();
+  await checks.flow.openBrowser();
 
   // Another window changes the quote while this one stands on Output.
+  const id = await checks.finished();
+  await checks.flow.toDashboard();
   const meanwhile = async (change) => {
     await checks.open(id, "output");
     const other = new QuoteFlow(checks.run, await checks.run.signedInPage({ address: "203.0.113.71" }));
@@ -217,4 +219,22 @@ async function refresh(checks) {
   checks.expect(await stands(), ["images", "", false], "a refresh opens an Output without reference files");
 }
 
-await new FinishedQuoteChecks("refused-press").runPart({ list, messages, refresh });
+// A workspace without any pricing reference: a new quote there has no prices that could need a review.
+async function noReference(checks) {
+  const route = "/api/settings/pricing-references/synthetic-reference?source=company";
+  const { body } = await checks.run.api(checks.page, "GET", route);
+  assert((await checks.run.api(checks.page, "DELETE", `${route}&save_revision=${encodeURIComponent(body.save_revision)}`, {})).status === 200, "the pricing reference was not deleted");
+  await checks.flow.openBrowser();
+  const { page } = checks;
+  same(await page.evaluate(() => state.pricingReferences.length), 0, "the workspace still has a pricing reference");
+  await page.locator("#newQuoteButton").click();
+  await page.locator("#imageInput").setInputFiles([{ name: "render.png", mimeType: "image/png", buffer: await checks.run.png(page, 800, 600) }]);
+  await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+  await page.locator("#sideNextButton").click({ force: true });
+  await page.waitForTimeout(1500);
+  const said = await checks.said();
+  checks.expect(said, "No pricing references found. Please contact an admin or import a pricing reference in Settings before generating a quote. Code: PRICING_REFERENCE_UNAVAILABLE.",
+    "Next in Upload does not say that no pricing reference exists");
+}
+
+await new FinishedQuoteChecks("refused-press").runPart({ list, messages, refresh, noReference });

@@ -14,6 +14,7 @@ class RefusedPressBrowserTest(BrowserParts, unittest.TestCase):
     test_sort_and_the_dashboard_list_leave_a_finished_quote_as_it_is = part("list")
     test_a_refused_press_says_why_where_staff_look = part("messages")
     test_a_refresh_keeps_the_step_unless_the_quote_no_longer_goes_that_far = part("refresh")
+    test_a_workspace_without_a_pricing_reference_is_told_so = part("noReference")
 
 
 if __name__ == "__main__":
