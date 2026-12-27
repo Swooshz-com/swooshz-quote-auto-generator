@@ -534,8 +534,8 @@ def min_quantity_points(size_pt: float) -> float:
 def _check_drawings(page: dict[str, Any], grid: dict[str, Any], theme: dict[str, Any], blocks: list[dict[str, Any]]) -> None:
     """Refuse a logo wider than its block, or a company details box whose margins leave no room inside
     its cells. Widths are drawing_width_emu, the width the renderer places them in, so a picture or text
-    box never runs past its block's last column (or the print area) in Excel or LibreOffice. A logo may
-    still be taller than its block's rows; it then overlaps the rows below, which never cuts it."""
+    box never runs past its block's last column (or the print area) in Excel or LibreOffice. A logo box may
+    still be taller than its block's rows: the renderer ends the logo itself where a text below it starts."""
     for index, block in enumerate(blocks):
         if block["type"] not in {"logo", "company_details"}:
             continue

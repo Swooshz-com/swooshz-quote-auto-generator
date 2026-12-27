@@ -22,8 +22,8 @@ const closingWords = ({ notes }) => [
   "Synthetic Signatory", "Person in charge", "Synthetic Title", "Company name & stamp", "Date:", "Date:",
 ].join(" ");
 // Where the Standard quote template puts the logo on every page: from the corner of row 2 of column 9, its shape kept, as
-// large as a box of 47.8 by 18.1 mm holds it. Here in points.
-const STANDARD_LOGO = { column: 9, row: 2, box: [135.5, 51.3] };
+// large as the 47.8 by 15.2 mm above the header details holds it (#443). Here in points.
+const STANDARD_LOGO = { column: 9, row: 2, box: [135.5, 43.1] };
 // A file's own bytes: their number and SHA-256.
 export const fingerprint = (bytes) => [bytes.length, createHash("sha256").update(bytes).digest("hex")];
 // What Output calls the total: its name counts the lines it leaves to be priced later.

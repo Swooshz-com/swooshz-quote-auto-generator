@@ -923,6 +923,110 @@ class LogoFitTest(unittest.TestCase):
             self.assertLessEqual(right_edge, self.COLUMN_I_AT_96_DPI_EMU)
 
 
+class LogoAboveTextTest(unittest.TestCase):
+    """No logo stands on a text, on any page (#443): it keeps its shape and ends where the first text below it starts.
+
+    Standard's 47.8 by 18.1 mm logo box runs 2.9 mm into the company details, whose text box starts 15.2 mm below the
+    logo's top, so a logo narrower than about 3.1 to 1 covered the first Header details line."""
+
+    ROW_EMU = round(18.7 * 12_700)
+
+    def logos(self, definition, width, height, count, header_lines=None):
+        """Every logo of a quote with `count` items as (page's first row, top, bottom, width), and every text over the
+        logo block's columns as (top, bottom), all in EMU from the sheet's top."""
+        block = next(block for block in definition["blocks"] if block["type"] == "logo")
+        details = next(block for block in definition["blocks"] if block["type"] == "company_details")
+        first, last = block["col"], block["col"] + block["span"] - 1
+        brief = synthetic_brief()
+        brief["company"]["logo_data_url"] = "data:image/png;base64," + base64.b64encode(wide_png(width, height)).decode()
+        if header_lines:
+            brief["company"]["header_lines"] = header_lines
+        tmp, path = render(definition, brief, synthetic_lines(count))
+        with tmp:
+            box = text_box_markers(path)
+            with zipfile.ZipFile(path) as archive:
+                sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+                drawing = ET.fromstring(archive.read("xl/drawings/drawing1.xml"))
+        merges = dict(merge.get("ref").split(":") for merge in sheet.iter(f"{M}mergeCell"))
+        texts = []
+        for cell in sheet.iter(f"{M}c"):
+            if not "".join(cell.itertext()).strip():
+                continue
+            row, col = quote.parse_cell_ref(cell.get("r"))
+            last_row, last_col = quote.parse_cell_ref(merges.get(cell.get("r"), cell.get("r")))
+            if col <= last and last_col >= first:
+                texts.append(((row - 1) * self.ROW_EMU, last_row * self.ROW_EMU))
+        if first <= details["col"] <= last:
+            texts.append(tuple(box[edge][2] * self.ROW_EMU + box[edge][3] for edge in ("from", "to")))
+        logos = []
+        for anchor in drawing.findall(f"{XDR}oneCellAnchor"):
+            row, down = (int(anchor.findtext(f"{XDR}from/{XDR}{name}")) for name in ("row", "rowOff"))
+            size = anchor.find(f"{XDR}ext")
+            top = row * self.ROW_EMU + down
+            logos.append((top, top + int(size.get("cy")), int(size.get("cx"))))
+        self.assertTrue(logos)
+        return logos, texts
+
+    def left_logo(self):
+        """A logo on the left with the client's name right under it, as wide as Standard's."""
+        definition = copy.deepcopy(STANDARD_RAW)
+        blocks = {block["type"]: block for block in definition["blocks"]}
+        blocks["logo"].update({"col": 1, "span": 3})
+        blocks["client_details"]["row"] = 4
+        return definition
+
+    def tall_box(self):
+        definition = copy.deepcopy(STANDARD_RAW)
+        definition["blocks"][0]["logo"].update({"width_mm": 40, "height_mm": 40})
+        return definition
+
+    def test_no_logo_covers_the_text_below_it_on_any_page(self):
+        for name, definition in (("Standard", STANDARD_RAW), ("logo above the client", self.left_logo()), ("40 mm box", self.tall_box())):
+            for width, height in ((400, 100), (320, 100), (300, 100), (250, 100), (200, 100), (100, 100), (50, 100)):
+                for count in (3, 45):
+                    with self.subTest(template=name, logo=f"{width}x{height}", items=count):
+                        logos, texts = self.logos(definition, width, height, count)
+                        for top, bottom, wide in logos:
+                            self.assertAlmostEqual(wide / (bottom - top), width / height, delta=0.001)
+                            over = [text for text in texts if text[0] < bottom and text[1] > top]
+                            self.assertEqual(over, [], f"logo from {top} to {bottom}")
+
+    def test_a_logo_that_is_short_enough_keeps_its_size(self):
+        for width, height in ((400, 100), (320, 100)):
+            with self.subTest(logo=f"{width}x{height}"):
+                logos, _ = self.logos(STANDARD_RAW, width, height, 45)
+                self.assertEqual({wide for _, _, wide in logos}, {round(47.8 * EMU_PER_MM)})
+                self.assertEqual(len(logos), 4)
+
+    def test_a_blank_first_header_line_leaves_the_logo_its_room(self):
+        logos, _ = self.logos(STANDARD_RAW, 250, 100, 45, header_lines=["", "1 Example Way"])
+        self.assertEqual({(wide, bottom - top) for top, bottom, wide in logos}, {(round(45.25 * EMU_PER_MM), round(18.1 * EMU_PER_MM))})
+
+    def test_a_logo_that_fills_its_box_keeps_the_boxs_shape_when_it_is_made_smaller(self):
+        definition = copy.deepcopy(STANDARD_RAW)
+        definition["blocks"][0]["logo"]["keep_aspect"] = False
+        logos, texts = self.logos(definition, 100, 100, 3)
+        for top, bottom, wide in logos:
+            self.assertAlmostEqual(wide / (bottom - top), 47.8 / 18.1, delta=0.001)
+            self.assertEqual([text for text in texts if text[0] < bottom and text[1] > top], [])
+
+    def test_a_later_page_whose_table_stands_at_the_logos_place_goes_without_it(self):
+        definition = copy.deepcopy(STANDARD_RAW)
+        definition["page"]["continuation_top_rows"] = 0
+        blocks = {block["type"]: block for block in definition["blocks"]}
+        blocks["logo"].update({"col": 1, "span": 3, "row": 1})
+        blocks["client_details"]["row"] = 4
+        logos, texts = self.logos(definition, 100, 100, 45)
+        self.assertEqual(len(logos), 2)  # page 1, and the last page, which has no item table; not the two between
+        for top, bottom, _ in logos:
+            self.assertEqual([text for text in texts if text[0] < bottom and text[1] > top], [])
+
+    def test_every_page_of_standard_shows_a_square_logo_as_large_as_the_space_above_the_details(self):
+        logos, _ = self.logos(STANDARD_RAW, 100, 100, 45)
+        self.assertEqual({bottom - top for top, bottom, _ in logos}, {2 * self.ROW_EMU + round(2.01 * EMU_PER_MM)})
+        self.assertEqual(len(logos), 4)
+
+
 class QuantityColumnTest(unittest.TestCase):
     """The reader refuses a quantity column the renderer would refuse ordinary quantities in. Both measure
     the column with quote_template.cell_text_width_points and a quantity digit by digit."""

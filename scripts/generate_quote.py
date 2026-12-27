@@ -142,7 +142,8 @@ HEADER_LOGO_ANCHOR_TO = {
     "col": "8",
     "colOff": "1720000",
     "row": "2",
-    "rowOff": "415000",
+    # The header text box starts 72,419 EMU into row 4: the logo ends there at the latest, two 18.7 pt rows further down.
+    "rowOff": "309909",
 }
 HEADER_LOGO_CANONICAL_WIDTH_EMU = int(HEADER_LOGO_ANCHOR_TO["colOff"])
 HEADER_LOGO_CANONICAL_ROW_OFFSET_EMU = int(HEADER_LOGO_ANCHOR_TO["rowOff"])
@@ -4054,6 +4055,7 @@ EMU_PER_MM = 36_000
 MM_PER_INCH = 25.4
 # Height of a line in the company details text box as a share of its text size (Calibri's; Arial's is 1.15).
 DRAWING_LINE_EM = 1.22
+DRAWING_BLANK_LINE_EM = 1.14
 # Space the box keeps free at its left edge.
 DRAWING_LEFT_INSET_EMU = 18_288
 SPREADSHEET_CONTENT_TYPES = {
@@ -4127,6 +4129,11 @@ class TemplateStyleBook:
         """Font, size in points and boldness of a cell of this style."""
         name, size, bold, _, _ = self._fonts[self._xfs[int(style_id)][0]]
         return name, float(size), bold
+
+    def text_flow(self, style_id: str | None) -> tuple[str | None, bool]:
+        """Alignment and wrapping of a cell of this style."""
+        _, _, _, align, _, wraps = self._xfs[int(style_id or 0)]
+        return align, bool(wraps)
 
     def xml(self) -> bytes:
         root = ET.Element(f"{NS_MAIN}styleSheet")
@@ -4711,6 +4718,47 @@ class TemplateQuoteRenderer:
         width = sum(self._column_emu(col) for col in range(block["col"], block["col"] + block["span"]))
         return width, block["rows"] * self._row_emu()
 
+    def _text_places(self) -> list[tuple[int, int, int, int]]:
+        """Top, bottom, left and right in EMU of every text on the sheet, as wide as its words: a merged or wrapped text
+        stays in its cells, any other runs on to the next filled cell."""
+        edges = [0]
+        for col in range(1, self.last_col + 1):
+            edges.append(edges[-1] + self._column_emu(col))
+        row_emu = self._row_emu()
+        merges = dict(merge.get("ref").split(":") for merge in self.root.iter(f"{NS_MAIN}mergeCell") if ":" in merge.get("ref"))
+        cells = [(cell, *parse_cell_ref(cell.get("r"))) for cell in self.root.iter(f"{NS_MAIN}c") if ooxml_cell_has_payload(cell)]
+        filled: dict[int, list[int]] = {}
+        for _, row, col in cells:
+            filled.setdefault(row, []).append(col)
+        places = []
+        for cell, row, col in cells:
+            last_row, last_col = parse_cell_ref(merges.get(cell.get("r"), cell.get("r")))
+            begin, end = edges[col - 1], edges[last_col]
+            (font_name, size, _), (align, wraps) = self.styles.text_shape(cell.get("s") or "0"), self.styles.text_flow(cell.get("s"))
+            lines = "".join(node.text or "" for node in cell.iter(f"{NS_MAIN}t")).split("\n")
+            # A number has no text here: it stays in its cell.
+            words = round(max(sum(quote_template.text_em(c, font_name, True) for c in line) for line in lines) * size * EMU_PER_POINT) or end - begin
+            left = {"center": (begin + end - words) // 2, "right": end - words}.get(align, begin)
+            right = left + words
+            if wraps or cell.get("r") in merges:
+                left, right = max(left, begin), min(right, end)
+            else:
+                left = max(left, edges[max((c for c in filled[row] if c < col), default=0)])
+                right = min(right, edges[min((c for c in filled[row] if c > last_col), default=self.last_col + 1) - 1])
+            places.append(((row - 1) * row_emu, last_row * row_emu, left, right))
+        block = self._block("company_details")
+        lines = self._company_details_lines(block) if block else []
+        blank = next((index for index, runs in enumerate(lines) if runs and clean_text("".join(run.text for run in runs))), None)
+        if blank is not None:
+            box, top = block["box"], (block["row"] - 1) * row_emu
+            places.append((
+                top + round(box["top_mm"] * EMU_PER_MM + blank * self._block_size(block) * DRAWING_BLANK_LINE_EM * EMU_PER_POINT),
+                top + block["rows"] * row_emu,
+                edges[block["col"] - 1] + round(box["left_mm"] * EMU_PER_MM),
+                edges[block["col"] + block["span"] - 1] - round(box["right_mm"] * EMU_PER_MM),
+            ))
+        return places
+
     def _logo_anchors(self, page_starts: list[int]) -> tuple[list[ET.Element], dict[str, bytes]]:
         block = self._block("logo")
         company = self.brief.get("company") if isinstance(self.brief.get("company"), dict) else {}
@@ -4728,19 +4776,41 @@ class TemplateQuoteRenderer:
         rect_width, rect_height = self._rect_emu(block)
         box_width = round(logo["width_mm"] * EMU_PER_MM)
         box_height = round(logo["height_mm"] * EMU_PER_MM)
-        width, height = box_width, box_height
         dimensions = image_dimensions(image, mime_type)
-        if logo["keep_aspect"] and dimensions:
-            width, height = fitted_header_logo_extent(dimensions, (box_width, box_height))
-        x = {"left": 0, "center": max(0, rect_width - width) // 2, "right": max(0, rect_width - width)}[logo["align"]]
+
+        def fitted(tallest: int) -> tuple[int, int, int]:
+            shape = dimensions if logo["keep_aspect"] and dimensions else (box_width, box_height)
+            width, height = fitted_header_logo_extent(shape, (box_width, tallest))
+            x = {"left": 0, "center": max(0, rect_width - width) // 2, "right": max(0, rect_width - width)}[logo["align"]]
+            return width, height, x
+
+        whole = width, height, x = fitted(box_height)
         y = {"top": 0, "middle": max(0, rect_height - height) // 2, "bottom": max(0, rect_height - height)}[logo["valign"]]
         extension = "png" if mime_type == "image/png" else "jpeg"
         anchors = []
         rows = [block["row"]] + ([start + block["page_row"] - 1 for start in page_starts] if logo["repeat"] else [])
+        block_left = sum(self._column_emu(col) for col in range(1, block["col"]))
+        texts = self._text_places()
         for number, row in enumerate(rows, start=1):
-            anchor = ET.Element(f"{NS_DRAWING}oneCellAnchor")
             # Right at the top of a later page, a logo also prints its first line of dots at the foot of the page before.
-            down = max(y, 4 * EMU_PER_POINT) if number > 1 and block["row"] == 1 else y
+            down = max(y, 4 * EMU_PER_POINT) if number > 1 and block["page_row"] == 1 else y
+            width, height, x = whole
+            logo_top, logo_left = (row - 1) * self._row_emu() + down, block_left + x
+            covered = [
+                top for top, bottom, left, right in texts
+                if top < logo_top + height and bottom > logo_top and left < logo_left + width and right > logo_left
+                # Page 1 always has its logo, also beside a text on the logo's own rows.
+                and (number > 1 or top > logo_top)
+            ]
+            if covered:
+                # Never over the text below it (#443): the logo keeps its shape and place and ends where that text starts.
+                room = min(covered) - logo_top
+                if room <= 0:
+                    continue  # a later page whose text stands at the logo's place goes without it
+                width, height, x = fitted(room)
+            if number == 1:
+                whole = width, height, x  # later pages show it no larger than page 1 does
+            anchor = ET.Element(f"{NS_DRAWING}oneCellAnchor")
             self._anchor_marker(anchor, "from", block["col"], x, row, down)
             ET.SubElement(anchor, f"{NS_DRAWING}ext", {"cx": str(width), "cy": str(height)})
             pic = ET.SubElement(anchor, f"{NS_DRAWING}pic")
