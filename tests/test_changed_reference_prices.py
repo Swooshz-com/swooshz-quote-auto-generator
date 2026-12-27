@@ -36,6 +36,12 @@ class ChangedReferencePricesTest(unittest.TestCase):
     def test_the_message_is_true_when_only_the_quotes_own_currency_changed(self):
         self.check('clearCompany')
 
+    def test_an_xd_line_holds_no_other_currency_back(self):
+        self.check('xdLine')
+
+    def test_a_refused_currency_names_each_line_with_a_typed_price(self):
+        self.check('currencyKept')
+
     def test_a_line_that_has_its_price_is_not_named(self):
         self.check('pricedLines')
 
