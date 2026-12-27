@@ -1112,6 +1112,17 @@ the owner-approved CI lane.
   is compared with the bundled layout by `tests.test_quote_template_render`.
   Page-fit cases check each font's row limit at its boundary (small and large
   Calibri and Arial sizes) and the company details box room.
+- Top section of a quote (client, date, title, project number, logo): run
+  `python -m unittest tests.test_quote_top_section tests.test_typed_details tests.test_quote_line_refusals`
+  and, where LibreOffice is, `python -m unittest tests.test_quote_pdf_pages`. They
+  cover every address line on its own row, long lines going on in the next row
+  (measured against true letter widths written in the test), the blocks and items
+  below moving down, a formatted Project number, text in a hidden column, a logo
+  that ends above the text and keeps its shape on every page, a top section too
+  tall for page 1, and a quote date outside 2000 to 2099 or a logo that is not a
+  PNG or JPEG refused by the page and the server. The table heading the print cuts
+  is covered by `tests.test_quote_template_editor_model` and by
+  `scripts/playwright-quote-templates.mjs`.
 - Quote template rendering: run
   `python -m unittest tests.test_quote_template_render`. It renders synthetic
   quotes with the Standard template and with the bundled layout workbook and
