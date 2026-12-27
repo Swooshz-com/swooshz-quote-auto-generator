@@ -21473,6 +21473,7 @@ eval(extractFunction("unitPriceEditKind"));
 eval(extractFunction("synchronizeOwnedOutputRowPrice"));
 eval(extractFunction("pricingSelectionReviewMessage"));
 eval(extractFunction("outputPricingIsDeferred"));
+function outputRowsShown(rows) { return rows; }
 eval(extractFunction("outputRowsValid"));
 eval(extractFunction("outputQuantityPartsFromPricingMatch"));
 eval(extractFunction("outputRowFromPricingMatch"));
@@ -33954,6 +33955,7 @@ assert.strictEqual(outputRowsToLineItems(state.outputRows)[0].description, manua
 
         script = r"""
 function applyPricingAuthorityProjection(row){return row;}
+function outputRowsShown(rows){return rows;}
 function currentPricingReference(){return {items:[]};}
 function pricingReferenceCatalogItem(){return null;}
 function normalizeOutputPricingAuthority(raw){return raw || null;}

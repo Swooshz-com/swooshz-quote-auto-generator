@@ -7009,11 +7009,13 @@ function furthestQuoteSessionSidePanel(saved = {}) {
 }
 
 // After a refresh the step staff were on stays the open one, unless the quote, changed elsewhere meanwhile, does not go that
-// far any more: then its furthest step opens, as from the Dashboard (#250).
+// far any more: then the last step up to there that is not blocked opens (#250). Upload never is.
 function keptOrFurthestSidePanel(saved, openPanel) {
-  const furthest = furthestQuoteSessionSidePanel(saved);
-  const pastFurthest = ["basis", "output"].includes(openPanel) && SIDE_PANEL_SEQUENCE.indexOf(openPanel) > SIDE_PANEL_SEQUENCE.indexOf(furthest);
-  return pastFurthest || sidePanelBlockReason(openPanel) ? furthest : openPanel;
+  const furthest = SIDE_PANEL_SEQUENCE.indexOf(furthestQuoteSessionSidePanel(saved));
+  let index = SIDE_PANEL_SEQUENCE.indexOf(openPanel);
+  if (["basis", "output"].includes(openPanel)) index = Math.min(index, furthest);
+  while (sidePanelBlockReason(SIDE_PANEL_SEQUENCE[index])) index -= 1;
+  return SIDE_PANEL_SEQUENCE[index];
 }
 
 function restoredQuoteSessionSidePanel(saved = {}, options = {}) {

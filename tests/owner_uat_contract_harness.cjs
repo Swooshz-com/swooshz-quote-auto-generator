@@ -250,7 +250,7 @@ if (input.mode==='reopen') {
   function carrier() {
     const writes=[],releases=[],timers=new Map();let timerId=0;
     const c={state:{quoteSessionId:'session-a',value:1,basisConfirmed:true,outputRows:[{}]},quoteSessionDraftSavePromise:null,quoteSessionDraftSaveTimer:null,blockedOutputDraftSaveOptions:null,blocked:false,Promise,JSON,Number,
-      appIsBusy:()=>false,refusedQuoteSave,quoteSavePace:new QuoteSavePace(),
+      appIsBusy:()=>false,sayOpenPriceBox:noop,refusedQuoteSave,quoteSavePace:new QuoteSavePace(),
       commitActiveOutputEditor:()=>c.blocked?'blocked':'unchanged',quoteSessionDraftStateCanSave:()=>true,saveSessionState:()=>{},
       currentQuoteSessionDraftState:()=>({value:c.state.value}),sessionFileRecordsFromDraft:()=>[],quoteSessionDraftComparisonKey:JSON.stringify,
       ensureClientQuoteSessionId:()=>c.state.quoteSessionId,safeQuoteSessionId:v=>v,quoteSessionDraftIsConfirmed:()=>false,draftFileContents:{holdsBackList:()=>false,listIsConfirmed:()=>true,listIsOwed:()=>false},
@@ -318,7 +318,7 @@ if (input.mode==='reopen') {
     state:{outputRows:[],lineItems:[],quoteBasisSections:[],outputRevision:0,quoteSessionId:'synthetic-quote',basisConfirmed:true,pricingDraftVersion:'a'.repeat(64)},
     activeOutputEditor:null,blockedOutputDraftSaveOptions:null,committedOutputCurrency:'',outputRowIdentities:new WeakMap(),
     quoteSessionDraftSaveTimer:null,quoteSessionDraftSavePromise:null,browserRecoveryEpoch:0,quoteSaveConflict,Promise,JSON,
-    appIsBusy:()=>false,refusedQuoteSave,quoteSavePace:new QuoteSavePace(),
+    appIsBusy:()=>false,sayOpenPriceBox:noop,refusedQuoteSave,quoteSavePace:new QuoteSavePace(),
     buildPricingAuthority,normalizeOutputPricingAuthority,collectQuoteExchangeRate:()=>1,collectQuoteCurrency:()=>'SGD',quoteCommercialStateIsOwned,
     outputCatalogueBaseline,currentPricingReference,selectedPricingReferenceCurrency,pricingReferenceCatalogItem,PRICING_AUTHORITY_TRUSTED_VARIANTS,
     DEFAULT_CURRENCY_LABEL,normalizeCurrencyLabel,canonicalPricingAuthorityText,outputRowsValid,
