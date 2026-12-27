@@ -2091,7 +2091,7 @@ class Pr140RegressionTest(unittest.TestCase):
 
     def test_two_first_starts_at_once_are_both_recorded_and_the_file_stays_usable(self):
         # A new local run record. The first start stops before a statement of its set-up while a second one starts: at its
-        # first look, and where a table is being made again, which on 27 Dec 2026 left every start of a browser run refused.
+        # first look, and where a table is being made again: with both refused there, every later start is refused too.
         real = webapp.sqlite_storage_connection
 
         def start(job_id):
