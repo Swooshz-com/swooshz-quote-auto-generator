@@ -45,19 +45,19 @@ class TypedSizeStaysLaterTest(unittest.TestCase):
         self.assertEqual({line: billed[line] for line in sizes}, {line: (size, LATER) for line, size in sizes.items()})
 
     def test_a_size_typed_on_quote_basis_reaches_the_excel(self):
-        typed, tick, confirm = ["type", ["canopy", "8"]], ["tick", None], ["confirm", None]
+        typed, tick, confirm, request = ["type", ["canopy", "8"]], ["tick", None], ["confirm", None], ["request", None]
+        sizes = {"canopy": "8 nos", "crew": "3 days", "stools": "6 nos", "vase": "4 sets"}
         for name, steps in {
             "typed, then ticked": (*ANSWERS, typed, tick, confirm),
             "ticked, then typed": (*ANSWERS, tick, typed, confirm),
-            "typed after a Confirm": (*CONFIRMED, typed, confirm),
-            "typed twice": (*ANSWERS, typed, tick, confirm, ["type", ["canopy", "7"]], typed, confirm),
-            "confirmed again": (*ANSWERS, typed, tick, confirm, confirm),
-            "opened again": (*ANSWERS, typed, tick, confirm, ["open", "{quote}"], confirm),
+            "typed after a Confirm, twice": (*CONFIRMED, ["type", ["canopy", "7"]], confirm, typed, confirm),
         }.items():
             with self.subTest(name):
-                shown = self.quote(*steps, ["request", None])
-                self.assertEqual(shown[-2]["later"]["canopy"], [8, True])
-                self.assert_later(shown, canopy="8 nos", crew="3 days", stools="6 nos", vase="4 sets")
+                shown = self.quote(*steps, request, confirm, request, ["open", "{quote}"], confirm, request)
+                for end, then in ((-5, "at once"), (-3, "confirmed again"), (None, "opened again")):
+                    with self.subTest(then=then):
+                        self.assertEqual(shown[:end][-2]["later"]["canopy"], [8, True])
+                        self.assert_later(shown[:end], **sizes)
 
     def test_an_answer_to_an_open_size_is_priced_later(self):
         # stools: the size typed is the one its words hold, so the app takes it out of the words.
@@ -80,20 +80,23 @@ class TypedSizeStaysLaterTest(unittest.TestCase):
                 self.assert_later(shown, stools=size)
 
     def test_a_size_typed_in_output_reaches_the_excel(self):
-        for name, edits, size in (
-            ("quantity", (["quantity", "8"],), "8 nos"),
-            ("unit", (["unit", "sets"],), "5 sets"),
-            ("both", (["quantity", "8"], ["unit", "sets"]), "8 sets"),
-            ("both, the unit first", (["unit", "sets"], ["quantity", "8"]), "8 sets"),
-            ("and back", (["quantity", "8"], ["quantity", "5"]), "5 nos"),
-        ):
-            typed = [["output", ["canopy", *edit]] for edit in edits]
-            for then, more in {"at once": (), "confirmed again": (["confirm", None],), "opened again": (["save", None], ["open", "{quote}"], ["confirm", None])}.items():
-                with self.subTest(name, then=then):
-                    shown = self.quote(*CONFIRMED, *typed, *more, ["request", None])
-                    for edit in shown[len(CONFIRMED):len(CONFIRMED) + len(typed)]:
-                        self.assertEqual((edit["done"], edit["later"], edit["errors"]), ("committed", True, []))
-                    self.assert_later(shown, canopy=size, crew="3 days", stools="6 nos", vase="4 sets")
+        edits = {
+            "canopy": (["quantity", "8"],),
+            "crew": (["unit", "cartons"],),
+            "stools": (["quantity", "8"], ["unit", "sets"]),
+            "vase": (["unit", "lot"], ["quantity", "8"]),
+            "posts": (["quantity", "8"], ["quantity", "5"]),  # And back.
+        }
+        sizes = {"canopy": "8 nos", "crew": "3 cartons", "stools": "8 sets", "vase": "8 lot", "posts": "5 nos"}
+        typed = [["output", [line, *edit]] for line, made in edits.items() for edit in made]
+        confirm, request = ["confirm", None], ["request", None]
+        shown = self.quote(*CONFIRMED, *typed, request, confirm, request, ["save", None], ["open", "{quote}"], confirm, request, lines={**LINES, "posts": ("bespoke rope posts", 5, "nos", None)})
+        for step, edit in zip(typed, shown[len(CONFIRMED):]):
+            with self.subTest(typed=step[1]):
+                self.assertEqual((edit["done"], edit["later"], edit["errors"]), ("committed", True, []))
+        for end, then in ((-6, "at once"), (-4, "confirmed again"), (None, "opened again")):
+            with self.subTest(then=then):
+                self.assert_later(shown[:end], **sizes)
 
     def test_a_size_typed_in_both_places_reaches_the_excel(self):
         shown = self.quote(*ANSWERS, ["type", ["canopy", "6"]], ["tick", None], ["confirm", None], ["output", ["canopy", "quantity", "8"]], ["output", ["crew", "unit", "cartons"]],
