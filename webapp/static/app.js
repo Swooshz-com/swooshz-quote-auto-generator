@@ -18390,7 +18390,7 @@ function applyAnalysedDraft(data = {}) {
   const pricedRows = (rows) => rows.filter((row) => !notPriced.has(HeldOutput.idOf(row)));
   const typedIn = pricedRows([...(state.outputRows.length ? state.outputRows : state.heldOutput?.rows || []), ...before]);
   const analysed = state.originalAnalysisSnapshot;
-  // Without a Confirm since the last analysis, the prices its notes name are still to be answered for.
+  // Until staff confirm, or price a row again, the prices that the last analysis' notes name are still to be answered for.
   const named = state.originalOutputRows.length || state.heldOutput ? [] : typedPriceFindings(analysed?.analysis_findings).flatMap((finding) => finding.rows || []);
   // A line staff gave other words in Quote Basis is another line: its price is not for the one the analysis writes.
   const [lineNow, lineThen] = [HeldOutput.lines(), HeldOutput.lines(analysed?.quote_basis_sections)].map(HeldOutput.byId);
@@ -18410,8 +18410,7 @@ function typedPriceFindings(findings) {
   return (Array.isArray(findings) ? findings : []).filter((finding) => finding?.id === TYPED_PRICES_FINDING);
 }
 
-// The price staff gave each line and the words they gave it for. One that a note of the last analysis names keeps the words
-// noted there, unless staff priced the line again since.
+// The price staff gave each line and the words they gave it for: for one that a note of the last analysis names, those noted there.
 function pricesStaffGave(rows, named) {
   const givenOf = new Map();
   firstRowOfEachLine(rows).forEach((row, id) => {
@@ -18420,10 +18419,7 @@ function pricesStaffGave(rows, named) {
     givenOf.set(id, { source_basis_line_id: id, section: row.section, description: row.description,
       pricing_authority: { variant, price, currency, ...(price_currency === undefined ? {} : { price_currency }) } });
   });
-  named.forEach((given) => {
-    const now = givenOf.get(HeldOutput.idOf(given));
-    if (!now || HeldOutput.price(now) === HeldOutput.price(given)) givenOf.set(HeldOutput.idOf(given), given);
-  });
+  named.forEach((given) => givenOf.set(HeldOutput.idOf(given), given));
   return givenOf;
 }
 

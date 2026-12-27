@@ -84,7 +84,7 @@ class TypedPricesAfterAnalysisTest(unittest.TestCase):
         mine, own = '"Printed wall graphic, matt" (SGD 99.00)', '"Synthetic wall graphic" (SGD 99.00, given for "Printed wall graphic, matt")'
         left_out, other = {"adopt": draft(graphic=None)}, {"adopt": draft(graphic=("Graphics", "Synthetic hanging banner", 2, "sqm", "graphic-item"))}
         opened = [self.AGAIN, {"reopened": True}]
-        for name, steps, price, said in (
+        cases = (
             ("kept, then its line is left out", [self.AGAIN, left_out], None, GONE.format(mine)),
             ("kept twice, then its line is left out", [self.AGAIN, self.AGAIN, left_out], None, GONE.format(mine)),
             ("kept, then another line under its number", [self.AGAIN, other], ("catalog", 21), NAMED.format(mine)),
@@ -97,9 +97,10 @@ class TypedPricesAfterAnalysisTest(unittest.TestCase):
             ("opened again, its Output as before", [*opened, self.AGAIN], ("manual", 99), OWN_WORDS.format(own)),
             ("typed anew before the second one", [*opened, *edit("graphic", unit_price_override="77"), self.AGAIN], ("manual", 77), OWN_WORDS.format(own.replace("99.00", "77.00"))),
             ("typed anew, then left out", [*opened, *edit("graphic", unit_price_override="77"), left_out], None, GONE.format(mine.replace("99.00", "77.00"))),
-        ):
+        )
+        for name, price, said, run in self.after_each([(name, price, said, [*typed, *steps]) for name, steps, price, said in cases]):
             with self.subTest(name):
-                prices, page = self.after(*typed, *steps)
+                prices, page = run.result()
                 self.assertEqual((prices.get("graphic"), page["findings"], page["findings_sent"]), (price, [said], []))
 
     def test_a_note_about_prices_ends_with_the_analysis_after_the_next_confirm(self):
