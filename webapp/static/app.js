@@ -11805,8 +11805,6 @@ async function handlePricingReferenceFileChange() {
   if (!file) {
     return;
   }
-  const previousEditingReferenceId = state.editingPricingReferenceId;
-  const currentNameId = pricingReferenceNameId(elements.pricingReferenceName?.value || "");
   state.pricingReferenceImportFileSelected = true;
   state.pricingReferenceSaveBusy = false;
   stopElapsedTimer("pricingReferenceSaveElapsed");
@@ -11815,10 +11813,11 @@ async function handlePricingReferenceFileChange() {
   if (elements.pricingReferenceFileName) {
     elements.pricingReferenceFileName.textContent = file.name || "Selected file";
   }
-  if (previousEditingReferenceId && currentNameId === previousEditingReferenceId && elements.pricingReferenceName) {
-    elements.pricingReferenceName.value = "";
-  }
+  // The name in the box is the open list's, not this file's.
+  if (state.editingPricingReferenceId && elements.pricingReferenceName) elements.pricingReferenceName.value = "";
   state.editingPricingReferenceId = "";
+  // A list still loading for Manage is dropped: its rows and name would replace this file's.
+  state.pricingReferenceAutoLoadToken = "";
   renderMessages([], "", { source: "file" });
   const importToken = `${Date.now()}-${file.name}-${file.size}`;
   state.pricingReferenceImportToken = importToken;
@@ -12006,6 +12005,8 @@ async function editSelectedPricingReference(options = {}) {
   state.editingPricingReferenceId = summaryReference.id || "";
   state.editingPricingReferenceSource = summaryReference.source || "";
   state.openedPricingReference = null;
+  // The list that was open before gives up its name now, so a load that fails leaves no name behind.
+  if (elements.pricingReferenceName) elements.pricingReferenceName.value = "";
   state.pendingPricingReference = {
     sourceName: summaryReference.label || summaryReference.id || "Pricing reference",
     items: [],
@@ -12037,7 +12038,6 @@ async function editSelectedPricingReference(options = {}) {
     syncControlStates();
     return;
   }
-  setPricingReferenceSettingsMode(PRICING_REFERENCE_SETTINGS_MODE_MANAGE);
   showPricingReferenceInEditor(newest.reference, newest.revision);
   setPricingReferenceSaveButtonState({
     canSave: Boolean(state.pendingPricingReference?.canSave),

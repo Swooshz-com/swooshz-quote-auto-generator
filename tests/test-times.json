@@ -236,6 +236,7 @@
   "tests/test_postgres_metadata_storage.py": 0.8,
   "tests/test_postgres_migration_ledger.py": 26.3,
   "tests/test_postgres_migration_placeholders.py": 0.0,
+  "tests/test_price_list_settings_browser.py": 40.0,
   "tests/test_pricing_catalog_prompt.py": 11.8,
   "tests/test_pricing_id_containment.py": 1.1,
   "tests/test_pricing_import_rows.py": 2.6,

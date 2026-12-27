@@ -1,0 +1,144 @@
+// Settings > Pricing Reference as an admin uses it (#443): a file still being read never lands under a price list that is
+// loading, and never takes that list's name. The real page on database storage. Synthetic price lists only, no paid AI.
+import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { cannedDraft, same } from "./lib/quote-flow-steps.mjs";
+
+const run = new SyntheticQuoteRun("price-list-settings");
+const LIST = "synthetic-reference"; // as run.seedDatabase() saves it
+const listed = (description, order) => ({ id: "shape-" + description.toLowerCase().replaceAll(" ", "-"), section: "Synthetic Lamps",
+  reference_section: "Synthetic Lamps", description, unit_hint: "nos", internal_cost: 10 * order, markup_multiplier: 2, remarks: [], item_order: order });
+const rowsFile = (...rows) => ["section,description,unit_hint,internal_cost,markup_multiplier,remarks", ...rows].join("\n");
+const SHAPES = rowsFile("Floor,Base plate,sqm,30,2,", "Walls,Side wall,sqm,20,2,", "Walls,Back wall,sqm,25,2,", "Flooring,Blue carpet,sqm,10,2,");
+const only = process.argv[2] || ""; // one check by its name, for a quick run
+const cases = {};
+let page;
+
+const picker = () => page.locator("#deletePricingReferenceSelect");
+const listName = () => page.locator("#pricingReferenceName").inputValue();
+const tab = () => page.locator(".pricing-reference-settings-tab[data-pricing-reference-settings-mode][aria-selected='true']").innerText();
+const brief = (rows) => rows.map((row) => [row.section, row.description, Number(row.internal_cost)].join(" | ")).sort();
+const stored = (id) => page.evaluate(async (list) => (await (await fetch(`/api/settings/pricing-references/${list}?source=company`)).json()).pricing_reference, id);
+const loaded = (id) => page.waitForFunction((list) => state.editingPricingReferenceId === list && state.pendingPricingReference?.items?.length
+  && !pricingReferenceOperationBusy(), id, { timeout: 30000 });
+const open = async (id) => { await picker().selectOption(`company::${id}`); await loaded(id); };
+const choose = (text) => page.locator("#pricingReferenceFile").setInputFiles({ name: "synthetic.csv", mimeType: "text/csv", buffer: Buffer.from(text) });
+const importFile = async (text) => {
+  await page.locator("#pricingReferenceImportTab").click();
+  await choose(text);
+  await page.waitForFunction(() => !pricingReferenceOperationBusy() && !state.editingPricingReferenceId && state.pendingPricingReference?.items?.length, null, { timeout: 30000 });
+};
+const save = async (name) => {
+  if (name) await page.locator("#pricingReferenceName").fill(name);
+  await page.locator("#pricingReferenceSaveButton").click();
+  await page.locator("#pricingReferenceManageStatus").getByText("Saved successfully.").waitFor({ timeout: 30000 });
+  return page.evaluate(() => state.editingPricingReferenceId);
+};
+const openSettings = () => page.locator("#settingsButton").click();
+const closeSettings = async () => {
+  if (await page.locator("#pricingReferenceTableOverlay").isVisible()) await page.locator("#pricingReferenceTableCloseButton").click();
+  if (await page.locator("#pricingReferenceModal").isVisible()) await page.locator("#pricingReferenceCloseButton").click();
+};
+// Every check runs, each from the run's own saved list in Manage, and a failure names them all.
+let clients = 0;
+const check = async (name, test) => {
+  if (only && only !== name) return;
+  try {
+    await run.moveTo(page, `198.51.100.${++clients}`); // each is its own client for the per-minute limits
+    await openSettings();
+    await open(LIST);
+    await test();
+    cases[name] = "PASS";
+  } catch (error) {
+    cases[name] = String(error.message).slice(0, 700);
+  }
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await closeSettings();
+};
+
+const LOAD = /\/api\/settings\/pricing-references\/(?!import-preview)[^/?]+(\?|$)/;
+const READ = /\/pricing-references\/import-preview$/;
+// Holds the first answer from this address until the returned function is called.
+const hold = async (url) => {
+  let release, first = true;
+  const released = new Promise((resolve) => { release = resolve; });
+  // Not { times: 1 }: when the last one-time route is used up the browser lets every held request go.
+  await page.route(url, async (route) => { if (first) { first = false; await released; } await route.fallback(); });
+  return release;
+};
+
+try {
+  // Database storage, as live: a list is then saved without asking the AI for matching words.
+  await run.start(cannedDraft([{ id: "arm-light", section: "Synthetic Lamps", text: "Arm light", quantity: 4, unit: "nos", keyword: "shape-arm-light" }]),
+    { storage: "sqlite", catalogueItems: [listed("Arm light", 30)] });
+  await run.seedDatabase();
+  page = await run.signedInPage();
+  // A list whose id is not made from its name, as older ones have.
+  const older = await run.api(page, "POST", "/api/settings/pricing-references", { id: "synthetic-older", label: "Synthetic Renamed List",
+    tax: { label: "GST", rate: 0.09 }, currency: "SGD", items: [listed("Older lamp", 1)] });
+  assert(older.status === 200, "the older list was not saved", older);
+  await page.evaluate(async () => { await loadProfiles(); });
+
+  await check("importHasNoNameYet", async () => {
+    await open("synthetic-older");
+    same(await listName(), "Synthetic Renamed List", "Manage does not name its list");
+    await importFile(SHAPES);
+    same(await listName(), "", "the import took the name of the list that was open");
+    await page.locator("#pricingReferenceName").fill("Synthetic Typed");
+    await importFile(SHAPES);
+    same(await listName(), "Synthetic Typed", "the name typed for the import went with its corrected file");
+  });
+
+  await check("listThatDoesNotLoad", async () => {
+    await page.route(LOAD, (route) => route.fulfill({ status: 503, contentType: "application/json", body: "{}" }));
+    await picker().selectOption("company::synthetic-older");
+    await page.locator("#pricingReferenceManageStatus").getByText("Could not load editable pricing reference rows.").waitFor({ timeout: 30000 });
+    await importFile(SHAPES);
+    same(await listName(), "", "the import took the name of the list that was open before");
+  });
+
+  // A slow connection: the admin goes to Import while Manage still loads its list. Whichever of the two answers comes
+  // first, the file is a new list, and the saved one keeps its own rows (#443 row 8).
+  for (const [name, loadFirst] of [["importWhileManageLoads", true], ["importBeforeManageLoads", false]]) {
+    await check(name, async () => {
+      const before = brief((await stored(LIST)).items);
+      await closeSettings();
+      const loadEnds = await hold(LOAD), readEnds = await hold(READ);
+      const asked = page.waitForRequest(LOAD);
+      await openSettings();
+      await asked;
+      await page.locator("#pricingReferenceImportTab").click();
+      await choose(SHAPES);
+      await page.locator("#pricingReferencePreview", { hasText: "Preparing import preview" }).waitFor({ timeout: 30000 });
+      for (const [url, ends] of loadFirst ? [[LOAD, loadEnds], [READ, readEnds]] : [[READ, readEnds], [LOAD, loadEnds]]) {
+        const answered = page.waitForResponse(url);
+        ends();
+        await (await answered).finished();
+        await page.waitForTimeout(300); // the page takes the answer in
+      }
+      await page.waitForFunction(() => !pricingReferenceOperationBusy(), null, { timeout: 30000 });
+      same([await tab(), await page.locator("#pricingReferenceSaveButton").innerText(), await listName()],
+        ["Import", "Save Reference", ""], "the list that finished loading took over the import");
+      const id = await save(`Synthetic ${name}`);
+      same([id === LIST, brief((await stored(LIST)).items), (await stored(id)).items.length], [false, before, 4], "the import was saved over the list in Manage");
+    });
+  }
+
+  await check("importTabWhileManageLoads", async () => {
+    await closeSettings();
+    const loadEnds = await hold(LOAD);
+    await openSettings();
+    await page.locator("#pricingReferenceImportTab").click();
+    loadEnds();
+    await loaded(LIST);
+    same(await tab(), "Import", "the list that finished loading left the Import tab");
+    await page.locator("#pricingReferenceManageTab").click();
+    assert(await page.locator("#pricingReferenceManageStatus [data-pricing-reference-table-open]").isVisible(), "Manage does not have its list");
+  });
+
+  assert(Object.values(cases).every((outcome) => outcome === "PASS"), "some checks failed", cases);
+  run.finish({ cases });
+} catch (error) {
+  run.fail(error);
+} finally {
+  await run.close();
+}
