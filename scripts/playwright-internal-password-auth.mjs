@@ -375,7 +375,7 @@ try {
     await idlePage.evaluate(() => { clearSessionState(); resetCurrentQuoteDraftState(); showDashboard({ load: false }); saveSessionState(); });
     await idlePage.reload();
     await onDashboard(idlePage);
-    // E5: an expired session never starts a dashboard download.
+    // E5: an expired session never gives a dashboard download: the file's own request is refused, and nothing is asked before it (#429).
     await idlePage.locator(".dashboard-session-card").filter({ hasText: "Idle fixture" }).click();
     const exportLink = idlePage.locator("#dashboardSidePanel a.dashboard-export-link").first();
     await exportLink.waitFor();
@@ -384,10 +384,12 @@ try {
     const filesBefore = await fileRequests();
     let downloads = 0;
     idlePage.on("download", () => { downloads++; });
+    const refusedFile = idlePage.waitForResponse(response => new URL(response.url()).pathname === idleXlsxUrl, { timeout: 15000 });
     await exportLink.click({ noWaitAfter: true });
+    assert.equal((await refusedFile).status(), 401, "The server gave a file after the session ended");
     await endedSignInPage(idlePage);
     assert.equal(downloads, 0);
-    assert.deepEqual(await fileRequests(), filesBefore, "The Dashboard asked for a file after the session ended");
+    assert.deepEqual((await fileRequests()).slice(filesBefore.length), [idleXlsxUrl], "The Dashboard asked for a file more than once after the session ended");
     // E8: after signing in again the Dashboard opens.
     await signIn(idlePage, base);
     await onDashboard(idlePage);
@@ -547,10 +549,15 @@ try {
         const text = elements.stepMessagePopupMessages.textContent.trim();
         if (text) window.recordVisibleFailure(text);
       }).observe(elements.stepMessagePopupMessages, { childList: true, subtree: true }));
+      // The Excel is the one that asks nothing before it: its own request is refused (#429).
+      const answers = [];
+      idlePage.on("response", response => { if (new URL(response.url()).pathname === idleXlsxUrl) answers.push(response.status()); });
       void act(idlePage).catch(() => {});
       await endedSignInPage(idlePage);
       assert.equal(downloads, 0, label + " downloaded a file after the session ended");
-      assert.deepEqual(await fileRequests(), filesBefore, label + " asked for a file after the session ended");
+      const refused = label === "Excel download" ? [idleXlsxUrl] : [];
+      assert.deepEqual((await fileRequests()).slice(filesBefore.length), refused, label + " asked for a file after the session ended");
+      assert.deepEqual(answers, refused.map(() => 401), label + " was given a file after the session ended");
       for (const tab of tabs) if (!tab.isClosed()) await tab.waitForEvent("close");
       assert.equal(tabs.length, label === "PDF tab" ? 1 : 0, label + " opened an unexpected tab");
       assert.deepEqual(failures, [], label + " showed a failure before sign-in");
