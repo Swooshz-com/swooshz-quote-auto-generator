@@ -18332,12 +18332,12 @@ function staffPriceOf(row) {
 }
 
 // A successful analysis replaces every line, so the standard rows are back at Confirm like the others (owner,
-// INT-SQAG-202612170011). A price staff gave a line that reads as before stays, except of a row they deleted in Output.
+// INT-SQAG-202612170011). A price staff gave a line that reads as before stays.
 function applyAnalysedDraft(data = {}) {
   // Output has no row for an X'd line; the quote's own rows still do. What staff typed in an Output that a change of Quote
   // Basis set aside is still theirs, as at the next Confirm (#445).
   const before = [...(state.heldOutput ? HeldOutput.typedBack(state.lineItems) : quoteLineItems()), ...state.lineItems];
-  const notPriced = new Set([...HeldOutput.deletedIds(), ...STANDARD_SERVICE_ROWS.map((row) => row.id), ""]);
+  const notPriced = new Set([...STANDARD_SERVICE_ROWS.map((row) => row.id), ""]);
   const pricedRows = (rows) => rows.filter((row) => !notPriced.has(HeldOutput.idOf(row)));
   const typedIn = pricedRows([...(state.outputRows.length ? state.outputRows : state.heldOutput?.rows || []), ...before]);
   const analysed = state.originalAnalysisSnapshot;
