@@ -371,6 +371,8 @@ const state = {
   aiFailed: false,
   // The failed analysis's own message, with its support reference; a quote reopened after one has none (#250).
   aiFailureMessage: "",
+  // The popup's words for an analysis that was refused or failed; see analysisToRunAgain.
+  analysisNotDone: "",
   draftSource: "",
   lastAnalysisMode: ANALYSIS_MODE_STANDARD,
   pendingAnalysisMode: ANALYSIS_MODE_STANDARD,
@@ -1919,6 +1921,7 @@ function fetchFailureLogDetails(url, details = {}) {
 // shows on every step: Quote Basis and all in it are hidden on the others.
 function showAiRunningBanner(message = ANALYSIS_WAIT_ESTIMATE, startedAt = activeJobStartedAt()) {
   // A new analysis replaces the last one's error, and what kept it from starting.
+  state.analysisNotDone = "";
   renderMessages([], "", { source: "analysis" });
   blockedStepMessage.forget();
   elements.aiFailureBanner.hidden = false;
@@ -1941,7 +1944,18 @@ function aiFailureText(message = "") {
 // A failed analysis is an error in the step message popup, not a banner in the page (owner, #250).
 function showAiFailureBanner(message = "") {
   clearAiFailureBanner();
-  renderMessages([aiFailureText(message)], "error", { source: "analysis" });
+  sayAnalysisNotDone(aiFailureText(message));
+}
+
+function sayAnalysisNotDone(text) {
+  state.analysisNotDone = text;
+  renderMessages([text], "error", { source: "analysis" });
+}
+
+// While Quote Basis holds nothing to confirm: how the last analysis was refused or failed, which is what Confirm says (#250).
+function analysisToRunAgain() {
+  if (state.aiFailed) return aiFailureText(state.aiFailureMessage);
+  return quoteBasisIsEmpty() ? state.analysisNotDone : "";
 }
 
 const AI_ANALYSIS_BLOCKED_TITLE = "AI analysis blocked.";
@@ -1949,6 +1963,7 @@ const AI_ANALYSIS_BLOCKED_TITLE = "AI analysis blocked.";
 const STEP_BLOCKED_TITLE = "This step is blocked.";
 const ADD_FILES_FOR_STEP_REASON = "Add reference files before opening this step.";
 const ADD_FILES_FOR_ANALYSIS_REASON = "Add at least one reference file before starting analysis.";
+const NO_COMPANY_PROFILE_REASON = "Choose a company profile under Current Profile before starting analysis.";
 const ANALYSIS_NOT_STARTED_MESSAGE = "The analysis did not start: the connection or your sign-in ended first. Press Re-Analyse to start it.";
 const COMMERCIAL_DETAILS_REASON = "Check the quote's commercial details first.";
 const COPY_REFERENCES_UNREAD_MESSAGE = "The new quote was not made: the pricing references could not be read. Nothing was changed. Try again.";
@@ -1981,7 +1996,7 @@ function blockedAnalysisReason(data = {}, errors = []) {
 function showAiBlockedBanner(message = "Complete the required details, then retry analysis.", code = "") {
   const detail = String(message || "").replace(/^AI analysis blocked\.?\s*/i, "").trim() || "Complete the required details, then retry analysis.";
   clearAiFailureBanner();
-  renderMessages([withErrorCode(`${AI_ANALYSIS_BLOCKED_TITLE} ${detail}`, code || blockedStepCode(detail))], "error", { source: "analysis" });
+  sayAnalysisNotDone(withErrorCode(`${AI_ANALYSIS_BLOCKED_TITLE} ${detail}`, code || blockedStepCode(detail)));
 }
 
 // The save before an analysis did not go through, so nothing was analysed or charged. A quote changed elsewhere, or one too
@@ -2065,6 +2080,7 @@ function clearAiFailureBanner() {
 
 // Another quote is on the page: an error staff closed on the last one does not stay closed on this one.
 function forgetQuoteErrors() {
+  state.analysisNotDone = "";
   ["analysis", "file", "export", "download"].forEach((source) => renderMessages([], "", { source }));
   blockedStepMessage.forget();
 }
@@ -6989,8 +7005,17 @@ function furthestQuoteSessionSidePanel(saved = {}) {
   return SIDE_PANEL_SEQUENCE[Math.max(0, furthestIndex)] || "images";
 }
 
+// After a refresh the step staff were on stays the open one, unless the quote, changed elsewhere meanwhile, does not go that
+// far any more: then its furthest step opens, as from the Dashboard (#250).
+function keptOrFurthestSidePanel(saved, openPanel) {
+  const furthest = furthestQuoteSessionSidePanel(saved);
+  const pastFurthest = ["basis", "output"].includes(openPanel) && SIDE_PANEL_SEQUENCE.indexOf(openPanel) > SIDE_PANEL_SEQUENCE.indexOf(furthest);
+  return pastFurthest || sidePanelBlockReason(openPanel) ? furthest : openPanel;
+}
+
 function restoredQuoteSessionSidePanel(saved = {}, options = {}) {
-  const panel = options.restoreFurthestPanel === true ? furthestQuoteSessionSidePanel(saved)
+  const panel = SIDE_PANEL_SEQUENCE.includes(options.openPanel) ? keptOrFurthestSidePanel(saved, options.openPanel)
+    : options.restoreFurthestPanel === true ? furthestQuoteSessionSidePanel(saved)
     : SIDE_PANEL_SEQUENCE.includes(saved.activeSidePanel)
     ? saved.activeSidePanel
     : furthestQuoteSessionSidePanel(saved);
@@ -7118,9 +7143,10 @@ function quoteCommercialRestorationReviewReason(saved = {}, normalizedSnapshot =
   ));
   if (containerMalformed) return "invalid_snapshot";
   if (normalizedReview) return normalizedReview.reason_code;
-  if (!detailCandidates.length && !hasProgress && ["", "NEW_UNINITIALISED"].includes(savedLifecycle)) return "";
-  if (!detailCandidates.length) return "missing_snapshot";
-  if (!hasOwn(details, "commercial_snapshot")) return "missing_snapshot";
+  const hasSnapshot = detailCandidates.length > 0 && hasOwn(details, "commercial_snapshot");
+  // A new quote with nothing in it yet has no prices to review.
+  if (!hasSnapshot && !hasProgress && ["", "NEW_UNINITIALISED"].includes(savedLifecycle)) return "";
+  if (!hasSnapshot) return "missing_snapshot";
   const rawSnapshot = details.commercial_snapshot;
   if (!isPlainObject(rawSnapshot) || !normalizedSnapshot) return "invalid_snapshot";
   if (!QUOTE_COMMERCIAL_LIFECYCLES.has(savedLifecycle) || normalizedSnapshot.lifecycle !== savedLifecycle) {
@@ -7634,7 +7660,7 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
   const whose = own ? OwnQuoteSaves.whose(own, recoveryDraftFingerprint(quoteSessionDraftComparisonKey()), data.page_saves) : "other";
   if (clean || (whose === "saved" && !recoveryWorkIsOpen())) {
     const view = state.activeAppView;
-    if (await applySavedQuoteSession(session, sessionId, { forceQuoteView: view === "quote" }) === true) {
+    if (await applySavedQuoteSession(session, sessionId, { forceQuoteView: view === "quote", openPanel: state.activeSidePanel }) === true) {
       mergeDashboardQuoteSession({ ...session, has_draft_state: true });
       rememberRestoredQuoteSessionBaseline(sessionId);
       state.activeAppView = view;
@@ -7824,7 +7850,8 @@ function persistLastProfilePresetSelection(value = state.selectedPresetValue) {
 
 function renderPresetStatus(message = "") {
   if (!elements.presetStatus) return;
-  elements.presetStatus.textContent = message || "Currently active: Default";
+  const name = selectedPreset()?.name;
+  elements.presetStatus.textContent = message || (name ? `Currently active: ${name}` : "No company profile chosen");
 }
 
 function profileActionsMenuIsOpen() {
@@ -14097,6 +14124,7 @@ function revokeOutputEditor() {
   const pending = activeOutputEditor;
   activeOutputEditor = null;
   if (pending?.editor?.dataset) pending.editor.dataset.outputCommitSuperseded = "true";
+  blockedStepMessage.refresh();
 }
 
 function blockOutputEditor(editor, message) {
@@ -14112,6 +14140,15 @@ function blockOutputEditor(editor, message) {
   }
   if (error) error.textContent = message;
   return "blocked";
+}
+
+// A press that waits for the open price box says why where staff look, and goes back to the box, so that Escape cancels it.
+function sayOpenPriceBox() {
+  const editor = activeOutputEditor?.editor;
+  if (!editor) return;
+  showBlockedAction(() => (activeOutputEditor?.editor === editor ? editor.validationMessage || "" : ""), { title: STEP_BLOCKED_TITLE, details: false });
+  editor.scrollIntoView?.({ block: "center" });
+  editor.focus();
 }
 
 function outputEditorPlaceholder(field = "") {
@@ -15067,7 +15104,7 @@ function handleOutputCellKeydown(event) {
     }
     if (event.key === "Enter" && editor.tagName !== "TEXTAREA") {
       event.preventDefault();
-      commitOutputEditor(editor);
+      if (commitOutputEditor(editor) === "blocked") sayOpenPriceBox();
       refusedQuoteSave.say();
     }
     return;
@@ -15099,7 +15136,10 @@ function commitActiveOutputEditor(options = {}) {
   const outcome = activeOutputEditor
     ? commitOutputEditor(activeOutputEditor.editor, { commit: options.commit !== false })
     : "unchanged";
-  if (outcome === "blocked") return outcome;
+  if (outcome === "blocked") {
+    if (options.commit !== false) sayOpenPriceBox();
+    return outcome;
+  }
   if (!options.currencyChange && committedOutputCurrency && quoteCurrencyControlValue() !== committedOutputCurrency) {
     elements.quoteCurrency?.setCustomValidity("Complete or cancel the prospective quote currency before continuing.");
     elements.quoteCurrency?.reportValidity();
@@ -15142,6 +15182,12 @@ const EVERY_ROW_DELETED_MESSAGE = "Every row was deleted in Output, so there is 
 // Confirm stopped by rows staff still have to settle, not by the AI analysis. The wording waits for the owner.
 const BASIS_ROWS_NEED_DECISION_TITLE = "Rows need a decision.";
 
+// No line and no question: an analysis has yet to give this quote its basis.
+function quoteBasisIsEmpty(sections = state.quoteBasisSections) {
+  return !(state.blockingClarificationQuestions || []).length
+    && !normalizeQuoteBasisSections(sections.length ? sections : state.quoteBasis).some((section) => (section.lines || []).length);
+}
+
 function unresolvedConfirmLines(sections = state.quoteBasisSections) {
   return basisSections(sections)
     .flatMap((section) => (section.lines || [])
@@ -15165,6 +15211,7 @@ function basisConfirmBlockReason(sections = state.quoteBasisSections) {
   if (hasOpenClarificationQuestion()) {
     return "Answer all clarification questions before confirming quotation basis.";
   }
+  if (quoteBasisIsEmpty(sections)) return "There is no quotation basis to confirm yet. Press Re-Analyse to run the analysis.";
   if (unresolvedConfirmLines(sections).length) return UNRESOLVED_BASIS_LINES_MESSAGE;
   // Confirm fills a blank line with its shown rule size; only a line it cannot fill (more than one output row) blocks.
   return basisSections(sections).some((section) => (section.lines || []).some((line) => basisLineNeedsQuantity(line) && !basisLineQuantityFillable(line)))
@@ -18264,7 +18311,8 @@ function firstMissingDetailsPanel() {
   return missingCustomerFields().length ? "customer" : "quote_company";
 }
 
-function startAnalysisBlockReason() {
+// `starting`: an analysis starts, rather than Next going on to the results a quote already has.
+function startAnalysisBlockReason({ starting = false } = {}) {
   if (quoteCommercialReviewRequired()) return quoteCommercialReviewText();
   if (state.isAnalysisRunning) return "Analysis is already running.";
   if (state.isGenerating) return "Quotation generation is already running.";
@@ -18272,7 +18320,9 @@ function startAnalysisBlockReason() {
   if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_ANALYSIS_REASON;
   if (!hasReferenceFilesForAnalysis()) return "Reference files from this saved quote are unavailable in this browser. Upload the reference images again before starting analysis.";
   return customerDetailsBlockReason("Complete Customer details before starting analysis")
-    || quoteCompanyDetailsBlockReason("Complete Quote Company details before starting analysis");
+    || quoteCompanyDetailsBlockReason("Complete Quote Company details before starting analysis")
+    // The server refuses an analysis without one.
+    || (generationProfileIdForPayload() || (!starting && quoteHasDerivedResults()) ? "" : NO_COMPANY_PROFILE_REASON);
 }
 
 function canStartAnalysis() {
@@ -21671,7 +21721,7 @@ async function modifyDashboardQuote(sessionId, options = {}) {
 
 // Opens a saved quote as Modify quote does: the server's draft, files and version (view only when the server says so).
 // Returns true, false for a draft this page cannot read, or "no_draft".
-async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuoteView = true } = {}) {
+async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuoteView = true, openPanel = "" } = {}) {
   let draftState = detailedSession?.draft_state && typeof detailedSession.draft_state === "object" ? detailedSession.draft_state : {};
   const hasServerDraft = Object.keys(draftState).length > 0;
   if (!hasServerDraft && safeSessionId === safeQuoteSessionId(state.quoteSessionId) && quoteDraftShouldPersistToDashboard()) draftState = currentQuoteSessionDraftState();
@@ -21688,7 +21738,7 @@ async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuo
   // there is no server draft, in which case this view gets no write baseline.
   if (!hasServerDraft) draftState = hydrateDashboardDraftImagePayloads(draftState, safeSessionId);
   const restored = await applyQuoteSessionSnapshot({ ...draftState, quoteSessionId: safeSessionId }, {
-    sessionId: safeSessionId, forceQuoteView, restoreFurthestPanel: true,
+    sessionId: safeSessionId, forceQuoteView, restoreFurthestPanel: true, openPanel,
     serverDraftVersion: hasServerDraft ? detailedSession.draft_version : "",
     serverPricingLedger: detailedSession.pricing_ledger,
     serverFiles: hasServerDraft && filesKnown ? draftFiles : null,
@@ -23831,10 +23881,12 @@ async function confirmBasis(options = {}) {
   if (!restoredOperation) fillPredictedBasisQuantities();
   blockedStepMessage.forget();
   // A failed analysis leaves nothing to confirm but its placeholder line: say the failure again, on every press (#250).
-  if (state.aiFailed) {
-    setWorkflowStage("basis_review");
+  const failedAnalysis = analysisToRunAgain();
+  if (failedAnalysis) {
+    if (state.aiFailed) setWorkflowStage("basis_review");
+    clearAiFailureBanner();
     renderMessages([], "", { source: "analysis" });
-    showAiFailureBanner(state.aiFailureMessage);
+    sayAnalysisNotDone(failedAnalysis);
     syncControlStates();
     if (restoredOperation) clearActiveJob();
     return;
@@ -24611,9 +24663,9 @@ function requestStartAnalysis(mode = "standard") {
     void resumeSavedJob();
     return;
   }
-  const reason = startAnalysisBlockReason();
-  if (reason) {
-    showBlockedAction(startAnalysisBlockReason);
+  const blockReason = () => startAnalysisBlockReason({ starting: true });
+  if (blockReason()) {
+    showBlockedAction(blockReason);
     syncControlStates();
     return;
   }
@@ -24871,7 +24923,7 @@ function nextStepBlockReason(step = state.activeSidePanel) {
   if (!state.quoteViewOnly) {
     if (step === "quote_company") return startAnalysisBlockReason();
     // A failed analysis is what Confirm says (#250).
-    if (step === "basis") return state.aiFailed ? aiFailureText(state.aiFailureMessage) : basisConfirmBlockReason();
+    if (step === "basis") return analysisToRunAgain() || basisConfirmBlockReason();
     if (step === "customer") return customerNextBlockReason();
   }
   return sidePanelBlockReason(SIDE_PANEL_SEQUENCE[Math.min(Math.max(0, SIDE_PANEL_SEQUENCE.indexOf(step)) + 1, SIDE_PANEL_SEQUENCE.length - 1)]);
@@ -25755,7 +25807,7 @@ async function goToNextSidePanel(options = {}) {
   const index = activeSidePanelIndex();
   const step = state.activeSidePanel;
   // Confirm after a failed analysis says that failure, not that the placeholder line it left needs a decision (#250).
-  if (step === "basis" && state.aiFailed && !state.quoteViewOnly) return confirmBasis();
+  if (step === "basis" && analysisToRunAgain() && !state.quoteViewOnly) return confirmBasis();
   if (state.quoteViewOnly && !nextStepBlockReason(step)) return setSidePanel(SIDE_PANEL_SEQUENCE[Math.min(index + 1, SIDE_PANEL_SEQUENCE.length - 1)], { notify: true });
   if (nextStepBlockReason(step)) {
     elements.sideNextButton.blur();

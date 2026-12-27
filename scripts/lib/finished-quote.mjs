@@ -1,6 +1,8 @@
 // A finished quote in a browser check (#250): made, changed and left as staff do, with every fault of a run collected so one
 // does not hide the next. Each part of a script is a run of its own on database storage, as live keeps quotes.
 // Synthetic data, mocked AI reply, loopback only, no paid AI.
+import fs from "node:fs/promises";
+import path from "node:path";
 import { QuoteFlow, cannedDraft, same } from "./quote-flow-steps.mjs";
 import { SyntheticQuoteRun, assert } from "./synthetic-quote-run.mjs";
 
@@ -114,7 +116,8 @@ export class FinishedQuoteChecks {
   }
 
   // A company profile that an admin can delete, chosen by the quotes of this run.
-  async makeProfile(layout) {
+  async makeProfile() {
+    const layout = await fs.readFile(path.join(this.run.dirs.profiles, "synthetic-exhibition-fixture-template", "quotation-layout.xlsx"));
     const { status, body } = await this.run.api(this.page, "POST", "/api/settings/profiles", { operation: "create", id: "short-life", label: "Short Life", defaults: {},
       pack: { quotation_layout: { filename: "quotation-layout.xlsx", data_url: "data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64," + layout.toString("base64") } } });
     assert(status === 200, "the profile was not saved", body);

@@ -1,11 +1,7 @@
 // A finished quote stays finished (#250): a save that staff did not cause never takes its total or its files away.
 // Each part is a run of its own. Synthetic data, mocked AI reply, loopback only, no paid AI.
-import fs from "node:fs/promises";
-import path from "node:path";
 import { FinishedQuoteChecks } from "./lib/finished-quote.mjs";
 import { LogoutPage } from "./lib/logout-page.mjs";
-
-const layoutOf = (run) => fs.readFile(path.join(run.dirs.profiles, "synthetic-exhibition-fixture-template", "quotation-layout.xlsx"));
 
 // Download Excel and View PDF, refused because the pricing reference changed, then Back to Dashboard.
 async function refused(checks) {
@@ -167,7 +163,7 @@ async function signedOut(checks) {
 
 // The company profile of a finished quote is deleted.
 async function profile(checks) {
-  await checks.makeProfile(await layoutOf(checks.run));
+  await checks.makeProfile();
   const ids = [await checks.finished()];
   await checks.flow.toDashboard();
   ids.push(await checks.finished());

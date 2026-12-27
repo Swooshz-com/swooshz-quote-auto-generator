@@ -19441,7 +19441,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertNotIn(f"{forbidden_source_term} context", html)
         self.assertNotIn(f"({forbidden_source_term})", js)
         self.assertIn("Profile template", html)
-        self.assertIn("Currently active: Default", html)
+        self.assertIn("No company profile chosen", html)
         self.assertNotIn("ADD_PROFILE_PRESET_VALUE", js)
         self.assertNotIn("EXPORT_PROFILE_PRESET_VALUE", js)
         self.assertNotIn("Add New Profile", html)
@@ -20489,7 +20489,7 @@ eval(extractAsyncFunction("confirmQuoteDependencyChange"));
         self.assertNotIn(".settings-status-section", css)
         self.assertNotIn(".settings-status-grid", css)
 
-        self.assertIn('id="presetStatus">Currently active: Default</p>', html)
+        self.assertIn('id="presetStatus">No company profile chosen</p>', html)
         self.assertNotIn('id="presetFlowStatus"', html)
         self.assertNotIn("profile-management-section", html)
         self.assertNotIn("profile-management-controls", html)
@@ -20776,6 +20776,7 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.generationProfileIdForPayload = () => "synthetic-profile"; globalThis.NO_COMPANY_PROFILE_REASON = "";
 function extractFunction(name) {
   const marker = `function ${name}(`;
   const start = source.indexOf(marker);
@@ -24083,6 +24084,7 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.analysisToRunAgain = () => "";
 function extractFunction(name) {
   const marker = `function ${name}(`;
   const start = source.indexOf(marker);
@@ -26774,6 +26776,7 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.blockedStepMessage = { refresh() {} }; globalThis.sayOpenPriceBox = () => {};
 function extractFunction(name) {
   const marker = `function ${name}`;
   const start = source.indexOf(marker);
@@ -26821,7 +26824,7 @@ eval([
   "renderOutputEditCell",
   "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "appIsBusy", "applyOutputIncludedAction",
-  "handleOutputEditorCommit",
+  "handleOutputEditorCommit", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 const unitPriceCell = renderOutputEditCell(
@@ -32358,7 +32361,7 @@ eval([
   "basisRowIsFromAnalysis",
   "withoutEndedPrices", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "copiedSourceRows", "copiedQuotePricingRow",
   "commitBasisTagPlan",
-  "planBasisTagChanges",
+  "planBasisTagChanges", "quoteBasisIsEmpty"
 ].map(extractFunction).join("\n"));
 
 assert.deepStrictEqual(unresolvedConfirmLines(state.quoteBasisSections), ["Floor Coverings: Finish colour."]);
@@ -33750,6 +33753,7 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.blockedStepMessage = { refresh() {} }; globalThis.sayOpenPriceBox = () => {};
 function extractFunction(name) {
   const marker = `function ${name}`;
   const start = source.indexOf(marker);
