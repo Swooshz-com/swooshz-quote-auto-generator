@@ -96,6 +96,7 @@ const cases = [
   { id: "u1-historical", kind: "historical", section: "Flooring", text: "Blue carpet tile flooring for the lounge zone", quantity: 18, unit: "sqm", claim: "Printed Floor Sticker", select: "Blue Carpet Tile" },
   { id: "u1-legacy", kind: "legacy", section: "Flooring", text: "Needle punch carpet for the storage corner", quantity: 6, unit: "sqm", claim: "Printed Wall Panel" },
   { id: "u1-confirmed", kind: "confirm", section: "Lighting and Electrical", text: "6 inch Spotlight", quantity: 7, unit: "nos", claim: "6 inch Spotlight" },
+  // The AI left the unit off this line's row. Nothing in the reference is near it, so its tick asks for "Price to be discussed" (#446).
   { id: "u1-review", kind: "review", section: "Furniture Rental", text: "Custom reception desk with curved timber cladding", quantity: 1, unit: "lot", rawUnit: "" },
 ];
 const fillerNouns = ["chair", "stool", "table", "counter", "spotlight", "socket point", "carpet tile", "wall graphic", "fabric banner", "floor sticker"];
@@ -106,7 +107,7 @@ for (let index = 0; index < fillerLines; index++) {
 if (sourceProvenance) cases.push(
   { id: "u1-provenance", kind: "select", section: "Flooring", text: "Grey carpet tile physical installation", quantity: 12, unit: "m\u00b2", select: "Grey Carpet Tile", proposal: true, missingSourceId: true },
   { id: "u1-second-provenance", kind: "select", section: "Flooring", text: "Grey carpet tile physical installation", quantity: 7, unit: "m\u00b2", select: "Grey Carpet Tile", proposal: true, missingSourceId: true },
-  ...["a", "b"].map((suffix) => ({ id: "u1-unmeasured-" + suffix, kind: "unmeasured", section: "Flooring", text: "Grey carpet tile installation with missing original unit", quantity: 3, unit: "sqm", rawUnit: "", proposal: true })),
+  ...["a", "b"].map((suffix) => ({ id: "u1-unmeasured-" + suffix, kind: "unmeasured", section: "Flooring", text: "Grey carpet tile installation with the unit on its line only", quantity: 3, unit: "sqm", rawUnit: "", proposal: true })),
 );
 const sections = new Map();
 const lineItems = [];
@@ -485,10 +486,12 @@ try {
     assert(result.sourceProvenance.evidence.every(({ line, row, sealed }) => line?.tag === "Custom"
       && line.possible_pricing_matches?.length > 0 && row?.pricing_authority?.variant === "none"
       && sealed?.unit === "sqm" && !sealed.catalog_item_id), "missing raw IDs lost original measurement provenance", result.sourceProvenance);
+    // A unit the AI left off a row is read from its line, so the row shows the item sold in that unit (#446); none is priced yet.
     assert(result.sourceProvenance.unmeasured.map((line) => line.id).sort().join("|") === "u1-unmeasured-a|u1-unmeasured-b" && !result.sourceProvenance.unmeasuredHasGrant
-      && result.sourceProvenance.unmeasured.every((line) => !line.possible_pricing_matches?.length), "unmeasured ownership offered an unactionable choice", result.sourceProvenance);
+      && result.sourceProvenance.unmeasured.every((line) => line.possible_pricing_matches?.map((match) => match.pricing_keyword).includes(byName("Grey Carpet Tile").id)),
+      "a row without a unit does not show the match its line's unit allows, or is priced already", result.sourceProvenance);
     result.sourceProvenance.missingIdsRecovered = result.sourceProvenance.evidence.map((entry) => entry.id);
-    // Distinct identified rows with missing original units remain visible and unpriced.
+    // Distinct identified rows without a unit of their own both remain visible.
     result.sourceProvenance.unmeasuredCounts = { rawRows: 2, authoredBasisIds: 2, retainedBasisRows: result.sourceProvenance.unmeasured.length };
   }
 
@@ -538,11 +541,10 @@ try {
   await timedClick(page, await basisControl(page, "u1-confirmed", '[data-basis-tag="Include"]'), "tick", timings);
   for (const id of ["u1-review", "u1-legacy"]) await timedClick(page, await basisControl(page, id, "[data-basis-tag]:not([data-basis-tag='Exclude'])"), "tick", timings);
   if (sourceProvenance) {
-    // Explicitly confirm both Custom physical rows through real controls: original blank
-    // measurement provenance must survive review without acquiring a price.
-    for (const id of ["u1-unmeasured-a", "u1-unmeasured-b"]) {
-      await timedClick(page, await basisControl(page, id, "[data-basis-tag]:not([data-basis-tag='Exclude'])"), "tick", timings);
-    }
+    // Of the two rows without a unit of their own, staff pick the match on one and only tick the other, which must
+    // survive review without acquiring a price.
+    await timedClick(page, await possibleMatchControl(page, "u1-unmeasured-a", byName("Grey Carpet Tile").id), "possible_match", timings);
+    await timedClick(page, await basisControl(page, "u1-unmeasured-b", "[data-basis-tag]:not([data-basis-tag='Exclude'])"), "tick", timings);
   }
   // Resolve any remaining server-added review line (for example an id-less duplicate) with a real cross.
   for (let guard = 0; guard < 10; guard++) {
@@ -626,12 +628,13 @@ try {
       return row ? { index, authority: outputPriceAuthority(row), quantity: row.quantity, rowAmount: row.amount, reference: text('.output-unit-price-cell:not([data-output-edit-field]) .output-cell-text'), quoted: text('[data-output-denomination="quote"] .output-cell-text'), amount: text('.amount-cell') } : null;
     }, id);
     if (sourceProvenance) {
-      for (const id of ["u1-unmeasured-a", "u1-unmeasured-b"]) {
-        const row = await rowFor(id);
-        assert(row && row.authority?.variant === "none" && row.quoted === "???" && row.amount === "???",
-          "unmeasured physical row disappeared or acquired a quoted price", { id, row });
-      }
-      result.sourceProvenance.unmeasuredOutputUnpriced = true;
+      const [picked, ticked] = [await rowFor("u1-unmeasured-a"), await rowFor("u1-unmeasured-b")];
+      assert(picked?.authority?.variant === "catalog" && picked.authority.catalog_item_id === byName("Grey Carpet Tile").id
+        && Number(picked.reference) === byName("Grey Carpet Tile").sale_unit_price, "the match picked on a row without a unit did not price it", picked);
+      assert(ticked && ticked.authority?.variant === "none" && ticked.quoted === "???" && ticked.amount === "???",
+        "a row without a unit disappeared or acquired a quoted price nobody picked", ticked);
+      result.sourceProvenance.unmeasuredPickedPriced = true;
+      result.sourceProvenance.unmeasuredTickedUnpriced = true;
     }
     const expectations = [...cases.filter((item) => ["select", "historical"].includes(item.kind)).map((item) => ({ id: item.id, item: byName(item.select), quantity: item.quantity })), { id: "u1-confirmed", item: byName("6 inch Spotlight"), quantity: 7 }];
     const pricing = [];
@@ -646,7 +649,8 @@ try {
     }
     for (const id of ["u1-review", "u1-legacy", "u1-video"]) {
       const review = await rowFor(id);
-      assert(review && !["catalog", "manual", "included"].includes(review.authority?.variant) && review.quoted === "???" && review.amount === "???", "unselected, review-only or incompatible-unit row was priced", { id, review });
+      const [quoted, amount] = id === "u1-review" ? ["-", "Price to be discussed"] : ["???", "???"];
+      assert(review && !["catalog", "manual", "included"].includes(review.authority?.variant) && review.quoted === quoted && review.amount === amount, "unselected, review-only or incompatible-unit row was priced", { id, review });
       pricing.push({ id, row: review });
     }
     await writeJson("u1-pricing.json", pricing);
@@ -695,7 +699,7 @@ try {
     assert(JSON.stringify(afterReload.map((row) => [row.authority?.variant, row.quoted, row.amount])) === JSON.stringify(beforeReload.map((row) => [row.authority?.variant, row.quoted, row.amount])), "reopen changed pricing", { beforeReload, afterReload });
     result.saveReopen = "PASS";
 
-    // The review-only row needs an explicit operator price before export is allowed.
+    // Rows without a price stop the export. The row to be discussed takes a typed price as well.
     assert(await page.locator("#sideDownloadButton").getAttribute("aria-disabled") === "true", "export allowed while a row is unpriced");
     const reviewIndex = (await rowFor("u1-review")).index;
     await page.locator('[data-output-row="' + reviewIndex + '"][data-output-edit-field="unit_price_override"][data-output-denomination="quote"]').first().click();

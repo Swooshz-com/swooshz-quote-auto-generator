@@ -228,6 +228,52 @@ class InternalPasswordAuthWebappTest(unittest.TestCase):
         status,headers,response=self.http("POST","/login",dict(Origin=ORIGIN,Cookie=cookie+("; "+previous if previous else ""),**{"Content-Type":"application/x-www-form-urlencoded"}),body)
         return status,headers,response
 
+    # -- the limit on quote saves (#209 rows 25 and 46) --------------------------
+
+    SAVE_ROUTES = ("/api/quote-sessions", "/api/quote-sessions/line-decisions", "/api/quote-sessions/pricing-selections")
+
+    def staff_requests(self, alias, previous=""):
+        """Signs in and gives (post, cookie): post(path, **headers) sends one request as this person and returns its status.
+
+        It has no body: a refusal before the body is read would cut the connection."""
+        status, headers, _ = self.login(alias, previous=previous)
+        self.assertEqual(status, 302)
+        cookie = webapp.SESSION_COOKIE_NAME + "=" + self.cookie(headers, webapp.SESSION_COOKIE_NAME)
+        session = json.loads(self.http("GET", "/api/session", {"Cookie": cookie})[2])
+
+        def post(path, **extra):
+            return self.http("POST", path, {"Cookie": cookie, "Origin": ORIGIN, "Content-Type": "application/json",
+                                            session["csrf_header"]: session["csrf_token"], **extra})[0]
+        return post, cookie
+
+    def test_people_behind_one_address_each_have_their_own_save_limit(self):
+        first, first_cookie = self.staff_requests(email())
+        second, _ = self.staff_requests(email("operator"))
+        for route in self.SAVE_ROUTES:
+            limit = webapp.POST_RATE_LIMITS[route]
+            with self.subTest(route=route):
+                self.assertNotIn(429, [first(route) for _ in range(limit)])
+                self.assertEqual(first(route), 429)
+                # The other person's saves are not refused for it, and are held to the same limit.
+                self.assertNotIn(429, [second(route) for _ in range(limit)])
+                self.assertEqual(second(route), 429)
+        # Neither a new sign-in nor a name in the request gives the first person a new count.
+        again, _ = self.staff_requests(email(), previous=first_cookie)
+        self.assertEqual(again(self.SAVE_ROUTES[0]), 429)
+        self.assertEqual(again(self.SAVE_ROUTES[0], **{"X-User": email("operator"), "Authorization": "Bearer synthetic"}), 429)
+
+    def test_every_other_limit_counts_the_address(self):
+        first, _ = self.staff_requests(email())
+        second, _ = self.staff_requests(email("operator"))
+        route = "/api/generate"
+        self.assertNotIn(429, [first(route) for _ in range(webapp.POST_RATE_LIMITS[route])])
+        self.assertEqual(second(route), 429)
+
+    def test_a_signed_out_save_is_refused_before_it_counts(self):
+        for _ in range(webapp.POST_RATE_LIMITS["/api/quote-sessions"] + 1):
+            self.assertEqual(self.http("POST", "/api/quote-sessions", {"Origin": ORIGIN, "Content-Type": "application/json"})[0], 401)
+        self.assertFalse([key for key in webapp.RATE_LIMIT_BUCKETS if key[1] == "/api/quote-sessions"])
+
     def test_A01_A19_incomplete_mixed_and_old_mode_fail_closed(self):
         for key in ["SQAG_INTERNAL_ADMIN_LOGIN_PASSWORD","SQAG_INTERNAL_LOGIN_PASSWORD","SQAG_INTERNAL_WORKSPACE_ID","SESSION_SECRET","SQAG_TRUSTED_PROXY_CIDRS"]:
             with self.subTest(key=key), mock.patch.dict(os.environ,{key:""}): self.assertFalse(webapp.internal_password_config_complete())
