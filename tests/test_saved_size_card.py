@@ -58,10 +58,10 @@ class SavedSizeCardTest(unittest.TestCase):
             reply["line_items"].append({"source_basis_line_id": "platform", "section": "Flooring", "description": platform, **words})
         if more:  # Under the price list's own heading, so its items are offered for these lines.
             reply["quote_basis_sections"].append({"id": "synthetic-floors", "title": "Synthetic Floors", "lines": []})
-        for line_id, (text, quantity, unit, item) in dict(more).items():
+        for line_id, (text, quantity, unit, item, *row_unit) in dict(more).items():  # The row's unit where it is not the line's.
             said = {"quantity": quantity, "unit": unit, "pricing_keyword": item}
             reply["quote_basis_sections"][-1]["lines"].append({"id": line_id, "tag": "Confirm", "text": text, "confidence_pct": 70, **said})
-            reply["line_items"].append({"source_basis_line_id": line_id, "section": "Synthetic Floors", "description": text, **said})
+            reply["line_items"].append({"source_basis_line_id": line_id, "section": "Synthetic Floors", "description": text, **said, **({"unit": row_unit[0]} if row_unit else {})})
         draft, _ = self.drafts.run_draft(payload, reply)
         for part in (draft, draft.get("known_details_size_proposal", {}).get("applied")) if longer else ():
             longer(part)
@@ -222,6 +222,22 @@ class SavedSizeCardTest(unittest.TestCase):
                         backend, ["open", name], ["revise", ["carpet", {"text": "[ sqm synthetic carpet tile ] - with foam underlay"}]], ["decide", "apply"], ["tick", None], ["confirm", None], ["request", None])
                     self.assertEqual((confirmed["confirmed"], confirmed["errors"], confirmed["prices"]["carpet"]), (True, [], 14.4))
                     self.assertEqual(self.billed(request)["carpet"], ("42 sqm", "604.80"))
+
+    def test_a_price_row_without_a_unit_takes_its_lines_or_says_that_there_is_none(self):
+        # #385 row 45: a size nobody gave a unit gets no price, but staff read that the reference had another unit, which is not so.
+        floor = ("synthetic vinyl floor finish", 36, None, known_details.VINYL)
+        lines = {"line-says": (floor[0], 36, "sqm", known_details.VINYL, None), "nobody-says": floor}
+        with line_decisions.LocalBackend(self).running() as backend:
+            _, _, first, second, _, last, request = self.page(
+                backend, ["analysed", ["quote-no-unit", self.analysis("quote-no-unit", "2 open sides", more=lines)]], ["tick", None], ["confirm", None], ["confirm", None],
+                ["price", ["nobody-says", 9]], ["confirm", None], ["request", None], known="2 open sides")
+            for shown, price in ((first, None), (second, None), (last, 9)):
+                self.assertEqual((shown["prices"]["line-says"], shown["prices"]["nobody-says"]), (10.4, price))
+            asked = [[error.split(": ", 1)[1] for error in shown["errors"] if "nit" in error] for shown in (first, second)]
+            self.assertEqual(asked, [["Unit price is required."], [
+                "The analysis gave this item's quantity no unit, so the reference price was not used. Check the quantity and unit, then enter a price manually."]])
+            billed = self.billed(request)
+        self.assertEqual((billed["line-says"], billed["nobody-says"]), (("36 sqm", "374.40"), ("36 sqm", "324.00")))
 
     def test_a_line_x_ed_and_ticked_back_before_apply_gets_its_price_at_confirm(self):
         with line_decisions.LocalBackend(self).running() as backend:

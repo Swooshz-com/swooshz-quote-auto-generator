@@ -244,6 +244,7 @@ async function run(test = {}) {
     {owned:false,authority:{variant:'none'},error:'Row 1: Unit price is required.'},
     {owned:false,authority:{variant:'none'},issue:'ineligible',error:'Row 1: This item needs pricing review. Choose a reference or enter a price manually.'},
     {owned:true,authority:{variant:'none'},issue:'unit_review_required',error:'Row 1: The selected reference uses a different quantity unit. Review the unit and enter a price manually if needed.'},
+    {owned:true,authority:{variant:'none'},issue:'unit_missing',error:"Row 1: The analysis gave this item's quantity no unit, so the reference price was not used. Check the quantity and unit, then enter a price manually."},
     {owned:false,authority:{variant:'catalog',price:33},error:null},
     {owned:true,authority:{variant:'catalog',price:33},error:null},
     {owned:false,error:null},

@@ -245,8 +245,9 @@ class ProviderSourceSelectionTest(unittest.TestCase):
                                                      {**request, "pricing_selections": chosen["pending"]})
                 self.assertEqual(selected["status"], 200, selected["text"][-3000:])
                 body = selected["body"]
-                expected = {"source_basis_line_id": "dimension-note", "status": "refused", "reason": "unit_review_required"} if missing_unit else {"source_basis_line_id": "dimension-note", "status": "selected"}
-                self.assertEqual(body["selections"], [expected])
+                # The true reason stands beside the answer: a page opened before it was known takes only reasons it knows (#385 row 45).
+                expected = {"source_basis_line_id": "dimension-note", "status": "refused", "reason": "ineligible"} if missing_unit else {"source_basis_line_id": "dimension-note", "status": "selected"}
+                self.assertEqual((body["selections"], body.get("selection_reasons")), ([expected], {"dimension-note": "unit_missing"} if missing_unit else None))
                 row = next(entry for entry in body["line_items"] if entry["source_basis_line_id"] == "dimension-note")
                 self.assertEqual(row["pricing_authority"]["variant"], "none" if missing_unit else "catalog")
                 display = self.browser(request, reference, body["line_items"])["output"]

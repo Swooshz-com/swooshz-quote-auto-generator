@@ -28004,6 +28004,19 @@ def pricing_selection_refusal(
     )
 
 
+PRICING_UNIT_MISSING = "unit_missing"
+
+
+def pricing_selection_outcomes_answer(outcomes: list[dict[str, str]]) -> dict[str, Any]:
+    """What an answer says of each selection. A page opened before `unit_missing` was known holds the whole quote at a reason
+    it does not know, so `selections` gives it one it does ("needs pricing review") and `selection_reasons` the true one."""
+    missing = {outcome["source_basis_line_id"]: PRICING_UNIT_MISSING for outcome in outcomes if outcome.get("reason") == PRICING_UNIT_MISSING}
+    return {
+        "selections": [{**outcome, "reason": "ineligible"} if outcome["source_basis_line_id"] in missing else outcome for outcome in outcomes],
+        **({"selection_reasons": missing} if missing else {}),
+    }
+
+
 def pricing_selection_compatibility_refusal(
     line: dict[str, Any],
     row: dict[str, Any],
@@ -28015,9 +28028,12 @@ def pricing_selection_compatibility_refusal(
     if pricing_reference_sale_unit_price(catalog_item) is None:
         return "not_in_catalogue"
     catalog_unit = catalog_item_unit_hint(catalog_item)
-    if not all(pricing_units_share_quantity_basis(unit, catalog_unit)
-               for unit in (source_unit if source_unit is not None else row.get("unit"), row.get("unit"), line.get("unit"))):
-        return "unit_review_required"
+    measured = source_unit if source_unit is not None else row.get("unit")
+    if not all(pricing_units_share_quantity_basis(unit, catalog_unit) for unit in (measured, row.get("unit"), line.get("unit"))):
+        # Nobody gave the size a unit, and no unit shown now differs from the item's (#385).
+        differs = any(pricing_unit_quantity_basis(unit) and not pricing_units_share_quantity_basis(unit, catalog_unit)
+                      for unit in (measured, row.get("unit"), line.get("unit")))
+        return "unit_review_required" if differs or pricing_unit_quantity_basis(measured) else PRICING_UNIT_MISSING
     if (clean_text(line.get("text")) and catalog_line_contradicts_item(line.get("text"), catalog_item, catalog_items=catalog_evidence)) or (
         clean_text(row.get("description")) and unresolved_detail_contradicts_selected_reference(
             row.get("description"), line.get("text"), catalog_item, catalog_items=catalog_evidence)):
@@ -28643,7 +28659,7 @@ def apply_pricing_selections(
         return {
             # Same contract as /api/line-items/normalize, plus each selection's outcome.
             **normalized_line_items_answer(payload, [canonicalize_primary_order_fields(row) for row in line_items]),
-            "selections": outcomes,
+            **pricing_selection_outcomes_answer(outcomes),
             "quote_session": {**saved, "pricing_ledger": public_pricing_ledger(persisted)},
         }
 
@@ -41660,7 +41676,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({
                 "status": "conflict",
                 "errors": [PRICING_SELECTION_STALE_MESSAGE],
-                "selections": exc.refusals,
+                **pricing_selection_outcomes_answer(exc.refusals),
                 "pricing_ledger": exc.public_ledger,
             }, status=409)
             return
