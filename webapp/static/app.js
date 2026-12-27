@@ -12759,6 +12759,7 @@ function buildPayload(options = {}) {
     quote_basis: persistedBasis.quote_basis,
     quote_basis_sections: persistedBasis.quote_basis_sections,
     line_items: includeDraftContext ? quoteLineItems() : [],
+    ...(includeDraftContext && outputRowsAreTheLines() ? { line_item_places: outputRowPlaces() } : {}),
     ...(isPlainObject(state.originalAnalysisSnapshot?.pricing_analysis_seal) ? { pricing_analysis_seal: state.originalAnalysisSnapshot.pricing_analysis_seal } : {}),
     analysis_findings: currentAnalysisFindings(),
     blocking_clarification_questions: state.blockingClarificationQuestions,
@@ -13262,7 +13263,7 @@ async function downloadSavedFile(url, fallbackName) {
   if (!ok) {
     // The same words as a View PDF tab reads (server.py SAVED_FILE_GONE_MESSAGE and SAVED_FILE_FAILED_MESSAGE).
     const message = errorCodeFrom(data) === "NOT_FOUND"
-      ? failureMessage("This file is no longer available: a newer file replaced it, or the quote was deleted. Open the quote again to get its current file.", data)
+      ? failureMessage("This file is no longer available: a newer file replaced it, its pricing reference changed, or the quote was deleted. Open the quote again to get a current file.", data)
       : failureMessage("The file could not be downloaded. Please try again. Contact support if this keeps happening.", data);
     renderMessages([message], "error", { source: "download", anyView: true });
     return true;
@@ -13960,10 +13961,11 @@ function compareOrderValues(left = [], right = []) {
   return 0;
 }
 
-function sortOutputRows(rows = state.outputRows) {
+// The quote keeps its rows in pricing reference order; Sort by only changes the order they are shown in (outputRowsShown).
+function sortOutputRows(rows = state.outputRows, mode = "pricing_reference") {
   const copy = rows.map((row, index) => ({ row, index }));
   const appendedOrders = new Map();
-  if (state.outputSortMode === "pricing_reference") {
+  if (mode === "pricing_reference") {
     for (const item of currentPricingReference()?.authority_items || []) {
       if (Array.isArray(item.sort_order) && item.sort_order.length === 5
         && item.sort_order.every((value) => typeof value === "string" && /^[0-9]+$/.test(value))) {
@@ -13975,7 +13977,7 @@ function sortOutputRows(rows = state.outputRows) {
   copy.sort((a, b) => {
     const sectionCompare = compareText(a.row.section).localeCompare(compareText(b.row.section));
     const descriptionCompare = compareText(a.row.description).localeCompare(compareText(b.row.description));
-    if (state.outputSortMode === "pricing_reference") {
+    if (mode === "pricing_reference") {
       const aBasisOrder = orderNumber(a.row.basis_order);
       const bBasisOrder = orderNumber(b.row.basis_order);
       if (aBasisOrder !== null || bBasisOrder !== null) {
@@ -13995,13 +13997,27 @@ function sortOutputRows(rows = state.outputRows) {
         || descriptionCompare
         || a.index - b.index;
     }
-    if (state.outputSortMode === "name") {
+    if (mode === "name") {
       return descriptionCompare || a.index - b.index;
     }
-    if (state.outputSortMode === "category") return sectionCompare || a.index - b.index;
+    if (mode === "category") return sectionCompare || a.index - b.index;
     return sectionCompare || descriptionCompare || a.index - b.index;
   });
   return copy.map((item) => item.row);
+}
+
+function outputRowsShown(rows = state.outputRows) {
+  return sortOutputRows(rows, state.outputSortMode);
+}
+
+// "Row 3" is the third row on the screen: the place each row, in the quote's own order, is shown at.
+function outputRowPlaces(rows = state.outputRows) {
+  const shown = outputRowsShown(rows);
+  return rows.map((row) => shown.indexOf(row) + 1);
+}
+
+function outputRowLabel(row) {
+  return `Row ${outputRowPlaces()[state.outputRows.indexOf(row)]}`;
 }
 
 function resetOutputSortModeToPricingReference() {
@@ -14279,8 +14295,12 @@ function outputIsOlder(draft = state) {
   return !draft.basisConfirmed && Boolean(draft.outputRows?.length) && !draft.originalOutputRows?.length;
 }
 
+function outputRowsAreTheLines() {
+  return state.outputRows.length > 0 && !outputIsOlder();
+}
+
 function quoteLineItems() {
-  return state.outputRows.length && !outputIsOlder() ? outputRowsToLineItems() : state.lineItems;
+  return outputRowsAreTheLines() ? outputRowsToLineItems() : state.lineItems;
 }
 
 // Staff changed a row of Output, or deleted it (no row given). Rows of an older Output stay out of the quote's lines:
@@ -14405,7 +14425,7 @@ function outputRowsValid(rows = state.outputRows, { newFile = true, messages = f
   const stopped = messages && Boolean(state.excelStoppedFor) && state.excelStoppedFor === state.quoteSessionId;
   const ownedCommercial = typeof quoteCommercialStateIsOwned === "function" && quoteCommercialStateIsOwned();
   const errors = [];
-  rows.forEach((row, index) => {
+  outputRowsShown(rows).forEach((row, index) => {
     const label = `Row ${index + 1}`;
     if (!String(row.description || "").trim()) errors.push(`${label}: Description is required.`);
     const quantity = numberOrNull(row.quantity);
@@ -14441,7 +14461,7 @@ function outputDeleteRowLabel(index) {
   if (!Number.isInteger(index) || index < 0 || !state.outputRows[index]) return;
   const row = state.outputRows[index];
   const description = String(row.description || "").trim();
-  return description || `Row ${index + 1}`;
+  return description || outputRowLabel(row);
 }
 
 function hideOutputDeleteModal() {
@@ -14690,8 +14710,9 @@ function renderPricingMatches(rows = []) {
     updateDownloadButton();
     return;
   }
-  elements.pricingMatchesBody.innerHTML = outputRows
-    .map((row, index) => `
+  elements.pricingMatchesBody.innerHTML = outputRowsShown(outputRows)
+    .map((row) => [row, outputRows.indexOf(row)])
+    .map(([row, index]) => `
       <tr data-output-row="${index}">
         ${renderOutputEditCell(row, index, "section")}
         ${renderOutputEditCell(row, index, "description", "output-description-cell")}
@@ -14807,7 +14828,7 @@ function applyOutputIncludedAction(button) {
 
 // "Use reference price" never does nothing: a row it cannot price says why, and the price can still be typed.
 function refuseOutputReferencePricing(index, reason, code = "NEEDS_INPUT") {
-  const label = Number.isInteger(index) && index >= 0 ? `Row ${index + 1}: ` : "";
+  const label = state.outputRows[index] ? `${outputRowLabel(state.outputRows[index])}: ` : "";
   renderOutputValidationMessages([withErrorCode(label + reason, code)]);
   return "unchanged";
 }
@@ -21452,23 +21473,27 @@ async function loadQuoteSessionDetail(sessionId = "") {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   if (!safeSessionId) return null;
   const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(safeSessionId)}`);
-  if (!ok) {
-    if (status === 404 && data?.error === "Not found") quoteSaveConflict.noteGone(safeSessionId);
-    state.quoteSessionLoadError = genericFailureMessage(data);
-    renderQuoteDashboard();
-    return null;
-  }
-  const session = data.quote_session && typeof data.quote_session === "object" ? data.quote_session : null;
+  const session = ok && isPlainObject(data.quote_session) ? data.quote_session : null;
   if (!session || safeQuoteSessionId(session.session_id || "") !== safeSessionId) {
-    state.quoteSessionLoadError = genericFailureMessage(data);
-    renderQuoteDashboard();
+    if (status === 404 && data?.error === "Not found") quoteSaveConflict.noteGone(safeSessionId);
+    dashboardQuoteFailure(safeSessionId, genericFailureMessage(data));
     return null;
   }
-  state.quoteSessionLoadError = "";
   return session;
 }
 
+// One quote could not be opened or copied: the list stays, and the quote's own panel says why, or the popup where that is
+// not open, as after a refresh. On a quote's own steps Reopen says it.
+function dashboardQuoteFailure(sessionId, message) {
+  if (state.activeAppView !== "dashboard") return;
+  state.quoteSessionRestoreError = message;
+  if (safeQuoteSessionId(state.dashboardActiveSessionId || "") !== sessionId) renderMessages([message], "error", { anyView: true });
+  renderQuoteDashboard();
+}
+
 function dashboardRestoreError(message, code = "STATE_CONFLICT") {
+  // Also the reason of a copy's refused save, which is not the list's.
+  state.quoteSessionLoadError = "";
   state.quoteSessionRestoreError = withErrorCode(message || "This quote session does not have saved draft data to modify.", code);
   renderQuoteDashboard();
 }
@@ -22120,7 +22145,8 @@ function dashboardExportAvailabilityItem(session = {}, kind = "xlsx", label = "X
     const statusText = generatedStatus ? `${label} needs regeneration` : `Missing ${label}`;
     return { kind, label, exportInfo, available: false, statusText, className: "is-unavailable" };
   }
-  const statusText = generatedStatus ? `${label} needs regeneration` : `${label} unavailable`;
+  // A file that was never made has nothing to make again.
+  const statusText = generatedStatus && exportInfo.availability !== "not_recorded" ? `${label} needs regeneration` : `${label} unavailable`;
   return { kind, label, exportInfo, available: false, statusText, className: "is-unavailable" };
 }
 

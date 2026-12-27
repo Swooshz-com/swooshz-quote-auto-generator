@@ -840,7 +840,7 @@ QUOTE_SESSION_STORAGE_UNAVAILABLE_MESSAGE = "Quote session storage is not availa
 QUOTE_SESSION_RETIRED_MESSAGE = "This quote session is no longer available. Please start a new quote. Contact support if this keeps happening."
 # A saved Excel or PDF that cannot be given, said in plain words where the browser shows the answer itself (a View PDF
 # tab). The staff page says the same in its popup (app.js downloadSavedFile).
-SAVED_FILE_GONE_MESSAGE = "This file is no longer available: a newer file replaced it, or the quote was deleted. Open the quote again to get its current file."
+SAVED_FILE_GONE_MESSAGE = "This file is no longer available: a newer file replaced it, its pricing reference changed, or the quote was deleted. Open the quote again to get a current file."
 SAVED_FILE_FAILED_MESSAGE = "The file could not be downloaded. Please try again. Contact support if this keeps happening."
 DEEPSEEK_API_KEY_ENV_NAME = "DEEPSEEK_API_KEY"
 DEFAULT_BOOTH_WIDTH_METRES = 6.0
@@ -39124,10 +39124,14 @@ def refused_quote_line_message(output_dir: Path, payload: dict[str, Any], rows: 
                    f"{advice}, then try again.")
     else:
         return ""
-    # Staff see the row by its place and words in Output, which they sent; the brief may be sorted and worded again.
+    # Staff see the row by its place and words in Output; the brief may be sorted and worded again. The page sends the rows
+    # in the quote's own order and, beside them, the places it shows them at, which Sort by can change (#250).
     line_id = clean_text(row.get("source_basis_line_id"))
     sent = payload.get("line_items") if isinstance(payload.get("line_items"), list) else []
-    places = [(number, item) for number, item in enumerate(sent, start=1)
+    shown_places = payload.get("line_item_places")
+    if not isinstance(shown_places, list) or len(shown_places) != len(sent) or any(type(place) is not int for place in shown_places):
+        shown_places = range(1, len(sent) + 1)
+    places = [(number, item) for number, item in zip(shown_places, sent)
               if line_id and isinstance(item, dict) and clean_text(item.get("source_basis_line_id")) == line_id]
     number, shown = places[0] if len(places) == 1 else (0, row)
     description = clean_text(shown.get("description"))

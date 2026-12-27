@@ -424,7 +424,7 @@ try {
           summary: JSON.stringify(dashboardSessionById(id)),
           current: (() => { const draft = currentQuoteSessionDraftState(); delete draft.savedAt; return JSON.stringify(draft); })(),
           sessionId: state.quoteSessionId,
-          view: state.activeAppView, error: state.quoteSessionLoadError,
+          view: state.activeAppView, error: state.quoteSessionRestoreError,
         }), historicalSessionId);
         assert(afterFailure.summary === beforeFailure.summary && afterFailure.current === beforeFailure.current
           && afterFailure.sessionId === beforeFailure.sessionId && afterFailure.view === "dashboard" && afterFailure.error,
