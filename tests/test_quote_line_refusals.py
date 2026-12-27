@@ -56,6 +56,14 @@ class RefusedRowTest(unittest.TestCase):
             f'Row 2 ("{CARPET}"): the quantity 1234.567 is too long for the Excel\'s quantity column. '
             "Shorten it, for example to 1234.57, then try again.")
 
+    def test_the_row_has_the_number_it_is_shown_at(self):
+        payload = carpet_payload({}, {"quantity": 1234.567}, {})
+        for places, number in (([3, 1, 2], 1), ([1, 3, 2], 3), (None, 2), ([1, 3], 2), (["1", "3", "2"], 2), ([True, 3, 2], 2)):
+            with self.subTest(places=places):
+                self.assert_refused(self.run_job({**payload, "line_item_places": places}),
+                    f'Row {number} ("{CARPET}"): the quantity 1234.567 is too long for the Excel\'s quantity column. '
+                    "Shorten it, for example to 1234.57, then try again.")
+
     def test_a_whole_quantity_that_is_too_long_offers_no_rounding(self):
         self.assert_refused(self.run_job(carpet_payload({"quantity": 123456789})),
             f'Row 1 ("{CARPET}"): the quantity 123456789 is too long for the Excel\'s quantity column. '

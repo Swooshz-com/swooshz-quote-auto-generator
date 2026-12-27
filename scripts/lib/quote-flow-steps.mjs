@@ -354,17 +354,19 @@ export class QuoteFlow {
     await admin.context().close();
   }
 
-  // An admin saves the pricing reference with these changed: its currency, its tax, or the cost of every item.
-  async changeReference({ currency, taxRate, cost }) {
+  // An admin saves the pricing reference with these changed: its currency, its tax, its items, or the cost of every item.
+  // Returns the pricing reference as it was before.
+  async changeReference({ currency, taxRate, cost, items: wanted }) {
     const route = "/api/settings/pricing-references";
     const { body } = await this.run.api(this.page, "GET", `${route}/synthetic-reference?source=company`);
     const reference = body.pricing_reference;
-    const items = cost === undefined ? reference.items
-      : reference.items.map(({ sale_unit_price, ...item }) => ({ ...item, internal_cost: cost }));
+    const items = wanted ?? (cost === undefined ? reference.items
+      : reference.items.map(({ sale_unit_price, ...item }) => ({ ...item, internal_cost: cost })));
     const saved = await this.run.api(this.page, "POST", route, { id: reference.id, source: "company", label: reference.label, items,
       tax: taxRate === undefined ? reference.tax : { ...reference.tax, rate: taxRate }, currency: currency ?? reference.currency,
       update_existing: true, editing_reference_id: reference.id, save_revision: body.save_revision });
     assert(saved.status === 200, "the pricing reference was not saved", saved);
+    return reference;
   }
 
   // Does this, and returns what each save it made sent and got: "200 with 2 files".

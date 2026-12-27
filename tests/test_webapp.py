@@ -4506,7 +4506,7 @@ eval([
   "quoteFxMultiplier", "outputRowFxMultiplier", "quoteAmountValue", "roundCommercialCents", "formatAmount", "pricingAuthorityNumber", "unitPriceEditKind", "numberOrNull", "orderNumber",
   "quoteCommercialStateIsOwned", "effectiveOutputUnitPrice", "synchronizeOwnedOutputRowPrice", "recalculateOutputRow", "normalizeOutputRow", "outputPriceAuthority", "outputPriceDenomination", "outputCellDisplayValue",
   "outputPricingIsDeferred", "includedRowIsRefused", "rowNeedsManualInput", "matchSummaryStats", "outputRowsToLineItems", "pricingSelectionReviewMessage", "outputRowsValid", "dashboardCommercialsFromState",
-  "applyQuoteDetails", "applyPricingReferenceCommercialDefaults",
+  "applyQuoteDetails", "applyPricingReferenceCommercialDefaults", "sortOutputRows", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 state.outputRows = [
@@ -11172,7 +11172,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertIn("painted walling", result["items"][0]["match_terms"])
         self.assertEqual(result["items"][0]["object_families"], ["wall_system"])
 
-    def test_messy_pricing_reference_import_keeps_description_cell_commercial_notes_out_of_remarks(self):
+    def test_messy_pricing_reference_import_keeps_a_note_the_ai_answers_as_a_remark_under_remarks(self):
         raw = (
             "Item,Cost,Markup\n"
             "\"nos. rigging point for Overhead Structure or Aluminium Box Truss\n"
@@ -11202,13 +11202,10 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(result["layout"], "ai-normalized-pricing-reference")
         self.assertEqual(result["errors"], [])
         item = result["items"][0]
-        self.assertEqual(
-            item["description"],
-            "nos. rigging point for Overhead Structure or Aluminium Box Truss; Prices are not inclusive of truss",
-        )
-        self.assertEqual(item["remarks"], ["RIGGING POINT"])
+        self.assertEqual(item["description"], "nos. rigging point for Overhead Structure or Aluminium Box Truss")
+        self.assertEqual(item["remarks"], ["RIGGING POINT", "Prices are not inclusive of truss"])
 
-    def test_ai_pricing_reference_import_repairs_xlsx_column_letter_description_notes(self):
+    def test_ai_pricing_reference_import_keeps_a_note_under_remarks_when_the_sheet_has_column_letters(self):
         parsed = {
             "items": [{
                 "section": "Hanging Structure",
@@ -11245,11 +11242,8 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             )
 
         item = result["items"][0]
-        self.assertEqual(
-            item["description"],
-            "rigging point for Overhead Structure or Aluminium Box Truss; Prices are not inclusive of truss",
-        )
-        self.assertEqual(item["remarks"], ["RIGGING POINT"])
+        self.assertEqual(item["description"], "rigging point for Overhead Structure or Aluminium Box Truss")
+        self.assertEqual(item["remarks"], ["RIGGING POINT", "Prices are not inclusive of truss"])
 
     def test_messy_pricing_reference_import_keeps_selected_currency_when_ai_invents_currency(self):
         raw = "Item,Price\nWhite painted walling per sqm,50\n".encode("utf-8")
@@ -19429,7 +19423,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertNotIn(f"{forbidden_source_term} context", html)
         self.assertNotIn(f"({forbidden_source_term})", js)
         self.assertIn("Profile template", html)
-        self.assertIn("Currently active: Default", html)
+        self.assertIn("No company profile chosen", html)
         self.assertNotIn("ADD_PROFILE_PRESET_VALUE", js)
         self.assertNotIn("EXPORT_PROFILE_PRESET_VALUE", js)
         self.assertNotIn("Add New Profile", html)
@@ -20477,7 +20471,7 @@ eval(extractAsyncFunction("confirmQuoteDependencyChange"));
         self.assertNotIn(".settings-status-section", css)
         self.assertNotIn(".settings-status-grid", css)
 
-        self.assertIn('id="presetStatus">Currently active: Default</p>', html)
+        self.assertIn('id="presetStatus">No company profile chosen</p>', html)
         self.assertNotIn('id="presetFlowStatus"', html)
         self.assertNotIn("profile-management-section", html)
         self.assertNotIn("profile-management-controls", html)
@@ -20764,6 +20758,7 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.generationProfileIdForPayload = () => "synthetic-profile"; globalThis.NO_COMPANY_PROFILE_REASON = "";
 function extractFunction(name) {
   const marker = `function ${name}(`;
   const start = source.indexOf(marker);
@@ -21460,6 +21455,7 @@ eval(extractFunction("unitPriceEditKind"));
 eval(extractFunction("synchronizeOwnedOutputRowPrice"));
 eval(extractFunction("pricingSelectionReviewMessage"));
 eval(extractFunction("outputPricingIsDeferred"));
+function outputRowsShown(rows) { return rows; }
 eval(extractFunction("outputRowsValid"));
 eval(extractFunction("outputQuantityPartsFromPricingMatch"));
 eval(extractFunction("outputRowFromPricingMatch"));
@@ -24071,6 +24067,7 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.analysisToRunAgain = () => "";
 function extractFunction(name) {
   const marker = `function ${name}(`;
   const start = source.indexOf(marker);
@@ -26297,7 +26294,7 @@ eval([
   "ensureOutputRowsFromLineItems",
   "outputPricingIsDeferred",
   "outputRowsToLineItems",
-  "pricingSelectionReviewMessage", "outputRowsValid",
+  "pricingSelectionReviewMessage", "outputRowsValid", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 const plainCounter = {
@@ -26762,6 +26759,7 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.blockedStepMessage = { refresh() {} }; globalThis.sayOpenPriceBox = () => {};
 function extractFunction(name) {
   const marker = `function ${name}`;
   const start = source.indexOf(marker);
@@ -26809,7 +26807,7 @@ eval([
   "renderOutputEditCell",
   "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "appIsBusy", "applyOutputIncludedAction",
-  "handleOutputEditorCommit",
+  "handleOutputEditorCommit", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 const unitPriceCell = renderOutputEditCell(
@@ -26989,6 +26987,7 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.sortOutputRows = (rows) => [...rows]; globalThis.blockedStepMessage = { refresh() {} }; globalThis.sayOpenPriceBox = () => {};
 function extractFunction(name) {
   const marker = `function ${name}`;
   const start = source.indexOf(marker);
@@ -27032,7 +27031,7 @@ eval([
   "updateDownloadButton",
   "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "outputPriceAuthority", "outputPriceDenomination", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "releaseDeletedReinclusionPrice",
   "hideOutputDeleteModal",
-  "confirmOutputRowDelete",
+  "confirmOutputRowDelete", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 // What a deletion means for the next Confirm has its own tests (tests.test_deleted_rows_again_browser).
@@ -29284,6 +29283,7 @@ const state = {
   quoteSessionRestoredSessionId: scenario.path === "restored" ? "quote-synthetic-a" : "",
   quoteSessionDraftSaveStarted: true, quoteSessionLoadError: "OLD-REFERENCE-CANARY",
   quoteCommercialLifecycle: "EXISTING", quoteCommercialReview: null,
+  pricingReferences: [{ id: "synthetic-price", source: "company" }], pricingReferenceId: "synthetic-price",
   outputRows: [], originalOutputRows: [], basisConfirmed: true, lineItems: [{}], quoteBasisSections: [],
   isAnalysisRunning: false, isGenerating: false, isPageUnloading: scenario.originalBoundary ? false : Boolean(scenario.unloading),
   isRecoveryScopeTransitioning: false,
@@ -32354,7 +32354,7 @@ eval([
   "basisRowIsFromAnalysis",
   "withoutEndedPrices", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "copiedSourceRows", "copiedQuotePricingRow",
   "commitBasisTagPlan",
-  "planBasisTagChanges",
+  "planBasisTagChanges", "quoteBasisIsEmpty"
 ].map(extractFunction).join("\n"));
 
 assert.deepStrictEqual(unresolvedConfirmLines(state.quoteBasisSections), ["Floor Coverings: Finish colour."]);
@@ -33746,6 +33746,7 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.blockedStepMessage = { refresh() {} }; globalThis.sayOpenPriceBox = () => {};
 function extractFunction(name) {
   const marker = `function ${name}`;
   const start = source.indexOf(marker);
@@ -33806,7 +33807,7 @@ eval([
   "outputPricingIsDeferred",
   "outputRowsToLineItems",
   "pricingSelectionReviewMessage", "outputRowsValid",
-  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
+  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 function selectedPricingReferenceCurrency() { return "SGD"; }
@@ -33946,6 +33947,7 @@ assert.strictEqual(outputRowsToLineItems(state.outputRows)[0].description, manua
 
         script = r"""
 function applyPricingAuthorityProjection(row){return row;}
+function outputRowsShown(rows){return rows;}
 function currentPricingReference(){return {items:[]};}
 function pricingReferenceCatalogItem(){return null;}
 function normalizeOutputPricingAuthority(raw){return raw || null;}
@@ -34134,7 +34136,7 @@ assert.strictEqual(formatOutputTotalValue(invalidOverrideStats), "SGD 0.00 + ???
         self.assertIn("quote_session: currentQuoteSessionPayload({", normalize_body)
         self.assertIn("includeDraftState: true", normalize_body)
         self.assertLess(
-            confirm_body.index("const refreshed = await refreshLineItemsFromServer({ waitForPaint: true });"),
+            confirm_body.index("const refreshed = await refreshLineItemsFromServer({ waitForPaint: true,"),
             confirm_body.index("refreshOutputRowsFromLineItems();"),
         )
         self.assertIn("if (!refreshed.ok)", confirm_body)
@@ -43234,20 +43236,26 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             ("nonfinite-cost", wire("1e309", ("internal_cost",)), None),
             ("nonfinite-markup", wire("1e309", ("markup_multiplier",)), None),
         ]
+        answers = []  # what the import was given, for the answers it took
+        request_import = webapp.request_openai_pricing_catalog_import
+
+        def read_answer(*args, **kwargs):
+            answers.append(request_import(*args, **kwargs))
+            return answers[-1]
+
         self.addCleanup(self.reset_rate_limit_state)
         with (
             mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin", "SQAG_STORAGE_MODE": "local"}),
             mock.patch.object(webapp, "pricing_references_root", return_value=catalogue),
             mock.patch.object(webapp, "write_local_log"),
-            mock.patch.object(webapp, "repair_ai_pricing_import_source_placement",
-                              wraps=webapp.repair_ai_pricing_import_source_placement) as placement,
+            mock.patch.object(webapp, "request_openai_pricing_catalog_import", side_effect=read_answer),
             LocalRunnerServer() as runner,
         ):
             with urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS) as response:
                 session = json.load(response)
             for case, text, expected in cases:
                 self.reset_rate_limit_state()
-                placement.reset_mock()
+                answers.clear()
                 with self.subTest(case=case), mock.patch.object(
                     webapp.urllib.request, "urlopen",
                     return_value=FixtureHttpResponse(responses_envelope(model, text)),
@@ -43268,12 +43276,12 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     self.assertFalse(catalogue.exists())
                     self.assertEqual(preview["canSave"], expected is not None)
                     if expected is None:
-                        placement.assert_not_called()
+                        self.assertEqual(answers, [])
                         self.assertEqual(preview["items"], [])
                         self.assertEqual(preview["errors"], webapp.generic_referenced_errors(preview["error_reference"]))
                     else:
-                        placement.assert_called_once()
-                        self.assertTrue(placement.call_args.args[0][0]["source_row_index"] == expected)
+                        self.assertEqual(len(answers), 1)
+                        self.assertTrue(answers[0]["items"][0]["source_row_index"] == expected)
                         for field in ("category_order", "item_order"):
                             self.assertTrue(preview["items"][0][field] == expected)
 
@@ -43353,8 +43361,8 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                         self.assertTrue(preview["canSave"], preview)
                         self.assertEqual(preview["currency"], "MYR")
                         self.assertEqual([row["description"] for row in preview["items"]],
-                                         ["Synthetic panel; Prices are not inclusive of trim", "Synthetic rail"])
-                        self.assertEqual(preview["items"][0]["remarks"], [])
+                                         ["Synthetic panel", "Synthetic rail"])
+                        self.assertEqual(preview["items"][0]["remarks"], ["Prices are not inclusive of trim"])
             self.assertFalse(catalogue.exists())
 
             preview_rows = preview["items"]
