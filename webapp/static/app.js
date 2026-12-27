@@ -5127,8 +5127,8 @@ class BrowserTabRecovery {
 
   // Removes the records of tabs not seen for a day. Returns their ids, so their stored files go too. A tab holding work
   // its quote lacks keeps everything: that tab (one the browser discarded or froze, or a computer asleep for a day)
-  // reopens it, and so does Modify quote, or New Quote for one never saved. So does a tab whose copy cannot be read. Logout and another sign-in
-  // still remove both (removeRecords).
+  // reopens it, and so does Modify quote, or New Quote for one never saved. So does a tab whose copy cannot be read.
+  // Logout and another sign-in still remove both (removeRecords).
   removeIdleTabRecords() {
     const storage = this.window.localStorage;
     const idle = new Set();
