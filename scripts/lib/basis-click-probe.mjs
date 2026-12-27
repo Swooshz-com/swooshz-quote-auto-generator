@@ -446,11 +446,13 @@ export async function probeOpenQuote(page, { quotePosts, facts, check, draftLimi
   for (const group of new Set([largest, "Unmatched"])) {
     const three = (await linesIn(page, group)).slice(0, 3);
     if (three.length < 3) continue;
-    const burst = await measure({
-      group, action: "burst", expectedClicks: 5, touched: three,
-      clicks: [() => lineButton(page, three[0], true), () => lineButton(page, three[1], true), () => lineButton(page, three[2], true),
-        () => lineButton(page, three[0], false), () => lineButton(page, three[1], false)],
-    });
+    // Each line is turned to what it is not, X or tick, and two of them back, so all five clicks change something. A click that
+    // changes nothing puts no save off: with two of them in a row, the page rightly saves before the burst is over.
+    const crossed = [];
+    for (const lineId of three) crossed.push((await basisTarget(page, lineId)).tag === "Exclude");
+    const turn = (at) => () => lineButton(page, three[at], !crossed[at]);
+    const turnBack = (at) => () => lineButton(page, three[at], crossed[at]);
+    const burst = await measure({ group, action: "burst", expectedClicks: 5, touched: three, clicks: [turn(0), turn(1), turn(2), turnBack(0), turnBack(1)] });
     facts.bursts.push(burst);
     check(burst.clicks_that_changed > 0, group + " burst clicks all had nothing to change, so the burst was not measured");
   }

@@ -113,7 +113,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Upload | Wrong file type, too many, too large, too many pages | Message only, small text in the step | UNSUPPORTED_MEDIA, UPLOAD_LIMIT_EXCEEDED |
 | Upload | Some of the chosen files were left out | Message only, small text in the step | UNSUPPORTED_MEDIA, UPLOAD_LIMIT_EXCEEDED |
 | Upload | A file could not be checked | Message only, small text in the step | FILE_UNREADABLE |
-| Start Analysis | No booth renders, or files with no booth in them | Message only | DESIGN_REQUIRED |
+| Start Analysis | No booth renders, or files with no booth in them; also a picture asked for by name that is not saved on the quote (`stored_files_missing`; the page does not ask by name yet) | Message only | DESIGN_REQUIRED |
 | Start Analysis | A picture could not be read; the message names it and asks for another format | Message only | FILE_UNREADABLE |
 | Start Analysis | Customer or Quote Company details missing | Message only | NEEDS_INPUT |
 | Start Analysis | AI failed, unusable answer, reading limit, or its activity record would be refused | Message only | ANALYSIS_FAILED, UPLOAD_LIMIT_EXCEEDED, CAPACITY_UNAVAILABLE |
@@ -136,6 +136,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Quote Basis | Confirm when staff deleted every row in Output and touched no line since: nothing is sent, and the page says how to bring a row back | Unmapped (every deleted row came back) | NEEDS_INPUT |
 | Revise basis line | Re pressed on another line while a message's reply is not read yet | Unmapped (the first message was dropped without a word) | RESULT_NOT_READY |
 | Output | Use reference price refused | Message only | NEEDS_INPUT, BASIS_STALE, PRICING_REFERENCE_UNAVAILABLE |
+| Output | Excel or PDF refused: a picture asked for by name is not saved on the quote (`stored_files_missing`; the page does not ask by name yet) | Unmapped (the file was made, and an empty picture noted) | DESIGN_REQUIRED |
 | Output | Excel or PDF refused: company profile deleted | Message only | PROFILE_UNAVAILABLE |
 | Output | Excel or PDF refused: details, pricing reference, newer run, changed quote | Message only | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, STATE_CONFLICT, BASIS_STALE |
 | Output | Excel or PDF refused: a quantity too long for its column, or a row too tall for a page; the message names the row | Message only (the general words) | NEEDS_INPUT |
@@ -298,7 +299,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `This workspace cannot keep saved templates.` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `Too many requests in a short time. Wait a minute, then try again.` | 1 | Its code is added where it is shown |
 | `Updates could not be loaded.` | 1 | A title, step state or short label; the message beside it has the code |
-| `Work in another tab is not saved and will be lost.` | 1 | A question before logging out |
+| `Work in another tab is not saved and may be lost.` | 1 | A question before logging out |
 | `Workbook PDF export was unavailable, so no PDF was created.` | 2 | Its code is added where it is shown |
 | `Workspace unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `You are signed out. Sign in, then try again.` | 1 | Its code is added where it is shown |
