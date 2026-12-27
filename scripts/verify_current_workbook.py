@@ -163,8 +163,8 @@ def verify_workbook(data, payload, expected_rows, logo, *, template_path=None, q
             # A quote template places its logo by its top-left cell and size
             # (a one-cell anchor has no end marker). Bind it to the template's
             # logo block and box: the block's top-left cell, no larger than the
-            # box. The box may run past the block's rows by design; the header
-            # details must still start below the logo's first row.
+            # box. The box may run past the block's rows; the logo itself ends
+            # where the header details start.
             definition = json.loads(Path(quote_template_path).read_text(encoding="utf-8"))
             block = next(item for item in definition["blocks"] if item["type"] == "logo")
             start = marker(picture, "from")
@@ -172,7 +172,6 @@ def verify_workbook(data, payload, expected_rows, logo, *, template_path=None, q
             width, height = int(extent.get("cx")), int(extent.get("cy"))
             assert (start[0], start[2]) == (block["col"] - 1, block["row"] - 1), "Logo is not at the template's logo block"
             assert width <= round(block["logo"]["width_mm"] * 36000) and height <= round(block["logo"]["height_mm"] * 36000), "Logo is larger than the template's logo box"
-            assert header_start[2] > start[2], "Header overlaps logo"
             # The header details shape lies inside one column at least as wide
             # as its right edge, so a logo in that column ending left of that
             # edge ends in the same column.
@@ -180,9 +179,12 @@ def verify_workbook(data, payload, expected_rows, logo, *, template_path=None, q
             sheet_format = sheet.find("m:sheetFormatPr", NS)
             default_height = float(sheet_format.get("defaultRowHeight", "15")) if sheet_format is not None else 15.0
             heights = {int(row.get("r")) - 1: float(row.get("ht")) for row in sheet.findall("m:sheetData/m:row", NS) if row.get("ht")}
+            row_emu = lambda row: round(heights.get(row, default_height) * 12700)
+            down = lambda row, offset: sum(row_emu(above) for above in range(row)) + offset
+            assert down(start[2], start[3]) + height <= down(header_start[2], header_start[3]), "Header overlaps logo"
             end_row, rest = start[2], start[3] + height
-            while rest > round(heights.get(end_row, default_height) * 12700):
-                rest -= round(heights.get(end_row, default_height) * 12700)
+            while rest > row_emu(end_row):
+                rest -= row_emu(end_row)
                 end_row += 1
             picture_bounds = (start[0], start[0], start[2], end_row)
         else:

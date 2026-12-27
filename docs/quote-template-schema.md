@@ -158,7 +158,10 @@ hinted digit can be narrower (0.907 of the unit at Calibri 11.6 at 96 dpi, where
 a logo would run 1.5 pt past its column), which is why font sizes must be whole
 or half points. A logo's `width_mm` must fit its block's width
 (`blocks[i].logo.width_mm`), or Excel would cut it at the print area; its
-`height_mm` may run below the block's rows. Standard's 47.8 mm logo fits column I
+`height_mm` may run below the block's rows. On the quote the logo ends where the
+first text under it starts and keeps its shape, so a tall logo prints smaller than
+its box; later pages show it no larger than page 1 does, and a later page whose
+text stands at the logo's own place goes without it. Standard's 47.8 mm logo fits column I
 at Calibri 13 (193 px, 51.1 mm) and needs a narrower logo or column at smaller
 theme fonts (at most 39.1 mm at Calibri 9).
 
@@ -195,6 +198,14 @@ in half-point steps, `bold`, `italic`, `color`, `align`: `left`, `center` or
 least one entry other than `blank`. Client and quote details are written in
 cells, one row per field (the address takes `address_rows`, attention takes a
 label row and a name row), so the block's `rows` must fit them.
+
+These rows are the least a quote uses. Every line staff typed gets its own row,
+and a line wider than the room beside it goes on in the next row, measured with
+the font's own letter widths (`TEXT_WIDTHS` in `scripts/quote_template.py`). The
+header blocks below it and the item table then start that many rows further down.
+A block set right or centred is not wrapped. A top section that leaves no room on
+page 1 for the item table's heading is refused before the Excel is written. Text
+whose first column is hidden starts in the block's first visible column.
 
 Item-table column keys: `position`, `quantity`, `unit`, `description`,
 `unit_price`, `amount`, each at most once; `description` and `amount` are

@@ -4,7 +4,7 @@
 // where each op is [method, ...args] and an argument { type } means that block, { type, column } that
 // table column and { type, field } the block showing that field. Output (stdout): one result per
 // scenario, with each op's return value, the edited definition, the model's problems and its page-fit
-// numbers.
+// numbers. With { textEm: [[text, font]] } it prints the width of each text instead.
 const fs = require("node:fs"), vm = require("node:vm");
 const source = fs.readFileSync("webapp/static/app.js", "utf8").replace(/\r\n/g, "\n");
 const model = source.match(/\/\/ --- quote template model: start ---\n([^]*?)\/\/ --- quote template model: end ---/);
@@ -35,11 +35,12 @@ const results = input.scenarios.map((scenario) => {
     returned,
     definition: draft.toDefinition(draft.t.name),
     problems: draft.problems(),
+    cutHeadings: draft.cutHeadings().map((column) => column.key),
     bodyOrder: draft.bodyBlocks().map((block) => block.type),
     keysFollowBlocks: draft.t.blocks.every((block, index) => draft.block(draft.keys[index]) === block),
     printScale: qtPrintScale(draft.t),
     printableRows: qtPrintableRows(draft.t),
   };
 });
-console.log(JSON.stringify(results));
+console.log(JSON.stringify(input.textEm ? input.textEm.map(([text, font]) => qtBoldTextEm(text, font)) : results));
 `, ctx);
