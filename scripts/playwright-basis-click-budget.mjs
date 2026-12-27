@@ -259,6 +259,23 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     await tryFaults([...clickFaults.filter(([fault]) => leavesOutput.includes(fault)), inRenderedRows], { line: matched, limit: outputLimit, facts: output.faults });
     check(output.faults.length === leavesOutput.length + 1, "a fault check for a quote in Output is missing", output.faults.length);
 
+    // Staff delete a row on Output: the X and the tick of its line save the whole quote, which is right (#260 row 27).
+    await page.locator("#outputButton").click();
+    const gone = await page.evaluate(() => { const at = state.outputRows.findLastIndex((row) => row.pricing_keyword); return { at, line: state.outputRows[at].source_basis_line_id }; });
+    await page.locator('[data-output-delete-row="' + gone.at + '"]').click();
+    await page.locator("#confirmOutputDeleteButton").click();
+    await finishPendingQuoteSaves(page, sessionId);
+    await page.locator("#quoteBasisButton").click();
+    await page.locator("#basisReviewSurface li[data-basis-key]").first().waitFor({ state: "visible" });
+    const back = [];
+    const backSamples = [await clickOnce(true, quoteClickBudget(await measureQuoteSizes(page)), back, gone.line), await clickOnce(false, quoteClickBudget(await measureQuoteSizes(page)), back, gone.line)];
+    check(back.length === 0 && backSamples.every((sample) => sample.deletedRowLines === 1) && backSamples[0].savedRequestBytes[0] > CLICK_COUNT_BUDGET.postedBytesPerLineSave,
+      "a line whose row was deleted in Output reads as a fault", { back, samples: backSamples.map((sample) => [sample.deletedRowLines, sample.savedRequestBytes]) });
+    // With that row gone, a whole-quote save by a click on any other line still fails.
+    assert(gone.line !== matched, "the deleted row is the other line's own");
+    await tryFaults(clickFaults.filter(([fault]) => ["no fault", "a tick or X that saves the whole quote"].includes(fault)), { line: matched, limit: outputLimit, facts: output.deleted_row_faults = [] });
+    check(output.deleted_row_faults.length === 2, "a fault check beside a deleted row is missing", output.deleted_row_faults.length);
+
     // The first tick on an Unmatched line sets Output aside and saves the whole quote; the next clicks send only their lines.
     await probeOpenQuote(page, { quotePosts, facts: output, draftLimit: outputLimit, check: (ok, message, detail) => check(ok, "quote in Output: " + message, detail) });
     const single = output.samples.filter((sample) => sample.action.startsWith("line_"));

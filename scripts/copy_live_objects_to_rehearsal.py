@@ -3,10 +3,10 @@
 
 Run on the operator's laptop so the rehearsal app on the Neon data branch can reopen
 those quotes. SQAG_LIVE_COPY_DATABASE_URL is the data branch's per-run URL, set in the
-session only (never stored). The bucket tokens, and NEONDB_SWOOSHZ_SQAG_API_KEY for the
+session only (never stored). The bucket tokens, and NEONDB_SWOOSHZ_API_KEY for the
 guard's branch check, come from the credential store through toolkit env run (names only):
 
-    node "<toolkit>/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY,SWOOSHZ_SQAG_LIVE_R2_READONLY_ENDPOINT_URL,SWOOSHZ_SQAG_LIVE_R2_READONLY_ACCESS_KEY_ID,SWOOSHZ_SQAG_LIVE_R2_READONLY_SECRET_ACCESS_KEY,SWOOSHZ_SQAG_REHEARSAL_R2_ENDPOINT_URL,SWOOSHZ_SQAG_REHEARSAL_R2_ACCESS_KEY_ID,SWOOSHZ_SQAG_REHEARSAL_R2_SECRET_ACCESS_KEY -- python scripts/copy_live_objects_to_rehearsal.py --targets <targets.json> --source-bucket <live bucket> --expect-dest-bucket sqag-rehearsal --mode plan --confirm-live-read
+    node "<toolkit>/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_API_KEY,SWOOSHZ_SQAG_LIVE_R2_READONLY_ENDPOINT_URL,SWOOSHZ_SQAG_LIVE_R2_READONLY_ACCESS_KEY_ID,SWOOSHZ_SQAG_LIVE_R2_READONLY_SECRET_ACCESS_KEY,SWOOSHZ_SQAG_REHEARSAL_R2_ENDPOINT_URL,SWOOSHZ_SQAG_REHEARSAL_R2_ACCESS_KEY_ID,SWOOSHZ_SQAG_REHEARSAL_R2_SECRET_ACCESS_KEY -- python scripts/copy_live_objects_to_rehearsal.py --targets <targets.json> --source-bucket <live bucket> --expect-dest-bucket sqag-rehearsal --mode plan --confirm-live-read
 
 --targets is JSON: {"schema": "sqag-live-walk-targets/v1", "quote_ids": ["quote-<24 hex>"]}.
 It copies the files a walk of those quotes reads: their uploaded files, their published
