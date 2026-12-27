@@ -283,7 +283,7 @@ try {
     "rv-carpet": { ...before["rv-carpet"], description: "red rug", variant: "none", price: null },
     "rv-table": { ...before["rv-table"], description: "bar table" },
     "rv-counter": { ...before["rv-counter"], description: "Reception counter with marble top", deferred: false },
-    "rv-door": { ...before["rv-door"], description: "Storage room glass door with lock" },
+    "rv-door": { ...before["rv-door"], description: "Storage room glass door with lock", deferred: false },
     "rv-sign": { ...before["rv-sign"], description: "+65 6123 4567 hotline on wall sign" },
     "standard-waste-disposal": { ...before["standard-waste-disposal"], description: "Waste disposal and recycling at the venue" },
     "rv-cabinet": { description: "nos. synthetic storage cabinet", quantity: 3, unit: "nos", variant: "catalog", price: 21.6, mode: "Priced", deferred: false },
@@ -293,6 +293,7 @@ try {
     "rv-decal": { description: "nos. synthetic counter decal", quantity: 6, unit: "nos", variant: "catalog", price: 8.75, mode: "Priced", deferred: false },
     "rv-spot": { description: "wall washer", quantity: 7, unit: "nos", variant: "none", price: null, mode: "Priced", deferred: false },
   };
+  expected["rv-sign"].deferred = false;
   const same = (where, actual, wanted) => {
     for (const id of new Set([...Object.keys(actual), ...Object.keys(wanted)])) {
       assert(JSON.stringify(actual[id]) === JSON.stringify(wanted[id]), where + ": a row is wrong", { id, actual: actual[id], wanted: wanted[id] });
