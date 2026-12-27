@@ -28711,8 +28711,29 @@ def pricing_deferral_receipt_of(row: Any) -> str:
     return ""
 
 
-def analysis_pricing_offers(payload: dict[str, Any]) -> tuple[str, dict[str, str]]:
-    """The catalogue digest the quote's analysis was made against and the price-later receipt it gave each row, as the
+@dataclass(frozen=True)
+class AnalysisOffer:
+    """A price-later receipt the analysis gave a row, and the words and size it gave it for."""
+
+    receipt: str
+    words: str
+    quantity: float | None
+    unit: str
+
+
+def same_words_but_their_size(first: Any, second: Any, unit: str) -> bool:
+    """Whether two texts are one line's words: the same, or one is the other without the size it begins with, which the app
+    takes out once staff type it, in a row before or after its line ("6 nos bar stool" at 6 nos; app.js `sameWordsButTheirSize`)."""
+    def forms(text: Any) -> list[str]:
+        cut = (normalized_line_text_quantity_parts(text, *size)["text"] for size in ((None, ""), (leading_number(text), unit)))
+        return [canonical_pricing_authority_text(clean_customer_quote_line_text(words)) for words in (text, *cut)]
+
+    first_forms, second_forms = forms(first), forms(second)
+    return first_forms[0] in second_forms or second_forms[0] in first_forms
+
+
+def analysis_pricing_offers(payload: dict[str, Any]) -> tuple[str, dict[str, AnalysisOffer]]:
+    """The catalogue digest the quote's analysis was made against and the price-later offer it gave each row, as the
     quote's draft holds them. Evidence only: project_deferred_pricing proves a receipt by its signature."""
     session = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else {}
     draft = session.get("draft_state") if isinstance(session.get("draft_state"), dict) else {}
@@ -28724,7 +28745,10 @@ def analysis_pricing_offers(payload: dict[str, Any]) -> tuple[str, dict[str, str
         return "", {}
     rows = snapshot.get("line_items") if isinstance(snapshot.get("line_items"), list) else []
     return digest, {
-        safe_resource_id(row.get("source_basis_line_id"), ""): receipt for row in rows if (receipt := pricing_deferral_receipt_of(row))
+        safe_resource_id(row.get("source_basis_line_id"), ""): AnalysisOffer(
+            receipt, canonical_pricing_authority_text(row.get("description")),
+            pricing_ledger_quantity(row.get("quantity")), canonical_pricing_authority_unit(row.get("unit")))
+        for row in rows if (receipt := pricing_deferral_receipt_of(row))
     }
 
 
@@ -28781,7 +28805,11 @@ def project_deferred_pricing(
 
     A line stays one to price later when its reference changed after the analysis (#209): its analysis receipt, signed
     for the reference as it was, still proves the offer, every check here is made against the reference as it is now, and
-    the row gets a receipt for that one. A line the changed reference lists an item for is asked for its price."""
+    the row gets a receipt for that one. A line the changed reference lists an item for is asked for its price.
+
+    So it does at another size staff typed, on Quote Basis or in the row in Output, whose line then keeps its own (#209):
+    the receipt given for the size of the analysis, or of the line, proves that this server offered these words in this
+    quote, and every check here is made at the size the row has now. A line without such a receipt is never offered here."""
     raw_rows = rows if offer else payload.get("line_items")
     # A copied row is answered with its own offer or none, never with the source's.
     dropped = {"deferred_pricing"} if copied_from is None else {"deferred_pricing", "unmatched_pricing_offer"}
@@ -28854,7 +28882,7 @@ def project_deferred_pricing(
         "catalog_description", "pricing_reference_description",
     )
     sections: dict[str, dict[str, Any]] = {}
-    candidates: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, str], float, list[str]]] = {}
+    candidates: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, str], float, list[str], tuple[float | None, str]]] = {}
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -28873,6 +28901,7 @@ def project_deferred_pricing(
         if len(linked) != 1:
             continue
         section_title, line = linked[0]
+        line_size = pricing_ledger_quantity(line.get("quantity")), canonical_pricing_authority_unit(line.get("unit"))
         tag = normalize_basis_tag(line.get("tag"))
         raw_context = pricing_authority_context(raw)
         if no_one_picks_a_match:
@@ -28881,15 +28910,18 @@ def project_deferred_pricing(
                           and same_basis_line_wording(raw.get("description"), line.get("text"), *size))
             context["description"] = raw_context["description"] = basis_line_wordings(line.get("text"))[-1]
         else:
-            same_words = context["description"] == canonical_pricing_authority_text(clean_customer_quote_line_text(line.get("text")))
+            same_words = all(same_words_but_their_size(text, line.get("text"), context["unit"])
+                             for text in (context["description"], raw_context["description"]))
+            raw_context["description"] = context["description"]
         if (
             quantity is None or not context["section"] or not context["description"] or not context["unit"]
             or (source_measurements is not None and source_measurements.get(row_id) != [quantity, context["unit"]])
             or raw_context != context or not same_words
             or quantity != pricing_ledger_quantity(raw.get("quantity"))
-            or quantity != pricing_ledger_quantity(line.get("quantity"))
+            or line_size[0] is None or not line_size[1]
+            # Only staff type a size in Output: an offer, and a quote without staff, have the line's.
+            or ((offer or no_one_picks_a_match) and line_size != (quantity, context["unit"]))
             or section_title != normalize_catalog_section(row.get("section"))
-            or context["unit"] != canonical_pricing_authority_unit(line.get("unit"))
             or tag == "Exclude" or clean_text(line.get("pricing_keyword"))
             or (offer and not no_one_picks_a_match and line.get("possible_pricing_matches"))
             # Nor is an undecided line priced later, or one whose size staff still have to type: its offer is for the size it shows.
@@ -28909,7 +28941,7 @@ def project_deferred_pricing(
             "quantity": quantity, "unit": context["unit"],
         })
         basis_identity = [safe_resource_id(line.get(key), "") for key in ("id", "source_line_item_id")]
-        candidates[row_id] = row, raw, context, quantity, basis_identity
+        candidates[row_id] = row, raw, context, quantity, basis_identity, line_size
     if not candidates:
         return rows
     unmatched: set[str] = set()
@@ -28921,18 +28953,24 @@ def project_deferred_pricing(
     accepted = {}
     analysis_digest, analysis_offers = analysis_pricing_offers(payload)
     for row_id in unmatched.intersection(candidates):
-        row, raw, context, quantity, basis_identity = candidates[row_id]
+        row, raw, context, quantity, basis_identity, line_size = candidates[row_id]
+        size = quantity, context["unit"]
 
-        def receipt(owner_scope: str, owner_session_id: str, signed_digest: str = digest) -> str:
-            binding = [owner_scope, owner_session_id, reference["source"], reference["id"], signed_digest, context, quantity, basis_identity]
+        def receipt(owner_scope: str, owner_session_id: str, signed_digest: str = digest,
+                    signed_size: tuple[float | None, str] = size, words: str = context["description"]) -> str:
+            signed_context = {**context, "description": words, "unit": signed_size[1]}
+            binding = [owner_scope, owner_session_id, reference["source"], reference["id"], signed_digest, signed_context, signed_size[0], basis_identity]
             claims = json.dumps(binding, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
             return hmac.new(key, PRICING_DEFERRAL_RECEIPT_PREFIX + claims.encode("utf-8"), hashlib.sha256).hexdigest()
 
         token = receipt(scope, session_id)
         if not offer or copied_from is not None:
             signer = copied_from or (scope, session_id)
-            held = (pricing_deferral_receipt_of(raw) if offer else raw["deferred_pricing"], analysis_offers.get(row_id, ""))
-            signed = [receipt(*signer), *([receipt(*signer, analysis_digest)] if analysis_digest else [])]
+            analysed = analysis_offers.get(row_id)
+            held = (pricing_deferral_receipt_of(raw) if offer else raw["deferred_pricing"], analysed.receipt if analysed else "")
+            signed = [receipt(*signer, given, own) for given in filter(None, (digest, analysis_digest)) for own in {size, line_size}]
+            if analysed and not offer and same_words_but_their_size(context["description"], analysed.words, context["unit"]):
+                signed.append(receipt(*signer, analysis_digest, (analysed.quantity, analysed.unit), analysed.words))
             if not any(hmac.compare_digest(own, proof) for own in held for proof in signed):
                 continue
         if offer:

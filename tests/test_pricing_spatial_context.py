@@ -1210,6 +1210,14 @@ function setup(count, ordinary = 0, version = baseline) {
             snapshot(request)['pricing_analysis_seal']['reference'].update(
                 digest=webapp.pricing_reference_catalog_digest(changed('USD')()))
 
+        def claims_another_size(request):
+            edited({'quantity': 3}, {'quantity': 3})(request)
+            snapshot(request)['line_items'][0]['quantity'] = 3
+
+        def claims_other_words(request):
+            edited({'description': 'Synthetic kinetic mobile'}, {'text': 'Synthetic kinetic mobile'})(request)
+            snapshot(request)['line_items'][0]['description'] = 'Synthetic kinetic mobile'
+
         def another_reference(request):
             request['pricing_reference'] = {'id': 'another-reference', 'source': reference['source']}
             if 'pricing_reference_id' in request:
@@ -1228,9 +1236,10 @@ function setup(count, ordinary = 0, version = baseline) {
             'rows that are no rows': lambda request: (request['line_items'][0].update(deferred_pricing='0' * 64), snapshot(request).update(line_items=['x', None, 3])),
             'another quote': lambda request: request['quote_session'].update(session_id='quote-copied-other'),
             'another line': another_line,
-            'another size': edited({'quantity': 3}, {'quantity': 3}),
             'other words': edited({'description': 'Synthetic kinetic mobile'}, {'text': 'Synthetic kinetic mobile'}),
-            'another unit': edited({'unit': 'sets'}, {'unit': 'sets'}),
+            'other words at another size': edited({'description': 'Synthetic kinetic mobile', 'quantity': 3}, {'text': 'Synthetic kinetic mobile', 'quantity': 3}),
+            'a size the analysis is said to have had': claims_another_size,
+            'other words the analysis is said to have had': claims_other_words,
             'another section': another_section,
             'another pricing reference': another_reference,
         }
@@ -1254,6 +1263,83 @@ function setup(count, ordinary = 0, version = baseline) {
             change(request)
             with self.subTest(name):
                 self.assertIsNone(later(request, changed('USD')))
+
+    def test_a_price_later_line_stays_one_at_the_size_staff_type_only_where_the_analysis_offered_it(self):
+        # #209 row 59, the table "A line left to price later at a typed size" in docs/ARCHITECTURE.md. The page sends every
+        # part of this request, so all of it is untrusted but the receipts this server signed.
+        self.maxDiff = None
+        words, counted = 'Synthetic kinetic sculpture', '6 nos synthetic bar stool'
+        sizes = {'the analysis size': {}, 'a quantity': {'quantity': 3}, 'a unit': {'unit': 'sets'}, 'both': {'quantity': 3, 'unit': 'sets'}}
+
+        def request_for(text, typed_line, typed_row, *, line_words=None, row_words=None):
+            """A quote offered `text` at 2 nos, its line and its row then changed by staff, and the reference it uses."""
+            copied, _ = self.copied_offer_request()
+            payload = {key: value for key, value in copied.items() if key != 'copied_pricing_offers'}
+            [row], [line] = payload['line_items'], payload['quote_basis_sections'][0]['lines']
+            row.pop('unmatched_pricing_offer', None)
+            row.update(description=text, quantity=2, unit='nos')
+            line.update(text=text, quantity=2, unit='nos')
+            row['pricing_authority'] = webapp.build_pricing_authority('none', row)
+            payload['quote_session'] = {'session_id': 'quote-copied-source'}
+            [offered] = webapp.project_deferred_pricing(payload, payload['line_items'], offer=True)
+            detail = webapp.exact_pricing_reference_authority(payload)['detail']
+            payload['quote_session']['draft_state'] = {'originalAnalysisSnapshot': {
+                'line_items': [copy.deepcopy(offered)], 'pricing_analysis_seal': {'reference': {'digest': webapp.pricing_reference_catalog_digest(detail)}}}}
+            line.update(custom_confirmed=True, text=line_words or text, **typed_line)
+            row.update(deferred_pricing=offered['unmatched_pricing_offer'], description=row_words or text, **typed_row)
+            row['pricing_authority'] = webapp.build_pricing_authority('none', row)
+            return payload, detail
+
+        def answer(payload, detail, *extra, **options):
+            listed = {**detail, 'items': [*detail['items'], *extra]}
+            [row] = webapp.project_deferred_pricing(payload, payload['line_items'], reference_reader=lambda *_args, **_kwargs: listed, **options)
+            return row.get('deferred_pricing') or ''
+
+        granted, analysed = r'^[a-f0-9]{64}$', lambda payload: payload['quote_session']['draft_state']['originalAnalysisSnapshot']['line_items'][0]
+        for line_size, on_line in sizes.items():
+            for row_size, on_row in sizes.items():
+                payload, detail = request_for(words, on_line, on_row)
+                with self.subTest(line=line_size, row=row_size):
+                    receipt = answer(payload, detail)
+                    self.assertRegex(receipt, granted)
+                    # The new receipt is for this size: it holds without the analysis, at this size and at no other.
+                    kept = copy.deepcopy(payload)
+                    kept['line_items'][0]['deferred_pricing'] = receipt
+                    kept['quote_session'].pop('draft_state')
+                    self.assertEqual(answer(kept, detail), receipt)
+                    kept['line_items'][0]['quantity'] = kept['quote_basis_sections'][0]['lines'][0]['quantity'] = 11
+                    self.assertEqual(answer(kept, detail), '')
+                    # The row lost its receipt in an earlier release: the page asks with any, and the analysis' one proves it.
+                    payload['line_items'][0]['deferred_pricing'] = '0' * 64
+                    self.assertRegex(answer(payload, detail), granted)
+                    # Never offered, or offered to someone else: whatever the page sends, there is none.
+                    self.assertEqual(answer(payload, detail, storage_scope='another-user'), '')
+                    unit = payload['line_items'][0]['unit']
+                    listed = {'id': 'late-sculpture', 'section': payload['line_items'][0]['section'], 'description': words, 'unit_hint': unit, 'sale_unit_price': 80}
+                    self.assertEqual(answer(payload, detail, listed), '', 'the list has the item in the unit the row has now')
+                    for forged in ({'unmatched_pricing_offer': '0' * 64, 'deferred_pricing': ''}, {'unmatched_pricing_offer': None, 'deferred_pricing': None}):
+                        never = copy.deepcopy(payload)
+                        analysed(never).update(forged)
+                        self.assertEqual(answer(never, detail), '')
+                    # An offer is only ever made at the line's own size.
+                    [offered] = webapp.project_deferred_pricing(payload, payload['line_items'], offer=True)
+                    self.assertEqual(bool(offered.get('unmatched_pricing_offer')), {'quantity': 2, 'unit': 'nos', **on_line} == {'quantity': 2, 'unit': 'nos', **on_row})
+        # A size the words begin with leaves them once staff type it, in the line, the row or both.
+        bare = 'synthetic bar stool'
+        for typed, line_words, row_words, holds in (
+            ({'quantity': 6}, counted, counted, True), ({'quantity': 6}, counted, bare, True), ({'quantity': 6}, bare, counted, True),
+            ({'quantity': 6}, bare, bare, True), ({'quantity': 7}, bare, bare, True), ({'quantity': 7}, counted, counted, True),
+            ({'quantity': 7}, counted, bare, True), ({'quantity': 7}, bare, counted, True), ({'unit': 'sets'}, counted, bare, True),
+            ({'quantity': 7}, counted, '7 nos synthetic bar stool', False), ({'quantity': 7}, '7 nos synthetic bar stool', '7 nos synthetic bar stool', False),
+            ({'quantity': 6}, 'synthetic bar table', 'synthetic bar table', False),
+        ):
+            with self.subTest(typed=typed, line=line_words, row=row_words):
+                self.assertEqual(bool(answer(*request_for(counted, typed, typed, line_words=line_words, row_words=row_words))), holds)
+        # No size at all is nothing to price later.
+        for typed in ({'quantity': 0}, {'quantity': ''}, {'quantity': -1}, {'unit': ''}):
+            for where in ((typed, typed), ({}, typed), (typed, {})):
+                with self.subTest(no_size=where):
+                    self.assertEqual(answer(*request_for(words, *where)), '')
 
     def test_a_copy_made_after_its_reference_changed_gets_an_offer_only_for_a_proven_receipt(self):
         # #209: the source's receipt is signed for the list its analysis had. A copy sends that analysis with its request.

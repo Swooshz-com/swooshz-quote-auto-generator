@@ -168,13 +168,16 @@ class SavedSizeCardTest(unittest.TestCase):
                     self.assertEqual({line: billed[line] for line in ("carpet", "mosaic", "platform")},
                                      {"carpet": ("42 sqm", "604.80"), "mosaic": ("42 sqm", "Price to be discussed"), "platform": ("42 sqm", "Price to be discussed")})
 
-    def billed(self, request):
-        """What the Excel of this request bills: {line id: (quantity, amount)}; self.printed has the words of its cells. Its customer fields are the drafts' own."""
+    def billed(self, request, status="completed"):
+        """What the Excel of this request bills: {line id: (quantity, amount)}; self.printed has the words of its cells and self.made the answer the page gets. Its customer fields are the drafts' own."""
         details = self.drafts.payload(KNOWN)
         request = {**details, **{key: request[key] for key in ("line_items", "quote_basis", "quote_basis_sections", "pricing_analysis_seal", "quote_session") if key in request}}
         with tempfile.TemporaryDirectory() as folder:
             made = webapp.run_quote_job(request, output_root=Path(folder) / "out", tmp_root=Path(folder) / "tmp")
-            self.assertEqual(made["status"], "completed", made)
+            self.assertEqual(made["status"], status, made)
+            self.made = made
+            if status != "completed":
+                return None
             self.printed = [text for text, _kind in workbook_cells((Path(made["output_dir"]) / "quotation.xlsx").read_bytes()).values()]
             with (Path(made["output_dir"]) / "pricing_matches.csv").open(encoding="utf-8-sig", newline="") as matches:
                 return {row["source_basis_line_id"]: (row["quantity"], row["amount"]) for row in csv.DictReader(matches)}

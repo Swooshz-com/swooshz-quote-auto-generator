@@ -1,7 +1,8 @@
 // A line the AI gave two sizes for, as staff meet it: the finding names both, a tick alone does not let Confirm through,
 // and the size staff type reaches the Excel with its own unit (#446). A page opened before the update shows the finding
 // too, and the server refuses its Confirm. Then an Output a Quote Basis change emptied says what to press, and an admin who
-// copies a quote made with another person's company profile is told to choose one (#445). Synthetic data, no paid AI.
+// copies a quote made with another person's company profile is told to choose one (#445). Last, lines left to price later
+// stay so at the sizes staff type on Quote Basis and in Output (#209). Synthetic data, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { spawnSync } from "node:child_process";
@@ -60,7 +61,7 @@ const excelRows = async (page, name) => {
   const read = spawnSync(process.env.PYTHON || (process.platform === "win32" ? "python" : "python3"),
     [fileURLToPath(new URL("read_quote_files.py", import.meta.url)), "xlsx", path.join(run.runRoot, name)], { encoding: "utf8" });
   assert(read.status === 0, "the Excel cannot be read", read.stderr);
-  return JSON.parse(read.stdout).rows.map((row) => [(row.description || []).join(" "), `${row.quantity} ${row.unit}`]);
+  return JSON.parse(read.stdout).rows.map((row) => [(row.description || []).join(" "), `${row.quantity} ${row.unit}`, row.amount]);
 };
 const picture = async (page, name) => page.screenshot({ path: path.join(run.runRoot, name + ".png") });
 
@@ -135,7 +136,7 @@ const cases = {
     await decideAll(page);
     await toOutput(page);
     for (const id of ["crew", "posts"]) await typeInOutput(page, id, "unit_price_override", "50");
-    const rows = Object.fromEntries(await excelRows(page, "asked.xlsx"));
+    const rows = Object.fromEntries((await excelRows(page, "asked.xlsx")).map(([text, size]) => [text, size]));
     const quantityOf = (words) => Object.entries(rows).find(([text]) => text.includes(words))?.[1];
     same([quantityOf(CREW), quantityOf(POSTS)], ["3 days", "1200 A1 sheets"], "the Excel has another size");
     result.asked = { crew: quantityOf(CREW), posts: quantityOf(POSTS) };
@@ -153,6 +154,33 @@ const cases = {
     assert(!output.join(" ").includes("No output rows yet"), "the emptied Output reads as one never made", output);
     await picture(page, "emptied");
     result.emptied = output;
+  },
+
+  // No price is asked for at any size typed, and the Excel has the last one.
+  async later(page) {
+    const LATER = "Price to be discussed";
+    const cells = (lineId) => page.evaluate((id) => document.querySelector(`#pricingMatchesBody tr[data-output-row="${state.outputRows.findIndex((row) => row.source_basis_line_id === id)}"]`)
+      .innerText.replace(/\s+/g, " "), lineId);
+    const allLater = async (message) => {
+      for (const id of ["crew", "posts"]) holds(await cells(id), LATER, message + ": " + id);
+      same(await page.evaluate(() => outputRowsValid().errors), [], message);
+    };
+    await run.buildToBasis(page);
+    await answer(page, "crew", "2 days");
+    await answer(page, "posts", "1200 nos");
+    await decideAll(page);
+    await answer(page, "posts", "1300");
+    await toOutput(page);
+    await allLater("a size typed on Quote Basis asks for a price");
+    await typeInOutput(page, "crew", "quantity", "4");
+    await typeInOutput(page, "posts", "unit", "sets");
+    await allLater("a size typed in Output asks for a price");
+    await picture(page, "later");
+    await run.openPanel(page, "basis");
+    await toOutput(page);
+    await allLater("Confirm again asks for a price");
+    const rows = await excelRows(page, "later.xlsx");
+    result.later = Object.fromEntries([["crew", CREW], ["posts", POSTS]].map(([id, words]) => [id, rows.find(([text]) => text.includes(words))?.slice(1)]));
   },
 
   async earlierPage() {
@@ -199,6 +227,7 @@ try {
   await cases.earlierPage();
   await cases.copyWithoutProfile(sourceId);
   await cases.emptied(staff);
+  await cases.later(staff);
   run.finish(result);
 } catch (error) {
   run.fail(error);

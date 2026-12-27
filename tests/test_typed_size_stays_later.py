@@ -1,0 +1,167 @@
+"""A line left at "Price to be discussed" stays so at another size staff type (#209 row 59): on Quote Basis, in Output, as the
+answer to a size the AI left open, in a copy, and on a quote an earlier release left at "???". The page's own code runs
+against the app's own server, through to the real Excel. Synthetic data only, no network and no paid AI.
+
+Who may grant it, in which state, is the table in docs/ARCHITECTURE.md; tests/test_pricing_spatial_context.py holds the
+server to it."""
+import unittest
+
+from tests import test_quote_line_decisions as line_decisions
+from tests import test_saved_size_card as saved_quote
+
+KNOWN = "2 open sides"  # No booth size, so the quote has no size card.
+LATER = "Price to be discussed"
+# In no pricing reference. crew and stools: the AI gave two sizes; vase: a number without a unit. Staff are asked for those.
+LINES = {
+    "canopy": ("bespoke mural canopy", 5, "nos", None),
+    "crew": ("stage crew on site", 1, "lot", None, "days"),
+    "stools": ("6 nos bar stool in white", 5, "nos", None),
+    "vase": ("glass vase", 4, "", None),
+}
+ANSWERS = (["type", ["crew", "3 days"]], ["type", ["stools", "6 nos"]], ["type", ["vase", "4 sets"]])
+CONFIRMED = (*ANSWERS, ["tick", None], ["confirm", None])
+
+
+class TypedSizeStaysLaterTest(unittest.TestCase):
+    def setUp(self):
+        self.quotes = saved_quote.SavedSizeCardTest("test_a_quote_without_a_card_is_saved_as_before")
+        self.quotes.setUp()
+        self.addCleanup(self.quotes.doCleanups)
+        self.backend = self.enterContext(line_decisions.LocalBackend(self.quotes).running())
+        self.made = 0
+
+    def quote(self, *steps, lines=LINES):
+        """What each step shows on a new quote with these lines, "{quote}" in a step being its id."""
+        self.made += 1
+        name = f"quote-typed-size-{self.made}"
+        draft = self.quotes.analysis(name, KNOWN, more=lines)
+        steps = [[step, name if value == "{quote}" else [name, *value[1:]] if isinstance(value, list) and value[0] == "{quote}" else value] for step, value in steps]
+        return self.quotes.page(self.backend, ["analysed", [name, draft]], *steps, known=KNOWN)[1:]
+
+    def assert_later(self, shown, **sizes):
+        """The last two steps are a Confirm, edit or opened quote and its request: no price is asked for, and the Excel says so."""
+        self.assertEqual(shown[-2].get("errors", []), [])
+        billed = self.quotes.billed(shown[-1])
+        self.assertEqual({line: billed[line] for line in sizes}, {line: (size, LATER) for line, size in sizes.items()})
+
+    def test_a_size_typed_on_quote_basis_reaches_the_excel(self):
+        typed, tick, confirm = ["type", ["canopy", "8"]], ["tick", None], ["confirm", None]
+        for name, steps in {
+            "typed, then ticked": (*ANSWERS, typed, tick, confirm),
+            "ticked, then typed": (*ANSWERS, tick, typed, confirm),
+            "typed after a Confirm": (*CONFIRMED, typed, confirm),
+            "typed twice": (*ANSWERS, typed, tick, confirm, ["type", ["canopy", "7"]], typed, confirm),
+            "confirmed again": (*ANSWERS, typed, tick, confirm, confirm),
+            "opened again": (*ANSWERS, typed, tick, confirm, ["open", "{quote}"], confirm),
+        }.items():
+            with self.subTest(name):
+                shown = self.quote(*steps, ["request", None])
+                self.assertEqual(shown[-2]["later"]["canopy"], [8, True])
+                self.assert_later(shown, canopy="8 nos", crew="3 days", stools="6 nos", vase="4 sets")
+
+    def test_an_answer_to_an_open_size_is_priced_later(self):
+        # stools: the size typed is the one its words hold, so the app takes it out of the words.
+        for name, steps, sizes in (
+            ("ticked, then answered", (["tick", None], *ANSWERS), {"crew": "3 days", "stools": "6 nos", "vase": "4 sets"}),
+            ("answered and corrected", (["type", ["crew", "2 days"]], ["type", ["stools", "6 nos"]], ["type", ["vase", "4 sets"]], ["type", ["crew", "3 cartons"]],
+                                        ["type", ["stools", "7 nos"]], ["type", ["vase", "9 lot"]]), {"crew": "3 cartons", "stools": "7 nos", "vase": "9 lot"}),
+            ("the size shown is right", (["type", ["crew", "1 lot"]], ["type", ["stools", "5 nos"]], ["type", ["vase", "4 nos"]]),
+             {"crew": "1 lot", "stools": "5 nos", "vase": "4 nos"}),
+        ):
+            with self.subTest(name):
+                shown = self.quote(*steps, ["groups", None], ["tick", None], ["confirm", None], ["open", "{quote}"], ["confirm", None], ["request", None])
+                self.assertEqual({line: shown[len(steps)][line] for line in LINES}, dict.fromkeys(LINES, "Unmatched"))
+                self.assert_later(shown, canopy="5 nos", **sizes)
+        # The size its words begin with, corrected once the row has lost it from its words and its line has not.
+        for name, first, then, size in (("on Quote Basis", "6 nos", ["type", ["stools", "7 nos"]], "7 nos"), ("in Output", "6 nos", ["output", ["stools", "quantity", "7"]], "7 nos"),
+                                        ("to it, in Output", "5 nos", ["output", ["stools", "quantity", "6"]], "6 nos")):
+            with self.subTest(name):
+                shown = self.quote(ANSWERS[0], ["type", ["stools", first]], ANSWERS[2], ["tick", None], ["confirm", None], then, ["confirm", None], ["request", None])
+                self.assert_later(shown, stools=size)
+
+    def test_a_size_typed_in_output_reaches_the_excel(self):
+        for name, edits, size in (
+            ("quantity", (["quantity", "8"],), "8 nos"),
+            ("unit", (["unit", "sets"],), "5 sets"),
+            ("both", (["quantity", "8"], ["unit", "sets"]), "8 sets"),
+            ("both, the unit first", (["unit", "sets"], ["quantity", "8"]), "8 sets"),
+            ("and back", (["quantity", "8"], ["quantity", "5"]), "5 nos"),
+        ):
+            typed = [["output", ["canopy", *edit]] for edit in edits]
+            for then, more in {"at once": (), "confirmed again": (["confirm", None],), "opened again": (["save", None], ["open", "{quote}"], ["confirm", None])}.items():
+                with self.subTest(name, then=then):
+                    shown = self.quote(*CONFIRMED, *typed, *more, ["request", None])
+                    for edit in shown[len(CONFIRMED):len(CONFIRMED) + len(typed)]:
+                        self.assertEqual((edit["done"], edit["later"], edit["errors"]), ("committed", True, []))
+                    self.assert_later(shown, canopy=size, crew="3 days", stools="6 nos", vase="4 sets")
+
+    def test_a_size_typed_in_both_places_reaches_the_excel(self):
+        shown = self.quote(*ANSWERS, ["type", ["canopy", "6"]], ["tick", None], ["confirm", None], ["output", ["canopy", "quantity", "8"]], ["output", ["crew", "unit", "cartons"]],
+                           ["output", ["stools", "quantity", "9"]], ["confirm", None], ["request", None])
+        self.assert_later(shown, canopy="8 nos", crew="3 cartons", stools="9 nos", vase="4 sets")
+        # Quote Basis has the last word on a size changed there since, as for any other line.
+        shown = self.quote(*CONFIRMED, ["output", ["canopy", "quantity", "8"]], ["type", ["canopy", "7"]], ["confirm", None], ["request", None])
+        self.assert_later(shown, canopy="7 nos")
+
+    def test_a_copy_keeps_the_typed_sizes_for_later(self):
+        shown = self.quote(*ANSWERS, ["type", ["canopy", "6"]], ["tick", None], ["confirm", None], ["output", ["canopy", "quantity", "8"]], ["output", ["vase", "unit", "lot"]], ["save", None],
+                           ["duplicate", ["{quote}", "quote-typed-size-copy"]], ["open", "quote-typed-size-copy"], ["request", None])
+        self.assertTrue(shown[-3]["copied"])
+        self.assert_later(shown, canopy="8 nos", crew="3 days", stools="6 nos", vase="4 lot")
+        shown = self.quotes.page(self.backend, ["open", "quote-typed-size-copy"], ["output", ["canopy", "quantity", "3"]], ["confirm", None], ["request", None], known=KNOWN)
+        self.assert_later(shown, canopy="3 nos", vase="4 lot")
+
+    def test_a_quote_left_at_a_missing_price_by_an_earlier_release_is_healed(self):
+        confirm, request = ["confirm", None], ["request", None]
+        # Typed in Output: the next Confirm brings it back.
+        for name, edit, where, back, size in (("quantity", ["quantity", "8"], "output", (), "8 nos"), ("unit", ["unit", "sets"], "unit", (), "5 sets"),
+                                              ("the line's own size again", ["quantity", "8"], "output", (["output", ["canopy", "quantity", "5"]],), "5 nos")):
+            with self.subTest(name):
+                shown = self.quote(*CONFIRMED, ["output", ["canopy", *edit]], ["lost", ["canopy", where]], *back, ["save", None], ["open", "{quote}"], confirm, request)
+                self.assertEqual(len(shown[-5]["errors"]), 1)
+                self.assert_later(shown, canopy=size)
+        # Typed on Quote Basis: the line's tick does, as for a line that was never ticked; Confirm alone goes on asking.
+        typed = (*ANSWERS, ["type", ["canopy", "8"]], ["tick", None], confirm, ["lost", ["canopy", "basis"]], ["save", None], ["open", "{quote}"])
+        self.assertEqual(self.quote(*typed, confirm)[-1]["later"]["canopy"], [8, False])
+        for name, again in {"ticked": (["tag", ["canopy", "Include"]],), "X'd and ticked": (["tag", ["canopy", "Exclude"]], ["tag", ["canopy", "Include"]]),
+                            "another size and ticked": (["type", ["canopy", "9"]], ["type", ["canopy", "8"]], ["tag", ["canopy", "Include"]])}.items():
+            with self.subTest(name):
+                self.assert_later(self.quote(*typed, *again, confirm, request), canopy="8 nos")
+
+    def test_a_line_that_may_not_be_priced_later_still_asks(self):
+        for name, steps in {
+            "other words in Output": (["output", ["canopy", "description", "bespoke mural awning"]],),
+            "another section in Output": (["output", ["canopy", "section", "Synthetic Graphics"]],),
+            "a size, then other words": (["output", ["canopy", "quantity", "8"]], ["output", ["canopy", "description", "bespoke mural awning"]]),
+        }.items():
+            with self.subTest(name):
+                *_, edit, confirmed = self.quote(*CONFIRMED, *steps, ["confirm", None])
+                self.assertEqual((edit["later"], confirmed["later"]["canopy"][1]), (False, False))
+                self.assertTrue(edit["errors"])
+        with self.subTest("a price typed in Output that ended with its unit"):
+            for back in ((), (["output", ["canopy", "unit", "nos"]],)):
+                *_, edit, confirmed = self.quote(*CONFIRMED, ["output", ["canopy", "unit_price_override", "9"]], ["output", ["canopy", "unit", "sets"]], *back, ["confirm", None])
+                self.assertEqual((edit["later"], confirmed["later"]["canopy"][1], len(confirmed["errors"])), (False, False, 1))
+        with self.subTest("a price that ended with its unit"):
+            # Staff gave a price, so nothing goes to "Price to be discussed" without them.
+            shown = self.quote(*ANSWERS, ["tick", None], ["price", ["canopy", 9]], ["confirm", None], ["output", ["canopy", "unit", "sets"]], ["confirm", None])
+            self.assertEqual([step["later"] if isinstance(step["later"], bool) else step["later"]["canopy"][1] for step in shown[-3:]], [False] * 3)
+            self.assertTrue(shown[-1]["errors"])
+
+    def test_a_unit_the_price_list_has_the_item_in_is_asked_for_its_price(self):
+        # "synthetic carpet tile" is listed by the sqm: the server, which decides, stops the Excel, and Output asks for the price from then on.
+        lines = {**LINES, "tile": ("synthetic carpet tile", 3, "nos", None)}
+        *_, typed, request, _ = self.quote(*CONFIRMED, ["output", ["tile", "unit", "sqm"]], ["request", None], ["save", None], lines=lines)
+        self.assertEqual(typed["size"], [3, "sqm"])
+        self.quotes.billed(request, status="needs_confirmation")
+        answer = {key: self.quotes.made[key] for key in ("status", "output_rows")}
+        name, confirm = f"quote-typed-size-{self.made}", ["confirm", None]
+        _, answered, _, _, confirmed, fixed, again = self.quotes.page(
+            self.backend, ["open", name], ["answered", answer], ["save", None], ["open", name], confirm, ["output", ["tile", "unit", "nos"]], confirm, known=KNOWN)
+        self.assertEqual([len(step["errors"]) for step in (answered, confirmed)], [1, 1])
+        self.assertEqual(confirmed["later"]["tile"], [3, False])
+        self.assertEqual((fixed["size"], again["later"]["tile"], again["errors"]), ([3, "nos"], [3, True], []))
+
+
+if __name__ == "__main__":
+    unittest.main()

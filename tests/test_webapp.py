@@ -32818,8 +32818,8 @@ for (const [name, tick, exclude] of [
   for (const [reason, line, row, snapshotLine, selected] of [
     ["edited identity", { id: "edited" }, { source_basis_line_id: "edited" }],
     ["edited text", { text: "Edited object" }, { description: "Edited object" }],
-    ["edited quantity", { quantity: 3 }, { quantity: 3 }],
-    ["edited unit", { unit: "sets" }, { unit: "sets" }],
+    ["quantity on the line alone", { quantity: 3 }],
+    ["unit on the line alone", { unit: "sets" }],
     ["missing quantity", { quantity: null }, { quantity: null }, { quantity: null }],
     ["missing unit", { unit: "" }, { unit: "" }, { unit: "" }],
     ["possible match", { possible_pricing_matches: [{ pricing_keyword: "other", description: "Other object" }] }],
@@ -32839,6 +32839,15 @@ for (const [name, tick, exclude] of [
   assert.equal(basisPricingGroup(currentUnmatched(), state.quoteBasisSections[0]), "Unmatched");
   tick();
   assert.ok(hasDeferral() && hasDeferralStatus() && queuedDraftSaves === 1, name + " refused a line under a changed reference");
+  // So it may at another size staff typed, also where the row lost its receipt then: the analysis still has it (#209 row 59).
+  for (const size of [{ quantity: 3 }, { unit: "sets" }, { quantity: 3, unit: "sets" }]) {
+    for (const lost of [false, true]) {
+      resetUnmatched(size, { ...size, ...(lost ? { unmatched_pricing_offer: undefined } : {}) });
+      state.originalAnalysisSnapshot.line_items = [unpricedRow];
+      tick();
+      assert.ok(hasDeferral() && hasDeferralStatus() && queuedDraftSaves === 1, name + " refused a typed size " + JSON.stringify([size, lost]));
+    }
+  }
 }
 resetUnmatched({ custom_confirmed: true }, { unmatched_pricing_offer: undefined, deferred_pricing: syntheticOffer });
 assert.ok(hasDeferralStatus(), "legacy deferred draft lost its status");
