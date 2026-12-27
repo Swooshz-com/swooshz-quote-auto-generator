@@ -518,13 +518,18 @@ def synthetic_publication_authority() -> dict:
     }
 
 
+# Kept before any test turns time.sleep off for the whole process: without a pause the wait takes the job lock again and
+# again, and holds up the job it waits for.
+_real_sleep = time.sleep
+
+
 def wait_for_job(job_id: str, timeout: float = 2.0, auth_session: dict | None = None) -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
         job = webapp.get_job(job_id, auth_session=auth_session)
         if job and job["status"] in {"completed", "degraded", "needs_review", "blocked", "failed"}:
             return job
-        time.sleep(0.02)
+        _real_sleep(0.02)
     raise AssertionError(f"Timed out waiting for job {job_id}")
 
 
