@@ -133,10 +133,6 @@ class QuotePdfPagesTest(unittest.TestCase):
         master = xlsx.read_bytes()
         self.assertEqual(quote.export_layout_pdf(xlsx, pdf), "libreoffice_exported")
         self.assertEqual(xlsx.read_bytes(), master, "the PDF export changed quotation.xlsx")
-        if brief["client"]["name"] == LONG_CAPITAL_NAME and len(lines) < 10:  # temporary: this page is looked at once by hand
-            import base64
-            encoded = base64.b64encode(pdf.read_bytes()).decode()
-            print("\n".join(["", *(f"PAGE-BY-HAND {encoded[at:at + 1000]}" for at in range(0, len(encoded), 1000))]))
         workbook = PrintedWorkbook(xlsx)
         header = next(text for text in workbook.page_texts(workbook.pages[0]) if text in {"Service", "Work"})
 

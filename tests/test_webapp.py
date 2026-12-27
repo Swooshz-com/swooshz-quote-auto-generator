@@ -2200,7 +2200,7 @@ class WebappServerTest(unittest.TestCase):
             "company": {
                 "name": "Saved Quotation Co Pte Ltd",
                 "header_details": "Saved header line 1\nSaved header line 2",
-                "logo_data_url": "data:image/png;base64,c2F2ZWQ=",
+                "logo_data_url": "data:image/png;base64,iVBORw0KGgo=",
                 "logo_name": "saved-logo.png",
                 "logo_type": "image/png",
                 "logo_content_fingerprint": "sha256:" + "a" * 64,
