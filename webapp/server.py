@@ -42510,14 +42510,15 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             except OSError:
                 pass
         self.close_connection = True
+        # The browser keeps one form cookie, the newest form's. Refusing an older form leaves it, so the newest still signs in.
+        extra_headers = [] if reason == "login_form_expired" else [("Set-Cookie", clear_cookie_header_value("sqag_login_binding"))]
         reference = new_error_reference()
         with STAFF_ON_ERROR_LOGS.person(lambda: self.refused_sign_in_email(body)):
             write_local_log("security_event", {"reason":reason, "path":"/login", "status":refusal.status, "error_reference":reference})
         self.send_auth_page(
             "Could not sign in",
             f"{refusal.message} If this keeps happening, contact support with reference {reference}. Code: {refusal.code}.",
-            action_label="Try again", status=refusal.status,
-            extra_headers=[("Set-Cookie", clear_cookie_header_value("sqag_login_binding"))],
+            action_label="Try again", status=refusal.status, extra_headers=extra_headers,
         )
 
     def refused_sign_in_email(self, body: bytes | None) -> str:
