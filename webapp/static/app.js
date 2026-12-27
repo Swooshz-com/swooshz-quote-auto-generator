@@ -24556,7 +24556,9 @@ async function giveExcelAlreadyMade() {
 
 // The last save of an Excel or PDF run. The server has the file already, so staff get it without waiting for this save (#429).
 // A failed one says so by itself, once the file's own box is closed (RefusedQuoteSave, QuoteSaveConflict).
+// It keeps the lines as the run sent them: a quote opened again holds them without the mark that keeps staff's own unit.
 function saveFinishedRun() {
+  if (state.basisConfirmed && outputRowsAreTheLines()) state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
   saveQuoteSessionDraftState({ quoteGenerated: true }).catch(() => {});
 }
 
