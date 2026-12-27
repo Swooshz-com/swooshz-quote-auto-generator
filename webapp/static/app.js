@@ -21167,6 +21167,8 @@ function showDashboard(options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   if (state.activeSidePanel === "customer") resetPendingPricingReferenceSelection();
   state.activeAppView = "dashboard";
+  // The Re box lies under the top bar, so staff can leave its quote with it open.
+  if (elements.basisChatOverlay?.hidden === false) closeBasisChatOverlay();
   // Step messages belong to the quote's steps; the Dashboard shows its own errors.
   stepMessagePopup.close();
   elements.quoteFlowPanel?.classList.remove("is-active");
@@ -21200,9 +21202,13 @@ async function saveQuoteBeforeLeaving(saveFailure) {
 }
 
 // Asks before the open quote is left with work that goes with it, in the window Logout uses (owner, INT-SQAG-202612270014).
-function askToLeaveQuote({ loss, detail = "" }, actions) {
-  resetDraftConfirm.open({ eyebrow: "Back to Dashboard", title: "Leave and lose this work?", loss, detail, confirm: "Leave anyway" },
+// lost: what goes of the quote, or null; a Re message not sent goes too. False when there is nothing to ask about.
+function askToLeaveQuote(lost, actions) {
+  const losses = [lost?.loss, reMessageIsTyped() && Logout.RE_NOT_SENT].filter(Boolean);
+  if (!losses.length) return false;
+  resetDraftConfirm.open({ eyebrow: "Back to Dashboard", title: "Leave and lose this work?", loss: losses.join(" "), detail: lost?.detail || "", confirm: "Leave anyway" },
     elements.backToDashboardButton, actions);
+  return true;
 }
 
 // What Back to Dashboard and the app's name would drop of the open quote, in words, or null. A new quote still on Upload is
@@ -21240,11 +21246,7 @@ async function returnToDashboard({ agreed = false } = {}) {
     return;
   }
   markQuoteSessionDraftSaveStartedAfterCustomerStep();
-  const lost = agreed ? null : workLostByLeaving();
-  if (lost) {
-    askToLeaveQuote(lost, { confirm: () => returnToDashboard({ agreed: true }) });
-    return;
-  }
+  if (!agreed && askToLeaveQuote(workLostByLeaving(), { confirm: () => returnToDashboard({ agreed: true }) })) return;
   let dashboardLoadStarted = false;
   setDashboardLoadingState(true, loading);
   try {
@@ -26074,7 +26076,7 @@ class QuoteSaveConflict {
   // leave this one as well as save its work as a new quote.
   askToLeave() {
     if (!this.canAsk() || quoteHeldCode() !== "NOT_FOUND") return false;
-    askToLeaveQuote({
+    return askToLeaveQuote({
       loss: "This quote was deleted, or you can no longer open it. Your last changes to it will be lost.",
       detail: withErrorCode("To keep your work, press Cancel, then Save as a new quote.", "NOT_FOUND"),
     }, {
@@ -26085,7 +26087,6 @@ class QuoteSaveConflict {
       },
       cancel: () => this.report(),
     });
-    return true;
   }
 
   // Opens the saved quote as Modify quote does; the changes on this page are dropped.
@@ -26314,6 +26315,7 @@ class Logout {
   static ELSEWHERE_LIMIT_MS = 30000;
   static NOT_SAVED = "Your last changes to this quote are not saved and will be lost.";
   static NEW_QUOTE_NOT_SAVED = "A new quote is first saved on the Customer step.";
+  static RE_NOT_SENT = "Your Re message is not sent and will be lost.";
   static MAY_NOT_BE_SAVED = "Your last changes to this quote may not be saved and may be lost.";
   static SAVING = { title: "Saving your quote", message: "Saving the current quote before logging out." };
 
@@ -26476,7 +26478,7 @@ class Logout {
     if (reIsAnswered || basisChatReplyWaits(basisChat, activeJob)) {
       add("reply", "The AI's reply to your Re message will be lost.");
     } else if (reMessageIsTyped()) {
-      add("message", "Your Re message is not sent and will be lost.");
+      add("message", Logout.RE_NOT_SENT);
     }
     if (pricingReferenceShouldWarnBeforeUnload()) {
       add("settings", "Your changes in Settings are not saved and will be lost.", "To keep them, press Cancel, then save them in Settings.");

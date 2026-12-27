@@ -259,6 +259,25 @@ async function reMessages() {
     await other.close();
     return { ok: logout.asks(asked, RE_MESSAGE) && asked.reason === "", detail: { asked } };
   });
+
+  await testCase("dashboardAsksAboutAReMessage", async (page) => {
+    await cases.quoteReady(page);
+    const id = await page.evaluate(() => state.quoteSessionId);
+    await openRe(page);
+    const asked = await leaveBy(page, DASHBOARD);
+    if (!asked) return { ok: false, detail: { asked, box: await reBox(page) } };
+    await page.keyboard.press("Escape");
+    const stayed = { ...await reBox(page), view: (await work(page)).view };
+    const again = await leaveBy(page, APP_NAME);
+    await leaveAnyway(page);
+    const left = await reBox(page);
+    // An open box with nothing typed asks nothing, and does not stay over the list.
+    await run.openDashboardQuote(page, id);
+    await openRe(page, "");
+    const askedEmpty = await leaveBy(page, DASHBOARD);
+    return { ok: asks(asked, RE_MESSAGE, "") && stayed.open && stayed.typed === "make it red" && stayed.view === "quote" && asks(again, RE_MESSAGE, "") && !left.open
+      && !askedEmpty && !(await reBox(page)).open, detail: { asked, stayed, again, left, askedEmpty } };
+  });
 }
 
 // Settings with a price list row changed and not saved.
