@@ -212,6 +212,11 @@ class ProjectNumberTest(unittest.TestCase):
         self.assertIn(f"Project No: {number}", " ".join(" ".join(found.printed()).split()))
         self.assertGreater(found.rows_of("Synthetic Booth")[0], 18)
 
+    def test_a_formatted_number_typed_on_two_lines_is_there_whole(self):
+        brief = synthetic_brief(project_number="SYN- 001", rich_text={"projectNumber": "<div><b>SYN-</b></div><div><b>001</b></div>"})
+        written = ["".join(node.text or "" for node in line.iter(f"{A}t")) for line in top_section(brief).drawing.iter(f"{A}p")]
+        self.assertIn("Project No: SYN- 001", written)
+
     def test_the_number_keeps_its_bold_and_italic_beside_the_company_and_in_a_cell(self):
         in_a_cell = copy.deepcopy(STANDARD_RAW)
         blocks = {block["type"]: block for block in in_a_cell["blocks"]}

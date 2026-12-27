@@ -4407,7 +4407,9 @@ class TemplateQuoteRenderer:
 
     def _project_number_runs(self) -> list[RichTextRun]:
         """The label and the number, with the bold, italic and underline staff gave the number."""
-        runs = brief_rich_text_cell_runs(self.brief, "projectNumber", self._project_number())
+        runs: list[RichTextRun] = []
+        for line in self._field_lines("projectNumber", self._project_number()):  # typed on two lines it is still one number
+            runs += [RichTextRun(" "), *line] if runs else line
         if not any(run.bold or run.italic or run.underline for run in runs):
             return [RichTextRun(f"{self.template['labels']['project_number']} {self._project_number()}".strip())]
         label = self.template["labels"]["project_number"]
