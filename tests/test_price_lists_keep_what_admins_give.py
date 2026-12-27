@@ -76,53 +76,61 @@ class RemarksStayInternalTest(unittest.TestCase):
         self.assertEqual(words(point), (f"nos. rigging point; {CONDITION}", ["RIGGING POINT"]))
         self.assertEqual(words(light), ("nos. arm light", [REMARKS[0], "\u2022 Ask for the long arm", MARGIN]))
 
-    # A sheet the AI reads. The stand-in answers with each row's item and remarks as (description, remarks, row); some rows
-    # name no position, as the AI may.
-    def ai_reads(self, rows, answers, filename="synthetic.xlsx", mime=XLSX, raw=None):
-        result, ai = preview_file(filename, mime, raw or workbook(rows), [
+    # A file the AI reads. The stand-in answers with each item as (description, remarks, row); some name no row, as the AI may.
+    def ai_reads(self, raw, answers, filename="synthetic.xlsx", mime=XLSX):
+        result, ai = preview_file(filename, mime, raw, [
             {"section": "Works", "description": description, "unit_hint": "nos", "internal_cost": 20, "markup_multiplier": 2,
              "remarks": remarks, "source_row_index": at} for description, remarks, at in answers])
         ai.assert_called_once()
         return [words(item) for item in result["items"]]
 
-    def test_a_remark_in_a_sheet_the_ai_reads_stays_a_remark(self):
-        rebate, service = "Our price excluding the supplier rebate", "Our price excluding delivery service of supplier A"
-        priced = [["Carpet", "sqm", "20", "2", rebate], ["Cable service", "m", "20", "2", service]]
-        both = [("Carpet", [rebate]), ("Cable service", [service])]
-        for column in ("Remarks", "Supplier details", "Item cost info", "Comments"):
-            rows = [["Item", "Unit", "Cost", "Markup", column], *priced]
-            with self.subTest(column=column):
-                self.assertEqual(self.ai_reads(rows, [(*both[0], 2), (*both[1], 3)]), both)
-            with self.subTest(column=column, by="csv"):
+    def test_what_the_ai_answers_as_a_remark_stays_a_remark(self):
+        rebate, service, margin = "Our price excluding the supplier rebate", "Our price excluding delivery service of supplier A", "Item price excluding our 20% margin"
+        named, own = f"Carpet from supplier A. {rebate}", f"Rigging point. {CONDITION}"
+        head = ["Item", "Unit", "Cost", "Markup"]
+        carpet, cable = ["Carpet", "sqm", "20", "2"], ["Cable service", "m", "20", "2"]
+        sheets = {
+            # The item's row shows its name; the remark stands in a column of its own, whatever that is called.
+            "headed Remarks": ([[*head, "Remarks"], [*carpet, rebate]], [("Carpet", [rebate], 2)]),
+            "headed Supplier details": ([[*head, "Supplier details"], [*carpet, rebate]], [("Carpet", [rebate], 2)]),
+            "headed Item cost info": ([[*head, "Item cost info"], [*carpet, rebate]], [("Carpet", [rebate], 2)]),
+            "headed Comments": ([[*head, "Comments"], ["Skirting", "m", "20", "2", service]], [("Skirting", [service], 2)]),
+            "headed Comments, another unit": ([[*head, "Comments"], ["Skirting", "m run", "20", "2", service]], [("Skirting", [service], 2)]),
+            "item and remark share a word": ([[*head, "Comments"], ["Cleaning service", "day", "20", "2", service]], [("Cleaning service", [service], 2)]),
+            "item and remark share a heading's word": ([[*head, "Remarks"], ["Display item stand", "m", "20", "2", margin]], [("Display item stand", [margin], 2)]),
+            "two items": ([[*head, "Remarks"], [*carpet, rebate], [*cable, service]], [("Carpet", [rebate], 2), ("Cable service", [service], 3)]),
+            "no header row": ([[*carpet, rebate]], [("Carpet", [rebate], 1)]),
+            "no header row, two items": ([[*carpet, service], [*cable, service]], [("Carpet", [service], 1), ("Cable service", [service], 2)]),
+            "remarks first": ([["Remarks", "Item", "Cost"], [rebate, "Carpet", "20"]], [("Carpet", [rebate], 2)]),
+            "two header rows": ([["Item", "", "Price", "", "Remarks"], ["", "Unit", "Cost", "Markup", ""], [*carpet, rebate]], [("Carpet", [rebate], 3)]),
+            "two header rows share the headings": ([["Item", "Price", "Price", ""], ["", "Cost", "Markup", "Remarks"], ["Carpet", "20", "2", rebate]], [("Carpet", [rebate], 3)]),
+            "a title over the list": ([["Item price list, remarks and notes"], ["Item", "Cost", "Remarks"], ["Carpet", "20", rebate]], [("Carpet", [rebate], 3)]),
+            "the remark names the item": ([["Remarks", "Item", "Cost"], [f"Carpet; {rebate}", "Carpet", "20"]], [("Carpet", [rebate], None)]),
+            "the item is named in the remark only": ([[f"Carpet price; {rebate}", "Needle punch, grey", "20"]], [("Carpet", [rebate], 1)]),
+            # The item's row does not show the name the AI gives, and the remark does.
+            "item cell merged over two rows": ([[*head, "Remarks"], [*carpet, ""], ["", "nos", "30", "2", named]],
+                                               [("Carpet", [], 2), ("Carpet", ["Carpet from supplier A", rebate], 3)]),
+            "remark goes on in the next row": ([[*head, "Remarks"], [*carpet, "Needle punch"], ["", "", "", "", named]],
+                                               [("Carpet", ["Needle punch", "Carpet from supplier A", rebate], 2)]),
+            "name made of two columns": ([["Item", "Colour", "Cost", "Remarks"], ["Carpet", "Blue", "20", f"Carpet Blue: supplier A. {rebate}"]],
+                                         [("Carpet Blue", ["Supplier A", rebate], 2)]),
+            "name the AI corrected": ([[*head, "Remarks"], ["Carpt", "sqm", "20", "2", f"Carpet; {rebate}"]], [("Carpet", [rebate], 2)]),
+            # The item's own condition: only the admin can tell it from a remark, and moves it in Review Rows.
+            "own condition answered as a remark": ([["Item", "Cost", "Remarks"], [own, "20", "Black"]], [("Rigging point", ["Black", CONDITION], 2)]),
+            "own condition, heading not known": ([["Works", "Cost", "Remarks"], [own, "20", "Black"]], [("Rigging point", ["Black", CONDITION], 2)]),
+            "own condition, no remarks column": ([["Works", "Unit", "Cost"], [own, "m", "20"]], [("Rigging point", [CONDITION], None)]),
+            "own condition left in the description": ([["Item", "Cost", "Remarks"], [own, "20", "Black"]], [(f"Rigging point; {CONDITION}", ["Black"], 2)]),
+        }
+        files = {name: (workbook(rows), answers) for name, (rows, answers) in sheets.items()}
+        files["a second sheet of notes"] = (fixtures.xlsx_with_sheet_rows([[head, carpet], [["Internal notes"], [f"Carpet: {rebate}"]]]), [("Carpet", [rebate], 2)])
+        for name, (raw, answers) in files.items():
+            with self.subTest(name):
+                self.assertEqual(self.ai_reads(raw, answers), [(description, remarks) for description, remarks, _ in answers])
+        for name in ("two items", "remark goes on in the next row"):
+            rows, answers = sheets[name]
+            with self.subTest(name, by="csv"):
                 raw = "\n".join(",".join(row) for row in rows).encode("utf-8")
-                self.assertEqual(self.ai_reads([], [(*both[0], 1), (*both[1], 2)], "synthetic.csv", "text/csv", raw), both)
-        with self.subTest("no header row"):
-            self.assertEqual(self.ai_reads(priced, [(*both[0], 1), (*both[1], 2)]), both)
-        for at in (2, None):
-            with self.subTest("the item's own cell says the same", at=at):
-                self.assertEqual(self.ai_reads([["Item", "Cost", "Comments"], [f"Rigging point. {CONDITION}", "20", CONDITION]],
-                                               [("Rigging point", [CONDITION], at)]), [("Rigging point", [CONDITION])])
-            with self.subTest("the remark names the item", at=at):
-                self.assertEqual(self.ai_reads([["Comments", "Item", "Cost"], [f"Carpet; {rebate}", "Carpet", "20"]],
-                                               [("Carpet", [rebate], at)]), [("Carpet", [rebate])])
-        # The AI may name the wrong row: here the first of two items with the same name, whose own cell says those words.
-        with self.subTest("another row of the same item says it in its own cell"):
-            rows = [["Item", "Cost", "Comments"], [f"Rigging point. {CONDITION}", "20", ""], ["Rigging point", "30", CONDITION]]
-            self.assertEqual(self.ai_reads(rows, [("Rigging point", ["Black"], 2), ("Rigging point", [CONDITION], 2)])[1], ("Rigging point", [CONDITION]))
-
-    def test_a_condition_in_the_items_own_cell_is_given_back_to_it(self):
-        whole = f"Rigging point; {CONDITION}"
-        for heading in ("Description", "Works"):
-            for title in ([], [["Synthetic price list", "2027"]]):
-                for at in (2 + len(title), None):
-                    with self.subTest(heading=heading, title=bool(title), at=at):
-                        rows = [*title, [heading, "Unit", "Cost", "Remarks"], [f"Rigging point. {CONDITION}", "m", "20", "Black"], ["Truss", "m", "20", "Grey"]]
-                        self.assertEqual(self.ai_reads(rows, [("Rigging point", ["Black", CONDITION], at), ("Truss", ["Grey"], None)]),
-                                         [(whole, ["Black"]), ("Truss", ["Grey"])])
-        # What a column of its own holds is not guessed: there the words stay where the AI put them, inside.
-        with self.subTest("in a column of its own"):
-            self.assertEqual(self.ai_reads([["Item", "Details", "Cost"], ["Rigging point", CONDITION, "20"]],
-                                           [("Rigging point", [CONDITION], 2)]), [("Rigging point", [CONDITION])])
+                self.assertEqual(self.ai_reads(raw, answers, "synthetic.csv", "text/csv"), [(description, remarks) for description, remarks, _ in answers])
 
     def test_the_other_ways_in_keep_a_remark(self):
         row = {"section": "Lighting", "description": "Arm light", "unit_hint": "nos", "internal_cost": 20, "markup_multiplier": 2, "remarks": REMARKS}
@@ -137,7 +145,7 @@ class RemarksStayInternalTest(unittest.TestCase):
             self.assertEqual(words(result["items"][0]), ("Arm light", REMARKS))
         with self.subTest("Markdown the AI reads"):
             raw = f"| Item | Cost | Comments |\n| Arm light | 20 | {MARGIN} |".encode("utf-8")
-            self.assertEqual(self.ai_reads([], [("Arm light", [MARGIN], None)], "synthetic.md", "text/markdown", raw), [("Arm light", [MARGIN])])
+            self.assertEqual(self.ai_reads(raw, [("Arm light", [MARGIN], None)], "synthetic.md", "text/markdown"), [("Arm light", [MARGIN])])
         for filename, mime in (("synthetic.pdf", "application/pdf"), ("synthetic.png", "image/png")):
             with self.subTest(filename):
                 result, ai = preview_file(filename, mime, b"synthetic")

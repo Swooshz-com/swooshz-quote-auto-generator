@@ -11172,7 +11172,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertIn("painted walling", result["items"][0]["match_terms"])
         self.assertEqual(result["items"][0]["object_families"], ["wall_system"])
 
-    def test_messy_pricing_reference_import_keeps_description_cell_commercial_notes_out_of_remarks(self):
+    def test_messy_pricing_reference_import_keeps_a_note_the_ai_answers_as_a_remark_under_remarks(self):
         raw = (
             "Item,Cost,Markup\n"
             "\"nos. rigging point for Overhead Structure or Aluminium Box Truss\n"
@@ -11202,13 +11202,10 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(result["layout"], "ai-normalized-pricing-reference")
         self.assertEqual(result["errors"], [])
         item = result["items"][0]
-        self.assertEqual(
-            item["description"],
-            "nos. rigging point for Overhead Structure or Aluminium Box Truss; Prices are not inclusive of truss",
-        )
-        self.assertEqual(item["remarks"], ["RIGGING POINT"])
+        self.assertEqual(item["description"], "nos. rigging point for Overhead Structure or Aluminium Box Truss")
+        self.assertEqual(item["remarks"], ["RIGGING POINT", "Prices are not inclusive of truss"])
 
-    def test_ai_pricing_reference_import_repairs_xlsx_column_letter_description_notes(self):
+    def test_ai_pricing_reference_import_keeps_a_note_under_remarks_when_the_sheet_has_column_letters(self):
         parsed = {
             "items": [{
                 "section": "Hanging Structure",
@@ -11245,11 +11242,8 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             )
 
         item = result["items"][0]
-        self.assertEqual(
-            item["description"],
-            "rigging point for Overhead Structure or Aluminium Box Truss; Prices are not inclusive of truss",
-        )
-        self.assertEqual(item["remarks"], ["RIGGING POINT"])
+        self.assertEqual(item["description"], "rigging point for Overhead Structure or Aluminium Box Truss")
+        self.assertEqual(item["remarks"], ["RIGGING POINT", "Prices are not inclusive of truss"])
 
     def test_messy_pricing_reference_import_keeps_selected_currency_when_ai_invents_currency(self):
         raw = "Item,Price\nWhite painted walling per sqm,50\n".encode("utf-8")
@@ -43243,20 +43237,26 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             ("nonfinite-cost", wire("1e309", ("internal_cost",)), None),
             ("nonfinite-markup", wire("1e309", ("markup_multiplier",)), None),
         ]
+        answers = []  # what the import was given, for the answers it took
+        request_import = webapp.request_openai_pricing_catalog_import
+
+        def read_answer(*args, **kwargs):
+            answers.append(request_import(*args, **kwargs))
+            return answers[-1]
+
         self.addCleanup(self.reset_rate_limit_state)
         with (
             mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin", "SQAG_STORAGE_MODE": "local"}),
             mock.patch.object(webapp, "pricing_references_root", return_value=catalogue),
             mock.patch.object(webapp, "write_local_log"),
-            mock.patch.object(webapp, "repair_ai_pricing_import_source_placement",
-                              wraps=webapp.repair_ai_pricing_import_source_placement) as placement,
+            mock.patch.object(webapp, "request_openai_pricing_catalog_import", side_effect=read_answer),
             LocalRunnerServer() as runner,
         ):
             with urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS) as response:
                 session = json.load(response)
             for case, text, expected in cases:
                 self.reset_rate_limit_state()
-                placement.reset_mock()
+                answers.clear()
                 with self.subTest(case=case), mock.patch.object(
                     webapp.urllib.request, "urlopen",
                     return_value=FixtureHttpResponse(responses_envelope(model, text)),
@@ -43277,12 +43277,12 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     self.assertFalse(catalogue.exists())
                     self.assertEqual(preview["canSave"], expected is not None)
                     if expected is None:
-                        placement.assert_not_called()
+                        self.assertEqual(answers, [])
                         self.assertEqual(preview["items"], [])
                         self.assertEqual(preview["errors"], webapp.generic_referenced_errors(preview["error_reference"]))
                     else:
-                        placement.assert_called_once()
-                        self.assertTrue(placement.call_args.args[0][0]["source_row_index"] == expected)
+                        self.assertEqual(len(answers), 1)
+                        self.assertTrue(answers[0]["items"][0]["source_row_index"] == expected)
                         for field in ("category_order", "item_order"):
                             self.assertTrue(preview["items"][0][field] == expected)
 
@@ -43362,8 +43362,8 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                         self.assertTrue(preview["canSave"], preview)
                         self.assertEqual(preview["currency"], "MYR")
                         self.assertEqual([row["description"] for row in preview["items"]],
-                                         ["Synthetic panel; Prices are not inclusive of trim", "Synthetic rail"])
-                        self.assertEqual(preview["items"][0]["remarks"], [])
+                                         ["Synthetic panel", "Synthetic rail"])
+                        self.assertEqual(preview["items"][0]["remarks"], ["Prices are not inclusive of trim"])
             self.assertFalse(catalogue.exists())
 
             preview_rows = preview["items"]

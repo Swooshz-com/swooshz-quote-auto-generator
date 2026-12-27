@@ -155,9 +155,9 @@ async function send(text, outcome) {
 function lastJobId() { return [...pending.values()].pop().jobId; }
 // A reload while a Re message runs (PR 529 G2 L1): the page saves its browser copy as the real save does, unloads
 // before the POST answered ("starting") or while the job is polled ("running"), then a fresh runtime restores
-// that copy and resumes. `lookup` answers the resumed "starting" lookup instead of the server; `edit` changes
+// that copy and resumes. `read` answers the resumed page's first job read instead of the server; `edit` changes
 // the saved operation first. Returns the saved copy.
-async function sendThenReload(text, phase, outcome, { lookup = null, edit = null } = {}) {
+async function sendThenReload(text, phase, outcome, { read = null, edit = null } = {}) {
   let saved = null;
   const save = () => {
     saved = { chat: JSON.parse(JSON.stringify(basisChatBrowserSnapshot())), job: JSON.parse(JSON.stringify(activeJobBrowserSnapshot())) };
@@ -187,7 +187,7 @@ async function sendThenReload(text, phase, outcome, { lookup = null, edit = null
   revokeBasisChatRuntimeAuthority();
   state.activeJob = null;
   const active = restoreBasisChatTransientAuthority(saved.chat, saved.job);
-  if (lookup) getJson = async () => { getJson = realGetJson; return lookup; };
+  if (read) getJson = async () => { getJson = realGetJson; return read; };
   try {
     await buildAiBasisChatResponse(active.text, { resume: true, operation: active, token: basisChatRuntimeToken() });
   } finally {
@@ -357,16 +357,21 @@ async function longQuotes() {
   assert.ok(currentBasisChatContinuation());
 
   // 8. A reload while a reply to the question runs (PR 529 G2 L1). The saved Re operation keeps the question's
-  // job, so a reply that then fails leaves the question open, as without a reload; the server's refusal text and
-  // an answer end it. The reply is sent once: resuming never sends it again.
-  const REFUSED = { status: "blocked", errors: [BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE] };
-  const NOT_FOUND = { ok: false, status: 404, data: { error: "Not found" } };
-  for (const [phase, ending, outcome, lookup, keeps] of [
+  // job, so a reply that then fails leaves the question open, as without a reload; an answer ends it. The reply is
+  // sent once: resuming never sends it again. A job the server no longer has (a restart) answers 404.
+  const NOT_FOUND = { ok: false, status: 404, data: { error: "Not found", error_code: "NOT_FOUND" } };
+  // What finish_basis_chat_job's last `except` stores: a failure with no failure_code.
+  const UNEXPECTED = { status: "failed", error_reference: "ERR-0A1B2C3D", error_code: "ANALYSIS_FAILED",
+    errors: ["Failed. Please try again. Contact support if this keeps happening. Reference: ERR-0A1B2C3D."] };
+  for (const [phase, ending, outcome, read, keeps] of [
     ["running", "fails", { status: "failed", result: UNUSABLE }, null, true],
     ["starting", "fails", { status: "failed", result: UNUSABLE }, null, true],
+    ["running", "fails with an unexpected error", { status: "failed", result: UNEXPECTED }, null, true],
+    ["running", "is not found", { status: "failed", result: UNUSABLE }, NOT_FOUND, true],
     ["starting", "is not found", { status: "failed", result: UNUSABLE }, NOT_FOUND, true],
-    ["running", "is refused", { status: "blocked", result: REFUSED }, null, false],
-    ["starting", "is refused at the lookup", { status: "failed", result: UNUSABLE }, { ok: false, status: 400, data: REFUSED }, false],
+    // The server never sends these two; they guard the page: no words to show, and a change it cannot read.
+    ["running", "is empty", { result: { ...ANSWER, answer: "" } }, null, true],
+    ["running", "cannot be read", { result: { status: "answered", type: "proposal", source: "synthetic", proposal: {} } }, null, true],
     ["running", "is answered", { result: ANSWER }, null, false],
     ["starting", "is answered", { result: ANSWER }, null, false],
   ]) {
@@ -375,7 +380,7 @@ async function longQuotes() {
     await send("size not correct", { result: QUESTION });
     const asked = lastJobId();
     const sends = sent.length;
-    const saved = await sendThenReload("5 m wide", phase, outcome, { lookup });
+    const saved = await sendThenReload("5 m wide", phase, outcome, { read });
     assert.strictEqual(sent.length, sends + 1, `${label}: the reply was sent once`);
     assert.strictEqual(sent[sent.length - 1].continues_job_id, asked, `${label}: the reply went with the question`);
     const notice = state.basisChat.completionNotice;
@@ -388,6 +393,22 @@ async function longQuotes() {
     else assert.ok(!("continues_job_id" in next), `${label}: the next message goes alone`);
     assert.strictEqual(saved.job.continuesJobId, asked, `${label}: the saved operation keeps the question`);
   }
+  // The server refuses the question, but the page unloads before that answer. A refused message has no job, so the
+  // lookup answers 404 and the question stays open; the next message gets the refusal, and the one after goes alone.
+  resetBasis();
+  await send("size not correct", { result: QUESTION });
+  const refusedQuestion = lastJobId();
+  await sendThenReload("5 m wide", "starting", { blocked: BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE }, { read: NOT_FOUND });
+  assert.strictEqual(sent[sent.length - 1].continues_job_id, refusedQuestion);
+  assert.strictEqual(state.basisChat.completionNotice.kind, "error");
+  assert.strictEqual(state.basisChat.completionNotice.continuation && state.basisChat.completionNotice.continuation.jobId, refusedQuestion,
+    "a refusal the page never read closed the question");
+  request = await send("5 m wide please", { blocked: BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE });
+  assert.strictEqual(request.continues_job_id, refusedQuestion);
+  assert.strictEqual(state.basisChat.completionNotice.message, BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE + " Code: NEEDS_INPUT.");
+  assert.strictEqual(state.basisChat.completionNotice.continuation, undefined, "a refused question stays open after a reload");
+  request = await send("Feature wall 5m W x 3m H", { result: ANSWER });
+  assert.ok(!("continues_job_id" in request), "a refused question is sent again after a reload");
   // A message that is not a reply saves no question, and resuming it carries none.
   resetBasis();
   let reloaded = await sendThenReload("size not correct", "running", { result: QUESTION });
@@ -419,6 +440,8 @@ async function longQuotes() {
     ["path-like id", { ...oldOperation, continuesJobId: "../job" }],
     ["short id", { ...oldOperation, continuesJobId: "job-abc" }],
     ["id with a space", { ...oldOperation, continuesJobId: "job-abcdefgh ij" }],
+    ["prefix before a valid id", { ...oldOperation, continuesJobId: `x${shapeQuestion}` }],
+    ["array holding a valid id", { ...oldOperation, continuesJobId: [shapeQuestion] }],
     ["number", { ...oldOperation, continuesJobId: 42 }],
     ["null", { ...oldOperation, continuesJobId: null }],
     ["empty", { ...oldOperation, continuesJobId: "" }],
