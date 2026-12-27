@@ -1,0 +1,192 @@
+// A line the AI gave two sizes for, as staff meet it: the finding names both, a tick alone does not let Confirm through,
+// and the size staff type reaches the Excel with its own unit (#446). A page opened before the update shows the finding
+// too, and the server refuses its Confirm. Then an Output a Quote Basis change emptied says what to press, and an admin who
+// copies a quote made with another person's company profile is told to choose one (#445). Synthetic data, no paid AI.
+import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { OutputStaff } from "./lib/output-row-edits.mjs";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const run = new SyntheticQuoteRun("quote-truth");
+const { copyNotices, decideAll, downloadExcel, duplicate, idle, toOutput, typeInOutput } = new OutputStaff(run);
+const CREW = "Stage crew on site";
+const POSTS = "Bespoke rope posts";
+const lines = [
+  { id: "carpet", section: "Synthetic Floors", text: "sqm synthetic carpet tile", quantity: 36, unit: "sqm", keyword: "synthetic-floors-synthetic-carpet-tile" },
+  { id: "crew", section: "Bespoke Works", text: CREW, quantity: 1, unit: "lot", keyword: "", row: { quantity: 3, unit: "days" } },
+  { id: "posts", section: "Bespoke Works", text: POSTS, quantity: 1200, unit: "", keyword: "" },
+];
+const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+// complete_quantities: the harness runs the server's own sizing step, which marks these lines.
+const scenario = { complete_quantities: true, raw: {
+  analysis_findings: [], blocking_clarification_questions: [], project: { booth_width: 6, booth_depth: 6 },
+  quote_basis_sections: [...new Set(lines.map((line) => line.section))].map((title) => ({ id: slug(title), title,
+    lines: lines.filter((line) => line.section === title).map(({ id, text, quantity, unit, keyword }) => (
+      { id, tag: "Include", text, quantity, unit, confidence_pct: 95, pricing_keyword: keyword })) })),
+  line_items: lines.map(({ id, section, text, quantity, unit, keyword, row }) => (
+    { source_basis_line_id: id, section, description: text, quantity, unit, pricing_keyword: keyword, ...row })),
+} };
+const TWO_SIZES = `The AI gave more than one size for "${CREW}": 1 lot and 3 days. Click its quantity and type the right one with its unit.`;
+const NO_UNIT = `The AI gave no unit for "${POSTS}": 1200. Click its quantity and type the right one with its unit.`;
+const asks = (text) => `The size of "${text}" is not clear from the files. Click its quantity and type the right one with its unit.`;
+const result = {};
+
+const same = (actual, expected, message) => assert(JSON.stringify(actual) === JSON.stringify(expected), message, { actual, expected });
+const holds = (text, words, message) => assert(String(text).includes(words), message, { text, words });
+const pageText = (page) => page.evaluate(() => document.querySelector("#quoteBasisPanel").innerText.replace(/\s+/g, " "));
+const popup = (page) => page.evaluate(() => (stepMessagePopup.isOpen() ? stepMessagePopup.text : ""));
+const quantityShown = async (page, lineId) => (await (await run.basisControl(page, lineId, "[data-basis-quantity-edit]")).locator("xpath=..").innerText()).replace(/\s+/g, " ").trim();
+const openBox = async (page, lineId) => {
+  await (await run.basisControl(page, lineId, "[data-basis-quantity-edit]")).click();
+  const box = page.locator("#basisReviewSurface .basis-quantity-input");
+  await box.waitFor({ state: "visible", timeout: 10000 });
+  return box;
+};
+const answer = async (page, lineId, text) => {
+  const box = await openBox(page, lineId);
+  await box.fill(text);
+  await box.press("Enter");
+  await box.waitFor({ state: "detached", timeout: 10000 });
+  await idle(page);
+};
+const pressConfirm = async (page) => {
+  await page.locator("#sideNextButton").click({ force: true });
+  await page.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
+};
+const excelRows = async (page, name) => {
+  await downloadExcel(page, name);
+  const read = spawnSync(process.env.PYTHON || (process.platform === "win32" ? "python" : "python3"),
+    [fileURLToPath(new URL("read_quote_files.py", import.meta.url)), "xlsx", path.join(run.runRoot, name)], { encoding: "utf8" });
+  assert(read.status === 0, "the Excel cannot be read", read.stderr);
+  return JSON.parse(read.stdout).rows.map((row) => [(row.description || []).join(" "), `${row.quantity} ${row.unit}`]);
+};
+const picture = async (page, name) => page.screenshot({ path: path.join(run.runRoot, name + ".png") });
+
+// app.js as a page opened before the update has it: it knows neither the mark nor the finding's line, and keeps the rest.
+const pageFromBeforeTheUpdate = async () => {
+  let source = process.env.SQAG_EARLIER_APP_JS ? await fs.readFile(process.env.SQAG_EARLIER_APP_JS, "utf8") : "";
+  if (!source) {
+    source = await fs.readFile("webapp/static/app.js", "utf8");
+    for (const [now, before] of [["...(value.asked === true ? { asked: true } : {})", ""], ["finding?.asked_line_id ?", "false ?"],
+      ["function basisQuantityIsAsked(line = {}) {", "function basisQuantityIsAsked(line = {}) { return false;"], ["basis_undecided", "not_known_yet"]]) {
+      assert(source.includes(now), "app.js no longer holds " + now);
+      source = source.replaceAll(now, before);
+    }
+  }
+  const page = await run.signedInPage({ operator: true, address: "198.51.100.82" });
+  await page.route(/\/static\/app\.js/, (route) => route.fulfill({ contentType: "text/javascript", body: source }));
+  await page.reload();
+  await page.locator("#newQuoteButton").waitFor({ state: "visible", timeout: 30000 });
+  return page;
+};
+
+const cases = {
+  async asked(page) {
+    await run.buildToBasis(page);
+    same([await quantityShown(page, "carpet"), await quantityShown(page, "crew"), await quantityShown(page, "posts")],
+      ["36 sqm", "1 lot Est.", "1,200 nos. Est."], "the lines do not show the size the AI gave first");
+    const card = await pageText(page);
+    for (const finding of [TWO_SIZES, NO_UNIT]) holds(card, finding, "the finding is not on the card");
+    await decideAll(page);
+    await pressConfirm(page);
+    holds(await popup(page), asks(CREW), "Confirm does not say which size is open");
+    assert(await page.evaluate(() => state.activeSidePanel === "basis" && !state.basisConfirmed), "a tick alone let Confirm through");
+    await picture(page, "refused");
+
+    // Leaving the box says nothing, a number alone is refused, and the box shows all of a long answer.
+    let box = await openBox(page, "posts");
+    same(await box.inputValue(), "1200 nos", "the box does not hold the size shown");
+    await box.fill("1200 cartons");
+    assert(await box.evaluate((input) => input.scrollWidth <= input.clientWidth), "the box cuts the number with its unit");
+    await picture(page, "box");
+    await box.fill("1200 nos");
+    await page.locator("#quoteBasisPanel .basis-review-section-title, #quoteBasisPanel h2, #quoteBasisPanel h3").first().click();
+    await box.waitFor({ state: "detached", timeout: 10000 });
+    holds(await pageText(page), NO_UNIT, "clicking away answered the question");
+    box = await openBox(page, "crew");
+    await box.fill("3");
+    await box.press("Enter");
+    same(await box.evaluate((input) => [input.isConnected, input.value]), [true, "3"], "a number without its unit was taken");
+    await box.press("Escape");
+
+    // The size typed is the line's own from then on; Enter on the one shown is an answer too.
+    await answer(page, "crew", "3 days");
+    await answer(page, "posts", "1200 cartons");
+    same([await quantityShown(page, "crew"), await quantityShown(page, "posts")], ["3 days", "1,200 cartons"], "the typed size is not shown");
+    const answered = await pageText(page);
+    assert(!answered.includes("Click its quantity and type"), "an answered question is still asked");
+    await decideAll(page);
+    await toOutput(page);
+    for (const id of ["crew", "posts"]) await typeInOutput(page, id, "unit_price_override", "50");
+    const rows = Object.fromEntries(await excelRows(page, "asked.xlsx"));
+    const quantityOf = (words) => Object.entries(rows).find(([text]) => text.includes(words))?.[1];
+    same([quantityOf(CREW), quantityOf(POSTS)], ["3 days", "1200 cartons"], "the Excel has another size");
+    result.asked = { crew: quantityOf(CREW), posts: quantityOf(POSTS) };
+    return page.evaluate(() => state.quoteSessionId);
+  },
+
+  // A size changed on Quote Basis empties Output, which then says so and what to press.
+  async emptied(page) {
+    await run.openPanel(page, "basis");
+    await answer(page, "carpet", "40");
+    await run.openPanel(page, "output");
+    const output = await page.evaluate(() => [document.querySelector("#outputStatusPill").innerText, document.querySelector("#pricingEmptyState").innerText.replace(/\s+/g, " ").trim(),
+      document.querySelector("#sideDownloadButton").title]);
+    for (const text of output) holds(text, "Confirm Quot", "the emptied Output does not say what to press");
+    assert(!output.join(" ").includes("No output rows yet"), "the emptied Output reads as one never made", output);
+    await picture(page, "emptied");
+    result.emptied = output;
+  },
+
+  async earlierPage() {
+    const page = await pageFromBeforeTheUpdate();
+    await run.buildToBasis(page);
+    const card = await pageText(page);
+    for (const finding of [TWO_SIZES, NO_UNIT]) holds(card, finding, "a page opened before the update does not show the finding");
+    await decideAll(page);
+    const refused = page.waitForResponse((response) => response.request().method() === "POST" && response.status() === 409, { timeout: 60000 });
+    await page.locator("#sideNextButton").click({ force: true });
+    const body = await (await refused).json();
+    same([body.reason_code, body.basis_undecided], ["quote_draft_stale", true], "the server gave another reason");
+    await page.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
+    const quoteId = await page.evaluate(() => state.quoteSessionId);
+    const saved = await (await page.request.get(run.server.baseUrl + "/api/quote-sessions/" + quoteId)).json();
+    assert(!saved.quote_session?.draft_state?.basisConfirmed, "the refused Confirm was saved");
+    result.earlierPage = { refused: body.reason_code };
+    await page.context().close();
+  },
+
+  async copyWithoutProfile(sourceId) {
+    const admin = await run.signedInPage({ address: "198.51.100.83" });
+    await admin.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+    await run.openDashboardQuote(admin, sourceId);
+    await duplicate(admin, sourceId);
+    holds(copyNotices.at(-1), "company profile is not in your list", "the admin is not told to choose a company profile");
+    result.copyNotice = copyNotices.at(-1);
+    await admin.context().close();
+  },
+};
+
+try {
+  await run.start(scenario, { storage: "sqlite" });
+  await run.seedDatabase();
+  // Staff's own company profile, which only they can use.
+  const staff = await run.signedInPage({ operator: true, address: "198.51.100.81" });
+  const layout = await fs.readFile(path.join(run.dirs.profiles, "synthetic-exhibition-fixture-template", "quotation-layout.xlsx"));
+  const own = await run.api(staff, "POST", "/api/settings/profiles", { operation: "create", id: "own-profile", label: "Own Profile", defaults: {},
+    pack: { quotation_layout: { filename: "quotation-layout.xlsx", data_url: "data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64," + layout.toString("base64") } } });
+  assert(own.status === 200, "staff could not save their own profile", own);
+  run.companyPreset = "company:" + own.body.profile.id;
+  await staff.reload();
+  const sourceId = await cases.asked(staff);
+  await cases.earlierPage();
+  await cases.copyWithoutProfile(sourceId);
+  await cases.emptied(staff);
+  run.finish(result);
+} catch (error) {
+  run.fail(error);
+} finally {
+  await run.close();
+}
