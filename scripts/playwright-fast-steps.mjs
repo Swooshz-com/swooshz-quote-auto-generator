@@ -179,7 +179,8 @@ async function callsDuring(page, name, action) {
   return page.evaluate(() => { window.counted.restore(); return [window.counted.calls, window.counted.values.size]; });
 }
 
-// Confirm at 500 rows works each title out a few times, not once per row and catalogue item.
+// Confirm at 500 rows works each title out a few times, not once per row and catalogue item; also after Settings showed the
+// whole price list, which is a copy of its own.
 async function confirm(checks) {
   const { flow, run } = checks;
   const { page } = checks;
@@ -198,6 +199,32 @@ async function confirm(checks) {
   if (calls && calls >= 5 * titles) checks.faults.push(`Confirm at 500 rows works out ${titles} titles ${calls} times`);
   checks.counts = { calls, titles };
 
+  // The price list Settings opens is not the one the quote uses.
+  const listInUse = () => page.evaluate(() => {
+    const list = currentPricingReference();
+    window.listInUse ??= list;
+    return [window.listInUse === list, Object.keys(list).sort().join(), (list.items || []).length];
+  });
+  const before = await listInUse();
+  await page.locator("#settingsButton").click();
+  await page.waitForFunction(() => state.openedPricingReference?.items.length && !pricingReferenceOperationBusy(), null, { timeout: 30000 });
+  checks.expect(await page.evaluate(() => state.pendingPricingReference.items.length > 0), true, "Settings did not open the price list");
+  checks.expect(await listInUse(), before, "Settings changed the price list the quotes use");
+  if (await page.locator("#pricingReferenceTableCloseButton").isVisible()) await page.locator("#pricingReferenceTableCloseButton").click();
+  await page.locator("#pricingReferenceCloseButton").click();
+  await run.openPanel(page, "basis");
+  await run.tag(page, "row-3", "Exclude");
+  await flow.idle();
+  const [again] = await callsDuring(page, "sectionTitleKey", () => flow.confirmPricing());
+  await run.openPanel(page, "basis");
+  await run.tag(page, "row-5", "Exclude");
+  await flow.idle();
+  await page.reload();
+  await flow.loaded();
+  await flow.idle();
+  const [without] = await callsDuring(page, "sectionTitleKey", () => flow.confirmPricing());
+  checks.counts = { ...checks.counts, again, without };
+  if (Math.abs(again - without) > without * 0.1) checks.faults.push(`Confirm after Settings works titles out ${again} times, ${without} times without Settings`);
 }
 
 // What must stay: a change of step alone is saved, and a page refreshed while its Excel is made finds its unsaved work.

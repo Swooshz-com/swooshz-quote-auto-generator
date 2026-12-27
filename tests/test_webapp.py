@@ -42722,7 +42722,7 @@ async function run() {
       state.pricingReferenceId = reference.id;
       state.pricingReferenceSource = reference.source;
       state.outputSortMode = 'pricing_reference';
-      return sortOutputRows(reference.items.slice().reverse().map(item => ({
+      return sortOutputRows(state.pendingPricingReference.items.slice().reverse().map(item => ({
         section: item.section, description: item.description, pricing_keyword: item.id,
       }))).map(row => row.description);
     });
@@ -42851,7 +42851,9 @@ async function run() {
     assert.deepEqual(await browserOrders(), orders);
     assert.equal(await page.evaluate(() => pricingReferenceHasPendingChanges()), false);
     const quoteRequest = await page.evaluate(() => stringifyPricingReferenceJson({ type: 'draft', payload: buildPayload() }));
-    assert.deepEqual(exact(quoteRequest).payload.pricing_reference.items.map(item => item.item_order), orders);
+    // The rows opened in Settings stay there: the quotes go on with their own list, and send no rows with it (#429).
+    assert.equal(exact(quoteRequest).payload.pricing_reference.id, 'synthetic-exact-ordering');
+    assert.equal(exact(quoteRequest).payload.pricing_reference.items, undefined);
     const unchanged = await page.evaluate(async (posted) => postJson('/api/settings/pricing-references', {
       ...posted,
       items: state.pendingPricingReference.items,

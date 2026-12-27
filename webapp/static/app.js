@@ -10053,10 +10053,9 @@ function pricingReferenceNamedRowsText(result = state.pendingPricingReference) {
   ].filter(Boolean).join(" ");
 }
 
-// Shows one saved version in the editor, and holds it as the version opened.
+// Shows one saved version in the editor, and holds it as the version opened. The list the quotes use stays as it is (#429):
+// it is read again after a save.
 function showPricingReferenceInEditor(reference, revision) {
-  const existingIndex = state.pricingReferences.findIndex((item) => pricingReferenceSelectValue(item) === pricingReferenceSelectValue(reference));
-  if (existingIndex >= 0) state.pricingReferences[existingIndex] = reference;
   state.editingPricingReferenceId = reference.id || "";
   state.pendingPricingReference = pricingReferencePreviewFromReference(reference);
   if (elements.pricingReferenceName) elements.pricingReferenceName.value = reference.label || reference.id || "";
