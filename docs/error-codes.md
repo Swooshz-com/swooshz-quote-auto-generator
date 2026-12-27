@@ -190,7 +190,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `... ... not deleted.` | 1 | Its code is added where it is shown |
 | `... because the quote list could not be read. ...` | 1 | Its code is added where it is shown |
 | `... cannot sit beside the item table or totals. Move it below another block.` | 1 | A field to correct, marked where it is |
-| `... could not be confirmed as deleted. ... no longer in the list.` | 1 | Its code is added where it is shown |
+| `... could not be confirmed as deleted. ... no longer in the list: ....` | 1 | Its code is added where it is shown |
 | `... file... skipped because the maximum is ....` | 1 | Its code is added where it is shown |
 | `... sits beside the block above it, so it cannot come first below the top section. Move it down.` | 1 | A field to correct, marked where it is |
 | `... this quote's pricing reference is no longer available. ... This clears the Quote Basis and Output, so analyse again after it.` | 1 | Its code is added where it is shown |
