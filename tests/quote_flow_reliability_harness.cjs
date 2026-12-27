@@ -342,7 +342,7 @@ function fixture(names) {
     // Where a blocked step speaks is covered by the rendered step-messages test.
     blockedStepMessage: { say: (reasonNow) => { calls.push({ blocked: reasonNow() }); }, refresh() {}, forget() {} },
     missingDetailFields: () => [],
-    QUOTE_COMMERCIAL_REVIEW_REASONS: new Set(), quoteSessionSaveFailureCode: () => "INTERNAL_ERROR",
+    QUOTE_COMMERCIAL_REVIEW_REASONS: new Set(), quoteSessionSaveFailureCode: () => "INTERNAL_ERROR", analysisToRunAgain: () => "", isPlainObject: (value) => !!value && typeof value === "object" && !Array.isArray(value),
     safeQuoteSessionErrorReference: (failure) => failure?.error_reference || "",
     STEP_BLOCKED_TITLE: textConstant("STEP_BLOCKED_TITLE"), AI_ANALYSIS_BLOCKED_TITLE: textConstant("AI_ANALYSIS_BLOCKED_TITLE"),
     COMMERCIAL_DETAILS_REASON: textConstant("COMMERCIAL_DETAILS_REASON"), VIEW_ONLY_FILE_REASON: textConstant("VIEW_ONLY_FILE_REASON"),
@@ -578,14 +578,17 @@ async function lifecycleCases() {
     assert.equal(settled, true);
     assert.deepEqual(calls, []);
   } else if (mode === "detail") {
-    const { context: c, state } = fixture(["loadQuoteSessionDetail"]);
+    const { context: c, state } = fixture(["loadQuoteSessionDetail", "dashboardQuoteFailure"]);
+    Object.assign(state, { activeAppView: "dashboard", dashboardActiveSessionId: "quote-test", quoteSessionLoadError: "" });
     c.safeQuoteSessionId = (id) => id;
     c.genericFailureMessage = () => "Failed. Reference: ERR-1234ABCD.";
     c.renderQuoteDashboard = () => {};
     for (const response of [{ ok: false, data: {} }, { ok: true, data: {} }, { ok: true, data: { quote_session: { session_id: "wrong" } } }]) {
+      state.quoteSessionRestoreError = "";
       c.getJson = async () => response;
       assert.equal(await c.loadQuoteSessionDetail("quote-test"), null);
-      assert(state.quoteSessionLoadError);
+      // One quote's failure is said for that quote: it never hides the list.
+      assert.deepEqual([state.quoteSessionRestoreError, state.quoteSessionLoadError], ["Failed. Reference: ERR-1234ABCD.", ""]);
     }
     c.getJson = async () => ({ ok: true, data: { quote_session: { session_id: "quote-test", draft_state: {} } } });
     assert.equal((await c.loadQuoteSessionDetail("quote-test")).session_id, "quote-test");
