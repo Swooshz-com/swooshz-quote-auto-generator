@@ -9184,7 +9184,8 @@ async function exportCurrentPreset(event) {
 // Whether a profile holds anything Quote Company can show: a file of blank parts only would empty the step.
 function companyProfileHasContent(details = {}) {
   const filled = (value) => [value].flat().some((part) => typeof part === "string" && part.trim());
-  const shows = (html) => typeof html === "string" && filled(html.replace(/<[^>]*>|&nbsp;/g, ""));
+  // Any character outside a tag that is not a space.
+  const shows = (html) => typeof html === "string" && /(?:^|>)(?:\s|&nbsp;)*(?!&nbsp;)[^<\s]/.test(html);
   return filled(details.company?.logo_data_url)
     || COMPANY_PROFILE_FIELDS.some(([id, part, key]) => filled(details[part]?.[key]) || shows(details.rich_text?.[id]));
 }
