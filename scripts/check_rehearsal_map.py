@@ -54,6 +54,9 @@ ENV_SOURCE_KINDS = (
     "not_used",
 )
 LITERAL_SOURCES = {"compose", "compose_synthetic"}
+# The owner names the AI key with each release's OK for paid AI, so the map holds these words and never a key's name.
+AI_KEY_ENV = "OPENROUTER_API_KEY"
+AI_KEY_WORDS = "the saved key the owner's OK for this release names"
 KEPT_KINDS = {"credential_store_entry", "r2_bucket"}
 SYNTHETIC_EMAIL_RE = re.compile(r"^[a-z0-9._-]+@example\.com$")
 
@@ -332,7 +335,10 @@ def check_env_sources(data: dict[str, Any], settings: dict[str, Any], app_env: d
                 errors.append(f"{name} has two sources: {source_of[name]} and {kind}")
             source_of[name] = kind
     for name, store_name in (sources.get("credential_store") or {}).items():
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{1,63}", str(store_name)):
+        if name == AI_KEY_ENV:
+            if store_name != AI_KEY_WORDS:
+                errors.append(f"credential store name for {name} must read {AI_KEY_WORDS!r}")
+        elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{1,63}", str(store_name)):
             errors.append(f"credential store name for {name} is not a plain store name")
         store_entries = set()
         for r in data.get("resources") or []:
