@@ -14,6 +14,7 @@ class FastStepsBrowserTest(BrowserParts, unittest.TestCase):
 
     test_an_excel_of_a_saved_quote_starts_at_once_and_its_last_save_runs_behind_it = part("excel")
     test_a_step_alone_is_saved_and_a_refresh_during_an_excel_keeps_unsaved_work = part("kept")
+    test_a_job_is_asked_for_often_at_first_and_less_often_later = part("asking")
 
 
 if __name__ == "__main__":

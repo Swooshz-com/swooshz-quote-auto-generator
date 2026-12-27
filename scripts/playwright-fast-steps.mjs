@@ -147,4 +147,19 @@ async function kept(checks) {
   checks.expect(saved.draft_state.outputRows.find((row) => row.description === FLOOR).effective_unit_price, 77.5, "a refresh during an Excel lost the price typed before it");
 }
 
-await new FinishedQuoteChecks("fast-steps").runPart({ excel, kept });
+// How long the page waits between two questions about a job: 15 seconds of short waits, then as before.
+async function asking(checks) {
+  const waits = await checks.page.evaluate(async () => {
+    const own = { readJob, delay, now: Date.now };
+    let now = 1_000_000, asked = 0;
+    const waits = [];
+    Date.now = () => now;
+    delay = async (ms) => { waits.push(ms); now += ms; };
+    readJob = async () => ({ ok: true, data: { status: (asked += 1) > 70 ? "completed" : "running" } });
+    try { await pollJob("job-synthetic1"); } finally { ({ readJob, delay } = own); Date.now = own.now; }
+    return waits;
+  });
+  checks.expect(waits, [...Array(60).fill(250), ...Array(10).fill(900)], "the page asks for a job at other times");
+}
+
+await new FinishedQuoteChecks("fast-steps").runPart({ excel, kept, asking });

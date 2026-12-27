@@ -23371,13 +23371,19 @@ async function readJob(jobId, { onStatus, startUnconfirmed = false } = {}) {
   }
 }
 
+// A job is asked for often at first, as most end within seconds, then less often.
+const JOB_ASKED_OFTEN_MS = 15000;
+const JOB_WAIT_AT_FIRST_MS = 250;
+const JOB_WAIT_MS = 900;
+
 async function pollJob(jobId, onStatus) {
+  const startedAt = Date.now();
   while (jobId) {
     const answer = await readJob(jobId, { onStatus });
     if (!answer.ok) return answer;
     if (typeof onStatus === "function") onStatus(answer.data);
     if (FINAL_JOB_STATUSES.has(answer.data.status)) return answer;
-    await delay(900);
+    await delay(Date.now() - startedAt < JOB_ASKED_OFTEN_MS ? JOB_WAIT_AT_FIRST_MS : JOB_WAIT_MS);
   }
   return { ok: false, data: { status: "failed", errors: genericFailureMessages() } };
 }
