@@ -150,7 +150,7 @@ export class AppPage extends QuoteFlow {
     const { page } = this;
     if (await page.locator("#pricingReferenceModal").isHidden()) await page.locator("#settingsButton").click();
     await page.locator("#pricingReferenceModal").waitFor({ state: "visible" });
-    await this.#settingsIdle();
+    await this.settingsIdle();
     if (tab === "templates") {
       await page.locator("#settingsTemplatesTab").click();
       await page.locator("#qtList .qt-row").first().waitFor();
@@ -165,10 +165,17 @@ export class AppPage extends QuoteFlow {
     await page.locator(sign).waitFor({ state: "visible" });
   }
 
-  #settingsIdle() { return this.page.waitForFunction(() => !pricingReferenceOperationBusy(), null, { timeout: 120000 }); }
+  settingsIdle() { return this.page.waitForFunction(() => !pricingReferenceOperationBusy(), null, { timeout: 120000 }); }
+
+  // The saved price lists as the server has them, by name.
+  async priceListNames() {
+    const response = await this.page.request.get(`${this.window.baseUrl}/api/settings/pricing-references`);
+    must(response.status() === 200, "the price lists cannot be read from the server", response.status());
+    return (await response.json()).pricing_references.map((list) => list.label);
+  }
 
   async closeSettings() {
-    await this.#settingsIdle();
+    await this.settingsIdle();
     await this.page.locator("#pricingReferenceCloseButton").click();
     await this.page.locator("#pricingReferenceModal").waitFor({ state: "hidden" });
   }
