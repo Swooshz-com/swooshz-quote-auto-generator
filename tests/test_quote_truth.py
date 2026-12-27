@@ -107,6 +107,11 @@ class UnitWordsStayWholeTest(unittest.TestCase):
             with self.subTest(how):
                 self.assertEqual([cells.get(words) for words in ("41 nos", "42 sqm", "43 lot")], [False, False, False])
 
+    def test_the_column_counts_for_what_it_prints_at(self):
+        # Standard's columns print in its own Calibri 13, wider than the bundled layout's: the word is 7 points there, under 6 here.
+        cells = {how: self.quantity_cells(path) for how, path in self.files_of([(41, "telecommunications")])}
+        self.assertEqual({how: column.get("telecommunications") for how, column in cells.items()}, {"bundled layout": None, "quote template": True})
+
     def test_a_word_too_long_to_be_read_in_smaller_type_is_cut_as_before(self):
         # 13 of the widest letters would print at 5 points; so would a unit of 25 ordinary ones.
         for unit in ("mmmmmmmmmmmmm", "interconnections-per-hall"):
