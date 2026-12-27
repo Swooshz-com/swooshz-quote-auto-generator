@@ -38,7 +38,10 @@ Inside such a placed copy the same holds: parts and collections switched off for
 of a switched-off collection stays out whole, and a shown part stays in when its parent is switched off or is not in
 the placed collection. Loose points, loose edges and lines without thickness are not drawn, so they are not measured.
 Nor is a thing hidden from the camera only (Ray Visibility, Camera), or what it places: a picture shows it at most in a
-mirror, through glass or by its shadow.
+mirror, through glass or by its shadow. The same holds for a thing set to Shadow Catcher, often a large ground, of which a
+picture shows only the shadow on it, and for the objects of a collection set to Indirect Only in the active view layer;
+a copy of such a collection placed elsewhere does show, so it counts. Only Cycles knows these two settings. In a file that
+renders with another engine such things are left out as well, and it is noted `parts_missing`, as its own render shows them.
 
 Some settings are in a file twice, once for working in it and once for rendering: whether a modifier is on, how fine
 Subdivision is, how many steps a Screw takes, how smooth a curve or metaball is, how many particles show. The sizes and
@@ -68,8 +71,9 @@ is a shape of which nothing is left when it renders, and one that only holds or 
 Not in the `.glb`: hair, point clouds, volumes and particle strands, which have no faces, and copies past what the app
 reads of a `.glb`: 20,000 nodes and 4 MiB of scene description (`MAX_NODES` and `MAX_DESCRIPTION`, the same as the app's
 own limits). Copies are cut from the end of the biggest crowd first, so grass over a floor goes before any part of a
-placed counter, and the scene's own objects are never cut. All of it still shows in the pictures and counts in the
-measurements, and the answer is noted `parts_missing`. What is not in the `.glb` anyway does not count towards the limit.
+placed counter, also when each blade stands on a copy that no camera sees, and the scene's own objects are never cut. All
+of it still shows in the pictures and counts in the measurements, and the answer is noted `parts_missing`. What is not in
+the `.glb` anyway does not count towards the limit.
 
 Three things can be another size in the pictures than while measuring, so a file with one has the same note: a material
 that really moves the surface (Displacement, not Bump Only) on something drawn; an object that stands on another's
