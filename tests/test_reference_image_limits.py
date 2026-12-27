@@ -959,16 +959,32 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                 # The name is staff's own text: it goes back to them and into no log.
                 self.assertIn("draft_failed", [call.args[0] for call in log.call_args_list])
                 self.assertNotIn(name.partition(".")[0], str(log.call_args_list))
-        # A picture that is only too large, and a PDF, keep their own messages.
+        # A picture that is only too large keeps its own message.
         over = {"images": [{"name": "wide.png", "data_url": data_url(compressible_png(8000, 5001), "image/png")}]}
         with self.assertRaises(server.OpenAIAnalysisError) as caught:
             server.validate_draft_references(over)
         self.assertEqual(server.failed_result_payload("ERR-WIDE", exception=caught.exception)["limit_message"],
                          server.REFERENCE_IMAGE_DIMENSION_MESSAGE)
-        pdf = {"images": [{"name": "plan.pdf", "data_url": "data:application/pdf;base64," + base64.b64encode(b"%PDF-1.4\n%%EOF").decode()}]}
-        with self.assertRaises(server.OpenAIAnalysisError) as caught:
-            server.validate_draft_references(pdf)
-        self.assertNotIn("limit_message", server.failed_result_payload("ERR-PDF", exception=caught.exception))
+
+    def test_a_pdf_that_cannot_be_read_is_named_before_the_ai_is_asked(self):
+        # A PDF with a password: its contents are locked with a key made from words nobody gave (standard handler, revision 2).
+        objects = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>", b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>",
+                   b"<</Filter/Standard/V 1/R 2/P -4/O<" + b"11" * 32 + b">/U<" + b"22" * 32 + b">>>"]
+        locked, places = b"%PDF-1.4\n", []
+        for number, body in enumerate(objects, 1):
+            places.append(len(locked))
+            locked += b"%d 0 obj%s\nendobj\n" % (number, body)
+        table = len(locked)
+        locked += b"xref\n0 5\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % place for place in places)
+        locked += b"trailer<</Size 5/Root 1 0 R/Encrypt 4 0 R/ID[<" + b"00" * 16 + b"><" + b"00" * 16 + b">]>>\nstartxref\n%d\n%%%%EOF" % table
+        expected = ("We could not read plan.pdf. It is damaged or needs a password. "
+                    "Save it again as a PDF without a password, or as pictures, and upload it again.")
+        for how, content in (("damaged", b"%PDF-1.4\n%%EOF"), ("cut short", b"%PDF-1.4\n1 0 obj<<>>endobj"), ("locked", locked)):
+            pdf = {"images": [{"name": "plan.pdf", "data_url": "data:application/pdf;base64," + base64.b64encode(content).decode()}]}
+            with self.subTest(how=how), self.assertRaises(server.OpenAIAnalysisError) as caught:
+                server.validate_draft_references(pdf)
+            answer = server.failed_result_payload("ERR-PDF", exception=caught.exception)
+            self.assertEqual((answer["limit_message"], answer["error_code"]), (expected, "FILE_UNREADABLE"))
 
     def test_a_large_lossless_jpeg_never_reaches_the_decoder(self):
         # The decoder cannot shrink one safely, so it must never be asked to.
@@ -988,27 +1004,33 @@ class ReferenceImageLimitsTest(unittest.TestCase):
             with Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(lossless_jpeg(2400, 1800))))) as copy:
                 self.assertEqual(copy.size, (1600, 1200))
 
-    def test_a_large_request_with_an_unreadable_picture_says_so(self):
-        # Over the standard request size the pictures are checked as the request is read: it said "too large" before.
-        url = data_url(arithmetic_jpeg(640, 480, 2))
-        expected = "We could not read booth.jpg. Save it in another format, such as PNG, and upload it again."
-        record = {"name": "booth.jpg", "data_url": url, "session_file_key": "r", "file_role": "reference"}
-        with mock.patch.object(server, "MAX_REQUEST_BYTES", 1024):
-            for path, payload in (("/api/draft", {"images": [record], "notes": "n" * 1024}),
-                                  ("/api/quote-sessions", {"draft_files": [record], "notes": "n" * 1024})):
-                with self.subTest(path=path), self.assertRaises(server.RequestBodyError) as caught:
-                    self.read_json(path, payload)
-                refusal = caught.exception
-                self.assertEqual((refusal.status, refusal.limit_message, refusal.error_code), (413, expected, "FILE_UNREADABLE"))
-            # A quote that already holds such a picture still saves.
-            held = {hashlib.sha256(decode_data_url(url)).hexdigest()}
-            save = {"draft_files": [record], "notes": "n" * 800}
-            self.assertGreater(len(json.dumps(save)), 1024)
-            self.assertEqual(self.read_json("/api/quote-sessions", save, held), save)
+    def test_a_large_request_with_an_unreadable_file_says_so(self):
+        # Over the standard request size the files are checked as the request is read: it said "too large" before.
+        files = {
+            "booth.jpg": (data_url(arithmetic_jpeg(640, 480, 2)), "Save it in another format, such as PNG, and upload it again."),
+            "plan.pdf": ("data:application/pdf;base64," + base64.b64encode(b"%PDF-1.4\n" + b"%" * 900 + b"\n%%EOF").decode(),
+                         "It is damaged or needs a password. Save it again as a PDF without a password, or as pictures, and upload it again."),
+        }
+        for name, (url, advice) in files.items():
+            record = {"name": name, "data_url": url, "session_file_key": "r", "file_role": "reference"}
+            with mock.patch.object(server, "MAX_REQUEST_BYTES", 1024):
+                for path, payload in (("/api/draft", {"images": [record], "notes": "n" * 1024}),
+                                      ("/api/quote-sessions", {"draft_files": [record], "notes": "n" * 1024})):
+                    with self.subTest(path=path, name=name), self.assertRaises(server.RequestBodyError) as caught:
+                        self.read_json(path, payload)
+                    refusal = caught.exception
+                    self.assertEqual((refusal.status, refusal.limit_message, refusal.error_code),
+                                     (413, f"We could not read {name}. {advice}", "FILE_UNREADABLE"))
+                # A quote that already holds such a file still saves.
+                with self.subTest(held=name):
+                    held = {hashlib.sha256(decode_data_url(url)).hexdigest()}
+                    save = {"draft_files": [record], "notes": "n" * 800}
+                    self.assertGreater(len(json.dumps(save)), 1024)
+                    self.assertEqual(self.read_json("/api/quote-sessions", save, held), save)
 
     def test_the_name_in_the_message_is_plain_text_that_cannot_turn_the_sentence_around(self):
         def said(name):
-            message = server.unreadable_picture_message(
+            message = server.unreadable_file_message(
                 {"name": name, "data_url": "data:image/jpeg;base64,AAAA"},
                 {"request_validation_stage": "reference_media", "request_validation_reason": "media_decode_failed"})
             before, after = "We could not read ", ". Save it in another format, such as PNG, and upload it again."

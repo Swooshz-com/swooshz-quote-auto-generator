@@ -838,6 +838,7 @@ SUPPORTED_TEXT_AI_PROVIDERS = {AI_PROVIDER_OPENROUTER, "openai", AI_PROVIDER_DEE
 QUOTE_ARTIFACT_STORAGE_UNAVAILABLE_MESSAGE = "Quote artifact storage is not available in this environment."
 QUOTE_SESSION_STORAGE_UNAVAILABLE_MESSAGE = "Quote session storage is not available in this environment."
 QUOTE_SESSION_RETIRED_MESSAGE = "This quote session is no longer available. Please start a new quote. Contact support if this keeps happening."
+TOO_MANY_REQUESTS_MESSAGE = "Too many requests in a short time. Wait a minute, then try again."
 # A saved Excel or PDF that cannot be given, said in plain words where the browser shows the answer itself (a View PDF
 # tab). The staff page says the same in its popup (app.js downloadSavedFile).
 SAVED_FILE_GONE_MESSAGE = "This file is no longer available: a newer file replaced it, its pricing reference changed, or the quote was deleted. Open the quote again to get a current file."
@@ -974,7 +975,7 @@ def reference_media_request_fits_budget(
     """Allow only admitted reference PDF and image bytes to extend the standard JSON limit.
 
     Images get the cheap header check here; their single full decode happens
-    when the draft validates them. A file over a known limit, or a picture that
+    when the draft validates them. A file over a known limit, or a picture or PDF that
     cannot be read, raises RequestBodyError with its message, unless a quote save's
     held_files (checksums) say the quote already holds it.
     """
@@ -1007,7 +1008,7 @@ def reference_media_request_fits_budget(
         try:
             validate_draft_media(url, header_only=prefix != "data:application/pdf;base64,", pdf_wait=pdf_wait)
         except OpenAIAnalysisError as exc:
-            unreadable = unreadable_picture_message(entry, exc.diagnostics)
+            unreadable = unreadable_file_message(entry, exc.diagnostics)
             message = unreadable or draft_failure_message(exc.diagnostics)
             if not message:
                 return False
@@ -23864,8 +23865,8 @@ class OpenAIAnalysisError(RuntimeError):
         self.diagnostics = diagnostics or {}
 
 
-class UnreadablePictureError(OpenAIAnalysisError):
-    """An uploaded picture the server cannot read. Its message names the file, so it goes to staff and never to a log."""
+class UnreadableFileError(OpenAIAnalysisError):
+    """An uploaded picture or PDF the server cannot read. Its message names the file, so it goes to staff and never to a log."""
 
     def __init__(self, staff_message: str, diagnostics: dict[str, Any]) -> None:
         super().__init__("An uploaded picture could not be read.", diagnostics)
@@ -28095,6 +28096,13 @@ class GenerationSuperseded(PricingSelectionConflict):
         super().__init__([], {})
 
 
+class GenerationQuoteGone(PricingSelectionConflict):
+    """The quote was deleted while this run was making its file."""
+
+    def __init__(self) -> None:
+        super().__init__([], {})
+
+
 @dataclass(frozen=True)
 class AdmittedGeneration(QuoteDraftPrecondition):
     """A generation admitted on one draft version of a saved quote (#209 row 6).
@@ -28111,6 +28119,8 @@ class AdmittedGeneration(QuoteDraftPrecondition):
     admissions: Any = None
 
     def require_current(self, metadata: dict[str, Any]) -> None:
+        if not metadata:
+            raise GenerationQuoteGone()
         try:
             super().require_current(metadata)
         except PricingSelectionConflict:
@@ -28201,7 +28211,10 @@ class DatabaseGenerationAdmissions:
         else:
             self._lock(connection, admitted.session_id)
             row = active(connection)
-        if row is None or row["active_run_id"] != admitted.run_id or row["draft_version"] != admitted.draft_version:
+        if row is None:
+            # A quote's admission goes with the quote.
+            raise GenerationQuoteGone()
+        if row["active_run_id"] != admitted.run_id or row["draft_version"] != admitted.draft_version:
             raise GenerationSuperseded()
 
 
@@ -30946,9 +30959,9 @@ def validate_draft_references(payload: dict[str, Any]) -> list[dict[str, Any]]:
                     raise DraftBatchError(diagnostics["batch_failure_reason"], source=source,
                                           diagnostics=diagnostics) from None
                 raise OpenAIAnalysisError(str(exc), diagnostics=diagnostics) from None
-            unreadable = unreadable_picture_message(entry, exc.diagnostics)
+            unreadable = unreadable_file_message(entry, exc.diagnostics)
             if unreadable:
-                raise UnreadablePictureError(unreadable, exc.diagnostics) from None
+                raise UnreadableFileError(unreadable, exc.diagnostics) from None
             raise
         encoded = entry["data_url"].partition(",")[2]
         total_bytes += len(encoded) // 4 * 3 - (2 if encoded.endswith("==") else int(encoded.endswith("=")))
@@ -31081,20 +31094,23 @@ REFERENCE_IMAGE_DIMENSION_MESSAGE = (
 )
 
 
-def unreadable_picture_message(entry: dict[str, Any], diagnostics: dict[str, Any]) -> str:
-    """What staff read when the server cannot read this uploaded picture; empty for a PDF or any other reason.
+def unreadable_file_message(entry: dict[str, Any], diagnostics: dict[str, Any]) -> str:
+    """What staff read when the server cannot read this uploaded picture or PDF; empty for any other file or reason.
 
-    It names the picture, so it goes only into the answer to the person who uploaded it.
+    It names the file, so it goes only into the answer to the person who uploaded it.
     """
     mime_type = reference_file_mime_type(entry)
     if (diagnostics.get("request_validation_stage") != "reference_media"
             or diagnostics.get("request_validation_reason") not in {"media_decode_failed", "invalid_media_format"}
-            or not mime_type.startswith("image/")):
+            or not (mime_type.startswith("image/") or mime_type == "application/pdf")):
         return ""
-    other = "JPG" if mime_type == "image/png" else "PNG"
     # Direction marks and other unseen characters can turn the rest of the sentence around or hide part of the name.
     name = "".join(character for character in clean_text(entry.get("name"))
                    if unicodedata.category(character) not in {"Cc", "Cf", "Cs"})
+    if mime_type == "application/pdf":
+        return (f"We could not read {safe_display_filename(name, 'one of the PDFs')}. It is damaged or needs a password. "
+                "Save it again as a PDF without a password, or as pictures, and upload it again.")
+    other = "JPG" if mime_type == "image/png" else "PNG"
     return (f"We could not read {safe_display_filename(name, 'one of the pictures')}. "
             f"Save it in another format, such as {other}, and upload it again.")
 
@@ -36612,7 +36628,7 @@ def generic_referenced_errors(error_reference: str = "") -> list[str]:
 
 def failed_result_payload(error_reference: str, *, exception: BaseException | None = None) -> dict[str, Any]:
     diagnostics = safe_ai_output_diagnostics(getattr(exception, "diagnostics", {}))
-    unreadable = exception.staff_message if isinstance(exception, UnreadablePictureError) else ""
+    unreadable = exception.staff_message if isinstance(exception, UnreadableFileError) else ""
     message = unreadable or draft_failure_message(diagnostics)
     payload = {
         "status": "failed",
@@ -38265,11 +38281,11 @@ def finish_generation_forensics(
             run_id, generation_superseded(enriched.get("job_id", "")), auth_session,
             error_category="superseded_generation", validated_session_id=validated_session,
         )
-    except PricingSelectionConflict:
+    except PricingSelectionConflict as conflict:
         if not atomic_publication:
             raise
         return finish_generation_forensics(
-            run_id, generation_draft_conflict(enriched.get("job_id", "")), auth_session,
+            run_id, generation_draft_conflict(enriched.get("job_id", ""), conflict), auth_session,
             error_category="quote_draft_stale", validated_session_id=validated_session,
         )
     except Exception as exc:
@@ -39073,7 +39089,7 @@ def get_job(job_id: str, auth_session: dict[str, Any] | None = None) -> dict[str
     return projected_public_job(snapshot, auth_session) if snapshot else None
 
 
-GENERATION_CONFLICT_REASON_CODES = frozenset({"quote_draft_stale", "superseded_generation"})
+GENERATION_CONFLICT_REASON_CODES = frozenset({"quote_draft_stale", "superseded_generation", "quote_gone"})
 
 
 def generation_result_http_status(result: dict[str, Any]) -> int:
@@ -39093,6 +39109,11 @@ def generation_superseded(job_id: str) -> dict[str, Any]:
 def generation_draft_conflict(job_id: str, conflict: PricingSelectionConflict | None = None) -> dict[str, Any]:
     if isinstance(conflict, BasisLinesUndecided):
         return {**basis_lines_undecided_answer(), "job_id": job_id, "status": "failed"}
+    if isinstance(conflict, GenerationQuoteGone):
+        return {
+            "job_id": job_id, "status": "failed", "reason_code": "quote_gone", "error_code": "NOT_FOUND",
+            "errors": ["This quote was deleted while its file was being made, so no file was saved."],
+        }
     return {
         "job_id": job_id, "status": "failed", "reason_code": "quote_draft_stale",
         "errors": [PRICING_SELECTION_STALE_MESSAGE],
@@ -42007,7 +42028,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
 
     def handle_whats_new(self) -> None:
         """Staff release notes, newest first; reached only after the sign-in guard, opens no database."""
-        if self.block_client_rate_limit("/api/whats-new", "Too many local runner requests. Wait a moment and retry."):
+        if self.block_client_rate_limit("/api/whats-new", TOO_MANY_REQUESTS_MESSAGE):
             return
         try:
             payload = self.server.whats_new.public_payload()
@@ -42617,7 +42638,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     "status": 429,
                 },
             )
-            self.send_json({"status": "blocked", "errors": ["Too many local runner requests. Wait a moment and retry."]}, status=429)
+            self.send_json({"status": "blocked", "errors": [TOO_MANY_REQUESTS_MESSAGE]}, status=429)
             return True
         return False
 

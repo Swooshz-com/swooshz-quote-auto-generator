@@ -24349,6 +24349,10 @@ function generationFailureMessages(data, submittedVersion, blocked = false) {
     return quoteSaveConflict.reportRun({ message, title: "Excel stopped" }) ? [] : [message];
   }
   if (data?.basis_undecided === true) return [withErrorCode(UNRESOLVED_BASIS_LINES_MESSAGE, "NEEDS_INPUT")];
+  if (data?.reason_code === "quote_gone") {
+    if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen("NOT_FOUND");
+    return quoteSaveConflict.report() ? [] : [withErrorCode(QUOTE_GONE_MESSAGE, "NOT_FOUND")];
+  }
   if (data?.reason_code === "quote_draft_stale") {
     if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen();
     // Said in the "Quote not saved" dialog when this page holds the work (#209).
