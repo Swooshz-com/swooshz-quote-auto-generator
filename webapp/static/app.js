@@ -14240,8 +14240,7 @@ function snapshotOutputRows(rows = state.outputRows) {
   return rows.map((row) => normalizeOutputRow({ ...row }));
 }
 
-// The ids the quote's rows name their Quote Basis line by: of the lines that are X'd, and of the others.
-function basisLineIdsByUse() {
+function retainExcludedBasisPricingRows(rows, { confirmed = false } = {}) {
   const excluded = new Set();
   const active = new Set();
   for (const section of state.quoteBasisSections || []) {
@@ -14251,11 +14250,6 @@ function basisLineIdsByUse() {
       if (line.source_line_item_id) ids.add(line.source_line_item_id);
     }
   }
-  return { excluded, active };
-}
-
-function retainExcludedBasisPricingRows(rows, { confirmed = false } = {}) {
-  const { excluded, active } = basisLineIdsByUse();
   const currentRows = currentReinclusionRows(state.lineItems || []);
   const pendingReincludes = new Map(currentRows.filter((row) => row.reincluded_catalog_selection)
     .map((row) => [row.source_basis_line_id, row.reincluded_catalog_selection]));
@@ -20770,10 +20764,12 @@ const CURRENCY_KEPT_SOURCE = "currency_kept";
 
 // The rows whose price staff typed in the quote's own currency, one for each line. An X'd line is not in the quote.
 function rowsTypedInQuoteCurrency() {
-  const { excluded, active } = basisLineIdsByUse(), currency = collectQuoteCurrency();
+  const currency = collectQuoteCurrency();
+  const excluded = new Set((state.quoteBasisSections || []).flatMap((section) => section.lines || []).filter((line) => normalizeBasisTag(line.tag) === "Exclude")
+    .flatMap((line) => [line.id, line.source_line_item_id].filter(Boolean)));
   return [...new Map([...state.lineItems, ...state.outputRows].filter((row) => {
     const authority = outputPriceAuthority(row), id = HeldOutput.idOf(row);
-    return authority?.variant === "manual" && authority.price_currency === currency && (!excluded.has(id) || active.has(id));
+    return authority?.variant === "manual" && authority.price_currency === currency && !excluded.has(id);
   }).map((row) => [HeldOutput.idOf(row) || row.description, row])).values()];
 }
 
