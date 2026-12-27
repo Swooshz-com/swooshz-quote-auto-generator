@@ -300,11 +300,20 @@ class QuoteTemplateEditorModelTest(unittest.TestCase):
 
     def test_a_heading_the_print_cuts_is_named(self):
         """The editor said "Ready to save" and nothing else."""
-        # Bold Calibri 13: Quantity's column has 61.5 points for text. Widths read from the font files, not from the code.
+        # Bold Calibri 13. Excel's print holds about 67 points centred in Quantity's column, and about 37 on the left of
+        # Pos.'s. Widths read from the font files, not from the code.
         for labels, cut in (
             ({"position": "Position number in this quote", "quantity": "Quantity of the items ordered!"}, ["position", "quantity"]),
-            ({"quantity": "COMMENTS"}, ["quantity"]),  # 65.9 points: capitals are wider than small letters
-            ({"quantity": "Comments"}, []),  # 58.2 points
+            ({"quantity": "Quantity (sqm)"}, ["quantity"]),  # 81.4 points
+            ({"quantity": "UNITS & QTY"}, ["quantity"]),  # 70.2 points: capitals are wider than small letters
+            ({"quantity": "Units & Qty"}, []),
+            ({"position": "Pos. no."}, ["position"]),  # 42.9 points
+            ({"position": "Position"}, ["position"]),  # 44.0 points
+            # Printed whole by Excel.
+            ({"quantity": "COMMENTS"}, []),  # 65.9 points
+            ({"quantity": "No. of items"}, []),  # 66.0 points
+            ({"quantity": "UNIT & QTY"}, []),  # 64.1 points
+            ({"position": "ITEMS"}, []),  # 33.8 points
             ({"quantity": "AMOUNT"}, []),  # 51.5 points
             ({}, []),
             ({"quantity": ""}, []),

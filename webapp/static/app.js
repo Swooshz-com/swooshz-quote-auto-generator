@@ -27128,6 +27128,9 @@ const QT_RULES = Object.freeze({
   quantityDigits: 3, // MIN_QUANTITY_DIGITS
   quantityDigitEm: 0.55, // QUANTITY_DIGIT_EM
   cellPaddingPt: 6, // CELL_TEXT_PADDING_POINTS
+  // The part of the letter size that a print leaves free in a heading's column, measured in Excel's prints at five fonts
+  // and sizes.
+  headingInsetEm: Object.freeze({ left: 0.36, center: 0.243, right: 0.36 }),
   gridMin: 4, // MIN_GRID_COLUMNS
   gridMax: 12, // MAX_GRID_COLUMNS
   widthMin: 4,
@@ -27501,14 +27504,16 @@ class QuoteTemplateDraft {
     if (!table) return [];
     const { theme, grid } = this.t;
     const headings = table.columns.filter((column) => column.label);
-    const room = (first, last) => (first > last ? 0 : qtVisibleWidth(this.t, first, last - first + 1) * qtUnitPoints(theme));
+    // The digit's exact width, not qtUnitPoints: that is the narrowest any display gives, and names headings that fit.
+    const unit = QT_RULES.digitEm[theme.font] * theme.size_pt;
+    const room = (first, last) => (first > last ? 0 : qtVisibleWidth(this.t, first, last - first + 1) * unit);
     return headings.filter((column) => {
       const others = headings.map((other) => other.col);
       const left = room(Math.max(0, ...others.filter((col) => col < column.col)) + 1, column.col - 1);
       const right = room(column.col + 1, Math.min(grid.columns.length + 1, ...others.filter((col) => col > column.col)) - 1);
       const beside = { left: right, right: left }[column.align] ?? 2 * Math.min(left, right);
       const width = qtBoldTextEm(column.label, table.style?.font || theme.font) * (table.style?.size_pt || theme.size_pt);
-      return width > room(column.col, column.col) + beside - QT_RULES.cellPaddingPt;
+      return width > room(column.col, column.col) + beside - QT_RULES.headingInsetEm[column.align] * theme.size_pt;
     });
   }
 
