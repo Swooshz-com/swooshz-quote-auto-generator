@@ -5,8 +5,9 @@ drop them (#569). The server therefore reads the decisions a draft would save an
 while one is undecided, whatever the page says about itself.
 
 A line is undecided when it is tagged Confirm, or when it is tagged Custom and its typed price was never
-accepted. The booth facts are no quote line. The page keeps its own copy of this rule
-(`unresolvedConfirmLines` in `webapp/static/app.js`), because it answers on every click;
+accepted. So is a line the AI gave two sizes, or a number without a unit, while it still has the size it
+came in with: a tick does not say which size is right (#446). The booth facts are no quote line. The page keeps its own copy of this rule
+(`unresolvedConfirmLines` and `basisQuantityIsAsked` in `webapp/static/app.js`), because it answers on every click;
 `tests/test_basis_confirmation.py` runs the same quotes through both. How a saved line is read belongs to
 the server and is passed in.
 
@@ -31,6 +32,8 @@ class BasisConfirmationRules:
     split_text: Callable[[Any], list[str]]
     tag: Callable[[Any], str]
     is_booth_fact: Callable[[dict[str, Any]], bool]
+    # Whether staff still have to type the size of a line the AI left open.
+    size_is_asked: Callable[[dict[str, Any]], bool]
     # The text boxes a quote without sections keeps its basis in.
     text_keys: tuple[str, ...]
 
@@ -64,7 +67,8 @@ class BasisConfirmation:
         if self._rules.is_booth_fact(line):
             return False
         tag = self._rules.tag(line.get("tag"))
-        return tag == "Confirm" or (tag == "Custom" and not line.get("custom_confirmed"))
+        return (tag == "Confirm" or (tag == "Custom" and not line.get("custom_confirmed"))
+                or (tag != "Exclude" and self._rules.size_is_asked(line)))
 
     def refuses_save(self, draft: Any, saved: Any, copy_source: Callable[[], Any]) -> bool:
         """True when saving `draft` over `saved` would accept a Confirm with an undecided line.

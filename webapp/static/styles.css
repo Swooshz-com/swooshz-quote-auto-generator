@@ -5793,6 +5793,20 @@ select:focus {
   text-align: right;
 }
 
+/* A line that asks for its quantity: room for the number with its unit (owner, INT-SQAG-202612270018). */
+.basis-quantity-input-asked {
+  width: 9.5em;
+  margin-right: 0;
+}
+
+.basis-line-meta:has(.basis-quantity-input-asked) {
+  grid-template-columns: var(--basis-status-pill-width) var(--basis-confidence-pill-width) auto;
+}
+
+.basis-line-meta .basis-quantity-text:has(.basis-quantity-input-asked) {
+  width: auto;
+}
+
 .basis-line-meta {
   display: grid;
   grid-template-columns: var(--basis-status-pill-width) var(--basis-confidence-pill-width) var(--basis-quantity-pill-width);

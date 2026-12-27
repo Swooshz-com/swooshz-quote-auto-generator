@@ -63,6 +63,20 @@ LINE_CASES = {
     "a ticked line of words only": ("Include: synthetic lamp", 0),
     "no words": (line("a", "Confirm", "  "), 0),
 }
+# A line whose size the AI left open: whether staff still have to type it.
+ASKED = {"quantity": 5, "unit": "nos", "asked": True}
+SIZE_CASES = {
+    "asked": (line("a", "Include", "Synthetic stool", quantity="5", unit="nos", quantity_estimate=ASKED), True),
+    "asked, a price typed": (line("a", "Custom", "Synthetic stool", quantity=5, unit="nos", custom_confirmed=True, quantity_estimate=ASKED), True),
+    "asked, in the unit's other name": (line("a", "Include", "Synthetic stool", quantity=5, unit="pcs", quantity_estimate=ASKED), True),
+    "asked in another script": (line("a", "Include", "Synthetic stool", quantity=5, unit="\u5f20", quantity_estimate={**ASKED, "unit": "\u5f20"}), True),
+    "left out": (line("a", "Exclude", "Synthetic stool", quantity=5, unit="nos", quantity_estimate=ASKED), False),
+    "another number typed": (line("a", "Include", "Synthetic stool", quantity=6, unit="nos", quantity_estimate=ASKED), False),
+    "another unit typed": (line("a", "Include", "Synthetic stool", quantity=5, unit="sets", quantity_estimate=ASKED), False),
+    "typed, the mark gone": (line("a", "Include", "Synthetic stool", quantity=5, unit="nos"), False),
+    "a predicted size": (line("a", "Include", "Synthetic stool", quantity=5, unit="nos", quantity_estimate={"quantity": 5, "unit": "nos"}), False),
+    "a mark that is not true": (line("a", "Include", "Synthetic stool", quantity=5, unit="nos", quantity_estimate={**ASKED, "asked": "yes"}), False),
+}
 QUOTE_CASES = {
     "no basis": ({"quoteBasis": {}, "quoteBasisSections": []}, 0),
     "a section without lines": ({"quoteBasisSections": [{"id": "a", "title": "A", "lines": []}]}, 0),
@@ -90,6 +104,19 @@ class OneMeaningOfUndecidedTest(unittest.TestCase):
                 self.assertTrue(seen["readable"])
                 self.assertEqual(sum(entry["undecided"] for entry in seen["lines"]), expected, "the page")
                 self.assertEqual(sum(map(rule.line_is_undecided, rule.lines(quote))), expected, "the server")
+
+    def test_the_page_and_the_server_ask_for_the_same_sizes(self):
+        node = existing.require_node(self)
+        completed = subprocess.run(
+            [node, "tests/quote_truth_harness.cjs", "askedLines"], cwd=str(existing.ROOT), text=True, encoding="utf-8",
+            input=json.dumps([value for value, _expected in SIZE_CASES.values()]), capture_output=True, check=False, timeout=60)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        rule = webapp.BASIS_CONFIRMATION
+        for (name, (value, expected)), page in zip(SIZE_CASES.items(), json.loads(completed.stdout), strict=True):
+            with self.subTest(case=name):
+                self.assertIs(page, expected, "the page")
+                [read] = rule.lines({"quoteBasisSections": sections(value)})
+                self.assertIs(rule.line_is_undecided(read), expected, "the server")
 
 
 def on_each_storage(check):
@@ -169,6 +196,8 @@ class ConfirmRoutesTest(unittest.TestCase):
             # The tag says Custom and the page sends a typed price for it, but nobody accepted the line.
             "a typed price nobody accepted": self.undecided(door={"custom_confirmed": False}),
             "a tag the server does not know": self.undecided(lamp="Approved"),
+            # Ticked, but the AI gave two sizes and nobody typed the right one (#446).
+            "a size staff have not typed": self.undecided(lamp={"quantity_estimate": {"quantity": 8, "unit": "nos", "asked": True}}),
             # A Confirm that brings no Quote Basis is judged by the saved one.
             "no basis sent": [],
         }

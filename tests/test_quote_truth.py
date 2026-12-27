@@ -36,6 +36,12 @@ class PageSaysWhatHoldsTest(unittest.TestCase):
     def test_an_output_emptied_by_a_quote_basis_change_says_so(self):
         self.run_case("emptied")
 
+    def test_a_line_with_two_sizes_holds_confirm_until_staff_type_one(self):
+        self.run_case("asked")
+
+    def test_the_answer_takes_every_unit_and_never_a_number_alone(self):
+        self.run_case("answer")
+
     def test_the_note_about_lines_that_read_alike_reads_every_script(self):
         self.run_case("duplicates")
 

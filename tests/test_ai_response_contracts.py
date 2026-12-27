@@ -446,11 +446,10 @@ class StrictSynthesisTest(unittest.TestCase):
         invalid = canonical_draft(); invalid['quote_basis_sections'][0]['lines'][0]['confidence_pct'] = 101
         extra = canonical_draft(); extra['project']['untrusted'] = CANARY
         mixed = copy.deepcopy(missing); mixed['line_items'][0]['quantity'] = True
-        conflict = copy.deepcopy(missing); conflict['line_items'][0]['quantity'] += 1
         collision = copy.deepcopy(missing); collision['quote_basis_sections'][0]['lines'][1]['id'] = 'floor'
         foreign = copy.deepcopy(missing); foreign['line_items'][0]['source_basis_line_id'] = 'foreign'
         for name, output in (('missing-single', missing), ('invalid', invalid), ('extra', extra),
-                             ('mixed', mixed), ('conflict', conflict), ('collision', collision), ('foreign', foreign),
+                             ('mixed', mixed), ('collision', collision), ('foreign', foreign),
                              ('json', 'prefix '+json.dumps(canonical_draft())), ('refusal', 'refusal')):
             self.logs.clear(); transport = SynthesisTransport([output])
             with self.subTest(state=name), mock.patch.object(server, 'normalize_ai_draft') as normalize, \
@@ -464,6 +463,9 @@ class StrictSynthesisTest(unittest.TestCase):
         for change in (lambda value: value['quote_basis_sections'][0].pop('lines'),
                        lambda value: value['quote_basis_sections'][0]['lines'][0].pop('text'),
                        lambda value: value['line_items'][0].pop('description'),
+                       # Two sizes for the line beside it ask staff (#446), so they no longer stop the repair.
+                       lambda value: (value['quote_basis_sections'][0]['lines'][0].pop('confidence_pct'),
+                                      value['line_items'][0].update(quantity=value['line_items'][0]['quantity'] + 1)),
                        lambda value: value.update(analysis_findings=[{'id': None, 'confidence_pct': None}])):
             self.logs.clear(); value = canonical_draft(); change(value)
             transport = SynthesisTransport([value, canonical_draft()])

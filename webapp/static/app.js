@@ -10297,7 +10297,7 @@ function normalizedQuantityEstimate(value) {
   const quantity = Number(value.quantity);
   const unit = String(value.unit ?? "").trim();
   if (!(Number.isFinite(quantity) && quantity > 0 && quantity <= 100000) || !unit) return null;
-  return { quantity, unit: unit.slice(0, 40) };
+  return { quantity, unit: unit.slice(0, 40), ...(value.asked === true ? { asked: true } : {}) };
 }
 
 function basisQuantityIsEstimate(line = {}) {
@@ -10306,6 +10306,13 @@ function basisQuantityIsEstimate(line = {}) {
   return Boolean(estimate) && basisQuantityText(line.quantity) !== "" && Number.isFinite(quantity)
     && Math.abs(quantity - estimate.quantity) < 0.0005
     && normalizeUnit(line.unit || "") === normalizeUnit(estimate.unit);
+}
+
+// A line the AI gave two sizes for, or a number without a unit (server.py `ask_staff_about_two_sizes`): it shows one as Est.,
+// and staff type the right one before Confirm. The server refuses the Confirm too (`basis_line_size_is_asked`).
+function basisQuantityIsAsked(line = {}) {
+  return line.quantity_estimate?.asked === true && normalizeBasisTag(line.tag) !== "Exclude"
+    && !basisLineIsInformationalDimension(line) && basisQuantityIsEstimate(line);
 }
 
 function normalizeBasisLines(line = "") {
@@ -15299,30 +15306,41 @@ function hasOpenClarificationQuestion() {
   return (state.blockingClarificationQuestions || []).some((question) => question.status !== "answered" && !String(question.answer || "").trim());
 }
 
+function askedQuantityReason(sections = state.quoteBasisSections) {
+  const line = basisSections(sections).flatMap((section) => section.lines || []).find(basisQuantityIsAsked);
+  return line ? `The size of "${line.text}" is not clear from the files. Click its quantity and type the right one with its unit.` : "";
+}
+
 function basisConfirmBlockReason(sections = state.quoteBasisSections) {
   if (quoteCommercialReviewRequired()) return quoteCommercialReviewText();
   if (quoteOutputProgressForNavigation()) {
     // Confirm rebuilds Output without the undecided lines, so one is refused here too (#569). An older quote saved
     // with no Quote Basis lines at all has none to decide.
     const hasLines = normalizeQuoteBasisSections(sections.length ? sections : state.quoteBasis).length > 0;
-    return hasLines && unresolvedConfirmLines(sections).length ? UNRESOLVED_BASIS_LINES_MESSAGE : "";
+    if (!hasLines) return "";
+    return unresolvedConfirmLines(sections).length ? UNRESOLVED_BASIS_LINES_MESSAGE : askedQuantityReason(sections);
   }
   if (hasOpenClarificationQuestion()) {
     return "Answer all clarification questions before confirming quotation basis.";
   }
   if (quoteBasisIsEmpty(sections)) return "There is no quotation basis to confirm yet. Press Re-Analyse to run the analysis.";
   if (unresolvedConfirmLines(sections).length) return UNRESOLVED_BASIS_LINES_MESSAGE;
+  const askedQuantity = askedQuantityReason(sections);
+  if (askedQuantity) return askedQuantity;
   // Confirm fills a blank line with its shown rule size; only a line it cannot fill (more than one output row) blocks.
   return basisSections(sections).some((section) => (section.lines || []).some((line) => basisLineNeedsQuantity(line) && !basisLineQuantityFillable(line)))
     ? "Enter a quantity for every line before confirming quotation basis."
     : "";
 }
 
-// The first line still to decide as staff read the card, top to bottom.
+// The first line still to decide as staff read the card, top to bottom; with none, the first whose quantity is asked.
 function firstUnresolvedBasisLineRef(sections = state.quoteBasisSections) {
+  const holdsConfirm = unresolvedConfirmLines(sections).length
+    ? (line) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line)
+    : basisQuantityIsAsked;
   for (const { sections: shownSections } of basisGroupsAsShown(basisSections(sections))) {
     for (const section of shownSections) {
-      const entry = section.reviewLineEntries.find(({ line }) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line));
+      const entry = section.reviewLineEntries.find(({ line }) => holdsConfirm(line));
       if (entry) return { sectionId: String(section.id || "").trim(), lineIndex: entry.index };
     }
   }
@@ -15894,13 +15912,14 @@ function basisQuantityEditButtonHtml(section, line, index, label) {
 
 function basisQuantityEditorHtml(section, line, index) {
   const item = basisCatalogueQuantityItem(line);
-  const unit = item ? item.unit : basisQuantityUnitText(line);
-  // With no unit yet the box takes "6 sqm", so the phone keyboard must allow letters.
+  const asked = !item && basisQuantityIsAsked(line);
+  const unit = item ? item.unit : asked ? "" : basisQuantityUnitText(line);
+  // With no unit yet, or one of two to choose, the box takes "6 sqm", so the phone keyboard must allow letters.
   const label = unit ? `Quantity in ${unit}` : "Quantity and unit, for example 6 sqm";
   const target = item ? `data-basis-quantity-item="${escapeHtml(item.id)}"` : `data-basis-quantity-free="1"`;
   const predicted = basisPredictedQuantity(line);
-  const value = basisQuantityText(line.quantity) || (predicted ? (unit ? String(predicted.quantity) : predicted.quantity + " " + predicted.unit) : "");
-  return `<input class="basis-quantity-input" type="text" inputmode="${unit ? "decimal" : "text"}" value="${escapeHtml(value)}" placeholder="${unit ? "Qty" : "6 sqm"}" data-basis-section="${escapeHtml(section.id)}" data-basis-line-index="${index}" ${target} required aria-label="${escapeHtml(label)}" title="Enter to save, Esc to cancel">${unit ? ` ${escapeHtml(unit)}` : ""}`;
+  const value = asked ? askedQuantityText(line) : basisQuantityText(line.quantity) || (predicted ? (unit ? String(predicted.quantity) : predicted.quantity + " " + predicted.unit) : "");
+  return `<input class="basis-quantity-input${asked ? " basis-quantity-input-asked" : ""}" type="text" inputmode="${unit ? "decimal" : "text"}" value="${escapeHtml(value)}" placeholder="${unit ? "Qty" : "6 sqm"}" data-basis-section="${escapeHtml(section.id)}" data-basis-line-index="${index}" ${target} required aria-label="${escapeHtml(label)}" title="Enter to save, Esc to cancel">${unit ? ` ${escapeHtml(unit)}` : ""}`;
 }
 
 const BASIS_FREE_QUANTITY_UNITS = new Set(["sqm", "m", "m run", "m length", "nos", "lot", "sets"]);
@@ -15919,11 +15938,28 @@ function parseBasisFreeQuantity(value, lineUnit = "") {
   return { quantity, unit };
 }
 
+// The size an asked line shows, as its box holds it.
+function askedQuantityText(line = {}) {
+  return `${Number(String(line.quantity).replaceAll(",", ""))} ${basisQuantityUnitText(line)}`;
+}
+
+// The answer to an asked line: always a number with its unit, and any unit in letters, since the AI can name one the list
+// above does not have ("3 days"). "m2" is the only kind with a digit, so "6m x 6m" is not read as 6 of "m x 6m".
+function parseAskedQuantity(value, line = {}) {
+  const match = String(value ?? "").trim().match(/^(\d+(?:\.\d+)?)\s*(\p{L}[^\d%]{0,39}|[cdkm]?m[23])$/iu);
+  const quantity = match ? Number(match[1]) : 0;
+  if (!(Number.isFinite(quantity) && quantity > 0)) return null;
+  const unit = normalizeUnit(match[2]);
+  // "m" is how the page shows a line in "m length".
+  return { quantity, unit: unit === basisQuantityUnitText(line) ? normalizeUnit(line.unit || "") : unit };
+}
+
 function basisFreeQuantityRefusal(line = {}) {
   const ids = new Set([line.id, line.source_line_item_id].filter(Boolean));
   if (state.lineItems.filter((row) => ids.has(row?.source_basis_line_id)).length > 1) {
     return "This line has more than one output row. Use Re to change its quantity.";
   }
+  if (basisQuantityIsAsked(line)) return "Enter the quantity with its unit, for example 6 nos or 3 days.";
   const unit = basisQuantityUnitText(line);
   return unit ? `Enter a quantity above 0 in ${unit}.` : "Enter a quantity above 0 with its unit: sqm, m, nos, lot or sets.";
 }
@@ -15935,7 +15971,7 @@ function applyBasisFreeQuantity(sectionId, lineIndex, value) {
   const lineNumber = Number(lineIndex);
   const currentLine = Number.isInteger(lineNumber) ? section?.lines?.[lineNumber] : null;
   if (!currentLine || !basisLineQuantityEditable(currentLine) || basisCatalogueQuantityItem(currentLine)) return false;
-  const parsed = parseBasisFreeQuantity(value, currentLine.unit);
+  const parsed = basisQuantityIsAsked(currentLine) ? parseAskedQuantity(value, currentLine) : parseBasisFreeQuantity(value, currentLine.unit);
   if (!parsed) return false;
   const ids = new Set([currentLine.id, currentLine.source_line_item_id].filter(Boolean));
   const linked = state.lineItems.filter((row) => ids.has(row?.source_basis_line_id));
@@ -16069,7 +16105,11 @@ function commitBasisQuantityEditor(input, { report = true } = {}) {
   if (input.dataset.basisQuantityDone) return;
   const target = basisQuantityEditTarget(input);
   const text = String(input.value ?? "").trim();
-  if (!target || text === basisQuantityText(target.line.quantity)) {
+  // Enter on the size an asked line shows says it is the right one; leaving the box (no report) says nothing.
+  const unchanged = target && (basisQuantityIsAsked(target.line)
+    ? !report && text === input.defaultValue
+    : text === basisQuantityText(target.line.quantity));
+  if (!target || unchanged) {
     closeBasisQuantityEditor(input);
     return;
   }
@@ -19033,8 +19073,12 @@ function duplicateLinesNote(lines) {
 // The findings as they read now. A duplicate note is kept as the ids of its lines only and worded here, so it follows
 // every change to them (X and back, quantity, Re, a chosen match, Known details size, Reset) and goes when they differ.
 function currentAnalysisFindings() {
+  const asks = (id) => (state.quoteBasisSections || []).some((section) => (section.lines || [])
+    .some((line) => [line.id, line.source_line_item_id].includes(id) && basisQuantityIsAsked(line)));
   return (Array.isArray(state.analysisFindings) ? state.analysisFindings : []).flatMap((finding) => (
-    Array.isArray(finding?.line_ids)
+    // A note that asks for a line's size goes once staff typed it, or left the line out.
+    finding?.asked_line_id ? (asks(finding.asked_line_id) ? [finding] : [])
+    : Array.isArray(finding?.line_ids)
       ? duplicateLineGroups(finding.line_ids).map((lines) => ({ ...finding, text: duplicateLinesNote(lines) }))
       : [finding]));
 }

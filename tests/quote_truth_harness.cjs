@@ -18,6 +18,10 @@ function page(names, stubs = {}, constants = []) {
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const nothing = () => {};
 
+// What the page reads a line's size with.
+const SIZE_RULES = ["normalizeBasisTag", "normalizeUnit", "numberOrNull", "basisQuantityText", "normalizedQuantityEstimate", "basisQuantityIsEstimate",
+  "basisQuantityIsAsked", "basisQuantityUnitText"];
+
 const COMPANY_LABELS = ["DEFAULT_DATE_LABEL", "DEFAULT_TERMS_HEADING", "DEFAULT_NOTES_HEADING", "DEFAULT_ACCEPTANCE_TEXT", "DEFAULT_PERSON_LABEL",
   "DEFAULT_STAMP_LABEL", "DEFAULT_TAX_LABEL", "COMPANY_PROFILE_FIELDS"];
 const COMPANY_FIELDS = ["headerDetails", "paymentTerms", "standardNotes", "quoteCompanyName", "companySignatory", "companyTitle", "termsHeading",
@@ -156,6 +160,61 @@ const cases = {
     assert.deepStrictEqual(groups("\u767d\u8272 counter", "Counter \u2013 \u767d\u8272"), [["0", "1"]]);
     assert.deepStrictEqual(groups("\u767d\u8272 counter", "\u9ed1\u8272 counter"), []);
     assert.deepStrictEqual(groups("\u0e01\u0e34", "\u0e01\u0e35"), []);
+  },
+
+  // A line the AI gave two sizes for holds Confirm, whatever its tick, until staff type its size or leave it out.
+  asked() {
+    const line = { id: "stool", tag: "Include", text: "Bar stool", quantity: "5", unit: "nos", quantity_estimate: { quantity: 5, unit: "nos", asked: true } };
+    const other = { id: "wall", tag: "Include", text: "Wall", quantity: "2", unit: "nos" };
+    const state = { quoteBasis: {}, analysisFindings: [{ id: "asked-quantity-stool", asked_line_id: "stool", text: "Two sizes" }, { id: "other", text: "Other" }] };
+    const lines = (...entries) => { state.quoteBasisSections = [{ id: "s", lines: entries }]; };
+    let output = false;
+    const app = page([...SIZE_RULES, "basisConfirmBlockReason", "askedQuantityReason", "unresolvedConfirmLines", "firstUnresolvedBasisLineRef",
+      "currentAnalysisFindings", "isPendingAiProposalLine", "isCustomPricingBasisLine"], {
+      state, basisSections: (sections) => sections, normalizeQuoteBasisSections: (sections) => sections, basisLineIsInformationalDimension: () => false,
+      basisGroupsAsShown: (sections) => [{ sections: sections.map((section) => ({ ...section, reviewLineEntries: section.lines.map((entry, index) => ({ line: entry, index })) })) }],
+      quoteBasisIsEmpty: () => false, quoteCommercialReviewRequired: () => false, quoteOutputProgressForNavigation: () => output,
+      hasOpenClarificationQuestion: () => false, basisLineNeedsQuantity: () => false, basisLineQuantityFillable: () => true, duplicateLineGroups: () => [] },
+    ["UNRESOLVED_BASIS_LINES_MESSAGE"]);
+    const findings = () => plain(app.currentAnalysisFindings()).map((finding) => finding.id);
+    lines(other, line);
+    for (output of [false, true]) {
+      assert.strictEqual(app.basisConfirmBlockReason(), 'The size of "Bar stool" is not clear from the files. Click its quantity and type the right one with its unit.');
+    }
+    assert.deepStrictEqual([findings(), app.firstUnresolvedBasisLineRef()?.lineIndex], [["asked-quantity-stool", "other"], 1]);
+    // An undecided line is said first, and is the one Confirm goes to.
+    lines(line, { ...other, tag: "Confirm" });
+    assert.strictEqual(app.basisConfirmBlockReason(), app.UNRESOLVED_BASIS_LINES_MESSAGE);
+    assert.strictEqual(app.firstUnresolvedBasisLineRef().lineIndex, 1);
+    const { quantity_estimate, ...typed } = line;
+    for (const [settled, answer] of [["left out", { ...line, tag: "Exclude" }], ["typed", typed]]) {
+      lines(answer);
+      assert.deepStrictEqual([app.basisConfirmBlockReason(), findings()], ["", ["other"]], settled);
+    }
+    lines({ ...line, quantity_estimate: { quantity: 5, unit: "nos" } });
+    assert.strictEqual(app.basisConfirmBlockReason(), "", "a predicted size asks nothing, as before");
+  },
+
+  // The answer to an asked line is a number with its unit, and any unit the AI can have named.
+  answer() {
+    const app = page([...SIZE_RULES, "parseAskedQuantity", "askedQuantityText"], { basisLineIsInformationalDimension: () => false });
+    const read = (text, unit = "lot") => plain(app.parseAskedQuantity(text, { quantity: "1", unit }));
+    for (const [text, quantity, unit] of [["3 days", 3, "days"], ["1 lot", 1, "lot"], ["5cartons", 5, "cartons"], ["13.44 m2", 13.44, "sqm"], ["13.44 m\u00b2", 13.44, "sqm"],
+      ["2 m3", 2, "m3"], ["4 pcs", 4, "nos"], ["6 man-days", 6, "man-days"], ["5 \u5f20", 5, "\u5f20"], ["2 box(es)", 2, "box(es)"]]) {
+      assert.deepStrictEqual(read(text), { quantity, unit }, text);
+    }
+    for (const refused of ["3", "", "days", "6m x 6m", "1.2.3", "1,200 sqm", "6 %", "0 nos", "-2 nos", "3 days 2"]) assert.strictEqual(read(refused), null, refused);
+    // The size as the box shows it is an answer that changes nothing.
+    for (const [quantity, unit, shown] of [["5", "nos", "5 nos"], ["1200", "cartons", "1200 cartons"], ["6.125", "m length", "6.125 m"]]) {
+      assert.strictEqual(app.askedQuantityText({ quantity, unit }), shown);
+      assert.deepStrictEqual(read(shown, unit), { quantity: Number(quantity), unit });
+    }
+  },
+
+  // For tests/test_basis_confirmation.py: whether the page asks for the size of each line on stdin.
+  askedLines() {
+    const app = page(SIZE_RULES, { basisLineIsInformationalDimension: () => false });
+    process.stdout.write(JSON.stringify(JSON.parse(fs.readFileSync(0, "utf8")).map((line) => app.basisQuantityIsAsked(line))));
   },
 };
 cases[process.argv[2]]();
