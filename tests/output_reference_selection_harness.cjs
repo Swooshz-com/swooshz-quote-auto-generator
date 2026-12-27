@@ -152,6 +152,8 @@ async function run(test = {}) {
   if(test.missingRowId) row.source_basis_line_id='';
   if(test.staleEditor) c.activeOutputEditor.revision=4;
   if(test.busy) state.outputReferenceSelection={current:()=>true};
+  // Sort by is covered by tests/test_refused_press_browser.py.
+  c.outputRowsShown=rows=>rows;
   vm.createContext(c);
   if(test.productionRetry) {
     const transport=c.postJson;let selectionSends=0;
@@ -174,7 +176,7 @@ async function run(test = {}) {
     'validQuoteDraftVersion', 'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'pricingSelectionRefusalReason',
     'selectedCatalogueAuthorityMatches', 'pricingSelectionAcknowledgement', 'rememberPricingSelectionAcknowledgement', 'rememberSavedDraftAsAcknowledged',
     'requireQuoteDraftReopen', ...(source.includes('function settlePricingSelection(') ? ['settlePricingSelection'] : []),
-    'outputIsOlder', 'changeOutputRow', 'refuseOutputReferencePricing', 'applyOutputReferencePricing',
+    'outputIsOlder', 'changeOutputRow', 'outputRowPlaces', 'outputRowLabel', 'refuseOutputReferencePricing', 'applyOutputReferencePricing',
   ].map(extract).join('\n'),c);
   const result=await c.applyOutputReferencePricing(button);
   const requests=calls.filter(value=>typeof value==='object'&&value.url==='/api/quote-sessions/pricing-selections');
@@ -254,7 +256,7 @@ async function run(test = {}) {
     const row={source_basis_line_id:'rail',description:'m length synthetic wall rail',quantity:4,unit:'m length',price_mode:'Priced',pricing_keyword:'synthetic-wall-rail',catalog_unit_price:33,unit_price_override:'',...(test.authority?{pricing_authority:test.authority}:{})};
     const c={state:{outputRows:[row],pricingIssues:test.issue?[{source_basis_line_id:'rail',reason:test.issue}]:[],quoteCommercialLifecycle:test.owned?'EXISTING':'NEW_UNINITIALISED'},
       Object,Array,String,Number,Math,
-      currentPricingReference:()=>({id:'synthetic-reference'}),pricingReferenceCatalogItem:()=>({id:'synthetic-wall-rail'}),
+      currentPricingReference:()=>({id:'synthetic-reference'}),pricingReferenceCatalogItem:()=>({id:'synthetic-wall-rail'}),outputRowsShown:rows=>rows,
       normalizeOutputPricingAuthority:value=>value,canonicalPricingAuthorityText:value=>String(value||'').trim(),
       PRICING_AUTHORITY_TRUSTED_VARIANTS:new Set(['manual','catalog','included']),roundCommercialCents:value=>Math.round(value*100)/100};
     vm.createContext(c);

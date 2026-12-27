@@ -25,7 +25,7 @@ const REVIEW_CONSTANTS = ["ERROR_CODES", "GENERIC_FAILURE_MESSAGE",
   "QUOTE_COMMERCIAL_REVIEW_SCHEMA", "QUOTE_COMMERCIAL_REVIEW_VERSION", "QUOTE_COMMERCIAL_REVIEW_STATUS", "QUOTE_COMMERCIAL_REVIEW_MESSAGE",
   "QUOTE_COMMERCIAL_REVIEW_LEAD", "QUOTE_COMMERCIAL_REVIEW_REASONS", "QUOTE_SAVE_CONFLICT_MESSAGE", "UNRESOLVED_BASIS_LINES_MESSAGE",
   "PRICING_REFERENCE_SOURCES", "PRICING_REFERENCE_ID_RE", "AI_ANALYSIS_BLOCKED_TITLE", "ADD_FILES_FOR_STEP_REASON", "ADD_FILES_FOR_ANALYSIS_REASON",
-  "COMMERCIAL_DETAILS_REASON", "VIEW_ONLY_FILE_REASON", "VIEW_ONLY_NO_BASIS_REASON", "VIEW_ONLY_NO_OUTPUT_REASON", "BLOCKED_STEP_CODES"];
+  "MISSING_PRICING_REFERENCES_MESSAGE", "COMMERCIAL_DETAILS_REASON", "VIEW_ONLY_FILE_REASON", "VIEW_ONLY_NO_BASIS_REASON", "VIEW_ONLY_NO_OUTPUT_REASON", "BLOCKED_STEP_CODES"];
 const REVIEW_FUNCTIONS = [...HELPERS, "quoteCommercialReviewText", "anotherPricingReferenceListed", "quoteCommercialReviewRequired", "quoteCommercialReviewIdentity",
   "objectHasExactKeys", "normalizeQuoteCommercialReview", "serverQuoteCommercialReviewFromResponse", "blockedStepCode"];
 const CHOICE_FUNCTIONS = ["pricingReferenceChoiceIsOwed", "pickedPricingReference", "pendingPricingReferenceSelection",
@@ -175,7 +175,7 @@ console.log(JSON.stringify(input.map((reason) => load(REVIEW_CONSTANTS, REVIEW_F
         cases = [(0, "pricing_reference_unavailable", "", none), (2, "pricing_reference_unavailable", "", GONE), (2, "", "", "Choose a pricing reference, then press Next."),
                  (1, "pricing_reference_digest_mismatch", "", CHANGED), (1, "pricing_reference_digest_mismatch", "synthetic-reference", ""), (2, "pricing_reference_unavailable", "gone", GONE)]
         said = run_page(self, REVIEW_PAGE + r"""
-console.log(JSON.stringify(input.map(([count, reason, picked]) => load([...REVIEW_CONSTANTS, "MISSING_PRICING_REFERENCES_MESSAGE", "CHOOSE_PRICING_REFERENCE_MESSAGE"],
+console.log(JSON.stringify(input.map(([count, reason, picked]) => load([...REVIEW_CONSTANTS, "CHOOSE_PRICING_REFERENCE_MESSAGE"],
   [...REVIEW_FUNCTIONS, ...CHOICE_FUNCTIONS, "customerNextBlockReason"], { state: { quoteCommercialReview: reason ? review(reason) : null, pricingReferences: references(count),
     pricingReferenceSelectionIntent: picked ? { id: picked, source: "company" } : null }, isPlainObject: (value) => Boolean(value) && typeof value === "object",
     hasReferenceFilesForNavigation: () => true, pendingPricingReference: () => null, currentPricingReference: () => null, customerDetailsBlockReason: () => "" },
@@ -197,7 +197,7 @@ console.log(JSON.stringify(input.map(([reason, count, viewOnly, picked]) => {
     set innerHTML(html) { this.options = [...html.matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g)].map((match) => ({ value: match[1], text: match[2] })); } };
   const state = { quoteCommercialReview: null, quoteViewOnly: viewOnly, pricingReferenceId: "synthetic-reference", pricingReferenceSource: "company",
     pricingReferences: references(count).map((reference, index) => ({ ...reference, label: String(index) })), pricingReferenceSelectionIntent: picked ? { id: picked, source: "company" } : null };
-  const page = load([...REVIEW_CONSTANTS, "MISSING_PRICING_REFERENCES_MESSAGE", "CHOOSE_PRICING_REFERENCE_OPTION"],
+  const page = load([...REVIEW_CONSTANTS, "CHOOSE_PRICING_REFERENCE_OPTION"],
     [...REVIEW_FUNCTIONS, ...CHOICE_FUNCTIONS, "currentPricingReference", "shownPricingReferenceValue", "renderPricingReferenceChoices", "syncPricingReferenceChoices", "renderQuoteCommercialReviewState"],
     { state, elements: { profileSelect }, isPlainObject: (value) => Boolean(value) && typeof value === "object", sortedPricingReferencesForDisplay: (list) => list,
       escapeHtml: String, renderMessages() {}, setResultStatus() {} }, "{ renderPricingReferenceChoices, renderQuoteCommercialReviewState }");
@@ -218,6 +218,20 @@ console.log(JSON.stringify(input.map((listed) => load(REVIEW_CONSTANTS, REVIEW_F
   { state: { quoteCommercialReview: review("pricing_reference_unavailable"), pricingReferences: listed } }, "quoteCommercialReviewText")())));
 """, [listed for listed, _ in cases])
         self.assertEqual(said, [words for _, words in cases])
+
+    def test_a_new_quote_without_any_pricing_reference_says_that_none_exist(self):
+        none = "No pricing references found. Please contact an admin or import a pricing reference in Settings before generating a quote."
+        # Listed references, the id the quote took its prices from, view only.
+        cases = [([], "", False, none), ([], "synthetic-reference", False, OTHER), ([{"id": "synthetic-1", "source": "company"}], "", False, OTHER), ([], "", True, OTHER)]
+        said = run_page(self, REVIEW_PAGE + r"""
+console.log(JSON.stringify(input.map(([listed, id, quoteViewOnly]) => {
+  const blocked = { ...review("invalid_snapshot"), blocked_identity: { id, source: id ? "company" : "" } };
+  const page = load(REVIEW_CONSTANTS, REVIEW_FUNCTIONS, { state: { quoteViewOnly, quoteCommercialReview: blocked, pricingReferences: listed } },
+    "{ quoteCommercialReviewText, blockedStepCode }");
+  return [page.quoteCommercialReviewText(), page.blockedStepCode(page.quoteCommercialReviewText())];
+})));
+""", [case[:3] for case in cases])
+        self.assertEqual(said, [[words, "PRICING_REFERENCE_UNAVAILABLE"] for *_, words in cases])
 
     def test_next_without_a_review_keeps_the_general_save_words(self):
         said = run_page(self, REVIEW_PAGE + r"""

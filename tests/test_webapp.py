@@ -4506,7 +4506,7 @@ eval([
   "quoteFxMultiplier", "outputRowFxMultiplier", "quoteAmountValue", "roundCommercialCents", "formatAmount", "pricingAuthorityNumber", "unitPriceEditKind", "numberOrNull", "orderNumber",
   "quoteCommercialStateIsOwned", "effectiveOutputUnitPrice", "synchronizeOwnedOutputRowPrice", "recalculateOutputRow", "normalizeOutputRow", "outputPriceAuthority", "outputPriceDenomination", "outputCellDisplayValue",
   "outputPricingIsDeferred", "includedRowIsRefused", "rowNeedsManualInput", "matchSummaryStats", "outputRowsToLineItems", "pricingSelectionReviewMessage", "outputRowsValid", "dashboardCommercialsFromState",
-  "applyQuoteDetails", "applyPricingReferenceCommercialDefaults",
+  "applyQuoteDetails", "applyPricingReferenceCommercialDefaults", "sortOutputRows", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 state.outputRows = [
@@ -19429,7 +19429,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertNotIn(f"{forbidden_source_term} context", html)
         self.assertNotIn(f"({forbidden_source_term})", js)
         self.assertIn("Profile template", html)
-        self.assertIn("Currently active: Default", html)
+        self.assertIn("No company profile chosen", html)
         self.assertNotIn("ADD_PROFILE_PRESET_VALUE", js)
         self.assertNotIn("EXPORT_PROFILE_PRESET_VALUE", js)
         self.assertNotIn("Add New Profile", html)
@@ -20477,7 +20477,7 @@ eval(extractAsyncFunction("confirmQuoteDependencyChange"));
         self.assertNotIn(".settings-status-section", css)
         self.assertNotIn(".settings-status-grid", css)
 
-        self.assertIn('id="presetStatus">Currently active: Default</p>', html)
+        self.assertIn('id="presetStatus">No company profile chosen</p>', html)
         self.assertNotIn('id="presetFlowStatus"', html)
         self.assertNotIn("profile-management-section", html)
         self.assertNotIn("profile-management-controls", html)
@@ -20764,6 +20764,7 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.generationProfileIdForPayload = () => "synthetic-profile"; globalThis.NO_COMPANY_PROFILE_REASON = "";
 function extractFunction(name) {
   const marker = `function ${name}(`;
   const start = source.indexOf(marker);
@@ -21460,6 +21461,7 @@ eval(extractFunction("unitPriceEditKind"));
 eval(extractFunction("synchronizeOwnedOutputRowPrice"));
 eval(extractFunction("pricingSelectionReviewMessage"));
 eval(extractFunction("outputPricingIsDeferred"));
+function outputRowsShown(rows) { return rows; }
 eval(extractFunction("outputRowsValid"));
 eval(extractFunction("outputQuantityPartsFromPricingMatch"));
 eval(extractFunction("outputRowFromPricingMatch"));
@@ -24071,6 +24073,7 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.analysisToRunAgain = () => "";
 function extractFunction(name) {
   const marker = `function ${name}(`;
   const start = source.indexOf(marker);
@@ -26297,7 +26300,7 @@ eval([
   "ensureOutputRowsFromLineItems",
   "outputPricingIsDeferred",
   "outputRowsToLineItems",
-  "pricingSelectionReviewMessage", "outputRowsValid",
+  "pricingSelectionReviewMessage", "outputRowsValid", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 const plainCounter = {
@@ -26762,6 +26765,7 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.blockedStepMessage = { refresh() {} }; globalThis.sayOpenPriceBox = () => {};
 function extractFunction(name) {
   const marker = `function ${name}`;
   const start = source.indexOf(marker);
@@ -26809,7 +26813,7 @@ eval([
   "renderOutputEditCell",
   "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "appIsBusy", "applyOutputIncludedAction",
-  "handleOutputEditorCommit",
+  "handleOutputEditorCommit", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 const unitPriceCell = renderOutputEditCell(
@@ -26989,6 +26993,7 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.sortOutputRows = (rows) => [...rows]; globalThis.blockedStepMessage = { refresh() {} }; globalThis.sayOpenPriceBox = () => {};
 function extractFunction(name) {
   const marker = `function ${name}`;
   const start = source.indexOf(marker);
@@ -27032,7 +27037,7 @@ eval([
   "updateDownloadButton",
   "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "outputPriceAuthority", "outputPriceDenomination", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "releaseDeletedReinclusionPrice",
   "hideOutputDeleteModal",
-  "confirmOutputRowDelete",
+  "confirmOutputRowDelete", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 // What a deletion means for the next Confirm has its own tests (tests.test_deleted_rows_again_browser).
@@ -29284,6 +29289,7 @@ const state = {
   quoteSessionRestoredSessionId: scenario.path === "restored" ? "quote-synthetic-a" : "",
   quoteSessionDraftSaveStarted: true, quoteSessionLoadError: "OLD-REFERENCE-CANARY",
   quoteCommercialLifecycle: "EXISTING", quoteCommercialReview: null,
+  pricingReferences: [{ id: "synthetic-price", source: "company" }], pricingReferenceId: "synthetic-price",
   outputRows: [], originalOutputRows: [], basisConfirmed: true, lineItems: [{}], quoteBasisSections: [],
   isAnalysisRunning: false, isGenerating: false, isPageUnloading: scenario.originalBoundary ? false : Boolean(scenario.unloading),
   isRecoveryScopeTransitioning: false,
@@ -32354,7 +32360,7 @@ eval([
   "basisRowIsFromAnalysis",
   "withoutEndedPrices", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "copiedSourceRows", "copiedQuotePricingRow",
   "commitBasisTagPlan",
-  "planBasisTagChanges",
+  "planBasisTagChanges", "quoteBasisIsEmpty"
 ].map(extractFunction).join("\n"));
 
 assert.deepStrictEqual(unresolvedConfirmLines(state.quoteBasisSections), ["Floor Coverings: Finish colour."]);
@@ -33746,6 +33752,7 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.blockedStepMessage = { refresh() {} }; globalThis.sayOpenPriceBox = () => {};
 function extractFunction(name) {
   const marker = `function ${name}`;
   const start = source.indexOf(marker);
@@ -33806,7 +33813,7 @@ eval([
   "outputPricingIsDeferred",
   "outputRowsToLineItems",
   "pricingSelectionReviewMessage", "outputRowsValid",
-  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
+  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 function selectedPricingReferenceCurrency() { return "SGD"; }
@@ -33946,6 +33953,7 @@ assert.strictEqual(outputRowsToLineItems(state.outputRows)[0].description, manua
 
         script = r"""
 function applyPricingAuthorityProjection(row){return row;}
+function outputRowsShown(rows){return rows;}
 function currentPricingReference(){return {items:[]};}
 function pricingReferenceCatalogItem(){return null;}
 function normalizeOutputPricingAuthority(raw){return raw || null;}
@@ -34134,7 +34142,7 @@ assert.strictEqual(formatOutputTotalValue(invalidOverrideStats), "SGD 0.00 + ???
         self.assertIn("quote_session: currentQuoteSessionPayload({", normalize_body)
         self.assertIn("includeDraftState: true", normalize_body)
         self.assertLess(
-            confirm_body.index("const refreshed = await refreshLineItemsFromServer({ waitForPaint: true });"),
+            confirm_body.index("const refreshed = await refreshLineItemsFromServer({ waitForPaint: true,"),
             confirm_body.index("refreshOutputRowsFromLineItems();"),
         )
         self.assertIn("if (!refreshed.ok)", confirm_body)

@@ -6,6 +6,7 @@ reference names the signed-in staff member in the log only. Synthetic accounts, 
 import base64
 import contextlib
 import html
+import http.cookies
 import json
 import os
 import re
@@ -32,8 +33,8 @@ WRONG_PASSWORD = "synthetic-wrong-password"
 UNKNOWN = "not-approved@example.com"
 END = " If this keeps happening, contact support with reference {reference}. Code: {code}."
 WRONG_DETAILS = "The email or password is not right. Check both, then press Try again."
-FORM_EXPIRED = ("This sign-in form has expired, usually because it was left open too long. "
-                "Press Try again to open a new form, then sign in.")
+FORM_EXPIRED = ("This sign-in form has expired, usually because it was left open too long, "
+                "or because another one was opened in this browser. Press Try again to open a new form, then sign in.")
 TOO_MANY = "Too many sign-in tries in a short time. Wait one minute, then press Try again."
 OUR_FAULT = ("Sign-in is not working because of a fault on our side, not because of your details. "
              "Wait a few minutes, then press Try again.")
@@ -181,6 +182,126 @@ class RefusedSignInWordsTest(RealSignIn):
         for other in ({"Origin": "https://other.example.test"}, {"Referer": "https://other.example.test/"}):
             with self.subTest(other):
                 self.refused(self.post_form(email(), WRONG_PASSWORD, headers=other), 403, "CSRF_INVALID", OTHER_PAGE)
+
+
+class SignInFormWorksOnceTest(RealSignIn):
+    """A form works once, for ten minutes, in the browser it was made for (#209 row 87).
+
+    A browser holds one form cookie, the newest form's, whichever of its windows sends a form. The first test is the form
+    that must sign in; each case after it is a way to send one that must not (one server for all, to keep them quick).
+    """
+
+    FORM_COOKIE = "sqag_login_binding"
+
+    def setUp(self):
+        super().setUp()
+        self.new_browser()
+
+    def new_browser(self):
+        self.cookies = {}  # Every answer's cookies are kept, replaced or dropped as a browser does.
+        self.fresh_limits()
+
+    def keep_cookies(self, headers):
+        for raw in headers.get_all("Set-Cookie", []):
+            for name, cookie in http.cookies.SimpleCookie(raw).items():
+                if cookie["max-age"] == "0":
+                    self.cookies.pop(name, None)
+                else:
+                    self.cookies[name] = cookie.value
+
+    def open_form(self):
+        """Opens the sign-in form in one more window of the browser and returns its number."""
+        status, headers, body = self.site.http("GET", "/login")
+        self.assertEqual(status, 200)
+        self.keep_cookies(headers)
+        return re.search(rb'name="nonce" value="([^"]+)"', body).group(1).decode()
+
+    def send(self, number, password=None, cookies=None):
+        cookies = self.cookies if cookies is None else cookies
+        cookie = "; ".join(f"{name}={value}" for name, value in cookies.items())
+        answer = self.post_form(email(), password or password_for(email()), form=(number, cookie))
+        if cookies is self.cookies:
+            self.keep_cookies(answer[1])
+        return answer
+
+    def assert_never_signs_in(self, number, cookies=None):
+        """The right email and password do not help, and the password is not even looked at."""
+        with mock.patch.object(auth.hashlib, "pbkdf2_hmac", side_effect=AssertionError("password check")):
+            status, headers, _ = self.send(number, cookies=cookies)
+        self.assertEqual(status, 403)
+        self.assertEqual(self.site.cookie(headers, webapp.SESSION_COOKIE_NAME), "")
+
+    def test_the_newest_form_signs_in_after_an_older_one_was_refused(self):
+        older, newest = self.open_form(), self.open_form()
+        self.assertEqual(self.send(older)[0], 403)
+        self.assertIn(self.FORM_COOKIE, self.cookies, "refusing the older form took the newest form's cookie away")
+        self.assertEqual(self.send(newest)[0], 302)
+        self.assertNotIn(self.FORM_COOKIE, self.cookies)
+
+    def an_older_form_sent_again_never_signs_in(self):
+        older = self.open_form()
+        its_own = dict(self.cookies)
+        newest = self.open_form()
+        for cookies in (None, None, its_own):  # The last try brings back the cookie the form was made with.
+            self.assert_never_signs_in(older, cookies)
+        self.assertEqual(self.send(newest)[0], 302)
+
+    def no_form_signs_in_once_the_newest_was_used(self):
+        older, newest = self.open_form(), self.open_form()
+        before = dict(self.cookies)
+        self.assertEqual(self.send(newest)[0], 302)
+        for number in (older, newest):
+            for cookies in (None, before):
+                with self.subTest(older=number == older, cookie_kept=cookies is before):
+                    self.assert_never_signs_in(number, cookies)
+
+    def a_wrong_password_uses_the_newest_form_up(self):
+        number = self.open_form()
+        before = dict(self.cookies)
+        self.assertEqual(self.send(number, WRONG_PASSWORD)[0], 403)
+        self.assertNotIn(self.FORM_COOKIE, self.cookies)
+        self.assert_never_signs_in(number, before)
+
+    def a_form_of_another_browser_never_signs_in(self):
+        theirs, their_cookie = self.site.start()
+        mine = self.open_form()
+        self.assert_never_signs_in(theirs)
+        self.assert_never_signs_in(theirs, dict([their_cookie.split("=", 1)]))
+        self.assertEqual(self.send(mine)[0], 302)
+
+    def a_kept_cookie_gives_a_form_no_more_than_its_ten_minutes(self):
+        older, newest = self.open_form(), self.open_form()
+        self.assert_never_signs_in(older)
+        before = dict(self.cookies)
+        self.now[0] += auth.LOGIN_NONCE_TTL_SECONDS
+        self.assert_never_signs_in(newest, before)
+
+    def a_form_without_its_cookie_never_signs_in(self):
+        number = self.open_form()
+        for cookies in ({}, {self.FORM_COOKIE: ""}):
+            self.assert_never_signs_in(number, cookies)
+
+    def of_two_windows_opened_together_the_one_the_browser_kept_signs_in(self):
+        # Both answers are on their way at once, so the cookie that arrives last may be the first form's.
+        first, first_cookie = self.site.start()
+        second, _ = self.site.start()
+        self.cookies = dict([first_cookie.split("=", 1)])
+        self.assert_never_signs_in(second)
+        self.assertEqual(self.send(first)[0], 302)
+
+    def test_no_other_way_to_send_a_form_signs_in(self):
+        for case in (
+            self.an_older_form_sent_again_never_signs_in,
+            self.no_form_signs_in_once_the_newest_was_used,
+            self.a_wrong_password_uses_the_newest_form_up,
+            self.a_form_of_another_browser_never_signs_in,
+            self.a_kept_cookie_gives_a_form_no_more_than_its_ten_minutes,
+            self.a_form_without_its_cookie_never_signs_in,
+            self.of_two_windows_opened_together_the_one_the_browser_kept_signs_in,
+        ):
+            with self.subTest(case.__name__):
+                self.new_browser()
+                case()
 
 
 class RefusedSignInLogTest(RealSignIn):
