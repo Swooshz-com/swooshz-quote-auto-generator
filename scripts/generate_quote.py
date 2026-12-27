@@ -4166,9 +4166,9 @@ class TemplateStyleBook:
         return name, float(size), bold
 
     def text_flow(self, style_id: str | None) -> tuple[str | None, bool]:
-        """Alignment and wrapping of a cell of this style."""
-        _, _, _, align, _, wraps = self._xfs[int(style_id or 0)]
-        return align, bool(wraps)
+        """Alignment of a cell of this style, and whether its text stays in the cell (wrapped, or shrunk to fit)."""
+        _, _, _, align, _, wraps, shrinks = self._xfs[int(style_id or 0)]
+        return align, wraps or shrinks
 
     def xml(self) -> bytes:
         root = ET.Element(f"{NS_MAIN}styleSheet")

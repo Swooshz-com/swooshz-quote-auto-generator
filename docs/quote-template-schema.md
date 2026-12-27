@@ -120,6 +120,8 @@ description column must span at least 30 visible width units (`blocks[i].columns
 A quantity column must hold three digits at the item table's font size
 (`blocks[i].columns[j]`); the renderer measures each quote's quantities the same
 way (`cell_text_width_points`) and refuses a longer one when the quote is made.
+A unit word wider than the column prints whole on its own line under the number,
+in smaller type only where it does not fit (`quantity_text_lines`).
 A line item taller than a later page is refused at render time too. Both refusals
 name the row and what to shorten, so staff can correct it
 (`scripts/quote_line_refusal.py`, [Error codes](error-codes.md)); a template

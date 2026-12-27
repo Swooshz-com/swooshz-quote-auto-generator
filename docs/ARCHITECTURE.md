@@ -149,7 +149,12 @@ row a quantity in its field wins over a size at the start of the words ("2 nos s
 With no quantity, that size gives the quantity and the unit, also over a unit in its field; with
 a quantity and no unit, it gives its unit only when it says the same number. A catalogue name or
 the words a price was given for are never read for a size (`normalized_line_text_quantity_parts` and `row_quantity_parts`, mirrored by
-`normalizedLineTextQuantityParts` and `normalizeLineItem`). The outcome is built on demand
+`normalizedLineTextQuantityParts` and `normalizeLineItem`). When the AI's reply gives one
+line two sizes, or a number without a unit, the draft keeps the line at the first with
+`quantity_estimate.asked`, a finding names what the AI gave, and Confirm waits, on the page and on
+the server, until staff type the size with its unit (`ask_staff_for_sizes`,
+`basis_confirmation.py::line_is_undecided`, `basisQuantityIsAsked`). A quote-service request has no
+one to ask and is refused as before. The outcome is built on demand
 (`webapp/server.py::draft_quote_outcome`) and stored only with a service
 request's priced rows, where the caller's estimate money is read from it
 (`webapp/api_projection.py::estimate_money`); a draft's forensic
