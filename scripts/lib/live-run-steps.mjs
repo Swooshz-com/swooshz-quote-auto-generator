@@ -343,13 +343,14 @@ const onOutput = (seat) => [
   step(seat, "OUT-02", "Every sort keeps every row", async (kit, app) => {
     kit.need("output", "the run's quote at Output");
     const sort = app.page.locator("#outputSortMode");
-    const rows = async () => JSON.stringify((await app.rows()).map((row) => JSON.stringify(row)).sort());
+    const rows = async () => JSON.stringify(await app.rows());
     const heads = await app.page.locator("table:has(#pricingMatchesBody) th").allTextContents();
     // The price columns also name their currency ("FX USD per SGD").
     must(heads.map((head) => head.replace(/ [A-Z]{3}( per [A-Z]{3})?$/, "")).join() === "Section,Description,Quantity,Unit,Reference price,FX,Quoted unit price,Amount,Actions", "the table has other columns", heads);
     const was = await sort.inputValue();
     const start = await rows();
-    const ids = async () => (await app.rows()).map((row) => row.id).join();
+    // The rows as the table shows them: a sort orders the screen only.
+    const ids = () => app.page.locator("#pricingMatchesBody tr[data-output-row]").evaluateAll((all) => all.map((row) => state.outputRows[Number(row.dataset.outputRow)].source_basis_line_id).join());
     const [first, seen] = [was === "pricing_reference" ? await ids() : null, []];
     const modes = await sort.locator("option").evaluateAll((items) => items.map((item) => item.value));
     must((await sort.locator("option").allTextContents()).join() === "Pricing Reference,Category A-Z,Name A-Z,Category + Name", "the sorts have other names");
@@ -358,7 +359,7 @@ const onOutput = (seat) => [
     for (const mode of [...modes, was]) {
       await sort.selectOption(mode);
       await app.idle();
-      must((await rows()) === start, "a sort changed more than the order", mode);
+      must((await rows()) === start, "a sort changed more than the order on the screen", mode);
       seen.push(await ids());
       const shown = (await app.output()).rows.map((row) => row.map((words) => words.toLowerCase()));
       const inOrder = (a, b) => { for (const at of order[mode] ?? []) if (a[at] !== b[at]) return a[at].localeCompare(b[at]) < 0; return true; };
