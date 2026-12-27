@@ -14,6 +14,7 @@ CHECKS = (
     'logOutAnywayLosesOnlyWhatWasNamed',
     'logOutAnywayWorksOnAQuoteThePageCannotRead',
     'aFaultInLookingAtTheWorkStillAsks',
+    'aBrowserThatRefusesItsStorageStillLogsOut',
     'aServerThatDoesNotAnswerDoesNotTrapStaff',
     'anEndedSignInIsAsked',
     'aPriceStaffAreStillTypingIsAsked',
@@ -28,6 +29,7 @@ CHECKS = (
     'aReplyNotYetAppliedIsAsked',
     'anUnsentReMessageIsAsked',
     'anotherTabsUnsentChangeIsAsked',
+    'thisTabsUnopenedCopyIsAsked',
     'anotherTabsAnalysisIsAsked',
 )
 
