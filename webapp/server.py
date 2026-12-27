@@ -37171,6 +37171,11 @@ def run_job_worker(
 
 
 
+# The first open of a new local run record makes its tables in several steps, and one of them is made again under its own
+# name. A second open between two steps was refused, and at one of them left the file refusing every later start (#390).
+LOCAL_FORENSIC_SCHEMA_LOCK = threading.Lock()
+
+
 @contextlib.contextmanager
 def forensic_store_for_auth_session(auth_session: dict[str, Any] | None = None):
     local_mode = configured_app_mode() == "local" and configured_storage_mode() != "database"
@@ -37200,21 +37205,22 @@ def forensic_store_for_auth_session(auth_session: dict[str, Any] | None = None):
     database_path = configured_data_root() / "forensics.sqlite3"
     database_url = f"sqlite:///{database_path.as_posix()}"
     with sqlite_storage_connection(database_url) as connection:
-        telemetry_state = classify_sqlite_telemetry_schema(connection)
-        telemetry_objects_present = sqlite_telemetry_schema_objects_present(connection)
-        if telemetry_state not in {
-            SQLITE_TELEMETRY_HISTORICAL_009,
-            SQLITE_TELEMETRY_SUCCESSOR_010,
-        } and telemetry_objects_present:
-            raise RuntimeError("SQLite telemetry schema is invalid or drifted.")
-        migration_path = PROJECT_ROOT / "migrations" / "004_generation_forensics_feedback_retention.sql"
-        telemetry_migration_path = PROJECT_ROOT / "migrations" / "009_telemetry_events.sql"
-        upgrade_legacy_local_forensic_schema(connection)
-        connection.executescript(migration_path.read_text(encoding="utf-8"))
-        if not telemetry_objects_present:
-            connection.executescript(telemetry_migration_path.read_text(encoding="utf-8"))
-        apply_telemetry_attempt_semantics_migration(connection)
-        connection.commit()
+        with LOCAL_FORENSIC_SCHEMA_LOCK:
+            telemetry_state = classify_sqlite_telemetry_schema(connection)
+            telemetry_objects_present = sqlite_telemetry_schema_objects_present(connection)
+            if telemetry_state not in {
+                SQLITE_TELEMETRY_HISTORICAL_009,
+                SQLITE_TELEMETRY_SUCCESSOR_010,
+            } and telemetry_objects_present:
+                raise RuntimeError("SQLite telemetry schema is invalid or drifted.")
+            migration_path = PROJECT_ROOT / "migrations" / "004_generation_forensics_feedback_retention.sql"
+            telemetry_migration_path = PROJECT_ROOT / "migrations" / "009_telemetry_events.sql"
+            upgrade_legacy_local_forensic_schema(connection)
+            connection.executescript(migration_path.read_text(encoding="utf-8"))
+            if not telemetry_objects_present:
+                connection.executescript(telemetry_migration_path.read_text(encoding="utf-8"))
+            apply_telemetry_attempt_semantics_migration(connection)
+            connection.commit()
         yield ForensicStore(connection, workspace_id, actor_tracking_id, local_mode=True, actor_key_version_value="local-v1")
 
 
