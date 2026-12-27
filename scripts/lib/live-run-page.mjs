@@ -83,7 +83,16 @@ export class AppPage extends QuoteFlow {
         must(!open.length, "a box of the app is in the way", open);
         throw error;
       });
-      await page.waitForFunction(() => !appIsBusy() && (document.querySelector("#quoteDashboardPanel.is-active") || document.querySelector("#excelGeneratingModal.is-ready")));
+      const asked = page.locator("#resetDraftConfirmModal");
+      const settled = () => page.waitForFunction(() => !elements.resetDraftConfirmModal.hidden
+        || (!appIsBusy() && (document.querySelector("#quoteDashboardPanel.is-active") || document.querySelector("#excelGeneratingModal.is-ready"))));
+      await settled();
+      // A step that stopped on Upload left a new quote of the run there, or a Re message: the app asks before it drops them.
+      if (await asked.isVisible()) {
+        must((await this.text("#resetDraftConfirmTitle")) === "Leave and lose this work?", "the app asks something else before the Dashboard opens");
+        await page.locator("#confirmResetDraftButton").click();
+        await settled();
+      }
     }
     const size = page.locator("#dashboardPageSizeSelect:enabled");
     if (await size.count()) await size.selectOption("0");
