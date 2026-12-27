@@ -2089,6 +2089,42 @@ class Pr140RegressionTest(unittest.TestCase):
         self.assertEqual(len(compensation_logs), 1)
         self.assertRegex(compensation_logs[0].args[1]["error_reference"], r"^ERR-[A-F0-9]{8}$")
 
+    def test_two_first_starts_at_once_are_both_recorded_and_the_file_stays_usable(self):
+        # A new local run record. The first start stops before a statement of its set-up while a second one starts: at its
+        # first look, and where a table is being made again: with both refused there, every later start is refused too.
+        real = webapp.sqlite_storage_connection
+
+        def start(job_id):
+            return bool(webapp.begin_generation_forensics("draft", {}, None, job_id=job_id, claim_status="queued"))
+
+        for statement in ("select 1 from sqlite_temp_master", "create table sqag_legal_holds"):
+            stopped, second_done, recorded = threading.Event(), threading.Event(), {}
+
+            def pause(sql):
+                if sql.strip().startswith(statement) and not stopped.is_set():
+                    stopped.set()
+                    second_done.wait(0.5)
+
+            @contextlib.contextmanager
+            def connection(url):
+                with real(url) as opened:
+                    if threading.current_thread().name == "first":
+                        opened.set_trace_callback(pause)
+                    yield opened
+
+            with (self.subTest(statement=statement), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder,
+                  mock.patch.object(webapp, "configured_data_root", return_value=Path(folder)),
+                  mock.patch.object(webapp, "sqlite_storage_connection", connection),
+                  mock.patch.object(webapp, "write_local_log")):
+                first = threading.Thread(target=lambda: recorded.update(first=start("job-first")), name="first")
+                first.start()
+                self.assertTrue(stopped.wait(20), "the set-up has no such statement")
+                recorded["second"] = start("job-second")
+                second_done.set()
+                first.join(20)
+                recorded["later"] = start("job-later")
+                self.assertEqual(recorded, {"first": True, "second": True, "later": True})
+
 
 if __name__ == "__main__":
     unittest.main()

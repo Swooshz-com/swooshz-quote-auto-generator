@@ -845,11 +845,14 @@ export const CORE_STEPS = [
   }),
   step("admin", "QB-02", "Tick a line, X another, tick that one", async (kit, app) => {
     kit.need("quote", "the run's analysed quote");
+    // What a ticked line may say, by its tag. A label that no line has is not repeated: it could be the quote's words.
+    const labels = { Include: ["Include", "Included", "Manual price"], Custom: ["AI Proposal", "Included", "Manual price"] };
     const mustBeTicked = async (line, message) => {
       const now = decisionOf(await app.lineNow(line));
-      must(["Include", "Custom"].includes(now.tag) && !now.undecided, message, now);
-      const pill = await app.linePill(line);
-      must(!/^(Confirm|AI Confirm|Exclude)$/.test(pill), "the page does not show the tick", pill);
+      must(now.tag in labels && !now.undecided, message, now);
+      const label = await app.linePill(line);
+      const known = ["Confirm", "AI Confirm", "Exclude", ...Object.values(labels).flat()].includes(label);
+      must(labels[now.tag].includes(label), "the page does not show the tick", { tag: now.tag, label: known ? label : label ? "other words" : "none" });
     };
     const first = (await app.findLine("undecided")) ?? (await app.findLine("ticked"));
     const ms = [await app.decide(first, true)];
@@ -1045,7 +1048,9 @@ export const DELETE_STEPS = [
     const option = await app.pickPriceList(name);
     await page.locator("#deletePricingReferenceButton").click();
     await page.locator("#cancelPricingReferenceDeleteButton").click();
-    must((await option.count()) === 1, "Cancel deleted the price list");
+    // The page still lists it while a delete is on its way, so the server is asked once Settings is idle.
+    await app.settingsIdle();
+    must((await option.count()) === 1 && (await app.priceListNames()).includes(name), "Cancel deleted the price list");
     await page.locator("#deletePricingReferenceButton").click();
     await page.locator("#confirmPricingReferenceDeleteButton").click();
     await option.waitFor({ state: "detached" });
@@ -1059,11 +1064,19 @@ export const SIGN_OUT_STEPS = [
   step("each", "SI-07", "Logout; the app then asks to sign in", async (kit, app) => {
     const { page, window } = app;
     await app.home();
+    // The cookie of before Logout, asked with again after it. An error of such a request may list its headers, so none is passed on.
+    const kept = (await window.context.cookies(window.baseUrl)).map(({ name, value }) => `${name}=${value}`).join("; ");
+    const quotesWith = async (headers) => {
+      const answer = await page.request.get(`${window.baseUrl}/api/quote-sessions`, { headers }).catch(() => null);
+      must(answer, "the app does not answer whether the sign-in still works");
+      return answer.status();
+    };
+    must((await quotesWith({ Cookie: kept })) === 200, "the cookie of before Logout does not open the quotes");
     await page.locator("#topbarLogoutLink").click();
     await page.getByText("Signed out", { exact: true }).first().waitFor();
     must(/Your session has ended\. Sign in again to open the quote generator\..*Sign in again/.test(await app.text("body")), "the page after Logout has other words");
     must((await app.toSignInForm()).includes("Sign in required"), "the app's address does not ask for a new sign-in");
-    must([401, 403].includes((await page.request.get(`${window.baseUrl}/api/quote-sessions`)).status()), "the sign-in still works after Logout");
+    for (const headers of [{}, { Cookie: kept }]) must([401, 403].includes(await quotesWith(headers)), "the sign-in still works after Logout");
     return { says: "Signed out, then the sign-in form", quotes_by_address: "refused" };
   }),
 ];
