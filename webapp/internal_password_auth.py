@@ -54,8 +54,8 @@ SIGN_IN_REFUSALS = MappingProxyType({
         403, "AUTH_REQUIRED", "The email or password is not right. Check both, then press Try again."),
     "login_form_expired": SignInRefusal(
         403, "AUTH_REQUIRED",
-        "This sign-in form has expired, usually because it was left open too long. "
-        "Press Try again to open a new form, then sign in."),
+        "This sign-in form has expired, usually because it was left open too long, "
+        "or because another one was opened in this browser. Press Try again to open a new form, then sign in."),
     "login_form_incomplete": SignInRefusal(
         403, "AUTH_REQUIRED",
         "The sign-in form did not arrive complete. Press Try again to open a new form, then sign in."),
