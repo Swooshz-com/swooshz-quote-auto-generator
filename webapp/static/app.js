@@ -18337,9 +18337,12 @@ function applyAnalysedDraft(data = {}) {
   const analysed = state.originalAnalysisSnapshot;
   // Without a Confirm since the last analysis, what that one said about the prices still holds.
   const saidBefore = state.originalOutputRows.length || state.heldOutput ? [] : typedPriceFindings(analysed?.analysis_findings);
+  // A line staff gave other words in Quote Basis is another line: its price is not for the one the analysis writes.
+  const [lineNow, lineThen] = [HeldOutput.lines(), HeldOutput.lines(analysed?.quote_basis_sections)].map(HeldOutput.byId);
+  const reworded = (id) => lineNow.get(id)?.text !== lineThen.get(id)?.text;
   applyDraftBasis(data);
   applyDraftLineItems(data.line_items || []);
-  state.lineItems = withTypedPricesAfterAnalysis(state.lineItems, pricedRows(before), analysed?.line_items || []);
+  state.lineItems = withTypedPricesAfterAnalysis(state.lineItems, pricedRows(before).filter((row) => !reworded(HeldOutput.idOf(row))), analysed?.line_items || []);
   applyStandardServiceRows(undecidedStandardServiceRows(), undefined, before);
   const said = typedPricesAfterAnalysisMessages(firstRowOfEachLine(typedIn));
   state.analysisFindings = [...state.analysisFindings,
@@ -23548,8 +23551,8 @@ class HeldOutput {
   static WORDS = ["section", "description", "unit"];
 
   // Each Quote Basis line as its row would say it, by the ids the row may name it by.
-  static lines() {
-    return (state.quoteBasisSections || []).flatMap((section) => (section.lines || []).map((line) => ({
+  static lines(sections = state.quoteBasisSections) {
+    return (sections || []).flatMap((section) => (section.lines || []).map((line) => ({
       ids: [...new Set([line.id, line.source_line_item_id].map((id) => String(id || "")).filter(Boolean))],
       ...HeldOutput.fields({ ...line, section: section.title || section.id, description: basisLineRowText(line) }),
       pricing_keyword: String(line.pricing_keyword || ""),

@@ -121,6 +121,14 @@ class TypedPricesAfterAnalysisTest(unittest.TestCase):
             self.assertNotIn("graphic", prices)
             self.assertEqual((page["findings"], page["findings_sent"]), ([named], []))
 
+    def test_a_price_given_for_a_line_staff_changed_in_quote_basis_asks_again_and_is_named(self):
+        """Re on Quote Basis makes it another line; the analysis writes the old one, which never takes the new one's price."""
+        changed = [{"basis_quantity": {"id": "graphic", "value": "3"}}, {"reword": {"id": "graphic", "text": "Printed laminate panel"}}, {"confirmed": True}]
+        for name, steps in (("priced before Re", [*edit("graphic", unit_price_override="99"), *changed]), ("priced after Re", [*changed, *edit("graphic", unit_price_override="99")])):
+            with self.subTest(name):
+                prices, page = self.after(*steps, self.AGAIN)
+                self.assertEqual((prices["graphic"], page["findings"]), (("catalog", 21), [NAMED.format('"Printed laminate panel" (SGD 99.00)')]))
+
     def test_a_price_that_a_change_of_unit_in_quote_basis_ended_is_named(self):
         """Quote Basis set Output aside, and its line has another unit since: the next Confirm would not put the price back."""
         prices, page = self.after(*edit("graphic", unit_price_override="99"), {"basis_quantity": {"id": "graphic", "value": "3"}}, {"reword": {"id": "graphic", "unit": "nos"}}, self.AGAIN)

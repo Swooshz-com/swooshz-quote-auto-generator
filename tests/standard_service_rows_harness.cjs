@@ -151,6 +151,7 @@ const reword = ({ id, ...words }) => {
   Object.assign(section.lines[lineIndex], words);
   const applied = applyRevisedRow({ quoteBasisSections, _origin: { quoteBasisSections: state.quoteBasisSections, selector: { sectionId: section.id, lineIndex } } });
   state.quoteBasisSections = applied.sections;
+  state.quoteBasis = quoteBasisFromSections(applied.sections);
   state.lineItems = applied.lineItems;
 };
 // A saved draft reopened through the page's own restore, as the saved quotes list and a reload do.
