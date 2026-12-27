@@ -110,6 +110,16 @@ class ProviderSourceIdentityTest(unittest.TestCase):
                            for match in entry.get("possible_pricing_matches", [])]
                 self.assertEqual(bool(matches), expected)
 
+    def test_a_price_is_refused_for_a_missing_unit_only_where_no_unit_differs(self):
+        # #385 row 45: the unit measured (None in a quote without an analysis), the row's and the line's, for an item sold by the sqm.
+        for units, reason in ((("sqm", "sqm", "sqm"), ""), (("", "sqm", "sqm"), "unit_missing"), (("", "", ""), "unit_missing"), ((None, "", "sqm"), "unit_missing"),
+                              (("", "lot", "lot"), "unit_review_required"), (("", "sqm", "nos"), "unit_review_required"), (("lot", "sqm", "sqm"), "unit_review_required"),
+                              (("sqm", "sqm", ""), "unit_review_required"), ((None, "lot", "sqm"), "unit_review_required")):
+            with self.subTest(units=units):
+                measured, row, line = units
+                self.assertEqual(webapp.pricing_selection_compatibility_refusal(
+                    {"text": "Synthetic surface", "unit": line}, {"description": "Synthetic surface", "unit": row}, measured, CATALOG[0], webapp.CatalogEvidence(CATALOG)), reason)
+
 
 class ReviewedLineWordsTest(unittest.TestCase):
     """A quote duplicated before its first Confirm has rows that name no catalogue item; its lines still do (#445)."""
