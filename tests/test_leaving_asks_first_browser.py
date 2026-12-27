@@ -14,6 +14,8 @@ class LeavingAsksFirstBrowserTest(BrowserParts, unittest.TestCase):
 
     test_leaving_a_new_quote_asks_first = part("newQuotes")
     test_new_quote_opens_the_one_a_closed_tab_left = part("closedTabs")
+    test_a_re_message_typed_but_not_sent_is_asked_about = part("reMessages")
+    test_logout_asks_about_settings = part("settings")
 
 
 if __name__ == "__main__":

@@ -201,7 +201,117 @@ async function closedTabs() {
   }, { expectedStarts: 0 });
 }
 
-const PARTS = { newQuotes: leavingNewQuotes, closedTabs };
+const openRe = async (page, words = "make it red") => {
+  await run.openPanel(page, "basis");
+  await page.locator("#basisReviewSurface [data-revise-section]").first().click();
+  await page.locator("#basisChatOverlay.is-open").waitFor({ state: "visible", timeout: 15000 });
+  if (words) await page.locator("#basisChatPrompt").fill(words);
+};
+const reBox = (page) => page.evaluate(() => ({ open: !elements.basisChatOverlay.hidden, typed: elements.basisChatPrompt.value }));
+const reachesSignIn = (page) => page.waitForURL((url) => ["/login", "/signed-out"].includes(url.pathname), { timeout: 15000 }).then(() => new URL(page.url()).pathname, () => "");
+// The sign-in ends without the page hearing of it.
+const endSignIn = (page) => page.evaluate(() => fetch("/logout", { method: "POST", headers: { [state.csrfHeaderName]: state.csrfToken } }).then((response) => response.status));
+
+async function reMessages() {
+  // The box closed with X opens empty again, so nothing in it holds the page back once the sign-in has ended.
+  await testCase("aReBoxClosedWithXHoldsNothing", async (page) => {
+    await cases.quoteReady(page);
+    const other = await LogoutPage.otherWindow(run, page);
+    const logout = new LogoutPage(other);
+    await openRe(page);
+    await page.locator("#basisChatCloseButton").click();
+    const pressed = await logout.press();
+    const heard = pressed.signedOut ? await reachesSignIn(page) : "";
+    await logout.signInAgain(run.server.baseUrl);
+    await page.goto(run.server.baseUrl);
+    await LogoutPage.booted(page);
+    await other.close();
+    await run.openDashboardQuote(page, await page.evaluate(() => state.quoteSessions[0].session_id));
+    await openRe(page);
+    await page.locator("#basisChatCloseButton").click();
+    await endSignIn(page);
+    await run.openPanel(page, "customer").catch(() => {});
+    await page.locator(DASHBOARD).click({ timeout: 5000 }).catch(() => {});
+    const ended = await reachesSignIn(page);
+    return { ok: pressed.signedOut && heard === "/signed-out" && ended === "/login", detail: { pressed, heard, ended, said: ended ? "" : await popup(page) } };
+  });
+
+  // A message still open in its box: Logout elsewhere asks about it, and its window stays open.
+  await testCase("aReMessageInItsOpenBoxIsAskedAboutElsewhere", async (page) => {
+    await cases.quoteReady(page);
+    const other = await LogoutPage.otherWindow(run, page);
+    const logout = new LogoutPage(other);
+    await openRe(page);
+    const asked = await logout.press();
+    if (!asked.signedOut) await logout.anyway();
+    await page.waitForTimeout(1500);
+    const kept = await reBox(page);
+    return { ok: logout.asks(asked, OTHER_TAB, FINISH_THERE) && kept.open && kept.typed === "make it red", detail: { asked, kept } };
+  });
+
+  // This window's own message is this window's: with nothing half done in the other one, only it is named.
+  await testCase("anIdleSecondWindowIsNotNamed", async (page) => {
+    await cases.quoteReady(page);
+    const other = await LogoutPage.otherWindow(run, page);
+    const logout = new LogoutPage(page);
+    await openRe(page);
+    const asked = await logout.press();
+    await other.close();
+    return { ok: logout.asks(asked, RE_MESSAGE) && asked.reason === "", detail: { asked } };
+  });
+}
+
+// Settings with a price list row changed and not saved.
+const changePrices = async (page) => {
+  await page.locator("#settingsButton").click();
+  await page.waitForFunction(() => state.editingPricingReferenceId && state.pendingPricingReference?.items?.length && !pricingReferenceOperationBusy(), null, { timeout: 30000 });
+  await page.locator("[data-pricing-reference-table-open]").first().click();
+  await page.locator('#pricingReferenceTableBody tr[data-preview-row] [data-preview-field="description"]').first().fill("Synthetic changed carpet");
+  await page.locator("#pricingReferenceTableOverlay .primary-button[data-pricing-reference-table-close]").click();
+};
+const pricesAreChanged = (page) => page.evaluate(() => pricingReferenceShouldWarnBeforeUnload());
+
+async function settingsEdits() {
+  // Prices changed in Settings are in no copy this browser keeps: the window that holds them is asked.
+  await testCase("logoutAsksAboutUnsavedPricesInAnotherWindow", async (page) => {
+    const settings = await LogoutPage.otherWindow(run, page);
+    const logout = new LogoutPage(page);
+    await changePrices(settings);
+    const changed = await pricesAreChanged(settings);
+    const asked = await logout.press();
+    if (asked.signedOut) return { ok: false, detail: { changed, asked } };
+    await logout.cancel();
+    const kept = await pricesAreChanged(settings);
+    await settings.close();
+    const alone = await logout.press();
+    return { ok: changed && logout.asks(asked, OTHER_TAB, FINISH_THERE) && kept && alone.signedOut, detail: { changed, asked, kept, alone } };
+  }, { expectedStarts: 0 });
+
+  // Settings covers the top bar, so Logout is reached by the keyboard. Once agreed, the browser does not ask again.
+  await testCase("logoutAsksAboutUnsavedPricesInItsOwnWindow", async (page) => {
+    const logout = new LogoutPage(page);
+    const browserAsked = [];
+    page.on("dialog", (dialog) => { browserAsked.push(dialog.type()); dialog.accept().catch(() => {}); });
+    const press = async () => {
+      await page.locator("#topbarLogoutLink").focus();
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => typeof elements === "undefined" || !elements.resetDraftConfirmModal.hidden, null, { timeout: 15000 }).catch(() => {});
+      return page.evaluate(() => (typeof elements === "undefined" || elements.resetDraftConfirmModal.hidden ? null : {
+        title: elements.resetDraftConfirmTitle.textContent, loss: elements.resetDraftConfirmLoss.textContent, reason: elements.resetDraftConfirmDetail.textContent }));
+    };
+    await changePrices(page);
+    const asked = await press();
+    if (!asked) return { ok: false, detail: { asked, browserAsked, url: page.url() } };
+    await logout.cancel();
+    const kept = await pricesAreChanged(page);
+    await press();
+    await logout.anyway();
+    return { ok: asked.title === "Log out and lose this work?" && asked.loss === "Your changes in Settings are not saved and will be lost."
+      && asked.reason === "To keep them, press Cancel, then save them in Settings." && kept && !browserAsked.length, detail: { asked, kept, browserAsked } };
+  }, { expectedStarts: 0 });
+}
+
+const PARTS = { newQuotes: leavingNewQuotes, closedTabs, reMessages, settings: settingsEdits };
 try {
   const part = PARTS[process.argv[2]];
   if (!part) throw new Error("no such part: " + process.argv[2]);

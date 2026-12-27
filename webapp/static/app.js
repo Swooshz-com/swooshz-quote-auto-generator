@@ -4993,13 +4993,15 @@ function applyDefaultQuoteCompanyFields() {
 class BrowserTabRecovery {
   // quoteRecordKeys: the records that go with a quote copy, the copy itself (quoteRecordKey) included.
   // isHeldQuote(record, tabId): the quote record holds work its quote lacks; the idle clean-up keeps it.
+  // isHalfDone(scope): this page holds something under that sign-in that no record has.
   // onSignIn(scope): a page of this browser opened under this sign-in's scope. onSignOut(scope): one signed out of it.
-  constructor({ recordKeys, legacyKeys, quoteRecordKey, quoteRecordKeys = [quoteRecordKey], isHeldQuote = () => false, onSignIn = () => {}, onSignOut = () => {}, windowRef = window, now = () => Date.now() }) {
+  constructor({ recordKeys, legacyKeys, quoteRecordKey, quoteRecordKeys = [quoteRecordKey], isHeldQuote = () => false, isHalfDone = () => false, onSignIn = () => {}, onSignOut = () => {}, windowRef = window, now = () => Date.now() }) {
     this.recordKeys = recordKeys;
     this.legacyKeys = legacyKeys;
     this.quoteRecordKey = quoteRecordKey;
     this.quoteRecordKeys = quoteRecordKeys;
     this.isHeldQuote = isHeldQuote;
+    this.isHalfDone = isHalfDone;
     this.onSignIn = onSignIn;
     this.onSignOut = onSignOut;
     this.window = windowRef;
@@ -5216,6 +5218,10 @@ class BrowserTabRecovery {
         if (message?.type === "tab-probe" && message.id === this.tabId && typeof message.nonce === "string") {
           this.channel.postMessage({ type: "tab-live", id: this.tabId, nonce: message.nonce });
         }
+        // The question goes out on a channel of its own, so the page that asks hears it too.
+        if (message?.type === "half-done-probe" && message.from !== this.tabId && typeof message.nonce === "string" && this.isHalfDone(message.scope)) {
+          this.channel.postMessage({ type: "half-done", nonce: message.nonce });
+        }
       };
     } catch {
       this.channel = null;
@@ -5237,6 +5243,20 @@ class BrowserTabRecovery {
 
   // True when another open tab answers that it holds this id (this tab is its copy).
   answeredElsewhere(id) {
+    return this.askOpenTabs({ type: "tab-probe", id }, (answer) => answer.type === "tab-live" && answer.id === id);
+  }
+
+  // True when another open tab of this sign-in answers that it holds something half done. Without the record of another tab
+  // there is nobody to wait for.
+  halfDoneElsewhere(scope) {
+    try {
+      if (![...this.keysByTab(this.window.localStorage).keys()].some((tabId) => tabId !== this.tabId)) return Promise.resolve(false);
+    } catch { /* Without the records the tabs are asked all the same. */ }
+    return this.askOpenTabs({ type: "half-done-probe", scope, from: this.tabId }, (answer) => answer.type === "half-done");
+  }
+
+  // Asks this browser's open tabs. True once one gives the wanted answer, false when none has by TAB_DUPLICATE_PROBE_MS.
+  askOpenTabs(question, isWanted) {
     if (typeof this.window.BroadcastChannel !== "function") return Promise.resolve(false);
     return new Promise((resolve) => {
       let channel = null;
@@ -5250,9 +5270,9 @@ class BrowserTabRecovery {
       try {
         channel = new this.window.BroadcastChannel(TAB_CHANNEL_NAME);
         channel.onmessage = (event) => {
-          if (event.data?.type === "tab-live" && event.data.id === id && event.data.nonce === nonce) finish(true);
+          if (event.data?.nonce === nonce && isWanted(event.data)) finish(true);
         };
-        channel.postMessage({ type: "tab-probe", id, nonce });
+        channel.postMessage({ ...question, nonce });
       } catch {
         finish(false);
       }
@@ -5354,6 +5374,7 @@ const browserTabRecovery = new BrowserTabRecovery({
   legacyKeys: LEGACY_TAB_RECORD_KEYS,
   quoteRecordKey: QUOTE_SESSION_STORAGE_KEY,
   quoteRecordKeys: [QUOTE_SESSION_STORAGE_KEY, OWN_SAVES_STORAGE_KEY],
+  isHalfDone: (scope) => scope === currentBrowserRecoveryScope() && entryIsHalfDone(),
   isHeldQuote: (record, tabId) => savedQuoteCopyIsUnsaved(record, tabId) || newQuoteCopyHasWork(record),
   onSignIn: (scope) => {
     if (scope === currentBrowserRecoveryScope()) goOnUnderNewSignIn();
@@ -19690,10 +19711,14 @@ async function sessionAllowsDownload() {
   return status !== 401;
 }
 
+// Words in the open Re box that were not sent. A closed box opens empty again, so what it still holds is no message.
+function reMessageIsTyped() {
+  return elements.basisChatOverlay?.hidden === false && Boolean(String(elements.basisChatPrompt?.value || "").trim());
+}
+
 // Something half typed or half done that neither the quote nor the browser's copy of it holds: a window with it stays open.
 function entryIsHalfDone() {
-  return Boolean(state.browserRecoveryFileOperations || pricingReferenceShouldWarnBeforeUnload()
-    || String(elements.basisChatPrompt?.value || "").trim()
+  return Boolean(state.browserRecoveryFileOperations || pricingReferenceShouldWarnBeforeUnload() || reMessageIsTyped()
     || (elements.profileNameModal?.hidden === false && elements.profileNameInput.value.trim()));
 }
 
@@ -19751,7 +19776,6 @@ async function recoverRequiredAuthentication(status, data = {}) {
         const draftKey = JSON.stringify({ ...snapshot, savedAt: "" });
         const fileRecords = sessionFileRecordsFromDraft();
         const fileKey = JSON.stringify(fileRecords);
-        const basisPromptText = elements.basisChatPrompt?.value;
         const snapshotText = JSON.stringify(buildRecoverySnapshot(snapshot));
         const workspaceText = JSON.stringify({ ...buildWorkspaceViewSnapshot(), restorableOverlay: snapshot.restorableOverlay });
         window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), snapshotText);
@@ -19763,8 +19787,7 @@ async function recoverRequiredAuthentication(status, data = {}) {
         ownQuoteSaves.copyWritten();
         await persistSessionFiles(fileRecords);
         if (!isCurrent()) return false;
-        if (activeOutputEditor || state.browserRecoveryFileOperations || pricingReferenceShouldWarnBeforeUnload()
-          || elements.basisChatPrompt?.value !== basisPromptText
+        if (activeOutputEditor || entryIsHalfDone()
           || JSON.stringify({ ...authenticationRecoveryDraftSnapshot(), savedAt: "" }) !== draftKey
           || JSON.stringify(sessionFileRecordsFromDraft()) !== fileKey) throw new Error("Draft changed during recovery checkpoint.");
       }
@@ -26243,7 +26266,8 @@ function pricingReferenceShouldWarnBeforeUnload() {
 }
 
 function handleBeforeUnload(event) {
-  if (state.isRecoveryScopeTransitioning) {
+  // At Logout staff agreed to lose what Settings holds, so the browser does not ask once more.
+  if (state.isRecoveryScopeTransitioning || state.isSigningOut) {
     markPageUnloading();
     return undefined;
   }
@@ -26287,6 +26311,8 @@ class Logout {
     this.saveWaits = false;
     // What the server said of other tabs' copies (askAboutOtherTabCopy), each by its tab and when it was written.
     this.otherTabs = new Map();
+    // Another open window holds something half done that no copy has.
+    this.halfDoneElsewhere = false;
   }
 
   bind() {
@@ -26406,10 +26432,12 @@ class Logout {
 
   // A tab closed as its last save went out never heard that it arrived, and a quote deleted since cannot be opened again.
   async askAboutOtherTabs() {
+    const halfDone = browserTabRecovery.halfDoneElsewhere(currentBrowserRecoveryScope());
     try {
       this.otherTabs = new Map(await Promise.all(Logout.storedCopies(savedQuoteCopyIsUnsaved)
         .map(async (copy) => [Logout.copyKey(copy), await askAboutOtherTabCopy(copy).catch(() => "unknown")])));
     } catch { /* A browser that refuses its storage: losses() then asks. */ }
+    this.halfDoneElsewhere = await halfDone;
   }
 
   // What signing out now would lose. unsaved is saveQuote's reason. A fault in finding out counts as work not saved, so
@@ -26434,8 +26462,11 @@ class Logout {
     else if (activeJob?.type === "draft") add("analysis", "The analysis may still be running and its answer will be lost.");
     if (reIsAnswered || basisChatReplyWaits(basisChat, activeJob)) {
       add("reply", "The AI's reply to your Re message will be lost.");
-    } else if (!elements.basisChatOverlay.hidden && elements.basisChatPrompt.value.trim()) {
+    } else if (reMessageIsTyped()) {
       add("message", "Your Re message is not sent and will be lost.");
+    }
+    if (pricingReferenceShouldWarnBeforeUnload()) {
+      add("settings", "Your changes in Settings are not saved and will be lost.", "To keep them, press Cancel, then save them in Settings.");
     }
     const saidOf = (copy) => this.otherTabs.get(Logout.copyKey(copy));
     const unsavedCopies = Logout.storedCopies(recoveryRecordIsUnsaved)
@@ -26448,7 +26479,7 @@ class Logout {
         "If that tab is still open, Save as a new quote there keeps the work.");
     }
     const elsewhere = unsavedElsewhere.filter((copy) => !isDeleted(copy));
-    if (elsewhere.length) {
+    if (elsewhere.length || this.halfDoneElsewhere) {
       const ways = [
         elsewhere.some((copy) => savedQuoteCopyIsUnsaved(copy.record, copy.tabId) && saidOf(copy) !== "gone") && "press Modify quote on its quote in the Dashboard",
         elsewhere.some(({ record }) => newQuoteCopyHasWork(record)) && "press New Quote on the Dashboard: it opens again",
