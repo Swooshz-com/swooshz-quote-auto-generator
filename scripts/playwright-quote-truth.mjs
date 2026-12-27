@@ -157,7 +157,8 @@ const cases = {
   },
 
   // No price is asked for at any size typed, and the Excel has the last one.
-  async later(page) {
+  async later() {
+    const page = await run.signedInPage({ operator: true, address: "198.51.100.84" });
     const LATER = "Price to be discussed";
     const cells = (lineId) => page.evaluate((id) => document.querySelector(`#pricingMatchesBody tr[data-output-row="${state.outputRows.findIndex((row) => row.source_basis_line_id === id)}"]`)
       .innerText.replace(/\s+/g, " "), lineId);
@@ -181,6 +182,7 @@ const cases = {
     await allLater("Confirm again asks for a price");
     const rows = await excelRows(page, "later.xlsx");
     result.later = Object.fromEntries([["crew", CREW], ["posts", POSTS]].map(([id, words]) => [id, rows.find(([text]) => text.includes(words))?.slice(1)]));
+    await page.context().close();
   },
 
   async earlierPage() {
@@ -227,7 +229,7 @@ try {
   await cases.earlierPage();
   await cases.copyWithoutProfile(sourceId);
   await cases.emptied(staff);
-  await cases.later(staff);
+  await cases.later();
   run.finish(result);
 } catch (error) {
   run.fail(error);
