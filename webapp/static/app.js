@@ -27097,6 +27097,29 @@ function qtVisibleWidth(t, first, span) { // _visible_width_units
   t.grid.columns.slice(first - 1, first - 1 + span).forEach((column) => { if (!column.hidden) total += column.width; });
   return total;
 }
+const QT_BOLD_WIDTHS = Object.freeze({ // TEXT_WIDTHS, bold: from the space to "~", in 2048ths of the text size
+  Calibri: [
+    463, 667, 898, 1020, 1038, 1493, 1443, 478, 638, 638, 1020, 1020, 528, 627, 547, 880, 1038, 1038, 1038, 1038, 1038,
+    1038, 1038, 1038, 1038, 1038, 565, 565, 1020, 1020, 1020, 949, 1840, 1241, 1148, 1084, 1291, 999, 940, 1305, 1292,
+    546, 678, 1120, 866, 1790, 1349, 1385, 1090, 1405, 1153, 968, 1014, 1337, 1211, 1856, 1128, 1064, 979, 665, 880,
+    665, 1020, 1020, 615, 1011, 1099, 857, 1099, 1031, 648, 971, 1099, 503, 523, 983, 503, 1666, 1099, 1101, 1099, 1099,
+    728, 817, 710, 1099, 969, 1526, 941, 970, 814, 704, 973, 704, 1020,
+  ],
+  Arial: [
+    569, 682, 971, 1139, 1139, 1821, 1479, 487, 682, 682, 797, 1196, 569, 682, 569, 569, 1139, 1139, 1139, 1139, 1139,
+    1139, 1139, 1139, 1139, 1139, 682, 682, 1196, 1196, 1196, 1251, 1997, 1479, 1479, 1479, 1479, 1366, 1251, 1593,
+    1479, 569, 1139, 1479, 1251, 1706, 1479, 1593, 1366, 1593, 1479, 1366, 1251, 1479, 1366, 1933, 1366, 1366, 1251,
+    682, 569, 682, 1196, 1139, 682, 1139, 1251, 1139, 1251, 1139, 682, 1251, 1251, 569, 569, 1139, 569, 1821, 1251,
+    1251, 1251, 1251, 797, 1139, 682, 1251, 1139, 1593, 1139, 1139, 1024, 797, 573, 797, 1196,
+  ],
+});
+function qtBoldTextEm(text, font) { // text_em, for the bold headings
+  return Array.from(text).reduce((total, character) => {
+    if (/[\p{Mn}\p{Me}]/u.test(character)) return total;
+    const letter = character === "\u00a0" ? " " : character.normalize("NFD")[0];
+    return total + (QT_BOLD_WIDTHS[font][letter.charCodeAt(0) - 32] ?? 2048) / 2048;
+  }, 0);
+}
 function qtPrintScale(t) { // print_scale
   const paperWidth = t.page.orientation === "portrait" ? QT_RULES.a4Mm[0] : QT_RULES.a4Mm[1];
   const margins = t.page.margins_mm;
@@ -27326,6 +27349,24 @@ class QuoteTemplateDraft {
   setTableColumnAlign(column, align) {
     if (column.item_align === column.align) column.item_align = align;
     column.align = align;
+  }
+
+  // The item table's headings that the print cuts: wider than their column and the empty cells beside it that their
+  // alignment lets them run into. Nothing here stops a save.
+  cutHeadings() {
+    const table = this.firstOfType("item_table");
+    if (!table) return [];
+    const { theme, grid } = this.t;
+    const headings = table.columns.filter((column) => column.label);
+    const room = (first, last) => (first > last ? 0 : qtVisibleWidth(this.t, first, last - first + 1) * qtUnitPoints(theme));
+    return headings.filter((column) => {
+      const others = headings.map((other) => other.col);
+      const left = room(Math.max(0, ...others.filter((col) => col < column.col)) + 1, column.col - 1);
+      const right = room(column.col + 1, Math.min(grid.columns.length + 1, ...others.filter((col) => col > column.col)) - 1);
+      const beside = { left: right, right: left }[column.align] ?? 2 * Math.min(left, right);
+      const width = qtBoldTextEm(column.label, table.style?.font || theme.font) * (table.style?.size_pt || theme.size_pt);
+      return width > room(column.col, column.col) + beside - QT_RULES.cellPaddingPt;
+    });
   }
 
   // Everything the reader would refuse, as [{ key, text }]: key names the block to fix (null for the page).
@@ -28968,7 +29009,14 @@ class QuoteTemplatesSettings {
     status.setAttribute("aria-disabled", problems.length ? "false" : "true");
     status.title = problems.length ? "Show what to fix" : "";
     if (this.editor.discardAskedFor !== null && !this.discardAsked()) this.resetCancel();
-    if (!this.noteTimer) this.el("qtFooterNote").textContent = this.discardAsked() ? QT_DISCARD_NOTE : this.isDirty() ? "Unsaved changes" : "";
+    if (!this.noteTimer) this.el("qtFooterNote").textContent = this.footerText();
+  }
+
+  footerText() {
+    if (this.discardAsked()) return QT_DISCARD_NOTE;
+    const cut = this.editor.draft.cutHeadings()[0];
+    const heading = cut ? `The heading "${cut.label}" is wider than its column and will be cut in print. Shorten it or widen column ${qtLetter(cut.col)}.` : "";
+    return [heading, this.isDirty() ? "Unsaved changes" : ""].filter(Boolean).join(" ");
   }
 
   renderAll() {
