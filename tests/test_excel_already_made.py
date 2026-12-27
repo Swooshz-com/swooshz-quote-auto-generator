@@ -45,6 +45,7 @@ class ExcelAlreadyMadeTest(unittest.TestCase):
                 self.quote.generator.assert_called_once()
                 # Only a link that names its file is answered.
                 self.assertEqual(self.quote.request(link.split("?")[0] + "?only=as-made-now")[0], 404)
+                self.assertEqual(self.ask(link.replace(self.quote.session_id, "quote-that-is-not-there")), (204, b""))
                 if mode != "local":
                     self.assertEqual(self.ask(link, unauthenticated=True)[0], 401)
 

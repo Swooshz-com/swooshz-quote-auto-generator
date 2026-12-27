@@ -90,14 +90,24 @@ async function excel(checks) {
   const waited = setTimeout(release, 25000);
   assert((await bytes).length > 1000, "no Excel");
   clearTimeout(waited);
-  release();
-  await flow.idle();
   requests.stop();
-  checks.expect(requests.names(), ["start", "save", "excel", "answer"], "an Excel on a saved quote asks for something else, or in another order");
+  // Staff go on while that save is still on its way: what they type is saved after it, and makes the Excel an old one.
+  const editor = await flow.openPriceEditor(CARPET);
+  await editor.fill("21.5");
+  await editor.press("Enter");
+  release();
+  await page.waitForTimeout(1200);
+  await flow.idle();
+  checks.expect(requests.names(), ["start", "save", "excel"], "an Excel on a saved quote asks for something else, or in another order");
   await page.unroute("**/api/quote-sessions");
   const id = await flow.quoteId();
   const saved = await checks.quote(id);
-  checks.expect([saved.exports.xlsx.exists, saved.exports.xlsx.stale, Boolean(saved.draft_state.downloadFile), saved.draft_state.workflowStage], [true, false, true, "completed"], "the quote was not saved after its Excel");
+  checks.expect([saved.draft_state.outputRows.find((row) => row.description === CARPET).effective_unit_price, saved.exports.xlsx.stale, saved.draft_state.workflowStage],
+    [21.5, true, "completed"], "a price typed during the last save of an Excel is lost, or its Excel is not old");
+  await pressExcel(page);
+  await flow.idle();
+  const after = await checks.quote(id);
+  checks.expect([after.exports.xlsx.stale, Boolean(after.draft_state.downloadFile), after.draft_state.workflowStage], [false, true, "completed"], "the quote was not saved after its Excel");
 
   // A last save that fails: the file comes, and then the page says that the save failed.
   for (const [how, answer, words] of [
