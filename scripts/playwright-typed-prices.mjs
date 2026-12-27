@@ -165,15 +165,16 @@ const parts = {
     await run.openPanel(flow.page, "basis");
     await staff.idle(flow.page);
     let asked = 0;
-    await flow.page.route("**/api/line-items/normalize", () => { asked += 1; });
+    // The refresh ends the first request itself: let go before it, its answer could finish that Confirm in the old page.
+    await flow.page.route("**/api/line-items/normalize", (route) => { asked += 1; return asked > 1 ? route.continue() : undefined; });
     await run.confirm(flow.page);
     await flow.page.waitForFunction(() => state.isPreparingOutput, null, { timeout: 30000 });
     for (let tries = 0; !asked && tries < 100; tries += 1) await flow.page.waitForTimeout(100);
     assert(asked, "Confirm did not ask for the prices");
-    await flow.page.unrouteAll({ behavior: "ignoreErrors" });
     await flow.refresh();
     await flow.page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "output" && state.basisConfirmed, null, { timeout: 60000 })
       .catch(async () => assert(false, "a Confirm did not go on after a refresh", await flow.page.evaluate(() => [state.activeSidePanel, stepMessagePopup.text])));
+    await flow.page.unrouteAll({ behavior: "ignoreErrors" });
     await staff.idle(flow.page);
     await checkOutput(flow, now, "at a Confirm refreshed half way");
 

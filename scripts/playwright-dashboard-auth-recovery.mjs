@@ -450,9 +450,9 @@ async function runAdditionalCases() {
     await seed(page);
     const login = await loginBoundary(page);
     await page.evaluate(() => {
-      fileToDataUrl = () => new Promise(resolve => { window.finishPendingLogo = () => resolve("data:image/png;base64,AQID"); });
+      fileToDataUrl = () => new Promise(resolve => { window.finishPendingLogo = () => resolve("data:image/png;base64,iVBORw0KGgo="); });
     });
-    await page.locator("#headerLogoInput").setInputFiles({ name: "pending-logo.png", mimeType: "image/png", buffer: Buffer.from([1, 2, 3]) });
+    await page.locator("#headerLogoInput").setInputFiles({ name: "pending-logo.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgo=", "base64") });
     await page.waitForFunction(() => state.browserRecoveryFileOperations === 1);
     await rejectedDashboard(page);
     await blockedRecovery(page);

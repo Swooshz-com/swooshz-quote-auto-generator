@@ -76,6 +76,16 @@ class RefusedRowTest(unittest.TestCase):
         self.assertRegex(answer["errors"][0], r'^Row 2 \("synthetic wording .{0,60}\.\.\."\): ')
         self.assert_refused(answer, answer["errors"][0].split("): ")[0] + f"): {words}")
 
+    def test_client_lines_that_fill_the_first_page_say_what_to_shorten(self):
+        """It used to make an Excel with the first four address lines only."""
+        payload = carpet_payload({})
+        lines = [f"Address line {number}" for number in range(60)]
+        payload["client"]["address"] = "\n".join(lines)
+        payload["rich_text"]["clientAddress"] = "".join(f"<div>{line}</div>" for line in lines)  # the page sends both
+        self.assert_refused(self.run_job(payload),
+            "The client's name, address and attention lines and the Quotation Title fill the first page of the Excel. "
+            "Shorten them on Customer, then try again.")
+
     def test_rows_that_share_an_id_are_named_by_their_words_only(self):
         payload = carpet_payload({"quantity": 1234.567})
         rows = [{"diagnostic_row_id": "row-0", "source_basis_line_id": "", "quantity": 1234.567, "description": CARPET}]

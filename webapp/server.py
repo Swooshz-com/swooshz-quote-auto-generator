@@ -23472,6 +23472,29 @@ def normalize_line_items(
     return items
 
 
+# A year typed with two digits stays the year 27, which no Excel date can be.
+QUOTE_DATE_YEARS = range(2000, 2100)
+
+
+def quote_date_field(value: Any) -> str:
+    """The quote date's name in the list of missing details: a date whose year cannot be meant asks for its year."""
+    dated = re.fullmatch(r"(\d{4,6})-\d{2}-\d{2}", clean_text(value))
+    if dated and int(dated.group(1)) not in QUOTE_DATE_YEARS:
+        return f"Quote date with a year from {QUOTE_DATE_YEARS[0]} to {QUOTE_DATE_YEARS[-1]}"
+    return "Quote date"
+
+
+def header_logo_field(value: Any) -> str:
+    """The logo's name in the same list: one that is neither a PNG nor a JPEG by its first bytes asks for one."""
+    encoded = clean_text(value).partition(",")[2][:16]
+    try:
+        first_bytes = base64.b64decode(encoded + "=" * (-len(encoded) % 4))
+    except ValueError:
+        first_bytes = b""
+    is_picture = first_bytes.startswith(tuple(PROFILE_LOGO_SIGNATURES.values()))
+    return "Header logo in PNG or JPEG" if clean_text(value) and not is_picture else "Header logo"
+
+
 def quote_detail_missing_fields(payload: dict[str, Any]) -> list[str]:
     company = payload.get("company") if isinstance(payload.get("company"), dict) else {}
     quote_text = payload.get("quote_text") if isinstance(payload.get("quote_text"), dict) else {}
@@ -23479,6 +23502,8 @@ def quote_detail_missing_fields(payload: dict[str, Any]) -> list[str]:
     project = payload.get("project") if isinstance(payload.get("project"), dict) else {}
 
     acceptance = quote_text.get("acceptance") if isinstance(quote_text.get("acceptance"), dict) else {}
+    logo = company.get("logo_data_url") or company.get("logo") or payload.get("header_logo")
+    date_field, logo_field = quote_date_field(payload.get("quote_date")), header_logo_field(logo)
     checks: list[tuple[str, bool]] = [
         ("Quote Pricing Reference", bool(explicit_pricing_reference_selection(payload).get("ok"))),
         ("Client name", bool(clean_text(nested_value(payload, "client", "name", "client_name")))),
@@ -23486,10 +23511,10 @@ def quote_detail_missing_fields(payload: dict[str, Any]) -> list[str]:
         ("Attention title", bool(clean_text(nested_value(payload, "client", "title", "client_title")))),
         ("Client address", bool(multiline_list(nested_value(payload, "client", "address", "client_address")))),
         ("Quotation Title", bool(clean_text(project.get("title") or payload.get("project_title")))),
-        ("Quote date", bool(clean_text(payload.get("quote_date")))),
+        (date_field, date_field == "Quote date" and bool(clean_text(payload.get("quote_date")))),
         ("Project number", bool(clean_text(payload.get("project_number")))),
         ("Quotation Company", bool(clean_text(company.get("name")))),
-        ("Header logo", bool(clean_text(company.get("logo_data_url") or company.get("logo") or payload.get("header_logo")))),
+        (logo_field, logo_field == "Header logo" and bool(clean_text(logo))),
         ("Header details", bool(multiline_list(company.get("header_details")))),
         ("Acceptance text", bool(clean_text(acceptance.get("text") or quote_text.get("acceptance_text")))),
         ("Company signatory", bool(clean_text(signature.get("company_signatory")))),
@@ -39112,6 +39137,9 @@ def refused_quote_line_message(output_dir: Path, payload: dict[str, Any], rows: 
     Only the cause, the row and the decimals that fit come from the generator; every word is this function's own.
     """
     refusal = quote_line_refusal.read_refusal(output_dir)
+    if refusal.get("reason") == quote_line_refusal.TOP_SECTION_TOO_TALL:
+        return ("The client's name, address and attention lines and the Quotation Title fill the first page of the Excel. "
+                "Shorten them on Customer, then try again.")
     row = next((row for row in rows if row["diagnostic_row_id"] == refusal.get("row")), None)
     if row is None:
         return ""
