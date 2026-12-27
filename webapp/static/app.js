@@ -19012,7 +19012,8 @@ function duplicateLineGroups(lineIds) {
   const groups = new Map();
   state.quoteBasisSections.flatMap((section) => section.lines || []).forEach((line) => {
     if (!lineIds.includes(line.id) || normalizeBasisTag(line.tag) === "Exclude") return;
-    const words = new Set(String(line.text || "").toLowerCase().match(/[a-z0-9]+(?:\.[0-9]+)?/g));
+    // The words in any script, as the server reads them (webapp/duplicate_rows.py `line_words`).
+    const words = new Set(String(line.text || "").toLowerCase().match(/[\p{L}\p{M}\p{N}]+(?:\.[0-9]+)?/gu));
     const key = JSON.stringify([line.pricing_keyword || "", [...words].sort(), numberOrNull(line.quantity), normalizeUnit(line.unit)]);
     groups.set(key, [...(groups.get(key) || []), line]);
   });

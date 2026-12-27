@@ -142,5 +142,20 @@ const cases = {
     app.updateOutputHeader();
     assert.deepStrictEqual(shown(), ["Draft", text.strong, text.p]);
   },
+
+  // The note about lines that read alike goes by their words in every script, as the server's does.
+  duplicates() {
+    const state = { quoteBasisSections: [] };
+    const app = page(["normalizeBasisTag", "numberOrNull", "duplicateLineGroups"], { state, normalizeUnit: (unit) => unit });
+    const groups = (...texts) => {
+      state.quoteBasisSections = [{ lines: texts.map((text, index) => ({ id: String(index), text, quantity: 5, unit: "nos" })) }];
+      return plain(app.duplicateLineGroups(texts.map((_text, index) => String(index)))).map((lines) => lines.map((line) => line.id));
+    };
+    assert.deepStrictEqual(groups("White counter", "counter, WHITE"), [["0", "1"]]);
+    assert.deepStrictEqual(groups("White counter", "Black counter"), []);
+    assert.deepStrictEqual(groups("\u767d\u8272 counter", "Counter \u2013 \u767d\u8272"), [["0", "1"]]);
+    assert.deepStrictEqual(groups("\u767d\u8272 counter", "\u9ed1\u8272 counter"), []);
+    assert.deepStrictEqual(groups("\u0e01\u0e34", "\u0e01\u0e35"), []);
+  },
 };
 cases[process.argv[2]]();

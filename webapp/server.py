@@ -5462,6 +5462,11 @@ def catalog_usage_detail(reference: str, detail: str, keeps_match: Callable[[str
     return "" if cut == "around" and not keeps(whole) else whole
 
 
+def other_script_words(text: str) -> str:
+    """The letters and digits of text that comparable_catalog_description_key leaves out: those of any other script."""
+    return "".join(char for char in text.casefold() if not char.isascii() and (char.isalpha() or char.isdecimal()))
+
+
 def catalog_words_beside_name(reference: str, detail: str) -> tuple[str, str]:
     """The words of detail that are not the name reference, and how the name was cut from them: "" (not cut), "after"
     (the name opens the words) or "around" (words on each side of a name behind a size)."""
@@ -5476,7 +5481,8 @@ def catalog_words_beside_name(reference: str, detail: str) -> tuple[str, str]:
             return detail_suffix, ""
     reference_key = comparable_catalog_description_key(reference)
     detail_key = comparable_catalog_description_key(detail)
-    if not detail_key or detail_key == reference_key or detail_key in reference_key:
+    # The key reads a-z and 0-9 only: words in another script are words of the detail too, unless the name holds them.
+    if detail_key in reference_key and other_script_words(detail) in other_script_words(reference):
         return "", ""
     # Keep independently supplied primary wording when removing the selected
     # name would leave only spatial context. The bracketed display name alone
