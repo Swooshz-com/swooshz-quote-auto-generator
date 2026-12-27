@@ -239,6 +239,23 @@ class GenerationAdmissionCases:
             if reason == "superseded_generation":
                 self.assertEqual(category["error_category"], "superseded_generation")
 
+    def test_a_run_whose_quote_is_deleted_says_so_and_saves_no_file(self):
+        """No newer Excel was started: the quote is gone (#250)."""
+        for mode in self.modes:
+            for staged in (False,) if mode == "file" else (False, True):
+                with self.subTest(mode=mode, staged=staged), self.case(mode):
+                    run = AdmissionRun(self, "gone").admit()
+                    if staged:
+                        run.stage()
+                    self.assertTrue(self.storage.delete_quote_session(self.session_id))
+                    body = run.finish()["result"]
+                    # File storage finds the quote's folder retired first, and says that.
+                    expected = (None, "STATE_CONFLICT", [s.QUOTE_SESSION_RETIRED_MESSAGE]) if mode == "file" else (
+                        "quote_gone", "NOT_FOUND", ["This quote was deleted while its file was being made, so no file was saved."])
+                    self.assertEqual((body["status"], body.get("reason_code"), body.get("error_code"), body["errors"]), ("failed", *expected))
+                    self.assertNotIn("files", body)
+                    self.assertFalse(self.metadata(), "the run brought the deleted quote back")
+
     # --- the invariant model, one row per case ------------------------------------------------------------------
     #
     # Each step is (command, run): admit / stage / finish / fail act on a run; save changes the quote's version.
@@ -528,9 +545,11 @@ const inline = context.run({ status: "failed", reason_code: "superseded_generati
 // The Excel and PDF buttons close "Generating" and ask again once the run ends: the run's own reason, once.
 const afterRun = vm.runInContext("quoteSaveConflict.reportAfterRun()", context);
 const later = vm.runInContext("quoteSaveConflict.reportAfterRun()", context);
+const reopenShown = context.elements.reopenQuoteButton.hidden === false, held = context.state.pricingDraftVersion;
+Object.assign(context.state, { pricingDraftVersion: "v2", quoteSaveUnanswered: "" });
+const gone = [context.run({ status: "failed", reason_code: "quote_gone", error_code: "NOT_FOUND", errors: ["server text"] }, "v2"), dialogs.pop()?.message];
 console.log(JSON.stringify({
-  inline, dialogs, held: context.state.pricingDraftVersion, afterRun, later,
-  reopenShown: context.elements.reopenQuoteButton.hidden === false,
+  gone, inline, dialogs, held, afterRun, later, reopenShown,
 }));
 """
 
@@ -540,6 +559,7 @@ class DirectRouteStatusTest(unittest.TestCase):
         status = s.generation_result_http_status
         self.assertEqual(status(s.generation_superseded("job-synthetic")), 409)
         self.assertEqual(status(s.generation_draft_conflict("job-synthetic")), 409)
+        self.assertEqual(status(s.generation_draft_conflict("job-synthetic", s.GenerationQuoteGone())), 409)
         self.assertEqual(status({"status": "failed", "reason_code": "generation_failed"}), 500)
         self.assertEqual(status({"status": "completed"}), 200)
 
@@ -553,6 +573,8 @@ class SupersededMessageBrowserTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         outcome = json.loads(completed.stdout)
         self.assertEqual(outcome["inline"], [])
+        self.assertEqual(outcome["gone"][0], [])
+        self.assertIn("This quote is no longer in the Dashboard: it was deleted", outcome["gone"][1])
         self.assertEqual(len(outcome["dialogs"]), 3, outcome)
         for dialog in outcome["dialogs"][:2]:  # the run's dialog, then the button's re-ask after "Generating" closes
             self.assertEqual((dialog["message"], dialog["title"]), (SUPERSEDED_MESSAGE, "Excel stopped"))
