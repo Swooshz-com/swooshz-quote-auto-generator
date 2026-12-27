@@ -35,7 +35,7 @@ class FinishedQuoteKeptTest(unittest.TestCase):
     def flow(self):
         return self.flow_type()
 
-    def finished(self, flow, *, by_an_earlier_page=False):
+    def finished(self, flow, *, by_an_earlier_page=False, sorted_by_an_earlier_page=False):
         """The quote with a total, one row at a catalogue price and one Included, and its Excel."""
         draft = flow.payload["quote_session"]["draft_state"]
         digest = "sha256:" + "a" * 64
@@ -48,6 +48,13 @@ class FinishedQuoteKeptTest(unittest.TestCase):
              "price_mode": "Included", "pricing_authority": {"variant": "included"}},
         ]
         draft.update({"pricingMatches": [], "clarificationFileSignature": ""})
+        if sorted_by_an_earlier_page:
+            # The release before this one saved the rows in the order Sort by showed them in: here the last place first.
+            rows = [{**row, "basis_order": 100001 + index, "source_basis_line_id": f"line-{index}"} for index, row in enumerate(draft["outputRows"])]
+            draft["outputRows"] = rows[::-1]
+            line = {"description": "Synthetic line", "quantity": 1, "unit": "nos"}
+            draft["lineItems"] = [{**line, "basis_order": row["basis_order"], "source_basis_line_id": row["source_basis_line_id"]} for row in rows[::-1]]
+            draft["originalOutputRows"] = copy.deepcopy(rows)
         if by_an_earlier_page:
             # As the release before this one saves it: the rows a second time, and no clarificationFileSignature.
             draft["pricingMatches"] = copy.deepcopy(draft["outputRows"])
@@ -109,6 +116,45 @@ class FinishedQuoteKeptTest(unittest.TestCase):
                     with self.subTest(how=how):
                         self.save(flow, draft)
                         self.assertEqual(flow.metadata(), before)
+
+    def test_a_quote_finished_with_a_sort_on_the_earlier_release_is_kept_as_well(self):
+        def by_place(draft):
+            for rows in ("outputRows", "lineItems"):
+                draft[rows].sort(key=lambda row: row["basis_order"])
+            draft["outputErrors"] = ["Row 1: Quantity must be greater than 0."]  # as a later release's page says of the same row
+            return draft
+
+        def swapped(rows):
+            def change(draft):
+                for row in draft[rows]:
+                    row["basis_order"] = 200003 - row["basis_order"]
+            return change
+
+        def repriced(draft):
+            draft["outputRows"][1]["quantity"] = 7
+
+        def a_row_deleted(draft):
+            draft["outputRows"].pop()
+
+        changes = {"repriced": repriced, "deleted": a_row_deleted, **{f"{rows} swapped": swapped(rows) for rows in ("outputRows", "lineItems", "originalOutputRows")}}
+
+        for mode in self.live_modes:
+            flow = self.flow()
+            with self.subTest(mode=mode), flow.case(mode):
+                self.finished(flow, sorted_by_an_earlier_page=True)
+                before = flow.metadata()
+                sent = flow.payload["quote_session"]["draft_state"]
+                for how, draft in (("a pricing review", self.reviewed(flow)), ("Next", {**copy.deepcopy(sent), "workflowStage": "generating"})):
+                    with self.subTest(how=how):
+                        draft = by_place(draft)
+                        self.assertNotEqual([row["basis_order"] for row in draft["outputRows"]], [row["basis_order"] for row in sent["outputRows"]])
+                        self.save(flow, draft)
+                        self.assertEqual(flow.metadata(), before)
+                        for what, change in changes.items():
+                            changed = copy.deepcopy(draft)
+                            change(changed)
+                            with self.subTest(change=what):
+                                self.assertTrue(self.reaches_storage(flow, changed), "what staff changed would be dropped")
 
     def reaches_storage(self, flow, draft, **patch):
         """Whether the server goes on to write this save. Nothing is written, so one finished quote serves every case."""
@@ -187,8 +233,8 @@ class FinishedQuoteKeptTest(unittest.TestCase):
                         self.assertTrue(self.reaches_storage(flow, draft), "what staff changed would be dropped")
 
     def test_every_field_that_is_not_the_pages_own_counts(self):
-        # The page's own: where it is, when it saved and how it sorts the rows; and the second copy of the rows.
-        own = {"savedAt", "activeAppView", "activeSidePanel", "workflowStage", "outputSortMode", "pricingMatches", "quoteCommercialReview"}
+        # The page's own: where it is, when it saved, how it sorts the rows and what it says of them; and the second copy of the rows.
+        own = {"savedAt", "activeAppView", "activeSidePanel", "workflowStage", "outputSortMode", "outputErrors", "pricingMatches", "quoteCommercialReview"}
         flow = self.flow()
         with flow.case(self.modes[0]):
             self.finished(flow)
@@ -196,7 +242,7 @@ class FinishedQuoteKeptTest(unittest.TestCase):
             for start, in_review in ((flow.payload["quote_session"]["draft_state"], False), (reviewed, True)):
                 same = {**copy.deepcopy(start), "version": existing["draft_state"].get("version", start.get("version"))}
                 self.assertFalse(self.reaches_storage(flow, same))
-                for key in sorted((set(same) | {"analysisFindings", "boothDimensions", "knownDetailsSize", "clarificationFileSignature", "outputErrors", "syntheticLaterField"}) - own):
+                for key in sorted((set(same) | {"analysisFindings", "boothDimensions", "knownDetailsSize", "clarificationFileSignature", "syntheticLaterField"}) - own):
                     before = same.get(key)
                     changes = ["synthetic"] if not before else [None] if not isinstance(before, (list, dict)) else [type(before)()]
                     for value in changes:
@@ -234,6 +280,21 @@ class FinishedQuoteKeptTest(unittest.TestCase):
             draft = flow.payload["quote_session"]["draft_state"]
             self.assertTrue(self.reaches_storage(flow, draft, customer_summary={"project_name": "Synthetic new project"}))
 
+    def test_a_name_too_long_for_the_list_is_no_change(self):
+        """The list keeps 160 characters of a name, trimmed: one cut at a space is the same name all the same."""
+        flow = self.flow()
+        with flow.case(self.modes[0]):
+            at_a_space = "Synthetic ".ljust(159, "x") + " Pte Ltd"
+            cut = ("project_name", "customer_name", "show_name")
+            flow.payload["quote_session"]["customer_summary"] = dict.fromkeys(cut, at_a_space)
+            self.finished(flow)
+            names = {**flow.metadata()["customer_summary"], **dict.fromkeys(cut, at_a_space)}
+            draft = flow.payload["quote_session"]["draft_state"]
+            self.assertFalse(self.reaches_storage(flow, draft, customer_summary=names), "the same names count as a change")
+            for key in cut:
+                with self.subTest(key=key):
+                    self.assertTrue(self.reaches_storage(flow, draft, customer_summary={**names, key: "Synthetic other name"}))
+
     def test_a_quote_without_a_total_or_a_file_is_saved_as_before(self):
         flow = self.flow()
         with flow.case(self.modes[0]):
@@ -249,17 +310,23 @@ class ActivityRecordTest(unittest.TestCase):
             quote["commercials"] = dict(TOTALS)
             draft = quote["draft_state"]
 
-            def saved(version, **patch):
-                status, body = backend.call("POST", "/api/quote-sessions", {**quote, **patch, "expected_draft_version": version})
+            def saved(version, page_saves=None, **patch):
+                status, body = backend.call("POST", "/api/quote-sessions", {**quote, **patch, "expected_draft_version": version},
+                                            {s.PAGE_SAVES.HEADER: page_saves} if page_saves else None)
                 self.assertEqual((status, body.get("status")), (200, "saved"), body)
                 return body["quote_session"]["draft_version"]
 
             version = saved("")
             self.assertEqual(saved(version, draft_state={**draft, "quoteCommercialReview": review()}), version)
-            self.assertNotEqual(saved(version, draft_state={**draft, "clarifications": "Synthetic new words"}), version)
+            words = {**draft, "clarifications": "Synthetic new words"}
+            page = "a" * 32
+            newer = saved(version, f"{page}:1-1", draft_state=words)
+            self.assertNotEqual(newer, version)
+            # The answer to that save was lost: the page still names the version before it.
+            self.assertEqual(saved(version, f"{page}:1-2", draft_state={**words, "quoteCommercialReview": review()}), newer)
             with contextlib.closing(sqlite3.connect(backend.fixture.root / "db.sqlite3")) as connection:
                 purposes = connection.execute("select purpose from sqag_telemetry_events where purpose like 'quote_session_%' order by source_sequence").fetchall()
-        self.assertEqual([purpose for purpose, in purposes], ["quote_session_saved", "quote_session_unchanged", "quote_session_saved"])
+        self.assertEqual([purpose for purpose, in purposes], ["quote_session_saved", "quote_session_unchanged", "quote_session_saved", "quote_session_unchanged"])
 
 
 @unittest.skipUnless(runtime.postgres_test_enabled(), "real disposable PostgreSQL-17 service is not configured")

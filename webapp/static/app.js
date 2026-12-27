@@ -14643,6 +14643,16 @@ function renderOutputValidationMessages(errors = state.outputErrors) {
     .join("");
 }
 
+// Sort by moves the rows under the numbers these messages give them, so each message is given its row's new number.
+// placesBefore: outputRowPlaces() before the sort.
+function renumberOutputValidationMessages(placesBefore) {
+  const places = outputRowPlaces();
+  const placeOf = (error) => places[placesBefore.indexOf(Number(/^Row (\d+): /.exec(error)?.[1]))];
+  const moved = state.outputErrors.filter(placeOf).sort((a, b) => placeOf(a) - placeOf(b))
+    .map((error) => error.replace(/^Row \d+/, `Row ${placeOf(error)}`));
+  if (moved.length) renderOutputValidationMessages(state.outputErrors.map((error) => (placeOf(error) ? moved.shift() : error)));
+}
+
 function rowNeedsManualInput(row = {}) {
   if (!String(row.description || "").trim()) return true;
   // As outputRowsValid: every row needs a size, an Included one too.
@@ -18559,8 +18569,8 @@ function pricedFromOldReference(row) {
 // Output would ask staff for prices the next press of Confirm fills in, so those rows are asked for here, each once,
 // until none is left (#445). A line ticked back in whose old price is refused, or whose row staff changed or deleted,
 // still asks for one.
-async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices = null } = {}) {
-  const wanted = copiedPrices || (() => true);
+async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices = null, isSettled = () => false } = {}) {
+  const wanted = copiedPrices || ((row) => !isSettled(row));
   const idOf = (row) => String(row?.source_basis_line_id || "");
   const atLastConfirm = new Set(state.originalOutputRows.filter((row) => row.pricing_authority?.variant === "catalog").map(idOf));
   const sent = new Set(state.lineItems.filter((row) => pricedFromOldReference(row) || (!row.reincluded_catalog_selection
@@ -23901,17 +23911,30 @@ class HeldOutput {
     return Boolean(this.confirmedOf(built)) && !this.ownIds.has(id) && !this.held.again?.includes(id);
   }
 
+  // Any change of the line brings a deleted row back, also words of it that Output does not show.
+  staysDeleted(row) {
+    const id = HeldOutput.idOf(row);
+    return this.isDeleted(row) && !this.changedSince(id).size && this.before.get(id).text === this.now.get(id).text;
+  }
+
+  // A row that stays deleted is what the last Confirm gave: asking its price again would store a change to a quote that
+  // staff left as it is (#250). A row that lost its catalogue price since, as its reference changed, still asks for today's.
+  isSettled(row) {
+    if (!this.staysDeleted(row)) return false;
+    const confirmed = this.confirmedOf(row);
+    return !pricedFromOldReference(confirmed) && !(confirmed.pricing_keyword && confirmed.pricing_authority?.variant === "historical");
+  }
+
   // Whether a Confirm now would leave Output empty: every line in the quote is one whose row staff deleted, unchanged since.
   static everyRowDeleted() {
     const [held, rows] = [new HeldOutput(state.heldOutput), includedBasisOutputRows()];
-    return rows.length > 0 && rows.every((row) => held.isDeleted(row) && !held.deletedRow(row).row);
+    return rows.length > 0 && rows.every((row) => held.staysDeleted(row));
   }
 
-  // Any change of the line brings the row back, also words of it that Output does not show. Reset Draft on Output has it.
+  // Reset Draft on Output has the row.
   deletedRow(built) {
-    const id = HeldOutput.idOf(built);
-    if (this.changedSince(id).size || this.before.get(id).text !== this.now.get(id).text) return { row: built, confirmed: built, replaced: ["Deleted row"] };
-    return { row: null, confirmed: built, replaced: [] };
+    if (!this.staysDeleted(built)) return { row: built, confirmed: built, replaced: ["Deleted row"] };
+    return { row: null, confirmed: this.isSettled(built) ? this.confirmedOf(built) : built, replaced: [] };
   }
 
   keptRow(built) {
@@ -24045,7 +24068,7 @@ async function confirmBasis(options = {}) {
   const typed = new HeldOutput(heldOutput);
   try {
     state.lineItems = typed.basisRows(state.lineItems);
-    const refreshed = await refreshLineItemsFromServer({ waitForPaint: true });
+    const refreshed = await refreshLineItemsFromServer({ waitForPaint: true, isSettled: (row) => typed.isSettled(row) });
     if (!refreshed.ok) {
       state.lineItems = typed.ownRows(state.lineItems);
       if (refreshed.data?.page_unloading) {
@@ -26621,7 +26644,7 @@ function wireEvents() {
   elements.deletePricingReferenceButton?.addEventListener("click", requestSelectedPricingReferenceDelete);
   elements.cancelPricingReferenceDeleteButton?.addEventListener("click", hidePricingReferenceDeleteConfirm);
   elements.confirmPricingReferenceDeleteButton?.addEventListener("click", deleteSelectedPricingReference);
-  elements.outputSortMode?.addEventListener("change", () => { if (commitActiveOutputEditor() === "blocked") { elements.outputSortMode.value = state.outputSortMode; return; } state.outputSortMode = elements.outputSortMode.value; renderPricingMatches(state.outputRows); renderMatchSummary({ pricing_matches: state.outputRows }); syncControlStates(); });
+  elements.outputSortMode?.addEventListener("change", () => { if (commitActiveOutputEditor() === "blocked") { elements.outputSortMode.value = state.outputSortMode; return; } const places = outputRowPlaces(); state.outputSortMode = elements.outputSortMode.value; renderPricingMatches(state.outputRows); renumberOutputValidationMessages(places); renderMatchSummary({ pricing_matches: state.outputRows }); syncControlStates(); });
   elements.pricingReferenceForm.addEventListener("submit", savePricingReferenceFromModal);
   elements.exportPricingReferenceButton?.addEventListener("click", exportSelectedPricingReference);
   elements.pricingReferenceTemplateButton.addEventListener("click", downloadPricingReferenceTemplate);

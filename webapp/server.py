@@ -28304,8 +28304,8 @@ class PricingSelectionDraft(QuoteDraftPrecondition):
     row_ids: frozenset[str]
 
 
-# Where a page is and how it shows the rows, not what its quote says: each is set again when the quote is opened.
-QUOTE_DRAFT_PAGE_FIELDS = frozenset({"savedAt", "activeAppView", "activeSidePanel", "workflowStage", "outputSortMode"})
+# Where a page is, how it shows the rows and what it says of them (outputErrors), not what its quote says.
+QUOTE_DRAFT_PAGE_FIELDS = frozenset({"savedAt", "activeAppView", "activeSidePanel", "workflowStage", "outputSortMode", "outputErrors"})
 # How a page, an earlier release's too, writes a field that holds nothing; one it leaves out is None here.
 QUOTE_DRAFT_EMPTY_VALUES = ("", None, [], {})
 QUOTE_DRAFT_ROW_LISTS = frozenset({"lineItems", "outputRows", "originalOutputRows", "pricingMatches", "rows", "confirmedRows"})
@@ -28327,6 +28327,16 @@ def quote_row_as_staff_left_it(row: Any, saved: Any, *, in_review: bool) -> bool
     return row == saved
 
 
+def quote_rows_by_place(rows: list[Any]) -> list[Any]:
+    """The rows put together by their place in Quote Basis, which each row names. An earlier release saved
+    Output and its lines in the order Sort by showed them in and a later page saves them by place, so where a row stands
+    in the list says nothing of what staff did. Rows that name the same place, or none, keep their order, which counts."""
+    def place(row: Any) -> list[str]:
+        return [clean_text(row.get(key)) if isinstance(row, dict) else "" for key in ("basis_order", "category_order", "item_order")]
+
+    return sorted(rows, key=place)
+
+
 def quote_draft_as_staff_left_it(draft: Any, saved: Any, *, in_review: bool) -> bool:
     """Whether a page's draft says what the saved one says, apart from what a page works out by itself: where it is, how it
     writes an empty field and, in a pricing review, the review and the prices that the review ends. Every other field
@@ -28342,6 +28352,7 @@ def quote_draft_as_staff_left_it(draft: Any, saved: Any, *, in_review: bool) -> 
         elif key == "heldOutput":
             same = quote_draft_as_staff_left_it(value, kept, in_review=in_review)
         elif key in QUOTE_DRAFT_ROW_LISTS and isinstance(value, list) and isinstance(kept, list):
+            value, kept = quote_rows_by_place(value), quote_rows_by_place(kept)
             same = len(value) == len(kept) and all(
                 quote_row_as_staff_left_it(*pair, in_review=in_review) for pair in zip(value, kept)
             )
@@ -28366,14 +28377,18 @@ def save_would_only_take_away(existing: dict[str, Any], payload: dict[str, Any],
         return False
     if not quote_draft_as_staff_left_it(draft, existing.get("draft_state"), in_review=in_review):
         return False
-    # The names the Dashboard lists are saved beside the draft.
+    # The names the Dashboard lists are saved beside the draft, cut to a length and then trimmed.
     listed = existing.get("customer_summary") or {}
-    if "customer_summary" in patch and any(value != clean_text(listed.get(key)) for key, value in quote_session_customer_summary(payload, patch).items()):
+    if "customer_summary" in patch and any(clean_text(value) != clean_text(listed.get(key)) for key, value in quote_session_customer_summary(payload, patch).items()):
         return False
     return "draft_files" not in patch or draft_file_checksums(quote_session_draft_files(patch)) == storage.quote_session_file_checksums(existing["session_id"])
 
 
-def save_quote_session_from_browser(payload: dict[str, Any], storage: Any) -> dict[str, Any]:
+def save_quote_session_from_browser(
+    payload: dict[str, Any], storage: Any, *, on_held: Callable[[str], Any] | None = None,
+) -> dict[str, Any]:
+    """on_held is told the draft version the server held before this save, which is newer than the one the page names when
+    the answer to the page's last save was lost."""
     if "expected_draft_version" not in payload:
         return storage.create_or_update_quote_session(payload)
     patch = quote_session_patch_payload(payload)
@@ -28391,6 +28406,8 @@ def save_quote_session_from_browser(payload: dict[str, Any], storage: Any) -> di
             existing, pricing_ledger_scope_for_storage(storage), expected_version, payload.get(PAGE_SAVES.PAYLOAD_KEY),
         )
         precondition.require_current(existing)
+        if existing and on_held:
+            on_held(quote_session_draft_version(precondition.expected, pricing_ledger_scope_for_storage(storage)))
         if existing and save_would_only_take_away(precondition.expected, payload, patch, storage):
             return saved_quote_answer(precondition.expected, storage)
         return storage.create_or_update_quote_session(payload, draft_precondition=precondition)
@@ -41237,8 +41254,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     return
                 if self.refuse_save_over_limit(payload):
                     return
-                session = save_quote_session_from_browser(payload, storage)
-                expected_version = payload.get("expected_draft_version")
+                held_versions: list[str] = []
+                session = save_quote_session_from_browser(payload, storage, on_held=held_versions.append)
                 record_stored_change(
                     auth_session,
                     "configuration",
@@ -41247,7 +41264,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     session_reference=safe_quote_session_id(session.get("session_id"), ""),
                     operation_route=parsed.path,
                     # A save that would only take away is answered with the quote as it was (save_would_only_take_away).
-                    purpose="quote_session_unchanged" if expected_version and session.get("draft_version") == expected_version else "quote_session_saved",
+                    purpose="quote_session_unchanged" if session.get("draft_version") in held_versions else "quote_session_saved",
                 )
             except BasisLinesUndecided:
                 self.send_json(basis_lines_undecided_answer(), status=409)

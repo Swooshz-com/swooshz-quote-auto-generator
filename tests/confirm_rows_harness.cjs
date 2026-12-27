@@ -111,7 +111,7 @@ vm.runInContext(`
     transitionGenerationContext("quote-other", "");
     return [...left, state.quoteSaveUnanswered];
   });
-  // Every row staff deleted, and what changed since: whether a Confirm would leave Output empty.
+  // Every row staff deleted, and what changed since: whether a Confirm would leave Output empty, and whose price it does not ask.
   result.emptied = (input.emptied || []).map(({ lines, now, confirmed, rows, again }) => {
     const sections = (all) => [{ id: "floors", title: "Floors", lines: all }];
     const own = (all) => all.map(normalizeOutputRow);
@@ -119,7 +119,8 @@ vm.runInContext(`
     HeldOutput.clearForBasisChange();
     if (again) HeldOutput.tagged(again);
     state.quoteBasisSections = sections(now);
-    return HeldOutput.everyRowDeleted();
+    const held = new HeldOutput(state.heldOutput);
+    return { empty: HeldOutput.everyRowDeleted(), settled: includedBasisOutputRows().filter((row) => held.isSettled(row)).map(HeldOutput.idOf) };
   });
   // The request of a Confirm: every line with its row, in the quote, on Output and in the last Confirm.
   const biggest = (quoteBasisSections) => {

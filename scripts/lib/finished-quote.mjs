@@ -1,12 +1,25 @@
 // A finished quote in a browser check (#250): made, changed and left as staff do, with every fault of a run collected so one
 // does not hide the next. Each part of a script is a run of its own on database storage, as live keeps quotes.
 // Synthetic data, mocked AI reply, loopback only, no paid AI.
+import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { QuoteFlow, cannedDraft, same } from "./quote-flow-steps.mjs";
 import { SyntheticQuoteRun, assert } from "./synthetic-quote-run.mjs";
 
 export const DETAILS = { customer: "Synthetic Customer Pte Ltd", project: "Synthetic Booth", projectNumber: "SQ-KEPT" };
+// Quotes as the release's own page and server finished and stored them, with their price list and company profile.
+const RELEASE_QUOTES = "finished-quotes-9dfb600.json";
+const loadRows = `import base64, json, sqlite3, sys
+kept = json.load(open(sys.argv[1], encoding="utf-8"))
+with sqlite3.connect(sys.argv[2]) as database:
+    for table, rows in kept["tables"].items():
+        for row in rows:
+            values = [base64.b64decode(value["base64"]) if isinstance(value, dict) else value for value in row.values()]
+            database.execute(f"insert or replace into {table} ({', '.join(row)}) values ({', '.join('?' * len(row))})", values)
+database.close()
+print(json.dumps(kept["quotes"]))`;
 const DRAFT = cannedDraft([
   { id: "vinyl", section: "Synthetic Floors", text: "sqm synthetic vinyl floor finish", quantity: 8, unit: "sqm", keyword: "synthetic-floors-synthetic-vinyl-floor-finish" },
   { id: "carpet", section: "Synthetic Floors", text: "sqm synthetic carpet tile", quantity: 36, unit: "sqm", keyword: "synthetic-floors-synthetic-carpet-tile" },
@@ -130,6 +143,17 @@ export class FinishedQuoteChecks {
     const { id, revision = 0 } = this.profile;
     const { status, body } = await this.run.api(this.page, "DELETE", `/api/settings/profiles/${id}?source=company&revision=${revision}`, { revision });
     assert(status === 200, "the profile was not deleted", body);
+  }
+
+  // Puts the release's own quotes in this run's database, and returns their ids by the Sort by they were finished with.
+  async releaseQuotes() {
+    const [database] = (await fs.readdir(this.run.dirs.temp)).filter((name) => name.endsWith(".sqlite3"));
+    const { status, stdout, stderr } = spawnSync(process.env.PYTHON || (process.platform === "win32" ? "python" : "python3"),
+      ["-c", loadRows, fileURLToPath(new URL(`../../tests/fixtures/${RELEASE_QUOTES}`, import.meta.url)), path.join(this.run.dirs.temp, database)],
+      { windowsHide: true, encoding: "utf8" });
+    assert(status === 0, "the release's quotes were not loaded", stderr);
+    await this.flow.refresh();
+    return JSON.parse(stdout);
   }
 
   // Runs the part named on the command line.

@@ -43,6 +43,15 @@ async function list(checks) {
   await checks.page.locator("[data-output-editor-field]").press("Enter");
   await checks.page.locator("#sideDownloadButton").click();
   await checks.saidSomething(new RegExp(`Row ${byName.indexOf(long) + 1} \\("${long}"\\)`), "the refused row has another number on the screen");
+  // The refusals listed on Output go along with their rows when the sort changes.
+  await checks.page.locator("#pricingMatchesBody tr").nth(byName.indexOf(long)).locator('[data-output-edit-field="unit"]').click();
+  await checks.page.locator("[data-output-editor-field]").fill("");
+  await checks.page.locator("[data-output-editor-field]").press("Enter");
+  for (const mode of ["name", "pricing_reference", "category"]) {
+    await checks.page.locator("#outputSortMode").selectOption(mode);
+    const place = (await rows()).indexOf(long) + 1;
+    checks.expect((await checks.page.locator("#pricingReviewMessages").innerText()).match(/Row \d+: Unit is required\./g), [`Row ${place}: Unit is required.`], `the listed refusal names another row after Sort by ${mode}`);
+  }
   await checks.flow.toDashboard();
 
   // files-8: a quote with an Excel and no PDF ever made.

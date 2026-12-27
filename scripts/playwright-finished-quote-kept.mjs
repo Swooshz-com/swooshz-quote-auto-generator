@@ -26,32 +26,35 @@ async function refused(checks) {
   checks.expect([changed.draft_state.quoteDetails.project_number, changed.commercials.grand_total], ["SQ-CHANGED", null], "what staff changed is not saved");
 }
 
-// A quote finished on the release before: its page saved the rows on Output twice and no clarificationFileSignature.
-async function earlier(checks) {
-  const asBefore = async (route) => {
-    if (route.request().method() !== "POST") return route.fallback();
-    const payload = route.request().postDataJSON();
-    const draft = payload.draft_state;
-    if (draft) {
-      delete draft.clarificationFileSignature;
-      if (draft.outputRows?.length) draft.pricingMatches = draft.outputRows;
+// Quotes finished on the release before, by its own page and server, under each Sort by. That page saved the rows in the
+// order they were shown in. Among them: a quote in another currency with a PDF, photos, a title cut at a space, a
+// crossed-out line, a deleted row, typed prices, a reworded row and a copy.
+async function release(checks) {
+  const quotes = await checks.releaseQuotes();
+  for (const [name, id] of Object.entries(quotes)) {
+    const kept = await checks.keeps(id, { files: true });
+    // Next through the steps, with nothing changed.
+    await checks.open(id, "customer");
+    await checks.flow.nextToOutput();
+    await checks.flow.toDashboard();
+    await kept(`Next as far as Output, on a quote finished with ${name},`);
+    for (const button of ["#sideDownloadButton", "#sideViewPdfButton"]) {
+      await checks.open(id, "output");
+      const { items } = await checks.changeReference();
+      await checks.page.locator(button).click();
+      await checks.saidSomething(/pricing reference changed/, `${button} does not say why`);
+      await checks.flow.toDashboard();
+      await checks.flow.changeReference({ items }); // its Excel is offered again once the pricing reference is as it was
+      await kept(`${button}, refused, on a quote finished with ${name},`);
     }
-    return route.continue({ postData: JSON.stringify(payload) });
-  };
-  await checks.page.route("**/api/quote-sessions", asBefore);
-  const id = await checks.finished();
+    await checks.flow.openBrowser();
+  }
+  // What staff change on such a quote is saved.
+  await checks.open(quotes.name);
+  await checks.changeProjectNumber();
   await checks.flow.toDashboard();
-  await checks.page.unroute("**/api/quote-sessions", asBefore);
-  const { draft_state: saved } = await checks.quote(id);
-  checks.expect([saved.pricingMatches.length > 0, "clarificationFileSignature" in saved], [true, false], "the quote is not saved as the release before saved it");
-  await checks.flow.openBrowser();
-  const kept = await checks.keeps(id);
-  await checks.open(id, "output");
-  await checks.changeReference();
-  await checks.page.locator("#sideDownloadButton").click();
-  await checks.saidSomething(/pricing reference changed/, "Download Excel does not say why");
-  await checks.flow.toDashboard();
-  await kept("Download Excel, refused, and Back to Dashboard, on a quote of the release before,");
+  const changed = await checks.quote(quotes.name);
+  checks.expect([changed.draft_state.quoteDetails.project_number, changed.status.quote_generated], ["SQ-CHANGED", false], "what staff changed on it is not saved");
 }
 
 // A page that no longer knows what the saved quote held, and learns that its prices need a review.
@@ -186,4 +189,4 @@ async function profile(checks) {
   checks.expect((await checks.quote(ids[0])).quote_company_profile.display_name, "Synthetic Quote Company", "a quote is shown under a company it never used");
 }
 
-await new FinishedQuoteChecks("finished-quote-kept").runPart({ refused, earlier, lost, old, signedOut, profile });
+await new FinishedQuoteChecks("finished-quote-kept").runPart({ refused, release, lost, old, signedOut, profile });
