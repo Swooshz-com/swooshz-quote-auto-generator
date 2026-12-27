@@ -81,6 +81,8 @@ const view = () => ({
   shown: basisGroupsAsShown(basisSections()).flatMap((group) => group.sections.flatMap((section) => section.lines.map((line) => line.id))),
   undecided: unresolvedConfirmLines(),
   findings: currentAnalysisFindings().map((finding) => finding.text),
+  // For a test of what the next analysis is sent.
+  findings_sent: input.sent ? aiRequest().analysis_findings.map((finding) => finding.text) : undefined,
   // The page's own lines and rows, for a test that sends them on to the server's Confirm.
   raw: input.raw ? { quote_basis_sections: state.quoteBasisSections, line_items: state.lineItems } : undefined,
   decisions: state.standardServiceRows,
@@ -100,6 +102,7 @@ const priced = ({ catalog_price: price, ...item }) => (price === undefined ? ite
 // (resumeSavedJob). Only the requests are stood in for; "answer" is what the finished job returns.
 let answer = null;
 missingDetailFields = () => [];
+const aiRequest = buildPayload; // what an analysis now would send the server
 buildPayload = () => ({});
 ensureQuoteSession = async () => "quote-standard-rows";
 saveQuoteSessionDraftState = async () => true;
@@ -110,7 +113,7 @@ pollJob = async () => answer;
 postJson = async (_url, request) => ({ ok: true, data: JSON.parse(askServer(request)) });
 ["saveSessionState", "transitionGenerationContext", "restoreQuoteCommercialOverrideSnapshot", "quoteCommercialOverrideSnapshot",
   "setSidePanel", "waitForUiPaint", "clearBasisReviewSurface", "showAiRunningBanner", "clearAiFailureBanner", "showAiFailureBanner", "showAiBlockedBanner",
-  "renderClarificationQuestions", "renderBasisFailureState", "logClientEvent",
+  "renderClarificationQuestions", "renderBasisFailureState", "logClientEvent", "queueActionButtonFocus",
 ].forEach((name) => { globalThis[name] = () => {}; });
 const finished = (status, result) => ({ ok: true, data: { status, generation_run_id: "run-standard-rows", result: { generation_run_id: "run-standard-rows", ...result } } });
 const ANSWERS = {
@@ -148,6 +151,7 @@ const reword = ({ id, ...words }) => {
   Object.assign(section.lines[lineIndex], words);
   const applied = applyRevisedRow({ quoteBasisSections, _origin: { quoteBasisSections: state.quoteBasisSections, selector: { sectionId: section.id, lineIndex } } });
   state.quoteBasisSections = applied.sections;
+  state.quoteBasis = quoteBasisFromSections(applied.sections);
   state.lineItems = applied.lineItems;
 };
 // A saved draft reopened through the page's own restore, as the saved quotes list and a reload do.
@@ -199,13 +203,15 @@ const outputView = () => {
 };
 (async () => {
 const steps = [];
+let lastOutput = []; // the Output the last analysis closed
 for (const step of input.steps) {
+  if (step.adopt && state.outputRows.length) lastOutput = state.outputRows;
   if (step.reopen) await reopen(step.reopen, step.view_only);
   if (step.adopt) await analyse({ draft: step.adopt });
   if (step.analyse) await analyse(step.analyse);
   if (step.reword) reword(step.reword);
   if (step.apply_size) { // Apply on a Known details size, through the card's own button
-    state.knownDetailsSize = { proposal: { booth_size: "6m x 6m", applied: step.apply_size, resized_lines: null, passed_items: step.passed_items } };
+    state.knownDetailsSize = { proposal: { booth_size: "6m x 6m", applied: { ...step.apply_size, line_items: step.apply_size.line_items.map(priced) }, resized_lines: null, passed_items: step.passed_items } };
     await decideKnownDetailsSize("apply");
   }
   if (step.decide_size) await decideKnownDetailsSize(step.decide_size); // The same card's own buttons, for an adopted draft that has one
@@ -219,13 +225,22 @@ for (const step of input.steps) {
   }
   if (step.confirm) await confirm();
   // A quote reopened before its next Confirm shows the Output from before again, as the server kept it.
-  if (step.reopened) state.outputRows = state.heldOutput.rows.map(normalizeOutputRow);
+  if (step.reopened) state.outputRows = (state.heldOutput?.rows || lastOutput).map(normalizeOutputRow);
   if (step.basis_quantity) { // The quantity box of a Quote Basis line
     const section = state.quoteBasisSections.find((item) => item.lines.some((line) => line.id === step.basis_quantity.id));
     if (!applyBasisFreeQuantity(section.id, section.lines.findIndex((line) => line.id === step.basis_quantity.id), step.basis_quantity.value)) throw new Error("the quantity was not taken");
   }
   if (step.currency) committedOutputCurrency = step.currency; // the quote's own, as Customer sets it
   if (step.edit) editOutput(step.edit);
+  if (step.delete_row) { // The row's own Delete, answered with yes
+    requestOutputRowDelete(state.outputRows.findIndex((row) => row.source_basis_line_id === step.delete_row));
+    confirmOutputRowDelete();
+  }
+  if (step.use_reference) { // Use reference price, as the server answers it: the row at its catalogue item's price
+    const index = state.outputRows.findIndex((row) => row.source_basis_line_id === step.use_reference), row = state.outputRows[index];
+    const item = outputReferenceCatalogItem(row, reference);
+    changeOutputRow(index, normalizeOutputRow({ ...row, pricing_authority: buildPricingAuthority("catalog", row, { price: item.sale_unit_price, reference, catalogItem: item }) }));
+  }
   if (step.included !== undefined) applyOutputIncludedAction({ dataset: { outputRow: String(step.included) } });
   const errorsAfterStep = [...state.outputErrors];
   steps.push({ ...view(), said: [...said], output: step.output ? { errors_after_step: errorsAfterStep, ...outputView() } : undefined });

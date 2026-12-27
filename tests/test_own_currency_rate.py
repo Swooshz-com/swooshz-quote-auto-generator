@@ -69,6 +69,91 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
             "another quote": [("1", 1), ("1", 1), ("1", 1)],
         })
 
+    def test_an_emptied_rate_is_still_empty_after_a_refresh_and_next_waits(self):
+        walk = [["currency", "USD"], ["rate", "1.35"], ["rate", ""], ["refresh", None], ["refresh", None], ["rate", "1"]]
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["currency"], step["box"], step["rate"], step["next"]) for step in seen[2:]], [("USD", "", None, True)] * 3 + [("USD", "1", 1, False)])
+
+    def test_reset_draft_and_load_on_quote_company_leave_currency_rate_and_tax(self):
+        """They are Customer's. A quote at USD, 0.74 and 8% went out in SGD at the pricing reference's tax, without a word."""
+        for step in ("companyReset", "loadEmptyProfile"):
+            walk = [["currency", "USD"], ["rate", "0.74"], ["tax", "8"], [step, None]]
+            for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
+                with self.subTest(step, life=life):
+                    # 518.40 x 0.74 = 383.616.
+                    self.assertEqual({key: seen[-1][key] for key in ("currency", "rate", "tax", "total", "said")}, {"currency": "USD", "rate": 0.74, "tax": "8", "total": 383.62, "said": []})
+
+    def test_reset_draft_on_quote_company_takes_the_old_cheque_payee_with_it(self):
+        """No box shows it: an early release saved it with the company's other texts."""
+        for life, seen in self.walks(self.opened(["companyReset", None], currency="SGD", rate=1, payee="Synthetic Payee")).items():
+            with self.subTest(life=life):
+                self.assertEqual([step.get("payee") for step in seen], ["Synthetic Payee", None])
+
+    def test_a_new_quote_takes_nothing_over_from_the_one_before(self):
+        walk = [["currency", "USD"], ["rate", "0.74"], ["tax", "8"], ["currency", "AUD"], ["rate", "3"], ["startAgain", None], ["currency", "USD"], ["currency", "AUD"]]
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["currency"], step["rate"], step["tax"]) for step in seen[5:]], [("SGD", 1, "0"), ("USD", 1, "0"), ("AUD", 1, "0")])  # no pricing reference yet, so no tax
+
+    def test_the_first_page_starts_at_the_defaults_whatever_the_browser_puts_in_the_boxes(self):
+        """The page has no tax of its own in the box, and a browser can fill the boxes again as they were."""
+        cases = {name: {"life": "NEW_UNINITIALISED", "currency": "SGD", "walk": [["firstPage", boxes]]}
+                 for name, boxes in {"empty": {"quoteTaxRate": ""}, "filled": {"quoteCurrency": "USD", "quoteExchangeRate": "0.74", "quoteTaxRate": "8"}}.items()}
+        self.assertEqual({name: [(step["currency"], step["box"], step["tax"]) for step in seen] for name, seen in self.walks(cases).items()}, {name: [("SGD", "1", "0")] for name in cases})
+
+    def test_the_tax_box_says_the_tax_that_counts(self):
+        # The total is held at 0 to 100, so the box is too: 518.40 with 100% on it is 1,036.80.
+        steps = [("101", "100", 1036.8), ("-1", "0", 518.4), ("7.5", "7.5", 557.28), ("0", "0", 518.4), ("100", "100", 1036.8)]
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [["tax", typed] for typed, _, _ in steps] + [["tax", ""]]} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["tax"], step["taxed"]) for step in seen[:-1]], [(shown, taxed) for _, shown, taxed in steps])
+                # Emptied: a new quote counts its pricing reference's own tax; any other asks for one ("Review required").
+                self.assertEqual(seen[-1]["tax"], "9" if life == "NEW_UNINITIALISED" else "")
+
+    def test_the_tax_box_is_left_alone_while_staff_type(self):
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [["taxTyping", "101"]]} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual(seen[-1]["tax"], "101")
+
+    @staticmethod
+    def kept(currency, price, first="In Output,"):
+        return (f'The currency is still {currency}, as a price was typed in {currency} for "Synthetic carpet" ({currency} {price}). {first} press Use reference price or '
+                "Included for this row. Then choose the currency, and type the price in it where the row needs one. Code: NEEDS_INPUT.")
+
+    def assert_said(self, walk, last, expected):
+        """The last steps' currency, what was said, the open message and whether the Excel is still current, for each life of a quote."""
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["currency"], step["said"], step["window"], step["excel"]) for step in seen[-last:]], expected)
+
+    def test_a_currency_refused_for_a_typed_price_says_so_at_every_choice_and_changes_nothing(self):
+        """A choice in the list is two events: the message set at the first was gone at the second, which also put the Excel out of date."""
+        words = self.kept("SGD", "20.00")
+        refused, closed = ("SGD", [words], words, True), ("SGD", [], "", True)
+        self.assert_said([["typed", 20], ["currency", "USD"], ["currency", "USD"], ["closeMessage", None], ["currency", "USD"], ["closeMessage", None], ["currency", "EUR"], ["currency", "__CUSTOM__"]],
+                         7, [refused, refused, closed, refused, closed, refused, refused])
+
+    def test_a_custom_currency_stays_when_another_is_refused(self):
+        words = self.kept("JPY", "20.00")
+        self.assert_said([["custom", "jpy"], ["rate", "110"], ["typed", 20], ["excelMade", None], ["currency", "SGD"], ["custom", "eur"], ["custom", "e"]], 3, [("JPY", [words], words, True)] * 3)
+
+    def test_custom_and_back_to_the_quotes_own_currency_changes_nothing(self):
+        self.assert_said([["currency", "__CUSTOM__"], ["currency", "SGD"]], 1, [("SGD", [], "", True)])
+
+    def test_the_message_goes_once_a_currency_is_taken_or_another_quote_is_opened(self):
+        words = self.kept("SGD", "20.00")
+        self.assert_said([["typed", 20], ["currency", "USD"], ["includedLine", None], ["currency", "USD"]], 2, [("SGD", [], words, True), ("USD", [], "", False)])
+        self.assert_said([["typed", 20], ["currency", "USD"], ["open", {"currency": "SGD", "rate": 1}]], 1, [("SGD", [], "", True)])
+
+    def test_while_output_is_closed_the_message_says_to_confirm_first(self):
+        words = self.kept("SGD", "20.00", "Confirm the quotation basis first. Then, in Output,")
+        self.assert_said([["typed", 20], ["analysedAgain", None], ["currency", "USD"]], 1, [("SGD", [words], words, False)])
+
+    def test_the_message_goes_with_a_new_analysis(self):
+        """It names a line and a price that the analysis may have written anew, and Output is closed until the next Confirm."""
+        self.assert_said([["typed", 20], ["currency", "USD"], ["analysedAgain", None]], 1, [("SGD", [], "", False)])
+
     def opened(self, *steps, **saved):
         return {life: {"life": life, "currency": "SGD", "walk": [["open", saved], *steps]} for life in LIVES}
 
