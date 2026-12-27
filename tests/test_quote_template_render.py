@@ -50,7 +50,7 @@ def synthetic_brief(**updates):
         "quote_date": "2026-06-06",
         "project_number": "SYN-001",
         "client": {"name": "Synthetic Client", "attention": "Sam Example", "title": "Manager",
-                   "address": ["1 Example Road", "Unit 2", "Example City", "000000", "Extra line"]},
+                   "address": ["1 Example Road", "Unit 2", "Example City", "000000"]},
         "project": {"title": "Synthetic Booth"},
         "currency": "SGD",
         "tax": {"label": "GST", "rate": 0.09},

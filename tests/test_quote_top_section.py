@@ -1,0 +1,253 @@
+"""The top section of the Excel holds every line staff typed, in columns that print.
+
+Text cells, rich text and drawings are read back from the written workbook. All data is made up."""
+import copy
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from scripts import quote_line_refusal
+from tests.test_quote_template_render import (
+    A, BUNDLED_LAYOUT, M, STANDARD_RAW, XDR, quote, qt, render, synthetic_brief, synthetic_lines, workbook_summary,
+)
+
+LONG_NAME = "Made Up International Exhibition Services and Event Management Consultancy (Branch Office) Private Limited END OF NAME"
+LONG_TITLE = ("Proposal for the design, supply, build and dismantling of a 10 m x 10 m two-storey booth with meeting rooms "
+              "at Sample Show 2027, Hall 5 Stand B12 END OF TITLE")
+
+
+# A made-up name in capitals, and the true widths of its letters in bold: 2048ths of the text size, read from the font files.
+CAPITAL_NAME = "GOOD MORNING DEMONSTRATION AND SHOWROOM MANAGEMENT ORGANISATION OF UNNAMED HARBOUR GROUND NORTH"
+TRUE_BOLD_WIDTHS = {
+    "Calibri": {" ": 463, "A": 1241, "B": 1148, "D": 1291, "E": 999, "F": 940, "G": 1305, "H": 1292, "I": 546, "M": 1790, "N": 1349,
+                "O": 1385, "R": 1153, "S": 968, "T": 1014, "U": 1337, "W": 1856},
+    "Arial": {" ": 569, "A": 1479, "B": 1479, "D": 1479, "E": 1366, "F": 1251, "G": 1593, "H": 1479, "I": 569, "M": 1706, "N": 1479,
+              "O": 1593, "R": 1479, "S": 1366, "T": 1251, "U": 1479, "W": 1933},
+}
+# Points between column A's left edge and the company details in Standard, less the cell's own margin, where its columns print narrowest.
+CALIBRI_13_ROOM = 657
+ARIAL_13_ROOM = 715
+
+
+def true_width(text, font, size):
+    return sum(TRUE_BOLD_WIDTHS[font][letter] for letter in text) * size / 2048
+
+
+def address(count):
+    return [f"Address line {number}" for number in range(1, count + 1)]
+
+
+class TopSection:
+    """What one workbook's first sheet holds, by row."""
+
+    def __init__(self, path):
+        with zipfile.ZipFile(path) as archive:
+            self.sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            self.drawing = ET.fromstring(archive.read("xl/drawings/drawing1.xml"))
+        self.hidden = {
+            number for column in self.sheet.iter(f"{M}col") if column.get("hidden") == "1"
+            for number in range(int(column.get("min")), int(column.get("max")) + 1)
+        }
+        self.cells = {}
+        for cell in self.sheet.iter(f"{M}c"):
+            text = "".join(node.text or "" for node in cell.iter(f"{M}t"))
+            if text:
+                self.cells[quote.parse_cell_ref(cell.get("r"))] = text
+
+    def rows_of(self, *texts):
+        return [next((row for (row, _), text in sorted(self.cells.items()) if text == wanted), None) for wanted in texts]
+
+    def printed(self):
+        """Every text in a column that prints, from the top left to the bottom right."""
+        return [text for (_, col), text in sorted(self.cells.items()) if col not in self.hidden]
+
+    def starts(self):
+        return {text: col for (_, col), text in self.cells.items()}
+
+
+def top_section(brief, definition=STANDARD_RAW, items=2):
+    folder, path = render(copy.deepcopy(definition), brief, synthetic_lines(items))
+    with folder:
+        return TopSection(path)
+
+
+class AddressLinesTest(unittest.TestCase):
+    def brief(self, count, **client):
+        brief = synthetic_brief()
+        brief["client"].update(address=address(count), **client)
+        return brief
+
+    def test_every_address_line_is_in_the_excel_and_what_is_below_moves_down(self):
+        usual = top_section(self.brief(4))
+        below = ("Attention:", "Sam Example", "Manager", "Synthetic Booth", "Service", "Total")
+        for count in (5, 6, 10):
+            with self.subTest(lines=count):
+                found = top_section(self.brief(count))
+                self.assertEqual(found.rows_of(*address(count)), list(range(7, 7 + count)))
+                self.assertEqual(found.rows_of(*below), [row + count - 4 for row in usual.rows_of(*below)])
+
+    def test_an_address_typed_with_formatting_keeps_every_line_too(self):
+        brief = self.brief(6)
+        brief["rich_text"] = {"clientAddress": "".join(f"<div><b>{line}</b></div>" for line in address(6))}
+        self.assertEqual(top_section(brief).rows_of(*address(6)), list(range(7, 13)))
+
+    def test_blank_lines_typed_after_the_address_move_nothing_down(self):
+        brief = self.brief(4)
+        brief["rich_text"] = {"clientAddress": "".join(f"<div>{line}</div>" for line in address(4)) + "<div><br></div>" * 5}
+        self.assertEqual(top_section(brief).rows_of("Address line 4", "Attention:", "Synthetic Booth", "Service"), [10, 11, 18, 20])
+
+    def test_a_short_address_leaves_the_layout_as_it_was(self):
+        rows = {tuple(top_section(self.brief(count)).rows_of("Attention:", "Synthetic Booth", "Service")) for count in (0, 1, 3, 4)}
+        self.assertEqual(rows, {(11, 18, 20)})
+
+    def test_the_first_page_still_ends_where_the_template_says(self):
+        pages = []
+        for count in (4, 9):
+            folder, path = render(copy.deepcopy(STANDARD_RAW), self.brief(count), synthetic_lines(45))
+            with folder:
+                pages.append(int(workbook_summary(path)["row_breaks"][0]))
+        self.assertTrue(all(page <= STANDARD_RAW["page"]["first_page_rows"] for page in pages), pages)
+
+    def test_the_bundled_workbook_keeps_the_lines_after_the_fourth_on_its_fourth(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "quotation.xlsx")
+            quote.write_quote_layout_xlsx(BUNDLED_LAYOUT, path, self.brief(6), synthetic_lines(1))
+            with zipfile.ZipFile(path) as archive:
+                sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        texts = ["".join(node.text or "" for node in cell.iter(f"{M}t")) for cell in sheet.iter(f"{M}c")]
+        self.assertIn("Address line 4, Address line 5, Address line 6", texts)
+
+    def test_a_top_section_that_fills_the_first_page_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder, self.assertRaises(quote.QuoteLineRefusal) as caught:
+            quote.write_template_quote_xlsx(copy.deepcopy(STANDARD_RAW), Path(folder, "quotation.xlsx"), self.brief(60), synthetic_lines(1))
+        self.assertEqual((caught.exception.reason, caught.exception.row_id), (quote_line_refusal.TOP_SECTION_TOO_TALL, ""))
+
+
+class LongLinesTest(unittest.TestCase):
+    def test_a_long_name_and_title_go_on_in_the_next_row(self):
+        brief = synthetic_brief(project={"title": LONG_TITLE})
+        brief["client"]["name"] = LONG_NAME
+        found = top_section(brief)
+        printed = found.printed()
+        for text in (LONG_NAME, LONG_TITLE):
+            with self.subTest(text=text[:20]):
+                self.assertNotIn(text, printed)
+                self.assertIn(text, " ".join(" ".join(printed).split()))
+        # No row is written over by the block below it.
+        self.assertEqual(len(found.rows_of("Address line 1", "Unit 2", "Attention:", "Service")), 4)
+        self.assertLess(found.rows_of("Attention:")[0], found.rows_of("Service")[0])
+
+    def test_no_row_of_a_name_in_capitals_is_wider_than_the_room_beside_the_company_details(self):
+        """Capitals, and bold ones all the more, are wider than small letters: a name in capitals ran 15 mm into the details."""
+        for font, size, room in (("Calibri", 13, CALIBRI_13_ROOM), ("Arial", 13, ARIAL_13_ROOM)):
+            definition = copy.deepcopy(STANDARD_RAW)
+            definition["theme"].update(font=font, size_pt=size)
+            if font == "Arial":
+                definition["page"].update(first_page_rows=50, page_rows=50)  # its columns print wider, so a page holds fewer rows
+            brief = synthetic_brief()
+            brief["client"]["name"] = CAPITAL_NAME
+            found = top_section(brief, definition)
+            rows = [text for (row, col), text in sorted(found.cells.items()) if col == 1 and row < found.rows_of("1 Example Road")[0]]
+            with self.subTest(font=font):
+                self.assertGreater(true_width(CAPITAL_NAME, font, size), room)
+                self.assertEqual("".join(rows), CAPITAL_NAME)
+                for text in rows:
+                    self.assertLessEqual(true_width(text.rstrip(), font, size), room, text)
+
+    def test_a_name_that_just_fits_in_capitals_stays_on_one_row(self):
+        name = CAPITAL_NAME[:88]
+        self.assertGreater(true_width(name, "Calibri", 13), CALIBRI_13_ROOM * 0.97)
+        self.assertLessEqual(true_width(name, "Calibri", 13), CALIBRI_13_ROOM)
+        brief = synthetic_brief()
+        brief["client"]["name"] = name
+        self.assertEqual(top_section(brief).rows_of(name, "1 Example Road"), [6, 7])
+
+    def test_a_name_that_starts_above_the_company_details_ends_beside_them_too(self):
+        """Its first row has the whole page, its next ones only the room up to the details: no row is wider than that."""
+        definition = copy.deepcopy(STANDARD_RAW)
+        blocks = {block["type"]: block for block in definition["blocks"]}
+        blocks["logo"].update(col=9, row=1, rows=1)
+        blocks["logo"]["logo"]["height_mm"] = 6
+        blocks["client_details"]["row"] = 3
+        brief = synthetic_brief()
+        brief["client"]["name"] = CAPITAL_NAME + " " + CAPITAL_NAME
+        found = top_section(brief, definition)
+        rows = [text for (row, col), text in sorted(found.cells.items()) if col == 1 and row < found.rows_of("1 Example Road")[0]]
+        self.assertGreaterEqual(len(rows), 3)
+        for text in rows:
+            self.assertLessEqual(true_width(text.rstrip(), "Calibri", 13), CALIBRI_13_ROOM, text)
+
+    def test_a_long_line_of_formula_signs_stays_text(self):
+        brief = synthetic_brief(project={"title": "=1+1 " * 60}, project_number="+65 1")
+        brief["client"].update(name="-1 @SUM(A1) " * 20, address=["=1+1", "+1", "-1", "@A1", "=2+2"])
+        found = top_section(brief)
+        self.assertNotIn(None, found.rows_of("=1+1", "+1", "-1", "@A1", "=2+2"))
+        formulas = [cell.findtext(f"{M}f") for cell in found.sheet.iter(f"{M}c") if cell.find(f"{M}f") is not None]
+        self.assertEqual([formula.split("(")[0] for formula in formulas], ["SUM", "ROUND", "SUM"])
+
+    def test_a_usual_name_and_title_stay_on_one_row(self):
+        found = top_section(synthetic_brief(project={"title": "Sample booth at Sample Show 2027"}))
+        self.assertEqual(found.rows_of("Synthetic Client", "Sample booth at Sample Show 2027"), [6, 18])
+
+
+class ProjectNumberTest(unittest.TestCase):
+    def runs(self, definition):
+        brief = synthetic_brief(rich_text={"projectNumber": "<div><b>SYN-</b><i>001</i></div>"})
+        found = top_section(brief, definition)
+        drawn = [(run.findtext(f"{A}t"), run.find(f"{A}rPr").get("b") == "1", run.find(f"{A}rPr").get("i") == "1")
+                 for run in found.drawing.iter(f"{A}r")]
+        cells = [(run.findtext(f"{M}t"), *(run.find(f"{M}rPr/{M}{tag}") is not None and run.find(f"{M}rPr/{M}{tag}").get("val") != "0"
+                                            for tag in ("b", "i"))) for run in found.sheet.iter(f"{M}r")]
+        return drawn + cells
+
+    def test_a_long_number_in_a_cell_goes_on_in_the_next_row(self):
+        definition = copy.deepcopy(STANDARD_RAW)
+        blocks = {block["type"]: block for block in definition["blocks"]}
+        blocks["quote_details"]["fields"] = ["quote_date", "project_number", "project_title"]
+        number = " ".join(f"SYN-{part:03}" for part in range(40))
+        found = top_section(synthetic_brief(project_number=number), definition)
+        self.assertNotIn(f"Project No: {number}", found.printed())
+        self.assertIn(f"Project No: {number}", " ".join(" ".join(found.printed()).split()))
+        self.assertGreater(found.rows_of("Synthetic Booth")[0], 18)
+
+    def test_the_number_keeps_its_bold_and_italic_beside_the_company_and_in_a_cell(self):
+        in_a_cell = copy.deepcopy(STANDARD_RAW)
+        blocks = {block["type"]: block for block in in_a_cell["blocks"]}
+        blocks["company_details"]["fields"] = ["header_lines"]
+        blocks["quote_details"]["fields"] = ["quote_date", "project_number", "project_title"]
+        for name, definition in (("company details", STANDARD_RAW), ("quote details", in_a_cell)):
+            with self.subTest(place=name):
+                runs = self.runs(definition)
+                self.assertIn(("SYN-", True, False), runs)
+                self.assertIn(("001", False, True), runs)
+
+
+class HiddenColumnTest(unittest.TestCase):
+    def layout(self, *hidden):
+        """Standard with its first columns hidden and an item table that starts after them, as the reader asks."""
+        layout = copy.deepcopy(STANDARD_RAW)
+        for number in hidden:
+            layout["grid"]["columns"][number - 1]["hidden"] = True
+        layout["grid"]["columns"][2]["width"] = 56  # the width the hidden ones had, so the page holds its rows
+        table = next(block for block in layout["blocks"] if block["type"] == "item_table")
+        table["columns"] = [column for column in table["columns"] if column["col"] not in hidden]
+        return layout
+
+    def test_everything_staff_typed_prints_when_the_first_column_is_hidden(self):
+        brief = synthetic_brief()
+        printed = top_section(brief, self.layout(1)).printed()
+        for text in ("Synthetic Client", *brief["client"]["address"], "Attention:", "Sam Example", "Manager", "Synthetic Booth",
+                     "50% deposit", "Prices valid for 30 days"):
+            self.assertIn(text, printed)
+
+    def test_the_attention_lines_keep_their_own_column_when_it_prints(self):
+        usual = top_section(synthetic_brief()).starts()
+        hidden = top_section(synthetic_brief(), self.layout(1)).starts()
+        self.assertEqual((usual["Synthetic Client"], usual["Sam Example"]), (1, 2))
+        self.assertEqual((hidden["Synthetic Client"], hidden["Sam Example"]), (2, 2))
+
+
+if __name__ == "__main__":
+    unittest.main()

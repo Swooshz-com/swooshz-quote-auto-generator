@@ -38,6 +38,37 @@ POINTS_PER_MM = 72 / 25.4
 # font and size. Widest digit advance (0-9) of each allowed font as a fraction of the em, from the font
 # files; Carlito and Liberation Sans, which LibreOffice prints with, have the same widths.
 DIGIT_EM = {"Calibri": 1038 / 2048, "Arial": 1139 / 2048}
+# Advances of those fonts' letters from the space to "~", regular and bold, in 2048ths of the em, from the same font files:
+# they tell which line of the top section, and which table heading, is wider than the room it has.
+FONT_UNITS_PER_EM = 2048
+TEXT_WIDTHS = {
+    "Calibri": ((
+        463, 667, 821, 1020, 1038, 1464, 1397, 452, 621, 621, 1020, 1020, 511, 627, 517, 791, 1038, 1038, 1038, 1038,
+        1038, 1038, 1038, 1038, 1038, 1038, 548, 548, 1020, 1020, 1020, 949, 1831, 1185, 1114, 1092, 1260, 1000, 941,
+        1292, 1276, 516, 653, 1064, 861, 1751, 1322, 1356, 1058, 1378, 1112, 941, 998, 1314, 1162, 1822, 1063, 998, 959,
+        628, 791, 628, 1020, 1020, 596, 981, 1076, 866, 1076, 1019, 625, 964, 1076, 470, 490, 931, 470, 1636, 1076,
+        1080, 1076, 1076, 714, 801, 686, 1076, 925, 1464, 887, 927, 809, 644, 943, 644, 1020,
+    ), (
+        463, 667, 898, 1020, 1038, 1493, 1443, 478, 638, 638, 1020, 1020, 528, 627, 547, 880, 1038, 1038, 1038, 1038,
+        1038, 1038, 1038, 1038, 1038, 1038, 565, 565, 1020, 1020, 1020, 949, 1840, 1241, 1148, 1084, 1291, 999, 940,
+        1305, 1292, 546, 678, 1120, 866, 1790, 1349, 1385, 1090, 1405, 1153, 968, 1014, 1337, 1211, 1856, 1128, 1064,
+        979, 665, 880, 665, 1020, 1020, 615, 1011, 1099, 857, 1099, 1031, 648, 971, 1099, 503, 523, 983, 503, 1666,
+        1099, 1101, 1099, 1099, 728, 817, 710, 1099, 969, 1526, 941, 970, 814, 704, 973, 704, 1020,
+    )),
+    "Arial": ((
+        569, 569, 727, 1139, 1139, 1821, 1366, 391, 682, 682, 797, 1196, 569, 682, 569, 569, 1139, 1139, 1139, 1139,
+        1139, 1139, 1139, 1139, 1139, 1139, 569, 569, 1196, 1196, 1196, 1139, 2079, 1366, 1366, 1479, 1479, 1366, 1251,
+        1593, 1479, 569, 1024, 1366, 1139, 1706, 1479, 1593, 1366, 1593, 1479, 1366, 1251, 1479, 1366, 1933, 1366, 1366,
+        1251, 569, 569, 569, 961, 1139, 682, 1139, 1139, 1024, 1139, 1139, 569, 1139, 1139, 455, 455, 1024, 455, 1706,
+        1139, 1139, 1139, 1139, 682, 1024, 569, 1139, 1024, 1479, 1024, 1024, 1024, 684, 532, 684, 1196,
+    ), (
+        569, 682, 971, 1139, 1139, 1821, 1479, 487, 682, 682, 797, 1196, 569, 682, 569, 569, 1139, 1139, 1139, 1139,
+        1139, 1139, 1139, 1139, 1139, 1139, 682, 682, 1196, 1196, 1196, 1251, 1997, 1479, 1479, 1479, 1479, 1366, 1251,
+        1593, 1479, 569, 1139, 1479, 1251, 1706, 1479, 1593, 1366, 1593, 1479, 1366, 1251, 1479, 1366, 1933, 1366, 1366,
+        1251, 682, 569, 682, 1196, 1139, 682, 1139, 1251, 1139, 1251, 1139, 682, 1251, 1251, 569, 569, 1139, 569, 1821,
+        1251, 1251, 1251, 1251, 797, 1139, 682, 1251, 1139, 1593, 1139, 1139, 1024, 797, 573, 797, 1196,
+    )),
+}
 # Page fit is a model with a measured margin, not an exact copy of Excel. Excel for Windows sizes the
 # digit from the font hinted at a whole-pixel size on its display, so the unit below is the narrowest of
 # the exact width and its whole-pixel width at each Windows scaling preset. Excel prints rows taller than
@@ -427,6 +458,17 @@ def _read_table_columns(value: Any, path: str, block_col: int, block_span: int) 
 def _visible_width_units(grid: dict[str, Any], first: int, span: int) -> float:
     """Width of the visible grid columns from column number `first` (1-based) across `span` columns."""
     return sum(column["width"] for column in grid["columns"][first - 1:first - 1 + span] if not column["hidden"])
+
+
+def text_em(character: str, font: str, bold: bool) -> float:
+    """Advance of a character as a fraction of its font size: the font's own for the letters from the space to "~", their
+    accented forms and the no-break space, none for a mark over a letter, and a full em for any other."""
+    if unicodedata.category(character) in {"Mn", "Me"}:
+        return 0.0
+    letter = " " if character == "\u00a0" else unicodedata.normalize("NFD", character)[0]
+    widths = TEXT_WIDTHS[font][1 if bold else 0]
+    index = ord(letter) - ord(" ")
+    return widths[index] / FONT_UNITS_PER_EM if 0 <= index < len(widths) else 1.0
 
 
 def width_unit_points(theme: dict[str, Any]) -> float:

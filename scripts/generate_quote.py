@@ -40,12 +40,12 @@ if __package__:
     from . import quote_template
     from .commercial_amounts import round_commercial_cents, tax_cents, tax_rate_text
     from .quote_line_refusal import EXIT_CODE as LINE_REFUSED_EXIT
-    from .quote_line_refusal import LINE_TOO_TALL, QUANTITY_TOO_LONG, QuoteLineRefusal, number_text
+    from .quote_line_refusal import LINE_TOO_TALL, QUANTITY_TOO_LONG, TOP_SECTION_TOO_TALL, QuoteLineRefusal, number_text
 else:
     import quote_template
     from commercial_amounts import round_commercial_cents, tax_cents, tax_rate_text
     from quote_line_refusal import EXIT_CODE as LINE_REFUSED_EXIT
-    from quote_line_refusal import LINE_TOO_TALL, QUANTITY_TOO_LONG, QuoteLineRefusal, number_text
+    from quote_line_refusal import LINE_TOO_TALL, QUANTITY_TOO_LONG, TOP_SECTION_TOO_TALL, QuoteLineRefusal, number_text
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -3809,6 +3809,17 @@ def trim_layout_worksheet(root: ET.Element, last_row: int, last_col: int = 9) ->
                 row.remove(cell)
 
 
+def four_address_lines(lines: list[list[RichTextRun]]) -> list[list[RichTextRun]]:
+    """The bundled layout has four address rows: further lines follow on the last one, so none is lost. A quote template
+    gives every line its own row (TemplateQuoteRenderer)."""
+    if len(lines) <= 4:
+        return lines
+    last = list(lines[3])
+    for runs in written_lines(lines[4:]):
+        last += [RichTextRun(", "), *runs]
+    return [*lines[:3], last]
+
+
 def write_quote_layout_xlsx(layout_template: Path, path: Path, brief: dict[str, Any], lines: list[QuoteLine]) -> None:
     if not layout_template.exists():
         raise FileNotFoundError(f"Quotation layout template not found: {layout_template}")
@@ -3835,7 +3846,7 @@ def write_quote_layout_xlsx(layout_template: Path, path: Path, brief: dict[str, 
     client_address_runs = brief_rich_text_lines(brief, "clientAddress", client.get("address") or [])
     header_line_runs = brief_rich_text_lines(brief, "headerDetails", company.get("header_lines") or [])
     set_ooxml_rich_text_cell(root, 6, 1, brief_rich_text_cell_runs(brief, "clientName", client.get("name", "")), layout_styles["client_name"])
-    for offset, runs in enumerate(client_address_runs[:4], start=7):
+    for offset, runs in enumerate(four_address_lines(client_address_runs), start=7):
         set_ooxml_rich_text_cell(root, offset, 1, runs, layout_styles["client_address"])
     set_ooxml_rich_text_cell(root, 11, 1, [RichTextRun("Attention:", bold=True)], layout_styles["client_attention"])
     set_ooxml_rich_text_cell(root, 12, 2, brief_rich_text_cell_runs(brief, "clientAttention", client.get("attention", ""), fallback_bold=True), layout_styles["client_attention"])
@@ -4041,6 +4052,10 @@ BUILTIN_NUMBER_FORMATS = {"General": 0, "0.00": 2, "#,##0.00": 4}
 EMU_PER_PIXEL = 9525
 EMU_PER_MM = 36_000
 MM_PER_INCH = 25.4
+# Height of a line in the company details text box as a share of its text size (Calibri's; Arial's is 1.15).
+DRAWING_LINE_EM = 1.22
+# Space the box keeps free at its left edge.
+DRAWING_LEFT_INSET_EMU = 18_288
 SPREADSHEET_CONTENT_TYPES = {
     "xl/workbook.xml": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
     "xl/worksheets/sheet1.xml": "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml",
@@ -4107,6 +4122,11 @@ class TemplateStyleBook:
         """Run properties for rich text in a cell of this style (Excel reads runs, not the cell font)."""
         name, size, _, _, color = self._fonts[self._xfs[int(style_id)][0]]
         return {"font_name": name, "font_size": size, "color": color}
+
+    def text_shape(self, style_id: str) -> tuple[str, float, bool]:
+        """Font, size in points and boldness of a cell of this style."""
+        name, size, bold, _, _ = self._fonts[self._xfs[int(style_id)][0]]
+        return name, float(size), bold
 
     def xml(self) -> bytes:
         root = ET.Element(f"{NS_MAIN}styleSheet")
@@ -4249,55 +4269,148 @@ class TemplateQuoteRenderer:
     # Header blocks -------------------------------------------------------------------------
 
     def _render_header(self) -> None:
-        for block in self.blocks:
-            if block["area"] != "header":
-                continue
+        """Write the top section's cells. Every line staff typed gets a row, and a line wider than the room beside it goes
+        on in the next row; the blocks below, and the items, then start that many rows further down (#443)."""
+        header = sorted((block for block in self.blocks if block["area"] == "header"), key=lambda block: block["row"])
+        moved: list[tuple[int, int]] = []  # each block's last row in the template, and how far what is below it moves
+        for block in header:
+            block["page_row"] = block["row"]  # its place in the template, and a logo's on later pages, which have no top section
+        for block in header:
+            last_row = block["row"] + block["rows"] - 1
+            down = max((rows for above, rows in moved if above < block["row"]), default=0)
+            block["row"] += down
             if block["type"] == "client_details":
-                self._render_client_details(block)
+                end = self._render_client_details(block)
             elif block["type"] == "quote_details":
-                self._render_quote_details(block)
-            elif block["type"] == "free_text":
-                self._render_header_free_text(block)
+                end = self._render_quote_details(block)
+            else:
+                if block["type"] == "free_text":
+                    self._render_header_free_text(block)
+                end = 0
+            moved.append((last_row, down + max(0, end - (block["row"] + block["rows"]))))
+        self.template["header"]["rows"] += max((rows for _, rows in moved), default=0)
+        table_header_rows = 2 if self.table["currency_row"] else 1
+        if self.template["header"]["rows"] + table_header_rows > self.page.first_page_end:
+            raise QuoteLineRefusal("The quotation's top section is taller than its first page.",
+                                   reason=TOP_SECTION_TOO_TALL, row_id="")
 
     def _rich(self, row: int, col: int, runs: list[Any], style: str) -> None:
         set_ooxml_rich_text_cell(self.root, row, col, runs, style, **self.styles.font(style))
 
-    def _render_client_details(self, block: dict[str, Any]) -> None:
+    def _printing_col(self, first: int, last: int) -> int:
+        """The first of these columns that prints: text written in a hidden one would not show."""
+        return next((col for col in range(first, last + 1) if not self.grid[col - 1]["hidden"]), first)
+
+    def _header_text_rows(self, block: dict[str, Any]) -> tuple[int, int]:
+        """First and last row a header block's text stands on. The company details fill only as much of their box as they
+        have lines."""
+        if block["type"] != "company_details":
+            return block["row"], block["row"] + block["rows"] - 1
+        box, size = block["box"], self._block_size(block)
+        width = (self._rect_emu(block)[0] - round((box["left_mm"] + box["right_mm"]) * EMU_PER_MM) - DRAWING_LEFT_INSET_EMU) / EMU_PER_POINT
+        font, bold = block["style"].get("font") or self.template["theme"]["font"], bool(block["style"].get("bold"))
+        lines = sum(len(self._wrapped(runs or [], width, font, size, bold)) for runs in self._company_details_lines(block))
+        height = box["top_mm"] * EMU_PER_MM + lines * size * DRAWING_LINE_EM * EMU_PER_POINT
+        return block["row"], min(block["row"] + block["rows"], block["row"] + math.ceil(height / self._row_emu())) - 1
+
+    def _header_room(self, block: dict[str, Any], row: int, col: int) -> float:
+        """Points a text of `block` from `col` on has in `row`: up to the text of a header block beside it, else to the last
+        page column. A block that starts below this one is never beside it: it moves down as far as this one grows."""
+        last_row = block["page_row"] + block["rows"] - 1
+        beside = [
+            other["col"] for other in self.blocks
+            if other["area"] == "header" and other["col"] > col and other is not block and other["page_row"] <= last_row
+            and self._header_text_rows(other)[0] <= row <= self._header_text_rows(other)[1]
+        ]
+        units = self._width_units(col, min(beside, default=self.last_col + 1) - 1)
+        return units * quote_template.width_unit_points(self.template["theme"]) - quote_template.CELL_TEXT_PADDING_POINTS
+
+    @staticmethod
+    def _wrapped(runs: list[RichTextRun], room: float, font: str, size: float, bold: bool) -> list[list[RichTextRun]]:
+        """A line as the rows it needs in `room` points, measured with the font's own letter widths; `bold` says the cell or
+        box is bold itself."""
+        def width(character: str, formatting: tuple[bool, bool, bool], font_size: float | None) -> float:
+            return quote_template.text_em(character, font, bold or formatting[0]) * (font_size or 0)
+
+        room = max(room, 2 * size)  # a room narrower than its widest letter still takes one letter a row
+        if room >= sum(width(character, (run.bold, run.italic, run.underline), size) for run in runs for character in run.text):
+            return [runs]
+        return wrap_rich_text_runs(runs, max_width=room, font_size=size, measure_character=width)
+
+    def _header_line_rows(self, block: dict[str, Any], row: int, col: int, runs: list[RichTextRun], style: str) -> list[list[RichTextRun]]:
+        """One typed line as the rows it takes from `row` down, each no wider than the narrowest room on those rows."""
+        # A text set right or centred in its cell runs to its left too; only the admin's layout can ask for that.
+        if block.get("style", {}).get("align") in {"right", "center"}:
+            return [runs]
+        rows = [runs]
+        while True:
+            room = min(self._header_room(block, row + offset, col) for offset in range(len(rows)))
+            wrapped = self._wrapped(runs, room, *self.styles.text_shape(style))
+            if len(wrapped) <= len(rows):
+                return wrapped
+            rows = wrapped
+
+    def _header_lines(self, block: dict[str, Any], row: int, col: int, lines: list[list[RichTextRun]], style: str) -> int:
+        """Write a field's lines from `row` down and return the row after the last one."""
+        for runs in lines:
+            for line in self._header_line_rows(block, row, col, runs, style):
+                self._rich(row, col, line, style)
+                row += 1
+        return row
+
+    def _field_lines(self, key: str, value: Any, *, bold: bool = False) -> list[list[RichTextRun]]:
+        lines = brief_rich_text_lines(self.brief, key, [value], fallback_bold=bold)
+        return written_lines(lines) or lines[:1]
+
+    def _render_client_details(self, block: dict[str, Any]) -> int:
+        """Write the client's lines and return the row after the block's last field."""
         client = self.brief.get("client") if isinstance(self.brief.get("client"), dict) else {}
-        col, indent_col = block["col"], block["col"] + block["indent_cols"]
+        last = block["col"] + block["span"] - 1
+        col = self._printing_col(block["col"], last)
+        indent_col = max(col, self._printing_col(block["col"] + block["indent_cols"], last))
+        if self.grid[indent_col - 1]["hidden"]:
+            indent_col = col
         bold = self._block_style(block, bold=True)
         regular = self._block_style(block)
         row = block["row"]
         for field in block["fields"]:
             if field == "client_name":
-                self._rich(row, col, brief_rich_text_cell_runs(self.brief, "clientName", client.get("name", "")), bold)
-                row += 1
+                row = self._header_lines(block, row, col, self._field_lines("clientName", client.get("name", "")), bold)
             elif field == "client_address":
                 address = brief_rich_text_lines(self.brief, "clientAddress", client.get("address") or [])
-                for offset, runs in enumerate(address[:block["address_rows"]]):
-                    self._rich(row + offset, col, runs, bold)
-                row += block["address_rows"]
+                # Blank lines typed after the last one move nothing down.
+                written = max((number for number, runs in enumerate(address, start=1) if written_lines([runs])), default=0)
+                address = address[:max(written, block["address_rows"])]
+                row = max(row + block["address_rows"], self._header_lines(block, row, col, address, bold))
             elif field == "attention":
                 label = self.template["labels"]["attention"]
                 self._rich(row, col, [RichTextRun(label, bold=True)] if label else [], bold)
-                self._rich(
-                    row + 1, indent_col,
-                    brief_rich_text_cell_runs(self.brief, "clientAttention", client.get("attention", ""), fallback_bold=True), bold,
+                row = self._header_lines(
+                    block, row + 1, indent_col, self._field_lines("clientAttention", client.get("attention", ""), bold=True), bold,
                 )
-                row += 2
             elif field == "client_title":
-                self._rich(row, indent_col, brief_rich_text_cell_runs(self.brief, "clientTitle", client.get("title", "")), regular)
-                row += 1
+                row = self._header_lines(block, row, indent_col, self._field_lines("clientTitle", client.get("title", "")), regular)
             else:
                 row += 1
+        return row
 
     def _project_number(self) -> str:
         project = self.brief.get("project") if isinstance(self.brief.get("project"), dict) else {}
         return clean_text(self.brief.get("project_number") or project.get("number") or "")
 
-    def _render_quote_details(self, block: dict[str, Any]) -> None:
+    def _project_number_runs(self) -> list[RichTextRun]:
+        """The label and the number, with the bold, italic and underline staff gave the number."""
+        runs = brief_rich_text_cell_runs(self.brief, "projectNumber", self._project_number())
+        if not any(run.bold or run.italic or run.underline for run in runs):
+            return [RichTextRun(f"{self.template['labels']['project_number']} {self._project_number()}".strip())]
+        label = self.template["labels"]["project_number"]
+        return ([RichTextRun(f"{label} ")] if label else []) + runs
+
+    def _render_quote_details(self, block: dict[str, Any]) -> int:
+        """Write the quote's date, title and number and return the row after the block's last field."""
         project = self.brief.get("project") if isinstance(self.brief.get("project"), dict) else {}
-        col, last = block["col"], block["col"] + block["span"] - 1
+        last = block["col"] + block["span"] - 1
+        col = self._printing_col(block["col"], last)
         row = block["row"]
         for field in block["fields"]:
             if field == "quote_date":
@@ -4310,14 +4423,17 @@ class TemplateQuoteRenderer:
                 if last > col:
                     ensure_merge_ref(self.root, f"{cell_ref(row, col)}:{cell_ref(row, last)}")
             elif field == "project_title":
-                self._rich(
-                    row, col, brief_rich_text_cell_runs(self.brief, "projectTitle", project.get("title", "")),
-                    self._block_style(block, bold=True),
-                )
+                title = self._field_lines("projectTitle", project.get("title", ""))
+                row = self._header_lines(block, row, col, title, self._block_style(block, bold=True)) - 1
             elif field == "project_number" and self._project_number():
-                label = self.template["labels"]["project_number"]
-                set_ooxml_cell(self.root, row, col, f"{label} {self._project_number()}".strip(), self._block_style(block))
+                runs, style = self._project_number_runs(), self._block_style(block)
+                formatted = any(run.bold or run.italic or run.underline for run in runs)
+                if not formatted and len(self._header_line_rows(block, row, col, runs, style)) == 1:
+                    set_ooxml_cell(self.root, row, col, runs[0].text, style)
+                else:
+                    row = self._header_lines(block, row, col, [runs], style) - 1
             row += 1
+        return row
 
     def _render_header_free_text(self, block: dict[str, Any]) -> None:
         texts = ([(block["heading"], True)] if block["heading"] else []) + [(line, False) for line in block["lines"]]
@@ -4502,8 +4618,9 @@ class TemplateQuoteRenderer:
         return total_row, total_row + TOTAL_BLOCK_HEIGHT
 
     def _render_body_free_text(self, block: dict[str, Any], start: int) -> tuple[int, int] | None:
-        col, last = block["col"], block["col"] + block["span"] - 1
-        line_col = col + 1 if block["span"] > 1 else col
+        last = block["col"] + block["span"] - 1
+        col = self._printing_col(block["col"], last)
+        line_col = min(col + 1, last)
         max_width = self._text_budget(line_col, last)
         heading_style = self._block_style(block, bold=True, vertical="top", wrap=True)
         body_style = self._block_style(block, vertical="top", wrap=True)
@@ -4535,7 +4652,8 @@ class TemplateQuoteRenderer:
         item_runs = brief_rich_text_items(self.brief, rich_items, self.brief.get(items_key) or [])
         if not (heading or item_runs):
             return None
-        col, last = block["col"], block["col"] + block["span"] - 1
+        last = block["col"] + block["span"] - 1
+        col = min(self._printing_col(block["col"], last), last - 1)
         heading_style = self._block_style(block, bold=True, vertical="top", wrap=True)
         body_style = self._block_style(block, vertical="top", wrap=True)
         number_style = self._block_style(block, vertical="top", horizontal="left")
@@ -4618,7 +4736,7 @@ class TemplateQuoteRenderer:
         y = {"top": 0, "middle": max(0, rect_height - height) // 2, "bottom": max(0, rect_height - height)}[logo["valign"]]
         extension = "png" if mime_type == "image/png" else "jpeg"
         anchors = []
-        rows = [block["row"]] + ([start + block["row"] - 1 for start in page_starts] if logo["repeat"] else [])
+        rows = [block["row"]] + ([start + block["page_row"] - 1 for start in page_starts] if logo["repeat"] else [])
         for number, row in enumerate(rows, start=1):
             anchor = ET.Element(f"{NS_DRAWING}oneCellAnchor")
             # Right at the top of a later page, a logo also prints its first line of dots at the foot of the page before.
@@ -4641,10 +4759,8 @@ class TemplateQuoteRenderer:
             anchors.append(anchor)
         return anchors, {f"xl/media/header_logo.{extension}": image}
 
-    def _company_details_anchor(self) -> ET.Element | None:
-        block = self._block("company_details")
-        if block is None:
-            return None
+    def _company_details_lines(self, block: dict[str, Any]) -> list[list[RichTextRun] | None]:
+        """The lines of the company details text box; None is a blank one."""
         company = self.brief.get("company") if isinstance(self.brief.get("company"), dict) else {}
         header_runs = brief_rich_text_lines(self.brief, "headerDetails", company.get("header_lines") or [])
         lines: list[list[RichTextRun] | None] = []
@@ -4652,11 +4768,16 @@ class TemplateQuoteRenderer:
             if field == "header_lines":
                 lines.extend(header_runs)
             elif field == "project_number" and self._project_number():
-                lines.append([RichTextRun(f"{self.template['labels']['project_number']} {self._project_number()}".strip())])
+                lines.append(self._project_number_runs())
             elif field == "blank":
                 lines.append(None)
         while lines and lines[-1] is None:
             lines.pop()
+        return lines
+
+    def _company_details_anchor(self) -> ET.Element | None:
+        block = self._block("company_details")
+        lines = self._company_details_lines(block) if block else []
         if not lines:
             return None
         style = block["style"]
@@ -4684,7 +4805,7 @@ class TemplateQuoteRenderer:
         ET.SubElement(sp_pr, f"{NS_A}noFill")
         ET.SubElement(ET.SubElement(sp_pr, f"{NS_A}ln"), f"{NS_A}noFill")
         body = ET.SubElement(shape, f"{NS_DRAWING}txBody")
-        ET.SubElement(body, f"{NS_A}bodyPr", {"vertOverflow": "clip", "wrap": "square", "lIns": "18288", "tIns": "0", "rIns": "0", "bIns": "0", "anchor": "t"})
+        ET.SubElement(body, f"{NS_A}bodyPr", {"vertOverflow": "clip", "wrap": "square", "lIns": str(DRAWING_LEFT_INSET_EMU), "tIns": "0", "rIns": "0", "bIns": "0", "anchor": "t"})
         ET.SubElement(body, f"{NS_A}lstStyle")
         align = {"left": "l", "center": "ctr", "right": "r"}[style.get("align", "left")]
         for runs in lines:
@@ -5155,8 +5276,8 @@ def build_pdf_cell_map(brief: dict[str, Any], lines: list[QuoteLine]) -> dict[tu
         (124, 2): clean_text(signature.get("company_date_label")),
         (124, 5): clean_text(acceptance.get("date_label")),
     }
-    for offset, address_line in enumerate((client.get("address") or [])[:4], start=7):
-        cells[(offset, 1)] = address_line
+    for offset, runs in enumerate(four_address_lines(plain_rich_text_lines(client.get("address") or [])), start=7):
+        cells[(offset, 1)] = "".join(run.text for run in runs)
 
     entries = render_quote_entries(lines, brief)
     row_number = 22

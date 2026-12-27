@@ -39105,6 +39105,9 @@ def refused_quote_line_message(output_dir: Path, payload: dict[str, Any], rows: 
     Only the cause, the row and the decimals that fit come from the generator; every word is this function's own.
     """
     refusal = quote_line_refusal.read_refusal(output_dir)
+    if refusal.get("reason") == quote_line_refusal.TOP_SECTION_TOO_TALL:
+        return ("The client's name, address and attention lines and the Quotation Title fill the first page of the Excel. "
+                "Shorten them on Customer, then try again.")
     row = next((row for row in rows if row["diagnostic_row_id"] == refusal.get("row")), None)
     if row is None:
         return ""
