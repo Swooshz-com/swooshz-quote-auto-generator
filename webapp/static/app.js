@@ -15955,12 +15955,14 @@ function askedQuantityText(line = {}) {
   return `${Number(String(line.quantity).replaceAll(",", ""))} ${basisQuantityUnitText(line)}`;
 }
 
-// Whether a line shows this size, or the finding that asks for it names it between its other words.
+// Whether a line shows this size, or it is one of those the finding that asks for it names, after the item's quoted words.
 function askedSizeIsShown(typed, line) {
   const plain = (text) => String(text || "").replace(/(\d),(?=\d{3})/g, "$1").replace(/\s+/g, " ").toLowerCase();
   if (plain(typed) === plain(askedQuantityText(line))) return true;
+  if (/ and \d/.test(plain(typed))) return false;  // Two of its sizes.
   const finding = (state.analysisFindings || []).find((entry) => entry?.asked_line_id && entry.asked_line_id === line.id);
-  return [": ", " and "].some((before) => [" and ", ". "].some((after) => plain(finding?.text).includes(before + plain(typed) + after)));
+  const named = ` and ${plain(finding?.text).split('": ').at(-1)}`;
+  return [" and ", ". "].some((after) => named.includes(` and ${plain(typed)}${after}`));
 }
 
 // Whether the AI left this line's size open: until Confirm its answer, unit and all, can be corrected in the same box.
@@ -15968,20 +15970,29 @@ function basisSizeWasAsked(line = {}) {
   return basisQuantityIsAsked(line) || analysedBasisLines(state.originalAnalysisSnapshot).get(line.id)?.quantity_estimate?.asked === true;
 }
 
-// The answer to an asked line: always a number with its unit, and any unit, since the AI can name one the list above does
-// not have ("3 days", "3 A1 sheets", "3 sets of 4"). Refused is what reads as more than one size: a number of its own right
-// after the unit's first word ("3 days 2"), a further number on a unit written against its own ("6m x 6m", but not "3m2"),
-// and a unit that comes twice or after an x ("6 m by 6 m"). A size the page itself shows is always taken.
+// Whether a typed unit leaves one size. The quote prints the whole answer and charges its first number, so a further number
+// may stand only where it is part of the unit: a square or cubic length ("ft2"), a first word that is a code or the size of
+// what the next words count ("A1 sheets", "20ft containers", "4x4 trucks"), and a pack's count at the end ("sets of 4").
+// Any other number, a sign to reckon with and an x of its own can mean a second size ("6x3", "6 1/2 sqm", "1 lot and 3 days").
+function askedUnitIsOneSize(unit, apart) {
+  const words = unit.replace(/(?<=\S)\s+of\s+\d+$/i, "").split(/\s+/);
+  const word = /^(?!x$)[^\p{N}+*\u00d7=@%]+$/iu;
+  const area = /^(?:[cdkm]?m|ft)[23\u00b2\u00b3]$/i;
+  const code = /^[a-wyz]\d+$/i;
+  const size = /^(?![\d.]+$)\d+(?:\.\d+)?[a-wyz]*(?:[x\u00d7]\d+(?:\.\d+)?[a-wyz]*)*$/i;
+  const first = (text) => area.test(text) || (apart && words.length > 1 && (code.test(text) || size.test(text)));
+  return unit.length <= 40 && /^[\p{L}\d]/u.test(unit) && words.every((text, index) => word.test(text) || (index === 0 && first(text)));
+}
+
+// The answer to an asked line: always a number with its unit. A size the page itself shows is always taken; for the rest,
+// when in doubt it is refused, since a wrong size reaches the customer.
 function parseAskedQuantity(value, line = {}) {
   const typed = String(value ?? "").trim();
   const match = typed.match(/^((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?![\d.,])(\s*)(\S.*)$/u);
   const quantity = match ? Number(match[1].replaceAll(",", "")) : 0;
   if (!(Number.isFinite(quantity) && quantity > 0)) return null;
   const [, , space, words] = match;
-  const oneSize = words.length <= 40 && /^[\p{L}\d%]/u.test(words) && (space
-    ? words.split(/\s+/).every((word, index) => index > 1 || !/^[\d.,]+$/.test(word)) && !/^(?:\p{L}*\s+)?[x\u00d7*]\s*\d|^\p{L}*[x\u00d7*]\d|^(\p{L}+)\s.*\d\s*\1(?!\p{L})/iu.test(words)
-    : /^\D+$|^\p{L}+[23]$/u.test(words));
-  if (!oneSize && !askedSizeIsShown(typed, line)) return null;
+  if (!askedUnitIsOneSize(words, Boolean(space)) && !askedSizeIsShown(typed, line)) return null;
   const unit = normalizeUnit(words);
   // "m" is how the page shows a line in "m length".
   return { quantity, unit: unit === basisQuantityUnitText(line) ? normalizeUnit(line.unit || "") : unit };
