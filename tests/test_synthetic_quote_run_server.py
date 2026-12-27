@@ -137,6 +137,7 @@ await page.evaluate(async () => {
   await (await fetch("/api/jobs", { method: "POST" })).text();
   await fetch("/api/jobs", { method: "POST", headers: { "x-late": "1" } });
 });
+if (process.argv[1] === "page closed first") await page.context().close();
 run.serverErr = "GET /static/app.js 200\n".repeat(1000);
 run.fail(new Error("the run waited too long" + "\n  - waiting for a line".repeat(1000)));
 run.server = null;
@@ -150,15 +151,17 @@ class SyntheticQuoteRunServerTest(unittest.TestCase):
     maxDiff = None
 
     def test_a_failed_run_says_why_the_app_refused_wherever_its_output_is_cut(self):
-        result = subprocess.run([fixtures.require_node(self), '--input-type=module', '-e', REFUSED_SCRIPT],
-                                text=True, capture_output=True, cwd=fixtures.ROOT, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stderr[-3000:])
         refused = ('2x POST /api/jobs 400 {"reason_code":"made_up_reason","error_code":"MADE_UP",'
                    '"errors":["Analysis evidence storage is unavailable."]}')
-        for part in (result.stderr[:4000], result.stderr[-2000:]):
-            self.assertIn(refused, part)
-        self.assertIn('the run waited too long', result.stderr[:4000])
-        self.assertNotIn('PLANTED WORDS', result.stderr)
+        for case in ('page open', 'page closed first'):
+            with self.subTest(case=case):
+                result = subprocess.run([fixtures.require_node(self), '--input-type=module', '-e', REFUSED_SCRIPT, case],
+                                        text=True, capture_output=True, cwd=fixtures.ROOT, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+                for part in (result.stderr[:4000], result.stderr[-2000:]):
+                    self.assertIn(refused, part)
+                self.assertIn('the run waited too long', result.stderr[:4000])
+                self.assertNotIn('PLANTED WORDS', result.stderr)
 
     def test_a_failed_or_stopped_server_never_holds_the_run(self):
         result = subprocess.run([fixtures.require_node(self), '--input-type=module', '-e', SCRIPT],

@@ -3,8 +3,9 @@ caller through the real quote steps (#390 row 2): the AI is asked the same, and 
 API quote.
 
 What is compared is made by the app's own code. Stand-ins: the network call to the AI, the sign-in and permission checks (staff
-have a made-up session, and the API's caller is always let in), the object storage, the API's stores of pictures and files, and
-the API's job registry, which takes every job; the test starts each job itself. The API quote starts from a stored picture, not
+have a made-up session, and the API's caller is always let in), the check of the address a request is sent to (off), the
+database (a SQLite file, not PostgreSQL), the object storage, the API's stores of pictures and files, and the API's job
+registry, which takes every job; the test starts each job itself. The API quote starts from a stored picture, not
 from an upload, and is handed its customer details. All data is made up. Not compared, because today they differ: prices and totals (an API
 quote takes no price from the pricing reference, so it ends with no Excel), and the page's own Project management and Waste
 disposal rows (an API quote has none).

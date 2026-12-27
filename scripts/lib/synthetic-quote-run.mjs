@@ -286,6 +286,9 @@ export class SyntheticQuoteRun {
     this.clients.set(page, client);
     context.on("request", (request) => this.saves.count(client.address, request.method(), request.url()));
     context.on("response", (response) => this.refused.note(response.request().method(), response));
+    // A script that closes its page while a failure passes through would lose the reasons still being read.
+    const close = context.close.bind(context);
+    context.close = async (...options) => { await this.refused.read(); await close(...options); };
     await signIn(page, this.server.baseUrl, ...(operator ? ["alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password"] : []));
     return page;
   }
