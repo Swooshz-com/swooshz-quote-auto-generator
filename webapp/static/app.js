@@ -4986,6 +4986,16 @@ function applyDefaultQuoteCompanyFields() {
   restoreRichTextDetails(DEFAULT_QUOTE_COMPANY_RICH_TEXT, { partial: true });
 }
 
+// A profile takes the place of every Quote Company field. Emptied first, a field the profile lacks is empty, or has the
+// app's own label, and never keeps the words of the company before it. Customer's fields, currency and tax are left alone.
+function emptyQuoteCompanyFields() {
+  ["headerDetails", "paymentTerms", "standardNotes", "quoteCompanyName", "companySignatory", "companyTitle"]
+    .forEach((field) => setInputValue(elements[field], ""));
+  applyDefaultQuoteCompanyFields();
+  state.headerLogo = null;
+  if (elements.headerLogoInput) elements.headerLogoInput.value = "";
+}
+
 // The browser copy of a quote belongs to one tab (#209 row 4). The tab keeps an opaque id in its own sessionStorage,
 // which survives a refresh and a new sign-in in that tab; every localStorage record and stored file carries the id,
 // so a refresh brings back only this tab's quote. A new tab has no id and opens the Dashboard. A browser's "Duplicate
@@ -8356,6 +8366,7 @@ async function confirmProfileOverwriteSave(event) {
 function applySavedCompanyProfileProfile(profile = {}) {
   const defaults = profile.defaults && typeof profile.defaults === "object" ? profile.defaults : {};
   if (Object.keys(defaults).length) {
+    emptyQuoteCompanyFields();
     applyQuoteDetails(defaults, { includeLogo: true, clearLogo: true, partial: true });
   }
   // A replaced layout also invalidates exports when its company defaults are unchanged.
@@ -8442,6 +8453,7 @@ function takeNewestCompanyProfile(newest) {
   const before = quoteCompanyPresentationSignature();
   const mine = collectQuoteCompanyProfileDetails();
   const myLogo = state.headerLogo;
+  emptyQuoteCompanyFields();
   applyQuoteDetails(newest.defaults, { includeLogo: true, clearLogo: true, partial: true });
   holdOpenedCompanyProfile(newest);
   const saved = state.openedCompanyProfile.fields;
@@ -8695,22 +8707,11 @@ function loadSelectedPreset(options = {}) {
     if (options.silent !== true && !quoteCommercialReviewRequired()) {
       state.quoteCommercialLifecycle = "EXISTING";
       state.quoteCommercialRecoveryError = "";
-      state.quoteCommercialPreservedQuoteText = {};
     }
+    // Start-up and New Quote load it silently, into fields that are empty already.
+    if (options.silent !== true || emptyDefaultProfilePreset) emptyQuoteCompanyFields();
     const clearsLogo = Boolean(details.company && typeof details.company === "object");
     applyQuoteDetails(details, { includeLogo: true, clearLogo: clearsLogo, partial: true });
-    if (emptyDefaultProfilePreset) {
-      setInputValue(elements.headerDetails, "");
-      setInputValue(elements.paymentTerms, "");
-      setInputValue(elements.standardNotes, "");
-      setInputValue(elements.quoteCompanyName, "");
-      setInputValue(elements.companySignatory, "");
-      setInputValue(elements.companyTitle, "");
-      state.headerLogo = null;
-      if (elements.headerLogoInput) elements.headerLogoInput.value = "";
-      applyDefaultQuoteCompanyFields();
-      renderHeaderLogoPreview();
-    }
     holdOpenedCompanyProfile(preset.source === "company" ? preset : null);
   }
   const shouldInvalidateGeneratedExports = options.resetGeneratedState !== false
@@ -9170,11 +9171,16 @@ async function exportCurrentPreset(event) {
   renderPresetStatus(`Exported "${payload.profile.label}".`);
 }
 
+// Whether a profile holds anything Quote Company can show: a file of blank parts only would empty the step.
+function companyProfileHasContent(details = {}) {
+  const filled = (value) => [value].flat().some((part) => typeof part === "string" && part.trim());
+  const shows = (html) => typeof html === "string" && filled(html.replace(/<[^>]*>|&nbsp;/g, ""));
+  return filled(details.company?.logo_data_url)
+    || COMPANY_PROFILE_FIELDS.some(([id, part, key]) => filled(details[part]?.[key]) || shows(details.rich_text?.[id]));
+}
+
 function normalizeImportedCompanyProfile(data = {}, fallbackLabel = "Imported Company Profile") {
   const profile = data.profile && typeof data.profile === "object" ? data.profile : data;
-  const directDetails = ["company", "quote_text", "signature", "rich_text"].some((key) => (
-    profile[key] && typeof profile[key] === "object"
-  ));
   const defaults = profile.defaults && typeof profile.defaults === "object"
     ? profile.defaults
     : profile.details && typeof profile.details === "object"
@@ -9183,10 +9189,8 @@ function normalizeImportedCompanyProfile(data = {}, fallbackLabel = "Imported Co
         ? data.defaults
         : data.details && typeof data.details === "object"
           ? data.details
-          : directDetails
-            ? profile
-            : {};
-  if (!Object.keys(defaults).length) {
+          : profile;
+  if (!companyProfileHasContent(defaults)) {
     throw new Error("The selected file does not contain importable company profile defaults.");
   }
   const label = safeProfileLabel(profile.label || profile.name || data.label || fallbackLabel, fallbackLabel);

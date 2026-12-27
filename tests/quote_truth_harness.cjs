@@ -1,0 +1,97 @@
+// Page rules on what a quote says, run on the production functions of app.js taken out unchanged. The first argument names
+// the case; tests/test_quote_truth.py runs each on its own.
+const assert = require("node:assert");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const functions = new Map([...source.matchAll(/^(?:async )?function ([A-Za-z0-9_]+)\([^]*?^}/gm)].map((match) => [match[1], match[0]]));
+
+function page(names, stubs = {}, constants = []) {
+  const context = vm.createContext({ console, ...stubs });
+  const missing = names.filter((name) => !functions.has(name));
+  assert.deepStrictEqual(missing, [], "app.js no longer defines them");
+  const declared = constants.map((name) => source.match(new RegExp(`^const ${name} = [^]*?;$`, "m"))[0].replace("const ", "var "));
+  vm.runInContext([...declared, ...names.map((name) => functions.get(name))].join("\n"), context);
+  return context;
+}
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const nothing = () => {};
+
+const COMPANY_LABELS = ["DEFAULT_DATE_LABEL", "DEFAULT_TERMS_HEADING", "DEFAULT_NOTES_HEADING", "DEFAULT_ACCEPTANCE_TEXT", "DEFAULT_PERSON_LABEL",
+  "DEFAULT_STAMP_LABEL", "DEFAULT_TAX_LABEL", "COMPANY_PROFILE_FIELDS"];
+const COMPANY_FIELDS = ["headerDetails", "paymentTerms", "standardNotes", "quoteCompanyName", "companySignatory", "companyTitle", "termsHeading",
+  "notesHeading", "acceptanceText", "companyDateLabel", "personLabel", "stampLabel", "dateLabel"];
+const EMPTY_COMPANY = { headerDetails: "", paymentTerms: "", standardNotes: "", quoteCompanyName: "", companySignatory: "", companyTitle: "",
+  termsHeading: "Terms & Conditions:", notesHeading: "Note:", acceptanceText: "We accept the quotation amount and the terms",
+  companyDateLabel: "Date:", personLabel: "Person in charge", stampLabel: "Company name & stamp", dateLabel: "Date:" };
+
+// A Quote Company step filled for the First company, and the page's own functions that put a profile into it.
+function firstCompany(preset) {
+  const elements = { ...Object.fromEntries([...COMPANY_FIELDS, "clientName", "projectTitle"].map((name) => [name, { value: `First ${name}` }])),
+    presetSelect: { value: `company:${preset.id}` } };
+  const state = { headerLogo: { name: "first.png", data_url: "data:first" }, quoteBasisSections: [], outputRows: [],
+    quoteCommercialPreservedQuoteText: { cheque_payee: "First payee" } };
+  const app = page(["hasOwnValue", "shouldApply", "shouldApplyQuoteCommercialField", "linesValue", "applyDefaultQuoteCompanyFields",
+    ...(functions.has("emptyQuoteCompanyFields") ? ["emptyQuoteCompanyFields"] : []),
+    "applyQuoteDetails", "applySavedCompanyProfileProfile", "loadSelectedPreset", "takeNewestCompanyProfile", "holdOpenedCompanyProfile"], {
+    safeProfileId: (value) => value,
+    elements, state, setInputValue: (element, value) => { if (element) element.value = value ?? ""; }, selectedPreset: () => preset,
+    DEFAULT_QUOTE_COMPANY_RICH_TEXT: {}, quoteCommercialFieldIsTouched: () => false, quoteCommercialReviewRequired: () => false,
+    quoteDraftHasAiAnalysis: () => false, quoteDraftHasOutputState: () => false, restoreRichTextDetails: nothing, syncQuoteExchangeRateField: nothing,
+    syncQuoteCommercialContextPills: nothing, applyDefaultQuoteDate: nothing, renderHeaderLogoPreview: nothing, renderPresetStatus: nothing,
+    invalidateGeneratedExportsForPresentationChange: nothing, quoteCompanyPresentationSignature: nothing, persistLastProfilePresetSelection: nothing,
+    clearPendingProfilePack: nothing, invalidateGeneratedExportsIfPresentationChanged: nothing, keepQuoteChange: nothing, syncControlStates: nothing,
+    normalizedContentFingerprint: () => "", quoteSessionDraftStateCanSave: () => false,
+    collectQuoteCompanyProfileDetails: () => {
+      const details = { company: { logo_data_url: state.headerLogo?.data_url || "" }, quote_text: {}, signature: {}, rich_text: {} };
+      app.COMPANY_PROFILE_FIELDS.forEach(([id, part, key]) => { details[part][key] = elements[id].value; });
+      return details;
+    } }, COMPANY_LABELS);
+  const shown = () => Object.fromEntries(COMPANY_FIELDS.map((name) => [name, elements[name].value]));
+  return { app, elements, state, shown };
+}
+
+const cases = {
+  // A profile that lacks a part leaves that part of Quote Company empty, or with the app's own label.
+  company() {
+    const preset = { source: "company", id: "second", name: "Second", details: { company: { name: "Second Pte Ltd" }, quote_text: { terms_heading: "Terms" } } };
+    for (const load of [(app) => app.loadSelectedPreset(), (app) => app.applySavedCompanyProfileProfile({ defaults: preset.details })]) {
+      const { app, elements, state, shown } = firstCompany(preset);
+      load(app);
+      assert.deepStrictEqual(shown(), { ...EMPTY_COMPANY, quoteCompanyName: "Second Pte Ltd", termsHeading: "Terms" });
+      assert.deepStrictEqual(plain([state.headerLogo, state.quoteCommercialPreservedQuoteText]), [null, {}]);
+      assert.deepStrictEqual([elements.clientName.value, elements.projectTitle.value], ["First clientName", "First projectTitle"], "Customer's own fields stay");
+    }
+  },
+
+  // The newest version of the same profile, taken over after "Not saved: a newer version ...", lacks the notes and the logo.
+  newest() {
+    const { app, elements, state, shown } = firstCompany({ source: "company", id: "first" });
+    app.holdOpenedCompanyProfile({ id: "first", revision: 1 });
+    elements.companySignatory.value = "My own signatory";
+    const both = app.takeNewestCompanyProfile({ id: "first", revision: 2, defaults: { company: { name: "First renamed" }, signature: { company_title: "Director" } } });
+    assert.deepStrictEqual(shown(), { ...EMPTY_COMPANY, quoteCompanyName: "First renamed", companyTitle: "Director", companySignatory: "My own signatory" });
+    assert.deepStrictEqual(plain([state.headerLogo, both]), [null, ["Company signatory"]]);
+  },
+
+  // A file whose parts are all blank holds no company: saved, it would empty the step.
+  import() {
+    const app = page(["isPlainObject", "companyProfileHasContent", "normalizeImportedCompanyProfile", "normalizeCompanyProfile"].filter((name) => functions.has(name)),
+      { safeProfileLabel: (value, fallback) => value || fallback, safeProfileId: (value) => value }, COMPANY_LABELS);
+    const refused = /does not contain importable company profile defaults/;
+    for (const details of [{}, { company: { name: "" } }, { company: { name: " " }, quote_text: { payment_terms: ["", " "] } }, { company: { logo_name: "logo.png" } },
+      { rich_text: { standardNotes: "<div><br>&nbsp;</div>" } }, { tax: { rate: 0.09 } }]) {
+      for (const file of [{ defaults: details }, { profile: { label: "Second", defaults: details } }, details]) {
+        assert.throws(() => app.normalizeImportedCompanyProfile(file), refused, JSON.stringify(file));
+      }
+    }
+    for (const details of [{ company: { name: "Second Pte Ltd" } }, { company: { logo_data_url: "data:image/png;base64,AAAA" } }, { quote_text: { standard_notes: ["", "Note"] } },
+      { quote_text: { payment_terms: "50%" } }, { signature: { company_title: "Director" } }, { rich_text: { paymentTerms: "<div>50%</div>" } }]) {
+      for (const file of [{ defaults: details }, { profile: { label: "Second", details } }, details]) {
+        assert.deepStrictEqual(plain(app.normalizeImportedCompanyProfile(file).defaults), details);
+      }
+    }
+  },
+};
+cases[process.argv[2]]();
