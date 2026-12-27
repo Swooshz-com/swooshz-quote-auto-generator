@@ -102,6 +102,20 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
                  for name, boxes in {"empty": {"quoteTaxRate": ""}, "filled": {"quoteCurrency": "USD", "quoteExchangeRate": "0.74", "quoteTaxRate": "8"}}.items()}
         self.assertEqual({name: [(step["currency"], step["box"], step["tax"]) for step in seen] for name, seen in self.walks(cases).items()}, {name: [("SGD", "1", "0")] for name in cases})
 
+    def test_the_tax_box_says_the_tax_that_counts(self):
+        # The total is held at 0 to 100, so the box is too: 518.40 with 100% on it is 1,036.80.
+        steps = [("101", "100", 1036.8), ("-1", "0", 518.4), ("7.5", "7.5", 557.28), ("0", "0", 518.4), ("100", "100", 1036.8)]
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [["tax", typed] for typed, _, _ in steps] + [["tax", ""]]} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["tax"], step["taxed"]) for step in seen[:-1]], [(shown, taxed) for _, shown, taxed in steps])
+                # Emptied: a new quote counts its pricing reference's own tax; any other asks for one ("Review required").
+                self.assertEqual(seen[-1]["tax"], "9" if life == "NEW_UNINITIALISED" else "")
+
+    def test_the_tax_box_is_left_alone_while_staff_type(self):
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [["taxTyping", "101"]]} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual(seen[-1]["tax"], "101")
+
     def opened(self, *steps, **saved):
         return {life: {"life": life, "currency": "SGD", "walk": [["open", saved], *steps]} for life in LIVES}
 

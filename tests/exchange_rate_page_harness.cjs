@@ -61,6 +61,7 @@ const steps = {
   custom(text) { steps.currency("__CUSTOM__"); fields.quoteCurrencyCustom.value = text; changed(fields.quoteCurrencyCustom); },
   rate(text) { fields.quoteExchangeRate.value = text; changed(fields.quoteExchangeRate); },
   tax(text) { fields.quoteTaxRate.value = text; changed(fields.quoteTaxRate); },
+  taxTyping(text) { fields.quoteTaxRate.value = text; handleQuoteDetailFieldChange({ type: "input", target: fields.quoteTaxRate }); },
   companyReset() { clearQuoteCompanyDetails(); }, // Reset Draft on Quote Company
   // Load of the default company profile with nothing in it.
   loadEmptyProfile() {
@@ -137,7 +138,7 @@ saveDraftAsNewQuote = async (draft, files, sourceId, targetId) => {
   return { session: { session_id: targetId } };
 };
 ["renderQuoteDashboard", "scrollDashboardSessionIntoView", "setDashboardLoadingState"].forEach((name) => { globalThis[name] = () => {}; });
-const shown = () => { const messages = said; said = []; return { currency: collectQuoteCurrency(), tax: fields.quoteTaxRate.value, payee: collectQuoteDetails().quote_text.cheque_payee, next: missingCustomerFields().includes("Exchange rate above 0"), box: fields.quoteExchangeRate.value, rate: collectQuoteDetails().exchange_rate, total: matchSummaryStats(state.outputRows).total, price: outputCellDisplayValue(state.outputRows[0], "quoted_unit_price"), uncounted: uncountedTypedPricesMessage(), excel: downloadFileIsFresh(), said: messages }; };
+const shown = () => { const messages = said; said = []; return { currency: collectQuoteCurrency(), tax: fields.quoteTaxRate.value, payee: collectQuoteDetails().quote_text.cheque_payee, next: missingCustomerFields().includes("Exchange rate above 0"), box: fields.quoteExchangeRate.value, rate: collectQuoteDetails().exchange_rate, total: matchSummaryStats(state.outputRows).total, taxed: Number((matchSummaryStats(state.outputRows).total * (1 + collectTaxDetails().rate)).toFixed(2)), price: outputCellDisplayValue(state.outputRows[0], "quoted_unit_price"), uncounted: uncountedTypedPricesMessage(), excel: downloadFileIsFresh(), said: messages }; };
 (async () => {
   const results = {};
   for (const [name, { life, currency, walk, reference: own }] of Object.entries(JSON.parse(input))) {

@@ -20742,6 +20742,11 @@ function handleQuoteDetailFieldChange(event = {}) {
   if (event.type === "change" && typedRate !== 1 && quoteIsInReferenceCurrency()) {
     renderMessages([`${ownCurrencyRateMessage()} For another currency, choose the currency first, then type its rate.`], "warn");
   }
+  if (event.type === "change" && event.target === elements.quoteTaxRate) {
+    // The tax is held at 0 to 100, and a new quote's empty box counts as its pricing reference's: the box says the one that counts.
+    const typedTax = elements.quoteTaxRate.value, { rate } = collectTaxDetails();
+    if (rate !== null && (typedTax === "" || Number(typedTax) < 0 || Number(typedTax) > 100)) setInputValue(elements.quoteTaxRate, taxRatePercentText(rate));
+  }
   if (event.type === "change" && rateField && collectQuoteExchangeRate() === null) {
     elements.quoteExchangeRate.setCustomValidity(QUOTE_EXCHANGE_RATE_INVALID_MESSAGE);
     elements.quoteExchangeRate.reportValidity?.();
