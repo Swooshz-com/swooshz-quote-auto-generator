@@ -199,7 +199,7 @@ def verification_report(*, work_dir: Path | None = None) -> dict[str, Any]:
         )
         and "generator" not in health_status
         and not contains_sensitive_value(health_text)
-        and "scripts/generate_quote.py" not in health_text
+        and "generate_quote.py" not in health_text
     )
 
     staff_email_on_failures_only = staff_email_only_on_referenced_failures(log_root, records)

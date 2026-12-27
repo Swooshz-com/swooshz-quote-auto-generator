@@ -29,6 +29,20 @@ and every later step takes its rows from that captured reference, worked out onc
 draft, so nothing is shared between drafts, accounts or workspaces; the live
 reference is read again only at the end, to stop a draft whose reference changed.
 
+A price check, a price pick, the start of an Excel or PDF and its run in the background
+each read the pricing reference once too (`payload_with_one_price_list`). The copy is
+taken where that step first read the reference, so a damaged, deleted or edited one is
+refused where it was before; a pick takes it inside the quote's lock, after the quote is
+read. A file, its rows and its proof name one pricing reference, except rows to price
+later, which read the live one once more on purpose (`project_deferred_pricing`). The copy is the
+server's own object, never one from a request, and is dropped before a run's record, a
+save and publishing, which read the live one (`payload_without_price_list`). The save of
+a pick reads it to see whether a finished file may stay linked, not to check prices. A
+reference changed while a step is at work is found by the step after it: the next price
+check, or the run after its start; a run that finishes on the older one offers no file.
+Its tax alone does not count as such a change. The start of a Re, which pays for an AI
+answer right after its checks, has no copy: each check reads the live reference.
+
 The draft prompt also carries the active industry trade know-how pack
 (`webapp/trade_know_how.py`, data in `templates/trade-know-how/`, schema in
 [trade-know-how-pack.md](trade-know-how-pack.md)): general trade tips and tips
@@ -187,6 +201,8 @@ shortlists matches against the full selected snapshot before choosing a row.
 The server verifies pricing authority and grants, and owns quote versions and
 publication. `scripts/generate_quote.py` independently validates the trusted
 brief and produces the XLSX with the quote template the server picked from its pricing reference.
+The server starts it through `scripts/start_generate_quote.py`, which lets Python keep the
+compiled builder between runs.
 
 The external quotation API remains disabled. Staff access and persisted quote
 data are governed by the existing server and storage boundaries.
