@@ -116,7 +116,92 @@ async function leavingNewQuotes() {
   }
 }
 
-const PARTS = { newQuotes: leavingNewQuotes };
+// Closed as staff close a tab, so the page may write its copy first. Says which tab it was.
+const closeTab = async (page) => {
+  const id = await page.evaluate(() => browserTabRecovery.id);
+  const gone = page.waitForEvent("close", { timeout: 15000 });
+  await page.close({ runBeforeUnload: true });
+  await gone;
+  return id;
+};
+// A tab closed with a new quote still on Upload.
+const leftInAClosedTab = async (page, details = DETAILS) => {
+  const tab = await LogoutPage.otherWindow(run, page);
+  await newQuoteWithWork(tab, details);
+  return closeTab(tab);
+};
+// New Quote, up to the line that says where the quote comes from ("" when none comes).
+const opensLeftQuote = async (page) => {
+  await page.locator("#newQuoteButton").click();
+  await page.waitForFunction(() => typeof elements !== "undefined" && typeof state !== "undefined" && !state.isBooting && !appIsBusy() && state.activeAppView === "quote", null, { timeout: 30000 });
+  await page.waitForFunction(() => stepMessagePopup.isOpen(), null, { timeout: 3000 }).catch(() => {});
+  return { ...await work(page), said: await popup(page) };
+};
+
+async function closedTabs() {
+  // On no Dashboard, and its tab is gone: Logout says where it is, and New Quote opens it again, once.
+  await testCase("newQuoteOpensTheOneAClosedTabLeft", async (page) => {
+    const closed = await LogoutPage.otherWindow(run, page);
+    const logout = new LogoutPage(page);
+    await newQuoteWithWork(closed);
+    // While its tab is open, New Quote elsewhere starts an empty one.
+    const besideOpenTab = await opensLeftQuote(page);
+    await leaveBy(page, DASHBOARD);
+    await closeTab(closed);
+    const asked = await logout.press();
+    await logout.cancel();
+    const opened = await opensLeftQuote(page);
+    if (!holds(opened)) return { ok: false, detail: { besideOpenTab, asked, opened } };
+    await leaveBy(page, DASHBOARD);
+    await leaveAnyway(page);
+    const after = await opensLeftQuote(page);
+    return { ok: isEmpty(besideOpenTab) && !besideOpenTab.said && logout.asks(asked, OTHER_TAB, `${FINISH_THERE} If that tab is closed, press New Quote on the Dashboard: it opens again.`)
+      && opened.said === EMPTY_NEXT && isEmpty(after) && !after.said, detail: { besideOpenTab, asked, opened, after } };
+  }, { expectedStarts: 0 });
+
+  // The line promises an empty quote only when no other one waits.
+  await testCase("twoClosedTabsOpenOneAfterTheOther", async (page) => {
+    // Both are open before either is closed: a tab opened after the first one would take its quote over.
+    const tabs = [await LogoutPage.otherWindow(run, page), await LogoutPage.otherWindow(run, page)];
+    await newQuoteWithWork(tabs[0], "Made-up first booth");
+    await newQuoteWithWork(tabs[1], "Made-up second booth");
+    for (const tab of tabs) await closeTab(tab);
+    const seen = [];
+    for (let press = 0; press < 3; press += 1) {
+      seen.push(await opensLeftQuote(page));
+      await leaveBy(page, DASHBOARD);
+      await leaveAnyway(page);
+    }
+    return { ok: holds(seen[0], "Made-up second booth") && seen[0].said === ANOTHER_NEXT && holds(seen[1], "Made-up first booth") && seen[1].said === EMPTY_NEXT
+      && isEmpty(seen[2]) && !seen[2].said, detail: { seen } };
+  }, { expectedStarts: 0 });
+
+  // Opening any tab clears what was not seen for a day; the only copy of a new quote stays for 30.
+  await testCase("aLeftQuoteIsKeptFor30Days", async (page) => {
+    const reopenAfter = async (id, hours) => {
+      await page.evaluate(([tab, away]) => localStorage.setItem(`swooshz_tab_seen_v1:${tab}`, String(Date.now() - away * 3600000)), [id, hours]);
+      await page.reload();
+      await LogoutPage.booted(page);
+      await page.waitForTimeout(1500);
+      return page.evaluate((tab) => localStorage.getItem(`swooshz_quote_session_v2:${tab}`) !== null, id);
+    };
+    const keptAfter25Hours = await reopenAfter(await leftInAClosedTab(page), 25);
+    const opened = await opensLeftQuote(page);
+    if (!holds(opened)) return { ok: false, detail: { keptAfter25Hours, opened } };
+    // The line belongs to Upload: it goes as staff go on.
+    await page.locator("#sideNextButton").click();
+    await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
+    const onCustomer = await popup(page);
+    await settled(page);
+    await leaveBy(page, DASHBOARD);
+    const keptAfter31Days = await reopenAfter(await leftInAClosedTab(page), 31 * 24);
+    const after = await opensLeftQuote(page);
+    return { ok: keptAfter25Hours && opened.said === EMPTY_NEXT && !onCustomer && !keptAfter31Days && isEmpty(after) && !after.said,
+      detail: { keptAfter25Hours, opened, onCustomer, keptAfter31Days, after } };
+  }, { expectedStarts: 0 });
+}
+
+const PARTS = { newQuotes: leavingNewQuotes, closedTabs };
 try {
   const part = PARTS[process.argv[2]];
   if (!part) throw new Error("no such part: " + process.argv[2]);

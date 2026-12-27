@@ -13,6 +13,7 @@ class LeavingAsksFirstBrowserTest(BrowserParts, unittest.TestCase):
     script = "playwright-leaving-asks-first.mjs"
 
     test_leaving_a_new_quote_asks_first = part("newQuotes")
+    test_new_quote_opens_the_one_a_closed_tab_left = part("closedTabs")
 
 
 if __name__ == "__main__":
