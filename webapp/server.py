@@ -29590,17 +29590,61 @@ def states_only_a_size(value: str) -> bool:
 # joins two of them. A name is only read here, so they take more ways of writing than the readers that write a line's words anew.
 # A number may follow a full stop ("max.72 sqm"), but not the "sqm." that the text cleaner makes of "m 2." in "8 m 2.4m".
 NAMED_SIDE = r"(?:w(?:ide|idth)?|d(?:eep|epth)?|l(?:ong|ength)?)"
-NAMED_WORD_END = rf"(?:(?![a-z\d%])|(?=x\W*(?:(?:{NAMED_SIDE}|h)\W*)?\d))"  # The "m" of "8mx9mxH4m" ends before the "x".
+NAMED_WORD_END = rf"(?:(?![a-z\d%])|(?=x\W*(?:(?:{NAMED_SIDE}|h(?:t|eight)?)\W*)?\d))"  # The "m" of "8mx9mxH4m" ends before the "x".
 NAMED_NUMBER_RE = re.compile(
     rf"(?:(?<![a-wyz\d])(?P<before>{NAMED_SIDE})\W*|(?P<code>[a-wyz]))?(?:{BOOTH_SIZE_NUMBER_START}|(?<=[a-z]\.)(?<!sqm\.))(?P<number>{BOOTH_SIZE_NUMBER})"
     r"(?:[\s+\-()]*(?P<square>s(?:q(?:uare|r)?)?[\s.\-]*)?"
     r"(?P<unit>mm|millimet(?:re|er)s?|cm|centimet(?:re|er)s?|m(?:s|tr?s?|et(?:re|er)s?)?|f(?:t|eet|oot)?|['\u2019\u2032])"
-    rf"(?P<squared>\^?2|\s+\^?2(?!\.\d|\s*\w)|[\s.]*sq(?:uared)?)?(?={NAMED_SIDE}?{NAMED_WORD_END}))?"
+    rf"(?P<squared>\^?2|\s+\^?2(?!\.\d|\s*\w)|[\s.]*sq(?:uared)?)?(?=(?:{NAMED_SIDE}|h)?{NAMED_WORD_END}))?"
     # "10m x 4m H" gives a height, "6m x 6m high gloss" does not. "10kg" and "10%" measure something else.
     rf"(?:(?:[\s(\[]*|-)(?P<side>{NAMED_SIDE}){NAMED_WORD_END}(?:(?!/)|(?<=[mt][wdl]))|(?P<other>(?!{NAMED_WORD_END}).|[\s(\[]*h(?:igh|eight)?(?=[)\],;]|\s*(?:$|x\b))))?")
 NAMED_JOINER_RE = re.compile(
     r"\W*(?:(?P<x>x|by|[\u00d7\u2715*])|(?P<slash>/)"
     r"|(?P<list>[,;&+~\-\u2010-\u2015\u2212]|or|(?:(?:up\s*)?to|and)(?:\W*max)?|(?:un)?till?|max(?:imum)?))\W*")
+# Right in front of a number: "H.4m", "Height: 4m", "x H 4m". The letter before a bracket names a hall: "Hall H (8m x 9m)".
+NAMED_HEIGHT_RE = re.compile(r"(?<![a-wyz\d])h(?:[\s.:=]*|(?:t|eight)[\s.:=(]*)$")
+
+
+def named_joiner(text: str, start: int, end: int) -> str:
+    joiner = NAMED_JOINER_RE.fullmatch(text, start, end)
+    return joiner.lastgroup if joiner else ""
+
+
+def named_numbers(text: str) -> tuple[list[re.Match[str]], list[str]]:
+    """The numbers of text, an item's name, and what joins each to the next ("x", "slash", "list" or ""), without a height
+    that would hide the two sides: one between them, or one with an x to what follows (#385 row 52).
+
+    The 4 of "H4m x 8m x 9m" stays: a letter joined to its number may be a code."""
+    numbers = list(NAMED_NUMBER_RE.finditer(text))
+    joiners = [named_joiner(text, one.end(), two.start()) for one, two in itertools.pairwise(numbers)]
+
+    def measured(number: re.Match[str]) -> bool:
+        return bool(number["unit"] or number["side"] or number["before"])
+
+    for place in range(len(numbers) - 2, -1, -1):
+        height, after = numbers[place], numbers[place + 1]
+        start = numbers[place - 1].end() if place else 0
+        word = NAMED_HEIGHT_RE.search(text, start, height.start())
+        if word and place and not numbers[place - 1]["code"] and not text[start:word.start()].strip(" (["):
+            word = None  # In "4m H 8m" the letter belongs to the number before it, in "Type B2 H 4m" to the one behind.
+        # An area is no height, nor is a side that says which it is: "Hall H 72 sqm", "Hall H W8m x D9m".
+        if any(height[part] for part in ("square", "squared", "side", "before")) or not (
+                word or height["code"] == "h" or (height["other"] or "").lstrip(" ([").startswith("h")):
+            continue
+        between = ""
+        if place:
+            before = numbers[place - 1]
+            by_x = joiners[place] == "x" == named_joiner(text, start, word.start() if word else height.start())
+            # Both are sides, or none has a unit until the last: "8 x 4H x 9m". One of "10m x 4mH x 3 nos" is a count, and
+            # "8 x 9 x 4H x 3 nos" has its two sides already.
+            if by_x and "x" not in joiners[max(place - 2, 0):place - 1] and measured(after) >= measured(before) and (measured(before) or not height["unit"]):
+                between = "x"
+            elif all(side["side"] or side["before"] for side in (before, after)):
+                between = "list"
+        if between or (joiners[place] == "x" and not height["code"]):
+            del numbers[place]
+            joiners[max(place - 1, 0):place + 1] = [between] if place else []
+    return numbers, joiners
 
 
 def booth_sizes_in(name: str) -> list[float]:
@@ -29609,9 +29653,8 @@ def booth_sizes_in(name: str) -> list[float]:
     A width x depth counts as its area, in metres or feet. A bare number is an area where it is joined to one ("36, 54 or 72
     sqm", "36 - 72 sqm")."""
     text = clean_customer_quote_line_text(unicodedata.normalize("NFKC", name)).lower()
-    numbers = list(NAMED_NUMBER_RE.finditer(text))
-    joiners = [joiner.lastgroup if (joiner := NAMED_JOINER_RE.fullmatch(text, one.end(), two.start())) else ""
-               for one, two in itertools.pairwise(numbers)] + ["", ""]
+    numbers, joiners = named_numbers(text)
+    joiners += ["", ""]
 
     def length(number: re.Match[str], unit: str) -> float:
         return booth_length_in_metres(number["number"], number["unit"] or unit)

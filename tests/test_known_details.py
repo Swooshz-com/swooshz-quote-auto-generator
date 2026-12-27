@@ -2295,6 +2295,11 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 ("lot plan max.1,072 sqm", []), ("lot plan max.36-72 sqm", [36, 72]), ("lot deck 5 x 8 m 2.4m x 9m", [40, 8]),
                 # The first number may be a count or a height, so the next two are read as well. A third side is a height.
                 ("nos. deck, 2 x 6m x 6m", [12, 36]), ("lot fascia H4m x 8m x 9m", [32, 72]), ("lot truss 6m x 6m x 4m", [36]), ("lot deck 6m x 6m x 100mm", [36]),
+                # #385 row 52: a height in front of the two sides or between them is no side, and hides neither. With one side it gives no size.
+                *((f"lot frame {said}", [72]) for said in (
+                    "H.4m x 8m x 9m", "Height 4m x 8m x 9m", "H 4m x W 8m x D 9m", "Ht. 4m x 8m x 9m", "4mH x 8m x 9m", "8mW x 4mH x 9mD", "8mW x H.4m x 9mD", "W8m x H4m x D9m", "8m x 4m (H) x 9m",
+                    "8000W x 4000H x 9000D mm", "8 x 4H x 9m", "8m wide, 4m high, 9m deep", "8m x 9m x 4mH x 3 nos", "2 x H 4m x 8m x 9m", "100mm height 8m x 9m", "8mxHeight 4mx9m", "8mx9mxHt 4m", "type B2 H 4m x 8m x 9m", "package 3 - H 4m x 8m x 9m", "8 x 9 x 4 (H) x 3 nos")),
+                ("lot Hall H 72 sqm x 2 days", [72]), ("lot Hall H W8m x D9m", [72]), ("lot Hall H (8m x 9m)", [72]), ("nos. H 4m x 8m wall", []), ("nos. 2 x H 4m x 8m wall", []), ("nos. wall 10m x 4mH x 3 nos", []), ("nos. wall 2 x 4mH x 8m", []), ("nos. panel 2440W x 1220H x 18D mm", []),
                 # Third review, L6: feet, also with the unit on one side only.
                 ("lot plan up to 20ft x 20ft", [37.16]), ("lot plan up to 20 x 20 ft", [37.16]), ("lot plan up to 20 x 20 x 8 ft", [37.16, 14.86]), ("lot plan up to 400 sq. ft.", [37.16]),
                 # Third review, L7: a height, watts and weights are no side of a booth, and a length or a share is no area.
