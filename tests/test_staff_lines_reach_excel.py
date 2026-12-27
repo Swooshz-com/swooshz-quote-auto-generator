@@ -314,9 +314,18 @@ class StaffLinesReachExcelTest(unittest.TestCase):
                           for row in record.json("basis_json")["line_items"] if row["source_basis_line_id"] in lines}, {
             "words": ("Fern arch", 4, "nos", True), "unit": ("Cane arch", 5, "nos", True), "none": ("Reed screen, woven", 6, "nos", True),
             "named": ("Birch arch", 28, "nos", True), "sets": ("Kinetic arch", 2, "sets", True), "set": ("Set of chairs", 3, "sets", True),
-            "short": ("Cork wall - grey", 9, "nos", True), "row": ("Reed frame", 8, "sets", True), "bare": ("Glass shelf", 7, None, False)})
-        lines.pop("bare")  # Staff give it a unit first.
-        _, undecided, _, printed = self.quote(lines, **reply)
+            "short": ("Cork wall - grey", 9, "nos", True), "row": ("Reed frame", 8, "sets", True), "bare": ("Glass shelf", 7, "nos", True)})
+        # "bare" has no unit on either side: it shows as 7 nos and staff are asked (#446). The offer is for that size alone, so
+        # it counts once they say 7 nos is right, and not before.
+        _, payload, draft = self.draft(lines, **reply)
+        ticks = [{"tag": {"id": line_id, "tag": "Include"}} for line_id in lines]
+        said = {"basis_quantity": {"id": "bare", "value": "7 nos"}}
+        for case, steps, unproven in (("ticked only", ticks, {"bare"}), ("answered, then ticked", [said, *ticks], set()), ("ticked, then answered", [*ticks, said], set())):
+            with self.subTest(case):
+                pricing = self.world.cores.price({**payload, **self.page(draft, *steps)[-1]["raw"]}, self.world.fixture.auth)
+                self.assertEqual({row["source_basis_line_id"] for row in pricing.line_items if row["source_basis_line_id"] in lines and not row.get("deferred_pricing")}, unproven)
+        _, undecided, _, printed = self.quote(lines, first=[said], **reply)
+        self.assertEqual(printed[8], ("Glass shelf", "7 nos", "Price to be discussed"))
         self.assertEqual((undecided, printed[:8]), ([], [(text, size, "Price to be discussed") for text, size in (
             ("Fern arch", "4 nos"), ("Cane arch", "5 nos"), ("Reed screen, woven", "6 nos"), ("Birch arch", "28 nos"), ("Kinetic arch", "2 sets"),
             ("Set of chairs", "3 sets"), ("Cork wall - grey", "9 nos"), ("Reed frame", "8 sets"))]))

@@ -28876,7 +28876,8 @@ def project_deferred_pricing(
             or context["unit"] != canonical_pricing_authority_unit(line.get("unit"))
             or tag == "Exclude" or clean_text(line.get("pricing_keyword"))
             or (offer and not no_one_picks_a_match and line.get("possible_pricing_matches"))
-            or (not offer and not basis_line_allows_quote_output(line))
+            # Nor is an undecided line priced later, or one whose size staff still have to type: its offer is for the size it shows.
+            or (not offer and (not basis_line_allows_quote_output(line) or basis_line_size_is_asked(line)))
             or not raw_authority or raw_authority["variant"] != "none"
             or not isinstance(row_authority, dict) or row_authority.get("variant") != "none"
             or raw.get("price_mode") == "Included"

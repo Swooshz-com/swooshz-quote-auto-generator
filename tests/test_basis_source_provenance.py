@@ -173,10 +173,11 @@ class ProviderSourceSelectionTest(unittest.TestCase):
             raw["quote_basis_sections"][0]["lines"].append({**raw["quote_basis_sections"][0]["lines"][1], "id": "second-note"})
         return raw
 
-    def browser(self, request, reference, response_rows=None):
+    def browser(self, request, reference, response_rows=None, typed_size=None):
         node = existing.require_node(self)
         value = {"request": {key: item for key, item in request.items() if not key.startswith("_")}, "reference": reference}
         if response_rows is not None: value["response_rows"] = response_rows
+        if typed_size is not None: value["typed_size"] = typed_size
         completed = subprocess.run([node, "tests/basis_source_provenance_harness.cjs"], input=json.dumps(value),
                                    cwd=existing.ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(completed.returncode, 0, completed.stderr[-3000:])
@@ -241,8 +242,18 @@ class ProviderSourceSelectionTest(unittest.TestCase):
                 for other in (other for section in chosen["sections"] for other in section["lines"] if other["id"] != "dimension-note"):
                     other["tag"] = "Include"
                 self.fixture._ledger_sync(request)
-                selected = self.fixture._ledger_post(runner, headers, "/api/quote-sessions/pricing-selections",
+                def ask_price():
+                    return self.fixture._ledger_post(runner, headers, "/api/quote-sessions/pricing-selections",
                                                      {**request, "pricing_selections": chosen["pending"]})
+                selected = ask_price()
+                if missing_unit:
+                    # The AI gave no unit, so staff are asked for the size (#446): a pick alone is no answer, and no price is
+                    # looked up before it. Their own size, in the item's unit, still does not upgrade the sealed blank.
+                    self.assertEqual((selected["status"], selected["body"].get("basis_undecided")), (409, True))
+                    chosen = self.browser(request, reference, typed_size="12 sqm")
+                    request.update(quote_basis_sections=chosen["sections"], line_items=chosen["line_items"])
+                    self.fixture._ledger_sync(request)
+                    selected = ask_price()
                 self.assertEqual(selected["status"], 200, selected["text"][-3000:])
                 body = selected["body"]
                 expected = {"source_basis_line_id": "dimension-note", "status": "refused", "reason": "unit_review_required"} if missing_unit else {"source_basis_line_id": "dimension-note", "status": "selected"}
