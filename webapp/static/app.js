@@ -25639,6 +25639,19 @@ class WhatsNewPanel {
     }
   }
 
+  // Signing out clears this browser's storage, and the date with it. It says nothing of a person or a quote, so Logout has it
+  // remembered before and stored again after: what this browser has shown stays shown (#443 row 37).
+  rememberSeen() {
+    this.seenHere = this.readSeen();
+  }
+
+  storeSeenAgain() {
+    if (!this.seenHere) return;
+    try {
+      this.storage()?.setItem(WhatsNewPanel.SEEN_STORAGE_KEY, this.seenHere);
+    } catch { /* Storage refused: the next sign-in shows the dot again. */ }
+  }
+
   newest() {
     return this.status === "ready" ? this.entries[0]?.date || "" : "";
   }
@@ -26519,6 +26532,7 @@ class Logout {
     state.signInEndedAtLogout = false;
     // Each try says its own outcome, also when staff closed the last one's.
     renderMessages([], "", { source: "logout" });
+    whatsNewPanel.rememberSeen();
     const signal = AbortSignal.timeout(Logout.ANSWER_LIMIT_MS);
     let tried = await this.attempt(signal);
     // Signing in again in another window changed the sign-in's token, as postJson finds too. session() took the new one.
@@ -26574,6 +26588,7 @@ class Logout {
     try {
       await purgeBrowserRecoveryState();
     } finally {
+      whatsNewPanel.storeSeenAgain();
       browserTabRecovery.announceSignOut(currentBrowserRecoveryScope());
       window.location.assign(location);
     }

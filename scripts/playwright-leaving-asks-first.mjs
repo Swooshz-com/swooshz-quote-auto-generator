@@ -311,7 +311,31 @@ async function settingsEdits() {
   }, { expectedStarts: 0 });
 }
 
-const PARTS = { newQuotes: leavingNewQuotes, closedTabs, reMessages, settings: settingsEdits };
+async function bell() {
+  // The dot is about this browser: what it has shown stays shown after Logout, until there is a newer update.
+  await testCase("theBellStaysReadAfterLogout", async (page) => {
+    const logout = new LogoutPage(page);
+    const dot = () => page.waitForFunction(() => whatsNewPanel.status === "ready", null, { timeout: 20000 }).then(() => page.evaluate(() => whatsNewPanel.nodes.anchor.dataset.unseen));
+    const before = await dot();
+    await page.locator("#whatsNewButton").click();
+    await page.keyboard.press("Escape");
+    const read = await dot();
+    const pressed = await logout.press();
+    const left = await logout.leftBehind();
+    await logout.signInAgain(run.server.baseUrl);
+    const after = await dot();
+    await page.route("**/api/whats-new", async (route) => {
+      const { entries } = await (await route.fetch()).json();
+      return route.fulfill({ json: { entries: [{ date: "2099-01-01", title: "Synthetic newer update", points: ["Synthetic"] }, ...entries] } });
+    });
+    await page.reload();
+    await LogoutPage.booted(page);
+    const newer = await dot();
+    return { ok: before === "true" && read === "false" && pressed.signedOut && !left.length && after === "false" && newer === "true", detail: { before, read, pressed, left, after, newer } };
+  }, { expectedStarts: 0 });
+}
+
+const PARTS = { newQuotes: leavingNewQuotes, closedTabs, reMessages, settings: async () => { await settingsEdits(); await bell(); } };
 try {
   const part = PARTS[process.argv[2]];
   if (!part) throw new Error("no such part: " + process.argv[2]);
