@@ -1057,7 +1057,7 @@ export function exportFacts(readback) {
 }
 
 // Pass B: the recorded hashes on live must equal what Pass A downloaded from the
-// copy, unless the quote was saved again after the copy was taken.
+// copy, unless the quote was saved again since: then it is listed as not compared.
 export function compareWithPassA(id, readback, files, expected) {
   const before = expected.get(id);
   if (!before) return { pass_a: "not walked" };
@@ -1070,6 +1070,12 @@ export function compareWithPassA(id, readback, files, expected) {
       `The ${kind} file differs from the one Pass A checked on the copy.`);
   }
   return { pass_a: "same files" };
+}
+
+// The picked quotes whose files this Pass B did not compare with Pass A's: they are compared by hand, before live is kept.
+export function notCompared(picked, result) {
+  const same = new Set(result.steps.filter((step) => step.status === "pass" && step.detail?.pass_a === "same files").map((step) => step.detail.id));
+  return picked.filter((id) => !same.has(id));
 }
 
 async function walkQuote(run, sessionId) {
@@ -1464,7 +1470,12 @@ export async function loadRunInputs(options) {
     options.manifestIds = validateManifest(manifest, { requireApproval: !options.targetsOnly });
   }
   if (options.dbGuard) options.dbGuardResult = await readDbGuard(options.dbGuard, options.baseUrl);
-  if (options.expectFiles) options.expectedFiles = await readPassAFiles(options.expectFiles);
+  if (options.expectFiles) {
+    options.expectedFiles = await readPassAFiles(options.expectFiles);
+    // A picked quote that Pass A did not walk could not be compared, and live would be kept without it.
+    const missing = options.manifestIds.ids.filter((id) => !options.expectedFiles.has(id));
+    if (missing.length) throw new UsageError(`--expect-files lacks ${missing.length} picked quote(s): ${missing.join(", ")}`);
+  }
   if (aiNeeded(options)) options.budget = await loadBudget(options.aiLedger, { ok: options.aiOk, capUsd: options.aiCapUsd });
   return options;
 }
@@ -1483,9 +1494,10 @@ async function main(argv) {
   }
   const playwright = await import("playwright");
   const result = await runChecks(options, playwright);
+  if (options.expectedFiles) result.not_compared = notCompared(options.manifestIds.ids, result);
   if (options.budget) await saveBudget(options.aiLedger, options.budget);
   await fs.writeFile(options.result, JSON.stringify(result, null, 2) + "\n", "utf8");
-  console.log(JSON.stringify({ profile: result.profile, result: result.result, steps: result.steps.length }));
+  console.log(JSON.stringify({ profile: result.profile, result: result.result, steps: result.steps.length, ...(result.not_compared && { not_compared: result.not_compared }) }));
   return result.result === "pass" ? 0 : 1;
 }
 
