@@ -23869,7 +23869,7 @@ class UnreadableFileError(OpenAIAnalysisError):
     """An uploaded picture or PDF the server cannot read. Its message names the file, so it goes to staff and never to a log."""
 
     def __init__(self, staff_message: str, diagnostics: dict[str, Any]) -> None:
-        super().__init__("An uploaded picture could not be read.", diagnostics)
+        super().__init__("An uploaded picture or PDF could not be read.", diagnostics)
         self.staff_message = staff_message
 
 
