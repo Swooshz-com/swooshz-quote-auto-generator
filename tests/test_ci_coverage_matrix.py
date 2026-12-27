@@ -78,7 +78,7 @@ LEG_COMMAND = ('python scripts/ci_test_shard.py --shard ${{{{ matrix.shard }}}} 
                '--report _logs/ci-shards/shard-${{{{ matrix.shard }}}}.json')
 GATE_COMMAND = 'python scripts/check_ci_test_shards.py --of {legs} --reports _logs/ci-shards'
 # The pinned copy runs the Python tests in this many legs; the mutations below start from it.
-LEGS = 12
+LEGS = 13
 MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS + 1)) + ']'
 SHORT_MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS)) + ']'
 LONG_MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS + 2)) + ']'
@@ -611,7 +611,7 @@ class CoverageMatrixTests(unittest.TestCase):
             (DATABASE_STEP, DATABASE_STEP.replace('.py\n', '.py || true\n')),
             ('      SQAG_TEST_POSTGRES_DB: postgres\n    steps:\n',
              '      SQAG_TEST_POSTGRES_DB: postgres\n    services:\n      postgres:\n        image: postgres:17\n    steps:\n'),
-            # The quote flow job's own upload: missing, under the checks job's name, or under one name for both legs.
+            # The quote flow job's own upload: missing, under the checks job's name, or under one name for all three legs.
             ('\n' + DIAGNOSTICS['validate-flows'].replace('<pinned>', 'cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2'), ''),
             ('          name: browser-flow-diagnostics-${{ matrix.shard }}\n', '          name: browser-smoke-diagnostics\n'),
             ('          name: browser-flow-diagnostics-${{ matrix.shard }}\n', '          name: browser-flow-diagnostics\n'),

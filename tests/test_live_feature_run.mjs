@@ -1001,6 +1001,67 @@ test("a line that is not decided as it should be fails with its decision only: a
   await fails("AN-05", 'a line kept its old decision: {"lines":4,"undecided":3,"questions":0,"line":{"tag":"Custom","undecided":true}}');
 });
 
+test("a ticked line passes only with a label its tag has: none, or any other, is a fault that does not repeat it", async () => {
+  const run = (tag, label) => {
+    const page = { x: false };
+    const app = { findLine: async () => ["planted-section", 0], decide: async (_, yes) => { page.x = !yes; return 5; }, idle: async () => {},
+      lineNow: async () => ({ tag: page.x ? "Exclude" : tag, undecided: false, quantity: "1" }), linePill: async () => (page.x ? "Exclude" : label) };
+    return CORE_STEPS.find(({ lines }) => lines.includes("QB-02")).run({ need: () => OWN.quote }, app);
+  };
+  for (const [tag, labels] of [["Include", ["Include", "Included", "Manual price"]], ["Custom", ["AI Proposal", "Included", "Manual price"]]]) {
+    for (const label of labels) assert.deepEqual(await run(tag, label), { ms: [5, 5, 5] }, `${tag}: ${label}`);
+  }
+  for (const [tag, label, said] of [["Include", "", "none"], ["Custom", "", "none"], ["Include", "AI Proposal", "AI Proposal"], ["Custom", "Include", "Include"], ["Include", "Confirm", "Confirm"], ["Custom", "Planted words", "other words"]]) {
+    await assert.rejects(run(tag, label), { message: `the page does not show the tick: {"tag":"${tag}","label":"${said}"}` }, `${tag}: ${label}`);
+  }
+});
+
+test("a Cancel that deletes the price list is seen, though the page lists it until the server has answered", async (t) => {
+  // Settings on a server that takes 50 ms to delete. The page drops the list from its choice another 50 ms after that.
+  const settings = (cancelDeletes) => {
+    const now = { stored: true, listed: true, busy: false, asked: 0 };
+    const remove = () => {
+      now.busy = true;
+      setTimeout(() => { Object.assign(now, { stored: false, busy: false }); setTimeout(() => { now.listed = false; }, 50); }, 50);
+    };
+    const presses = { "#cancelPricingReferenceDeleteButton": () => cancelDeletes && remove(), "#confirmPricingReferenceDeleteButton": remove };
+    const until = async (ready) => { while (!ready()) await new Promise((resolve) => setTimeout(resolve, 5)); };
+    globalThis.pricingReferenceOperationBusy = () => now.busy;
+    const page = { on: () => {}, waitForFunction: until, locator: (selector) => ({ click: async () => presses[selector]?.() }),
+      request: { get: async (url) => { assert.equal(url, `${BASE}/api/settings/pricing-references`); now.asked += 1; return { status: () => 200, json: async () => ({ pricing_references: [{ label: "Staff list" }, ...(now.stored ? [{ label: NAME }] : [])] }) }; } } };
+    const option = { count: async () => Number(now.listed), waitFor: () => until(() => !now.listed) };
+    return [now, Object.assign(new AppPage({ baseUrl: BASE }, page, ""), { home: async () => {}, settings: async () => {}, closeSettings: async () => {}, pickPriceList: async () => option })];
+  };
+  t.after(() => { delete globalThis.pricingReferenceOperationBusy; });
+  const run = (app) => DELETE_STEPS.find(({ lines }) => lines.includes("PR-09")).run({ need: () => NAME }, app);
+  await assert.rejects(run(settings(true)[1]), { message: "Cancel deleted the price list" });
+  const [healthy, app] = settings(false);
+  assert.deepEqual(await run(app), { listed: 0 });
+  assert.deepEqual([healthy.asked, healthy.stored], [1, false]);
+});
+
+test("a Logout that ends only the browser's sign-in is seen: the cookie of before it is asked with again, and never shown", async () => {
+  const secret = "made-up-cookie-value";
+  const cookie = `swooshz_quote_session=${secret}`;
+  const run = ({ ends = true, answers = true } = {}) => {
+    const now = { browser: true, server: true };
+    const get = async (url, { headers } = {}) => {
+      if (!answers) throw new Error(`apiRequestContext.get: Timeout 1ms exceeded, Cookie: ${headers.Cookie}`);
+      // As Playwright does it: a Cookie header a step gives goes in place of the browser's own cookie.
+      const sent = headers?.Cookie ?? (now.browser ? cookie : "");
+      return { status: () => (now.server && sent === cookie ? 200 : 401) };
+    };
+    const app = { home: async () => {}, text: async () => "Your session has ended. Sign in again to open the quote generator. Sign in again", toSignInForm: async () => "Sign in required",
+      window: { baseUrl: BASE, context: { cookies: async () => [{ name: "swooshz_quote_session", value: secret }] } },
+      page: { request: { get }, getByText: () => ({ first: () => ({ waitFor: async () => {} }) }), locator: () => ({ click: async () => { now.browser = false; now.server = !ends; } }) } };
+    return SIGN_OUT_STEPS.find(({ lines }) => lines.includes("SI-07")).run({}, app);
+  };
+  const seen = await run();
+  assert.ok(seen.quotes_by_address === "refused" && !JSON.stringify(seen).includes(secret));
+  await assert.rejects(run({ ends: false }), { message: "the sign-in still works after Logout" });
+  await assert.rejects(run({ answers: false }), { message: "the app does not answer whether the sign-in still works" });
+});
+
 test("Output's total is read whatever its card is called, and a total that leaves out another number of lines than Output shows is a fault that names the cards", async () => {
   const page = (cards, amounts) => Object.assign(new QuoteFlow({}, {}), { output: async () => ({ rows: amounts.map((amount) => ["Planted section", "Planted words", "1", "-", amount]), cards }) });
   const later = "Price to be discussed";

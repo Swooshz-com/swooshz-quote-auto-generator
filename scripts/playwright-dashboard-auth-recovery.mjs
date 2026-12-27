@@ -121,7 +121,8 @@ async function runAdditionalCases() {
     const { page, context } = await freshPage();
     await seed(page);
     const login = await loginBoundary(page);
-    await page.evaluate(() => { elements.basisChatPrompt.value = "Synthetic unsent basis request"; });
+    // A Re message holds the page only while its box is open (#209).
+    await page.evaluate(() => { elements.basisChatOverlay.hidden = false; elements.basisChatPrompt.value = "Synthetic unsent basis request"; });
     await rejectedDashboard(page);
     await blockedRecovery(page);
     assert.equal(login.count, 0);
