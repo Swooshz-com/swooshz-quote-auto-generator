@@ -5,7 +5,10 @@ Synthetic data only.
 """
 import subprocess
 import unittest
+import zipfile
 
+from tests import test_generate_quote as files
+from tests import test_quote_template_render as templates
 from tests.test_webapp import ROOT, require_node, webapp
 
 
@@ -53,6 +56,55 @@ class WordsOfAnotherScriptTest(unittest.TestCase):
         for name, words in ((self.NAME, "Counter"), (self.NAME, self.NAME.upper()), ("\u524d\u53f0", "\u524d\u53f0"), ("Caf\u00e9 table", "Caf\u00e9 table"), ("sqm carpet", "m\u00b2")):
             with self.subTest(name=name, words=words):
                 self.assertEqual(webapp.display_description_from_catalog_reference(name, words), f"[ {name} ]")
+
+
+class UnitWordsStayWholeTest(unittest.TestCase):
+    """A unit is never broken in the middle of a word in the customer's file."""
+
+    UNITS = ("cartons", "bottles", "man-days", "persons", "workstations", "installations", "\u5de5\u4f5c\u7ad9\u53f0", "\u043e\u0431\u0441\u043b\u0443\u0436\u0438\u0432\u0430\u043d\u0438\u0435", "\u0e2a\u0e16\u0e32\u0e19\u0e35\u0e07\u0e32\u0e19")
+
+    def quantity_cells(self, path):
+        """The quantity column's cells: {words: whether the cell shrinks to fit}."""
+        with zipfile.ZipFile(path) as archive:
+            sheet, styles = (files.ET.fromstring(archive.read(f"xl/{name}.xml")) for name in ("worksheets/sheet1", "styles"))
+        cells = {}
+        for cell in sheet.iter(f"{files.NS_MAIN}c"):
+            ref = cell.get("r", "")
+            if ref.startswith("B") and (value := files.cell_value(sheet, ref)):
+                alignment = files.alignment_for_style(styles, files.cell_style(sheet, ref))
+                cells[value] = alignment is not None and alignment.get("shrinkToFit") == "1" and alignment.get("wrapText") != "1"
+        return cells
+
+    def files_of(self, lines):
+        layout = files.QuantityLayoutTest("test_unrepresentable_numeric_quantity_token_is_rejected")
+        self.addCleanup(layout.doCleanups)
+        lines = [layout.line(f"Item {index}", quantity, unit, 10.0) for index, (quantity, unit) in enumerate(lines)]
+        yield "bundled layout", layout.workbook(lines)[0]
+        tmp, path = templates.render(templates.qt.load_standard_quote_template(), templates.synthetic_brief(), lines)
+        with tmp:
+            yield "quote template", path
+
+    def test_every_unit_word_is_one_cell_that_shrinks_to_its_column(self):
+        for how, path in self.files_of([(index + 101, unit) for index, unit in enumerate(self.UNITS)]):
+            cells = self.quantity_cells(path)
+            with self.subTest(how):
+                self.assertEqual({unit: cells.get(unit) for unit in self.UNITS}, dict.fromkeys(self.UNITS, True))
+                self.assertTrue(all(cells[str(index + 101)] is False for index in range(len(self.UNITS))))
+
+    def test_short_units_stand_beside_their_number_as_before(self):
+        for how, path in self.files_of([(41, "nos"), (42, "sqm"), (43, "lot")]):
+            cells = self.quantity_cells(path)
+            with self.subTest(how):
+                self.assertEqual([cells.get(words) for words in ("41 nos", "42 sqm", "43 lot")], [False, False, False])
+
+    def test_a_word_too_long_to_be_read_in_smaller_type_is_cut_as_before(self):
+        # 13 of the widest letters would print at 5 points; so would a unit of 25 ordinary ones.
+        for unit in ("mmmmmmmmmmmmm", "interconnections-per-hall"):
+            for how, path in self.files_of([(41, unit)]):
+                with self.subTest(how, unit=unit):
+                    cells = self.quantity_cells(path)
+                    self.assertNotIn(unit, cells)
+                    self.assertNotIn(True, cells.values())
 
 
 if __name__ == "__main__":

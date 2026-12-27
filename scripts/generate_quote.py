@@ -2041,6 +2041,7 @@ def clone_cell_style(
     horizontal: str | None = None,
     vertical: str | None = None,
     wrap_text: bool | None = None,
+    shrink: bool = False,
 ) -> str:
     cell_xfs = styles_root.find(f"{NS_MAIN}cellXfs")
     if cell_xfs is None:
@@ -2056,7 +2057,7 @@ def clone_cell_style(
     if num_fmt_id is not None:
         style.attrib["numFmtId"] = num_fmt_id
         style.attrib["applyNumberFormat"] = "1"
-    if horizontal is not None or vertical is not None or wrap_text is not None:
+    if horizontal is not None or vertical is not None or wrap_text is not None or shrink:
         alignment = style.find(f"{NS_MAIN}alignment")
         if alignment is None:
             alignment = ET.SubElement(style, f"{NS_MAIN}alignment")
@@ -2066,6 +2067,9 @@ def clone_cell_style(
             alignment.attrib["vertical"] = vertical
         if wrap_text is not None:
             alignment.attrib["wrapText"] = "1" if wrap_text else "0"
+        if shrink:  # Excel shrinks no cell that wraps
+            alignment.attrib.pop("wrapText", None)
+            alignment.attrib["shrinkToFit"] = "1"
         style.attrib["applyAlignment"] = "1"
     cell_xfs.append(style)
     cell_xfs.attrib["count"] = str(len(cell_xfs))
@@ -2172,6 +2176,7 @@ def add_quote_layout_styles(parts: dict[str, bytes]) -> dict[str, str]:
     client_title_font = ensure_font_for_style(styles_root, "24")
     style_ids = {
         "quote_date": "98",
+        "quantity_word": clone_cell_style(styles_root, "13", shrink=True),
         "header_pos": clone_cell_style(styles_root, "23", font_id=ensure_bold_font_for_style(styles_root, "23")),
         "header_quantity": clone_cell_style(styles_root, "24", font_id=ensure_bold_font_for_style(styles_root, "24"), horizontal="center", vertical="center"),
         "header_service": clone_cell_style(styles_root, "21", font_id=ensure_bold_font_for_style(styles_root, "21"), horizontal="left", vertical="center"),
@@ -3222,6 +3227,40 @@ def quantity_decimals_that_fit(number: str, width: float, font_size: float) -> i
     return None
 
 
+# The smallest type a unit word is printed in to stay whole, in points; a word that needs a smaller one is cut.
+SMALLEST_UNIT_WORD_PT = 6.0
+
+
+def shrinks_whole(word: str, width: float, font_size: float) -> bool:
+    """Whether a word that may be wider than its column stays whole in smaller type that can still be read. The budget
+    takes a letter outside a-z for the widest one; how small the type gets goes by the width it usually prints at."""
+    usual_width = sum(quantity_character_width(char, (False, False, False), font_size) if char.isascii()
+                      else 0.6 * font_size * optional_text_character_width(char) for char in word)
+    return quantity_number_width(word, font_size) > width >= SMALLEST_UNIT_WORD_PT / font_size * usual_width
+
+
+def quantity_text_lines(text: str, width: float, font_size: float) -> list[tuple[str, bool]]:
+    """The lines a quantity takes in its column, and whether the line is a unit word that is shrunk to fit it.
+
+    A unit word is never broken: one that may be wider than the column has a line of its own, which Excel and the PDF
+    print at full size where it fits after all."""
+    parts: list[tuple[str, bool]] = []
+    for word in text.split():
+        whole = shrinks_whole(word, width, font_size)
+        if whole or not parts or parts[-1][1]:
+            parts.append((word, whole))
+        else:
+            parts[-1] = (f"{parts[-1][0]} {word}", False)
+    if not any(whole for _words, whole in parts):
+        parts = [(text, False)]
+    lines: list[tuple[str, bool]] = []
+    for words, whole in parts:
+        lines.extend([(words, True)] if whole else (("".join(run.text for run in runs).strip(), False) for runs in wrap_rich_text_runs(
+            [RichTextRun(words)], max_width=width, font_size=font_size, measure_character=quantity_character_width,
+        )))
+    return lines
+
+
 def prepare_quantity_lines(
     entries: list[dict[str, Any]], root: ET.Element, parts: dict[str, bytes] | None,
     *, columns: tuple[int, int] | None = (2, 2), font_size: float | None = None,
@@ -3254,13 +3293,7 @@ def prepare_quantity_lines(
                 "A quotation quantity number exceeds the available column width.", reason=QUANTITY_TOO_LONG,
                 row_id=entry["row_id"], decimals=quantity_decimals_that_fit(number, width, font_size),
             )
-        entry["quantity_lines"] = [
-            "".join(run.text for run in runs).strip()
-            for runs in wrap_rich_text_runs(
-                [RichTextRun(text)], max_width=width, font_size=font_size,
-                measure_character=quantity_character_width,
-            )
-        ]
+        entry["quantity_lines"] = quantity_text_lines(text, width, font_size)
     capacity = page.page_height - page.body_offset
     for index, entry in enumerate(entries):
         if quote_entry_keep_height(entries, index) > capacity:
@@ -3886,7 +3919,8 @@ def write_quote_layout_xlsx(layout_template: Path, path: Path, brief: dict[str, 
         set_ooxml_cell(root, row_number, 5, entry["amount"], price_style)
         for offset in range(quote_entry_height(entry)):
             if offset < len(quantity_lines):
-                set_ooxml_cell(root, row_number + offset, 2, quantity_lines[offset], "13")
+                words, shrink = quantity_lines[offset]
+                set_ooxml_cell(root, row_number + offset, 2, words, layout_styles["quantity_word"] if shrink else "13")
             if offset < len(description_lines):
                 set_ooxml_cell(root, row_number + offset, 3, description_lines[offset], "5")
         row_number += quote_entry_height(entry) + 1
@@ -4070,7 +4104,7 @@ class TemplateStyleBook:
         self._fonts: list[tuple[str, str, bool, bool, str]] = []
         self._borders: list[tuple[str | None, str | None]] = [(None, None)]
         self._num_fmts: dict[str, int] = {}
-        self._xfs: list[tuple[int, int, int, str | None, str, bool]] = []
+        self._xfs: list[tuple[int, int, int, str | None, str, bool, bool]] = []
         self.style()
 
     def _font_id(self, name: str, size: str, bold: bool, italic: bool, color: str) -> int:
@@ -4093,12 +4127,13 @@ class TemplateStyleBook:
         self, *, font: str | None = None, size: float | None = None, bold: bool = False, italic: bool = False,
         color: str | None = None, horizontal: str | None = None, vertical: str = "center", wrap: bool = False,
         num_fmt: str = "General", top: str | None = None, bottom: str | None = None,
+        shrink: bool = False,
     ) -> str:
         font_id = self._font_id(
             font or self.theme["font"], template_size_text(size or self.theme["size_pt"]),
             bold, italic, template_argb(color or self.theme["color"]),
         )
-        key = (font_id, self._border_id(top, bottom), self._num_fmt_id(num_fmt), horizontal, vertical, wrap)
+        key = (font_id, self._border_id(top, bottom), self._num_fmt_id(num_fmt), horizontal, vertical, wrap, shrink)
         if key not in self._xfs:
             self._xfs.append(key)
         return str(self._xfs.index(key))
@@ -4142,7 +4177,7 @@ class TemplateStyleBook:
         cell_style_xfs = ET.SubElement(root, f"{NS_MAIN}cellStyleXfs", {"count": "1"})
         ET.SubElement(cell_style_xfs, f"{NS_MAIN}xf", {"numFmtId": "0", "fontId": "0", "fillId": "0", "borderId": "0"})
         cell_xfs = ET.SubElement(root, f"{NS_MAIN}cellXfs", {"count": str(len(self._xfs))})
-        for font_id, border_id, num_fmt_id, horizontal, vertical, wrap in self._xfs:
+        for font_id, border_id, num_fmt_id, horizontal, vertical, wrap, shrink in self._xfs:
             xf = ET.SubElement(cell_xfs, f"{NS_MAIN}xf", {
                 "numFmtId": str(num_fmt_id), "fontId": str(font_id), "fillId": "0", "borderId": str(border_id),
                 "xfId": "0", "applyNumberFormat": "1", "applyFont": "1", "applyBorder": "1", "applyAlignment": "1",
@@ -4152,6 +4187,8 @@ class TemplateStyleBook:
                 alignment["horizontal"] = horizontal
             if wrap:
                 alignment["wrapText"] = "1"
+            if shrink:
+                alignment["shrinkToFit"] = "1"
             ET.SubElement(xf, f"{NS_MAIN}alignment", alignment)
         cell_styles = ET.SubElement(root, f"{NS_MAIN}cellStyles", {"count": "1"})
         ET.SubElement(cell_styles, f"{NS_MAIN}cellStyle", {"name": "Normal", "xfId": "0", "builtinId": "0"})
@@ -4458,12 +4495,15 @@ class TemplateQuoteRenderer:
                 set_ooxml_cell(self.root, row, columns["position"]["col"], entry["number"], item_style("position"))
             set_ooxml_cell(self.root, row, amount_col, entry["amount"], item_price_style)
             if "unit" in columns:
-                set_ooxml_cell(self.root, row, columns["unit"]["col"], entry["unit"], item_style("unit"))
+                unit_width = quote_template.cell_text_width_points(self.template["grid"], columns["unit"]["col"], columns["unit"]["span"])
+                shrink = quantity_number_width(entry["unit"], self._block_size(block)) > unit_width
+                set_ooxml_cell(self.root, row, columns["unit"]["col"], entry["unit"], item_style("unit", shrink=shrink))
             if "unit_price" in columns:
                 set_ooxml_cell(self.root, row, columns["unit_price"]["col"], entry["unit_price"], item_style("unit_price", num_fmt=TEMPLATE_AMOUNT_FORMAT))
             for offset in range(height):
                 if quantity and offset < len(entry["quantity_lines"]):
-                    set_ooxml_cell(self.root, row + offset, quantity["col"], entry["quantity_lines"][offset], item_style("quantity"))
+                    words, shrink = entry["quantity_lines"][offset]
+                    set_ooxml_cell(self.root, row + offset, quantity["col"], words, item_style("quantity", shrink=shrink))
                 if offset < len(entry["description_lines"]):
                     set_ooxml_cell(self.root, row + offset, description["col"], entry["description_lines"][offset], item_style("description"))
             row += height + 1
