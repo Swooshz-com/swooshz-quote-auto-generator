@@ -97,6 +97,25 @@ logged as `login_capacity`; staff read the same words as for any fault on our si
    `tests/test_fixable_failures.py` fails when a code is missing from [Own words or general](#own-words-or-general), and
    when the page has no words of its own for a code marked Own words there.
 
+## Why a reference price was not used
+
+At Confirm the server can refuse the reference price of one row. The rest of the quote goes on, and Output says why
+beside the row, without an error code. `selections` in the answer has the reason; the page has its words in
+`pricingSelectionReviewMessage`.
+
+| Reason | When |
+| --- | --- |
+| `unit_review_required` | The size is in another unit than the reference. |
+| `unit_missing` | Nobody gave the size a unit: neither the AI's line nor its price row. Staff enter the price. |
+| `contradiction` | The reference does not match the row's details. |
+| `not_in_catalogue` | The reference is not in the list, or has no price there. |
+| `reference_changed` | The pricing reference changed. |
+| `ineligible` | Any other row that needs pricing review. |
+
+A page takes only the reasons it knows and holds the quote at any other. So `selections` gives `ineligible` for
+`unit_missing`, and `selection_reasons` beside it has `unit_missing` by row id. A page opened before an update then says
+"This item needs pricing review." A new reason goes the same way.
+
 ## Inventory of visible failures
 
 "Before" is what main showed at 962fa15: **coded** (code plus message), **message only**, **unmapped** (nothing, or raw

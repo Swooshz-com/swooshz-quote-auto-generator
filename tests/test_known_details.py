@@ -2295,6 +2295,23 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 ("lot plan max.1,072 sqm", []), ("lot plan max.36-72 sqm", [36, 72]), ("lot deck 5 x 8 m 2.4m x 9m", [40, 8]),
                 # The first number may be a count or a height, so the next two are read as well. A third side is a height.
                 ("nos. deck, 2 x 6m x 6m", [12, 36]), ("lot fascia H4m x 8m x 9m", [32, 72]), ("lot truss 6m x 6m x 4m", [36]), ("lot deck 6m x 6m x 100mm", [36]),
+                # #385 row 52: a height between the two sides is no side, and hides neither.
+                *((f"lot frame {said}", [72]) for said in (
+                    "4mH x 8m x 9m", "8mW x 4mH x 9mD", "8mW x H.4m x 9mD", "W8m x H4m x D9m", "8m x 4m (H) x 9m",
+                    "8000W x 4000H x 9000D mm", "8 x 4H x 9m", "8m wide, 4m high, 9m deep", "8m x 9m x 4mH x 3 nos", "100mm height 8m x 9m", "8mxHeight 4mx9m", "8mx9mxHt 4m", "8 x 9 x 4 (H) x 3 nos")),
+                ("lot Hall H 72 sqm x 2 days", [72]), ("lot Hall H W8m x D9m", [72]), ("lot Hall H (8m x 9m)", [72]), ("nos. wall 10m x 4mH x 3 nos", []), ("nos. wall 2 x 4mH x 8m", []), ("nos. panel 2440W x 1220H x 18D mm", []),
+                # In front of the sides it may be none, but the letter of a hall or the end of "4m in height", so the name gives the sizes with it and without (PR 762 review, M1).
+                *((f"lot frame {said}", [32, 72]) for said in (
+                    "H.4m x 8m x 9m", "H 4m x 8m x 9m", "Height 4m x 8m x 9m", "Ht. 4m x 8m x 9m", "H 4m x W 8m x D 9m", "2 x H 4m x 8m x 9m", "type B2 H 4m x 8m x 9m", "package 3 - H 4m x 8m x 9m")),
+                *((f"lot {said}", [36]) for said in (
+                    "package H 6m x 6m", "package H: 6m x 6m", "package H. 6m x 6m", "package H = 6m x 6m", "type H 6 x 6m", "package H 6m x 6m x 3m height", "package H 6m x 3m high x 6m")),
+                ("lot package H 6m x 6m x 4m", [36, 24]), ("nos. H 4m x 8m wall", [32]), ("nos. Height 4m x 8m wall", [32]), ("nos. 2 x H 4m x 8m wall", [32]), ("lot 2 x package H 6 x 6m", [36]), ("lot kit, 2 x H 6 x 6m", [36, 12]), ("lot frame 8 x H 4 x 9m", [72, 36]),
+                ("lot frame, 4m in height, 8m x 9m", [72]), ("lot frame 4m in height 8m x 9m", [72]), ("lot kit, 2 x H6 x 6m", [36, 12]),
+                # L1 of the same review: what is no height, also where a third side would show it.
+                *((f"lot {said}", [36]) for said in ("mesh 6m x 6m", "mesh 6m x 6m x 4m", "cloth 6m x 6m", "cloth 6m x 6m x 4m", "Hall H 36 m2", "Hall H 36 m2 x 3 nos", "Hall H (6m x 6m x 4m)")),
+                *((f"lot Hall H {said}", [72]) for said in ("8mW x 9mD", "8mW x 9mD x 4m", "W8m x D9m x 4m", "72 sqm (H) x 2 days")), ("lot Hall H 36 or 72 sqm", [36, 72]), ("nos. wall 8m x 4mH, 9m roll", []),
+                # One behind the sides hides nothing, and its unit is theirs.
+                ("lot plan 20 x 20 x 8 ft high x 2 nos", [37.16]), ("lot plan 10 x 10 x 8 ft high x 2 nos", [9.29]),
                 # Third review, L6: feet, also with the unit on one side only.
                 ("lot plan up to 20ft x 20ft", [37.16]), ("lot plan up to 20 x 20 ft", [37.16]), ("lot plan up to 20 x 20 x 8 ft", [37.16, 14.86]), ("lot plan up to 400 sq. ft.", [37.16]),
                 # Third review, L7: a height, watts and weights are no side of a booth, and a length or a share is no area.

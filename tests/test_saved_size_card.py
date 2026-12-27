@@ -58,10 +58,10 @@ class SavedSizeCardTest(unittest.TestCase):
             reply["line_items"].append({"source_basis_line_id": "platform", "section": "Flooring", "description": platform, **words})
         if more:  # Under the price list's own heading, so its items are offered for these lines.
             reply["quote_basis_sections"].append({"id": "synthetic-floors", "title": "Synthetic Floors", "lines": []})
-        for line_id, (text, quantity, unit, item) in dict(more).items():
+        for line_id, (text, quantity, unit, item, *row_unit) in dict(more).items():  # The row's unit where it is not the line's.
             said = {"quantity": quantity, "unit": unit, "pricing_keyword": item}
             reply["quote_basis_sections"][-1]["lines"].append({"id": line_id, "tag": "Confirm", "text": text, "confidence_pct": 70, **said})
-            reply["line_items"].append({"source_basis_line_id": line_id, "section": "Synthetic Floors", "description": text, **said})
+            reply["line_items"].append({"source_basis_line_id": line_id, "section": "Synthetic Floors", "description": text, **said, **({"unit": row_unit[0]} if row_unit else {})})
         draft, _ = self.drafts.run_draft(payload, reply)
         for part in (draft, draft.get("known_details_size_proposal", {}).get("applied")) if longer else ():
             longer(part)
@@ -223,6 +223,22 @@ class SavedSizeCardTest(unittest.TestCase):
                     self.assertEqual((confirmed["confirmed"], confirmed["errors"], confirmed["prices"]["carpet"]), (True, [], 14.4))
                     self.assertEqual(self.billed(request)["carpet"], ("42 sqm", "604.80"))
 
+    def test_a_price_row_without_a_unit_takes_its_lines_or_says_that_there_is_none(self):
+        # #385 row 45: a size nobody gave a unit gets no price, but staff read that the reference had another unit, which is not so.
+        floor = ("synthetic vinyl floor finish", 36, None, known_details.VINYL)
+        lines = {"line-says": (floor[0], 36, "sqm", known_details.VINYL, None), "nobody-says": floor}
+        with line_decisions.LocalBackend(self).running() as backend:
+            _, _, first, second, _, last, request = self.page(
+                backend, ["analysed", ["quote-no-unit", self.analysis("quote-no-unit", "2 open sides", more=lines)]], ["tick", None], ["confirm", None], ["confirm", None],
+                ["price", ["nobody-says", 9]], ["confirm", None], ["request", None], known="2 open sides")
+            for shown, price in ((first, None), (second, None), (last, 9)):
+                self.assertEqual((shown["prices"]["line-says"], shown["prices"]["nobody-says"]), (10.4, price))
+            asked = [[error.split(": ", 1)[1] for error in shown["errors"] if "nit" in error] for shown in (first, second)]
+            self.assertEqual(asked, [["Unit price is required."], [
+                "The analysis gave this item's quantity no unit, so the reference price was not used. Check the quantity and unit, then enter a price manually."]])
+            billed = self.billed(request)
+        self.assertEqual((billed["line-says"], billed["nobody-says"]), (("36 sqm", "374.40"), ("36 sqm", "324.00")))
+
     def test_a_line_x_ed_and_ticked_back_before_apply_gets_its_price_at_confirm(self):
         with line_decisions.LocalBackend(self).running() as backend:
             self.page(backend, ["analysed", ["quote-card-back", self.analysis("quote-card-back")]], ["tag", ["carpet", "Exclude"]], ["save", None])
@@ -272,10 +288,12 @@ class SavedSizeCardTest(unittest.TestCase):
                  # Third review, M3 and L6: a size said twice, which the booth jumps past, and one in feet.
                  "twice": ("lot sound package for booths up to 8m x 5m - 40 sqm", 1, "lot"), "again": ("nos. host team for booths up to 40 sqm - 8m x 5m", 3, "nos"),
                  "foot": ("lot power plan up to 20ft x 20ft", 1, "lot"),
+                 # PR 762 review, M1: a letter in front of the size may be a height's or the package's own.
+                 "letter": ("lot furniture package H 6m x 6m", 1, "lot"),
                  "panel": ("nos. printed panel 3000 mm high, 2.5 sqm", 3, "nos"), "sheet": ("lot plywood sheet 18 mm", 1, "lot"),
                  # Within its range, and L7: watts and a height are no side of a booth.
                  "range": ("lot storage plan, 5m x 6m to 8m x 6m - 48 sqm", 1, "lot"), "lamp": ("nos. spotlight 4 x 10W", 5, "nos"), "wall": ("nos. backdrop 10m x 4m H", 2, "nos")}
-        passed = ("lot", "crew", "patch", "feet", "sides", "canopy", "twice", "again", "foot")
+        passed = ("lot", "crew", "patch", "feet", "sides", "canopy", "twice", "again", "foot", "letter")
         with line_decisions.LocalBackend(self).running() as backend:
             for item, (name, _quantity, unit) in items.items():
                 self.drafts.add_item_with_a_size_in_its_name(f"item-{item}", name, unit)
@@ -297,7 +315,7 @@ class SavedSizeCardTest(unittest.TestCase):
                     billed = self.billed(request)
                     self.assertEqual({line: billed[line] for line in items if line != "feet"},
                                      {"lot": ("1 lot", "14.40"), "crew": ("4 nos", "57.60"), "patch": ("10 sqm", "144.00"), "panel": ("3 nos", "43.20"), "sheet": ("1 lot", "14.40"),
-                                      "sides": ("1 lot", "14.40"), "canopy": ("2 nos", "28.80"), "twice": ("1 lot", "14.40"), "again": ("3 nos", "43.20"), "foot": ("1 lot", "14.40"),
+                                      "sides": ("1 lot", "14.40"), "canopy": ("2 nos", "28.80"), "twice": ("1 lot", "14.40"), "again": ("3 nos", "43.20"), "foot": ("1 lot", "14.40"), "letter": ("1 lot", "14.40"),
                                       "range": ("1 lot", "14.40"), "lamp": ("5 nos", "72.00"), "wall": ("2 nos", "28.80")})
             # Only ticked again, such a line has no price. One staff typed a price for keeps it, and one staff X'd stays left out, without its item.
             # A detail staff gave a line with Re stays behind the item's name (second review, L5).
