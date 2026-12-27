@@ -72,6 +72,13 @@ def row_decision(row_id, **fields):
 
 
 class TabRecoveryRowsTest(unittest.TestCase):
+    def test_the_first_script_and_the_page_name_a_tabs_records_alike(self):
+        static = fixtures.ROOT / "webapp" / "static"
+        first, app = [(static / name).read_text(encoding="utf-8") for name in ("tab-open.js", "app.js")]
+        for one, other in (("static ID_KEY", "const TAB_ID_SESSION_KEY"), ("static SEEN_KEY", "const TAB_SEEN_STORAGE_KEY")):
+            name = first.split(one + ' = "', 1)[1].split('"', 1)[0]
+            self.assertIn(f'{other} = "{name}";', app)
+
     def test_a_chat_proposal_not_yet_decided_is_not_saved_work(self):
         # PR 522 G2 L1: with the proposal (or the chat still running) the copy holds work the server lacks, so a newer
         # server copy on refresh asks first; once applied or kept, the copy is clean again.

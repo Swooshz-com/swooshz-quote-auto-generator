@@ -12233,10 +12233,11 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
 
         self.assertRegex(html, r'/static/styles\.css\?v=\d+')
         self.assertRegex(html, r'/static/app\.js\?v=\d+')
+        self.assertRegex(html, r'/static/tab-open\.js\?v=\d+')
 
     def test_local_static_assets_are_served_no_store_for_uat_restarts(self):
         with LocalRunnerServer() as runner:
-            for path in ("/", "/static/app.js", "/static/styles.css"):
+            for path in ("/", "/static/tab-open.js", "/static/app.js", "/static/styles.css"):
                 with urllib.request.urlopen(f"{runner.base_url}{path}", timeout=LOCAL_READ_LIMIT_SECONDS) as response:
                     cache_control = response.headers.get("Cache-Control", "")
 

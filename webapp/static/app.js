@@ -30,6 +30,10 @@ const TAB_RECORD_MAX_IDLE_MS = 24 * 60 * 60 * 1000;
 // A copy that is all there is of some work (dropSettledIdleCopies) is kept longer, but not for ever.
 const ONLY_COPY_MAX_IDLE_MS = 30 * TAB_RECORD_MAX_IDLE_MS;
 const TAB_SEEN_INTERVAL_MS = 10 * 60 * 1000;
+// A tab seen this short a time ago may be one that loads again, on a line too slow for even its first script.
+const TAB_JUST_SEEN_MS = 5000;
+// How long a page that loads again to take a closed tab's quote waits for another page that is taking it.
+const TAB_TAKE_OVER_WAIT_MS = 2000;
 const DASHBOARD_OPERATION_MAX_AGE_MS = 15 * 60 * 1000;
 // Recovery windows are deliberately phase/type specific: a request that never received a
 // server acknowledgement is retried only briefly, while 10-15 minute draft analysis gets
@@ -5020,6 +5024,7 @@ class BrowserTabRecovery {
     this.tabId = "";
     this.channel = null;
     this.seenTimer = null;
+    this.letGoOfClosed = () => {};
   }
 
   get id() {
@@ -5042,6 +5047,7 @@ class BrowserTabRecovery {
       duplicate = true;
     }
     this.tabId = id || BrowserTabRecovery.newId(this.window);
+    this.window.openTabLock?.hold(this.tabId);
     this.window.addEventListener("pagehide", () => this.write(this.sessionStore(), TAB_LIVE_SESSION_KEY, "0"));
     this.window.addEventListener("pageshow", (event) => {
       if (event.persisted) this.touch();
@@ -5051,7 +5057,49 @@ class BrowserTabRecovery {
     this.seenTimer = this.window.setInterval(() => this.touch(), TAB_SEEN_INTERVAL_MS);
     const closed = BrowserTabRecovery.validId(this.read(session, TAB_TAKE_OVER_SESSION_KEY));
     try { session?.removeItem(TAB_TAKE_OVER_SESSION_KEY); } catch { /* Without sessionStorage nothing was asked. */ }
-    return { duplicate, takenFrom: closed && !duplicate && this.takeQuoteOf(closed) ? closed : "" };
+    const takenFrom = closed && !duplicate && await this.claim(closed, TAB_TAKE_OVER_WAIT_MS) && this.takeQuoteOf(closed) ? closed : "";
+    if (!takenFrom) this.letGoOfClosed();
+    return { duplicate, takenFrom };
+  }
+
+  // Whether the tab with this id is "open", "closed", or "unsure". An open one holds its lock, also while it is busy or asleep;
+  // one opened before the page had locks answers. Silence alone proves nothing: a tab that loads again is without its lock for
+  // a moment, so the lock is looked at twice, and a tab seen just now stays unsure. So does every silent tab in a browser
+  // without locks.
+  async find(id) {
+    const lock = this.window.openTabLock;
+    if (await lock?.isHeld(id) || await this.answeredElsewhere(id)) return "open";
+    const held = lock ? await lock.isHeld(id) : null;
+    if (held) return "open";
+    const since = this.now() - Number(this.seenAt(id));
+    return held === null || (since >= 0 && since < TAB_JUST_SEEN_MS) ? "unsure" : "closed";
+  }
+
+  // True once this page alone may take a closed tab's quote, until letGoOfClosed. onlyIfSure: not while the tab may be open. A
+  // page that takes one marks the tab as seen: that tells a page that looked before it, also while the first one loads again.
+  async claimClosed(id, { onlyIfSure = false } = {}) {
+    const seen = this.seenAt(id);
+    const found = await this.find(id);
+    if (found === "open" || (onlyIfSure && found === "unsure") || !await this.claim(id)) return false;
+    if (this.seenAt(id) !== seen) {
+      this.letGoOfClosed();
+      return false;
+    }
+    try { this.window.localStorage.setItem(`${TAB_SEEN_STORAGE_KEY}:${id}`, String(this.now())); } catch { /* Best-effort mark. */ }
+    return true;
+  }
+
+  // The tab's lock, for one page at a time. A browser without locks cannot tell, so there every page gets it.
+  async claim(id, waitMs = 0) {
+    const lock = this.window.openTabLock;
+    const canTell = Boolean(lock) && await lock.isHeld(id) !== null;
+    const letGo = canTell ? await lock.claim(id, waitMs) : () => {};
+    this.letGoOfClosed = letGo || (() => {});
+    return Boolean(letGo);
+  }
+
+  seenAt(id) {
+    return this.read(this.window.localStorage, `${TAB_SEEN_STORAGE_KEY}:${id}`);
   }
 
   // This tab loads again and takes over a closed tab's quote copy. False when the browser cannot keep that for the reload.
@@ -5103,6 +5151,7 @@ class BrowserTabRecovery {
   // This tab goes on as a new one: what is stored under its earlier id stays there, files included.
   leaveRecords() {
     this.tabId = BrowserTabRecovery.newId(this.window);
+    this.window.openTabLock?.hold(this.tabId);
     this.touch();
   }
 
@@ -8872,7 +8921,8 @@ function resetImagesDraft() {
 async function startNewQuote() {
   if (commitActiveOutputEditor() === "blocked") return false;
   if (appIsBusy()) return;
-  if (await openClosedTabCopy(newQuoteCopyHasWork)) return;
+  // Nobody asked for that quote by name, so one that may still be open in its tab is not taken: this one starts empty.
+  if (await openClosedTabCopy(newQuoteCopyHasWork, { onlyIfSure: true })) return;
   clearSessionState();
   resetCurrentQuoteDraftState();
   showQuoteFlow();
@@ -8880,11 +8930,11 @@ async function startNewQuote() {
 }
 
 // The new quote on this page came from another tab (openClosedTabCopy), which staff did not ask for by name. An empty one is
-// promised only when no other one waits: an open tab answers for its own.
+// promised only when no other one waits: an open tab keeps its own.
 async function sayNewQuoteWasLeft() {
   const step = state.activeSidePanel;
   let another = false;
-  for (const { tabId } of browserTabRecovery.otherTabCopies(newQuoteCopyHasWork)) another = another || !await browserTabRecovery.answeredElsewhere(tabId);
+  for (const { tabId } of browserTabRecovery.otherTabCopies(newQuoteCopyHasWork)) another = another || await browserTabRecovery.find(tabId) !== "open";
   if (state.activeSidePanel !== step || stepMessagePopup.isOpen()) return;
   renderMessages([`This new quote was left in another tab. ${another ? "Another new quote left the same way opens at the next New Quote."
     : "To start an empty one, press Dashboard, then New Quote."}`], "warn", { source: "left_new_quote" });
@@ -21957,7 +22007,8 @@ async function readReferencesToOpenQuote() {
 // A tab closed before its last change to a quote was saved left the change in its browser copy: this tab takes the newest copy
 // that isWanted(record, tabId) over, so the change is saved, or said if the quote changed since (#209). A copy whose work did
 // reach the server goes.
-async function openClosedTabCopy(isWanted) {
+// onlyIfSure: a copy whose tab may still be open stays where it is.
+async function openClosedTabCopy(isWanted, { onlyIfSure = false } = {}) {
   let copies = [];
   try {
     copies = browserTabRecovery.otherTabCopies(isWanted);
@@ -21968,12 +22019,13 @@ async function openClosedTabCopy(isWanted) {
   setDashboardLoadingState(true, dashboardOperationLoadingOptions({ type: "modify" }));
   try {
     for (const copy of copies) {
-      if (await browserTabRecovery.answeredElsewhere(copy.tabId)) continue;
+      if (!await browserTabRecovery.claimClosed(copy.tabId, { onlyIfSure })) continue;
       if (await askAboutOtherTabCopy(copy) === "saved") removeOtherTabCopy(copy.tabId);
       else if (browserTabRecovery.takeOver(copy.tabId)) {
         loadsAgain = true;
         break;
       }
+      browserTabRecovery.letGoOfClosed();
     }
   } finally {
     if (!loadsAgain) {
@@ -26529,7 +26581,8 @@ class Logout {
     if (elsewhere.length || this.halfDoneElsewhere) {
       const ways = [
         elsewhere.some((copy) => savedQuoteCopyIsUnsaved(copy.record, copy.tabId) && saidOf(copy) !== "gone") && "press Modify quote on its quote in the Dashboard",
-        elsewhere.some(({ record }) => newQuoteCopyHasWork(record)) && "press New Quote on the Dashboard: it opens again",
+        // Without locks the browser cannot tell that the tab is closed, so New Quote leaves the quote where it is.
+        window.navigator?.locks && elsewhere.some(({ record }) => newQuoteCopyHasWork(record)) && "press New Quote on the Dashboard: it opens again",
       ].filter(Boolean);
       add("other tab", "Work in another tab is not saved and may be lost.",
         `Finish or save it in that tab first.${ways.length ? ` If that tab is closed, ${ways.join(", or ")}.` : ""}`);
@@ -27238,6 +27291,7 @@ async function boot() {
   // This tab's id comes first: every record read below is this tab's own. A duplicated tab starts with none.
   const { duplicate, takenFrom } = await browserTabRecovery.start();
   if (takenFrom) await takeSessionFilesOf(takenFrom).catch(() => {});
+  browserTabRecovery.letGoOfClosed();
   const adoptedLegacyCopy = !duplicate && browserTabRecovery.adoptLegacyRecords();
   let earlierFiles = Promise.resolve([]);
   try {
