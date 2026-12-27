@@ -69,6 +69,12 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
             "another quote": [("1", 1), ("1", 1), ("1", 1)],
         })
 
+    def test_an_emptied_rate_is_still_empty_after_a_refresh_and_next_waits(self):
+        walk = [["currency", "USD"], ["rate", "1.35"], ["rate", ""], ["refresh", None], ["refresh", None], ["rate", "1"]]
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["currency"], step["box"], step["rate"], step["next"]) for step in seen[2:]], [("USD", "", None, True)] * 3 + [("USD", "1", 1, False)])
+
     def opened(self, *steps, **saved):
         return {life: {"life": life, "currency": "SGD", "walk": [["open", saved], *steps]} for life in LIVES}
 

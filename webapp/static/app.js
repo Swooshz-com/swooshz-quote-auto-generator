@@ -4905,7 +4905,8 @@ function applyQuoteDetails(details = {}, options = {}) {
   }
   if (shouldApplyQuoteCommercialField("quoteExchangeRate", hasOwnValue(details, "exchange_rate"), partial, options)) {
     // The number itself: the display text has thousands separators, which a number field drops, and four decimals.
-    const savedExchangeRate = Number(details.exchange_rate ?? (ownedCommercial ? Number.NaN : 1));
+    // Only a new quote that never had a rate starts at 1; one saved without, as staff emptied the box, still waits for it.
+    const savedExchangeRate = Number(hasOwnValue(details, "exchange_rate") || ownedCommercial ? details.exchange_rate : 1);
     setInputValue(elements.quoteExchangeRate, Number.isFinite(savedExchangeRate) && savedExchangeRate > 0 ? String(savedExchangeRate) : "");
   }
   if (!partial) state.leftExchangeRates = {};
