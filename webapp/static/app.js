@@ -1976,6 +1976,7 @@ const BLOCKED_STEP_CODES = new Map([
   [ADD_FILES_FOR_STEP_REASON, "DESIGN_REQUIRED"],
   [ADD_FILES_FOR_ANALYSIS_REASON, "DESIGN_REQUIRED"],
   [COMMERCIAL_DETAILS_REASON, "PRICING_REFERENCE_UNAVAILABLE"],
+  [MISSING_PRICING_REFERENCES_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE"],
   [VIEW_ONLY_FILE_REASON, "SCOPE_DENIED"],
   [VIEW_ONLY_NO_BASIS_REASON, "STATE_CONFLICT"],
   [VIEW_ONLY_NO_OUTPUT_REASON, "STATE_CONFLICT"],
@@ -3833,6 +3834,8 @@ function anotherPricingReferenceListed(deleted) {
 // one, and the new prices arrive only at Confirm. A quote they can only view gives no steps: they cannot change its reference.
 function quoteCommercialReviewText(review = state.quoteCommercialReview) {
   if (state.quoteViewOnly) return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
+  // A new quote in a workspace without a pricing reference took no prices that could have changed.
+  if (!state.pricingReferences?.length && !review?.blocked_identity?.id && !state.pricingReferenceId) return MISSING_PRICING_REFERENCES_MESSAGE;
   if (review?.reason_code === "pricing_reference_digest_mismatch") {
     return `${QUOTE_COMMERCIAL_REVIEW_LEAD} the pricing reference changed after this quote took its prices. On the Customer step, choose the pricing reference, then press Next. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step.`;
   }
