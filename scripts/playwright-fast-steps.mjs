@@ -227,6 +227,56 @@ async function confirm(checks) {
   if (Math.abs(again - without) > without * 0.1) checks.faults.push(`Confirm after Settings works titles out ${again} times, ${without} times without Settings`);
 }
 
+// Download Excel on a quote that did not change gives the file already made. Anything that changes the file makes a new one.
+async function made(checks) {
+  const { flow, run } = checks;
+  const id = await checks.finished();
+  const { page } = checks;
+  const kept = async (how) => {
+    let bytes;
+    const requests = await requestsOf(checks, async () => { bytes = await pressExcel(page); });
+    checks.expect([requests.names(["job", "excel"]), fingerprint(bytes)], [[], fingerprint(last)], `Download Excel ${how} does not give the file already made`);
+  };
+  const anew = async (how) => {
+    let bytes;
+    const requests = await requestsOf(checks, async () => { bytes = await pressExcel(page); });
+    checks.expect([requests.of("start").length, String(fingerprint(bytes)) !== String(fingerprint(last))], [1, true], `Download Excel after ${how} gives the old file`);
+    await page.waitForTimeout(1200);
+    await flow.idle();
+    last = bytes;
+  };
+  const { exports } = await checks.quote(id);
+  let last = await (await page.request.get(new URL(exports.xlsx.url, run.server.baseUrl).href)).body();
+  await kept("a second time");
+  await flow.toDashboard();
+  await checks.open(id, "output");
+  await kept("on a quote opened again");
+
+  await flow.typePrice(CARPET, "15.5");
+  await anew("a changed price");
+  await checks.changeProjectNumber();
+  await flow.nextToOutput();
+  await anew("a changed project number");
+  const standard = JSON.parse(await fs.readFile(new URL("../templates/quote-template/standard.json", import.meta.url), "utf8"));
+  await flow.useTemplate({ ...standard, name: "Synthetic Lower Rows", page: { ...standard.page, row_height_pt: 18 } });
+  await anew("a changed quote template");
+  await kept("with the template as it is now");
+  const { status } = await run.api(page, "POST", "/api/settings/pricing-references/synthetic-reference/quote-template", { source: "company", quote_template_id: "standard" });
+  checks.expect(status, 200, "the price list was not given the Standard template");
+  // Two presses while the server is still asked make one Excel, not two.
+  let firstAnswered = false;
+  await page.route(/only=as-made-now$/, async (route) => {
+    const second = page.waitForResponse((response) => response.url().endsWith("only=as-made-now"), { timeout: 15000 });
+    await page.evaluate(() => elements.sideDownloadButton.click());
+    await second;
+    await page.waitForFunction(() => state.isGenerating, null, { timeout: 15000 });
+    await route.fulfill({ status: 204 });
+    firstAnswered = true;
+  }, { times: 1 });
+  await anew("a changed template of the price list");
+  checks.expect(firstAnswered, true, "the first of two presses had no answer, so this checks nothing");
+}
+
 // What must stay: a change of step alone is saved, and a page refreshed while its Excel is made finds its unsaved work.
 async function kept(checks) {
   const { flow } = checks;
@@ -270,4 +320,4 @@ async function asking(checks) {
   checks.expect(waits, [...Array(60).fill(250), ...Array(10).fill(900)], "the page asks for a job at other times");
 }
 
-await new FinishedQuoteChecks("fast-steps").runPart({ excel, pictures, confirm, kept, asking });
+await new FinishedQuoteChecks("fast-steps").runPart({ excel, pictures, confirm, made, kept, asking });

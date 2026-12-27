@@ -9236,6 +9236,7 @@ async function fetchFile(url, fallbackName) {
   }
   return {
     ok: true,
+    status: response.status,
     blob,
     filename: filenameFromContentDisposition(response.headers.get("Content-Disposition"), fallbackName),
   };
@@ -24538,6 +24539,21 @@ function adoptGenerationOutputRows(data = {}, inputRows = state.lineItems, optio
   return data;
 }
 
+// Download Excel on a quote that did not change gives the file already made, without a new run (#429). The server is asked,
+// as only it knows whether the template, the pricing reference, the company profile and this release of the app are still
+// the ones the file was made with. False when a run has to make the file, which also says what is wrong, if anything is.
+async function giveExcelAlreadyMade() {
+  await quoteSessionDraftSavePromise?.catch(() => null);
+  const { quoteSessionId: sessionId, downloadFile: { url, name } } = state;
+  if (!quoteSessionDraftIsConfirmed(sessionId, quoteSessionDraftComparisonKey(), sessionFileRecordsFromDraft())) return false;
+  const { ok, status, blob, filename, authenticationRecovery, data } = await fetchFile(`${url}&only=as-made-now`, name || "quotation.xlsx");
+  if (authenticationRecovery || data?.page_unloading) return true;
+  // Another press started a run meanwhile, or this quote is no longer open to be changed here.
+  if (!ok || status !== 200) return state.isGenerating || state.quoteViewOnly || state.quoteSessionId !== sessionId;
+  downloadBlobFile(filename, blob);
+  return true;
+}
+
 // The last save of an Excel or PDF run. The server has the file already, so staff get it without waiting for this save (#429).
 // A failed one says so by itself, once the file's own box is closed (RefusedQuoteSave, QuoteSaveConflict).
 function saveFinishedRun() {
@@ -24606,6 +24622,8 @@ async function handleGenerate(options = {}) {
     setWorkflowStage("basis_review");
     return;
   }
+
+  if (!viewPdf && downloadFileIsFresh() && await giveExcelAlreadyMade()) return false;
 
   const jobType = viewPdf ? "generate_pdf" : "generate";
   const operation = normalizeActiveJob({

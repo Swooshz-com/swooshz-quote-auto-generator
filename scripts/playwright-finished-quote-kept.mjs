@@ -72,11 +72,11 @@ async function lost(checks) {
   await checks.flow.toDashboard();
   await kept("a lost save, a refresh and Back to Dashboard");
 
-  // Excel pressed again and the tab closed while it was made; later the sign-in had ended as Re-Analyse was pressed.
+  // View PDF pressed and the tab closed while it was made; later the sign-in had ended as Re-Analyse was pressed.
   await checks.flow.openBrowser();
   id = await checks.finished();
   await checks.page.route("**/api/jobs", (route) => (route.request().method() === "POST" ? null : route.fallback()));
-  await checks.page.locator("#sideDownloadButton").click();
+  await checks.page.locator("#sideViewPdfButton").click();
   await checks.page.waitForTimeout(1500);
   await checks.flow.openBrowser();
   kept = await checks.keeps(id);

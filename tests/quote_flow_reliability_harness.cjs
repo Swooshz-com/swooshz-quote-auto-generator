@@ -76,6 +76,8 @@ async function generationOutputCases() {
       const noop=()=>{};
       Object.assign(c, {
         commitActiveOutputEditor:()=> 'none',quoteCommercialReviewRequired:()=>false,outputRowsValid:()=>({valid:true,errors:[]}),
+        // The Excel already made has its own test: scripts/playwright-fast-steps.mjs.
+        giveExcelAlreadyMade:async()=>false,
         missingDetailFields:()=>[],quoteSessionHasFreshOutputExports:()=>prior,normalizeActiveJob:x=>x,
         newClientJobId:()=> 'job-synthetic-output',saveSessionState:noop,setWorkflowStage:noop,
         setResultStatus:label=>statuses.push(label),renderMessages:noop,clearPricingReviewMessages:noop,renderOutputValidationMessages:noop,syncControlStates:noop,
