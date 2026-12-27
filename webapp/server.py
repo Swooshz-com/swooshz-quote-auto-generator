@@ -28308,7 +28308,7 @@ def quote_draft_as_staff_left_it(draft: Any, saved: Any, *, in_review: bool) -> 
     return True
 
 
-def save_would_only_take_away(existing: dict[str, Any], patch: dict[str, Any], storage: Any) -> bool:
+def save_would_only_take_away(existing: dict[str, Any], payload: dict[str, Any], patch: dict[str, Any], storage: Any) -> bool:
     """Whether a page saves a finished quote with nothing in it that staff changed.
 
     Such a save can only take away: a pricing review that the page learned of ends the total and the files, and a company
@@ -28321,6 +28321,10 @@ def save_would_only_take_away(existing: dict[str, Any], patch: dict[str, Any], s
     if not finished and not (in_review and (existing.get("commercials") or {}).get("grand_total") is not None):
         return False
     if not quote_draft_as_staff_left_it(draft, existing.get("draft_state"), in_review=in_review):
+        return False
+    # The names the Dashboard lists are saved beside the draft.
+    listed = existing.get("customer_summary") or {}
+    if "customer_summary" in patch and any(value != clean_text(listed.get(key)) for key, value in quote_session_customer_summary(payload, patch).items()):
         return False
     return "draft_files" not in patch or draft_file_checksums(quote_session_draft_files(patch)) == storage.quote_session_file_checksums(existing["session_id"])
 
@@ -28343,7 +28347,7 @@ def save_quote_session_from_browser(payload: dict[str, Any], storage: Any) -> di
             existing, pricing_ledger_scope_for_storage(storage), expected_version, payload.get(PAGE_SAVES.PAYLOAD_KEY),
         )
         precondition.require_current(existing)
-        if existing and save_would_only_take_away(precondition.expected, patch, storage):
+        if existing and save_would_only_take_away(precondition.expected, payload, patch, storage):
             return saved_quote_answer(precondition.expected, storage)
         return storage.create_or_update_quote_session(payload, draft_precondition=precondition)
 

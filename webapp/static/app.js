@@ -7359,6 +7359,10 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   state.typedTaxCheckedWith = "";
   state.uncountedPricesSaid = [];
   syncSelectedPricingReference();
+  // A new quote chooses its pricing reference before its first save. One already being saved without any keeps the review it
+  // always had: the server refuses a quote with neither prices nor a review, and what staff typed would not be saved.
+  if (state.quoteSessionDraftSaveStarted && !state.quoteCommercialReview && detailValues.length && !normalizedCommercialSnapshot
+    && !pricingReferenceAuthorityBasis(currentPricingReference())) setQuoteCommercialReview("missing_snapshot", "", "");
   renderProfileOptions();
   renderPresetOptions();
   state.pendingFeedback = String(restoredState.pendingFeedback || "");

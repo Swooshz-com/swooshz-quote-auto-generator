@@ -203,25 +203,36 @@ class FinishedQuoteKeptTest(unittest.TestCase):
                         with self.subTest(key=key, value=value, in_review=in_review):
                             self.assertFalse(s.quote_draft_as_staff_left_it({**same, key: value}, same, in_review=in_review), "a change of this field would be lost")
 
-    def test_a_removed_or_added_file_is_saved(self):
-        record = {"session_file_key": "synthetic-file", "file_role": "reference", "name": "plan.png", "type": "image/png",
-                  "data_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="}
+    file_record = {"session_file_key": "synthetic-file", "file_role": "reference", "name": "plan.png", "type": "image/png",
+                   "data_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="}
+
+    def test_an_added_file_is_saved(self):
         for mode in self.live_modes:
             flow = self.flow()
             with self.subTest(mode=mode), flow.case(mode):
                 saved = self.finished(flow)
                 draft = flow.payload["quote_session"]["draft_state"]
                 self.assertFalse(self.reaches_storage(flow, draft, draft_files=[]), "the same file list counts as a change")
-                added = self.save(flow, draft, draft_files=[record])
+                added = self.save(flow, draft, draft_files=[self.file_record])
                 self.assertNotEqual(added["draft_version"], saved["draft_version"])
                 self.assertEqual(len(flow.storage.quote_session_file_checksums(flow.session_id)), 1)
+
+    def test_a_removed_file_does_not_come_back(self):
         flow = self.flow()
         with flow.case(self.modes[0]):
             draft = flow.payload["quote_session"]["draft_state"]
-            self.save(flow, draft, draft_files=[record])
+            self.save(flow, draft, draft_files=[self.file_record])
             self.finished(flow)
-            self.assertFalse(self.reaches_storage(flow, draft, draft_files=[record]), "the same file counts as a change")
+            self.assertFalse(self.reaches_storage(flow, draft, draft_files=[self.file_record]), "the same file counts as a change")
             self.assertTrue(self.reaches_storage(flow, draft, draft_files=[]), "a removed file would come back")
+
+    def test_a_new_name_in_the_list_alone_is_saved(self):
+        """The Dashboard's own names are saved beside the draft, so they count too."""
+        flow = self.flow()
+        with flow.case(self.modes[0]):
+            self.finished(flow)
+            draft = flow.payload["quote_session"]["draft_state"]
+            self.assertTrue(self.reaches_storage(flow, draft, customer_summary={"project_name": "Synthetic new project"}))
 
     def test_a_quote_without_a_total_or_a_file_is_saved_as_before(self):
         flow = self.flow()
