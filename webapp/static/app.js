@@ -14767,9 +14767,9 @@ function updateOutputHeader(rows = state.outputRows) {
     elements.outputStatusPill.className = `output-status-pill ${status.className}`;
   }
   const [title, text] = outputWaitsForConfirm() ? [status.label, OLDER_OUTPUT_REASON] : NO_OUTPUT_ROWS_TEXT;
-  if (elements.pricingEmptyState) {
-    elements.pricingEmptyState.querySelector("strong").textContent = title;
-    elements.pricingEmptyState.querySelector("p").textContent = text;
+  for (const [part, words] of [["strong", title], ["p", text]]) {
+    const element = elements.pricingEmptyState?.querySelector(part);
+    if (element) element.textContent = words;
   }
   if (elements.outputSourceLabel) {
     elements.outputSourceLabel.textContent = outputPricingSourceLabel();
