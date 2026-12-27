@@ -55,7 +55,7 @@ Please try again. Contact support if this keeps happening.") with its reference 
 | AUTH_REQUIRED | Own words | Sign in, then try again. |
 | SCOPE_DENIED | Own words | Ask an admin. |
 | CSRF_INVALID | Own words | Refresh the page. |
-| NOT_FOUND | Own words | Refresh the page to see the current list. For a run that is gone, or its quote: open the quote again and start it again. |
+| NOT_FOUND | Own words | Refresh the page to see the current list. For a run that is gone, or its quote: open the quote again and start it again. For a quote deleted while its file was made: save the work on the page as a new quote. |
 | BASIS_STALE | Own words | Reopen the quote, or save the work as a new quote. |
 | IDEMPOTENCY_CONFLICT | Own words | An Excel or PDF: open the quote again to see its result. An analysis: start it again, as a new AI run that is charged. A Re message only looks for the reply it asked for, so it keeps general words. |
 | RESULT_NOT_READY | General | Usually passes by itself. Messages about a save, delete or analysis that could not be read say what to press. |
@@ -114,7 +114,9 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Upload | Some of the chosen files were left out | Message only, small text in the step | UNSUPPORTED_MEDIA, UPLOAD_LIMIT_EXCEEDED |
 | Upload | A file could not be checked | Message only, small text in the step | FILE_UNREADABLE |
 | Start Analysis | No booth renders, or files with no booth in them; also a picture asked for by name that is not saved on the quote (`stored_files_missing`; the page does not ask by name yet) | Message only | DESIGN_REQUIRED |
-| Start Analysis | A picture could not be read; the message names it and asks for another format | Message only | FILE_UNREADABLE |
+| Start Analysis, any save of a large quote | A picture or PDF could not be read; the message names it and asks for another format, or for a PDF without a password | Message only (a PDF got the general words) | FILE_UNREADABLE |
+| Start Analysis, Re-Analyse | No company profile is chosen, or the chosen one was deleted: said before the start window opens | Message only (said after Start was pressed) | NEEDS_INPUT |
+| Quote Basis | Confirm when no analysis has given the quote a basis | Message only (asked for decisions on rows that are not there) | NEEDS_INPUT |
 | Start Analysis | Customer or Quote Company details missing | Message only | NEEDS_INPUT |
 | Start Analysis | AI failed, unusable answer, reading limit, or its activity record would be refused | Message only | ANALYSIS_FAILED, UPLOAD_LIMIT_EXCEEDED, CAPACITY_UNAVAILABLE |
 | Start Analysis | The analysis's status could not be read, so it is kept and may still be running | Message only | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
@@ -137,12 +139,14 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Revise basis line | Re pressed on another line while a message's reply is not read yet | Unmapped (the first message was dropped without a word) | RESULT_NOT_READY |
 | Output | Use reference price refused | Message only | NEEDS_INPUT, BASIS_STALE, PRICING_REFERENCE_UNAVAILABLE |
 | Output | Excel or PDF refused: a picture asked for by name is not saved on the quote (`stored_files_missing`; the page does not ask by name yet) | Unmapped (the file was made, and an empty picture noted) | DESIGN_REQUIRED |
+| Output | Enter, Download Excel, View PDF, Back or Back to Dashboard while a price that cannot be taken is open | Unmapped (only the box said why, on hover) | NEEDS_INPUT |
+| Output | Excel or PDF not saved: the quote was deleted while its file was made (`quote_gone`) | Unmapped (it named a newer Excel) | NOT_FOUND |
 | Output | Excel or PDF refused: company profile deleted | Message only | PROFILE_UNAVAILABLE |
 | Output | Excel or PDF refused: details, pricing reference, newer run, changed quote | Message only | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, STATE_CONFLICT, BASIS_STALE |
 | Output | Excel or PDF refused: a quantity too long for its column, or a row too tall for a page; the message names the row | Message only (the general words) | NEEDS_INPUT |
 | Output | Excel or PDF failed; PDF could not be made | Message only; a PDF failure could carry exception text | EXPORT_FAILED |
 | Output | Made, but the session view could not refresh | Message only | RESULT_NOT_READY |
-| Output, Dashboard | A saved Excel or PDF cannot be downloaded: its link is refused or its file is gone | Unmapped (an Excel link said nothing; the PDF tab showed the raw answer) | NOT_FOUND, SCOPE_DENIED, CAPACITY_UNAVAILABLE, CONNECTION_LOST, in the popup; a View PDF tab reads the same words |
+| Output, Dashboard | A saved Excel or PDF cannot be downloaded: its link is refused, or its file is gone (a newer file, a changed pricing reference, a deleted quote) | Unmapped (an Excel link said nothing; the PDF tab showed the raw answer) | NOT_FOUND, SCOPE_DENIED, CAPACITY_UNAVAILABLE, CONNECTION_LOST, in the popup; a View PDF tab reads the same words |
 | Any step | Quote could not be saved (Next, Dashboard, Download), offline included | Message only | By cause: CONNECTION_LOST, BASIS_STALE, NEEDS_INPUT, UPLOAD_LIMIT_EXCEEDED and the rest of the list |
 | Any step | A save went through without the files or logo staff changed, because the quote's saved files could not be read | Unmapped (nothing was said until Dashboard or Logout, and then only that the quote could not be saved) | By cause: CONNECTION_LOST, INTERNAL_ERROR and the rest of the list |
 | Upload, Customer, Quote Company | Next not saved over a slow, lost connection while an autosave waits | Unmapped ("Preparing Output" closed and nothing was said) | CONNECTION_LOST |
