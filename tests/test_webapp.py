@@ -11094,17 +11094,14 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(hanging["description"], "m run of hanging structure x 1m height; wooden construct in painted finished as per design proposal")
         self.assertEqual(hanging["remarks"], ["Wooden hanging structure", "PAINTED"])
         self.assertEqual(rigging["section"], "Rigging Point")
-        self.assertEqual(
-            rigging["description"],
-            "nos. rigging point for Overhead Structure or Aluminium Box Truss; Prices are not inclusive of truss",
-        )
+        self.assertEqual(rigging["description"], "nos. rigging point for Overhead Structure or Aluminium Box Truss")
         self.assertEqual(rigging["unit_hint"], "nos")
-        self.assertEqual(rigging["remarks"], [])
+        self.assertEqual(rigging["remarks"], ["Prices are not inclusive of truss"])
         self.assertIn("RIGGING POINT", rigging["aliases"])
         self.assertIn("truss", rigging["aliases"])
         self.assertEqual(result["tax"], {"label": "GST", "rate": 0.09})
 
-    def test_template_pricing_reference_import_moves_commercial_note_terms_from_remarks_to_description(self):
+    def test_template_pricing_reference_import_keeps_commercial_note_terms_in_remarks(self):
         rows = [{
             "section": "Hanging Structure",
             "description": "nos. rigging point for Overhead Structure or Aluminium Box Truss",
@@ -11121,11 +11118,8 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         )
 
         item = result["items"][0]
-        self.assertEqual(
-            item["description"],
-            "nos. rigging point for Overhead Structure or Aluminium Box Truss; Prices are not inclusive of truss",
-        )
-        self.assertEqual(item["remarks"], ["RIGGING POINT"])
+        self.assertEqual(item["description"], "nos. rigging point for Overhead Structure or Aluminium Box Truss")
+        self.assertEqual(item["remarks"], ["RIGGING POINT", "Prices are not inclusive of truss"])
 
     def test_markdown_pricing_reference_import_without_ai_is_clear_and_not_saved(self):
         raw = b"# Messy catalog\n\n- m run of hanging structure x 1m height"
@@ -11488,7 +11482,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(powerpoint["unit_hint"], "nos")
         self.assertNotIn("data_url", result)
 
-    def test_sectioned_workbook_import_moves_commercial_note_terms_from_remarks_to_description(self):
+    def test_sectioned_workbook_import_keeps_commercial_note_terms_in_remarks(self):
         row = [""] * 12
         row[webapp.SECTIONED_WORKBOOK_COL_DESCRIPTION] = "nos. rigging point for Overhead Structure or Aluminium Box Truss"
         row[webapp.SECTIONED_WORKBOOK_COL_COST] = "300"
@@ -11497,11 +11491,8 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
 
         item = webapp.sectioned_workbook_row_to_pricing_reference_row("Hanging Structure", 4, 12, row)
 
-        self.assertEqual(
-            item["description"],
-            "nos. rigging point for Overhead Structure or Aluminium Box Truss; Prices are not inclusive of truss",
-        )
-        self.assertEqual(item["remarks"], ["RIGGING POINT"])
+        self.assertEqual(item["description"], "nos. rigging point for Overhead Structure or Aluminium Box Truss")
+        self.assertEqual(item["remarks"], ["RIGGING POINT", "\u2022 Prices are not inclusive of truss"])
 
     def test_v11_pricing_workbook_import_keeps_selected_currency_when_workbook_has_no_currency(self):
         raw = synthetic_sectioned_pricing_workbook_bytes()
@@ -27159,7 +27150,9 @@ function selectedPricingReferenceCurrency(){return "SGD";}
 function currentPricingReference(){return {};}
 let committedOutputCurrency="";
 function commitActiveOutputEditor(){return "unchanged";}
-function outputPriceAuthority(row){return row.pricing_authority || null;}
+function renderMessages() {}
+const CURRENCY_KEPT_SOURCE = "currency_kept";
+function rowsTypedInQuoteCurrency() { return []; }
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -27265,7 +27258,9 @@ assert.strictEqual(saved, false);
         script = r"""
 let committedOutputCurrency="";
 function commitActiveOutputEditor(){return "unchanged";}
-function outputPriceAuthority(row){return row.pricing_authority || null;}
+function renderMessages() {}
+const CURRENCY_KEPT_SOURCE = "currency_kept";
+function rowsTypedInQuoteCurrency() { return []; }
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -27888,7 +27883,9 @@ for (const references of [
         script = r"""
 let committedOutputCurrency="";
 function commitActiveOutputEditor(){return "unchanged";}
-function outputPriceAuthority(row){return row.pricing_authority || null;}
+function renderMessages() {}
+const CURRENCY_KEPT_SOURCE = "currency_kept";
+function rowsTypedInQuoteCurrency() { return []; }
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -28066,8 +28063,11 @@ assert.deepStrictEqual(snapshot.values, {
   quoteCurrencyCustom: "",
 });
 
-applyQuoteDetails({}, { clearLogo: true });
+// Quote Company's defaults leave what Customer shows; only a new quote goes back to its pricing reference's own.
 applyDefaultQuoteCompanyFields();
+assert.deepStrictEqual(quoteCommercialOverrideSnapshot().values, snapshot.values);
+applyQuoteDetails({}, { clearLogo: true });
+resetQuoteCommercialFieldsToSelectedPricingReference();
 renderSelectedPricingReferenceSummary();
 assert.strictEqual(elements.quoteCurrency.value, "SGD");
 assert.strictEqual(elements.quoteExchangeRate.value, "1");
@@ -29215,7 +29215,7 @@ const constantNames = ["CSRF_HEADER_NAME", "ERROR_CODES", "GENERIC_FAILURE_MESSA
   "SERVER_JOB_TYPES", "FINAL_JOB_STATUSES", "ACTIVE_JOB_STARTING_MAX_AGE_MS", "ACTIVE_JOB_CLOCK_SKEW_MS",
   "ACTIVE_JOB_RUNNING_DRAFT_MAX_AGE_MS", "ACTIVE_JOB_RUNNING_BASIS_CHAT_MAX_AGE_MS",
   "ACTIVE_JOB_RUNNING_CONFIRM_BASIS_MAX_AGE_MS", "ACTIVE_JOB_RUNNING_GENERATION_MAX_AGE_MS"];
-if (scenario.path === "duplicate") constantNames.push("QUOTE_SESSION_FILE_STORE_NAME",
+if (scenario.path === "duplicate") constantNames.push("CURRENCY_KEPT_SOURCE", "QUOTE_SESSION_FILE_STORE_NAME",
   "QUOTE_COMMERCIAL_SNAPSHOT_SCHEMA", "QUOTE_COMMERCIAL_SNAPSHOT_VERSION", "QUOTE_COMMERCIAL_LIFECYCLES",
   "QUOTE_COMMERCIAL_SNAPSHOT_ORIGINS", "QUOTE_COMMERCIAL_PRESENCE_VALUES",
   "QUOTE_COMMERCIAL_SNAPSHOT_PRESENCE_KEYS", "PRICING_REFERENCE_DIGEST_RE", "PRICING_REFERENCE_SETTINGS_MODE_MANAGE",

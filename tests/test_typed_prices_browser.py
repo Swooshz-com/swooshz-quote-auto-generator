@@ -18,6 +18,9 @@ class TypedPricesBrowserTest(unittest.TestCase):
     def test_new_reference_prices_keep_typed_included_and_price_later_lines(self):
         run_part(self, 'prices', 'playwright-typed-prices.mjs')
 
+    def test_a_new_analysis_keeps_typed_and_included_prices_and_names_one_it_cannot_keep(self):
+        run_part(self, 'analysis', 'playwright-typed-prices.mjs')
+
 
 if __name__ == '__main__':
     unittest.main()
