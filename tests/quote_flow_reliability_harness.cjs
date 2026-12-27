@@ -24,7 +24,7 @@ async function generationOutputCases() {
     + ['FAILURE_REASON_MESSAGES', 'FAILURE_CODE_MESSAGES', 'JOB_GONE_MESSAGE'].map((name) => '\n' + source.match(new RegExp(`^const ${name} = [^]*?;$`, 'm'))[0]).join('')
     + '\n' + source.match(/^const ERROR_CODES = new Set\(\[[^]*?\]\);/m)[0]
     + '\n' + source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = .*;$/m)[0]
-    + '\n' + source.match(/^const DUPLICATE_HAS_NO_FILES_MESSAGE = .*;$/m)[0]
+    + '\n' + source.match(/^const DUPLICATE_[A-Z_]+_MESSAGE = .*;$/gm).join('\n')
     // Where a blocked step speaks is covered by the rendered step-messages test.
     + '\nvar blockedStepMessage = { say() {}, refresh() {}, forget() {} };'
     // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
@@ -128,7 +128,10 @@ async function generationOutputCases() {
   const emptyRefusal=emptyCurrent.adoptGenerationOutputRows(emptyCurrent.emptyPacket);
   assert.equal(emptyRefusal.status,'failed');assert.equal(emptyRefusal.files.length,0);assert.equal(emptyCurrent.state.outputRows.length,0);
   let duplicateCases=0;
-  for(const outcome of ['success','different-reference','failure','malformed','malformed-snapshot','operation','scope','epoch','target','auth','departure']) {
+  // What the notice says of the copy: whether this person can use its company profile, and whether Output still asks for something.
+  const copies={'success':['company:own',true,'DUPLICATE_HAS_NO_FILES_MESSAGE'],'different-reference':['',true,'DUPLICATE_NEEDS_PROFILE_MESSAGE'],
+    'open-price':['company:own',false,'DUPLICATE_NOT_READY_MESSAGE'],'open-price-no-profile':['',false,'DUPLICATE_NOT_READY_NEEDS_PROFILE_MESSAGE']};
+  for(const outcome of [...Object.keys(copies),'failure','malformed','malformed-snapshot','operation','scope','epoch','target','auth','departure']) {
     const c=productionContext(); const st=c.state; let scope='scope-synthetic';
     vm.runInContext(`var browserRecoveryEpoch=1;
       var sourceDraft={lineItems:originals.map(row=>({...row,quantity:3})),outputRows:[{...manual,quantity:7}],
@@ -179,12 +182,16 @@ async function generationOutputCases() {
     if(outcome==='auth')st.authenticationRecoveryRequested=true;
     if(outcome==='departure')st.isPageUnloading=true;
     if(['operation','scope','epoch','target','auth','departure'].includes(outcome))st.outputRows=[{source_basis_line_id:'unrelated-sentinel'}];
+    if(copies[outcome]){
+      const [profile,ready]=copies[outcome];c.generationProfileIdForPayload=()=>profile;
+      if(!ready)c.outputRowsValid=()=>({valid:false,errors:[]});
+    }
     release(); const ok=await pending;
-    assert.equal(ok,['success','different-reference'].includes(outcome),outcome);assert.equal(Boolean(saved),['success','different-reference'].includes(outcome));
+    assert.equal(ok,Boolean(copies[outcome]),outcome);assert.equal(Boolean(saved),Boolean(copies[outcome]));
     assert.equal(JSON.stringify(c.sourceDraft),sourceBefore,'Source object must be unchanged');
-    if(['success','different-reference'].includes(outcome)) {
+    if(Boolean(copies[outcome])) {
       assert.equal(st.outputRows.length,1);assert.equal(st.outputRows[0].quantity,7);
-      assert.deepEqual(notices,[vm.runInContext('DUPLICATE_HAS_NO_FILES_MESSAGE',c)],'Staff are told the copy has no Excel or PDF yet');
+      assert.deepEqual(notices,[vm.runInContext(copies[outcome][2],c)],'Staff are told what the copy needs before its Excel and PDF');
       assert.deepEqual([...c.draftFileContents.copy],['quote-target','quote-original'],'The copy knows the quote its files come from');
       assert.equal(st.originalOutputRows.length,2);assert.equal(st.originalOutputRows[0].quantity,4);
       assert.equal(st.originalOutputRows[1].quantity,9);assert.notEqual(st.originalOutputRows[1].pricing_authority.variant,'catalog');
@@ -195,7 +202,7 @@ async function generationOutputCases() {
       assert.equal(st.outputRows.length,2);assert.equal(st.outputRows[0].quantity,4);assert.equal(st.outputRows[1].quantity,9);
       assert.equal(c.pricingAuthorityPrice(c.outputPriceAuthority(st.outputRows[1])),null);
     } else if(['operation','scope','epoch','target','auth','departure'].includes(outcome))assert.equal(st.outputRows[0].source_basis_line_id,'unrelated-sentinel');
-    if(!['success','different-reference'].includes(outcome))assert.deepEqual(notices,[],outcome);
+    if(!Boolean(copies[outcome]))assert.deepEqual(notices,[],outcome);
     // A copy the server refused leaves the page; one refused after the person or page moved on touches nothing.
     if(['failure','malformed'].includes(outcome)){assert.deepEqual(pageSaves,[''],outcome);assert.equal(st.activeAppView,'dashboard',outcome);assert.equal(st.outputRows.length,0,outcome);}
     else assert.deepEqual(pageSaves,[],outcome);

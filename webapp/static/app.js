@@ -22232,6 +22232,10 @@ const DUPLICATE_HAS_NO_FILES_MESSAGE = "Quote copied. The copy has the same Outp
 // A copy that could not be priced for itself (or whose commercial details need a check) has Download Excel and View PDF
 // off until Output's asks are done: the notice says so instead of sending staff to a button they cannot press.
 const DUPLICATE_NOT_READY_MESSAGE = "Quote copied, but the copy is not ready for Excel or PDF yet: open it, do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
+// The source's company profile is not in this person's list (another person's own, or deleted): the copy keeps the quote's
+// company details, but Download Excel is refused (PROFILE_UNAVAILABLE) until this person chooses a profile.
+const DUPLICATE_NEEDS_PROFILE_MESSAGE = "Quote copied, but its company profile is not in your list: open the copy, choose one on the Quote Company step (no need to press Load), then press Download Excel or View PDF.";
+const DUPLICATE_NOT_READY_NEEDS_PROFILE_MESSAGE = "Quote copied, but the copy is not ready for Excel or PDF yet, and its company profile is not in your list: open it, choose one on the Quote Company step (no need to press Load), do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
 
 // The server's answer did not hold every row of the copy: nothing is saved, and staff read what is wrong (#445).
 function copiedRowsMissingMessage(rows, inputRows) {
@@ -22457,7 +22461,10 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     renderQuoteDashboard();
     scrollDashboardSessionIntoView(state.dashboardActiveSessionId);
     // The source's Excel and PDF stay with the source (owner answer B3); the copy stops right before Generate (#445).
-    const notices = copyHasOutput ? [copyReadyForFiles ? DUPLICATE_HAS_NO_FILES_MESSAGE : DUPLICATE_NOT_READY_MESSAGE] : [];
+    const [readyMessage, notReadyMessage] = generationProfileIdForPayload()
+      ? [DUPLICATE_HAS_NO_FILES_MESSAGE, DUPLICATE_NOT_READY_MESSAGE]
+      : [DUPLICATE_NEEDS_PROFILE_MESSAGE, DUPLICATE_NOT_READY_NEEDS_PROFILE_MESSAGE];
+    const notices = copyHasOutput ? [copyReadyForFiles ? readyMessage : notReadyMessage] : [];
     if (copied.typedTaxStays) notices.push(COMMERCIAL_DETAILS_REASON);
     notices.push(...[replacedExchangeRateMessage()].filter(Boolean));
     if (notices.length) renderMessages(notices, "warn", { source: "duplicate", anyView: true });
