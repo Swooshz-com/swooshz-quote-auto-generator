@@ -1,0 +1,19 @@
+"""What staff made never goes away, or out of reach, without a word (#209 rows 86 to 88, #443 row 37), in a real browser.
+
+A new quote left by Back to Dashboard, the app's name or a closed tab; a Re message typed but not sent; unsaved Settings
+prices at Logout; the bell after Logout. Synthetic data and the mock AI only, no paid AI. For one part alone run
+`node scripts/playwright-leaving-asks-first.mjs <part>`.
+"""
+import unittest
+
+from tests.browser_parts_support import BrowserParts, part
+
+
+class LeavingAsksFirstBrowserTest(BrowserParts, unittest.TestCase):
+    script = "playwright-leaving-asks-first.mjs"
+
+    test_leaving_a_new_quote_asks_first = part("newQuotes")
+
+
+if __name__ == "__main__":
+    unittest.main()

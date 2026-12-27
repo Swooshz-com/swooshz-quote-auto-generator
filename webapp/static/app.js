@@ -21156,7 +21156,27 @@ async function saveQuoteBeforeLeaving(saveFailure) {
   return Boolean(saved) && !draftFileContents.listIsOwed();
 }
 
-async function returnToDashboard() {
+// Asks before the open quote is left with work that goes with it, in the window Logout uses (owner, INT-SQAG-202612270014).
+function askToLeaveQuote({ loss, detail = "" }, actions) {
+  resetDraftConfirm.open({ eyebrow: "Back to Dashboard", title: "Leave and lose this work?", loss, detail, confirm: "Leave anyway" },
+    elements.backToDashboardButton, actions);
+}
+
+// What Back to Dashboard and the app's name would drop of the open quote, in words, or null. A new quote still on Upload is
+// saved nowhere; one saved on the Customer step whose files were all taken out is deleted.
+function workLostByLeaving() {
+  if (quoteDraftShouldPersistToDashboard() || currentQuoteSessionIsRestoredFromDashboard()) return null;
+  if (!state.quoteSessionDraftSaveStarted) {
+    return newQuoteHasWork(state.images, elements.knownDetails?.value) ? { loss: Logout.NOT_SAVED, detail: Logout.NEW_QUOTE_NOT_SAVED } : null;
+  }
+  const { client, project, project_number: projectNumber } = collectQuoteDetails();
+  return [...Object.values(client), ...Object.values(project), projectNumber].some((typed) => String(typed || "").trim())
+    ? { loss: "This quote has no reference files and will be deleted.", detail: "To keep it, press Cancel, then add a file on Upload." }
+    : null;
+}
+
+// agreed: staff were asked about the work this drops.
+async function returnToDashboard({ agreed = false } = {}) {
   const loading = { title: "Opening dashboard", message: "Saving the current quote and refreshing the session list." };
   const unreadFile = await waitForDraftFileReads(loading);
   if (state.authenticationRecoveryRequested) return recoverRequiredAuthentication(401, { status: "auth_required" });
@@ -21176,11 +21196,16 @@ async function returnToDashboard() {
     showDashboard();
     return;
   }
+  markQuoteSessionDraftSaveStartedAfterCustomerStep();
+  const lost = agreed ? null : workLostByLeaving();
+  if (lost) {
+    askToLeaveQuote(lost, { confirm: () => returnToDashboard({ agreed: true }) });
+    return;
+  }
   let dashboardLoadStarted = false;
   setDashboardLoadingState(true, loading);
   try {
     clearQuoteSessionDraftSaveTimer();
-    markQuoteSessionDraftSaveStartedAfterCustomerStep();
     if (currentQuoteSessionIsRestoredFromDashboard() && !restoredQuoteSessionHasChanged()) {
       dashboardLoadStarted = true;
       showDashboard();
@@ -25330,8 +25355,8 @@ const viewOnlyQuoteGuard = new ViewOnlyQuoteGuard(elements.quoteFlowPanel, () =>
 
 // Reset Draft asks first on every step (owner, INT-SQAG-202611270008). Cancel, Escape or a click beside the
 // dialog leave the step as it is; Reset Draft in the dialog clears the step exactly as the button did before.
-// Logout asks in the same dialog with its own words (owner, INT-SQAG-202612230006). So does Back to Dashboard on a
-// deleted quote, before its unsaved changes are lost (owner, INT-SQAG-202612260004).
+// Logout asks in the same dialog with its own words (owner, INT-SQAG-202612230006). So does Back to Dashboard before
+// work is lost (askToLeaveQuote), also on a deleted quote (owner, INT-SQAG-202612260004).
 class ResetDraftConfirm {
   static RESETS = {
     images: resetImagesDraft,
@@ -25990,13 +26015,10 @@ class QuoteSaveConflict {
   // leave this one as well as save its work as a new quote.
   askToLeave() {
     if (!this.canAsk() || quoteHeldCode() !== "NOT_FOUND") return false;
-    resetDraftConfirm.open({
-      eyebrow: "Back to Dashboard",
-      title: "Leave and lose this work?",
+    askToLeaveQuote({
       loss: "This quote was deleted, or you can no longer open it. Your last changes to it will be lost.",
       detail: withErrorCode("To keep your work, press Cancel, then Save as a new quote.", "NOT_FOUND"),
-      confirm: "Leave anyway",
-    }, elements.backToDashboardButton, {
+    }, {
       confirm: () => {
         clearSessionState();
         resetCurrentQuoteDraftState();
@@ -26231,6 +26253,7 @@ class Logout {
   // longer than a sign-out takes, which is one ANSWER_LIMIT_MS, two SESSION_LIMIT_MS and CLEAR_STORED_WORK_LIMIT_MS.
   static ELSEWHERE_LIMIT_MS = 30000;
   static NOT_SAVED = "Your last changes to this quote are not saved and will be lost.";
+  static NEW_QUOTE_NOT_SAVED = "A new quote is first saved on the Customer step.";
   static MAY_NOT_BE_SAVED = "Your last changes to this quote may not be saved and may be lost.";
   static SAVING = { title: "Saving your quote", message: "Saving the current quote before logging out." };
 
@@ -26331,7 +26354,7 @@ class Logout {
     }
     markQuoteSessionDraftSaveStartedAfterCustomerStep();
     if (!this.quoteIsUnsent()) return unreadFile;
-    if (!state.quoteSessionDraftSaveStarted) return "A new quote is first saved on the Customer step.";
+    if (!state.quoteSessionDraftSaveStarted) return Logout.NEW_QUOTE_NOT_SAVED;
     clearQuoteSessionDraftSaveTimer();
     const saveFailure = {};
     let timer = null;
@@ -26722,7 +26745,7 @@ function wireEvents() {
   document.addEventListener("click", handleDashboardOutsideSelectionClick);
   elements.dashboardSidePanel?.addEventListener("click", handleDashboardSidePanelAction);
   elements.dashboardSelectModeButton?.addEventListener("click", handleDashboardSelectModeButton);
-  elements.backToDashboardButton?.addEventListener("click", returnToDashboard);
+  elements.backToDashboardButton?.addEventListener("click", () => returnToDashboard());
   elements.dashboardStatusFilter?.addEventListener("change", () => {
     state.dashboardStatusFilter = elements.dashboardStatusFilter.value || "all";
     state.dashboardPageIndex = 0;

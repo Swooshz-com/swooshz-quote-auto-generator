@@ -1,0 +1,133 @@
+// What staff made never goes away, or out of reach, without a word (#209): a new quote left by Back to Dashboard or the
+// app's name, or in a tab since closed; a Re message typed but not sent; something half done in Settings or in another
+// window at Logout. Logout's own cases are in playwright-logout-keeps-work.mjs.
+// Each part has a server and a browser of its own: node scripts/playwright-leaving-asks-first.mjs <part> [piece of a check's name].
+// Synthetic data and the mock AI only, no paid AI. Every check of the part runs and is reported, so a failure lists them all.
+import { AnalysisCases, reply, settled } from "./lib/analysis-cases.mjs";
+import { LogoutPage } from "./lib/logout-page.mjs";
+import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
+
+const run = new SyntheticQuoteRun("leaving-asks-first");
+const cases = new AnalysisCases(run, process.argv[3] || "");
+const { result, failed } = cases;
+const testCase = cases.testCase.bind(cases);
+const DETAILS = "Made-up booth, 6 m x 6 m, one counter";
+const LAST_CHANGES = "Your last changes to this quote are not saved and will be lost.";
+const NEW_QUOTE = "A new quote is first saved on the Customer step.";
+const RE_MESSAGE = "Your Re message is not sent and will be lost.";
+const OTHER_TAB = "Work in another tab is not saved and may be lost.";
+const FINISH_THERE = "Finish or save it in that tab first.";
+const LEFT = "This new quote was left in another tab.";
+const EMPTY_NEXT = `${LEFT} To start an empty one, press Dashboard, then New Quote.`;
+const ANOTHER_NEXT = `${LEFT} Another new quote left the same way opens at the next New Quote.`;
+const DASHBOARD = "#backToDashboardButton";
+const APP_NAME = "#topbarBrandButton";
+
+const upload = async (page, name = "new-render.png") => page.locator("#imageInput").setInputFiles({ name, mimeType: "image/png", buffer: await run.png(page, 640, 480) });
+const filesShown = (page, count) => page.locator("#fileList .file-item").nth(count - 1).waitFor({ state: "visible", timeout: 30000 });
+// Presses New Quote, which loads the page again when it opens a quote left in another tab.
+const newQuote = async (page) => {
+  await page.locator("#newQuoteButton").click();
+  await page.locator("#imageIntake").waitFor({ state: "visible" });
+  await LogoutPage.booted(page);
+};
+// A new quote with a picture and Known details, still on Upload.
+const newQuoteWithWork = async (page, details = DETAILS) => {
+  await newQuote(page);
+  await upload(page);
+  await filesShown(page, 1);
+  await page.locator("#knownDetails").fill(details);
+};
+const work = (page) => page.evaluate(() => ({ view: state.activeAppView, files: state.images.filter(referenceFileHasPayload).length, details: elements.knownDetails.value }));
+const holds = (seen, details = DETAILS) => seen.view === "quote" && seen.files === 1 && seen.details === details;
+const isEmpty = (seen, view = "quote") => seen.view === view && !seen.files && !seen.details;
+const question = (page) => page.evaluate(() => (elements.resetDraftConfirmModal.hidden ? null : {
+  eyebrow: elements.resetDraftConfirmEyebrow.textContent, title: elements.resetDraftConfirmTitle.textContent, loss: elements.resetDraftConfirmLoss.textContent,
+  reason: elements.resetDraftConfirmDetail.hidden ? "" : elements.resetDraftConfirmDetail.textContent, button: elements.confirmResetDraftButton.textContent,
+  pressable: !elements.confirmResetDraftButton.disabled }));
+const asks = (seen, loss, reason) => seen?.eyebrow === "Back to Dashboard" && seen.title === "Leave and lose this work?" && seen.button === "Leave anyway"
+  && seen.pressable && seen.loss === loss && seen.reason === reason;
+const onDashboard = (page) => page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+// Presses the button and says what the page asked, or null once it left.
+const leaveBy = async (page, button) => {
+  await page.locator(button).click();
+  await page.waitForFunction(() => !elements.resetDraftConfirmModal.hidden || (state.activeAppView === "dashboard" && !appIsBusy()), null, { timeout: 30000 });
+  await page.waitForTimeout(300);
+  return question(page);
+};
+const leaveAnyway = async (page) => {
+  if (await question(page)) await page.locator("#confirmResetDraftButton").click();
+  await onDashboard(page);
+};
+const popup = (page) => page.evaluate(() => (stepMessagePopup.isOpen() ? document.querySelector("#stepMessagePopupMessages").innerText.replace(/\s+/g, " ").trim() : ""));
+
+async function leavingNewQuotes() {
+  for (const [name, button] of [["backToDashboardAsksAboutANewQuote", DASHBOARD], ["theAppsNameAsksAboutANewQuote", APP_NAME]]) {
+    await testCase(name, async (page) => {
+      await newQuote(page);
+      const askedEmpty = await leaveBy(page, button);
+      await newQuoteWithWork(page);
+      const asked = await leaveBy(page, button);
+      if (!asked) return { ok: false, detail: { asked, after: await work(page) } };
+      await page.keyboard.press("Escape");
+      const stayed = await work(page);
+      const again = await leaveBy(page, button);
+      await leaveAnyway(page);
+      const left = await work(page);
+      await newQuote(page);
+      return { ok: !askedEmpty && asks(asked, LAST_CHANGES, NEW_QUOTE) && holds(stayed) && asks(again, LAST_CHANGES, NEW_QUOTE) && isEmpty(left, "dashboard")
+        && isEmpty(await work(page)), detail: { askedEmpty, asked, stayed, again, left } };
+    }, { expectedStarts: 0 });
+  }
+
+  await testCase("knownDetailsAloneAreAskedAbout", async (page) => {
+    await newQuote(page);
+    await page.locator("#knownDetails").fill(DETAILS);
+    const asked = await leaveBy(page, DASHBOARD);
+    return { ok: asks(asked, LAST_CHANGES, NEW_QUOTE) && (await work(page)).details === DETAILS, detail: { asked } };
+  }, { expectedStarts: 0 });
+
+  // Saved on Customer, then its only picture taken out: Dashboard deletes such a quote, so any typed box of Customer is asked about.
+  for (const [name, box, typed] of [["aTypedCustomerWithoutPicturesIsAskedAbout", "#clientNameEditor", "Synthetic Customer Pte Ltd"],
+    ["aTypedTitleWithoutPicturesIsAskedAbout", "#projectTitleEditor", "Synthetic Launch Booth"], ["nothingTypedWithoutPicturesJustLeaves", "", ""]]) {
+    await testCase(name, async (page) => {
+      await newQuote(page);
+      await upload(page);
+      await filesShown(page, 1);
+      await page.locator("#sideNextButton").click();
+      await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
+      if (box) await page.locator(box).fill(typed);
+      await settled(page);
+      const id = await page.evaluate(() => state.quoteSessionId);
+      const listed = () => page.evaluate((quote) => state.quoteSessions.some((entry) => entry.session_id === quote), id);
+      await run.openPanel(page, "images");
+      await page.locator("#fileList [data-remove-image]").first().click();
+      await settled(page);
+      const asked = await leaveBy(page, DASHBOARD);
+      if (!box || !asked) return { ok: !box && !asked, detail: { asked, listed: await listed() } };
+      await page.locator("#cancelResetDraftButton").click();
+      await upload(page);
+      await filesShown(page, 1);
+      const withPicture = await leaveBy(page, DASHBOARD);
+      await page.waitForFunction((quote) => state.quoteSessions.some((entry) => entry.session_id === quote), id, { timeout: 15000 }).catch(() => {});
+      return { ok: asks(asked, "This quote has no reference files and will be deleted.", "To keep it, press Cancel, then add a file on Upload.")
+        && !withPicture && await listed(), detail: { asked, withPicture, listed: await listed() } };
+    }, { expectedStarts: 0 });
+  }
+}
+
+const PARTS = { newQuotes: leavingNewQuotes };
+try {
+  const part = PARTS[process.argv[2]];
+  if (!part) throw new Error("no such part: " + process.argv[2]);
+  await run.start(reply());
+  await part();
+  if (failed.length) throw new Error("leaving checks failed: " + JSON.stringify(failed, null, 1));
+  if (!Object.keys(result.checks).length) throw new Error("no such check: " + process.argv[3]);
+  run.finish(result);
+} catch (error) {
+  console.log(JSON.stringify(result, null, 2));
+  run.fail(error);
+} finally {
+  await run.close();
+}
