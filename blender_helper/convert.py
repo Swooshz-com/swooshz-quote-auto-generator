@@ -344,7 +344,7 @@ class Node:
 class Drawn:
     """Everything the scene draws, in the file's own units. Blender axes: x width, y depth, z up."""
 
-    def __init__(self, engine="CYCLES"):
+    def __init__(self, engine):
         self._engine = engine  # what the file itself renders with
         # The scene's own objects in a collection set to Indirect Only; Cycles shows the hole of a holdout all the same.
         self._indirect = {obj for obj in bpy.data.objects if obj.indirect_only_get() and not obj.holdout_get()}
