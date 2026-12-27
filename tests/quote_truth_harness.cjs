@@ -214,11 +214,12 @@ const cases = {
     const wrong = ["6 1/2 sqm", "6x3", "3x3", "6X3", "6mx3", "6 m by 3", "1 lot and 3 days", "3 pcs @ 2 days", "1e3", "6 m by 3 sqm", "2 lots 3 days", "6m*3",
       "3 nos + 2", "6,5 sqm", "3 / 2 nos", "10x", "2 x 3 nos", "6 x3", "6 x3 nos", "6x3 nos", "6mx3 nos", "6 mx3 nos", "6\u00d73", "6 \u00d73 nos", "6\u00bd sqm", "6 \u00bd sqm",
       "6 1\u20442 sqm", "6-7 nos", "6 - 7 nos", "6 to 7 nos", "6 nos (2 days)", "6m by 3m", "6 m2 x 3", "6m2 3 nos", "2 3days", "2 3x nos", "1e3 nos", "6 1e3 nos",
-      "6 nos/2", "3 nos, 2 days", "1 lot + 3days", "2 box 20ft", "6 sets of 4 days", "6 sets of 4 of 2", "6 m length 3", "6 .5 sqm", "6. sqm", "6m-3", "\uff16 nos", "6 nos \uff13", "6 %"];
+      "6 nos/2", "3 nos, 2 days", "1 lot + 3days", "2 box 20ft", "6 sets of 4 days", "6 sets of 4 of 2", "6 m length 3", "6 .5 sqm", "6. sqm", "6m-3", "\uff16 nos", "6 nos \uff13", "6 %",
+      "6 nos @ 5", "6 and 3", "6 + 3", "6 to 8 m", "6 or 8 nos", "6*3", "6 * 3 nos", "6 nos \u00d7 3", "1,5 sqm", "6,5", "\uff16x\uff13", "6 nos 3", "6 nos3", "6 sqm3", "1 lot & 3 days", "3 pcs @ day rate", "3 nos + spares", "6 m * wide", "50% nos"];
     assert.deepStrictEqual(wrong.filter((text) => read(text) !== null), []);
     // Nor by the finding: each size it names is one answer, both together are none, and the item's own words are no size.
-    state.analysisFindings.push({ asked_line_id: "both", text: 'The AI gave more than one size for "Frame: 6x3 and glass": 1 lot and 3 days and 2 pack 6. Click its quantity and type the right one with its unit.' });
-    assert.deepStrictEqual(["1 lot and 3 days", "3 days and 2 pack 6", "1 lot and 3 days and 2 pack 6", "6x3"].filter((text) => read(text, "lot", "both") !== null), []);
+    state.analysisFindings.push({ asked_line_id: "both", text: 'The AI gave more than one size for "Frame: 2x3 and 6x3 and glass": 1 lot and 3 days and 2 pack 6. Click its quantity and type the right one with its unit.' });
+    assert.deepStrictEqual(["1 lot and 3 days", "3 days and 2 pack 6", "1 lot and 3 days and 2 pack 6", "2x3", "6x3"].filter((text) => read(text, "lot", "both") !== null), []);
     assert.deepStrictEqual(["1 lot", "3 days", "2 pack 6"].map((text) => read(text, "lot", "both")?.unit), ["lot", "days", "pack 6"]);
     // A size the finding or the line shows is taken as it stands there, also one that would be refused on another line.
     assert.strictEqual(read("3 pack 6"), null);
@@ -249,9 +250,9 @@ const cases = {
     };
     const line = () => state.quoteBasisSections[0].lines[0];
     // Opens the box as the page draws it, types and presses Enter (or leaves it); returns what the box says when it refuses.
+    const shownInBox = () => app.basisQuantityEditorHtml(state.quoteBasisSections[0], line(), 0).match(/ value="([^"]*)"/)[1];
     const type = (text, options) => {
-      const html = app.basisQuantityEditorHtml(state.quoteBasisSections[0], line(), 0);
-      const shown = html.match(/ value="([^"]*)"/)[1];
+      const shown = shownInBox();
       let said = "";
       const input = { dataset: { basisQuantityFree: "1", basisSection: "s", basisLineIndex: "0" }, defaultValue: shown, value: text ?? shown, closest: () => null,
         setCustomValidity: (words) => { said ||= words; }, reportValidity: nothing, focus: nothing, addEventListener: nothing };
@@ -273,6 +274,7 @@ const cases = {
     start(analysed);
     for (const [text, quantity, unit] of [["3 dys", 3, "dys"], ["3 days", 3, "days"], ["4", 4, "days"], ["1 lot", 1, "lot"], ["2 crews", 2, "crews"]]) {
       assert.strictEqual(type(text), "", text);
+      assert.strictEqual(shownInBox(), `${quantity} ${unit}`, "the box opens with the answer and its unit");
       assert.deepStrictEqual(size(), [quantity, unit, false], text);
     }
     for (const two of ["6m x 6m", "6x3", "1 lot and 3 days"]) assert.match(type(two), /with its unit/, two);
