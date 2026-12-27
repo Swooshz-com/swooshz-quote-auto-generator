@@ -1080,6 +1080,28 @@ class DrawnTests(unittest.TestCase):
                     break
             self.assertEqual(hung, [("hall", None)])
 
+    def test_a_crowd_that_hidden_copies_place_is_cut_before_any_other_copy(self):
+        # On each of 60 stalks that no camera sees sits a flower that it does see. The flowers are the crowd, though each
+        # is the only one on its stalk: they go before the chairs, and the stalks go with them.
+        hall, chair, lawn, stalk, flower = (FileObject(name) for name in ("hall", "chair", "lawn", "stalk", "flower"))
+        chairs = [(hall, 0), *((chair, 1, hall, (index,)) for index in range(4))]
+        crowd = [(lawn, 0)]
+        for index in range(60):
+            crowd += [(stalk, 1, lawn, (index,)), (flower, 1, lawn, (0, index))]
+        for setting, value in (("visible_camera", False), ("is_shadow_catcher", True)):
+            setattr(stalk, setting, value)
+            for rows in (chairs + crowd, crowd + chairs):
+                with self.subTest(setting, first=rows[0][0].name):
+                    drawn = self.drawn(*rows, most=12)
+                    while len(drawn.nodes) > 12:
+                        self.assertTrue(drawn.cut(len(drawn.nodes) - 12))
+                    names = [node.thing.name for node in drawn.nodes]
+                    self.assertEqual((names.count("chair"), names.count("flower"), len(names)), (4, 6, 12))
+                    self.assertTrue(drawn.missing)
+                    for node in drawn.nodes:  # nor does a stalk stay in memory without its flower
+                        self.assertFalse([copy for copy in node.placed if copy.out and not copy.placed])
+            setattr(stalk, setting, not value)
+
     def test_a_hidden_thing_that_only_its_copies_tell_of_is_not_named(self):
         # Blender lists its copies and not the thing itself, which does not show itself while it places them.
         row, tag = FileObject("row", type="EMPTY"), FileObject("tag")

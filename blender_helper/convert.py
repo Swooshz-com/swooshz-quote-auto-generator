@@ -463,7 +463,12 @@ class Drawn:
         return len(self.nodes) < before
 
     def _cut(self, times):
-        placers = dict.fromkeys(node.placer for node in self.nodes if node.placer)
+        placers = {}  # what places a copy that is in the .glb, and what places that one too when it is not in there itself
+        for node in self.nodes:
+            placer = node.placer
+            while placer is not None and placer not in placers:
+                placers[placer] = None
+                placer = placer.placer if placer.out else None
         crowds = [(-len(placer.placed), index, placer) for index, placer in enumerate(placers)]
         heapq.heapify(crowds)
         while crowds and times > 0:
