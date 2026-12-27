@@ -37,6 +37,7 @@ let origin;  // Known once the server has its free port.
 // Serve only checked-in application files, never directory listings or runtime data.
 const staticFiles = new Map([
   ["/", ["webapp/static/index.html", "text/html"]],
+  ["/static/tab-open.js", ["webapp/static/tab-open.js", "text/javascript"]],
   ["/static/app.js", ["webapp/static/app.js", "text/javascript"]],
   ["/static/styles.css", ["webapp/static/styles.css", "text/css"]],
   ...["inter-latin-wght-normal", "inter-latin-400-normal", "inter-latin-500-normal",

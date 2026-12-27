@@ -3341,6 +3341,7 @@ def auth_html_page(
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{safe_title}</title>
     <link rel="icon" href="/static/assets/swooshz-mark.png">
+    <script src="/static/tab-open.js?v={static_asset_version("tab-open.js")}"></script>
     <link rel="stylesheet" href="/static/styles.css?v={static_asset_version("styles.css")}">
   </head>
   <body class="auth-page">
@@ -9072,16 +9073,8 @@ def static_asset_version(relative_path: str) -> str:
 
 def versioned_index_html() -> bytes:
     body = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    body = re.sub(
-        r"/static/styles\.css(?:\?v=\d+)?",
-        f"/static/styles.css?v={static_asset_version('styles.css')}",
-        body,
-    )
-    body = re.sub(
-        r"/static/app\.js(?:\?v=\d+)?",
-        f"/static/app.js?v={static_asset_version('app.js')}",
-        body,
-    )
+    for name in ("styles.css", "tab-open.js", "app.js"):
+        body = re.sub(rf"/static/{re.escape(name)}(?:\?v=\d+)?", f"/static/{name}?v={static_asset_version(name)}", body)
     return body.encode("utf-8")
 
 

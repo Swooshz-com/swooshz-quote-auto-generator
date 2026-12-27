@@ -12238,10 +12238,11 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
 
         self.assertRegex(html, r'/static/styles\.css\?v=\d+')
         self.assertRegex(html, r'/static/app\.js\?v=\d+')
+        self.assertRegex(html, r'/static/tab-open\.js\?v=\d+')
 
     def test_local_static_assets_are_served_no_store_for_uat_restarts(self):
         with LocalRunnerServer() as runner:
-            for path in ("/", "/static/app.js", "/static/styles.css"):
+            for path in ("/", "/static/tab-open.js", "/static/app.js", "/static/styles.css"):
                 with urllib.request.urlopen(f"{runner.base_url}{path}", timeout=LOCAL_READ_LIMIT_SECONDS) as response:
                     cache_control = response.headers.get("Cache-Control", "")
 
@@ -27638,6 +27639,7 @@ assert.strictEqual(workflowStage, "ready_to_analyze");
         script = r"""
 let committedOutputCurrency="";
 function commitActiveOutputEditor(){return "unchanged";}
+function renderMessages() {}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -29544,9 +29546,9 @@ const pricingReferenceShouldWarnBeforeUnload = () => false;
 // What a kept analysis was started with (#209) has its own tests (KeptAnalysisInputsTest, tests.test_analysis_recovery_browser);
 // here the files and details stay the same.
 const analysisInputSignature = () => "synthetic-analysis-inputs";
-if (scenario.kind === "dashboard-failure") required.push("returnToDashboard", "saveQuoteBeforeLeaving", "restoredQuoteSessionHasChanged", "handleTopbarBrandClick", "setDashboardLoadingState", "showDashboard", "loadQuoteDashboard", "appIsBusy");
+if (scenario.kind === "dashboard-failure") required.push("returnToDashboard", "workLostByLeaving", "askToLeaveQuote", "reMessageIsTyped", "saveQuoteBeforeLeaving", "restoredQuoteSessionHasChanged", "handleTopbarBrandClick", "setDashboardLoadingState", "showDashboard", "loadQuoteDashboard", "appIsBusy");
 if (scenario.kind === "excel") { constantNames.push(); required.push("downloadCurrentExcelFile", "sessionAllowsDownload", "downloadFileIsFresh", "pdfFileIsFresh", "quoteSessionHasFreshOutputExports", "markOutputRowsDirty", "revisionNumber", "setDownloadFiles", "pollJob", "isInterruptedJobPoll", "handleInterruptedJobPoll", "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage", "handleGeneratedExportReadyAction", "downloadSavedFile", "fetchFile", "downloadBlobFile", "filenameFromContentDisposition"); }
-if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "saveQuoteBeforeLeaving", "restoredQuoteSessionHasChanged");
+if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "workLostByLeaving", "askToLeaveQuote", "reMessageIsTyped", "saveQuoteBeforeLeaving", "restoredQuoteSessionHasChanged");
 // Optional only so the SAME regression executes against the unchanged baseline.
 for (const name of ["quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement",

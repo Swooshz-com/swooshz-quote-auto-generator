@@ -98,7 +98,7 @@ const cases = {
     const now = Date.UTC(2026, 11, 15);
     const day = 24 * 60 * 60 * 1000;
     const ids = { held: "a".repeat(32), clean: "b".repeat(32), viewOnly: "c".repeat(32), recent: "d".repeat(32), self: "e".repeat(32),
-      closedUnsaved: "1".repeat(32), closedEntry: "2".repeat(32) };
+      closedUnsaved: "1".repeat(32), closedEntry: "2".repeat(32), newQuote: "3".repeat(32), emptyQuote: "4".repeat(32) };
     const copy = (fields) => JSON.stringify({ version: 1, browserRecoveryScope: "scope-1", quoteSessionId: "quote-synthetic-1", ...fields });
     const entries = {
       [`swooshz_quote_session_v2:${ids.held}`]: copy({ pricingDraftVersion: false }),
@@ -110,6 +110,11 @@ const cases = {
       [`swooshz_quote_session_v2:${ids.closedEntry}`]: copy({ quoteSessionDraftSaveStarted: true, pricingDraftVersion: "f".repeat(64), draftFingerprint: "saved", cleanAt: { version: "f".repeat(64), draft: "saved" },
         entryNotKept: { text: "abc", sessionId: "quote-synthetic-1" } }),
       [`swooshz_tab_seen_v1:${ids.closedEntry}`]: String(now - 2 * day),
+      // Still on Upload, so nothing but this copy has it; one with nothing in it holds no work.
+      [`swooshz_quote_session_v2:${ids.newQuote}`]: copy({ quoteSessionId: "", activeAppView: "quote", images: [{ name: "synthetic.png" }] }),
+      [`swooshz_tab_seen_v1:${ids.newQuote}`]: String(now - 2 * day),
+      [`swooshz_quote_session_v2:${ids.emptyQuote}`]: copy({ quoteSessionId: "", activeAppView: "quote", images: [] }),
+      [`swooshz_tab_seen_v1:${ids.emptyQuote}`]: String(now - 2 * day),
       [`swooshz_quote_session_v2:${ids.clean}`]: copy({ quoteSessionDraftSaveStarted: true, pricingDraftVersion: "f".repeat(64), draftFingerprint: "saved", cleanAt: { version: "f".repeat(64), draft: "saved" } }),
       [`swooshz_tab_seen_v1:${ids.clean}`]: String(now - 2 * day),
       [`swooshz_quote_session_v2:${ids.viewOnly}`]: copy({ pricingDraftVersion: false, quoteViewOnly: true }),
@@ -120,7 +125,7 @@ const cases = {
     const localStorage = syntheticStorage(entries);
     const window = { localStorage, sessionStorage: syntheticStorage() };
     const declarations = ["isPlainObject", "safeQuoteSessionId", "BrowserTabRecovery", ...(source.includes("class OwnQuoteSaves {") ? ["OwnQuoteSaves"] : []),
-      ...["recoveryRecordIsHeld", "recoveryRecordHasUnsavedDraft", "savedQuoteCopyIsUnsaved", "recoveryEntryNotKept", "recoveryCopyFingerprint"]
+      ...["recoveryRecordIsHeld", "recoveryRecordHasUnsavedDraft", "savedQuoteCopyIsUnsaved", "recoveryEntryNotKept", "recoveryCopyFingerprint", "newQuoteHasWork", "newQuoteCopyHasWork"]
         .filter((name) => source.includes(`function ${name}(`))].map(extract).join("\n");
     const run = new Function("window", "now", "selfId", `
       const currentBrowserRecoveryScope = () => "scope-1";
