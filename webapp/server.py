@@ -7903,7 +7903,8 @@ def sanitize_pricing_reference_item(
     else:
         remarks = [sanitize_formula_text(item) for item in split_pricing_reference_terms(raw.get("remarks") or raw.get("remark"))]
         aliases = [sanitize_formula_text(item) for item in split_pricing_reference_terms(raw.get("aliases"))][:8]
-    description, remarks = split_pricing_reference_description_notes(description, remarks)
+    # Remarks are internal: whatever one says, it never joins the customer's wording.
+    remarks = split_pricing_reference_terms("\n".join(remarks))
     if not aliases:
         aliases = default_pricing_reference_aliases(section, description, unit_hint, remarks)
     elif apply_import_text_fixes and description != clean_text(raw_description):
@@ -8363,22 +8364,6 @@ def sectioned_workbook_alias_candidates(section: str, description: str, remarks:
     return aliases[:8]
 
 
-def split_pricing_reference_description_notes(description: Any, remarks: list[Any]) -> tuple[str, list[str]]:
-    description_text = clean_text(description)
-    kept_remarks: list[str] = []
-    moved_notes: list[str] = []
-    for remark in remarks:
-        for term in split_pricing_reference_terms(remark):
-            note = pricing_reference_description_cell_note(term)
-            if note:
-                moved_notes.append(note)
-            else:
-                kept_remarks.append(term)
-    if moved_notes:
-        description_text = "; ".join(unique_clean_list([description_text, *moved_notes]))
-    return description_text, unique_clean_list(kept_remarks)
-
-
 def normalize_drawing_target(base_dir: str, target: str) -> str:
     clean_target = clean_text(target).replace("\\", "/")
     if not clean_target:
@@ -8487,9 +8472,7 @@ def attach_visual_references_to_pricing_rows(rows: list[dict[str, Any]], visual_
 
 def sectioned_workbook_row_to_pricing_reference_row(section: str, section_order: int | None, row_number: int, row: list[str]) -> dict[str, Any]:
     description = apply_pricing_workbook_text_fixes(pricing_workbook_cell(row, SECTIONED_WORKBOOK_COL_DESCRIPTION))
-    remarks = [apply_pricing_workbook_text_fixes(pricing_workbook_cell(row, SECTIONED_WORKBOOK_COL_REMARKS))]
-    remarks = [remark for remark in remarks if remark]
-    description, remarks = split_pricing_reference_description_notes(description, remarks)
+    remarks = split_pricing_reference_terms(apply_pricing_workbook_text_fixes(pricing_workbook_cell(row, SECTIONED_WORKBOOK_COL_REMARKS)))
     unit_hint = infer_pricing_reference_unit(description) or ("nos" if description else "")
     return {
         "_source_row": row_number,
@@ -8531,19 +8514,16 @@ def sectioned_pricing_reference_rows_from_xlsx_bytes(raw: bytes) -> list[dict[st
         description = apply_pricing_workbook_text_fixes(pricing_workbook_cell(row, SECTIONED_WORKBOOK_COL_DESCRIPTION))
         remark = apply_pricing_workbook_text_fixes(pricing_workbook_cell(row, SECTIONED_WORKBOOK_COL_REMARKS))
         if description:
-            if description.startswith("\u2022") or description.lower().startswith(("note:", "notes:")):
-                remarks = rows[-1].setdefault("remarks", [])
-                add_unique_text(remarks, description)
+            is_note = description.startswith("\u2022") or description.lower().startswith(("note:", "notes:"))
+            # A price condition in the description column already stands among the customer's words, and stays there.
+            wording = pricing_reference_description_cell_note(description) if is_note else description
+            if not wording:
+                add_unique_text(rows[-1]["remarks"], description)
             else:
-                rows[-1]["description"] = "; ".join(part for part in (clean_text(rows[-1].get("description")), description) if part)
+                rows[-1]["description"] = "; ".join(part for part in (clean_text(rows[-1].get("description")), wording) if part)
                 rows[-1]["unit_hint"] = rows[-1].get("unit_hint") or infer_unit_prefix(rows[-1]["description"])
         if remark:
-            current_description, current_remarks = split_pricing_reference_description_notes(
-                rows[-1].get("description"),
-                [*split_pricing_reference_terms(rows[-1].get("remarks")), remark],
-            )
-            rows[-1]["description"] = current_description
-            rows[-1]["remarks"] = current_remarks
+            rows[-1]["remarks"] = split_pricing_reference_terms([*rows[-1]["remarks"], *split_pricing_reference_terms(remark)])
         if description or remark:
             rows[-1]["aliases"] = sectioned_workbook_alias_candidates(
                 clean_text(rows[-1].get("section")),
@@ -10524,31 +10504,23 @@ def pricing_reference_ai_source_cells(row: dict[str, Any]) -> dict[str, str]:
     }
 
 
-def pricing_reference_ai_cell_key_kind(key: Any) -> str:
-    raw_key = clean_text(key).upper()
-    if raw_key in {"A", "B", "C"}:
-        return "description"
-    if raw_key in {"G", "L", "M", "N", "O"}:
-        return "remarks"
-    normalized = re.sub(r"[^a-z0-9]+", "_", clean_text(key).lower()).strip("_")
-    if not normalized:
-        return ""
-    if normalized in {"remarks", "remark", "notes", "note", "warning", "status"}:
-        return "remarks"
-    if any(part in normalized.split("_") for part in ("remarks", "remark", "notes", "note", "warning", "status")):
-        return "remarks"
-    if normalized in {"description", "item", "item_description", "scope", "particulars", "details", "product", "service"}:
-        return "description"
-    if any(part in normalized.split("_") for part in ("description", "item", "scope", "particulars", "details", "product", "service")):
-        return "description"
-    return ""
+def pricing_reference_source_words(value: Any) -> str:
+    """The words of a text and nothing else, with a space on both sides, so one text is found in another by whole words."""
+    return re.sub(r"[\W_]+", " ", f" {clean_text(value).casefold()} ")
 
 
-def pricing_reference_source_contains(values: list[str], fragment: Any) -> bool:
-    needle = re.sub(r"[^a-z0-9]+", " ", clean_text(fragment).lower()).strip()
-    if not needle:
-        return False
-    return any(needle in re.sub(r"[^a-z0-9]+", " ", value.lower()).strip() for value in values)
+def pricing_reference_note_is_the_items_own(item_rows: list[list[str]], name: str, note: str) -> bool:
+    """Whether a file gives this note as part of the item's own words: in the one cell that also holds the item's name.
+
+    What a column holds is never guessed. Where another cell of the item's rows holds the note or the name too, the note
+    may be a remark, and remarks are internal.
+    """
+    holding_rows = [cells for cells in item_rows if any(note in cell for cell in cells)]
+    for cells in holding_rows:
+        own_cell, *others = [cell for cell in cells if note in cell or name in cell]
+        if others or note not in own_cell or name not in own_cell.replace(note, " "):
+            return False
+    return bool(holding_rows)
 
 
 def pricing_reference_description_cell_note(value: Any) -> str:
@@ -10566,39 +10538,33 @@ def pricing_reference_description_cell_note(value: Any) -> str:
 
 
 def repair_ai_pricing_import_source_placement(raw_items: list[Any], content: Any) -> list[Any]:
-    source_rows = pricing_reference_ai_source_rows(content)
+    """Gives a price condition the AI put under remarks back to the description it was written in."""
+    source_rows = [
+        (cells, "|".join(cells))
+        for cells in (
+            [pricing_reference_source_words(value) for value in pricing_reference_ai_source_cells(row).values()]
+            for row in pricing_reference_ai_source_rows(content)
+        )
+    ]
     if not source_rows:
         return raw_items
     repaired: list[Any] = []
-    for index, raw_item in enumerate(raw_items):
+    for raw_item in raw_items:
         if not isinstance(raw_item, dict):
             repaired.append(raw_item)
             continue
         item = dict(raw_item)
         source_index = parse_basis_chat_line_index(item.get("source_row_index"))
-        source_row = source_rows[source_index - 1] if 1 <= source_index <= len(source_rows) else (
-            source_rows[index] if index < len(source_rows) else {}
-        )
-        source_description_values: list[str] = []
-        source_remark_values: list[str] = []
-        for key, value in pricing_reference_ai_source_cells(source_row).items():
-            kind = pricing_reference_ai_cell_key_kind(key)
-            if kind == "description":
-                source_description_values.append(value)
-            elif kind == "remarks":
-                source_remark_values.append(value)
-        if not source_description_values:
-            repaired.append(item)
-            continue
+        name = pricing_reference_source_words(item.get("description"))
+        # The row the AI named, and every row that names the item: the AI may name another row than the item's, or none.
+        item_rows = [
+            cells for index, (cells, text) in enumerate(source_rows, start=1) if index == source_index or name in text
+        ] if name.strip() else []
         kept_remarks: list[str] = []
         moved_notes: list[str] = []
         for remark in split_pricing_reference_terms(item.get("remarks") or item.get("remark")):
             note = pricing_reference_description_cell_note(remark)
-            if (
-                note
-                and pricing_reference_source_contains(source_description_values, note)
-                and not pricing_reference_source_contains(source_remark_values, note)
-            ):
+            if note and pricing_reference_note_is_the_items_own(item_rows, name, pricing_reference_source_words(note)):
                 moved_notes.append(note)
             else:
                 kept_remarks.append(remark)
@@ -42631,14 +42597,15 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             except OSError:
                 pass
         self.close_connection = True
+        # The browser keeps one form cookie, the newest form's. Refusing an older form leaves it, so the newest still signs in.
+        extra_headers = [] if reason == "login_form_expired" else [("Set-Cookie", clear_cookie_header_value("sqag_login_binding"))]
         reference = new_error_reference()
         with STAFF_ON_ERROR_LOGS.person(lambda: self.refused_sign_in_email(body)):
             write_local_log("security_event", {"reason":reason, "path":"/login", "status":refusal.status, "error_reference":reference})
         self.send_auth_page(
             "Could not sign in",
             f"{refusal.message} If this keeps happening, contact support with reference {reference}. Code: {refusal.code}.",
-            action_label="Try again", status=refusal.status,
-            extra_headers=[("Set-Cookie", clear_cookie_header_value("sqag_login_binding"))],
+            action_label="Try again", status=refusal.status, extra_headers=extra_headers,
         )
 
     def refused_sign_in_email(self, body: bytes | None) -> str:

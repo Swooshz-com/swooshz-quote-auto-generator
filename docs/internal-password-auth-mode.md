@@ -82,11 +82,15 @@ what to do, with a code and a support reference:
 | Refusal | Status and code | The page says |
 | --- | --- | --- |
 | Wrong email or password | 403 AUTH_REQUIRED | `The email or password is not right. Check both, then press Try again.` |
-| The form was open for over 10 minutes, or was already used | 403 AUTH_REQUIRED | `This sign-in form has expired, usually because it was left open too long.` |
+| The form was open for over 10 minutes, was already used, or a newer one was opened in the same browser | 403 AUTH_REQUIRED | `This sign-in form has expired, usually because it was left open too long, or because another one was opened in this browser.` |
 | The form arrived cut short | 403 AUTH_REQUIRED | `The sign-in form did not arrive complete.` |
 | Sent from another page | 403 CSRF_INVALID | `This sign-in did not come from this app's own sign-in page.` |
 | Too many tries | 429 RATE_LIMITED | `Too many sign-in tries in a short time. Wait one minute, then press Try again.` |
 | Settings changed without a restart, or no room for another form or session | 503 CAPACITY_UNAVAILABLE | `Sign-in is not working because of a fault on our side, not because of your details.` |
+
+A form works once, for 10 minutes, in the browser it was opened in. That browser
+holds one form cookie, the newest form's, so an older form is refused; the
+refusal leaves the cookie, and the newest form still signs in.
 
 An approved email and an unknown one get the same words, code and status, after
 the same single password check, and the page never shows what was typed. The
