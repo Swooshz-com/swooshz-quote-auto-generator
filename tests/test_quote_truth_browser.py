@@ -21,7 +21,7 @@ class QuoteTruthBrowserTest(unittest.TestCase):
         evidence = json.loads(result.stdout[result.stdout.index('{'):])
         self.assertEqual(evidence['status'], 'PASS')
         # The AI gave "1 lot" and "3 days", and 1200 without a unit; staff typed what the Excel holds.
-        self.assertEqual(evidence['asked'], {'crew': '3 days', 'posts': '1200 cartons'})
+        self.assertEqual(evidence['asked'], {'crew': '3 days', 'posts': '1200 A1 sheets'})
         # A page opened before the update cannot confirm past the question either: the server refuses it.
         self.assertEqual(evidence['earlierPage'], {'refused': 'quote_draft_stale'})
         self.assertIn('choose one on the Quote Company step', evidence['copyNotice'])

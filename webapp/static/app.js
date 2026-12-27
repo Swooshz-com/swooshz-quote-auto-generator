@@ -15923,7 +15923,7 @@ function basisQuantityEditButtonHtml(section, line, index, label) {
 
 function basisQuantityEditorHtml(section, line, index) {
   const item = basisCatalogueQuantityItem(line);
-  const asked = !item && basisQuantityIsAsked(line);
+  const asked = !item && basisSizeWasAsked(line);
   const unit = item ? item.unit : asked ? "" : basisQuantityUnitText(line);
   // With no unit yet, or one of two to choose, the box takes "6 sqm", so the phone keyboard must allow letters.
   const label = unit ? `Quantity in ${unit}` : "Quantity and unit, for example 6 sqm";
@@ -15954,13 +15954,34 @@ function askedQuantityText(line = {}) {
   return `${Number(String(line.quantity).replaceAll(",", ""))} ${basisQuantityUnitText(line)}`;
 }
 
-// The answer to an asked line: always a number with its unit, and any unit in letters, since the AI can name one the list
-// above does not have ("3 days"). "m2" is the only kind with a digit, so "6m x 6m" is not read as 6 of "m x 6m".
+// Whether a line shows this size, or the finding that asks for it names it between its other words.
+function askedSizeIsShown(typed, line) {
+  const plain = (text) => String(text || "").replace(/(\d),(?=\d{3})/g, "$1").replace(/\s+/g, " ").toLowerCase();
+  if (plain(typed) === plain(askedQuantityText(line))) return true;
+  const finding = (state.analysisFindings || []).find((entry) => entry?.asked_line_id && entry.asked_line_id === line.id);
+  return [": ", " and "].some((before) => [" and ", ". "].some((after) => plain(finding?.text).includes(before + plain(typed) + after)));
+}
+
+// Whether the AI left this line's size open: until Confirm its answer, unit and all, can be corrected in the same box.
+function basisSizeWasAsked(line = {}) {
+  return basisQuantityIsAsked(line) || analysedBasisLines(state.originalAnalysisSnapshot).get(line.id)?.quantity_estimate?.asked === true;
+}
+
+// The answer to an asked line: always a number with its unit, and any unit, since the AI can name one the list above does
+// not have ("3 days", "3 A1 sheets", "3 sets of 4"). Refused is what reads as more than one size: a number of its own right
+// after the unit's first word ("3 days 2"), a further number on a unit written against its own ("6m x 6m", but not "3m2"),
+// and a unit that comes twice or after an x ("6 m by 6 m"). A size the page itself shows is always taken.
 function parseAskedQuantity(value, line = {}) {
-  const match = String(value ?? "").trim().match(/^(\d+(?:\.\d+)?)\s*(\p{L}[^\d%]{0,39}|[cdkm]?m[23])$/iu);
-  const quantity = match ? Number(match[1]) : 0;
+  const typed = String(value ?? "").trim();
+  const match = typed.match(/^((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?![\d.,])(\s*)(\S.*)$/u);
+  const quantity = match ? Number(match[1].replaceAll(",", "")) : 0;
   if (!(Number.isFinite(quantity) && quantity > 0)) return null;
-  const unit = normalizeUnit(match[2]);
+  const [, , space, words] = match;
+  const oneSize = words.length <= 40 && /^[\p{L}\d%]/u.test(words) && (space
+    ? words.split(/\s+/).every((word, index) => index > 1 || !/^[\d.,]+$/.test(word)) && !/^(?:\p{L}*\s+)?[x\u00d7*]\s*\d|^\p{L}*[x\u00d7*]\d|^(\p{L}+)\s.*\d\s*\1(?!\p{L})/iu.test(words)
+    : /^\D+$|^\p{L}+[23]$/u.test(words));
+  if (!oneSize && !askedSizeIsShown(typed, line)) return null;
+  const unit = normalizeUnit(words);
   // "m" is how the page shows a line in "m length".
   return { quantity, unit: unit === basisQuantityUnitText(line) ? normalizeUnit(line.unit || "") : unit };
 }
@@ -15970,7 +15991,7 @@ function basisFreeQuantityRefusal(line = {}) {
   if (state.lineItems.filter((row) => ids.has(row?.source_basis_line_id)).length > 1) {
     return "This line has more than one output row. Use Re to change its quantity.";
   }
-  if (basisQuantityIsAsked(line)) return "Enter the quantity with its unit, for example 6 nos or 3 days.";
+  if (basisSizeWasAsked(line)) return "Enter the quantity with its unit, for example 6 nos or 3 days.";
   const unit = basisQuantityUnitText(line);
   return unit ? `Enter a quantity above 0 in ${unit}.` : "Enter a quantity above 0 with its unit: sqm, m, nos, lot or sets.";
 }
@@ -15982,7 +16003,9 @@ function applyBasisFreeQuantity(sectionId, lineIndex, value) {
   const lineNumber = Number(lineIndex);
   const currentLine = Number.isInteger(lineNumber) ? section?.lines?.[lineNumber] : null;
   if (!currentLine || !basisLineQuantityEditable(currentLine) || basisCatalogueQuantityItem(currentLine)) return false;
-  const parsed = basisQuantityIsAsked(currentLine) ? parseAskedQuantity(value, currentLine) : parseBasisFreeQuantity(value, currentLine.unit);
+  // A line still asked takes no number alone; an answered one keeps its unit then, as every other line does.
+  const parsed = (basisSizeWasAsked(currentLine) && parseAskedQuantity(value, currentLine))
+    || (basisQuantityIsAsked(currentLine) ? null : parseBasisFreeQuantity(value, currentLine.unit));
   if (!parsed) return false;
   const ids = new Set([currentLine.id, currentLine.source_line_item_id].filter(Boolean));
   const linked = state.lineItems.filter((row) => ids.has(row?.source_basis_line_id));
@@ -16119,7 +16142,7 @@ function commitBasisQuantityEditor(input, { report = true } = {}) {
   // Enter on the size an asked line shows says it is the right one; leaving the box (no report) says nothing.
   const unchanged = target && (basisQuantityIsAsked(target.line)
     ? !report && text === input.defaultValue
-    : text === basisQuantityText(target.line.quantity));
+    : text === (basisSizeWasAsked(target.line) ? input.defaultValue : basisQuantityText(target.line.quantity)));
   if (!target || unchanged) {
     closeBasisQuantityEditor(input);
     return;

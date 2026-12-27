@@ -3,6 +3,7 @@
 The page's rules run in Node on the production functions; words and files run through the server and the generator.
 Synthetic data only.
 """
+import dataclasses
 import subprocess
 import unittest
 import zipfile
@@ -42,6 +43,9 @@ class PageSaysWhatHoldsTest(unittest.TestCase):
     def test_the_answer_takes_every_unit_and_never_a_number_alone(self):
         self.run_case("answer")
 
+    def test_the_quantity_box_takes_enter_on_the_size_shown_and_a_corrected_unit(self):
+        self.run_case("box")
+
     def test_the_note_about_lines_that_read_alike_reads_every_script(self):
         self.run_case("duplicates")
 
@@ -67,16 +71,16 @@ class WordsOfAnotherScriptTest(unittest.TestCase):
 class UnitWordsStayWholeTest(unittest.TestCase):
     """A unit is never broken in the middle of a word in the customer's file."""
 
-    UNITS = ("cartons", "bottles", "man-days", "persons", "workstations", "installations", "\u5de5\u4f5c\u7ad9\u53f0", "\u043e\u0431\u0441\u043b\u0443\u0436\u0438\u0432\u0430\u043d\u0438\u0435", "\u0e2a\u0e16\u0e32\u0e19\u0e35\u0e07\u0e32\u0e19")
+    UNITS = ("cartons", "bottles", "man-days", "persons", "workstations", "installations", "kilowatt-hours", "representatives", "administrators", "demonstrations", "square-metres", "\u5de5\u4f5c\u7ad9\u53f0", "\u043e\u0431\u0441\u043b\u0443\u0436\u0438\u0432\u0430\u043d\u0438\u0435", "\u0e2a\u0e16\u0e32\u0e19\u0e35\u0e07\u0e32\u0e19")
 
-    def quantity_cells(self, path):
-        """The quantity column's cells: {words: whether the cell shrinks to fit}."""
+    def quantity_cells(self, path, column="B"):
+        """A column's cells, the quantity's unless named: {words: whether the cell shrinks to fit}."""
         with zipfile.ZipFile(path) as archive:
             sheet, styles = (files.ET.fromstring(archive.read(f"xl/{name}.xml")) for name in ("worksheets/sheet1", "styles"))
         cells = {}
         for cell in sheet.iter(f"{files.NS_MAIN}c"):
             ref = cell.get("r", "")
-            if ref.startswith("B") and (value := files.cell_value(sheet, ref)):
+            if ref.startswith(column) and (value := files.cell_value(sheet, ref)):
                 alignment = files.alignment_for_style(styles, files.cell_style(sheet, ref))
                 cells[value] = alignment is not None and alignment.get("shrinkToFit") == "1" and alignment.get("wrapText") != "1"
         return cells
@@ -111,6 +115,19 @@ class UnitWordsStayWholeTest(unittest.TestCase):
                     cells = self.quantity_cells(path)
                     self.assertNotIn(unit, cells)
                     self.assertNotIn(True, cells.values())
+
+    def test_a_unit_column_of_its_own_has_the_same_smallest_type(self):
+        # Column C of this template is 36 points wide in Arial 10: "workstations" prints at 6.5 points there, the last one would at 3.
+        units = ("nos", "man days", "workstations", "interconnections-per-hall")
+        lines = [dataclasses.replace(line, unit=unit) for line, unit in zip(templates.synthetic_lines(len(units)), units, strict=True)]
+        tmp, path = templates.render(templates.custom_template(), templates.synthetic_brief(), lines)
+        with tmp:
+            cells = self.quantity_cells(path, "C")
+        self.assertEqual([cells.get(unit) for unit in units], [False, True, True, None])
+        # The last one is broken over lines, as in the quantity column, so none of its letters is lost.
+        words = list(cells)
+        self.assertEqual("".join(words[words.index("workstations") + 1:]), units[-1])
+        self.assertEqual(sum(cells.values()), 2)
 
 
 if __name__ == "__main__":

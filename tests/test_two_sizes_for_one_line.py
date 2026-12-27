@@ -5,6 +5,9 @@ Confirm waits (tests/test_quote_truth.py for the page, tests/test_basis_confirma
 only; the fake AI reply runs through the real transport, draft contract, sizing and normalisation.
 """
 import copy
+import json
+import re
+import subprocess
 import unittest
 from dataclasses import replace
 
@@ -61,6 +64,20 @@ class TwoSizesForOneLineTest(unittest.TestCase):
                 self.assertEqual(self.drafts.row(result, known.GRAPHIC)["quantity"], 12)
                 others = [line for line in self.drafts.basis_lines(result) if line.get("id") in {"carpet", "graphic"}]
                 self.assertEqual([line.get("quantity_estimate") for line in others], [None, None])
+
+    def test_every_size_the_finding_and_the_line_show_can_be_typed(self):
+        # A unit with a number in it was refused in the box, so staff could not accept what the finding itself said (PR 766 L1).
+        for unit in ("A1 sheets", "ft2", "20ft containers", "sets of 4", "pack 6", "boxes 2 x 3", "%", "\u5f20", "sheets and pins", "m x 6m"):
+            with self.subTest(unit=unit):
+                result = self.draft({"quantity": 1200, "unit": unit}, {"quantity": 3})
+                [finding], line = result["analysis_findings"], self.stool(result)
+                shown = re.search(r'white": (.+)\. Click', finding["text"]).group(1)
+                self.assertEqual(shown, f"1200 {unit} and 3 {unit}")
+                typed = [f"1200 {unit}", f"1,200 {unit}", f"3 {unit}"]
+                done = subprocess.run([existing.require_node(self), "tests/quote_truth_harness.cjs", "typedSizes"], cwd=existing.ROOT, text=True, encoding="utf-8",
+                                      input=json.dumps({"findings": [finding], "line": line, "typed": typed}), capture_output=True, timeout=60)
+                self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+                self.assertEqual(json.loads(done.stdout), [{"quantity": quantity, "unit": unit} for quantity in (1200, 1200, 3, 1200)])
 
     def test_one_size_said_twice_asks_nothing(self):
         for line, row in (({}, {}), ({"text": "5 nos bar stool in white"}, {}), ({"quantity": 1200, "unit": "sqm", "text": "1,200 sqm bar stool in white"}, {}),

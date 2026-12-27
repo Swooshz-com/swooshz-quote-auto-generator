@@ -197,18 +197,87 @@ const cases = {
 
   // The answer to an asked line is a number with its unit, and any unit the AI can have named.
   answer() {
-    const app = page([...SIZE_RULES, "parseAskedQuantity", "askedQuantityText"], { basisLineIsInformationalDimension: () => false });
-    const read = (text, unit = "lot") => plain(app.parseAskedQuantity(text, { quantity: "1", unit }));
+    const state = { analysisFindings: [{ asked_line_id: "pack", text: 'The AI gave more than one size for "Tape": 1 lot and 3 pack 6. Click its quantity and type the right one with its unit.' }] };
+    const app = page([...SIZE_RULES, "parseAskedQuantity", "askedQuantityText", ...["askedSizeIsShown"].filter((name) => functions.has(name))],
+      { state, basisLineIsInformationalDimension: () => false });
+    const read = (text, unit = "lot", id = "line") => plain(app.parseAskedQuantity(text, { id, quantity: "1", unit }));
     for (const [text, quantity, unit] of [["3 days", 3, "days"], ["1 lot", 1, "lot"], ["5cartons", 5, "cartons"], ["13.44 m2", 13.44, "sqm"], ["13.44 m\u00b2", 13.44, "sqm"],
-      ["2 m3", 2, "m3"], ["4 pcs", 4, "nos"], ["6 man-days", 6, "man-days"], ["5 \u5f20", 5, "\u5f20"], ["2 box(es)", 2, "box(es)"]]) {
+      ["2 m3", 2, "m3"], ["4 pcs", 4, "nos"], ["6 man-days", 6, "man-days"], ["5 \u5f20", 5, "\u5f20"], ["2 box(es)", 2, "box(es)"],
+      ["3 A1 sheets", 3, "A1 sheets"], ["3 ft2", 3, "ft2"], ["3ft2", 3, "ft2"], ["3 20ft containers", 3, "20ft containers"], ["3 sets of 4", 3, "sets of 4"], ["6 %", 6, "%"],
+      ["1,200 cartons", 1200, "cartons"], ["1,200,000.5 sqm", 1200000.5, "sqm"], ["2 box 20ft", 2, "box 20ft"], ["3 4x4 trucks", 3, "4x4 trucks"], ["3 days - rush", 3, "days - rush"]]) {
       assert.deepStrictEqual(read(text), { quantity, unit }, text);
     }
-    for (const refused of ["3", "", "days", "6m x 6m", "1.2.3", "1,200 sqm", "6 %", "0 nos", "-2 nos", "3 days 2"]) assert.strictEqual(read(refused), null, refused);
+    for (const refused of ["3", "", "days", "6m x 6m", "6 m x 6 m", "6 m x 6m", "6mx6m", "6mx 6m", "6 x 6 m", "6 m by 6 m", "1.2.3", "1.2.3 m", "1,20 sqm", "1,2000 sqm",
+      "1 200 sqm", "0 nos", "-2 nos", "3 days 2", "3 2 days", "3 -"]) assert.strictEqual(read(refused), null, refused);
+    // A size the finding or the line shows is taken as it stands there, also one that would be refused on another line.
+    assert.strictEqual(read("3 pack 6"), null);
+    assert.deepStrictEqual(read("3 pack 6", "lot", "pack"), { quantity: 3, unit: "pack 6" });
+    for (const part of ["3 pack", "1 lot and 3 pack 6", "3 pack 60"]) assert.notStrictEqual(read(part, "lot", "pack")?.unit, "pack 6", part);
+    assert.deepStrictEqual(plain(app.parseAskedQuantity("1,200  pack 6", { id: "line", quantity: "1200", unit: "pack 6" })), { quantity: 1200, unit: "pack 6" });
     // The size as the box shows it is an answer that changes nothing.
     for (const [quantity, unit, shown] of [["5", "nos", "5 nos"], ["1200", "cartons", "1200 cartons"], ["6.125", "m length", "6.125 m"]]) {
       assert.strictEqual(app.askedQuantityText({ quantity, unit }), shown);
       assert.deepStrictEqual(read(shown, unit), { quantity: Number(quantity), unit });
     }
+  },
+
+  // The quantity box itself: Enter on the size shown is an answer, leaving the box is none, and a typed unit can be corrected.
+  box() {
+    const mark = { quantity: 1, unit: "lot", asked: true };
+    const analysed = { id: "crew", tag: "Include", text: "Stage crew", quantity: 1, unit: "lot", quantity_estimate: mark };
+    const state = { lineItems: [], analysisFindings: [] };
+    const app = page([...SIZE_RULES, "parseAskedQuantity", "askedQuantityText", "parseBasisFreeQuantity", "applyBasisFreeQuantity", "commitBasisQuantityEditor", "closeBasisQuantityEditor",
+      "basisQuantityEditorHtml", "basisFreeQuantityRefusal", "analysedBasisLines", ...["askedSizeIsShown", "basisSizeWasAsked"].filter((name) => functions.has(name))], {
+      state, basisLineIsInformationalDimension: () => false, basisLineQuantityEditable: () => true, basisCatalogueQuantityItem: () => null, appIsBusy: () => false,
+      cloneQuoteBasisSections: plain, quoteBasisFromSections: () => ({}), HeldOutput: { clearForBasisChange: () => false }, setDownloadFiles: nothing, markOutputRowsDirty: nothing,
+      updateBasisLines: nothing, updateQuoteBasisCard: nothing, keepQuoteChange: nothing, basisPredictedQuantity: () => null, escapeHtml: String,
+      basisQuantityEditTarget: () => ({ section: state.quoteBasisSections[0], index: 0, line: state.quoteBasisSections[0].lines[0] }) }, ["BASIS_FREE_QUANTITY_UNITS"]);
+    const start = (line) => {
+      state.quoteBasisSections = [{ id: "s", lines: [plain(line)] }];
+      state.originalAnalysisSnapshot = { quote_basis_sections: [{ id: "s", lines: [plain(line)] }] };
+    };
+    const line = () => state.quoteBasisSections[0].lines[0];
+    // Opens the box as the page draws it, types and presses Enter (or leaves it); returns what the box says when it refuses.
+    const type = (text, options) => {
+      const html = app.basisQuantityEditorHtml(state.quoteBasisSections[0], line(), 0);
+      const shown = html.match(/ value="([^"]*)"/)[1];
+      let said = "";
+      const input = { dataset: { basisQuantityFree: "1", basisSection: "s", basisLineIndex: "0" }, defaultValue: shown, value: text ?? shown, closest: () => null,
+        setCustomValidity: (words) => { said ||= words; }, reportValidity: nothing, focus: nothing, addEventListener: nothing };
+      app.commitBasisQuantityEditor(input, options);
+      return said;
+    };
+    const size = () => [Number(line().quantity), line().unit, app.basisQuantityIsAsked(line())];
+    start(analysed);
+    type(undefined, { report: false });
+    assert.deepStrictEqual(size(), [1, "lot", true], "leaving the box says nothing");
+    type();
+    assert.deepStrictEqual(size(), [1, "lot", false], "Enter on the size shown is the answer");
+    start({ ...analysed, quantity: 1200, unit: "A1 sheets", quantity_estimate: { ...mark, quantity: 1200, unit: "A1 sheets" } });
+    type();
+    assert.deepStrictEqual(size(), [1200, "A1 sheets", false]);
+    // Until Confirm the answer is corrected where it was given: its unit, its number alone, and back to the AI's own size.
+    start(analysed);
+    for (const [text, quantity, unit] of [["3 dys", 3, "dys"], ["3 days", 3, "days"], ["4", 4, "days"], ["1 lot", 1, "lot"], ["2 crews", 2, "crews"]]) {
+      assert.strictEqual(type(text), "", text);
+      assert.deepStrictEqual(size(), [quantity, unit, false], text);
+    }
+    assert.match(type("6m x 6m"), /with its unit/);
+    type();
+    assert.deepStrictEqual(size(), [2, "crews", false], "Enter on it again changes nothing");
+    // Any other line keeps the unit it came with, as before.
+    start({ id: "wall", tag: "Include", text: "Wall", quantity: 2, unit: "nos" });
+    assert.match(type("3 days"), /above 0 in nos/);
+    type("3");
+    assert.deepStrictEqual(size(), [3, "nos", false]);
+  },
+
+  // For tests/test_two_sizes_for_one_line.py: the size the page takes for each text typed on a line of a draft (stdin).
+  typedSizes() {
+    const { findings, line, typed } = JSON.parse(fs.readFileSync(0, "utf8"));
+    const app = page([...SIZE_RULES, "parseAskedQuantity", "askedQuantityText", ...["askedSizeIsShown"].filter((name) => functions.has(name))],
+      { state: { analysisFindings: findings }, basisLineIsInformationalDimension: () => false });
+    process.stdout.write(JSON.stringify([...typed, app.askedQuantityText(line)].map((text) => app.parseAskedQuantity(text, line))));
   },
 
   // For tests/test_basis_confirmation.py: whether the page asks for the size of each line on stdin.

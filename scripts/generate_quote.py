@@ -2977,7 +2977,7 @@ def write_continuation_quote_header(
 def quote_entry_height(entry: dict[str, Any]) -> int:
     if entry["kind"] == "section":
         return 1
-    return max(1, len(entry["description_lines"]), len(entry.get("quantity_lines") or []))
+    return max(1, len(entry["description_lines"]), len(entry.get("quantity_lines") or []), len(entry.get("unit_lines") or []))
 
 
 def quote_entry_keep_height(entries: list[dict[str, Any]], index: int) -> int:
@@ -3228,26 +3228,35 @@ def quantity_decimals_that_fit(number: str, width: float, font_size: float) -> i
     return None
 
 
-# The smallest type a unit word is printed in to stay whole, in points; a word that needs a smaller one is cut.
+# The smallest type a unit word is printed in to stay whole, in points; a word that needs a smaller one is broken over lines.
 SMALLEST_UNIT_WORD_PT = 6.0
 
 
-def shrinks_whole(word: str, width: float, font_size: float) -> bool:
-    """Whether a word that may be wider than its column stays whole in smaller type that can still be read. The budget
-    takes a letter outside a-z for the widest one; how small the type gets goes by the width it usually prints at."""
-    usual_width = sum(quantity_character_width(char, (False, False, False), font_size) if char.isascii()
-                      else 0.6 * font_size * optional_text_character_width(char) for char in word)
-    return quantity_number_width(word, font_size) > width >= SMALLEST_UNIT_WORD_PT / font_size * usual_width
+def shrinks_whole(words: str, width: float, font_size: float, font: tuple[str, bool]) -> bool:
+    """Whether words that may be wider than their column stay whole in smaller type that can still be read. The budget
+    takes a letter for a wide one; how small the type gets goes by the width it prints at in this font (its name, and
+    whether it is bold), and for a script the font has no widths for by the usual one."""
+    name = font[0] if font[0] in quote_template.TEXT_WIDTHS else "Arial"  # The wider of the two.
+    printed_width = font_size * sum(quote_template.text_em(char, name, font[1]) if char.isascii()
+                                    else 0.6 * optional_text_character_width(char) for char in words)
+    return quantity_number_width(words, font_size) > width >= SMALLEST_UNIT_WORD_PT / font_size * printed_width
 
 
-def quantity_text_lines(text: str, width: float, font_size: float) -> list[tuple[str, bool]]:
+def unit_column_lines(unit: str, width: float, font_size: float, font: tuple[str, bool]) -> list[tuple[str, bool]]:
+    """The lines a unit takes in a column of its own: one, unless that needs type too small to read."""
+    if shrinks_whole(unit, width, font_size, font):
+        return [(unit, True)]
+    return quantity_text_lines(unit, width, font_size, font)
+
+
+def quantity_text_lines(text: str, width: float, font_size: float, font: tuple[str, bool]) -> list[tuple[str, bool]]:
     """The lines a quantity takes in its column, and whether the line is a unit word that is shrunk to fit it.
 
     A unit word is never broken: one that may be wider than the column has a line of its own, which Excel and the PDF
     print at full size where it fits after all."""
     parts: list[tuple[str, bool]] = []
     for word in text.split():
-        whole = shrinks_whole(word, width, font_size)
+        whole = shrinks_whole(word, width, font_size, font)
         if whole or not parts or parts[-1][1]:
             parts.append((word, whole))
         else:
@@ -3265,13 +3274,13 @@ def quantity_text_lines(text: str, width: float, font_size: float) -> list[tuple
 def prepare_quantity_lines(
     entries: list[dict[str, Any]], root: ET.Element, parts: dict[str, bytes] | None,
     *, columns: tuple[int, int] | None = (2, 2), font_size: float | None = None,
-    page: PageModel = LEGACY_PAGE, width: float | None = None,
+    page: PageModel = LEGACY_PAGE, width: float | None = None, font: tuple[str, bool] | None = None,
 ) -> None:
     """Give quantity and description one shared row budget before page admission.
 
     `columns` is the quantity column range; None means the layout shows no quantity. `width` is the
     quantity text width in points when the caller measures it (quote templates); otherwise it is read
-    from the worksheet's columns.
+    from the worksheet's columns. `font` is the quantity's font name and whether it is bold.
     """
     if columns is not None:
         if width is None:
@@ -3281,6 +3290,7 @@ def prepare_quantity_lines(
             if not selected_font["font_size"]:
                 raise ValueError("Quotation quantity font size is unavailable.")
             font_size = float(selected_font["font_size"])
+            font = selected_font["font_name"] or "", False
     for entry in entries:
         if entry["kind"] != "item":
             continue
@@ -3294,7 +3304,7 @@ def prepare_quantity_lines(
                 "A quotation quantity number exceeds the available column width.", reason=QUANTITY_TOO_LONG,
                 row_id=entry["row_id"], decimals=quantity_decimals_that_fit(number, width, font_size),
             )
-        entry["quantity_lines"] = quantity_text_lines(text, width, font_size)
+        entry["quantity_lines"] = quantity_text_lines(text, width, font_size, font)
     capacity = page.page_height - page.body_offset
     for index, entry in enumerate(entries):
         if quote_entry_keep_height(entries, index) > capacity:
@@ -4570,15 +4580,23 @@ class TemplateQuoteRenderer:
         ))
         entries = render_quote_entries(self.lines, self.brief, description_width=description_width)
         quantity = columns.get("quantity")
+
+        def item_style(key: str, **overrides: Any) -> str:
+            return self._block_style(block, horizontal=columns[key]["item_align"], **overrides)
+
+        font_name, _size, bold = self.styles.text_shape(item_style("description"))
+        font = font_name, bold
         if "unit" in columns:
+            unit_width = quote_template.cell_text_width_points(self.template["grid"], columns["unit"]["col"], columns["unit"]["span"])
             for entry in entries:
                 if entry["kind"] == "item":
                     entry["quantity"] = entry["quantity_number"]
+                    entry["unit_lines"] = unit_column_lines(entry["unit"], unit_width, self._block_size(block), font)
         try:
             prepare_quantity_lines(
                 entries, self.root, None,
                 columns=(quantity["col"], quantity["col"] + quantity["span"] - 1) if quantity else None,
-                font_size=self._block_size(block), page=self.page,
+                font_size=self._block_size(block), page=self.page, font=font,
                 width=quote_template.cell_text_width_points(
                     self.template["grid"], quantity["col"], quantity["span"],
                 ) if quantity else None,
@@ -4592,9 +4610,6 @@ class TemplateQuoteRenderer:
             ) from exc
         self._write_table_header(start)
         first_body_row = start + (2 if block["currency_row"] else 1)
-
-        def item_style(key: str, **overrides: Any) -> str:
-            return self._block_style(block, horizontal=columns[key]["item_align"], **overrides)
 
         def section_style(key: str, **overrides: Any) -> str:
             return self._block_style(block, horizontal=columns[key]["align"], **overrides)
@@ -4619,10 +4634,8 @@ class TemplateQuoteRenderer:
             if "position" in columns:
                 set_ooxml_cell(self.root, row, columns["position"]["col"], entry["number"], item_style("position"))
             set_ooxml_cell(self.root, row, amount_col, entry["amount"], item_price_style)
-            if "unit" in columns:
-                unit_width = quote_template.cell_text_width_points(self.template["grid"], columns["unit"]["col"], columns["unit"]["span"])
-                shrink = quantity_number_width(entry["unit"], self._block_size(block)) > unit_width
-                set_ooxml_cell(self.root, row, columns["unit"]["col"], entry["unit"], item_style("unit", shrink=shrink))
+            for offset, (words, shrink) in enumerate(entry.get("unit_lines") or []):
+                set_ooxml_cell(self.root, row + offset, columns["unit"]["col"], words, item_style("unit", shrink=shrink))
             if "unit_price" in columns:
                 set_ooxml_cell(self.root, row, columns["unit_price"]["col"], entry["unit_price"], item_style("unit_price", num_fmt=TEMPLATE_AMOUNT_FORMAT))
             for offset in range(height):

@@ -130,14 +130,13 @@ class DuplicateRowsDraftTest(unittest.TestCase):
         result = self.draft(lines)
         self.assert_rows_kept(result, lines)
         self.assertEqual([finding["line_ids"] for finding in self.duplicate_findings(result)], [["custom-a", "custom-b"]])
+        self.assertEqual({self.basis(result)[line_id]["confidence"] for line_id in ("custom-a", "custom-b")},
+                         {duplicate_rows.DUPLICATE_CONFIDENCE_CAP})
 
     def test_rows_in_another_script_listed_twice_are_flagged(self):
         lines = [line("custom-a", 7, "\u767d\u8272 \u524d\u53f0", keyword=False), line("custom-b", 7, "\u524d\u53f0, \u767d\u8272", keyword=False)]
         result = self.draft(lines)
         self.assertEqual([finding["line_ids"] for finding in self.duplicate_findings(result)], [["custom-a", "custom-b"]])
-
-        self.assertEqual({self.basis(result)[line_id]["confidence"] for line_id in ("custom-a", "custom-b")},
-                         {duplicate_rows.DUPLICATE_CONFIDENCE_CAP})
 
     def test_batched_and_reanalyse_drafts_flag_alike_without_repeating_the_finding(self):
         lines = [line("view-a", 7, "reception counter"), line("view-b", 7, "reception counter")]

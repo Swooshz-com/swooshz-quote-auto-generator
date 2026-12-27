@@ -121,7 +121,10 @@ A quantity column must hold three digits at the item table's font size
 (`blocks[i].columns[j]`); the renderer measures each quote's quantities the same
 way (`cell_text_width_points`) and refuses a longer one when the quote is made.
 A unit word wider than the column prints whole on its own line under the number,
-in smaller type only where it does not fit (`quantity_text_lines`).
+in smaller type only where it does not fit (`quantity_text_lines`). In a unit
+column of its own the whole unit stays on one line that way (`unit_column_lines`).
+In both, words that would need type under 6 points at the width they print at in
+the table's font are broken over lines instead (`shrinks_whole`).
 A line item taller than a later page is refused at render time too. Both refusals
 name the row and what to shorten, so staff can correct it
 (`scripts/quote_line_refusal.py`, [Error codes](error-codes.md)); a template

@@ -120,10 +120,16 @@ const cases = {
     same(await box.evaluate((input) => [input.isConnected, input.value]), [true, "3"], "a number without its unit was taken");
     await box.press("Escape");
 
-    // The size typed is the line's own from then on; Enter on the one shown is an answer too.
+    // The size typed is the line's own from then on, and is corrected in the same box. Enter on the one shown is an answer too.
+    await answer(page, "crew", "3 dys");
     await answer(page, "crew", "3 days");
-    await answer(page, "posts", "1200 cartons");
-    same([await quantityShown(page, "crew"), await quantityShown(page, "posts")], ["3 days", "1,200 cartons"], "the typed size is not shown");
+    box = await openBox(page, "posts");
+    await box.press("Enter");
+    await box.waitFor({ state: "detached", timeout: 10000 });
+    await idle(page);
+    same(await quantityShown(page, "posts"), "1,200 nos.", "Enter on the size shown is no answer");
+    await answer(page, "posts", "1,200 A1 sheets");
+    same([await quantityShown(page, "crew"), await quantityShown(page, "posts")], ["3 days", "1,200 A1 sheets"], "the typed size is not shown");
     const answered = await pageText(page);
     assert(!answered.includes("Click its quantity and type"), "an answered question is still asked");
     await decideAll(page);
@@ -131,7 +137,7 @@ const cases = {
     for (const id of ["crew", "posts"]) await typeInOutput(page, id, "unit_price_override", "50");
     const rows = Object.fromEntries(await excelRows(page, "asked.xlsx"));
     const quantityOf = (words) => Object.entries(rows).find(([text]) => text.includes(words))?.[1];
-    same([quantityOf(CREW), quantityOf(POSTS)], ["3 days", "1200 cartons"], "the Excel has another size");
+    same([quantityOf(CREW), quantityOf(POSTS)], ["3 days", "1200 A1 sheets"], "the Excel has another size");
     result.asked = { crew: quantityOf(CREW), posts: quantityOf(POSTS) };
     return page.evaluate(() => state.quoteSessionId);
   },
