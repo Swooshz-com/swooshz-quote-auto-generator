@@ -2,7 +2,7 @@
 
 A server that is not ready in time is stopped and fails the start; one that exits first, or cannot start, fails it at once with
 the reason; one a signal killed does not keep close() waiting; one
-that stops while the browser waits fails that wait at once; one the run restarts itself is no failure. Each case runs the real class against a stand-in server: a
+that stops while the browser waits fails that wait at once; one the run restarts itself is no failure. A run that fails prints why the app refused what it did. Each case runs the real class against a stand-in server: a
 tiny Node.js program that prints the address line the real one prints, or nothing. Loopback only, no app, no paid AI.
 """
 import json
@@ -105,8 +105,55 @@ process.stdout.write(JSON.stringify(results) + "\n", () => process.exit(0));
 """
 
 
+# A page asks a stand-in app that refuses, then the run fails with a long error and a long server log around it.
+REFUSED_SCRIPT = r"""
+import { SyntheticQuoteRun } from "./scripts/lib/synthetic-quote-run.mjs";
+import { createRequire } from "node:module";
+import http from "node:http";
+import path from "node:path";
+
+const { chromium } = createRequire(path.resolve("package.json"))("playwright");
+const app = http.createServer((request, response) => {
+  if (request.url === "/login") {
+    response.setHeader("content-type", "text/html");
+    return response.end('<form method="post" action="/"><label>Email <input></label><label>Password <input type="password"></label><button>Sign in</button></form>');
+  }
+  const [status, body] = request.url === "/api/jobs" ? [400, { status: "blocked", errors: ["Analysis evidence storage is unavailable."], reason_code: "made_up_reason", error_code: "MADE_UP", quote: "PLANTED WORDS" }]
+    : request.url.startsWith("/api/other") ? [409, { errors: ["x".repeat(5000)] }] : [200, {}];
+  response.writeHead(status, { "content-type": "application/json" });
+  return response.end(JSON.stringify(body));
+}).listen(0, "127.0.0.1");
+await new Promise((resolve) => app.once("listening", resolve));
+const baseUrl = `http://127.0.0.1:${app.address().port}`;
+const browser = await chromium.launch({ headless: true });
+const run = new SyntheticQuoteRun("refused");
+run.server = { baseUrl, boundary: { newContext: () => browser.newContext() } };
+const page = await run.signedInPage();
+await page.evaluate(async () => {
+  for (let at = 0; at < 9; at += 1) await (await fetch("/api/other-" + at, { method: "POST" })).text();
+  for (let at = 0; at < 2; at += 1) await (await fetch("/api/jobs", { method: "POST" })).text();
+});
+await browser.close();
+app.close();
+run.serverErr = "GET /static/app.js 200\n".repeat(1000);
+run.fail(new Error("the run waited too long" + "\n  - waiting for a line".repeat(1000)));
+process.exitCode = 0;
+"""
+
+
 class SyntheticQuoteRunServerTest(unittest.TestCase):
     maxDiff = None
+
+    def test_a_failed_run_says_why_the_app_refused_wherever_its_output_is_cut(self):
+        result = subprocess.run([fixtures.require_node(self), '--input-type=module', '-e', REFUSED_SCRIPT],
+                                text=True, capture_output=True, cwd=fixtures.ROOT, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+        refused = ('2x POST /api/jobs 400 {"reason_code":"made_up_reason","error_code":"MADE_UP",'
+                   '"errors":["Analysis evidence storage is unavailable."]}')
+        for part in (result.stderr[:4000], result.stderr[-2000:]):
+            self.assertIn(refused, part)
+        self.assertIn('the run waited too long', result.stderr[:4000])
+        self.assertNotIn('PLANTED WORDS', result.stderr)
 
     def test_a_failed_or_stopped_server_never_holds_the_run(self):
         result = subprocess.run([fixtures.require_node(self), '--input-type=module', '-e', SCRIPT],

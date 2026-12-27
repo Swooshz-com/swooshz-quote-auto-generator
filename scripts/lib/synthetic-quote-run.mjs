@@ -78,6 +78,42 @@ export class QuoteSaveCounter {
   }
 }
 
+// The app's refusals (a status of 400 and up from /api/) that a run's browsers got, with the server's own reasons: a run
+// that fails must say why. Equal ones count as one. text() holds the last few, short enough to be printed twice.
+export class RefusedAnswers {
+  static SHOWN = 5;
+  static LINE = 260;
+
+  constructor() {
+    this.seen = [];
+  }
+
+  // answer: a Playwright response. The refusal is listed at once; its reasons follow when they are read.
+  note(method, answer) {
+    const status = answer.status();
+    const { pathname } = new URL(answer.url());
+    if (status < 400 || !pathname.startsWith("/api/")) return;
+    const refusal = { what: `${method} ${pathname} ${status}`, why: "(its answer was not read)" };
+    this.seen.push(refusal);
+    answer.json().then(({ reason_code, error_code, errors }) => { refusal.why = JSON.stringify({ reason_code, error_code, errors }); }).catch(() => {});
+  }
+
+  text() {
+    const counts = new Map();
+    for (const { what, why } of this.seen) {
+      const line = `${what} ${why}`;
+      const before = counts.get(line) ?? 0;
+      counts.delete(line);
+      counts.set(line, before + 1);
+    }
+    if (!counts.size) return "";
+    const last = [...counts].slice(-RefusedAnswers.SHOWN);
+    const left = counts.size - last.length;
+    return [`Refused answers of the app${left ? ` (${left} earlier ones left out)` : ""}:`,
+      ...last.map(([line, count]) => `  ${count > 1 ? count + "x " : ""}${line.slice(0, RefusedAnswers.LINE)}`)].join("\n");
+  }
+}
+
 export class SyntheticQuoteRun {
   constructor(name) {
     this.name = name;
@@ -86,6 +122,7 @@ export class SyntheticQuoteRun {
     this.serverErr = "";
     this.pageErrors = [];
     this.saves = new QuoteSaveCounter();
+    this.refused = new RefusedAnswers();
     this.clients = new WeakMap();
   }
 
@@ -174,6 +211,7 @@ export class SyntheticQuoteRun {
     const response = await page.request.fetch(this.server.baseUrl + route, {
       method, data, headers: { [session.csrf_header]: session.csrf_token, Origin: this.server.baseUrl },
     });
+    this.refused.note(method, response);
     return { status: response.status(), body: await response.json().catch(() => ({})) };
   }
 
@@ -236,6 +274,7 @@ export class SyntheticQuoteRun {
     const client = { address };
     this.clients.set(page, client);
     context.on("request", (request) => this.saves.count(client.address, request.method(), request.url()));
+    context.on("response", (response) => this.refused.note(response.request().method(), response));
     await signIn(page, this.server.baseUrl, ...(operator ? ["alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password"] : []));
     return page;
   }
@@ -391,10 +430,14 @@ export class SyntheticQuoteRun {
     console.log(JSON.stringify(result, null, 2));
   }
 
+  // The refused answers come first and last: the tests that start a run print the first 4,000 or the last 2,000 characters.
   fail(error) {
+    const refused = this.refused.text();
+    if (refused) console.error(refused);
     if (this.serverStopped) console.error(this.name + ": " + this.serverStopped);
     console.error(error?.stack || String(error));
     console.error(this.serverErr.slice(-2000));
+    if (refused) console.error(refused);
     process.exitCode = 1;
   }
 
