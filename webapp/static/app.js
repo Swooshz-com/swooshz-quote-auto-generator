@@ -11354,9 +11354,8 @@ function addPricingReferenceTableRow() {
   renderPricingReferencePreview(state.pendingPricingReference);
   renderPricingReferenceTableOverlay(state.pendingPricingReference);
   renderPricingReferenceManageStatus(state.pendingPricingReference);
-  window.setTimeout(() => {
-    elements.pricingReferenceTableBody?.querySelector("tr:last-child [data-preview-field='description']")?.focus();
-  }, 0);
+  // At once: a later focus would take the typing away from a box the admin has gone on to.
+  elements.pricingReferenceTableBody?.querySelector("tr:last-child [data-preview-field='description']")?.focus();
 }
 
 function removePricingReferenceTableRow(rowIndex) {
@@ -11578,7 +11577,8 @@ function openPricingReferenceTableOverlay() {
   state.pricingReferenceTableOpenedSnapshot = pricingReferenceDraftUndoSnapshot(state.pendingPricingReference);
   elements.pricingReferenceTableOverlay.hidden = false;
   elements.pricingReferenceTableOverlay.classList.add("is-open");
-  window.setTimeout(() => elements.pricingReferenceTableCloseButton?.focus(), 0);
+  // At once, as in addPricingReferenceTableRow.
+  elements.pricingReferenceTableCloseButton?.focus();
 }
 
 function closePricingReferenceTableOverlay() {

@@ -221,6 +221,23 @@ try {
     same([rows.map((row) => row.description), rows.at(-1).section], [["Base plate", "Blue carpet", "Side wall", "Back wall", ""], "Walls"], "the new row is not the last one, under the last section");
   });
 
+  // The admin goes on to a box at once, before the page has done anything else: the typing stays in that box.
+  await check("boxKeepsTheTyping", async () => {
+    await importFile(SHAPES);
+    const goOnTo = async (button) => {
+      const box = "#pricingReferenceTableBody [data-preview-field='section']";
+      await page.evaluate(([button, box]) => {
+        [...document.querySelectorAll(button)].find((element) => element.offsetParent).click();
+        document.querySelector(box).focus();
+        document.querySelector(box).select();
+      }, [button, box]);
+      await page.waitForTimeout(100); // whatever the page still had to do
+      await page.keyboard.type("Lounge");
+      return (await shown())[0].section;
+    };
+    same([await goOnTo("[data-pricing-reference-table-open]"), await goOnTo("#pricingReferenceAddRowButton")], ["Lounge", "Lounge"], "the page took the typing away from the box");
+  });
+
   const saveRemark = async (remark) => {
     await review();
     const remarks = box("Arm light", "remarks");
