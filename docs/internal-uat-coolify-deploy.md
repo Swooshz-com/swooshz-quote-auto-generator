@@ -660,8 +660,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      number of writes, renders, rows or bytes is real on any computer, but for
      these two, which a healthy release can give:
      - **A busy computer.** The five clicks of a `burst` came too far apart, so
-       the page saved twice in place of once. That one burst then gives these
-       four messages together, and no other: "wrote the quote to browser
+       the page saved twice in place of once. That one burst then gives one or
+       more of these four messages, and no other: "wrote the quote to browser
        storage more than once per click that changed it", "serialised too much
        data", "saved the quote more than once" and "sent a quote save after
        the 1500 ms click window". The last one can also come on its own. Run

@@ -30,6 +30,10 @@ const TAB_RECORD_MAX_IDLE_MS = 24 * 60 * 60 * 1000;
 // A copy that is all there is of some work (dropSettledIdleCopies) is kept longer, but not for ever.
 const ONLY_COPY_MAX_IDLE_MS = 30 * TAB_RECORD_MAX_IDLE_MS;
 const TAB_SEEN_INTERVAL_MS = 10 * 60 * 1000;
+// A tab seen this short a time ago may be one that loads again, on a line too slow for even its first script.
+const TAB_JUST_SEEN_MS = 5000;
+// How long a page that loads again to take a closed tab's quote waits for another page that is taking it.
+const TAB_TAKE_OVER_WAIT_MS = 2000;
 const DASHBOARD_OPERATION_MAX_AGE_MS = 15 * 60 * 1000;
 // Recovery windows are deliberately phase/type specific: a request that never received a
 // server acknowledgement is retried only briefly, while 10-15 minute draft analysis gets
@@ -5076,13 +5080,15 @@ function applyDefaultQuoteCompanyFields() {
 class BrowserTabRecovery {
   // quoteRecordKeys: the records that go with a quote copy, the copy itself (quoteRecordKey) included.
   // isHeldQuote(record, tabId): the quote record holds work its quote lacks; the idle clean-up keeps it.
+  // isHalfDone(scope): this page holds something under that sign-in that no record has.
   // onSignIn(scope): a page of this browser opened under this sign-in's scope. onSignOut(scope): one signed out of it.
-  constructor({ recordKeys, legacyKeys, quoteRecordKey, quoteRecordKeys = [quoteRecordKey], isHeldQuote = () => false, onSignIn = () => {}, onSignOut = () => {}, windowRef = window, now = () => Date.now() }) {
+  constructor({ recordKeys, legacyKeys, quoteRecordKey, quoteRecordKeys = [quoteRecordKey], isHeldQuote = () => false, isHalfDone = () => false, onSignIn = () => {}, onSignOut = () => {}, windowRef = window, now = () => Date.now() }) {
     this.recordKeys = recordKeys;
     this.legacyKeys = legacyKeys;
     this.quoteRecordKey = quoteRecordKey;
     this.quoteRecordKeys = quoteRecordKeys;
     this.isHeldQuote = isHeldQuote;
+    this.isHalfDone = isHalfDone;
     this.onSignIn = onSignIn;
     this.onSignOut = onSignOut;
     this.window = windowRef;
@@ -5090,6 +5096,7 @@ class BrowserTabRecovery {
     this.tabId = "";
     this.channel = null;
     this.seenTimer = null;
+    this.letGoOfClosed = () => {};
   }
 
   get id() {
@@ -5112,6 +5119,7 @@ class BrowserTabRecovery {
       duplicate = true;
     }
     this.tabId = id || BrowserTabRecovery.newId(this.window);
+    this.window.openTabLock?.hold(this.tabId);
     this.window.addEventListener("pagehide", () => this.write(this.sessionStore(), TAB_LIVE_SESSION_KEY, "0"));
     this.window.addEventListener("pageshow", (event) => {
       if (event.persisted) this.touch();
@@ -5121,7 +5129,49 @@ class BrowserTabRecovery {
     this.seenTimer = this.window.setInterval(() => this.touch(), TAB_SEEN_INTERVAL_MS);
     const closed = BrowserTabRecovery.validId(this.read(session, TAB_TAKE_OVER_SESSION_KEY));
     try { session?.removeItem(TAB_TAKE_OVER_SESSION_KEY); } catch { /* Without sessionStorage nothing was asked. */ }
-    return { duplicate, takenFrom: closed && !duplicate && this.takeQuoteOf(closed) ? closed : "" };
+    const takenFrom = closed && !duplicate && await this.claim(closed, TAB_TAKE_OVER_WAIT_MS) && this.takeQuoteOf(closed) ? closed : "";
+    if (!takenFrom) this.letGoOfClosed();
+    return { duplicate, takenFrom };
+  }
+
+  // Whether the tab with this id is "open", "closed", or "unsure". An open one holds its lock, also while it is busy or asleep;
+  // one opened before the page had locks answers. Silence alone proves nothing: a tab that loads again is without its lock for
+  // a moment, so the lock is looked at twice, and a tab seen just now stays unsure. So does every silent tab in a browser
+  // without locks.
+  async find(id) {
+    const lock = this.window.openTabLock;
+    if (await lock?.isHeld(id) || await this.answeredElsewhere(id)) return "open";
+    const held = lock ? await lock.isHeld(id) : null;
+    if (held) return "open";
+    const since = this.now() - Number(this.seenAt(id));
+    return held === null || (since >= 0 && since < TAB_JUST_SEEN_MS) ? "unsure" : "closed";
+  }
+
+  // True once this page alone may take a closed tab's quote, until letGoOfClosed. onlyIfSure: not while the tab may be open. A
+  // page that takes one marks the tab as seen: that tells a page that looked before it, also while the first one loads again.
+  async claimClosed(id, { onlyIfSure = false } = {}) {
+    const seen = this.seenAt(id);
+    const found = await this.find(id);
+    if (found === "open" || (onlyIfSure && found === "unsure") || !await this.claim(id)) return false;
+    if (this.seenAt(id) !== seen) {
+      this.letGoOfClosed();
+      return false;
+    }
+    try { this.window.localStorage.setItem(`${TAB_SEEN_STORAGE_KEY}:${id}`, String(this.now())); } catch { /* Best-effort mark. */ }
+    return true;
+  }
+
+  // The tab's lock, for one page at a time. A browser without locks cannot tell, so there every page gets it.
+  async claim(id, waitMs = 0) {
+    const lock = this.window.openTabLock;
+    const canTell = Boolean(lock) && await lock.isHeld(id) !== null;
+    const letGo = canTell ? await lock.claim(id, waitMs) : () => {};
+    this.letGoOfClosed = letGo || (() => {});
+    return Boolean(letGo);
+  }
+
+  seenAt(id) {
+    return this.read(this.window.localStorage, `${TAB_SEEN_STORAGE_KEY}:${id}`);
   }
 
   // This tab loads again and takes over a closed tab's quote copy. False when the browser cannot keep that for the reload.
@@ -5173,6 +5223,7 @@ class BrowserTabRecovery {
   // This tab goes on as a new one: what is stored under its earlier id stays there, files included.
   leaveRecords() {
     this.tabId = BrowserTabRecovery.newId(this.window);
+    this.window.openTabLock?.hold(this.tabId);
     this.touch();
   }
 
@@ -5197,8 +5248,8 @@ class BrowserTabRecovery {
 
   // Removes the records of tabs not seen for a day. Returns their ids, so their stored files go too. A tab holding work
   // its quote lacks keeps everything: that tab (one the browser discarded or froze, or a computer asleep for a day)
-  // reopens it, and so does Modify quote. So does a tab whose copy cannot be read. Logout and another sign-in
-  // still remove both (removeRecords).
+  // reopens it, and so does Modify quote, or New Quote for one never saved. So does a tab whose copy cannot be read.
+  // Logout and another sign-in still remove both (removeRecords).
   removeIdleTabRecords() {
     const storage = this.window.localStorage;
     const idle = new Set();
@@ -5299,6 +5350,10 @@ class BrowserTabRecovery {
         if (message?.type === "tab-probe" && message.id === this.tabId && typeof message.nonce === "string") {
           this.channel.postMessage({ type: "tab-live", id: this.tabId, nonce: message.nonce });
         }
+        // The question goes out on a channel of its own, so the page that asks hears it too.
+        if (message?.type === "half-done-probe" && message.from !== this.tabId && typeof message.nonce === "string" && this.isHalfDone(message.scope)) {
+          this.channel.postMessage({ type: "half-done", nonce: message.nonce });
+        }
       };
     } catch {
       this.channel = null;
@@ -5320,6 +5375,20 @@ class BrowserTabRecovery {
 
   // True when another open tab answers that it holds this id (this tab is its copy).
   answeredElsewhere(id) {
+    return this.askOpenTabs({ type: "tab-probe", id }, (answer) => answer.type === "tab-live" && answer.id === id);
+  }
+
+  // True when another open tab of this sign-in answers that it holds something half done. Without the record of another tab
+  // there is nobody to wait for.
+  halfDoneElsewhere(scope) {
+    try {
+      if (![...this.keysByTab(this.window.localStorage).keys()].some((tabId) => tabId !== this.tabId)) return Promise.resolve(false);
+    } catch { /* Without the records the tabs are asked all the same. */ }
+    return this.askOpenTabs({ type: "half-done-probe", scope, from: this.tabId }, (answer) => answer.type === "half-done");
+  }
+
+  // Asks this browser's open tabs. True once one gives the wanted answer, false when none has by TAB_DUPLICATE_PROBE_MS.
+  askOpenTabs(question, isWanted) {
     if (typeof this.window.BroadcastChannel !== "function") return Promise.resolve(false);
     return new Promise((resolve) => {
       let channel = null;
@@ -5333,9 +5402,9 @@ class BrowserTabRecovery {
       try {
         channel = new this.window.BroadcastChannel(TAB_CHANNEL_NAME);
         channel.onmessage = (event) => {
-          if (event.data?.type === "tab-live" && event.data.id === id && event.data.nonce === nonce) finish(true);
+          if (event.data?.nonce === nonce && isWanted(event.data)) finish(true);
         };
-        channel.postMessage({ type: "tab-probe", id, nonce });
+        channel.postMessage({ ...question, nonce });
       } catch {
         finish(false);
       }
@@ -5391,13 +5460,19 @@ class BrowserTabRecovery {
   }
 }
 
+// The copy of a new quote that was never saved, with work in it: nothing but this browser has it, and New Quote brings it back.
+function newQuoteCopyHasWork(record) {
+  return record.browserRecoveryScope === currentBrowserRecoveryScope() && record.quoteViewOnly !== true && record.activeAppView !== "dashboard"
+    && !record.quoteSessionDraftSaveStarted && newQuoteHasWork(record.images, record.quoteDetails?.project?.known_details);
+}
+
 // A quote record of this sign-in with work the server lacks: refused, an answer still to come or to apply, a new quote
 // not saved yet, or changes its marker does not cover.
 function recoveryRecordIsUnsaved(record, tabId) {
   if (record.browserRecoveryScope !== currentBrowserRecoveryScope() || record.quoteViewOnly === true) return false;
   if (recoveryRecordIsHeld(record) || recoveryRecordAwaitsAnswer(record)) return true;
   if (record.activeAppView === "dashboard") return false;
-  if (!record.quoteSessionDraftSaveStarted) return newQuoteHasWork(record.images, record.quoteDetails?.project?.known_details);
+  if (!record.quoteSessionDraftSaveStarted) return newQuoteCopyHasWork(record);
   return recoveryRecordHasUnsavedDraft(record, tabId);
 }
 
@@ -5431,7 +5506,8 @@ const browserTabRecovery = new BrowserTabRecovery({
   legacyKeys: LEGACY_TAB_RECORD_KEYS,
   quoteRecordKey: QUOTE_SESSION_STORAGE_KEY,
   quoteRecordKeys: [QUOTE_SESSION_STORAGE_KEY, OWN_SAVES_STORAGE_KEY],
-  isHeldQuote: savedQuoteCopyIsUnsaved,
+  isHalfDone: (scope) => scope === currentBrowserRecoveryScope() && entryIsHalfDone(),
+  isHeldQuote: (record, tabId) => savedQuoteCopyIsUnsaved(record, tabId) || newQuoteCopyHasWork(record),
   onSignIn: (scope) => {
     if (scope === currentBrowserRecoveryScope()) goOnUnderNewSignIn();
     else if (currentBrowserRecoveryScope()) leaveForAnotherSignIn(scope);
@@ -6846,8 +6922,10 @@ function otherTabCopyWasSaved({ record }) {
 
 // Copies of tabs closed for more than a day whose work reached the server, or whose quote is gone, are not kept any longer. A
 // new quote never saved is "gone" as well, and staff may not have dealt with a held copy ("Quote not saved") yet: nothing else
-// has that work, so those stay for ONLY_COPY_MAX_IDLE_MS.
+// has that work, so those stay for ONLY_COPY_MAX_IDLE_MS. The server is not asked about one still on Upload: it has no such quote.
 async function dropSettledIdleCopies() {
+  browserTabRecovery.otherTabCopies((record, tabId) => newQuoteCopyHasWork(record) && browserTabRecovery.isIdle(tabId, ONLY_COPY_MAX_IDLE_MS))
+    .forEach(({ tabId }) => removeOtherTabCopy(tabId));
   for (const copy of browserTabRecovery.otherTabCopies((record, tabId) => browserTabRecovery.isIdle(tabId) && savedQuoteCopyIsUnsaved(record, tabId))) {
     const said = await askAboutOtherTabCopy(copy);
     const isOver = (otherTabCopyWasSaved(copy) && !recoveryRecordIsHeld(copy.record)) || browserTabRecovery.isIdle(copy.tabId, ONLY_COPY_MAX_IDLE_MS);
@@ -8932,10 +9010,23 @@ function resetImagesDraft() {
 async function startNewQuote() {
   if (commitActiveOutputEditor() === "blocked") return false;
   if (appIsBusy()) return;
+  // Nobody asked for that quote by name, so one that may still be open in its tab is not taken: this one starts empty.
+  if (await openClosedTabCopy(newQuoteCopyHasWork, { onlyIfSure: true })) return;
   clearSessionState();
   resetCurrentQuoteDraftState();
   showQuoteFlow();
   syncControlStates();
+}
+
+// The new quote on this page came from another tab (openClosedTabCopy), which staff did not ask for by name. An empty one is
+// promised only when no other one waits: an open tab keeps its own.
+async function sayNewQuoteWasLeft() {
+  const step = state.activeSidePanel;
+  let another = false;
+  for (const { tabId } of browserTabRecovery.otherTabCopies(newQuoteCopyHasWork)) another = another || await browserTabRecovery.find(tabId) !== "open";
+  if (state.activeSidePanel !== step || stepMessagePopup.isOpen()) return;
+  renderMessages([`This new quote was left in another tab. ${another ? "Another new quote left the same way opens at the next New Quote."
+    : "To start an empty one, press Dashboard, then New Quote."}`], "warn", { source: "left_new_quote" });
 }
 
 function resetCurrentQuoteDraftState() {
@@ -19768,10 +19859,14 @@ async function sessionAllowsDownload() {
   return status !== 401;
 }
 
+// Words in the open Re box that were not sent. A closed box opens empty again, so what it still holds is no message.
+function reMessageIsTyped() {
+  return elements.basisChatOverlay?.hidden === false && Boolean(String(elements.basisChatPrompt?.value || "").trim());
+}
+
 // Something half typed or half done that neither the quote nor the browser's copy of it holds: a window with it stays open.
 function entryIsHalfDone() {
-  return Boolean(state.browserRecoveryFileOperations || pricingReferenceShouldWarnBeforeUnload()
-    || String(elements.basisChatPrompt?.value || "").trim()
+  return Boolean(state.browserRecoveryFileOperations || pricingReferenceShouldWarnBeforeUnload() || reMessageIsTyped()
     || (elements.profileNameModal?.hidden === false && elements.profileNameInput.value.trim()));
 }
 
@@ -19829,7 +19924,6 @@ async function recoverRequiredAuthentication(status, data = {}) {
         const draftKey = JSON.stringify({ ...snapshot, savedAt: "" });
         const fileRecords = sessionFileRecordsFromDraft();
         const fileKey = JSON.stringify(fileRecords);
-        const basisPromptText = elements.basisChatPrompt?.value;
         const snapshotText = JSON.stringify(buildRecoverySnapshot(snapshot));
         const workspaceText = JSON.stringify({ ...buildWorkspaceViewSnapshot(), restorableOverlay: snapshot.restorableOverlay });
         window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), snapshotText);
@@ -19841,8 +19935,7 @@ async function recoverRequiredAuthentication(status, data = {}) {
         ownQuoteSaves.copyWritten();
         await persistSessionFiles(fileRecords);
         if (!isCurrent()) return false;
-        if (activeOutputEditor || state.browserRecoveryFileOperations || pricingReferenceShouldWarnBeforeUnload()
-          || elements.basisChatPrompt?.value !== basisPromptText
+        if (activeOutputEditor || entryIsHalfDone()
           || JSON.stringify({ ...authenticationRecoveryDraftSnapshot(), savedAt: "" }) !== draftKey
           || JSON.stringify(sessionFileRecordsFromDraft()) !== fileKey) throw new Error("Draft changed during recovery checkpoint.");
       }
@@ -21222,6 +21315,8 @@ function showDashboard(options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   if (state.activeSidePanel === "customer") resetPendingPricingReferenceSelection();
   state.activeAppView = "dashboard";
+  // The Re box lies under the top bar, so staff can leave its quote with it open.
+  if (elements.basisChatOverlay?.hidden === false) closeBasisChatOverlay();
   // Step messages belong to the quote's steps; the Dashboard shows its own errors.
   stepMessagePopup.close();
   elements.quoteFlowPanel?.classList.remove("is-active");
@@ -21254,7 +21349,31 @@ async function saveQuoteBeforeLeaving(saveFailure) {
   return Boolean(saved) && !draftFileContents.listIsOwed();
 }
 
-async function returnToDashboard() {
+// Asks before the open quote is left with work that goes with it, in the window Logout uses (owner, INT-SQAG-202612270014).
+// lost: what goes of the quote, or null; a Re message not sent goes too. False when there is nothing to ask about.
+function askToLeaveQuote(lost, actions) {
+  const losses = [lost?.loss, reMessageIsTyped() && Logout.RE_NOT_SENT].filter(Boolean);
+  if (!losses.length) return false;
+  resetDraftConfirm.open({ eyebrow: "Back to Dashboard", title: "Leave and lose this work?", loss: losses.join(" "), detail: lost?.detail || "", confirm: "Leave anyway" },
+    elements.backToDashboardButton, actions);
+  return true;
+}
+
+// What Back to Dashboard and the app's name would drop of the open quote, in words, or null. A new quote still on Upload is
+// saved nowhere; one saved on the Customer step whose files were all taken out is deleted.
+function workLostByLeaving() {
+  if (quoteDraftShouldPersistToDashboard() || currentQuoteSessionIsRestoredFromDashboard()) return null;
+  if (!state.quoteSessionDraftSaveStarted) {
+    return newQuoteHasWork(state.images, elements.knownDetails?.value) ? { loss: Logout.NOT_SAVED, detail: Logout.NEW_QUOTE_NOT_SAVED } : null;
+  }
+  const { client, project, project_number: projectNumber } = collectQuoteDetails();
+  return [...Object.values(client), ...Object.values(project), projectNumber].some((typed) => String(typed || "").trim())
+    ? { loss: "This quote has no reference files and will be deleted.", detail: "To keep it, press Cancel, then add a file on Upload." }
+    : null;
+}
+
+// agreed: staff were asked about the work this drops.
+async function returnToDashboard({ agreed = false } = {}) {
   const loading = { title: "Opening dashboard", message: "Saving the current quote and refreshing the session list." };
   const unreadFile = await waitForDraftFileReads(loading);
   if (state.authenticationRecoveryRequested) return recoverRequiredAuthentication(401, { status: "auth_required" });
@@ -21274,11 +21393,12 @@ async function returnToDashboard() {
     showDashboard();
     return;
   }
+  markQuoteSessionDraftSaveStartedAfterCustomerStep();
+  if (!agreed && askToLeaveQuote(workLostByLeaving(), { confirm: () => returnToDashboard({ agreed: true }) })) return;
   let dashboardLoadStarted = false;
   setDashboardLoadingState(true, loading);
   try {
     clearQuoteSessionDraftSaveTimer();
-    markQuoteSessionDraftSaveStartedAfterCustomerStep();
     if (currentQuoteSessionIsRestoredFromDashboard() && !restoredQuoteSessionHasChanged()) {
       dashboardLoadStarted = true;
       showDashboard();
@@ -21968,12 +22088,14 @@ async function readReferencesToOpenQuote() {
   return read;
 }
 
-// A tab closed before its last change to this quote was saved left the change in its browser copy: this tab takes the copy
-// over, so the change is saved, or said if the quote changed since (#209). A copy whose work did reach the server goes.
-async function openClosedTabCopy(sessionId) {
+// A tab closed before its last change to a quote was saved left the change in its browser copy: this tab takes the newest copy
+// that isWanted(record, tabId) over, so the change is saved, or said if the quote changed since (#209). A copy whose work did
+// reach the server goes.
+// onlyIfSure: a copy whose tab may still be open stays where it is.
+async function openClosedTabCopy(isWanted, { onlyIfSure = false } = {}) {
   let copies = [];
   try {
-    copies = browserTabRecovery.otherTabCopies((record, tabId) => safeQuoteSessionId(record.quoteSessionId || "") === sessionId && savedQuoteCopyIsUnsaved(record, tabId));
+    copies = browserTabRecovery.otherTabCopies(isWanted);
   } catch { /* A browser that refuses its storage kept no copy. */ }
   if (!copies.length) return false;
   let loadsAgain = false;
@@ -21981,12 +22103,13 @@ async function openClosedTabCopy(sessionId) {
   setDashboardLoadingState(true, dashboardOperationLoadingOptions({ type: "modify" }));
   try {
     for (const copy of copies) {
-      if (await browserTabRecovery.answeredElsewhere(copy.tabId)) continue;
+      if (!await browserTabRecovery.claimClosed(copy.tabId, { onlyIfSure })) continue;
       if (await askAboutOtherTabCopy(copy) === "saved") removeOtherTabCopy(copy.tabId);
       else if (browserTabRecovery.takeOver(copy.tabId)) {
         loadsAgain = true;
         break;
       }
+      browserTabRecovery.letGoOfClosed();
     }
   } finally {
     if (!loadsAgain) {
@@ -22002,7 +22125,8 @@ async function modifyDashboardQuote(sessionId, options = {}) {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   const isResume = options.resume === true;
   if (!safeSessionId || (!isResume && appIsBusy()) || state.quoteSessionRestoreBusy) return false;
-  if (!isResume && state.activeAppView === "dashboard" && await openClosedTabCopy(safeSessionId)) return true;
+  const isUnsavedCopy = (record, tabId) => safeQuoteSessionId(record.quoteSessionId || "") === safeSessionId && savedQuoteCopyIsUnsaved(record, tabId);
+  if (!isResume && state.activeAppView === "dashboard" && await openClosedTabCopy(isUnsavedCopy)) return true;
   const operation = isResume ? normalizeDashboardOperation(options.operation || state.dashboardOperation || {}) : saveDashboardOperation({ type: "modify", sourceSessionId: safeSessionId });
   if (!operation) return false;
   state.dashboardOperation = operation;
@@ -25299,6 +25423,7 @@ function setSidePanel(panelName, options = {}) {
     return false;
   }
   const previousPanel = state.activeSidePanel;
+  if (nextPanel !== previousPanel) renderMessages([], "", { source: "left_new_quote" });
   if (previousPanel === "customer" && nextPanel !== "customer" && !pricingReferenceChoiceIsOwed()) {
     resetPendingPricingReferenceSelection();
   }
@@ -25488,8 +25613,8 @@ const viewOnlyQuoteGuard = new ViewOnlyQuoteGuard(elements.quoteFlowPanel, () =>
 
 // Reset Draft asks first on every step (owner, INT-SQAG-202611270008). Cancel, Escape or a click beside the
 // dialog leave the step as it is; Reset Draft in the dialog clears the step exactly as the button did before.
-// Logout asks in the same dialog with its own words (owner, INT-SQAG-202612230006). So does Back to Dashboard on a
-// deleted quote, before its unsaved changes are lost (owner, INT-SQAG-202612260004).
+// Logout asks in the same dialog with its own words (owner, INT-SQAG-202612230006). So does Back to Dashboard before
+// work is lost (askToLeaveQuote), also on a deleted quote (owner, INT-SQAG-202612260004).
 class ResetDraftConfirm {
   static RESETS = {
     images: resetImagesDraft,
@@ -25724,6 +25849,19 @@ class WhatsNewPanel {
     } catch {
       // Storage refused: this page still remembers it.
     }
+  }
+
+  // Signing out clears this browser's storage, and the date with it. It says nothing of a person or a quote, so Logout has it
+  // remembered before and stored again after: what this browser has shown stays shown (#443 row 37).
+  rememberSeen() {
+    this.seenHere = this.readSeen();
+  }
+
+  storeSeenAgain() {
+    if (!this.seenHere) return;
+    try {
+      this.storage()?.setItem(WhatsNewPanel.SEEN_STORAGE_KEY, this.seenHere);
+    } catch { /* Storage refused: the next sign-in shows the dot again. */ }
   }
 
   newest() {
@@ -26149,13 +26287,10 @@ class QuoteSaveConflict {
   // leave this one as well as save its work as a new quote.
   askToLeave() {
     if (!this.canAsk() || quoteHeldCode() !== "NOT_FOUND") return false;
-    resetDraftConfirm.open({
-      eyebrow: "Back to Dashboard",
-      title: "Leave and lose this work?",
+    return askToLeaveQuote({
       loss: "This quote was deleted, or you can no longer open it. Your last changes to it will be lost.",
       detail: withErrorCode("To keep your work, press Cancel, then Save as a new quote.", "NOT_FOUND"),
-      confirm: "Leave anyway",
-    }, elements.backToDashboardButton, {
+    }, {
       confirm: () => {
         clearSessionState();
         resetCurrentQuoteDraftState();
@@ -26163,7 +26298,6 @@ class QuoteSaveConflict {
       },
       cancel: () => this.report(),
     });
-    return true;
   }
 
   // Opens the saved quote as Modify quote does; the changes on this page are dropped.
@@ -26357,7 +26491,8 @@ function pricingReferenceShouldWarnBeforeUnload() {
 }
 
 function handleBeforeUnload(event) {
-  if (state.isRecoveryScopeTransitioning) {
+  // At Logout staff agreed to lose what Settings holds, so the browser does not ask once more.
+  if (state.isRecoveryScopeTransitioning || state.isSigningOut) {
     markPageUnloading();
     return undefined;
   }
@@ -26390,6 +26525,8 @@ class Logout {
   // longer than a sign-out takes, which is one ANSWER_LIMIT_MS, two SESSION_LIMIT_MS and CLEAR_STORED_WORK_LIMIT_MS.
   static ELSEWHERE_LIMIT_MS = 30000;
   static NOT_SAVED = "Your last changes to this quote are not saved and will be lost.";
+  static NEW_QUOTE_NOT_SAVED = "A new quote is first saved on the Customer step.";
+  static RE_NOT_SENT = "Your Re message is not sent and will be lost.";
   static MAY_NOT_BE_SAVED = "Your last changes to this quote may not be saved and may be lost.";
   static SAVING = { title: "Saving your quote", message: "Saving the current quote before logging out." };
 
@@ -26400,6 +26537,8 @@ class Logout {
     this.saveWaits = false;
     // What the server said of other tabs' copies (askAboutOtherTabCopy), each by its tab and when it was written.
     this.otherTabs = new Map();
+    // Another open window holds something half done that no copy has.
+    this.halfDoneElsewhere = false;
   }
 
   bind() {
@@ -26490,7 +26629,7 @@ class Logout {
     }
     markQuoteSessionDraftSaveStartedAfterCustomerStep();
     if (!this.quoteIsUnsent()) return unreadFile;
-    if (!state.quoteSessionDraftSaveStarted) return "A new quote is first saved on the Customer step.";
+    if (!state.quoteSessionDraftSaveStarted) return Logout.NEW_QUOTE_NOT_SAVED;
     clearQuoteSessionDraftSaveTimer();
     const saveFailure = {};
     let timer = null;
@@ -26519,10 +26658,12 @@ class Logout {
 
   // A tab closed as its last save went out never heard that it arrived, and a quote deleted since cannot be opened again.
   async askAboutOtherTabs() {
+    const halfDone = browserTabRecovery.halfDoneElsewhere(currentBrowserRecoveryScope());
     try {
       this.otherTabs = new Map(await Promise.all(Logout.storedCopies(savedQuoteCopyIsUnsaved)
         .map(async (copy) => [Logout.copyKey(copy), await askAboutOtherTabCopy(copy).catch(() => "unknown")])));
     } catch { /* A browser that refuses its storage: losses() then asks. */ }
+    this.halfDoneElsewhere = await halfDone;
   }
 
   // What signing out now would lose. unsaved is saveQuote's reason. A fault in finding out counts as work not saved, so
@@ -26547,8 +26688,11 @@ class Logout {
     else if (activeJob?.type === "draft") add("analysis", "The analysis may still be running and its answer will be lost.");
     if (reIsAnswered || basisChatReplyWaits(basisChat, activeJob)) {
       add("reply", "The AI's reply to your Re message will be lost.");
-    } else if (!elements.basisChatOverlay.hidden && elements.basisChatPrompt.value.trim()) {
-      add("message", "Your Re message is not sent and will be lost.");
+    } else if (reMessageIsTyped()) {
+      add("message", Logout.RE_NOT_SENT);
+    }
+    if (pricingReferenceShouldWarnBeforeUnload()) {
+      add("settings", "Your changes in Settings are not saved and will be lost.", "To keep them, press Cancel, then save them in Settings.");
     }
     const saidOf = (copy) => this.otherTabs.get(Logout.copyKey(copy));
     const unsavedCopies = Logout.storedCopies(recoveryRecordIsUnsaved)
@@ -26561,10 +26705,14 @@ class Logout {
         "If that tab is still open, Save as a new quote there keeps the work.");
     }
     const elsewhere = unsavedElsewhere.filter((copy) => !isDeleted(copy));
-    if (elsewhere.length) {
-      const canBeOpened = elsewhere.some((copy) => savedQuoteCopyIsUnsaved(copy.record, copy.tabId) && saidOf(copy) !== "gone");
+    if (elsewhere.length || this.halfDoneElsewhere) {
+      const ways = [
+        elsewhere.some((copy) => savedQuoteCopyIsUnsaved(copy.record, copy.tabId) && saidOf(copy) !== "gone") && "press Modify quote on its quote in the Dashboard",
+        // Without locks the browser cannot tell that the tab is closed, so New Quote leaves the quote where it is.
+        window.navigator?.locks && elsewhere.some(({ record }) => newQuoteCopyHasWork(record)) && "press New Quote on the Dashboard: it opens again",
+      ].filter(Boolean);
       add("other tab", "Work in another tab is not saved and may be lost.",
-        `Finish or save it in that tab first.${canBeOpened ? " If that tab is closed, press Modify quote on its quote in the Dashboard." : ""}`);
+        `Finish or save it in that tab first.${ways.length ? ` If that tab is closed, ${ways.join(", or ")}.` : ""}`);
     }
     return losses;
   }
@@ -26598,6 +26746,7 @@ class Logout {
     state.signInEndedAtLogout = false;
     // Each try says its own outcome, also when staff closed the last one's.
     renderMessages([], "", { source: "logout" });
+    whatsNewPanel.rememberSeen();
     const signal = AbortSignal.timeout(Logout.ANSWER_LIMIT_MS);
     let tried = await this.attempt(signal);
     // Signing in again in another window changed the sign-in's token, as postJson finds too. session() took the new one.
@@ -26653,6 +26802,7 @@ class Logout {
     try {
       await purgeBrowserRecoveryState();
     } finally {
+      whatsNewPanel.storeSeenAgain();
       browserTabRecovery.announceSignOut(currentBrowserRecoveryScope());
       window.location.assign(location);
     }
@@ -26888,7 +27038,7 @@ function wireEvents() {
   document.addEventListener("click", handleDashboardOutsideSelectionClick);
   elements.dashboardSidePanel?.addEventListener("click", handleDashboardSidePanelAction);
   elements.dashboardSelectModeButton?.addEventListener("click", handleDashboardSelectModeButton);
-  elements.backToDashboardButton?.addEventListener("click", returnToDashboard);
+  elements.backToDashboardButton?.addEventListener("click", () => returnToDashboard());
   elements.dashboardStatusFilter?.addEventListener("change", () => {
     state.dashboardStatusFilter = elements.dashboardStatusFilter.value || "all";
     state.dashboardPageIndex = 0;
@@ -27267,7 +27417,10 @@ async function boot() {
   clearLegacyLocalCompanyPresets();
   // This tab's id comes first: every record read below is this tab's own. A duplicated tab starts with none.
   const { duplicate, takenFrom } = await browserTabRecovery.start();
-  if (takenFrom) await takeSessionFilesOf(takenFrom).catch(() => {});
+  if (takenFrom) {
+    await takeSessionFilesOf(takenFrom).catch(() => {});
+    browserTabRecovery.letGoOfClosed();
+  }
   const adoptedLegacyCopy = !duplicate && browserTabRecovery.adoptLegacyRecords();
   let earlierFiles = Promise.resolve([]);
   try {
@@ -27369,6 +27522,7 @@ async function boot() {
   sayEntryNotKept();
   quoteSaveConflict.noteSize();
   if (newSignIn) saveWorkspaceViewState();
+  if (takenFrom && !state.quoteSessionDraftSaveStarted) await sayNewQuoteWasLeft();
 }
 
 // --- quote template model: start ---
