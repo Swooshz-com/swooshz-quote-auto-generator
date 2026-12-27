@@ -94,7 +94,7 @@ const hold = async (url) => {
 try {
   // Database storage, as live: a list is then saved without asking the AI for matching words.
   const draft = (...lines) => cannedDraft(lines.map(([text, keyword]) => ({ id: text.toLowerCase().replace(" ", "-"), section: "Synthetic Lamps", text, quantity: 4, unit: "nos", keyword })));
-  await run.start({ ...draft(["Arm light", "shape-arm-light"]), pricing_import: { currency: "SGD", items: [["Arm light", []], ["Desk lamp", [REBATE]]].map(([description, remarks], index) => (
+  await run.start({ ...draft(["Arm light", "shape-arm-light"]), pricing_import: { currency: "SGD", items: [["Arm light", []], ["Desk lamp", ["Desk lamp from supplier A", REBATE]]].map(([description, remarks], index) => (
     { section: "Synthetic Lamps", description, unit_hint: "nos", internal_cost: 20, markup_multiplier: 2, remarks, aliases: [], category_order: 1, item_order: index + 1,
       source_row_index: index + 1, warning: null, status: null })) } }, { storage: "sqlite", catalogueItems: [listed("Arm light", 30)] });
   await run.seedDatabase();
@@ -260,8 +260,8 @@ try {
   });
 
   await check("excelHoldsNoRemark", async () => {
-    // One remark from a sheet the AI reads, one typed in Manage.
-    await importFile(`Item,Unit,Cost,Supplier details\nArm light,nos,20,\nDesk lamp,nos,20,${REBATE}`);
+    // One remark from a sheet the AI reads, in a row of its own that names the item; one typed in Manage.
+    await importFile(`Item,Unit,Cost,Supplier details\nArm light,nos,20,\nDesk lamp,nos,20,\n,,,Desk lamp from supplier A. ${REBATE}`);
     const id = await save("Synthetic AI Sheet");
     const typed = "Prices exclude our 20% margin";
     await saveRemark(typed);

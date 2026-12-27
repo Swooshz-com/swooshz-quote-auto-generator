@@ -10487,41 +10487,6 @@ def pricing_reference_rows_for_ai(headers: list[str], rows: list[dict[str, Any]]
     return bounded
 
 
-def pricing_reference_ai_source_rows(content: Any) -> list[dict[str, Any]]:
-    if not isinstance(content, dict):
-        return []
-    rows = content.get("rows")
-    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
-
-
-def pricing_reference_ai_source_cells(row: dict[str, Any]) -> dict[str, str]:
-    cells = row.get("non_empty_cells") if isinstance(row.get("non_empty_cells"), dict) else row
-    return {
-        clean_text(key): clean_text(value)
-        for key, value in cells.items()
-        if clean_text(key) and clean_text(value)
-    }
-
-
-def pricing_reference_source_words(value: Any) -> str:
-    """The words of a text and nothing else, with a space on both sides, so one text is found in another by whole words."""
-    return re.sub(r"[\W_]+", " ", f" {clean_text(value).casefold()} ")
-
-
-def pricing_reference_note_is_the_items_own(item_rows: list[list[str]], name: str, note: str) -> bool:
-    """Whether a file gives this note as part of the item's own words: in the one cell that also holds the item's name.
-
-    What a column holds is never guessed. Where another cell of the item's rows holds the note or the name too, the note
-    may be a remark, and remarks are internal.
-    """
-    holding_rows = [cells for cells in item_rows if any(note in cell for cell in cells)]
-    for cells in holding_rows:
-        own_cell, *others = [cell for cell in cells if note in cell or name in cell]
-        if others or note not in own_cell or name not in own_cell.replace(note, " "):
-            return False
-    return bool(holding_rows)
-
-
 def pricing_reference_description_cell_note(value: Any) -> str:
     text = clean_text(value)
     text = re.sub(r"^(?:\s|[-*]|\u2022|\u00e2\u20ac\u00a2)+", "", text).strip()
@@ -10534,44 +10499,6 @@ def pricing_reference_description_cell_note(value: Any) -> str:
     if re.search(r"\b(?:price|prices?)\b.*\b(?:exclude|excluding|excluded)\b", text, flags=re.IGNORECASE):
         return text
     return ""
-
-
-def repair_ai_pricing_import_source_placement(raw_items: list[Any], content: Any) -> list[Any]:
-    """Gives a price condition the AI put under remarks back to the description it was written in."""
-    source_rows = [
-        (cells, "|".join(cells))
-        for cells in (
-            [pricing_reference_source_words(value) for value in pricing_reference_ai_source_cells(row).values()]
-            for row in pricing_reference_ai_source_rows(content)
-        )
-    ]
-    if not source_rows:
-        return raw_items
-    repaired: list[Any] = []
-    for raw_item in raw_items:
-        if not isinstance(raw_item, dict):
-            repaired.append(raw_item)
-            continue
-        item = dict(raw_item)
-        source_index = parse_basis_chat_line_index(item.get("source_row_index"))
-        name = pricing_reference_source_words(item.get("description"))
-        # The row the AI named, and every row that names the item: the AI may name another row than the item's, or none.
-        item_rows = [
-            cells for index, (cells, text) in enumerate(source_rows, start=1) if index == source_index or name in text
-        ] if name.strip() else []
-        kept_remarks: list[str] = []
-        moved_notes: list[str] = []
-        for remark in split_pricing_reference_terms(item.get("remarks") or item.get("remark")):
-            note = pricing_reference_description_cell_note(remark)
-            if note and pricing_reference_note_is_the_items_own(item_rows, name, pricing_reference_source_words(note)):
-                moved_notes.append(note)
-            else:
-                kept_remarks.append(remark)
-        if moved_notes:
-            item["description"] = "; ".join(unique_clean_list([item.get("description"), *moved_notes]))
-            item["remarks"] = kept_remarks
-        repaired.append(item)
-    return repaired
 
 
 def sorted_pricing_reference_items(
@@ -11039,7 +10966,6 @@ def ai_pricing_reference_import_preview(filename: str, content: Any, tax: dict[s
         try:
             raw_items = parsed.get("items") if isinstance(parsed.get("items"), list) else []
             raw_item_count = len(raw_items)
-            raw_items = repair_ai_pricing_import_source_placement(raw_items, content)
             result = validate_pricing_reference_rows([item for item in raw_items if isinstance(item, dict)], list(PRICING_REFERENCE_TEMPLATE_COLUMNS), filename)
             result["layout"] = "ai-normalized-pricing-reference"
             result["currency"] = detected_currency_label(json.dumps(parsed, ensure_ascii=True))
