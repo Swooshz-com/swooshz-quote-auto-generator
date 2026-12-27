@@ -771,6 +771,7 @@ class FileObject:
         self.library, self.parent_type, self.hide_render, self.show_instancer_for_render = None, "OBJECT", False, True
         self.hide_viewport, self.show_instancer_for_viewport = False, True
         self.visible_camera, self.material_slots = True, []
+        self.is_shadow_catcher, self.indirect_only, self.is_holdout = False, False, False
 
     @property
     def parent(self):
@@ -781,6 +782,12 @@ class FileObject:
 
     def as_pointer(self):
         return id(self)
+
+    def indirect_only_get(self):
+        return self.indirect_only
+
+    def holdout_get(self):
+        return self.is_holdout
 
 
 def painted(method="DISPLACEMENT", linked=True, output=True):
@@ -823,9 +830,9 @@ class Along:
 class DrawnTests(unittest.TestCase):
     """What convert.py makes of the list Blender draws, for files too odd or too large to build a fixture of."""
 
-    def drawn(self, *instances, most=20_000, unlisted=(), materials=()):
+    def drawn(self, *instances, most=20_000, unlisted=(), materials=(), engine="CYCLES"):
         """Drawn from (object, metres along x[, what places it, copy number]); all are 1 m cubes. The file also holds
-        the unlisted objects and the materials."""
+        the unlisted objects and the materials, and renders with the engine."""
         self.convert, unused = load_convert(), 2 ** 31 - 1
         self.convert.face_corners = lambda mesh: [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)] if mesh.loop_triangles else []
         self.convert.standing = lambda place: (place,)
@@ -838,9 +845,10 @@ class DrawnTests(unittest.TestCase):
         self.convert.bpy.context = types.SimpleNamespace(
             evaluated_depsgraph_get=lambda: types.SimpleNamespace(object_instances=listed))
         self.convert.bpy.data = types.SimpleNamespace(
-            objects=[*dict.fromkeys(thing.original for thing, *_ in instances), *unlisted], materials=materials,
+            objects=[*dict.fromkeys(thing.original for row in instances for thing in (row[0], *row[2:3])), *unlisted],
+            materials=materials,
             meshes=types.SimpleNamespace(new_from_object=lambda obj: f"mesh of {obj.name}"))
-        return self.convert.Drawn()
+        return self.convert.Drawn(engine)
 
     def tree(self, drawn):
         """(name, what it hangs from) in the order of the .glb."""
@@ -1003,6 +1011,40 @@ class DrawnTests(unittest.TestCase):
         self.assertEqual(self.tree(drawn), [("chair", None), ("seat", "chair"), ("tag", None)])
         self.assertEqual((drawn.box[1][0], set(drawn.boxes), drawn.missing), (2.5, {"tag", "chair"}, False))
         self.assertIsNone(self.drawn((card, 0)).box)
+
+    def test_what_a_render_shows_only_a_shadow_of_is_out_with_what_it_places(self):
+        # Cycles asks a thing and what places it whether it is a Shadow Catcher, and only the latter for Indirect Only.
+        for setting, part_is_out in (("is_shadow_catcher", True), ("indirect_only", False)):
+            with self.subTest(setting):
+                ground, tag, copy, chair = FileObject("ground"), FileObject("tag"), placed_collection("copy"), placed_collection("chair")
+                tag.above, mat = ground, FileObject("mat")
+                for thing in (ground, copy, mat):
+                    setattr(thing, setting, True)
+                rows = ((ground, 50), (tag, 1), (copy, 0), (FileObject("bulb"), 60, copy, (0,)), (chair, 0),
+                        (mat, 3, chair, (0,)), (FileObject("seat"), 2, chair, (1,)))
+                parts = [("seat", "chair")] if part_is_out else [("mat", "chair"), ("seat", "chair")]
+                drawn = self.drawn(*rows)
+                self.assertEqual(self.tree(drawn), [("chair", None), *parts, ("tag", None)])
+                self.assertEqual((drawn.box[1][0], set(drawn.boxes), drawn.missing),
+                                 (2.5 if part_is_out else 3.5, {"tag", "chair"}, False))
+                other = self.drawn(*rows, engine="BLENDER_EEVEE")  # its own render shows them
+                self.assertEqual((self.tree(other), other.box, other.missing), (self.tree(drawn), drawn.box, True))
+
+    def test_only_a_shape_that_another_engine_shows_is_noted(self):
+        lamp, rig, card, hole = FileObject("lamp", type="LIGHT"), FileObject("rig", type="EMPTY"), FileObject("card"), FileObject("hole")
+        for thing in (lamp, rig, card, hole):
+            thing.indirect_only = True
+        card.visible_camera, hole.is_holdout = False, True  # hidden from any engine's camera; of a holdout Cycles shows the hole
+        drawn = self.drawn((lamp, 0), (rig, 0), (card, 9), (hole, 1), engine="BLENDER_EEVEE")
+        self.assertEqual((self.tree(drawn), drawn.missing), ([("hole", None)], False))
+
+    def test_a_thing_that_only_its_copies_tell_of_is_not_named_when_a_render_shows_only_its_shadow(self):
+        for setting in ("is_shadow_catcher", "indirect_only"):
+            with self.subTest(setting):
+                row = FileObject("row", type="EMPTY")
+                setattr(row, setting, True)
+                drawn = self.drawn((FileObject("knob"), 50, row, (0,)), (FileObject("tag", row), 1))
+                self.assertEqual((self.tree(drawn), set(drawn.boxes)), ([("tag", None)], {"tag"}))
 
     def test_copies_that_no_camera_sees_cost_no_other_copy(self):
         # Blender can list more of them than the first cut waits for. They are not in the .glb, so nothing has to go.
@@ -1239,6 +1281,12 @@ def opened(mode="OBJECT", **things):
     return modes, convert.load("blend", "a file")[3]
 
 
+def layer(name, *children, exclude=False, indirect_only=False):
+    """What a view layer keeps of a collection and of those in it."""
+    return types.SimpleNamespace(collection=types.SimpleNamespace(name_full=name), children=children, exclude=exclude,
+                                 indirect_only=indirect_only)
+
+
 class RenderSettingsTests(unittest.TestCase):
     """convert.py measures what the pictures show: of each setting a file keeps twice, the one for rendering."""
 
@@ -1252,6 +1300,14 @@ class RenderSettingsTests(unittest.TestCase):
         before = [dict(vars(part)) for part in parts]
         convert.show_only_what_renders()
         return {name for part, was in zip(parts, before) for name in was if vars(part)[name] != was[name]}
+
+    def test_the_new_view_layer_takes_over_what_the_files_own_leaves_out_or_hides(self):
+        own = layer("all", layer("spare", exclude=True), layer("lights", layer("cards", indirect_only=True)), layer("gone"))
+        new = layer("all", layer("lights", layer("cards")), layer("spare"))
+        load_convert().copy_layer_settings(own, new)
+        lights, spare = new.children
+        self.assertEqual([(each.exclude, each.indirect_only) for each in (lights, *lights.children, spare)],
+                         [(False, False), (False, True), (True, False)])
 
     def assert_noted_when_keyed(self, changed):
         """Blender works out a key frame again after the helper has set the setting: sizes and pictures may still differ."""
