@@ -21122,12 +21122,13 @@ assert.strictEqual(hasSubmittedQuoteBasis(), false);
         post_poll_prefix = resumed_generation_body.split("const polled = await pollJob(resumedJob.id);", 1)[1].split("if (isInterruptedJobPoll(polled))", 1)[0]
         self.assertNotIn("hideExcelGeneratingModal();", post_poll_prefix)
         finalizing_index = resumed_generation_body.index("showExcelGeneratingModal(generationFinalizingModalOptions(viewPdf));")
-        save_index = resumed_generation_body.index("await saveQuoteSessionDraftState({ quoteGenerated: true });")
-        terminal_clear_index = resumed_generation_body.index("clearActiveJob();", save_index)
+        terminal_clear_index = resumed_generation_body.index("clearActiveJob();", finalizing_index)
+        save_index = resumed_generation_body.index("else saveFinishedRun();")
         ready_index = resumed_generation_body.index("showGeneratedExportReadyModal(viewPdf)")
-        self.assertLess(finalizing_index, save_index)
-        self.assertLess(save_index, terminal_clear_index)
-        self.assertLess(terminal_clear_index, ready_index)
+        # The run is over before its last save, which staff do not wait for (#429).
+        self.assertLess(finalizing_index, terminal_clear_index)
+        self.assertLess(terminal_clear_index, save_index)
+        self.assertLess(save_index, ready_index)
         self.assertIn("showGeneratedExportReadyModal(viewPdf)", resumed_generation_body)
         self.assertIn("data.committed_files || []", resumed_generation_body)
         self.assertIn("data.files || []", resumed_generation_body)
@@ -21222,6 +21223,7 @@ const renderMessages = (items, tone, options) => messages.push({ items, tone, so
 const state = { downloadFileRevision: 1, outputRevision: 1 };
 eval(extractFunction("revisionNumber"));
 eval(extractFunction("downloadFileIsFresh"));
+eval(extractFunction("signInIsBeingRecovered"));
 eval(extractFunction("sessionAllowsDownload"));
 eval(extractFunction("filenameFromContentDisposition"));
 eval(extractFunction("downloadBlobFile"));
@@ -25366,7 +25368,7 @@ function quoteBasisPersistenceProjection() {
   return { quote_basis: state.quoteBasis, quote_basis_sections: state.quoteBasisSections };
 }
 function saveWorkspaceViewState() {}
-const BASIS_CHAT_FROZEN_RECORDS = new WeakMap(); const quoteSaveConflict = { noteSize() {} };
+const BASIS_CHAT_FROZEN_RECORDS = new WeakMap(); const quoteSaveConflict = { noteSize() {} }; const WAITING_STAGES = ["analyzing", "generating"];
 
 eval([
   "safeQuoteSessionId",
@@ -26757,6 +26759,7 @@ function queueQuoteSessionDraftStateSave(){}
 const refusedQuoteSave = { say() {} };
 function testCommitOutputEditor(editor){editor.setAttribute=()=>{};editor.setCustomValidity=()=>{};editor.closest=()=>null;activeOutputEditor={editor,row:state.outputRows[Number(editor.dataset.outputRow)],revision:state.outputRevision,denomination:"reference",staged:false};return commitOutputEditor(editor);}
 const fs = require("fs");
+function normalizeOutputRow(row) { return row; }
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
@@ -29220,7 +29223,7 @@ if (scenario.path === "duplicate") constantNames.push("CURRENCY_KEPT_SOURCE", "Q
   "QUOTE_COMMERCIAL_SNAPSHOT_ORIGINS", "QUOTE_COMMERCIAL_PRESENCE_VALUES",
   "QUOTE_COMMERCIAL_SNAPSHOT_PRESENCE_KEYS", "PRICING_REFERENCE_DIGEST_RE", "PRICING_REFERENCE_SETTINGS_MODE_MANAGE",
   "DEFAULT_CURRENCY_LABEL", "CUSTOMER_STEP_CHECKPOINT_ADDED_FIELDS", "DUPLICATE_HAS_NO_FILES_MESSAGE");
-if (scenario.originalBoundary || scenario.path === "duplicate") constantNames.push("QUOTE_SESSION_STORAGE_KEY", "QUOTE_SESSION_STATE_VERSION",
+if (scenario.originalBoundary || scenario.path === "duplicate") constantNames.push("WAITING_STAGES", "QUOTE_SESSION_STORAGE_KEY", "QUOTE_SESSION_STATE_VERSION",
   "MAX_REFERENCE_IMAGES");
 constantNames.push("PRICING_AUTHORITY_VARIANTS");
 if (source.includes("const ANALYSIS_INPUTS_CHANGED_MESSAGE = ")) constantNames.push("ANALYSIS_INPUTS_CHANGED_MESSAGE");
@@ -29527,7 +29530,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "draftApartFromPricingReview", "onlyPricingReviewChangedDraft", "acknowledgePricingReviewInDraft",
   "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "quoteSessionDraftStateCanSave",
   "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "quoteHasRows", "takeChangedPricingReference", "openBoxHoldsSave", "saveQuoteSessionDraftState", "ensureQuoteSession",
-  "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startJobOnce", "showQuoteBeforeAnalysis", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
+  "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startJobOnce", "showQuoteBeforeAnalysis", "handleDraftBasis", "handleGenerate", "lineItemsSayTheSame", "recoveryDraftValueFingerprint", "saveFinishedRun", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow", "copiedQuoteBasis", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "forgetConfirmedCopiedMatches",
   "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "customerStepTextsAsSaved", "priceDuplicatedOutput",
   "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "withTypedPricesInOtherCurrency", "typedPriceInOtherCurrency", "typedPriceCurrency", "copiedOutputRow", "copiedRowHasCataloguePrice", "includedBasisLines", "dropRefusedCopy",
@@ -29540,7 +29543,7 @@ const pricingReferenceShouldWarnBeforeUnload = () => false;
 // here the files and details stay the same.
 const analysisInputSignature = () => "synthetic-analysis-inputs";
 if (scenario.kind === "dashboard-failure") required.push("returnToDashboard", "saveQuoteBeforeLeaving", "restoredQuoteSessionHasChanged", "handleTopbarBrandClick", "setDashboardLoadingState", "showDashboard", "loadQuoteDashboard", "appIsBusy");
-if (scenario.kind === "excel") { constantNames.push(); required.push("downloadCurrentExcelFile", "sessionAllowsDownload", "downloadFileIsFresh", "pdfFileIsFresh", "quoteSessionHasFreshOutputExports", "markOutputRowsDirty", "revisionNumber", "setDownloadFiles", "pollJob", "isInterruptedJobPoll", "handleInterruptedJobPoll", "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage", "handleGeneratedExportReadyAction", "downloadSavedFile", "fetchFile", "downloadBlobFile", "filenameFromContentDisposition"); }
+if (scenario.kind === "excel") { constantNames.push(); required.push("signInIsBeingRecovered", "downloadCurrentExcelFile", "sessionAllowsDownload", "downloadFileIsFresh", "pdfFileIsFresh", "quoteSessionHasFreshOutputExports", "markOutputRowsDirty", "revisionNumber", "setDownloadFiles", "pollJob", "isInterruptedJobPoll", "handleInterruptedJobPoll", "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage", "handleGeneratedExportReadyAction", "downloadSavedFile", "fetchFile", "downloadBlobFile", "filenameFromContentDisposition"); }
 if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "saveQuoteBeforeLeaving", "restoredQuoteSessionHasChanged");
 // Optional only so the SAME regression executes against the unchanged baseline.
 for (const name of ["quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
@@ -33744,6 +33747,7 @@ function queueQuoteSessionDraftStateSave(){}
 const refusedQuoteSave = { say() {} };
 function testCommitOutputEditor(editor){editor.setAttribute=()=>{};editor.setCustomValidity=()=>{};editor.closest=()=>null;activeOutputEditor={editor,row:state.outputRows[Number(editor.dataset.outputRow)],revision:state.outputRevision,denomination:"reference",staged:false};return commitOutputEditor(editor);}
 const fs = require("fs");
+function normalizeOutputRow(row) { return row; }
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 

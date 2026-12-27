@@ -64,6 +64,7 @@ function outputCatalogueBaseline(){return null;}
 function currentPricingReference(){return {items:[]};}
 function selectedPricingReferenceCurrency(){return 'SGD';}
 function pricingReferenceCatalogItem(){return null;}
+function normalizeOutputRow(row){return row;}
 const PRICING_AUTHORITY_TRUSTED_VARIANTS=new Set(['manual','catalog','included']);
 const DEFAULT_CURRENCY_LABEL='SGD';
 function normalizeCurrencyLabel(v){return String(v).toUpperCase();}
@@ -320,7 +321,7 @@ if (input.mode==='reopen') {
     quoteSessionDraftSaveTimer:null,quoteSessionDraftSavePromise:null,browserRecoveryEpoch:0,quoteSaveConflict,Promise,JSON,
     appIsBusy:()=>false,sayOpenPriceBox:noop,blockedStepMessage:{refresh:noop},refusedQuoteSave,quoteSavePace:new QuoteSavePace(),
     buildPricingAuthority,normalizeOutputPricingAuthority,collectQuoteExchangeRate:()=>1,collectQuoteCurrency:()=>'SGD',quoteCommercialStateIsOwned,
-    outputCatalogueBaseline,currentPricingReference,selectedPricingReferenceCurrency,pricingReferenceCatalogItem,PRICING_AUTHORITY_TRUSTED_VARIANTS,
+    outputCatalogueBaseline,currentPricingReference,selectedPricingReferenceCurrency,pricingReferenceCatalogItem,normalizeOutputRow,PRICING_AUTHORITY_TRUSTED_VARIANTS,
     DEFAULT_CURRENCY_LABEL,normalizeCurrencyLabel,canonicalPricingAuthorityText,outputRowsValid,
     outputRowsToLineItems:()=>c.state.outputRows.map(row=>({...row})),
     updateDownloadButton:noop,renderOutputValidationMessages:noop,renderMatchSummary:noop,syncControlStates:noop,saveSessionState:noop,

@@ -852,8 +852,8 @@ async function verifyGenerationLoadingModalSurvivesRefresh(page) {
   // Let the unchanged local-runner write window drain after the preceding CRUD controls.
   await page.waitForTimeout(60000);
   const cases = [
-    { type: "generate", viewPdf: false, title: "Regenerating Excel", finalizingTitle: "Finalizing Excel", readyTitle: "Excel ready", action: "excel", button: "#sideDownloadButton" },
-    { type: "generate_pdf", viewPdf: true, title: "Generating PDF", finalizingTitle: "Finalizing PDF", readyTitle: "PDF ready", action: "pdf", button: "#sideViewPdfButton" },
+    { type: "generate", viewPdf: false, title: "Regenerating Excel", readyTitle: "Excel ready", action: "excel", button: "#sideDownloadButton" },
+    { type: "generate_pdf", viewPdf: true, title: "Generating PDF", readyTitle: "PDF ready", action: "pdf", button: "#sideViewPdfButton" },
   ];
 
   for (const testCase of cases) {
@@ -1042,20 +1042,14 @@ async function verifyGenerationLoadingModalSurvivesRefresh(page) {
           throw new Error("Recovered " + testCase.type + " did not reach its final quote-session save.");
         }),
       ]);
+      // The file is there, so the run is over and staff have it while the last save is still on its way (#429).
       await page.waitForFunction((expectedTitle) => {
         const modal = document.querySelector("#excelGeneratingModal");
         return modal
           && !modal.hidden
-          && modal.classList.contains("is-open")
-          && !modal.classList.contains("is-ready")
+          && modal.classList.contains("is-ready")
           && document.querySelector("#excelGeneratingTitle")?.textContent?.trim() === expectedTitle;
-      }, testCase.finalizingTitle, { timeout: 15000 });
-      const activeDuringFinalization = await page.evaluate(() => JSON.parse(
-        window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}"
-      ).activeJob || null);
-      if (activeDuringFinalization?.type !== testCase.type) {
-        throw new Error("Recovered " + testCase.type + " cleared its active job before finalization completed.");
-      }
+      }, testCase.readyTitle, { timeout: 15000 });
       const finalSaveResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/quote-sessions" && response.request().method() === "POST", { timeout: 15000 });
       releaseFinalSave();
       const response = await finalSaveResponse;

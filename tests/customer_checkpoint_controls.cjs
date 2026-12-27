@@ -218,6 +218,7 @@ const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "ste
   "checkpointGatedSidePanel", "advanceCustomerStep", "sidePanelBlockReason", "setSidePanel",
   "activeSidePanelIndex", "nextStepBlockReason", "updateSidePanelNav", "appIsBusy", "appBusyTitle", "quoteOutputProgressForNavigation",
   "commitActiveOutputEditor", "readPricingReferencesBeforeChoice", "goToNextSidePanel", "goToPreviousSidePanel", "furthestQuoteSessionSidePanel", "restoredQuoteSessionSidePanel"];
+const WAITING_STAGES = ["analyzing", "generating"];
 let recoveryAcknowledgedDraft = {sessionId: "", version: "", fingerprint: ""};
 eval(functions.map(extract).join("\n"));
 function fresh() {

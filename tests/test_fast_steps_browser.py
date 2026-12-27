@@ -1,0 +1,20 @@
+"""Excel, PDF and pictures without needless waits, in the browser (#429).
+
+What a press asks the server for, in which order and how often a title is worked out; never seconds, so a slow
+computer gives the same answer.
+Synthetic data, no paid AI. For one part alone run `node scripts/playwright-fast-steps.mjs <part>`.
+"""
+import unittest
+
+from tests.browser_parts_support import BrowserParts, part
+
+
+class FastStepsBrowserTest(BrowserParts, unittest.TestCase):
+    script = "playwright-fast-steps.mjs"
+
+    test_an_excel_of_a_saved_quote_starts_at_once_and_its_last_save_runs_behind_it = part("excel")
+    test_a_step_alone_is_saved_and_a_refresh_during_an_excel_keeps_unsaved_work = part("kept")
+
+
+if __name__ == "__main__":
+    unittest.main()

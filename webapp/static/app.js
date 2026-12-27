@@ -302,7 +302,7 @@ const state = {
   images: [],
   headerLogo: null,
   workflowStage: "needs_images",
-  stageBeforeAnalysis: "",
+  stageBeforeWaiting: "",
   activeAppView: "dashboard",
   restorableOverlay: "",
   dashboardOperation: null,
@@ -1651,16 +1651,20 @@ function updateGeneratorCopy() {
     : generator.dropMeta;
 }
 
+// The page only waits in these: for an analysis, or for an Excel or PDF.
+const WAITING_STAGES = ["analyzing", "generating"];
+
 function setWorkflowStage(stage) {
-  if (stage === "analyzing" && state.workflowStage !== "analyzing") state.stageBeforeAnalysis = state.workflowStage;
+  if (WAITING_STAGES.includes(stage) && !WAITING_STAGES.includes(state.workflowStage)) state.stageBeforeWaiting = state.workflowStage;
   state.workflowStage = stage;
   document.body.dataset.workflowStage = stage;
 }
 
-// The step the quote is at, as it is saved. "analyzing" is only this page waiting: the quote keeps the step from before until
-// a result is there, so an analysis that is refused, or never starts, leaves it as it was (#250).
+// The step the quote is at, as it is saved. While this page only waits, the quote keeps the step from before until a result
+// is there, so an analysis that is refused, or never starts, leaves it as it was (#250), and an Excel or PDF of a saved
+// quote starts without saving it again (#429).
 function quoteWorkflowStage() {
-  return state.workflowStage === "analyzing" ? state.stageBeforeAnalysis : state.workflowStage;
+  return WAITING_STAGES.includes(state.workflowStage) ? state.stageBeforeWaiting : state.workflowStage;
 }
 
 function parseTimestampMs(value) {
@@ -7588,6 +7592,8 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   setResultStatus(state.aiFailed ? "No usable AI draft" : state.downloadFile ? "Completed" : "No job yet", state.aiFailed ? "is-bad" : state.downloadFile ? "is-ok" : "");
   setWorkflowStage(rejectedRestoredActiveJob || options.suppressAutomaticOperations === true
     ? restoredIdleStage(restoredState) : restoredWorkflowStage(restoredState));
+  // An earlier release saved "generating" as the quote's step, and did not say which one was before it.
+  if (state.workflowStage === "generating") state.stageBeforeWaiting = "generating";
   forgetQuoteErrors();
   if (state.aiFailed) {
     showAiFailureBanner();
@@ -13366,7 +13372,8 @@ async function downloadCurrentExcelFile(file = state.downloadFile) {
 // the press is answered: the file saved, or why not said.
 async function downloadSavedFile(url, fallbackName) {
   renderMessages([], "", { source: "download" });
-  if (!await sessionAllowsDownload()) return false;
+  if (await signInIsBeingRecovered()) return false;
+  // An ended sign-in is found by the file's own answer (fetchFile).
   const { ok, data, blob, filename, authenticationRecovery } = await fetchFile(url, fallbackName);
   if (authenticationRecovery || data?.page_unloading) return false;
   if (!ok) {
@@ -13427,8 +13434,8 @@ async function handleViewPdf(event) {
     if (generated) pdfReady = showGeneratedExportReadyModal(true);
   } finally {
     if (!pdfReady) hideExcelGeneratingModal();
-    // A refused save or a stopped run is said once "Generating PDF" closes (#209).
-    if (!pdfReady) quoteSaveConflict.reportAfterRun();
+    // A refused save or a stopped run is said once "Generating PDF" closes, or "PDF ready" after it (#209).
+    quoteSaveConflict.reportAfterRun();
   }
 }
 
@@ -14424,7 +14431,9 @@ function quoteLineItems() {
 
 // Staff changed a row of Output, or deleted it (no row given). Rows of an older Output stay out of the quote's lines:
 // the next Confirm puts what staff did there on the line it was done for (HeldOutput).
-function changeOutputRow(index, row = null) {
+function changeOutputRow(index, changed = null) {
+  // As Output shows it, so the quote's lines are saved with it as they are, and not once more when its Excel starts (#429).
+  const row = changed && preserveOutputRowIdentity(changed, normalizeOutputRow(changed));
   const older = outputIsOlder();
   if (older) HeldOutput.holdOlder();
   const [before] = state.outputRows.splice(index, 1, ...(row ? [row] : []));
@@ -19679,13 +19688,17 @@ async function recoverFromAuthenticationResponse(response, data) {
   return recoverRequiredAuthentication(401, body);
 }
 
+// True when the page is on its way to a new sign-in already, which this goes on with: nothing is asked for meanwhile.
+async function signInIsBeingRecovered() {
+  if (!state.authenticationRecoveryRequested) return false;
+  await recoverRequiredAuthentication(401, { status: "auth_required" });
+  return true;
+}
+
 // Plain-navigation downloads never reach JavaScript, so a 401 would surface as
 // a failed download. Check the session first; only a 401 stops the download.
 async function sessionAllowsDownload() {
-  if (state.authenticationRecoveryRequested) {
-    await recoverRequiredAuthentication(401, { status: "auth_required" });
-    return false;
-  }
+  if (await signInIsBeingRecovered()) return false;
   if (!state.authRequired) return true;
   const { status } = await getJson("/api/session", { logFetchFailure: false });
   return status !== 401;
@@ -24452,6 +24465,22 @@ function adoptGenerationOutputRows(data = {}, inputRows = state.lineItems, optio
   return data;
 }
 
+// The last save of an Excel or PDF run. The server has the file already, so staff get it without waiting for this save (#429).
+// A failed one says so by itself, once the file's own box is closed (RefusedQuoteSave, QuoteSaveConflict).
+function saveFinishedRun() {
+  saveQuoteSessionDraftState({ quoteGenerated: true }).catch(() => {});
+}
+
+// Whether two lists of line items say the same, by the server's rule (server.py `quote_row_as_staff_left_it`): a quote opened
+// again writes a field that holds nothing, which the page that saved it left out, and that is no change to save (#429).
+function lineItemsSayTheSame(rows, others) {
+  const said = (list) => recoveryDraftValueFingerprint(list.map(({ output_unit_locked: _locked, ...row }) => Object.fromEntries(
+    Object.entries(row).filter(([, value]) => value !== undefined && !["\"\"", "null", "[]", "{}"].includes(JSON.stringify(value))),
+  )));
+  return said(rows) === said(others);
+}
+
+// True when a run made a file that is ready to give.
 async function handleGenerate(options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   if (state.isGenerating || state.quoteViewOnly) return;
@@ -24472,7 +24501,10 @@ async function handleGenerate(options = {}) {
       syncControlStates();
       return;
     }
-    if (state.basisConfirmed) state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+    if (state.basisConfirmed) {
+      const lines = retainExcludedBasisPricingRows(outputRowsToLineItems());
+      if (!lineItemsSayTheSame(lines, state.lineItems)) state.lineItems = lines;
+    }
   }
   if (!state.basisConfirmed) {
     if (hasSubmittedQuoteBasis()) {
@@ -24627,11 +24659,8 @@ async function handleGenerate(options = {}) {
       renderMessages([]);
     }
   }
-  if (postCommitProjectionWarning) {
-    saveSessionState();
-  } else {
-    await saveQuoteSessionDraftState({ quoteGenerated: true });
-  }
+  if (postCommitProjectionWarning) saveSessionState();
+  else saveFinishedRun();
   syncControlStates();
   return postCommitProjectionWarning
     ? false
@@ -24926,16 +24955,12 @@ async function resumeSavedJob() {
     }
     renderPricingMatches(state.outputRows);
     renderMatchSummary({ pricing_matches: state.outputRows });
-    if (postCommitProjectionWarning) {
-      saveSessionState();
-    } else {
-      await saveQuoteSessionDraftState({ quoteGenerated: true });
-    }
     state.isGenerating = false;
     clearActiveJob();
+    if (postCommitProjectionWarning) saveSessionState();
+    else saveFinishedRun();
     syncControlStates();
-    if (!needsPricingReview && !postCommitProjectionWarning && showGeneratedExportReadyModal(viewPdf)) return;
-    hideExcelGeneratingModal();
+    if (needsPricingReview || postCommitProjectionWarning || !showGeneratedExportReadyModal(viewPdf)) hideExcelGeneratingModal();
     return;
   }
 
@@ -25839,7 +25864,8 @@ const waitingQuoteNotice = {
 
 // notice: isTrue, waits, anyView and shown, as waitingQuoteNotice keeps them.
 function showQuoteNotSavedModal(message, title = "Quote not saved", notice) {
-  if (otherBoxIsOpen() || notice?.waits?.()) {
+  // "PDF ready" holds the button that opens the file, so it is not covered either.
+  if (otherBoxIsOpen() || state.restorableOverlay === "pdf_ready" || notice?.waits?.()) {
     waitingQuoteNotice.hold(message, title, notice);
     return;
   }
@@ -26688,8 +26714,8 @@ function wireEvents() {
       if (generated) await downloadCurrentExcelFile();
     } finally {
       hideExcelGeneratingModal();
-      // A refused save or a stopped run is said once "Generating Excel" closes (#209).
-      if (!generated) quoteSaveConflict.reportAfterRun();
+      // A refused save, also the one after the file, or a stopped run is said once "Generating Excel" closes (#209).
+      quoteSaveConflict.reportAfterRun();
     }
   });
   elements.sideViewPdfButton.addEventListener("click", handleViewPdf);
