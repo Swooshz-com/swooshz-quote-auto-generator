@@ -13,6 +13,7 @@ class FastStepsBrowserTest(BrowserParts, unittest.TestCase):
     script = "playwright-fast-steps.mjs"
 
     test_an_excel_of_a_saved_quote_starts_at_once_and_its_last_save_runs_behind_it = part("excel")
+    test_pictures_the_server_holds_go_by_name_and_once_more_with_their_contents_when_one_is_lost = part("pictures")
     test_a_step_alone_is_saved_and_a_refresh_during_an_excel_keeps_unsaved_work = part("kept")
     test_a_job_is_asked_for_often_at_first_and_less_often_later = part("asking")
 

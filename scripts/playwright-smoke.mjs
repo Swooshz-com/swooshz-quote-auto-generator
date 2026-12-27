@@ -2112,7 +2112,8 @@ async function verifyRun030DraftBoundary(page, dataRoot = quoteDataRoot, evidenc
       submittedMediaMatches.push(Array.isArray(images) && images.length === 1
         && images[0].name === "synthetic-g3-booth-render.png"
         && images[0].type === "image/png" && images[0].size === G3_SYNTHETIC_PNG_SIZE
-        && images[0].data_url === G3_SYNTHETIC_PNG_DATA_URL);
+        // Saved with the quote just before, so it goes by its key and the server takes its own copy (#429).
+        && images[0].data_url === "" && Boolean(images[0].session_file_key));
       acceptedJobs.push(await response.json());
     } catch { /* retain no response body */ }
   };
@@ -2207,7 +2208,7 @@ async function verifyRun030DraftBoundary(page, dataRoot = quoteDataRoot, evidenc
   const accepted = acceptedJobs.find((job) => job?.job_id && job?.generation_run_id);
   if (!accepted) throw new Error(`Analyse did not return durable job/run linkage: ${JSON.stringify(acceptedJobs)}.`);
   if (submittedMediaMatches.length !== 1 || !submittedMediaMatches[0]) {
-    throw new Error("Synthetic Analyse did not submit the seeded PNG unchanged.");
+    throw new Error("Synthetic Analyse did not submit the seeded PNG by its saved key.");
   }
   if (
     browserResult.selected.id !== id

@@ -6012,13 +6012,28 @@ class DraftFileContents {
   serverHolds(sessionId, files) {
     const server = this.server;
     if (!server.files || !server.sessionId || server.sessionId !== safeQuoteSessionId(sessionId || "") || server.files.length !== files.length) return false;
-    const fingerprint = (file) => normalizedContentFingerprint(file.content_fingerprint);
-    return files.every((file, index) => {
-      const held = server.files[index];
-      return this.keyOf(file) === this.keyOf(held) && String(file.type || "") === String(held.type || "")
-        && (Number(file.size) || 0) === (Number(held.size) || 0)
-        && (!fingerprint(file) || !fingerprint(held) || fingerprint(file) === fingerprint(held));
+    return files.every((file, index) => this.isSameFile(file, server.files[index]));
+  }
+
+  isSameFile(file, held) {
+    const fingerprint = (one) => normalizedContentFingerprint(one.content_fingerprint);
+    return this.keyOf(file) === this.keyOf(held) && String(file.type || "") === String(held.type || "")
+      && (Number(file.size) || 0) === (Number(held.size) || 0)
+      && (!fingerprint(file) || !fingerprint(held) || fingerprint(file) === fingerprint(held));
+  }
+
+  // These pictures as a job of the open quote sends them: one the server holds goes by its key, without its contents (#429).
+  // The same list when there is none to name.
+  byKey(images) {
+    const { sessionId, files } = this.server;
+    if (!images?.some(referenceFileHasPayload) || !files || !sessionId || sessionId !== safeQuoteSessionId(state.quoteSessionId || "")) return images;
+    const held = new Map(files.map((file) => [this.keyOf(file), file]));
+    const sent = images.map((image, index) => {
+      const named = sessionImageMetadata(image, index);
+      const record = referenceFileHasPayload(image) && held.get(this.keyOf(named));
+      return record && this.isSameFile(named, record) ? { ...image, session_file_key: named.session_file_key, data_url: "" } : image;
     });
+    return sent.every((image, index) => image === images[index]) ? images : sent;
   }
 
   // The server said it holds exactly the list a save of these files would send, so a save need not send it.
@@ -23328,11 +23343,16 @@ async function startJob(type, payload, options = {}) {
   }
   // An Excel run saves the quote too. How it ends is read later, or never when the page is left meanwhile.
   const sending = ["generate", "generate_pdf"].includes(type) ? ownQuoteSaves.send("", { change: false }) : null;
-  const started = await postJson("/api/jobs", {
+  const send = (sent) => postJson("/api/jobs", {
     type,
-    payload,
+    payload: sent,
     ...(options.jobId ? { job_id: options.jobId } : {}),
   }, sending ? { headers: sending.headers } : {});
+  // The server takes no picture of a Re by its key (server.py `payload_with_saved_pictures`), so those go as they are.
+  const images = type === "basis_chat" ? payload.images : draftFileContents.byKey(payload.images);
+  let started = await send(images === payload.images ? payload : { ...payload, images });
+  // The server lost one after all: it started nothing, and is asked once more with the contents.
+  if (images !== payload.images && started.data?.reason_code === "stored_files_missing") started = await send(payload);
   if (sending) ownQuoteSaves.answered(sending, started);
   return started;
 }

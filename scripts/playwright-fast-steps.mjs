@@ -11,6 +11,15 @@ import { assert } from "./lib/synthetic-quote-run.mjs";
 const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
 const FLOOR = "sqm synthetic vinyl floor finish";
 const CARPET = "sqm synthetic carpet tile";
+// Takes one reference file out of a saved quote, as storage that lost it.
+const loseFile = `import json, sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as database:
+    files = json.loads(database.execute("select draft_files_json from sqag_quote_sessions where session_id = ?", (sys.argv[2],)).fetchone()[0])
+    kept = [file for file in files if file["name"] != sys.argv[3]]
+    assert len(kept) == len(files) - 1, [file["name"] for file in files]
+    database.execute("update sqag_quote_sessions set draft_files_json = ? where session_id = ?", (json.dumps(kept), sys.argv[2]))
+database.close()`;
+
 // What a page asked of the server, in order: [what, the request]. "answer" stands for a save that was answered.
 class Requests {
   static NAMES = [[/^POST .*\/api\/jobs$/, "start"], [/^GET .*\/api\/jobs\/[^/]+$/, "job"], [/^POST .*\/api\/quote-sessions$/, "save"],
@@ -119,6 +128,46 @@ async function excel(checks) {
   }
 }
 
+// Four pictures of a quote that is saved: the analysis and the Excel send their names. When the server lost one, their
+// contents go once.
+async function pictures(checks) {
+  const { flow, run } = checks;
+  const { page } = checks;
+  const references = await Promise.all([1, 2, 3].map(async (index) => ({ name: `synthetic-${index}.png`, mimeType: "image/png", buffer: await run.png(page, 800, 600 + index) })));
+  const analysis = await requestsOf(checks, () => run.buildToBasis(page, { references }));
+  const imagesOf = (request) => request.postDataJSON().payload.images.map((image) => [image.name, Boolean(image.data_url), Boolean(image.session_file_key)]);
+  const named = (withContents) => ["fast-steps-render.png", "synthetic-1.png", "synthetic-2.png", "synthetic-3.png"].map((name) => [name, withContents, true]);
+  const starts = analysis.of("start");
+  checks.expect(starts.map(imagesOf), [named(false)], "an analysis sends the pictures the server holds");
+  await run.tickOpenLines(page);
+  await flow.confirmPricing();
+  const first = await requestsOf(checks, () => pressExcel(page));
+  checks.expect(first.of("start").map(imagesOf), [named(false)], "an Excel sends the pictures the server holds");
+  const size = first.of("start")[0].postDataBuffer().length;
+  if (size >= 1_000_000) checks.faults.push(`an Excel with four pictures starts with ${size} bytes`);
+
+  const id = await flow.quoteId();
+  const [database] = (await fs.readdir(run.dirs.temp)).filter((name) => name.endsWith(".sqlite3"));
+  await flow.typePrice(CARPET, "12");
+  const { status, stderr } = spawnSync(python, ["-c", loseFile, path.join(run.dirs.temp, database), id, "synthetic-2.png"], { windowsHide: true, encoding: "utf8" });
+  assert(status === 0, "the picture was not taken out", stderr);
+  const lost = await requestsOf(checks, () => pressExcel(page));
+  checks.expect(lost.of("start").map(imagesOf), [named(false), named(true)], "a picture the server lost is not sent once with its contents");
+  checks.expect(new Set(lost.of("start").map((request) => request.postDataJSON().job_id)).size, 1, "the second start is another job");
+
+  // A server that goes on saying so is asked no third time, and staff read why.
+  await flow.typePrice(CARPET, "13");
+  const missing = (route) => (route.request().method() === "POST"
+    ? route.fulfill({ status: 400, json: { status: "blocked", reason_code: "stored_files_missing", error_code: "DESIGN_REQUIRED", errors: ["Synthetic: upload the pictures again."] } }) : route.fallback());
+  await page.route("**/api/jobs", missing);
+  const refused = await requestsOf(checks, async () => {
+    await page.locator("#sideDownloadButton").click();
+    await checks.saidSomething(/DESIGN_REQUIRED/, "a refused Excel does not say why");
+  });
+  await page.unroute("**/api/jobs", missing);
+  checks.expect(refused.of("start").map(imagesOf), [named(false), named(true)], "contents were sent more than once");
+}
+
 // What must stay: a change of step alone is saved, and a page refreshed while its Excel is made finds its unsaved work.
 async function kept(checks) {
   const { flow } = checks;
@@ -162,4 +211,4 @@ async function asking(checks) {
   checks.expect(waits, [...Array(60).fill(250), ...Array(10).fill(900)], "the page asks for a job at other times");
 }
 
-await new FinishedQuoteChecks("fast-steps").runPart({ excel, kept, asking });
+await new FinishedQuoteChecks("fast-steps").runPart({ excel, pictures, kept, asking });
