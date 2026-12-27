@@ -263,11 +263,13 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     const ambiguous = await page.evaluate((itemId) => {
       const reference = currentPricingReference();
       const key = Array.isArray(reference.authority_items) ? "authority_items" : "items";
-      const saved = reference[key];
-      reference[key] = [...saved, { ...saved.find((item) => item.id === itemId), id: itemId + "-duplicate" }];
+      const saved = state.pricingReferences;
+      // Another list is another object, as when the page loads it.
+      state.pricingReferences = saved.map((item) => (item !== reference ? item
+        : { ...item, [key]: [...item[key], { ...item[key].find((row) => row.id === itemId), id: itemId + "-duplicate" }] }));
       const section = state.quoteBasisSections.find((entry) => entry.lines.some((line) => line.id === "q-blank-graphic"));
       const offered = basisCatalogueQuantityItem(section.lines.find((line) => line.id === "q-blank-graphic"));
-      reference[key] = saved;
+      state.pricingReferences = saved;
       return offered;
     }, graphic.id);
     assert(ambiguous === null, "ambiguous catalogue reference was offered a catalogue price", ambiguous);

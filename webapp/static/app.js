@@ -1154,55 +1154,129 @@ function exactPricingReferenceSectionTitle(value = "") {
       && String(item?.source || "") === selectedSource
     ))
     : null;
-  const items = Array.isArray(reference?.items) ? reference.items : [];
-  const lookup = new Map();
-  const sectionEvidence = new Map();
-  items.forEach((item) => {
-    const title = basisDisplayTitle(item?.reference_section || item?.source_section || item?.section || "");
-    if (!title) return;
-    referenceSectionTitleAliases(title).forEach((candidate) => {
-      const key = sectionTitleKey(candidate);
-      if (key && !lookup.has(key)) lookup.set(key, title);
+  return reference ? PricingReferenceMemory.of(reference).sectionTitle(text) : "";
+}
+
+// What is worked out from a pricing reference, once for as long as the page has it (#429). It belongs to the loaded
+// object, which is never changed: a newer list is a new object, starts with nothing here, and the old one's goes with it.
+class PricingReferenceMemory {
+  static #memories = new WeakMap();
+
+  static of(reference) {
+    const memories = PricingReferenceMemory.#memories;
+    if (!memories.has(reference)) memories.set(reference, new PricingReferenceMemory(reference));
+    return memories.get(reference);
+  }
+
+  #reference;
+  #keys = new Map();
+  #titles = new Map();
+  #sections = null;
+  #itemsById = null;
+  #itemsByWords = null;
+
+  constructor(reference) {
+    this.#reference = reference;
+  }
+
+  static #once(memory, key, make) {
+    if (!memory.has(key)) memory.set(key, make());
+    return memory.get(key);
+  }
+
+  static #grouped(items, keysOf) {
+    const groups = new Map();
+    items.filter((item) => item && typeof item === "object").forEach((item) => {
+      new Set(keysOf(item)).forEach((key) => {
+        if (key) PricingReferenceMemory.#once(groups, key, () => []).push(item);
+      });
     });
-    const evidenceValues = [
-      item?.reference_section,
-      item?.source_section,
-      item?.section,
-      item?.description,
-      ...(Array.isArray(item?.aliases) ? item.aliases : []),
-      ...(Array.isArray(item?.match_terms) ? item.match_terms : []),
-      ...(Array.isArray(item?.object_families) ? item.object_families : []),
-      ...(Array.isArray(item?.remarks) ? item.remarks : []),
-    ];
-    const evidenceTokens = sectionEvidence.get(title) || new Set();
-    evidenceValues.forEach((evidence) => {
-      sectionTitleKey(evidence).split(/\s+/).filter(Boolean).forEach((token) => evidenceTokens.add(token));
+    return groups;
+  }
+
+  get #catalogue() {
+    const { authority_items: authorityItems, items } = this.#reference;
+    return [authorityItems, items].find(Array.isArray) || [];
+  }
+
+  sectionKey(title) {
+    return PricingReferenceMemory.#once(this.#keys, title, () => sectionTitleKey(title));
+  }
+
+  // The reference's own title for these words, or "".
+  sectionTitle(text) {
+    return PricingReferenceMemory.#once(this.#titles, text, () => this.#findSectionTitle(text));
+  }
+
+  itemsWithId(id) {
+    this.#itemsById ??= PricingReferenceMemory.#grouped(this.#catalogue, (item) => [canonicalPricingAuthorityText(item.id || item.pricing_keyword || "")]);
+    return this.#itemsById.get(id) || [];
+  }
+
+  itemsWithWords(key) {
+    this.#itemsByWords ??= PricingReferenceMemory.#grouped(this.#catalogue, (item) => (
+      [item.description, item.catalog_description, item.pricing_reference_description].filter(Boolean).map(comparableCatalogueReferenceKey)
+    ));
+    return this.#itemsByWords.get(key) || [];
+  }
+
+  #readSections() {
+    const lookup = new Map();
+    const evidence = new Map();
+    const words = new Map();
+    const wordsOf = (value) => PricingReferenceMemory.#once(words, value, () => sectionTitleKey(value).split(/\s+/).filter(Boolean));
+    (Array.isArray(this.#reference.items) ? this.#reference.items : []).forEach((item) => {
+      const title = basisDisplayTitle(item?.reference_section || item?.source_section || item?.section || "");
+      if (!title) return;
+      if (!evidence.has(title)) {
+        evidence.set(title, new Set());
+        referenceSectionTitleAliases(title).forEach((candidate) => {
+          const key = sectionTitleKey(candidate);
+          if (key && !lookup.has(key)) lookup.set(key, title);
+        });
+      }
+      const tokens = evidence.get(title);
+      [
+        item?.reference_section,
+        item?.source_section,
+        item?.section,
+        item?.description,
+        ...(Array.isArray(item?.aliases) ? item.aliases : []),
+        ...(Array.isArray(item?.match_terms) ? item.match_terms : []),
+        ...(Array.isArray(item?.object_families) ? item.object_families : []),
+        ...(Array.isArray(item?.remarks) ? item.remarks : []),
+      ].forEach((value) => wordsOf(value).forEach((token) => tokens.add(token)));
     });
-    sectionEvidence.set(title, evidenceTokens);
-  });
-  const inputKeys = referenceSectionTitleAliases(text).map(sectionTitleKey).filter(Boolean);
-  const exact = inputKeys.map((key) => lookup.get(key)).find(Boolean);
-  if (exact) return exact;
-  const inputTokens = new Set(inputKeys.join(" ").split(/\s+/).filter(Boolean));
-  if (!inputTokens.size) return "";
-  let bestTitle = "";
-  let bestScore = 0;
-  let tied = false;
-  sectionEvidence.forEach((tokens, title) => {
-    let overlap = 0;
-    inputTokens.forEach((token) => {
-      if (tokens.has(token)) overlap += 1;
+    return { lookup, evidence };
+  }
+
+  #findSectionTitle(text) {
+    this.#sections ??= this.#readSections();
+    const { lookup, evidence } = this.#sections;
+    const inputKeys = referenceSectionTitleAliases(text).map((alias) => this.sectionKey(alias)).filter(Boolean);
+    const exact = inputKeys.map((key) => lookup.get(key)).find(Boolean);
+    if (exact) return exact;
+    const inputTokens = new Set(inputKeys.join(" ").split(/\s+/).filter(Boolean));
+    if (!inputTokens.size) return "";
+    let bestTitle = "";
+    let bestScore = 0;
+    let tied = false;
+    evidence.forEach((tokens, title) => {
+      let overlap = 0;
+      inputTokens.forEach((token) => {
+        if (tokens.has(token)) overlap += 1;
+      });
+      const score = overlap / inputTokens.size;
+      if (score >= 0.6 && score > bestScore) {
+        bestTitle = title;
+        bestScore = score;
+        tied = false;
+      } else if (score >= 0.6 && score === bestScore && title !== bestTitle) {
+        tied = true;
+      }
     });
-    const score = inputTokens.size ? overlap / inputTokens.size : 0;
-    if (score >= 0.6 && score > bestScore) {
-      bestTitle = title;
-      bestScore = score;
-      tied = false;
-    } else if (score >= 0.6 && score === bestScore && title !== bestTitle) {
-      tied = true;
-    }
-  });
-  return tied ? "" : bestTitle;
+    return tied ? "" : bestTitle;
+  }
 }
 
 function normalizeQuoteBasisTitle(value = "") {
@@ -3480,14 +3554,8 @@ function pricingAuthorityNumber(value) {
 
 function pricingReferenceCatalogItem(reference = currentPricingReference(), itemId = "") {
   const canonicalId = canonicalPricingAuthorityText(itemId);
-  const items = Array.isArray(reference?.authority_items)
-    ? reference.authority_items
-    : reference?.items;
-  if (!reference || !canonicalId || !Array.isArray(items)) return null;
-  const matches = items.filter((item) => (
-    item && typeof item === "object"
-    && canonicalPricingAuthorityText(item.id || item.pricing_keyword || "") === canonicalId
-  ));
+  if (!reference || !canonicalId) return null;
+  const matches = PricingReferenceMemory.of(reference).itemsWithId(canonicalId);
   return matches.length === 1 ? matches[0] : null;
 }
 
@@ -13669,9 +13737,11 @@ function basisLineIsInformationalDimension(line = {}) {
 
 function outputRowSectionMatchesBasis(row = {}, sectionTitle = "") {
   if (!String(sectionTitle || "").trim()) return true;
-  const basisSection = sectionTitleKey(normalizeQuoteBasisTitle(sectionTitle));
+  const reference = currentPricingReference();
+  const keyOf = (title) => (reference ? PricingReferenceMemory.of(reference).sectionKey(title) : sectionTitleKey(title));
+  const basisSection = keyOf(normalizeQuoteBasisTitle(sectionTitle));
   if (!basisSection) return true;
-  const rowSection = sectionTitleKey(row.section);
+  const rowSection = keyOf(row.section);
   if (!rowSection) return true;
   return rowSection === basisSection;
 }
@@ -15790,27 +15860,6 @@ function comparableCatalogueReferenceKey(value = "") {
   return tokens.join(" ").replace(/^(?:m2|sqm|m length|m run|m|nos|no|lot|sets?)\s+/, "").trim();
 }
 
-// Index each loaded catalogue once (keyed by its items array) so every render stays O(lines).
-const catalogueReferenceKeyIndexes = new WeakMap();
-
-function catalogueItemsByReferenceKey(items) {
-  const cached = catalogueReferenceKeyIndexes.get(items);
-  if (cached && cached.length === items.length) return cached.index;
-  const index = new Map();
-  items.forEach((item) => {
-    if (!item || typeof item !== "object") return;
-    new Set([item.description, item.catalog_description, item.pricing_reference_description]
-      .filter(Boolean).map((value) => comparableCatalogueReferenceKey(value)).filter(Boolean))
-      .forEach((key) => {
-        const list = index.get(key);
-        if (list) list.push(item);
-        else index.set(key, [item]);
-      });
-  });
-  catalogueReferenceKeyIndexes.set(items, { length: items.length, index });
-  return index;
-}
-
 // The AI named one exact catalogue item of the selected reference but measured nothing.
 // Show that item and its catalogue price and ask only for the quantity. This is display
 // only: an entered quantity goes through the normal server pricing admission.
@@ -15820,9 +15869,8 @@ function basisCatalogueQuantityItem(line = {}) {
   const bracketed = bracketedCatalogReferenceParts(line.text || "");
   const key = bracketed ? comparableCatalogueReferenceKey(bracketed.reference) : "";
   const reference = currentPricingReference();
-  const items = Array.isArray(reference?.authority_items) ? reference.authority_items : reference?.items;
-  if (!key || !Array.isArray(items)) return null;
-  const matches = catalogueItemsByReferenceKey(items).get(key) || [];
+  if (!key || !reference) return null;
+  const matches = PricingReferenceMemory.of(reference).itemsWithWords(key);
   if (matches.length !== 1) return null;
   const item = matches[0];
   const id = String(item.id || item.pricing_keyword || "").trim();

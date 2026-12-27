@@ -26216,6 +26216,7 @@ const state = {
   outputSortMode: "category_name",
 };
 
+const PricingReferenceMemory = eval("(" + /\nclass PricingReferenceMemory [\s\S]*?\n}\n/.exec(source)[0].trim() + ")");
 eval([
   "normalizeTextNewlines",
   "splitLines",
@@ -32221,7 +32222,7 @@ function setDownloadFiles() { state.downloadFile = null; }
 function markOutputRowsDirty() { state.downloadFile = null; }
 let basisPricingIndex = null;
 const BASIS_PRICING_GROUPS = ["Matched", "Review", "Unmatched"];
-const catalogueReferenceKeyIndexes = new WeakMap();
+const PricingReferenceMemory = eval("(" + /\nclass PricingReferenceMemory [\s\S]*?\n}\n/.exec(source)[0].trim() + ")");
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
 // The shown rule size uses the same unit list and floor pattern as the app.
 for (const name of ["BASIS_FREE_QUANTITY_UNITS", "BASIS_FLOOR_SECTION_RE"]) {
@@ -32319,7 +32320,6 @@ eval([
             "basisLineTextHtml",
             "basisPossibleMatchesHtml",
             "comparableCatalogueReferenceKey",
-            "catalogueItemsByReferenceKey",
             "basisCatalogueQuantityItem",
             "basisLineNeedsQuantity",
             "basisPredictedQuantity",
@@ -48169,6 +48169,7 @@ function numberOrNull(value) { const number = Number(value); return Number.isFin
 function quoteAmountValue(value) { return roundCommercialCents(value); }
 function quoteFxMultiplier() { return 1; }
 function collectQuoteCurrency() { return "SGD"; }
+const PricingReferenceMemory = eval("(" + /\nclass PricingReferenceMemory [\s\S]*?\n}\n/.exec(source)[0].trim() + ")");
 eval([
   "roundCommercialCents",
   "cleanCustomerQuoteLineText",
@@ -48376,6 +48377,7 @@ function normalizeUnit(value = "") {
 function normalizeCurrencyLabel(value = "") { return String(value || "").trim().toUpperCase(); }
 function numberOrNull(value) { const number = Number(value); return Number.isFinite(number) ? number : null; }
 function quoteCommercialStateIsOwned() { return false; }
+const PricingReferenceMemory = eval("(" + /\nclass PricingReferenceMemory [\s\S]*?\n}\n/.exec(source)[0].trim() + ")");
 eval([
   "roundCommercialCents",
   "cleanCustomerQuoteLineText",

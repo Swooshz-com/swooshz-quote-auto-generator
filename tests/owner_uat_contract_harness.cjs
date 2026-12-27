@@ -414,6 +414,7 @@ if (input.mode==='reopen') {
 } else if (input.mode==='alignment') {
   const sectionTitleKey=(value)=>String(value||'').toLowerCase();
   const normalizeQuoteBasisTitle=(value)=>value;
+  const currentPricingReference=()=>null;
   const outputRowCoversBasisLine=()=>true;
   eval(extract('outputRowSectionMatchesBasis'));
   eval(extract('outputRowBasisMatchRank'));

@@ -168,6 +168,38 @@ async function pictures(checks) {
   checks.expect(refused.of("start").map(imagesOf), [named(false), named(true)], "contents were sent more than once");
 }
 
+// Counts the calls of the page's own functions while this is done.
+async function callsDuring(page, name, action) {
+  await page.evaluate((name) => {
+    const own = window[name];
+    window.counted = { calls: 0, values: new Set(), restore: () => { window[name] = own; } };
+    window[name] = (value, ...more) => { window.counted.calls += 1; window.counted.values.add(String(value ?? "")); return own(value, ...more); };
+  }, name);
+  await action();
+  return page.evaluate(() => { window.counted.restore(); return [window.counted.calls, window.counted.values.size]; });
+}
+
+// Confirm at 500 rows works each title out a few times, not once per row and catalogue item.
+async function confirm(checks) {
+  const { flow, run } = checks;
+  const { page } = checks;
+  const sections = ["Synthetic Floors", "Synthetic Rentals"];
+  const keywords = ["synthetic-floors-synthetic-carpet-tile", "synthetic-rentals-synthetic-cafe-chair"];
+  await run.setScenario(cannedDraft(Array.from({ length: 500 }, (_, index) => ({ id: `row-${index}`, section: sections[index % 2],
+    text: `${index % 2 ? "nos. synthetic cafe chair" : CARPET}, part ${index + 1}`, quantity: index + 1, unit: index % 2 ? "nos" : "sqm", keyword: keywords[index % 2] }))));
+  await run.buildToBasis(page);
+  for (const section of sections) {
+    await page.locator(`#basisReviewSurface [data-basis-section="${section.toLowerCase().replace(" ", "-")}"][data-basis-section-action="Include"]`).first().click();
+    await flow.idle();
+  }
+  await run.tickOpenLines(page);
+  const [calls, titles] = await callsDuring(page, "sectionTitleKey", () => flow.confirmPricing());
+  checks.expect(await page.evaluate(() => state.outputRows.filter((row) => row.source_basis_line_id?.startsWith("row-")).length), 500, "Confirm lost rows");
+  if (calls && calls >= 5 * titles) checks.faults.push(`Confirm at 500 rows works out ${titles} titles ${calls} times`);
+  checks.counts = { calls, titles };
+
+}
+
 // What must stay: a change of step alone is saved, and a page refreshed while its Excel is made finds its unsaved work.
 async function kept(checks) {
   const { flow } = checks;
@@ -211,4 +243,4 @@ async function asking(checks) {
   checks.expect(waits, [...Array(60).fill(250), ...Array(10).fill(900)], "the page asks for a job at other times");
 }
 
-await new FinishedQuoteChecks("fast-steps").runPart({ excel, pictures, kept, asking });
+await new FinishedQuoteChecks("fast-steps").runPart({ excel, pictures, confirm, kept, asking });
