@@ -158,8 +158,8 @@ class ServiceUnsureLinesTest(unittest.TestCase):
                                   money["totals"]["unresolved_line_count"]), (None, None, 2))
                 # The workbook prints it so, with no amount.
                 self.assertEqual((self.printed["curve"]["status"], self.printed["curve"]["amount"]), ("deferred-pricing", "Price to be discussed"))
-                # Staff still pick or refuse the listed row first: the same line gets no price-later offer.
-                self.assertEqual(self.offered(record, staff=True), {"platform"})
+                # Staff still pick or refuse the listed row first, where the page shows it: one sold by the metre is no match for sqm.
+                self.assertEqual(self.offered(record, staff=True), {"platform"} if unit == "m" else {"platform", "curve"})
 
     def test_every_line_of_the_basis_is_in_the_estimate(self):
         # #446 rows 23 and 25: a line with no offer got no row, so the caller's estimate left it out and counted one
@@ -322,10 +322,11 @@ class ServiceUnsureLinesTest(unittest.TestCase):
 
     def test_staff_get_an_offer_only_where_nothing_is_left_to_settle(self):
         # Staff see these lines on the page and settle each one there. A line that opens with the booth's size is an
-        # ordinary line, with the offer any line like it has.
+        # ordinary line, with the offer any line like it has. So is one for which the AI names an item the list does not hold.
         record, _, _ = self.quote(reply_with(LEFT_OUT_LINES, "Custom"))
         self.assertEqual(self.offered(record, staff=True),
-                         {"platform", "booth-size-then-thing", "booth-size-then-thing-no-row", "booth-fact-not-marked"})
+                         {"platform", "booth-size-then-thing", "booth-size-then-thing-no-row", "booth-fact-not-marked",
+                          "keyword-other-words", "row-keyword-other-words", "row-keyword-same-words"})
 
     def test_a_line_that_writes_its_name_in_brackets_is_to_be_discussed(self):
         # PR 701 G2 M1: the draft takes the brackets off the row or, for an unknown keyword, off the line, so the two
@@ -418,6 +419,19 @@ class ServiceUnsureLinesTest(unittest.TestCase):
                 self.assertEqual(self.said(canned_reply(PLATFORM, ("arch", words, 28, None))),
                                  ([(shown, 28, None, "unresolved")], 2))
 
+    def test_a_row_that_names_an_unlisted_item_keeps_the_unit_the_words_give(self):
+        # #446 row 49: such a row was passed on before it took its line's unit, so the quote stopped for a unit the line shows.
+        lines = [("bare", "[ Cane arch ] - 28 nos", 28, None), ("detail", "[ Lit arch ] - 29 nos two sided", 29, None),
+                 ("area", "[ Cork floor ] - 30 sqm", 30, None), ("listed", "[ Straight timber wall ] - 31 m length", 31, None)]
+        for tag in TAGS:
+            for line_fields in ({}, UNKNOWN):
+                with self.subTest(tag=tag, on_the_line=line_fields):
+                    record, _, answered = self.quote(canned_reply(PLATFORM, *lines, row_fields=UNKNOWN, line_fields={"tag": tag, **line_fields}))
+                    self.assertEqual({line["price_status"] for line in answered.values()}, {"deferred"})
+                    self.assertEqual({line_id: (row["description"], row["quantity"]) for line_id, row in self.printed.items() if line_id != "platform"},
+                                     {"bare": ("Cane arch", "28 nos"), "detail": ("Lit arch - two sided", "29 nos"),
+                                      "area": ("Cork floor", "30 sqm"), "listed": ("Straight timber wall", "31 m length")})
+
     def test_the_name_stays_when_the_row_holds_only_the_name(self):
         # The AI may give the row the name alone. That name was then taken for a listed one, and off the line.
         for tag in ("Custom", "Confirm"):
@@ -461,21 +475,32 @@ class ServiceUnsureLinesTest(unittest.TestCase):
                   if kept["source_basis_line_id"] == "ring"]
         self.assertEqual((kept["description"], kept.get("deferred_pricing")), ("Hanging ring sign - Two sided", receipt))
 
-    def test_the_name_of_a_listed_item_the_server_refused_is_left_out(self):
-        # Kept as it was: the line is not that item, so its name would mislead.
+    def test_the_name_of_a_listed_item_the_server_refused_stays(self):
+        # The line is not that item, so it holds no item and no price, but it keeps every word of its name (#446 row 52).
         reply = canned_reply(PLATFORM, ("wall", "[ Straight timber wall ] - Curved acrylic counter", 4, "nos"))
         for part in (reply["quote_basis_sections"][0]["lines"][1], reply["line_items"][1]):
             part["pricing_keyword"] = "straight-wall"
         self.quote(reply)
-        self.assertEqual(self.printed["wall"]["description"], "Curved acrylic counter")
+        self.assertEqual(self.printed["wall"]["description"], "Straight timber wall - Curved acrylic counter")
 
-    def test_staff_are_offered_the_same_bracketed_lines_as_before(self):
-        # Holds without this change too: a staff offer still needs the line and its row to read the same as written.
+    def test_a_name_stays_where_the_ai_ties_the_line_to_another_listed_item(self):
+        # #446 row 47: both of these read only "in oak".
+        items = self.world.fixture.storage.pricing_reference_detail(self.world.authority.pricing_reference_id, source="company")["items"]
+        [other] = [item["id"] for item in items if item["id"] != "straight-wall"][:1]
+        words = {"wall": "Straight timber wall - in oak", "sofa": "Two seater sofa - in oak"}
+        for unit in ("nos", "m"):
+            with self.subTest(unit=unit):
+                self.quote(canned_reply(PLATFORM, *((line_id, f"[ {text.replace(' - ', ' ] - ')}", 4, unit) for line_id, text in words.items()),
+                                        row_fields={"pricing_keyword": other}, line_fields={"pricing_keyword": other}))
+                self.assertEqual({line_id: self.printed[line_id]["description"] for line_id in words}, words)
+
+    def test_a_staff_offer_needs_the_line_and_its_row_to_read_the_same(self):
+        # An API draft keeps the brackets of a Custom line that has its unit; a staff draft takes them off (test_staff_bracketed_lines).
         for words, unit, tag, keyword, offer in (
                 ("[ Hanging ring sign ] - Two sided", "nos", "Confirm", None, True),
                 ("[ Straight timber wall ]", "m", "Confirm", None, False),
                 ("[ Hanging ring sign ] - Two sided", "nos", "Custom", None, False),
-                ("[ Hanging ring sign ] - Two sided", "nos", "Confirm", "no-such-row", False)):
+                ("[ Hanging ring sign ] - Two sided", "nos", "Confirm", "no-such-row", True)):
             with self.subTest(words=words, tag=tag, keyword=keyword):
                 record, _, _ = self.quote(bracketed_reply(words, unit, tag, keyword))
                 self.assertEqual("named" in self.offered(record, staff=True), offer)
