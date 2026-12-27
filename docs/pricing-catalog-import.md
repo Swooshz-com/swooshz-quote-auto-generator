@@ -47,7 +47,9 @@ Real catalogs may split one pricing item across physical rows. Import should det
 
 The stitcher must preserve casing, all-caps remarks, dimensions, units, and technical wording. It must not merge independent priced rows such as rigging points when those rows include their own unit, cost, markup, or other pricing identity.
 
-For recognized section-numbered pricing workbooks, bullet or note-style continuation rows belong in remarks, not in the customer-facing pricing reference description.
+For recognized section-numbered pricing workbooks, bullet or note-style continuation rows belong in remarks, not in the customer-facing pricing reference description. A bullet or note in the description column that says what a price does not include stays in the description.
+
+Remarks are internal. A text stays in the column the file or the admin gave it, whatever it says: no import and no Save Changes puts a remark into the description. When the AI reads a workbook, what each column holds is taken from the sheet's own header row. Remarks that an earlier release put into a description stay there until an admin takes them out.
 
 Import cleanup has two layers:
 
