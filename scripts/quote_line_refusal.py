@@ -14,6 +14,8 @@ EXIT_CODE = 3
 FILENAME = "line-refusal.json"
 QUANTITY_TOO_LONG = "quantity_too_long"
 LINE_TOO_TALL = "line_too_tall"
+# The client's lines and the quotation title leave the first page no room for the item table. It names no row.
+TOP_SECTION_TOO_TALL = "top_section_too_tall"
 
 
 def number_text(value: float) -> str:

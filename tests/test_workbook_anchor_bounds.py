@@ -141,7 +141,7 @@ class TemplateWorkbookAnchorTest(unittest.TestCase):
             with self.subTest(attribute=attribute):
                 def edit(tree):
                     extent = self.logo_anchor(tree).find('xdr:ext', NS)
-                    extent.set(attribute, str(int(extent.get(attribute)) * 3))
+                    extent.set(attribute, str(int(extent.get(attribute)) * 4))
                 with self.assertRaisesRegex(AssertionError, message):
                     self.verify(self.mutate('xl/drawings/drawing1.xml', edit))
 

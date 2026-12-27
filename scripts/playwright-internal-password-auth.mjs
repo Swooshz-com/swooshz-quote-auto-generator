@@ -223,7 +223,7 @@ try {
     await page.locator("#presetStatus").getByText(logoMessage, { exact: true }).waitFor({ state: "attached" });
     assert.equal(await page.evaluate(() => state.headerLogo), null, "a refused logo was taken");
   }
-  await logoInput.setInputFiles({ name: "synthetic-logo.png", mimeType: "image/png", buffer: Buffer.alloc(2 * 1024 * 1024) });
+  await logoInput.setInputFiles({ name: "synthetic-logo.png", mimeType: "image/png", buffer: Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex")], 2 * 1024 * 1024) });
   await page.waitForFunction(() => state.headerLogo?.name === "synthetic-logo.png");
   await page.evaluate(() => { state.headerLogo = null; renderHeaderLogoPreview(); renderPresetStatus(""); });
   const cards = page.locator(".dashboard-session-card");

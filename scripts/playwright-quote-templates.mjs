@@ -368,6 +368,17 @@ try {
   assert.equal(await page.locator("#qtList .qt-row").nth(1).locator(".qt-badge").first().innerText(), "Default");
   await shot(page, "list-saved", ".pricing-reference-settings-panel");
 
+  step("a heading wider than its column is named, and the template can still be saved");
+  await startChangedCopy(page, "Heading");
+  await page.locator('#qtPaperWrap [data-block-type="item_table"]').click();
+  await page.getByLabel("Heading for the quantity column").fill("Quantity of the items ordered!");
+  await page.locator("#qtFooterNote").getByText('The heading "Quantity of the items ordered!" is wider than its column and will be cut in print. Shorten it or widen column B.').waitFor();
+  assert.equal(await page.locator("#qtStatus").innerText(), "Ready to save");
+  await shot(page, "heading-cut", ".pricing-reference-settings-panel");
+  await page.getByLabel("Heading for the quantity column").fill("Quantity");
+  assert.equal(await page.locator("#qtFooterNote").innerText(), "Unsaved changes");
+  await discard(page);
+
   step("every way out of the editor asks, and only Discard changes discards");
   await startChangedCopy(page, "Unsaved");
   const ways = [
