@@ -611,7 +611,7 @@ class CoverageMatrixTests(unittest.TestCase):
             (DATABASE_STEP, DATABASE_STEP.replace('.py\n', '.py || true\n')),
             ('      SQAG_TEST_POSTGRES_DB: postgres\n    steps:\n',
              '      SQAG_TEST_POSTGRES_DB: postgres\n    services:\n      postgres:\n        image: postgres:17\n    steps:\n'),
-            # The quote flow job's own upload: missing, under the checks job's name, or under one name for both legs.
+            # The quote flow job's own upload: missing, under the checks job's name, or under one name for all three legs.
             ('\n' + DIAGNOSTICS['validate-flows'].replace('<pinned>', 'cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2'), ''),
             ('          name: browser-flow-diagnostics-${{ matrix.shard }}\n', '          name: browser-smoke-diagnostics\n'),
             ('          name: browser-flow-diagnostics-${{ matrix.shard }}\n', '          name: browser-flow-diagnostics\n'),

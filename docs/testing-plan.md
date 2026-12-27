@@ -382,7 +382,8 @@ commit SHA of the same action, so Dependabot updates still pass).
   image, a `services:` block, a docker command (or a program like it) in any workflow,
   besides the secret scan and the Blender helper's two steps, each matched whole in its
   own job (`DOCKER_STEPS` in the test), and an action that is neither GitHub's own nor
-  Dependabot's. It does not see a container that a called script starts
+  Dependabot's. It does not see a container that a called script starts, or
+  a program name written with YAML escapes (`"\x64ocker run x"`)
   (`docs/current-cicd-status.md` has the whole list). After a change to the script run
   `python -m unittest tests.test_start_ci_postgres` (a stand-in docker: the order,
   the digest, the next registry and the final failure).
