@@ -76,21 +76,73 @@ class RemarksStayInternalTest(unittest.TestCase):
         self.assertEqual(words(point), (f"nos. rigging point; {CONDITION}", ["RIGGING POINT"]))
         self.assertEqual(words(light), ("nos. arm light", [REMARKS[0], "\u2022 Ask for the long arm", MARGIN]))
 
-    def test_a_workbook_the_ai_reads_keeps_each_note_in_its_column(self):
-        # The AI gets a workbook's cells by column letter; what a column holds is in the sheet's own header row.
-        for header, cells, expected in (
-            (["Item", "Cost", "Remarks"], ["Arm light", "20", MARGIN], ("Arm light", [MARGIN])),
-            (["Item", "Cost", "Comments"], ["Arm light", "20", MARGIN], ("Arm light", [MARGIN])),
-            (["Cost", "Item", "Supplier notes"], ["20", "Arm light", MARGIN], ("Arm light", [MARGIN])),
-            (["Cost", "Description", "Remarks"], ["20", f"Arm light. {MARGIN}", "Warm white"], (f"Arm light; {MARGIN}", [])),
-        ):
+    # A sheet the AI reads. The stand-in answers with each row's item and remarks as (description, remarks, row); some rows
+    # name no position, as the AI may.
+    def ai_reads(self, rows, answers, filename="synthetic.xlsx", mime=XLSX, raw=None):
+        result, ai = preview_file(filename, mime, raw or workbook(rows), [
+            {"section": "Works", "description": description, "unit_hint": "nos", "internal_cost": 20, "markup_multiplier": 2,
+             "remarks": remarks, "source_row_index": at} for description, remarks, at in answers])
+        ai.assert_called_once()
+        return [words(item) for item in result["items"]]
+
+    def test_a_remark_in_a_sheet_the_ai_reads_stays_a_remark(self):
+        rebate, service = "Our price excluding the supplier rebate", "Our price excluding delivery service of supplier A"
+        priced = [["Carpet", "sqm", "20", "2", rebate], ["Cable service", "m", "20", "2", service]]
+        both = [("Carpet", [rebate]), ("Cable service", [service])]
+        for column in ("Remarks", "Supplier details", "Item cost info", "Comments"):
+            rows = [["Item", "Unit", "Cost", "Markup", column], *priced]
+            with self.subTest(column=column):
+                self.assertEqual(self.ai_reads(rows, [(*both[0], 2), (*both[1], 3)]), both)
+            with self.subTest(column=column, by="csv"):
+                raw = "\n".join(",".join(row) for row in rows).encode("utf-8")
+                self.assertEqual(self.ai_reads([], [(*both[0], 1), (*both[1], 2)], "synthetic.csv", "text/csv", raw), both)
+        with self.subTest("no header row"):
+            self.assertEqual(self.ai_reads(priced, [(*both[0], 1), (*both[1], 2)]), both)
+        for at in (2, None):
+            with self.subTest("the item's own cell says the same", at=at):
+                self.assertEqual(self.ai_reads([["Item", "Cost", "Comments"], [f"Rigging point. {CONDITION}", "20", CONDITION]],
+                                               [("Rigging point", [CONDITION], at)]), [("Rigging point", [CONDITION])])
+            with self.subTest("the remark names the item", at=at):
+                self.assertEqual(self.ai_reads([["Comments", "Item", "Cost"], [f"Carpet; {rebate}", "Carpet", "20"]],
+                                               [("Carpet", [rebate], at)]), [("Carpet", [rebate])])
+        # The AI may name the wrong row: here the first of two items with the same name, whose own cell says those words.
+        with self.subTest("another row of the same item says it in its own cell"):
+            rows = [["Item", "Cost", "Comments"], [f"Rigging point. {CONDITION}", "20", ""], ["Rigging point", "30", CONDITION]]
+            self.assertEqual(self.ai_reads(rows, [("Rigging point", ["Black"], 2), ("Rigging point", [CONDITION], 2)])[1], ("Rigging point", [CONDITION]))
+
+    def test_a_condition_in_the_items_own_cell_is_given_back_to_it(self):
+        whole = f"Rigging point; {CONDITION}"
+        for heading in ("Description", "Works"):
             for title in ([], [["Synthetic price list", "2027"]]):
-                with self.subTest(header=header, title=bool(title)):
-                    raw = workbook([*title, header, cells])
-                    result, ai = preview_file("synthetic.xlsx", XLSX, raw, [{"section": "Lighting", "description": "Arm light", "unit_hint": "nos",
-                        "internal_cost": 20, "markup_multiplier": 2, "remarks": [MARGIN], "source_row_index": 2 + len(title)}])
-                    ai.assert_called_once()
-                    self.assertEqual(words(result["items"][0]), expected)
+                for at in (2 + len(title), None):
+                    with self.subTest(heading=heading, title=bool(title), at=at):
+                        rows = [*title, [heading, "Unit", "Cost", "Remarks"], [f"Rigging point. {CONDITION}", "m", "20", "Black"], ["Truss", "m", "20", "Grey"]]
+                        self.assertEqual(self.ai_reads(rows, [("Rigging point", ["Black", CONDITION], at), ("Truss", ["Grey"], None)]),
+                                         [(whole, ["Black"]), ("Truss", ["Grey"])])
+        # What a column of its own holds is not guessed: there the words stay where the AI put them, inside.
+        with self.subTest("in a column of its own"):
+            self.assertEqual(self.ai_reads([["Item", "Details", "Cost"], ["Rigging point", CONDITION, "20"]],
+                                           [("Rigging point", [CONDITION], 2)]), [("Rigging point", [CONDITION])])
+
+    def test_the_other_ways_in_keep_a_remark(self):
+        row = {"section": "Lighting", "description": "Arm light", "unit_hint": "nos", "internal_cost": 20, "markup_multiplier": 2, "remarks": REMARKS}
+        with self.subTest("the app's own workbook"):
+            columns = list(webapp.PRICING_REFERENCE_TEMPLATE_COLUMNS)
+            result, ai = preview_file("synthetic.xlsx", XLSX, workbook([columns, [str({**row, "remarks": "; ".join(REMARKS)}.get(name, "")) for name in columns]]))
+            ai.assert_not_called()
+            self.assertEqual(words(result["items"][0]), ("Arm light", REMARKS))
+        with self.subTest("an export imported again"):
+            result, ai = preview_file("synthetic.xlsx", XLSX, workbook(webapp.pricing_reference_export_rows([saved(remarks=REMARKS)])))
+            ai.assert_not_called()
+            self.assertEqual(words(result["items"][0]), ("Arm light", REMARKS))
+        with self.subTest("Markdown the AI reads"):
+            raw = f"| Item | Cost | Comments |\n| Arm light | 20 | {MARGIN} |".encode("utf-8")
+            self.assertEqual(self.ai_reads([], [("Arm light", [MARGIN], None)], "synthetic.md", "text/markdown", raw), [("Arm light", [MARGIN])])
+        for filename, mime in (("synthetic.pdf", "application/pdf"), ("synthetic.png", "image/png")):
+            with self.subTest(filename):
+                result, ai = preview_file(filename, mime, b"synthetic")
+                ai.assert_not_called()
+                self.assertEqual((result["items"], result["errors"]), ([], ["Upload a .xlsx, .csv, or .md pricing reference file."]))
 
 
 if __name__ == "__main__":

@@ -10503,46 +10503,23 @@ def pricing_reference_ai_source_cells(row: dict[str, Any]) -> dict[str, str]:
     }
 
 
-def pricing_reference_ai_cell_key_kind(key: Any) -> str:
-    raw_key = clean_text(key).upper()
-    if raw_key in {"A", "B", "C"}:
-        return "description"
-    if raw_key in {"G", "L", "M", "N", "O"}:
-        return "remarks"
-    normalized = re.sub(r"[^a-z0-9]+", "_", clean_text(key).lower()).strip("_")
-    if not normalized:
-        return ""
-    if normalized in {"remarks", "remark", "notes", "note", "warning", "status"}:
-        return "remarks"
-    if any(part in normalized.split("_") for part in ("remarks", "remark", "notes", "note", "warning", "status")):
-        return "remarks"
-    if normalized in {"description", "item", "item_description", "scope", "particulars", "details", "product", "service"}:
-        return "description"
-    if any(part in normalized.split("_") for part in ("description", "item", "scope", "particulars", "details", "product", "service")):
-        return "description"
-    return ""
+def pricing_reference_source_words(value: Any) -> str:
+    """The words of a text and nothing else, with a space on both sides, so one text is found in another by whole words."""
+    return re.sub(r"[\W_]+", " ", f" {clean_text(value).casefold()} ")
 
 
-def pricing_reference_ai_headed_columns(source_rows: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
-    """What each column of a workbook's sheets holds, from the sheet's own header row: the first row that names the most columns."""
-    headed: dict[str, dict[str, str]] = {}
-    for row in source_rows:
-        kinds = {
-            column: pricing_reference_ai_cell_key_kind(text)
-            for column, text in pricing_reference_ai_source_cells(row).items()
-        }
-        sheet = clean_text(row.get("sheet"))
-        named = sum(map(bool, kinds.values()))
-        if sheet and len(kinds) > 1 and named > sum(map(bool, headed.get(sheet, {}).values())):
-            headed[sheet] = kinds
-    return headed
+def pricing_reference_note_is_the_items_own(item_rows: list[list[str]], name: str, note: str) -> bool:
+    """Whether a file gives this note as part of the item's own words: in the one cell that also holds the item's name.
 
-
-def pricing_reference_source_contains(values: list[str], fragment: Any) -> bool:
-    needle = re.sub(r"[^a-z0-9]+", " ", clean_text(fragment).lower()).strip()
-    if not needle:
-        return False
-    return any(needle in re.sub(r"[^a-z0-9]+", " ", value.lower()).strip() for value in values)
+    What a column holds is never guessed. Where another cell of the item's rows holds the note or the name too, the note
+    may be a remark, and remarks are internal.
+    """
+    holding_rows = [cells for cells in item_rows if any(note in cell for cell in cells)]
+    for cells in holding_rows:
+        own_cell, *others = [cell for cell in cells if note in cell or name in cell]
+        if others or note not in own_cell or name not in own_cell.replace(note, " "):
+            return False
+    return bool(holding_rows)
 
 
 def pricing_reference_description_cell_note(value: Any) -> str:
@@ -10560,41 +10537,33 @@ def pricing_reference_description_cell_note(value: Any) -> str:
 
 
 def repair_ai_pricing_import_source_placement(raw_items: list[Any], content: Any) -> list[Any]:
-    source_rows = pricing_reference_ai_source_rows(content)
+    """Gives a price condition the AI put under remarks back to the description it was written in."""
+    source_rows = [
+        (cells, "|".join(cells))
+        for cells in (
+            [pricing_reference_source_words(value) for value in pricing_reference_ai_source_cells(row).values()]
+            for row in pricing_reference_ai_source_rows(content)
+        )
+    ]
     if not source_rows:
         return raw_items
-    headed_columns = pricing_reference_ai_headed_columns(source_rows)
     repaired: list[Any] = []
-    for index, raw_item in enumerate(raw_items):
+    for raw_item in raw_items:
         if not isinstance(raw_item, dict):
             repaired.append(raw_item)
             continue
         item = dict(raw_item)
         source_index = parse_basis_chat_line_index(item.get("source_row_index"))
-        source_row = source_rows[source_index - 1] if 1 <= source_index <= len(source_rows) else (
-            source_rows[index] if index < len(source_rows) else {}
-        )
-        source_description_values: list[str] = []
-        source_remark_values: list[str] = []
-        columns = headed_columns.get(clean_text(source_row.get("sheet")))
-        for key, value in pricing_reference_ai_source_cells(source_row).items():
-            kind = pricing_reference_ai_cell_key_kind(key) if columns is None else columns.get(key, "")
-            if kind == "description":
-                source_description_values.append(value)
-            elif kind == "remarks":
-                source_remark_values.append(value)
-        if not source_description_values:
-            repaired.append(item)
-            continue
+        name = pricing_reference_source_words(item.get("description"))
+        # The row the AI named, and every row that names the item: the AI may name another row than the item's, or none.
+        item_rows = [
+            cells for index, (cells, text) in enumerate(source_rows, start=1) if index == source_index or name in text
+        ] if name.strip() else []
         kept_remarks: list[str] = []
         moved_notes: list[str] = []
         for remark in split_pricing_reference_terms(item.get("remarks") or item.get("remark")):
             note = pricing_reference_description_cell_note(remark)
-            if (
-                note
-                and pricing_reference_source_contains(source_description_values, note)
-                and not pricing_reference_source_contains(source_remark_values, note)
-            ):
+            if note and pricing_reference_note_is_the_items_own(item_rows, name, pricing_reference_source_words(note)):
                 moved_notes.append(note)
             else:
                 kept_remarks.append(remark)

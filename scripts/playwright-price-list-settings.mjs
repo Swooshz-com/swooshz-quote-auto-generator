@@ -11,6 +11,7 @@ const listed = (description, order) => ({ id: "shape-" + description.toLowerCase
   reference_section: "Synthetic Lamps", description, unit_hint: "nos", internal_cost: 10 * order, markup_multiplier: 2, remarks: [], item_order: order });
 const rowsFile = (...rows) => ["section,description,unit_hint,internal_cost,markup_multiplier,remarks", ...rows].join("\n");
 const SHAPES = rowsFile("Floor,Base plate,sqm,30,2,", "Walls,Side wall,sqm,20,2,", "Walls,Back wall,sqm,25,2,", "Flooring,Blue carpet,sqm,10,2,");
+const REBATE = "Our price excluding the supplier rebate"; // the AI's canned answer has it under remarks
 const only = process.argv[2] || ""; // one check by its name, for a quick run
 const cases = {};
 let page;
@@ -92,8 +93,10 @@ const hold = async (url) => {
 
 try {
   // Database storage, as live: a list is then saved without asking the AI for matching words.
-  await run.start(cannedDraft([{ id: "arm-light", section: "Synthetic Lamps", text: "Arm light", quantity: 4, unit: "nos", keyword: "shape-arm-light" }]),
-    { storage: "sqlite", catalogueItems: [listed("Arm light", 30)] });
+  const draft = (...lines) => cannedDraft(lines.map(([text, keyword]) => ({ id: text.toLowerCase().replace(" ", "-"), section: "Synthetic Lamps", text, quantity: 4, unit: "nos", keyword })));
+  await run.start({ ...draft(["Arm light", "shape-arm-light"]), pricing_import: { currency: "SGD", items: [["Arm light", []], ["Desk lamp", [REBATE]]].map(([description, remarks], index) => (
+    { section: "Synthetic Lamps", description, unit_hint: "nos", internal_cost: 20, markup_multiplier: 2, remarks, aliases: [], category_order: 1, item_order: index + 1,
+      source_row_index: index + 1, warning: null, status: null })) } }, { storage: "sqlite", catalogueItems: [listed("Arm light", 30)] });
   await run.seedDatabase();
   page = await run.signedInPage();
   await page.waitForFunction(() => !state.isBooting && !appIsBusy(), null, { timeout: 60000 });
@@ -257,18 +260,23 @@ try {
   });
 
   await check("excelHoldsNoRemark", async () => {
-    const remark = "Our price excluding the supplier rebate";
-    await saveRemark(remark);
+    // One remark from a sheet the AI reads, one typed in Manage.
+    await importFile(`Item,Unit,Cost,Supplier details\nArm light,nos,20,\nDesk lamp,nos,20,${REBATE}`);
+    const id = await save("Synthetic AI Sheet");
+    const typed = "Prices exclude our 20% margin";
+    await saveRemark(typed);
+    const items = (await stored(id)).items;
+    await run.setScenario(draft(...["Arm light", "Desk lamp"].map((name) => [name, items.find((item) => item.description.startsWith(name)).id])));
     await closeSettings();
     await run.buildToBasis(page, { atCustomer: async () => {
-      await page.locator("#profileSelect").selectOption({ label: "Synthetic Reference" });
+      await page.locator("#profileSelect").selectOption({ label: "Synthetic AI Sheet" });
       await page.waitForFunction(() => !appIsBusy());
     } });
     await run.tickOpenLines(page);
     const quote = new QuoteFlow(run, page);
     await quote.confirmPricing();
     const text = JSON.stringify(await quote.readFile("xlsx", await quote.excel()));
-    same([/Arm light/i.test(text), text.toLowerCase().includes(remark.toLowerCase())], [true, false], "the quote's Excel file: has the line, has the remark");
+    same(["Arm light", "Desk lamp", REBATE, typed].filter((words) => text.toLowerCase().includes(words.toLowerCase())), ["Arm light", "Desk lamp"], "the quote's Excel file holds a remark");
   });
 
   assert(Object.values(cases).every((outcome) => outcome === "PASS"), "some checks failed", cases);
