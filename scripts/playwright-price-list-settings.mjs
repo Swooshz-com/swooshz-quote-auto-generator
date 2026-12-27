@@ -1,8 +1,9 @@
 // Settings > Pricing Reference as an admin uses it (#443): a file still being read never lands under a price list that is
 // loading, and never takes that list's name; an edit, Remove and Undo act on the row they are in, also while its section
-// is typed letter by letter. The real page on database storage. Synthetic price lists only, no paid AI.
+// is typed letter by letter; a remark stays under Remarks and out of the quote's Excel file. The real page on database
+// storage. Synthetic price lists only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
-import { cannedDraft, same } from "./lib/quote-flow-steps.mjs";
+import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
 
 const run = new SyntheticQuoteRun("price-list-settings");
 const LIST = "synthetic-reference"; // as run.seedDatabase() saves it
@@ -95,6 +96,7 @@ try {
     { storage: "sqlite", catalogueItems: [listed("Arm light", 30)] });
   await run.seedDatabase();
   page = await run.signedInPage();
+  await page.waitForFunction(() => !state.isBooting && !appIsBusy(), null, { timeout: 60000 });
   // A list whose id is not made from its name, as older ones have.
   const older = await run.api(page, "POST", "/api/settings/pricing-references", { id: "synthetic-older", label: "Synthetic Renamed List",
     tax: { label: "GST", rate: 0.09 }, currency: "SGD", items: [listed("Older lamp", 1)] });
@@ -217,6 +219,39 @@ try {
     await page.locator("#pricingReferenceAddRowButton").click();
     const rows = await shown();
     same([rows.map((row) => row.description), rows.at(-1).section], [["Base plate", "Blue carpet", "Side wall", "Back wall", ""], "Walls"], "the new row is not the last one, under the last section");
+  });
+
+  const saveRemark = async (remark) => {
+    await review();
+    const remarks = box("Arm light", "remarks");
+    const example = await remarks.getAttribute("placeholder");
+    await remarks.fill(remark);
+    await closeReview();
+    await save();
+    return example;
+  };
+
+  await check("remarkStaysInternal", async () => {
+    const remark = "Prices exclude our 20% margin";
+    const example = await saveRemark(remark);
+    const item = (await stored(LIST)).items.find((row) => row.description.startsWith("Arm light"));
+    same([item.description, item.remarks], ["Arm light", [remark]], "Save Changes moved the remark into the customer's wording");
+    assert(example.includes("internal"), "the example in the Remarks box does not say it is internal", example);
+  });
+
+  await check("excelHoldsNoRemark", async () => {
+    const remark = "Our price excluding the supplier rebate";
+    await saveRemark(remark);
+    await closeSettings();
+    await run.buildToBasis(page, { atCustomer: async () => {
+      await page.locator("#profileSelect").selectOption({ label: "Synthetic Reference" });
+      await page.waitForFunction(() => !appIsBusy());
+    } });
+    await run.tickOpenLines(page);
+    const quote = new QuoteFlow(run, page);
+    await quote.confirmPricing();
+    const text = JSON.stringify(await quote.readFile("xlsx", await quote.excel()));
+    same([/Arm light/i.test(text), text.toLowerCase().includes(remark.toLowerCase())], [true, false], "the quote's Excel file: has the line, has the remark");
   });
 
   assert(Object.values(cases).every((outcome) => outcome === "PASS"), "some checks failed", cases);

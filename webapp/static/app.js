@@ -9730,7 +9730,7 @@ const PRICING_REFERENCE_PREVIEW_PLACEHOLDERS = {
   unit_hint: "e.g. day",
   internal_cost: "e.g. 150.00",
   markup_multiplier: "e.g. 1.25",
-  remarks: "e.g. Delivery excluded",
+  remarks: "e.g. Supplier A, internal only",
 };
 
 // Hover hints on the import preview cells. Cost is what the company pays, so a list that is

@@ -7871,7 +7871,8 @@ def sanitize_pricing_reference_item(
     else:
         remarks = [sanitize_formula_text(item) for item in split_pricing_reference_terms(raw.get("remarks") or raw.get("remark"))]
         aliases = [sanitize_formula_text(item) for item in split_pricing_reference_terms(raw.get("aliases"))][:8]
-    description, remarks = split_pricing_reference_description_notes(description, remarks)
+    # Remarks are internal: whatever one says, it never joins the customer's wording.
+    remarks = split_pricing_reference_terms("\n".join(remarks))
     if not aliases:
         aliases = default_pricing_reference_aliases(section, description, unit_hint, remarks)
     elif apply_import_text_fixes and description != clean_text(raw_description):
@@ -8331,22 +8332,6 @@ def sectioned_workbook_alias_candidates(section: str, description: str, remarks:
     return aliases[:8]
 
 
-def split_pricing_reference_description_notes(description: Any, remarks: list[Any]) -> tuple[str, list[str]]:
-    description_text = clean_text(description)
-    kept_remarks: list[str] = []
-    moved_notes: list[str] = []
-    for remark in remarks:
-        for term in split_pricing_reference_terms(remark):
-            note = pricing_reference_description_cell_note(term)
-            if note:
-                moved_notes.append(note)
-            else:
-                kept_remarks.append(term)
-    if moved_notes:
-        description_text = "; ".join(unique_clean_list([description_text, *moved_notes]))
-    return description_text, unique_clean_list(kept_remarks)
-
-
 def normalize_drawing_target(base_dir: str, target: str) -> str:
     clean_target = clean_text(target).replace("\\", "/")
     if not clean_target:
@@ -8455,9 +8440,7 @@ def attach_visual_references_to_pricing_rows(rows: list[dict[str, Any]], visual_
 
 def sectioned_workbook_row_to_pricing_reference_row(section: str, section_order: int | None, row_number: int, row: list[str]) -> dict[str, Any]:
     description = apply_pricing_workbook_text_fixes(pricing_workbook_cell(row, SECTIONED_WORKBOOK_COL_DESCRIPTION))
-    remarks = [apply_pricing_workbook_text_fixes(pricing_workbook_cell(row, SECTIONED_WORKBOOK_COL_REMARKS))]
-    remarks = [remark for remark in remarks if remark]
-    description, remarks = split_pricing_reference_description_notes(description, remarks)
+    remarks = split_pricing_reference_terms(apply_pricing_workbook_text_fixes(pricing_workbook_cell(row, SECTIONED_WORKBOOK_COL_REMARKS)))
     unit_hint = infer_pricing_reference_unit(description) or ("nos" if description else "")
     return {
         "_source_row": row_number,
@@ -8499,19 +8482,16 @@ def sectioned_pricing_reference_rows_from_xlsx_bytes(raw: bytes) -> list[dict[st
         description = apply_pricing_workbook_text_fixes(pricing_workbook_cell(row, SECTIONED_WORKBOOK_COL_DESCRIPTION))
         remark = apply_pricing_workbook_text_fixes(pricing_workbook_cell(row, SECTIONED_WORKBOOK_COL_REMARKS))
         if description:
-            if description.startswith("\u2022") or description.lower().startswith(("note:", "notes:")):
-                remarks = rows[-1].setdefault("remarks", [])
-                add_unique_text(remarks, description)
+            is_note = description.startswith("\u2022") or description.lower().startswith(("note:", "notes:"))
+            # A price condition in the description column already stands among the customer's words, and stays there.
+            wording = pricing_reference_description_cell_note(description) if is_note else description
+            if not wording:
+                add_unique_text(rows[-1]["remarks"], description)
             else:
-                rows[-1]["description"] = "; ".join(part for part in (clean_text(rows[-1].get("description")), description) if part)
+                rows[-1]["description"] = "; ".join(part for part in (clean_text(rows[-1].get("description")), wording) if part)
                 rows[-1]["unit_hint"] = rows[-1].get("unit_hint") or infer_unit_prefix(rows[-1]["description"])
         if remark:
-            current_description, current_remarks = split_pricing_reference_description_notes(
-                rows[-1].get("description"),
-                [*split_pricing_reference_terms(rows[-1].get("remarks")), remark],
-            )
-            rows[-1]["description"] = current_description
-            rows[-1]["remarks"] = current_remarks
+            rows[-1]["remarks"] = split_pricing_reference_terms([*rows[-1]["remarks"], *split_pricing_reference_terms(remark)])
         if description or remark:
             rows[-1]["aliases"] = sectioned_workbook_alias_candidates(
                 clean_text(rows[-1].get("section")),
@@ -10512,6 +10492,21 @@ def pricing_reference_ai_cell_key_kind(key: Any) -> str:
     return ""
 
 
+def pricing_reference_ai_headed_columns(source_rows: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    """What each column of a workbook's sheets holds, from the sheet's own header row: the first row that names the most columns."""
+    headed: dict[str, dict[str, str]] = {}
+    for row in source_rows:
+        kinds = {
+            column: pricing_reference_ai_cell_key_kind(text)
+            for column, text in pricing_reference_ai_source_cells(row).items()
+        }
+        sheet = clean_text(row.get("sheet"))
+        named = sum(map(bool, kinds.values()))
+        if sheet and len(kinds) > 1 and named > sum(map(bool, headed.get(sheet, {}).values())):
+            headed[sheet] = kinds
+    return headed
+
+
 def pricing_reference_source_contains(values: list[str], fragment: Any) -> bool:
     needle = re.sub(r"[^a-z0-9]+", " ", clean_text(fragment).lower()).strip()
     if not needle:
@@ -10537,6 +10532,7 @@ def repair_ai_pricing_import_source_placement(raw_items: list[Any], content: Any
     source_rows = pricing_reference_ai_source_rows(content)
     if not source_rows:
         return raw_items
+    headed_columns = pricing_reference_ai_headed_columns(source_rows)
     repaired: list[Any] = []
     for index, raw_item in enumerate(raw_items):
         if not isinstance(raw_item, dict):
@@ -10549,8 +10545,9 @@ def repair_ai_pricing_import_source_placement(raw_items: list[Any], content: Any
         )
         source_description_values: list[str] = []
         source_remark_values: list[str] = []
+        columns = headed_columns.get(clean_text(source_row.get("sheet")))
         for key, value in pricing_reference_ai_source_cells(source_row).items():
-            kind = pricing_reference_ai_cell_key_kind(key)
+            kind = pricing_reference_ai_cell_key_kind(key) if columns is None else columns.get(key, "")
             if kind == "description":
                 source_description_values.append(value)
             elif kind == "remarks":
