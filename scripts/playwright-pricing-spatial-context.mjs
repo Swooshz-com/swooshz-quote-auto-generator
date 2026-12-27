@@ -107,7 +107,7 @@ replaceOnce('  // Resolve any remaining server-added review line', `
   assert(await page.locator('#basisReviewSurface [aria-label="Matched"]').getByText("6 inch Spotlight", { exact: false }).first().isVisible(), "resolved reference not in Matched");
   assert(await page.locator('#basisReviewSurface [aria-label="Review"]').getByText("Large wall-mounted video display", { exact: false }).first().isVisible(), "unit conflict not in Review");
   const manualReview = page.locator('#basisReviewSurface [aria-label="Review"] .basis-line-row')
-    .filter({ hasText: "Custom reception desk" });
+    .filter({ hasText: "Needle punch carpet for the storage corner" });
   assert(await manualReview.isVisible() && !await manualReview.getByText("Price to be discussed").isVisible(),
     "ticking a Review row granted a pricing deferral");
   const boothBox = page.locator("#basisReviewSurface .basis-visual-display");

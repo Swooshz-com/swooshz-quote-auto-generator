@@ -27,7 +27,7 @@ PLATFORM = ("Synthetic raised platform", 36, "sqm")
 class StaffLinesReachExcelTest(unittest.TestCase):
     def setUp(self):
         self.world = self.enterContext(sup.composed_world())
-        self.workbook, self.generated = None, {}
+        self.workbook, self.generated, self.sends = None, {}, 0
         self.world.fixture.generator.side_effect = self.generator
 
     def generator(self, command, **kwargs):
@@ -39,27 +39,38 @@ class StaffLinesReachExcelTest(unittest.TestCase):
             self.workbook = path.read_bytes()
         return done
 
-    def answered(self, lines, request, tag="Confirm", rows=(), known=None, staff_size=None, items=(), no_row=()):
+    def list_items(self, *items):
+        """These items (id, section, name, unit) put into the price list, each at 40."""
+        storage = self.world.fixture.storage
+        reference = storage.pricing_reference_detail(self.world.authority.pricing_reference_id, source="company")
+        storage.save_pricing_reference({**reference, "items": [*reference["items"], *(existing.with_required_pricing_metadata({
+            "id": item_id, "section": section, "description": name, "unit_hint": unit, "internal_cost": 20, "markup_multiplier": 2})
+            for item_id, section, name, unit in items)]})
+
+    def answered(self, lines, request, tag="Confirm", rows=(), known=None, staff_size=None, items=(), row_fields=(), no_row=(), project=None):
         """The request after a canned AI reply of these lines (id: words, quantity, unit), each with a row that says the
         same, or the words `rows` has for its id. `known` is Known details, and `staff_size` the size the AI read in it. `items`
-        has a line's price list item, and the reply gives the ids in `no_row` a line and no row."""
+        has a line's price list item, `row_fields` what its row says otherwise, and the reply gives the ids in `no_row` a line and no
+        row. `project` is the booth size the AI gives, 6m x 6m if left out."""
         lines, rows, items = {**lines, "platform": PLATFORM}, dict(rows), dict(items)
+        row_fields = dict(row_fields)
         body = {
-            "project": {"booth_width": 6, "booth_depth": 6, "staff_booth_size": staff_size}, "analysis_findings": [],
+            "project": {**({"booth_width": 6, "booth_depth": 6} if project is None else project), "staff_booth_size": staff_size}, "analysis_findings": [],
             "quote_basis_sections": [{"id": "graphics", "title": "Graphics", "lines": [
                 {"id": line_id, "tag": tag, "text": text, "confidence_pct": 90, "quantity": quantity, "unit": unit,
                  "pricing_keyword": items.get(line_id)} for line_id, (text, quantity, unit) in lines.items()]}],
             "line_items": [
                 {"source_basis_line_id": line_id, "section": "Graphics", "description": rows.get(line_id, text), "quantity": quantity,
-                 "unit": unit, "pricing_keyword": items.get(line_id, ""), "price_mode": "Priced", "display_price": None}
+                 "unit": unit, "pricing_keyword": items.get(line_id, ""), "price_mode": "Priced", "display_price": None, **row_fields.get(line_id, {})}
                 for line_id, (text, quantity, unit) in lines.items() if line_id not in no_row],
         }
 
         def answer(request):
             return FixtureHttpResponse(responses_envelope(json.loads(request.data)["model"], json.dumps(body)))
-        with sup.real_provider_path(self.world, answer):
+        with sup.real_provider_path(self.world, answer) as opener:
             quote = self.world.create(request, notes=known).request_id
             self.world.runner.run_once()
+        self.sends = opener.sends
         return self.world.request(quote)
 
     def estimate(self, lines, **reply):
@@ -217,6 +228,177 @@ class StaffLinesReachExcelTest(unittest.TestCase):
         with self.subTest("API estimate"):
             self.assertEqual({line_id: (row["quantity"], row["unit"]) for line_id, row in self.estimate(lines).items()},
                              {line_id: (quantity, unit) for line_id, (_, quantity, unit) in {**lines, "platform": PLATFORM}.items()})
+
+    def test_an_item_in_booth_words_with_a_count_or_size_of_its_own_reaches_the_excel(self):
+        # Rows 38 and 40: every word can be the booth's, so each was shown as booth text on the page, and neither the staff
+        # Excel nor the API answer held it. There is one booth, and its size is known.
+        lines = {"drawings": ("Booth layout drawings for organiser review", 1, "lot"), "stand": ("Stand, 1.2m height", 3, "nos"),
+                 "small": ("Stand size 0.5mW x 0.5mD", 3, "nos"), "image": ("Floor area image 4m x 3m", 1, "nos"),
+                 "store": ("Floor area 12 sqm", 12, "sqm"), "two": ("Booth size 6m x 6m", 2, "lot")}
+        facts = {"size": ("Booth size 6m x 6m", 1, "lot"), "area": ("Floor area 36 sqm", 36, "sqm"),
+                 "marked": ("36 sqm booth area, 2 open sides", 36, "sqm"), "sides": ("Booth layout: corner, 2 open sides", None, None),
+                 "bare": ("Booth floor area", 36, None), "bare_capitals": ("Overall booth area", 36, "SQM"), "words": ("1 lot Booth size 6m x 6m", 1, "lot"),
+                 "capitals": ("Booth size 6m x 6m = 36 sqm", 36, "SQM"), "said": ("Booth floor area 36 sqm", 1, "lot")}
+        shown, undecided, rows, printed = self.quote({**lines, **facts})
+        self.assertEqual((shown, undecided), ({*lines, "platform", *STANDARD_ROWS}, []))
+        self.assertEqual(set(rows), shown)
+        self.assertEqual(printed[:6], [(text, f"{quantity} {unit}", "Price to be discussed") for text, quantity, unit in lines.values()])
+        with self.subTest("API quote"):
+            self.assertEqual({line_id: (row["quantity"], row["unit"], bool(row.get("deferred_pricing")))
+                              for line_id, row in self.estimate({**lines, **facts}).items()},
+                             {line_id: (quantity, unit, True) for line_id, (_, quantity, unit) in {**lines, "platform": PLATFORM}.items()})
+
+    def test_the_booth_s_size_stays_the_booth_s_where_the_ai_gives_the_booth_none(self):
+        # With no booth size to compare with, a line that states one is the booth's, as it was.
+        self.world.details["project"] = {key: value for key, value in self.world.details["project"].items() if not key.startswith("booth_")}
+        for project, shown in (({}, set()),
+                               ({"booth_width": 8, "booth_depth": 9}, set()), ({"booth_width": 3, "booth_depth": 3}, {"size"}),
+                               ({"booth_width": 10, "booth_depth": 9, "booth_area_sqm": 72}, set())):  # An L-shaped booth.
+            with self.subTest(project=project):
+                _, _, draft = self.draft({"size": ("Booth size 8m x 9m", 1, "lot")}, project=project)
+                self.assertEqual(set(self.page(draft)[0]["shown"]), {*shown, "platform", *STANDARD_ROWS})
+
+    def test_an_excluded_line_with_no_size_never_stops_the_draft(self):
+        # Row 39: the floor line's row was dropped as the booth's own size, and the server then refused the whole reply for the
+        # missing row. Row 54: staff decide an excluded line as any other, so it gets a size and its "Est." as any other does.
+        lines = {"floor": ("Booth floor area 6m x 6m needle punch carpet", None, None), "desk": ("Desk, white", None, None)}
+        for row_fields in ({}, {"floor": {"pricing_keyword": "no-such-row"}}):
+            with self.subTest(row_fields=row_fields):
+                _, _, draft = self.draft(lines, tag="Exclude", row_fields=row_fields)
+                [adopted] = self.page(draft)
+                self.assertEqual(set(adopted["shown"]), {*lines, "platform", *STANDARD_ROWS})
+                self.assertEqual(adopted["undecided"][:2], [f"Graphics: {text}" for text, _, _ in lines.values()])
+                self.assertEqual({line["id"]: (line["quantity"], line["unit"], line["quantity_estimate"]) for line in draft["quote_basis_sections"][0]["lines"]
+                                  if line["id"] in lines}, dict.fromkeys(lines, ("1", "nos", {"quantity": 1, "unit": "nos"})))
+                # No one decides it in an API quote, so there it has no size and the quote stops (INT-SQAG-202612240011).
+                rows = self.estimate(lines, tag="Exclude", row_fields=row_fields)
+                self.assertEqual({line_id: (row["quantity"], bool(row.get("deferred_pricing"))) for line_id, row in rows.items()},
+                                 {"floor": (None, False), "desk": (None, False), "platform": (36, True)})
+
+    def test_a_count_only_the_words_hold_is_the_line_s_size(self):
+        # Row 44: the server asked the AI for a size the words give, wrote another, and refused its own reply for the two.
+        lines = {"tiles": ("48 sets Floor area, excluded", None, None), "arch": ("4 nos Lit arch", None, None)}
+        for tag in ("Confirm", "Exclude"):
+            with self.subTest(tag=tag):
+                shown, _, rows, printed = self.quote({"arch": lines["arch"]}, tag=tag)
+                self.assertEqual((shown, self.sends), ({"arch", "platform", *STANDARD_ROWS}, 1))
+                self.assertEqual(printed[0], ("Lit arch", "4 nos", "Price to be discussed"))
+        with self.subTest("API quote"):
+            sizes = {line_id: (row["description"], row["quantity"], row["unit"], bool(row.get("deferred_pricing")))
+                     for line_id, row in self.estimate(lines).items()}
+            self.assertEqual((sizes, self.sends), ({"tiles": ("Floor area, excluded", 48, "sets", True), "arch": ("Lit arch", 4, "nos", True),
+                                                    "platform": (*PLATFORM, True)}, 1))
+
+    def test_the_booth_s_size_in_the_request_or_in_known_details_is_the_booth_s(self):
+        # The AI drew 8m x 9m. A line that gives the size staff hold is the booth's all the same, also once they press Apply.
+        drawn = {"booth_width": 8, "booth_depth": 9}
+        request = {key: value for key, value in self.world.details["project"].items() if not key.startswith("booth_")}
+        for project, reply in (({**request, "booth_width": "12", "booth_depth": "8"}, {}), (request, {"known": "Booth is 12m x 8m", "staff_size": {
+                "booth_width": 12, "booth_depth": 8, "booth_area_sqm": None, "stated": "clear"}})):
+            with self.subTest(reply=reply):
+                self.world.details["project"] = project
+                _, _, draft = self.draft({"lot": ("Booth size 12m x 8m", 1, "lot"), "area": ("Booth size 12m x 8m", 96, "sqm")}, project=drawn, **reply)
+                for step in self.page(draft, *([{"decide_size": "apply"}] if reply else [])):
+                    self.assertEqual(set(step["shown"]), {"platform", *STANDARD_ROWS})
+
+    def test_a_size_given_on_one_side_only_counts(self):
+        # Rows 43, 44, 46 and 49: only a row of the AI's that held the whole size got its "Price to be discussed". These are the
+        # offers the draft itself makes; `draft` makes them again and does not compare what the AI measured.
+        self.world.details["session_id"] = "quote-" + "a1" * 12
+        lines = {"words": ("4 nos Fern arch", None, None), "unit": ("Cane arch", 5, "nos"), "none": ("Reed screen, woven", 6, "nos"),
+                 "named": ("[ Birch arch ] - 28 nos", 28, None), "sets": ("2 sets Kinetic arch", None, None), "set": ("[ Set of chairs ]", 3, None),
+                 "short": ("[ Cork wall ] - 9 nos, grey", 9, None), "row": ("Reed frame", 8, None), "bare": ("Glass shelf", 7, None)}
+        reply = {"row_fields": {"unit": {"unit": None}, "short": {"description": "Cork wall"}, "row": {"description": "8 sets Reed frame"}}, "no_row": ("none",)}
+        record = self.answered(lines, self.world.staff(), **reply)
+        self.assertEqual({row["source_basis_line_id"]: (row["description"], row["quantity"], row.get("unit"), bool(row.get("unmatched_pricing_offer")))
+                          for row in record.json("basis_json")["line_items"] if row["source_basis_line_id"] in lines}, {
+            "words": ("Fern arch", 4, "nos", True), "unit": ("Cane arch", 5, "nos", True), "none": ("Reed screen, woven", 6, "nos", True),
+            "named": ("Birch arch", 28, "nos", True), "sets": ("Kinetic arch", 2, "sets", True), "set": ("Set of chairs", 3, "sets", True),
+            "short": ("Cork wall - grey", 9, "nos", True), "row": ("Reed frame", 8, "sets", True), "bare": ("Glass shelf", 7, None, False)})
+        lines.pop("bare")  # Staff give it a unit first.
+        _, undecided, _, printed = self.quote(lines, **reply)
+        self.assertEqual((undecided, printed[:8]), ([], [(text, size, "Price to be discussed") for text, size in (
+            ("Fern arch", "4 nos"), ("Cane arch", "5 nos"), ("Reed screen, woven", "6 nos"), ("Birch arch", "28 nos"), ("Kinetic arch", "2 sets"),
+            ("Set of chairs", "3 sets"), ("Cork wall - grey", "9 nos"), ("Reed frame", "8 sets"))]))
+
+    def test_a_row_whose_line_shows_an_item_to_pick_holds_no_offer(self):
+        # Staff pick or refuse that item first (INT-SQAG-202612250007), also one the draft took off for another booth size, and
+        # where only that makes it the match: the words of `size` alone resemble nothing listed.
+        name = "Truss package for booths up to 6m x 6m"
+        self.list_items(("truss-row", "Graphics", name, "lot"))
+        self.world.details["session_id"] = "quote-" + "a1" * 12
+        self.world.details["project"].update(booth_width="7", booth_depth="6", booth_size="7m x 6m", booth_area_sqm="42", dimension_source="staff")
+        record = self.answered({"truss": (name, 1, "lot"), "size": ("Up to 6m x 6m", 1, "lot"), "near": ("Workspace printed graphics, matt", 5, "sqm"), "arch": ("Cane arch", 2, "nos")},
+                               self.world.staff(), items={"truss": "truss-row", "size": "truss-row"}, known="Booth is 7m x 6m",
+                               staff_size={"booth_width": 7, "booth_depth": 6, "booth_area_sqm": None, "stated": "clear"})
+        basis = record.json("basis_json")
+        shown = {line.get("id"): [match["pricing_keyword"] for match in line.get("possible_pricing_matches", [])] for section in basis["quote_basis_sections"] for line in section["lines"]}
+        offers = {row["source_basis_line_id"]: bool(row.get("unmatched_pricing_offer")) for row in basis["line_items"]}
+        self.assertEqual({line_id: (shown[line_id], offers[line_id]) for line_id in ("truss", "size", "near", "arch")},
+                         {"truss": (["truss-row"], False), "size": (["truss-row"], False), "near": (["workspace-row"], False), "arch": ([], True)})
+
+    def test_a_line_in_booth_words_stays_on_the_page_once_staff_clear_its_quantity(self):
+        # The draft marked it as no booth fact (row 38). With no quantity the page read the booth in its words again and hid it.
+        text = "Floor area carpet - 6m x 6m by others"
+        _, _, draft = self.draft({"carpet": (text, 5, "nos")})
+        [line] = [line for line in draft["quote_basis_sections"][0]["lines"] if line["id"] == "carpet"]
+        for entry in (line, *(row for row in draft["line_items"] if row["source_basis_line_id"] == "carpet")):
+            entry["quantity"] = ""
+        [adopted, again] = self.page(draft, {"tag": {"id": "carpet", "tag": "Confirm"}})
+        for step in (adopted, again):
+            self.assertEqual(set(step["shown"]), {"carpet", "platform", *STANDARD_ROWS})
+            self.assertIn(f"Graphics: {text}", step["undecided"])
+
+    def test_two_listed_items_with_one_name_cost_a_line_no_word(self):
+        # Row 52: the AI named the one sold by the metre for sqm, and the line read only "warm".
+        self.list_items(("light-m", "Graphics", "LED light sheet", "m"), ("light-sqm", "Graphics", "LED light sheet", "sqm"))
+        lines = {"warm": ("[ LED light sheet ] - warm", 6, "sqm"), "count": ("[ LED light sheet ] - 7 nos", 7, "nos")}
+        words = {"warm": "LED light sheet - warm", "count": "LED light sheet"}
+        items = dict.fromkeys(lines, "light-m")
+        _, _, rows, _ = self.quote(lines, items=items)
+        for rows in (rows, self.estimate(lines, items=items)):
+            self.assertEqual({line_id: (rows[line_id]["description"], rows[line_id].get("effective_unit_price")) for line_id in lines},
+                             {line_id: (said, None) for line_id, said in words.items()})
+
+    def test_a_line_the_server_finds_is_not_its_item_reaches_the_excel_under_its_whole_name(self):
+        # Row 52: the first two read only "round" and "Curved acrylic counter". Row 55: the last read only "grey", for staff alone,
+        # with nothing to press. The item stays off and so does its price: staff can pick the sign themselves.
+        self.list_items(("sign", "Graphics", "Hanging sign, square", "nos"), ("wall", "Graphics", "Straight timber wall", "m"))
+        lines = {"sign": ("[ Hanging sign, square ] - round", 5, "nos"), "wall": ("[ Straight timber wall ] - Curved acrylic counter", 4, "nos"),
+                 "chairs": ("[ Set of chairs ] - grey", 6, None)}
+        items = {"sign": "sign", "wall": "wall"}
+        said = {"sign": ("Hanging sign, square - round", 5, "nos"), "wall": ("Straight timber wall - Curved acrylic counter", 4, "nos"),
+                "chairs": ("Set of chairs - grey", 6, "sets")}
+        _, _, draft = self.draft(lines, items=items)
+        for entries, words in (([line for section in draft["quote_basis_sections"] for line in section["lines"]], "text"), (draft["line_items"], "description")):
+            drafted = {entry.get("source_basis_line_id") or entry.get("id"): entry for entry in entries}
+            self.assertEqual({line_id: (drafted[line_id][words], float(drafted[line_id]["quantity"]), drafted[line_id]["unit"], drafted[line_id].get("pricing_keyword") or "")
+                              for line_id in lines}, {line_id: (*size, "") for line_id, size in said.items()})
+        self.assertEqual({row["source_basis_line_id"]: bool(row.get("unmatched_pricing_offer")) for row in draft["line_items"] if row["source_basis_line_id"] in lines},
+                         {"sign": False, "wall": True, "chairs": True})
+        rows = self.estimate(lines, items=items)
+        self.assertEqual({line_id: (rows[line_id]["description"], rows[line_id]["quantity"], rows[line_id]["unit"]) for line_id in lines}, said)
+        self.assertEqual([rows[line_id].get("effective_unit_price") for line_id in lines], [None] * 3)
+        lines.pop("sign")
+        shown, undecided, _, printed = self.quote(lines, items=items)
+        self.assertEqual((shown, undecided), ({*lines, "platform", *STANDARD_ROWS}, []))
+        self.assertEqual(printed[:2], [(text, f"{quantity} {unit}", "Price to be discussed") for text, quantity, unit in (said["wall"], said["chairs"])])
+
+    def test_a_line_like_an_item_of_another_section_or_unit_can_be_priced_later(self):
+        # Row 46: the page shows no such item to pick, and "Price to be discussed" was refused because of it.
+        self.list_items(("sofa", "Furniture", "Two seater sofa", "nos"), ("wall", "Graphics", "Straight timber wall", "m"),
+                        ("mat", "Flooring", "Woven floor mat", "sqm"))
+        lines = {"sofa": ("[ Two seater sofa ] - Two sided", 4, "nos"), "plain": ("Two seater sofa - three sided", 5, "nos"),
+                 "wall": ("Straight timber wall - grey", 7, "sqm"), "arch": ("[ Straight timber wall ] - matt", 8, "sqm")}
+        named = {"wall": "mat"}  # The AI names an item for this one that the server refuses.
+        for tag in ("Confirm", "Custom"):
+            with self.subTest(tag=tag):
+                shown, undecided, _, printed = self.quote(lines, tag=tag, items=named)
+                self.assertEqual((shown, undecided), ({*lines, "platform", *STANDARD_ROWS}, []))
+                self.assertEqual(printed[:4], [("Two seater sofa - Two sided", "4 nos", "Price to be discussed"),
+                                               ("Two seater sofa - three sided", "5 nos", "Price to be discussed"),
+                                               ("Straight timber wall - grey", "7 sqm", "Price to be discussed"),
+                                               ("Straight timber wall - matt", "8 sqm", "Price to be discussed")])
 
     def test_an_item_only_its_row_names_is_not_taken_for_the_booth(self):
         # #446 L1: the line states the booth's size, and only the row the AI wrote for it says what is quoted.
