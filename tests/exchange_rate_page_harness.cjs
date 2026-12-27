@@ -42,6 +42,7 @@ const reference = (id) => ({ id, source: "local", label: id, currency: id.slice(
 const references = ["ref-sgd", "ref-sgd-other", "ref-aud", "ref-usd"].map(reference);
 const priceRecord = (id) => { const { currency, source, digest_sha256: digest } = references.find((entry) => entry.id === id); return { currency, source, id, digest }; };
 const changed = (target) => ["input", "change"].forEach((type) => handleQuoteDetailFieldChange({ type, target }));
+const syntheticRow = () => normalizeOutputRow({ quantity: 1, unit: "nos", description: "Synthetic" });
 // A finished new quote with one line, 36 sqm at a typed price of 14.40, and its Excel.
 // own: a pricing reference of the server's, for a case the server answers.
 const newQuote = (life, currency, own) => {
@@ -59,6 +60,24 @@ const steps = {
   currency(code) { fields.quoteCurrency.value = code; changed(fields.quoteCurrency); },
   custom(text) { steps.currency("__CUSTOM__"); fields.quoteCurrencyCustom.value = text; changed(fields.quoteCurrencyCustom); },
   rate(text) { fields.quoteExchangeRate.value = text; changed(fields.quoteExchangeRate); },
+  tax(text) { fields.quoteTaxRate.value = text; changed(fields.quoteTaxRate); },
+  companyReset() { clearQuoteCompanyDetails(); }, // Reset Draft on Quote Company
+  // Load of the default company profile with nothing in it.
+  loadEmptyProfile() {
+    selectedPreset = () => ({ source: "profile", id: "default", name: "Default", details: {} });
+    loadSelectedPreset();
+  },
+  startAgain() { resetCurrentQuoteDraftState(); state.outputRows = [syntheticRow()]; }, // New Quote; a row for shown()
+  // The page opens with no quote to bring back; the boxes hold what the browser puts there: nothing, or what they held before.
+  async firstPage(boxes) {
+    const pricingReferences = state.pricingReferences;
+    Object.assign(state, JSON.parse(emptyPage), { browserRecoveryScope: "synthetic", pricingReferences });
+    committedOutputCurrency = "";
+    Object.entries(boxes).forEach(([name, value]) => { fields[name].value = value; });
+    restoreSessionState = async () => false;
+    await setInitialValues();
+    state.outputRows = [syntheticRow()];
+  },
   reference(id) { state.quoteCommercialSnapshot = null; state.pricingReferenceSelectionIntent = { id, source: "local" }; applyPendingPricingReferenceSelection(); },
   // The quote as a page saved it in this currency at this rate, opened from the Dashboard. prices: the reference its own
   // record of its prices names, if it has one. gone: its pricing reference was deleted since. currencyTyped: staff chose the currency.
@@ -101,9 +120,10 @@ const steps = {
     saySavedQuoteDiffers();
   },
 };
-const savedQuote = ({ currency, rate, prices = "", gone = false, currencyTyped = true }) => {
+const savedQuote = ({ currency, rate, prices = "", gone = false, currencyTyped = true, payee = "" }) => {
   const details = { ...JSON.parse(JSON.stringify(collectQuoteDetails())), currency, exchange_rate: rate };
   delete details.commercial_snapshot;
+  if (payee) details.quote_text.cheque_payee = payee; // as quotes of an early release hold it
   if (gone) state.pricingReferences = [];
   if (prices) details.commercial_snapshot = { ...quoteCommercialSnapshotForDetails(details, { lifecycle: state.quoteCommercialLifecycle }), pricing_basis: priceRecord(prices) };
   return JSON.parse(JSON.stringify({ version: QUOTE_SESSION_STATE_VERSION, quoteCommercialLifecycle: state.quoteCommercialLifecycle, pricingReferenceId: state.pricingReferenceId, pricingReferenceSource: "local",
@@ -117,7 +137,7 @@ saveDraftAsNewQuote = async (draft, files, sourceId, targetId) => {
   return { session: { session_id: targetId } };
 };
 ["renderQuoteDashboard", "scrollDashboardSessionIntoView", "setDashboardLoadingState"].forEach((name) => { globalThis[name] = () => {}; });
-const shown = () => { const messages = said; said = []; return { currency: collectQuoteCurrency(), next: missingCustomerFields().includes("Exchange rate above 0"), box: fields.quoteExchangeRate.value, rate: collectQuoteDetails().exchange_rate, total: matchSummaryStats(state.outputRows).total, price: outputCellDisplayValue(state.outputRows[0], "quoted_unit_price"), uncounted: uncountedTypedPricesMessage(), excel: downloadFileIsFresh(), said: messages }; };
+const shown = () => { const messages = said; said = []; return { currency: collectQuoteCurrency(), tax: fields.quoteTaxRate.value, payee: collectQuoteDetails().quote_text.cheque_payee, next: missingCustomerFields().includes("Exchange rate above 0"), box: fields.quoteExchangeRate.value, rate: collectQuoteDetails().exchange_rate, total: matchSummaryStats(state.outputRows).total, price: outputCellDisplayValue(state.outputRows[0], "quoted_unit_price"), uncounted: uncountedTypedPricesMessage(), excel: downloadFileIsFresh(), said: messages }; };
 (async () => {
   const results = {};
   for (const [name, { life, currency, walk, reference: own }] of Object.entries(JSON.parse(input))) {

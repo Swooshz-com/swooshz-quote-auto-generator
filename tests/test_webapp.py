@@ -28069,8 +28069,11 @@ assert.deepStrictEqual(snapshot.values, {
   quoteCurrencyCustom: "",
 });
 
-applyQuoteDetails({}, { clearLogo: true });
+// Quote Company's defaults leave what Customer shows; only a new quote goes back to its pricing reference's own.
 applyDefaultQuoteCompanyFields();
+assert.deepStrictEqual(quoteCommercialOverrideSnapshot().values, snapshot.values);
+applyQuoteDetails({}, { clearLogo: true });
+resetQuoteCommercialFieldsToSelectedPricingReference();
 renderSelectedPricingReferenceSummary();
 assert.strictEqual(elements.quoteCurrency.value, "SGD");
 assert.strictEqual(elements.quoteExchangeRate.value, "1");

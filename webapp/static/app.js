@@ -4946,8 +4946,9 @@ function applyQuoteDetails(details = {}, options = {}) {
   renderPresetStatus();
 }
 
+// Only what Quote Company shows: the currency, exchange rate and tax are Customer's, and stay as staff chose them.
 function applyDefaultQuoteCompanyFields() {
-  resetQuoteCommercialFieldsToSelectedPricingReference();
+  state.quoteCommercialPreservedQuoteText = {};
   setInputValue(elements.termsHeading, DEFAULT_TERMS_HEADING);
   setInputValue(elements.notesHeading, DEFAULT_NOTES_HEADING);
   setInputValue(elements.acceptanceText, DEFAULT_ACCEPTANCE_TEXT);
@@ -8782,6 +8783,7 @@ function resetCurrentQuoteDraftState() {
   clearPendingProfilePack();
   hideProfileNameModal({ force: true });
   applyQuoteDetails({}, { clearLogo: true });
+  resetQuoteCommercialFieldsToSelectedPricingReference();
   applyDefaultQuoteCompanyFields();
   clearGeneratedQuoteState();
   renderFiles();
@@ -26646,6 +26648,7 @@ async function setInitialValues() {
     return true;
   }
   applyDefaultQuoteDate();
+  resetQuoteCommercialFieldsToSelectedPricingReference();
   applyDefaultQuoteCompanyFields();
   loadDefaultProfilePreset({ silent: true });
   renderFiles();

@@ -123,7 +123,8 @@ const cases = {
     await holds(told(VINYL, true), "with one of the two lines X'd");
   },
 
-  // Clear on Quote Company takes the quote back from staff's own currency to the reference's, which did not change.
+  // Reset Draft on Quote Company leaves the currency staff chose. It took it back to the reference's once, so quotes saved then
+  // still open in that one with prices typed in the other.
   async clearCompany() {
     run(`
       setQuoteCurrencyControls("USD"); elements.quoteExchangeRate.value = "0.75";
@@ -132,8 +133,10 @@ const cases = {
     `);
     await goesOn("although the price is in the quote's currency");
     run("clearQuoteCompanyDetails(); quoteOf(reread(state.outputRows));");
-    assert.equal(run("collectQuoteCurrency()"), "SGD", "Clear did not take the quote back to the reference's currency");
-    await holds(told('"vinyl floor" (USD 11.00)', true), "after Clear on Quote Company");
+    assert.equal(run("collectQuoteCurrency() + ' ' + elements.quoteExchangeRate.value"), "USD 0.75", "Reset Draft on Quote Company changed the currency or the rate");
+    await goesOn("although Reset Draft on Quote Company left the currency");
+    run(`setQuoteCurrencyControls("SGD"); quoteOf(reread(state.outputRows));`);
+    await holds(told('"vinyl floor" (USD 11.00)', true), "in a quote saved after an earlier reset");
   },
 
   // A line that has its price needs no word: typed anew in an older Output, or staff chose another item for it.

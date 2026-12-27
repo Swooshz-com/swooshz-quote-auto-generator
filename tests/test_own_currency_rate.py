@@ -75,6 +75,33 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
             with self.subTest(life=life):
                 self.assertEqual([(step["currency"], step["box"], step["rate"], step["next"]) for step in seen[2:]], [("USD", "", None, True)] * 3 + [("USD", "1", 1, False)])
 
+    def test_reset_draft_and_load_on_quote_company_leave_currency_rate_and_tax(self):
+        """They are Customer's. A quote at USD, 0.74 and 8% went out in SGD at the pricing reference's tax, without a word."""
+        for step in ("companyReset", "loadEmptyProfile"):
+            walk = [["currency", "USD"], ["rate", "0.74"], ["tax", "8"], [step, None]]
+            for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
+                with self.subTest(step, life=life):
+                    # 518.40 x 0.74 = 383.616.
+                    self.assertEqual({key: seen[-1][key] for key in ("currency", "rate", "tax", "total", "said")}, {"currency": "USD", "rate": 0.74, "tax": "8", "total": 383.62, "said": []})
+
+    def test_reset_draft_on_quote_company_takes_the_old_cheque_payee_with_it(self):
+        """No box shows it: an early release saved it with the company's other texts."""
+        for life, seen in self.walks(self.opened(["companyReset", None], currency="SGD", rate=1, payee="Synthetic Payee")).items():
+            with self.subTest(life=life):
+                self.assertEqual([step.get("payee") for step in seen], ["Synthetic Payee", None])
+
+    def test_a_new_quote_takes_nothing_over_from_the_one_before(self):
+        walk = [["currency", "USD"], ["rate", "0.74"], ["tax", "8"], ["currency", "AUD"], ["rate", "3"], ["startAgain", None], ["currency", "USD"], ["currency", "AUD"]]
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["currency"], step["rate"], step["tax"]) for step in seen[5:]], [("SGD", 1, "0"), ("USD", 1, "0"), ("AUD", 1, "0")])  # no pricing reference yet, so no tax
+
+    def test_the_first_page_starts_at_the_defaults_whatever_the_browser_puts_in_the_boxes(self):
+        """The page has no tax of its own in the box, and a browser can fill the boxes again as they were."""
+        cases = {name: {"life": "NEW_UNINITIALISED", "currency": "SGD", "walk": [["firstPage", boxes]]}
+                 for name, boxes in {"empty": {"quoteTaxRate": ""}, "filled": {"quoteCurrency": "USD", "quoteExchangeRate": "0.74", "quoteTaxRate": "8"}}.items()}
+        self.assertEqual({name: [(step["currency"], step["box"], step["tax"]) for step in seen] for name, seen in self.walks(cases).items()}, {name: [("SGD", "1", "0")] for name in cases})
+
     def opened(self, *steps, **saved):
         return {life: {"life": life, "currency": "SGD", "walk": [["open", saved], *steps]} for life in LIVES}
 
