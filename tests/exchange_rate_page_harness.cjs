@@ -106,8 +106,12 @@ const steps = {
   },
   excelMade() { state.downloadFileRevision = state.outputRevision; },
   closeMessage() { stepMessagePopup.dismiss(); }, // its X
-  // Re-Analyse: the price is on the quote's line, and Output is closed until the next Confirm.
-  analysedAgain() { Object.assign(state, { lineItems: outputRowsToLineItems(), outputRows: [], downloadFile: null, basisConfirmed: false, workflowStage: "basis_review" }); },
+  // Re-Analyse, with the line written as before: the price stays on it, and Output is closed until the next Confirm.
+  analysedAgain() {
+    const line_items = outputRowsToLineItems();
+    applyAnalysedDraft({ line_items, quote_basis: {}, quote_basis_sections: [{ id: "floors", title: "Floors", lines: line_items.map((row) => ({ id: row.source_basis_line_id, tag: "Include", text: row.description, quantity: row.quantity, unit: row.unit })) }] });
+    Object.assign(state, { downloadFile: null, workflowStage: "basis_review" });
+  },
   // What Duplicate, Save as a new quote and Confirm send the server for the quote's rows, with the quote as it is saved.
   asked() {
     state.lineItems = outputRowsToLineItems();

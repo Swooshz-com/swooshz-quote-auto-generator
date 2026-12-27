@@ -18390,18 +18390,18 @@ function applyAnalysedDraft(data = {}) {
   const pricedRows = (rows) => rows.filter((row) => !notPriced.has(HeldOutput.idOf(row)));
   const typedIn = pricedRows([...(state.outputRows.length ? state.outputRows : state.heldOutput?.rows || []), ...before]);
   const analysed = state.originalAnalysisSnapshot;
-  // Without a Confirm since the last analysis, what that one said about the prices still holds.
-  const saidBefore = state.originalOutputRows.length || state.heldOutput ? [] : typedPriceFindings(analysed?.analysis_findings);
+  // Without a Confirm since the last analysis, the prices its notes name are still to be answered for.
+  const named = state.originalOutputRows.length || state.heldOutput ? [] : typedPriceFindings(analysed?.analysis_findings).flatMap((finding) => finding.rows || []);
   // A line staff gave other words in Quote Basis is another line: its price is not for the one the analysis writes.
   const [lineNow, lineThen] = [HeldOutput.lines(), HeldOutput.lines(analysed?.quote_basis_sections)].map(HeldOutput.byId);
   const reworded = (id) => lineNow.get(id)?.text !== lineThen.get(id)?.text;
+  // A refused currency's message names lines and prices this analysis may write anew, and an Output it closes.
+  renderMessages([], "", { source: CURRENCY_KEPT_SOURCE });
   applyDraftBasis(data);
   applyDraftLineItems(data.line_items || []);
   state.lineItems = withTypedPricesAfterAnalysis(state.lineItems, pricedRows(before).filter((row) => !reworded(HeldOutput.idOf(row))), analysed?.line_items || []);
   applyStandardServiceRows(undecidedStandardServiceRows(), undefined, before);
-  const said = typedPricesAfterAnalysisMessages(firstRowOfEachLine(typedIn));
-  state.analysisFindings = [...state.analysisFindings,
-    ...[...new Set([...saidBefore.map((finding) => finding.text), ...said])].map((text) => ({ id: TYPED_PRICES_FINDING, text }))];
+  state.analysisFindings = [...state.analysisFindings, ...typedPricesAfterAnalysisFindings(pricesStaffGave(typedIn, named))];
 }
 
 const TYPED_PRICES_FINDING = "typed-prices";
@@ -18410,18 +18410,35 @@ function typedPriceFindings(findings) {
   return (Array.isArray(findings) ? findings : []).filter((finding) => finding?.id === TYPED_PRICES_FINDING);
 }
 
+// The price staff gave each line and the words they gave it for. One that a note of the last analysis names keeps the words
+// noted there, unless staff priced the line again since.
+function pricesStaffGave(rows, named) {
+  const givenOf = new Map();
+  firstRowOfEachLine(rows).forEach((row, id) => {
+    if (!staffPriceOf(row)) return;
+    const { variant, price, currency, price_currency } = heldPriceAuthority(row);
+    givenOf.set(id, { source_basis_line_id: id, section: row.section, description: row.description,
+      pricing_authority: { variant, price, currency, ...(price_currency === undefined ? {} : { price_currency }) } });
+  });
+  named.forEach((given) => {
+    const now = givenOf.get(HeldOutput.idOf(given));
+    if (!now || HeldOutput.price(now) === HeldOutput.price(given)) givenOf.set(HeldOutput.idOf(given), given);
+  });
+  return givenOf;
+}
+
 // What Analysis Findings say of the prices staff gave (givenOf: by line), now that the analysis has written every line: which
 // one is on a row that reads differently from the one it was given for, which one was not kept, and which line is gone.
-function typedPricesAfterAnalysisMessages(givenOf) {
+// Each note holds the prices it names (rows), so the next analysis writes it anew: a note is true for the quote as it stands.
+function typedPricesAfterAnalysisFindings(givenOf) {
   const nowOf = firstRowOfEachLine(state.lineItems);
   const reads = (row) => JSON.stringify([row.section, row.description].map((words) => canonicalPricingAuthorityText(words || "")));
   const inBasis = HeldOutput.byId(HeldOutput.lines());
   const readsNow = new Set(state.lineItems.map(reads));
   const [reworded, notKept, gone] = [[], [], []];
   givenOf.forEach((given, id) => {
-    if (!staffPriceOf(given)) return;
     const now = nowOf.get(id);
-    if (staffPriceOf(now) === staffPriceOf(given)) {
+    if (staffPriceOf(now) === HeldOutput.price(given)) {
       if (reads(now) !== reads(given)) reworded.push({ given, now });
     } else (now || inBasis.has(id) || readsNow.has(reads(given)) ? notKept : gone).push(given);
   });
@@ -18431,12 +18448,12 @@ function typedPricesAfterAnalysisMessages(givenOf) {
   const givenFor = ({ given, now }) => (now.description === given.description ? "it" : words(given.description))
     + (now.section === given.section ? "" : ` in ${words(given.section)}`);
   return [
-    reworded.length ? `Re-Analyse put its own words or section back and kept the ${one(reworded, "price", "prices")} given for yours: ${
-      namedInMessage(reworded, (row) => `${words(row.now.description)} (${typedPriceText(row.given)}, given for ${givenFor(row)})`)}. Check ${one(reworded, "its price", "their prices")} in Output after Confirm.` : "",
-    notKept.length ? `Re-Analyse wrote the ${one(notKept, "line", "lines")} anew, so the ${one(notKept, "price given in Output was", "prices given in Output were")} not kept for ${
-      typedPriceNames(notKept, 60)}. Check ${one(notKept, "its price", "their prices")} in Output after Confirm.` : "",
-    gone.length ? `Re-Analyse found no ${one(gone, "line", "lines")} for ${typedPriceNames(gone, 60)}, so ${one(gone, "its price is", "their prices are")} not in the quote.` : "",
-  ].filter(Boolean);
+    [reworded.map(({ given }) => given), () => `Re-Analyse put its own words or section back and kept the ${one(reworded, "price", "prices")} given for yours: ${
+      namedInMessage(reworded, (row) => `${words(row.now.description)} (${typedPriceText(row.given)}, given for ${givenFor(row)})`)}. Check ${one(reworded, "its price", "their prices")} in Output after Confirm.`],
+    [notKept, () => `Re-Analyse wrote the ${one(notKept, "line", "lines")} anew, so the ${one(notKept, "price given in Output was", "prices given in Output were")} not kept for ${
+      typedPriceNames(notKept, 60)}. Check ${one(notKept, "its price", "their prices")} in Output after Confirm.`],
+    [gone, () => `Re-Analyse found no ${one(gone, "line", "lines")} for ${typedPriceNames(gone, 60)}, so ${one(gone, "its price is", "their prices are")} not in the quote.`],
+  ].filter(([rows]) => rows.length).map(([rows, text]) => ({ id: TYPED_PRICES_FINDING, text: text(), rows }));
 }
 
 function validQuoteDraftVersion(version) {

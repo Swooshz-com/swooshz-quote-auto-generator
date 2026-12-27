@@ -77,6 +77,31 @@ class TypedPricesAfterAnalysisTest(unittest.TestCase):
                 self.assertEqual(page["findings"], [OWN_WORDS.format(said)] if said else [])
                 self.assertEqual(page["findings_sent"], [])  # The AI is not sent what staff priced.
 
+    def test_each_note_is_true_for_the_quote_as_the_last_analysis_left_it(self):
+        """More than one Re-Analyse without a Confirm between them: a note about a price says what came of it at the last one,
+        and still names it by the words staff gave it for."""
+        typed = edit("graphic", description="Printed wall graphic, matt", unit_price_override="99")
+        mine, own = '"Printed wall graphic, matt" (SGD 99.00)', '"Synthetic wall graphic" (SGD 99.00, given for "Printed wall graphic, matt")'
+        left_out, other = {"adopt": draft(graphic=None)}, {"adopt": draft(graphic=("Graphics", "Synthetic hanging banner", 2, "sqm", "graphic-item"))}
+        opened = [self.AGAIN, {"reopened": True}]
+        for name, steps, price, said in (
+            ("kept, then its line is left out", [self.AGAIN, left_out], None, GONE.format(mine)),
+            ("kept twice, then its line is left out", [self.AGAIN, self.AGAIN, left_out], None, GONE.format(mine)),
+            ("kept, then another line under its number", [self.AGAIN, other], ("catalog", 21), NAMED.format(mine)),
+            ("left out, then back", [left_out, self.AGAIN], ("catalog", 21), NAMED.format(mine)),
+            ("kept, left out, then back", [self.AGAIN, left_out, self.AGAIN], ("catalog", 21), NAMED.format(mine)),
+            ("another line, then left out", [other, left_out], None, GONE.format(mine)),
+            ("another line, then its own words again", [other, self.AGAIN], ("catalog", 21), NAMED.format(mine)),
+            ("kept, reworded with Re, then written anew", [self.AGAIN, {"reword": {"id": "graphic", "text": "Printed laminate panel"}}, self.AGAIN], ("catalog", 21), NAMED.format(mine)),
+            ("kept, then Reset Draft", [self.AGAIN, self.RESET, self.AGAIN], ("manual", 99), OWN_WORDS.format(own)),
+            ("opened again, its Output as before", [*opened, self.AGAIN], ("manual", 99), OWN_WORDS.format(own)),
+            ("typed anew before the second one", [*opened, *edit("graphic", unit_price_override="77"), self.AGAIN], ("manual", 77), OWN_WORDS.format(own.replace("99.00", "77.00"))),
+            ("typed anew, then left out", [*opened, *edit("graphic", unit_price_override="77"), left_out], None, GONE.format(mine.replace("99.00", "77.00"))),
+        ):
+            with self.subTest(name):
+                prices, page = self.after(*typed, *steps)
+                self.assertEqual((prices.get("graphic"), page["findings"], page["findings_sent"]), (price, [said], []))
+
     def test_a_note_about_prices_ends_with_the_analysis_after_the_next_confirm(self):
         reworded = edit("graphic", description="Printed wall graphic, matt", unit_price_override="99")
         self.assertEqual(self.after(*reworded, self.AGAIN, {"confirmed": True}, self.AGAIN)[1]["findings"], [])

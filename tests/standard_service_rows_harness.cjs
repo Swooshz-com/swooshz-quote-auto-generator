@@ -203,7 +203,9 @@ const outputView = () => {
 };
 (async () => {
 const steps = [];
+let lastOutput = []; // the Output the last analysis closed
 for (const step of input.steps) {
+  if (step.adopt && state.outputRows.length) lastOutput = state.outputRows;
   if (step.reopen) await reopen(step.reopen, step.view_only);
   if (step.adopt) await analyse({ draft: step.adopt });
   if (step.analyse) await analyse(step.analyse);
@@ -223,7 +225,7 @@ for (const step of input.steps) {
   }
   if (step.confirm) await confirm();
   // A quote reopened before its next Confirm shows the Output from before again, as the server kept it.
-  if (step.reopened) state.outputRows = state.heldOutput.rows.map(normalizeOutputRow);
+  if (step.reopened) state.outputRows = (state.heldOutput?.rows || lastOutput).map(normalizeOutputRow);
   if (step.basis_quantity) { // The quantity box of a Quote Basis line
     const section = state.quoteBasisSections.find((item) => item.lines.some((line) => line.id === step.basis_quantity.id));
     if (!applyBasisFreeQuantity(section.id, section.lines.findIndex((line) => line.id === step.basis_quantity.id), step.basis_quantity.value)) throw new Error("the quantity was not taken");

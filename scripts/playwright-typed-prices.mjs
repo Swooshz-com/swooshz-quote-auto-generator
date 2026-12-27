@@ -256,11 +256,29 @@ const parts = {
     await confirmAgain(flow, BEFORE, "after Reset Draft on Quote Basis and Re-Analyse");
     await checkExcel(flow, ...excel, "after Reset Draft on Quote Basis and Re-Analyse");
 
-    // The analysis writes another line under the same number, and leaves one out: staff are told of both prices.
+    // The analysis writes another line under the same number, and leaves one out: staff are told of both prices. The note of the
+    // analysis before, that one of them was kept, goes. With both lines back, also in the quote opened again, neither is gone.
+    const matt = "Vinyl floor finish, matt", again = cannedDraft(LINES);
+    await staff.typeInOutput(page, "vinyl", "description", matt, { saved: false });
+    await staff.typeInOutput(page, "vinyl", "unit_price_override", "11", { saved: false });
+    await staff.idle(page);
     await run.moveTo(page, "203.0.113.14");
+    await flow.analyseAgain(again);
+    same(await findings(page), [`Re-Analyse put its own words or section back and kept the price given for yours: "${NAMES.vinyl}" (SGD 11.00, given for "${matt}"). Check its price in Output after Confirm.`],
+      "Re-Analyse does not name the price given for staff's own words");
     await flow.analyseAgain(cannedDraft(LINES.filter(({ id: line }) => line !== "vinyl").map((line) => (line.id === "door" ? { ...line, text: "Lockable storage cabinet" } : line))));
     same(await findings(page), [`Re-Analyse wrote the line anew, so the price given in Output was not kept for "${NAMES.door}" (SGD 500.00). Check its price in Output after Confirm.`,
-      `Re-Analyse found no line for "${NAMES.vinyl}" (SGD 11.00), so its price is not in the quote.`], "Re-Analyse does not name the prices that it did not keep");
+      `Re-Analyse found no line for "${matt}" (SGD 11.00), so its price is not in the quote.`], "Re-Analyse does not name exactly the prices that it did not keep");
+    const back = [`Re-Analyse wrote the lines anew, so the prices given in Output were not kept for "${matt}" (SGD 11.00), "${NAMES.door}" (SGD 500.00). Check their prices in Output after Confirm.`];
+    await run.moveTo(page, "203.0.113.15");
+    await flow.analyseAgain(again);
+    same(await findings(page), back, "Re-Analyse says a line is gone that it wrote again");
+    await flow.toDashboard();
+    await run.openDashboardQuote(page, id);
+    await run.openPanel(page, "basis");
+    same(await findings(page), back, "the quote opened again does not say the same of its prices");
+    await flow.analyseAgain(again);
+    same(await findings(page), back, "Re-Analyse of the quote opened again does not say the same of its prices");
   },
 };
 

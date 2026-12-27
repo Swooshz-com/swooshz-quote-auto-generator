@@ -150,6 +150,10 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
         words = self.kept("SGD", "20.00", "Confirm the quotation basis first. Then, in Output,")
         self.assert_said([["typed", 20], ["analysedAgain", None], ["currency", "USD"]], 1, [("SGD", [words], words, False)])
 
+    def test_the_message_goes_with_a_new_analysis(self):
+        """It names a line and a price that the analysis may have written anew, and Output is closed until the next Confirm."""
+        self.assert_said([["typed", 20], ["currency", "USD"], ["analysedAgain", None]], 1, [("SGD", [], "", False)])
+
     def opened(self, *steps, **saved):
         return {life: {"life": life, "currency": "SGD", "walk": [["open", saved], *steps]} for life in LIVES}
 
