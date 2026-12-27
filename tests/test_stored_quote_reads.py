@@ -688,6 +688,31 @@ class SameAnswers(StoredQuoteCases):
                     self.assertTrue(delete(session))
                     self.assertEqual(self.kept(), before - {session, quotes.runs[session]})
 
+    def assert_a_list_right_before_the_delete_leaves_nothing(self, delete_named):
+        """Another request lists the quotes right before this one's rows go: what it kept goes with them. Told of the
+        delete first, the memory would keep the deleted quote's words, for no later delete names it."""
+        with self.saved_quotes(2) as (fixture, quotes, _meter):
+            session, listed = list(quotes.runs)[1], []
+            delete_rows = s.DatabaseSqagStorage._delete_quote_session_with_publications
+
+            def list_first(storage, *args, **kwargs):
+                listed.extend(self.listed(fixture))
+                self.assertLessEqual({session, quotes.runs[session]}, self.kept())
+                return delete_rows(storage, *args, **kwargs)
+            storage = fixture.reopen()
+            storage.role = "admin"  # the retention delete runs as one
+            with mock.patch.object(s.DatabaseSqagStorage, "_delete_quote_session_with_publications", list_first):
+                self.assertTrue(getattr(storage, delete_named)(session))
+            self.assertIn(session, [item["session_id"] for item in listed])
+            self.assertEqual(self.kept() & {session, quotes.runs[session]}, set())
+            self.assertLessEqual({fixture.session_id, quotes.runs[fixture.session_id]}, self.kept(), "the other quote is still kept")
+
+    def test_a_persons_delete_forgets_the_quote_after_its_rows_are_gone(self):
+        self.assert_a_list_right_before_the_delete_leaves_nothing("delete_quote_session")
+
+    def test_the_retentions_delete_forgets_the_quote_after_its_rows_are_gone(self):
+        self.assert_a_list_right_before_the_delete_leaves_nothing("delete_quote_session_for_retention")
+
     def test_a_quote_deleted_while_another_request_reads_it_is_not_kept_again(self):
         """The list has a text in hand, the quote is deleted, then the list works out its result."""
         with self.saved_quotes(4) as (fixture, quotes, _meter):
@@ -957,6 +982,8 @@ class PostgresSameAnswersTest(PostgresCases, SameAnswers, unittest.TestCase):
     test_a_quote_whose_text_carries_another_quotes_id_changes_nothing_for_that_quote = None
     test_a_damaged_version_text_never_offers_a_link = None
     test_a_deleted_quotes_facts_go_with_it = None
+    test_a_persons_delete_forgets_the_quote_after_its_rows_are_gone = None
+    test_the_retentions_delete_forgets_the_quote_after_its_rows_are_gone = None
     test_a_quote_deleted_while_another_request_reads_it_is_not_kept_again = None
     test_a_quotes_own_proof_is_judged_from_its_own_text = None
     test_a_run_given_another_job_keeps_no_result_of_the_job_before = None

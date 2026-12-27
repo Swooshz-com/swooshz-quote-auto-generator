@@ -215,7 +215,7 @@ from webapp.quote_engine import (
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-GENERATOR_PATH = PROJECT_ROOT / "scripts" / "generate_quote.py"
+GENERATOR_PATH = PROJECT_ROOT / "scripts" / "start_generate_quote.py"
 TEMPLATES_ROOT = PROJECT_ROOT / "templates"
 DEFAULT_PROFILE_TEMPLATE_DIR = TEMPLATES_ROOT / "profile" / "default"
 DEFAULT_PROFILE_TEMPLATE_PATH = DEFAULT_PROFILE_TEMPLATE_DIR / "profile.json"
@@ -19772,7 +19772,11 @@ def pricing_reference_snapshot_basis(
 def capture_pricing_reference_snapshot(
     payload: dict[str, Any],
     auth_session: dict[str, Any] | None = None,
+    *,
+    fields_as_stored: bool = False,
 ) -> PricingReferenceSnapshot | None:
+    """fields_as_stored keeps the order of a row's fields, for a file or answer made from the copy; without it they are
+    sorted, as the AI's prompt and the quote service keep them."""
     selection = explicit_pricing_reference_selection(payload)
     if not selection["ok"]:
         return None
@@ -19806,7 +19810,7 @@ def capture_pricing_reference_snapshot(
         or not currency
     ):
         return None
-    detail_json = json.dumps(detail, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    detail_json = json.dumps(detail, ensure_ascii=True, sort_keys=not fields_as_stored, separators=(",", ":"))
     visual_images_json = json.dumps(visual_images, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     return PricingReferenceSnapshot(
         source=selection["source"],
@@ -19816,6 +19820,33 @@ def capture_pricing_reference_snapshot(
         detail_json=detail_json,
         visual_images_json=visual_images_json,
     )
+
+
+def payload_with_one_price_list(
+    payload: dict[str, Any],
+    auth_session: dict[str, Any] | None = None,
+    *,
+    for_review: bool = False,
+) -> dict[str, Any]:
+    """The payload with the selected company pricing reference read once, for every check and row of one step (#429).
+
+    Called where the step reads the reference first, so a damaged one is refused there, after the refusals that come
+    before it. for_review: that place is the commercial review, which reads it only for a quote with a saved pricing
+    basis and no review waiting. A payload that holds this server's copy keeps it. With none to take (no such reference,
+    a wrong selection, file storage) the payload stays as it is, and the live reads refuse or answer as they do."""
+    if configured_storage_mode() != "database" or pricing_reference_snapshot_for_payload(payload) is not None:
+        return payload
+    if for_review:
+        state = quote_commercial_state(payload)
+        if state.get("review_required") or not state.get("evidence_valid"):
+            return payload
+    snapshot = capture_pricing_reference_snapshot(payload, auth_session=auth_session, fields_as_stored=True)
+    return {**payload, "_pricing_reference_snapshot": snapshot} if snapshot is not None else payload
+
+
+def payload_without_price_list(payload: dict[str, Any]) -> dict[str, Any]:
+    """The payload as a save, a run's record or the next step gets it: they read the live pricing reference."""
+    return {key: value for key, value in payload.items() if key != "_pricing_reference_snapshot"}
 
 
 def service_price_list(
@@ -21930,6 +21961,101 @@ def image_limit_error(payload: dict[str, Any]) -> str:
     if count > MAX_REFERENCE_IMAGES:
         return f"Please upload no more than {MAX_REFERENCE_IMAGES} reference files."
     return ""
+
+
+@dataclass(frozen=True)
+class StoredPicture:
+    """What the server recorded of a reference file when a save checked its bytes. Only this process makes one: size and
+    checksum a browser sends are never taken for a file's own (#429)."""
+
+    size: int
+    sha256: str
+
+
+def stored_picture(entry: dict[str, Any]) -> StoredPicture | None:
+    facts = entry.get("_stored_picture")
+    return facts if isinstance(facts, StoredPicture) else None
+
+
+class SavedReferenceFiles:
+    """The reference files saved with the quote a request names, for the one person who may edit that quote."""
+
+    def __init__(self, payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> None:
+        session = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else {}
+        self._session_id = safe_quote_session_id(session.get("session_id"), "")
+        self._storage = quote_session_storage_for_auth_session(auth_session) if self._session_id else None
+        self._records = {
+            clean_text(record.get("session_file_key")): record for record in self._saved_files()
+            if record.get("file_role") == "reference" and clean_text(record.get("session_file_key"))
+        }
+
+    def _saved_files(self) -> list[dict[str, Any]]:
+        if self._storage is None:
+            return []
+        if not isinstance(self._storage, DatabaseSqagStorage):
+            return read_quote_session_draft_files(self._session_id)
+        metadata, files = self._storage._read_quote_session_metadata_for_workspace(self._session_id)
+        return files if metadata and self._storage._quote_session_editable_by_current_user(metadata) else []
+
+    def of(self, entry: dict[str, Any]) -> dict[str, Any] | None:
+        return self._records.get(dashboard_safe_text(entry.get("session_file_key"), 180))
+
+    def facts(self, record: dict[str, Any]) -> dict[str, Any]:
+        """The picture as a file's evidence needs it: no contents. A damaged record is a storage failure, never an empty file."""
+        try:
+            if clean_text(record.get("data_url")):
+                content = decode_reference_data_url_bytes(record, MAX_PDF_BYTES)
+                facts = StoredPicture(len(content), artifact_checksum(content))
+            else:
+                facts = StoredPicture(int(record.get("size") or 0), clean_text(record.get("sha256")).lower())
+        except (TypeError, ValueError):
+            facts = StoredPicture(0, "")
+        picture = {"name": record.get("name"), "type": record.get("type"), "size": facts.size, "_stored_picture": facts}
+        if facts.size < 1 or not re.fullmatch(r"[0-9a-f]{64}", facts.sha256) or not image_entries({"images": [picture]}):
+            raise self._unreadable()
+        return picture
+
+    def with_contents(self, records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """Each record's picture as a browser would have sent it, by its key; read from object storage and checked there."""
+        unique = list({record["session_file_key"]: record for record in records}.values())
+        if isinstance(self._storage, DatabaseSqagStorage) and configured_artifact_storage_mode() == "object":
+            unique = self._storage._hydrate_object_draft_files(self._session_id, unique)
+        if not all(clean_text(record.get("data_url")) for record in unique):
+            raise self._unreadable()
+        return {record["session_file_key"]: record for record in unique}
+
+    @staticmethod
+    def _unreadable() -> SqagStorageAccessError:
+        return SqagStorageAccessError(QUOTE_ARTIFACT_STORAGE_UNAVAILABLE_MESSAGE, status=503, reason="object_artifact_storage_unavailable")
+
+
+def payload_with_saved_pictures(
+    payload: dict[str, Any],
+    job_type: str,
+    auth_session: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """The payload with every picture that came without contents taken from the quote it names; None when one is not there.
+
+    A picture that brings its contents stays as it was sent, and a request with nothing else asks storage nothing. An Excel
+    or PDF needs only what was recorded of a picture; an analysis needs its bytes, and gets them here, before any AI money
+    is claimed. A Re asks about a line's words and sends the AI no picture, so its pictures stay as they came, whatever
+    became of the files."""
+    if job_type == "basis_chat":
+        return payload
+    named = [image for image in image_entries(payload) if not clean_text(image.get("data_url"))]
+    if not named or image_limit_error(payload):
+        return payload
+    saved = SavedReferenceFiles(payload, auth_session)
+    records = [saved.of(image) for image in named]
+    if not all(records):
+        return None
+    if job_type in {"generate", "generate_pdf"}:
+        pictures = [saved.facts(record) for record in records]
+    else:
+        contents = saved.with_contents(records)
+        pictures = [contents[record["session_file_key"]] for record in records]
+    of_image = {id(image): picture for image, picture in zip(named, pictures)}
+    return {**payload, "images": [of_image.get(id(image), image) for image in payload["images"]]}
 
 
 def reference_file_mime_type(entry: dict[str, Any]) -> str:
@@ -25254,6 +25380,37 @@ def possible_pricing_match_from_item(item: dict[str, Any], score: int) -> dict[s
     return {key: value for key, value in match.items() if value not in (None, "")}
 
 
+class RowsOfLines:
+    """A quote's rows as its basis lines ask for them, read once for the whole matching: asked line by line, the rows of a
+    long quote were read once for every line (#429). The rows do not change while their lines are matched."""
+
+    def __init__(self, rows: list[dict[str, Any]], item_of: Callable[[Any], dict[str, Any] | None] | None = None) -> None:
+        self._rows = [row for row in rows if isinstance(row, dict)]
+        self._item_of = item_of or (lambda _keyword: None)
+        self.naming = Counter(safe_resource_id(row.get("source_basis_line_id"), "") for row in self._rows)
+
+    @functools.cached_property
+    def _places(self) -> tuple[dict[str, list[int]], dict[str, list[tuple[int, bool]]]]:
+        by_id: dict[str, list[int]] = {}
+        by_item: dict[str, list[tuple[int, bool]]] = {}
+        for place, row in enumerate(self._rows):
+            ids = {safe_resource_id(row.get(key), "") for key in ("source_basis_line_id", "id", "source_line_item_id")} - {""}
+            for row_id in ids:
+                by_id.setdefault(row_id, []).append(place)
+            if item := self._item_of(row.get("pricing_keyword")):
+                by_item.setdefault(catalog_item_identity_key(item), []).append((place, bool(ids)))
+        return by_id, by_item
+
+    def of(self, line_ids: set[str], item_id: str) -> list[dict[str, Any]]:
+        """The rows that name one of the line's ids; with none, the only row of the line's item where one side has no id."""
+        by_id, by_item = self._places
+        places = sorted({place for line_id in line_ids for place in by_id.get(line_id, ())})
+        if not places:
+            places = [place for place, has_id in by_item.get(item_id, ()) if not line_ids or not has_id]
+            places = places if len(places) == 1 else []
+        return [self._rows[place] for place in places]
+
+
 def quote_basis_sections_with_catalog_exact_lines(
     sections: list[dict[str, Any]],
     line_items: list[dict[str, Any]],
@@ -25298,6 +25455,12 @@ def quote_basis_sections_with_catalog_exact_lines(
             None,
         )
 
+    rows_of = RowsOfLines(line_items, catalog_item_for_pricing_keyword)
+    lines_with_id = Counter(
+        line_id for section in sections for line in section.get("lines") or [] if isinstance(line, dict)
+        for line_id in {safe_resource_id(line.get(key), "") for key in ("id", "source_line_item_id")}
+    )
+
     def item_has_catalog_reference(item: dict[str, Any]) -> bool:
         return bool(clean_text(item.get("pricing_reference_description")) or clean_text(item.get("catalog_description")))
 
@@ -25309,12 +25472,7 @@ def quote_basis_sections_with_catalog_exact_lines(
         line_ids = {safe_resource_id(line.get(key), "") for key in ("id", "source_line_item_id")} - {""}
         if len(line_ids) == 1:
             source_id = next(iter(line_ids))
-            item_count = sum(safe_resource_id(item.get("source_basis_line_id"), "") == source_id for item in line_items)
-            basis_count = sum(
-                source_id in {safe_resource_id(candidate.get(key), "") for key in ("id", "source_line_item_id")}
-                for section in sections for candidate in section.get("lines") or [] if isinstance(candidate, dict)
-            )
-            if item_count == 1 and basis_count == 1:
+            if rows_of.naming[source_id] == 1 and lines_with_id[source_id] == 1:
                 return False
         return True
 
@@ -25431,32 +25589,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             if safe_resource_id(value, "")
         }
         selected_id = catalog_item_identity_key(catalog_item)
-        matched_source_items = []
-        catalog_fallback_items = []
-        for source_item in line_items:
-            if not isinstance(source_item, dict):
-                continue
-            source_item_ids = {
-                safe_resource_id(value, "")
-                for value in (
-                    source_item.get("source_basis_line_id"),
-                    source_item.get("id"),
-                    source_item.get("source_line_item_id"),
-                )
-                if safe_resource_id(value, "")
-            }
-            source_catalog = catalog_item_for_pricing_keyword(source_item.get("pricing_keyword"))
-            same_catalog = bool(
-                source_catalog
-                and catalog_item_identity_key(source_catalog) == selected_id
-            )
-            if line_source_ids & source_item_ids:
-                matched_source_items.append(source_item)
-            elif same_catalog and (not line_source_ids or not source_item_ids):
-                catalog_fallback_items.append(source_item)
-        associated_source_items = matched_source_items or (
-            catalog_fallback_items if len(catalog_fallback_items) == 1 else []
-        )
+        associated_source_items = rows_of.of(line_source_ids, selected_id)
         if any(
             catalog_line_contradicts_item(
                 evidence,
@@ -25724,10 +25857,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             safe_resource_id(line.get("source_line_item_id"), ""),
         }
         if source_id and source_id in line_ids:
-            return not provider_result or sum(
-                safe_resource_id(candidate.get("source_basis_line_id"), "") == source_id
-                for candidate in line_items
-            ) == 1
+            return not provider_result or rows_of.naming[source_id] == 1
         if provider_result and source_id:
             return False
         if provider_result and any(line_ids):
@@ -25967,10 +26097,7 @@ def quote_basis_sections_with_catalog_exact_lines(
         section = ensure_item_section(item)
         if provider_result:
             source_id = safe_resource_id(item.get("source_basis_line_id"), "")
-            if source_id and sum(
-                safe_resource_id(candidate.get("source_basis_line_id"), "") == source_id
-                for candidate in line_items
-            ) != 1:
+            if source_id and rows_of.naming[source_id] != 1:
                 continue
             if not provider_row_ids(item):
                 item_line = {"text": description, "quantity": item.get("quantity"), "unit": item.get("unit")}
@@ -25988,8 +26115,8 @@ def quote_basis_sections_with_catalog_exact_lines(
             (
                 line for line in target_lines
                 if isinstance(line, dict)
-                and not is_default_dimension_basis_line(line)
                 and line_matches_item(line, item)
+                and not is_default_dimension_basis_line(line)
             ),
             None,
         )
@@ -26173,17 +26300,14 @@ def line_items_with_resolved_basis_catalog(
         return line_items
 
     catalog_evidence = CatalogEvidence(list(catalog_lookup.values()))
+    rows_naming = RowsOfLines(line_items).naming
     resolved_items: list[dict[str, Any]] = []
     for item in line_items:
         if not isinstance(item, dict):
             continue
         source_id = safe_resource_id(item.get("source_basis_line_id"), "")
         basis_line = basis_catalog_lines_by_id.get(source_id)
-        if provider_result and source_id and sum(
-            safe_resource_id(candidate.get("source_basis_line_id"), "") == source_id
-            for candidate in line_items
-            if isinstance(candidate, dict)
-        ) != 1:
+        if provider_result and source_id and rows_naming[source_id] != 1:
             basis_line = None
         if basis_line is None:
             description_key = basis_description_key(item.get("description"))
@@ -27548,13 +27672,19 @@ def line_items_with_confirmed_basis_selections(
     basis_lines = [line for section in sections for line in section.get("lines") or [] if isinstance(line, dict)]
     source, reference_id, digest, currency = pricing_authority_reference_identity(authority)
     catalog_evidence = CatalogEvidence(list(lookup.values()))
+    rows_naming: dict[str, list[dict[str, Any]]] = {}
+    lines_named: dict[str, list[dict[str, Any]]] = {}
+    for raw in raw_items:
+        if isinstance(raw, dict):
+            rows_naming.setdefault(safe_resource_id(raw.get("source_basis_line_id"), ""), []).append(raw)
+    for line in basis_lines:
+        for line_id in {safe_resource_id(line.get(key), "") for key in ("id", "source_line_item_id")}:
+            lines_named.setdefault(line_id, []).append(line)
     result = []
     for item in line_items:
         source_id = safe_resource_id(item.get("source_basis_line_id"), "")
-        originals = [raw for raw in raw_items if isinstance(raw, dict) and source_id
-                     and safe_resource_id(raw.get("source_basis_line_id"), "") == source_id]
-        selected = [line for line in basis_lines if source_id
-                    and source_id in {safe_resource_id(line.get("id"), ""), safe_resource_id(line.get("source_line_item_id"), "")}]
+        originals = rows_naming.get(source_id, []) if source_id else []
+        selected = lines_named.get(source_id, []) if source_id else []
         current = item.get("pricing_authority") or {}
         if len(originals) != 1 or len(selected) != 1 or current.get("variant") not in {"none", "historical"}:
             result.append(item)
@@ -28396,7 +28526,10 @@ def apply_pricing_selections(
 
     Versioned selections commit the draft and grants together. Re-inclusion additionally
     checks the incoming rows against saved evidence and always requires a version.
+    Every selection is judged, and every row priced, from one copy of the pricing reference read after the quote
+    under its lock: a price is never granted from a reference older than the quote it is checked against (#429).
     """
+    payload = payload_without_price_list(payload)
     session = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else {}
     session_id = safe_quote_session_id(session.get("session_id"), "")
     with pricing_ledger_mutation(storage, session_id):
@@ -28418,8 +28551,9 @@ def apply_pricing_selections(
             raise PricingSelectionConflict(stale, public_pricing_ledger(existing))
         if BASIS_CONFIRMATION.refuses_pricing(quote_session_draft_state(quote_session_patch_payload(payload))):
             raise BasisLinesUndecided([], public_pricing_ledger(existing))
-        reference = pricing_authority_reference_identity(exact_pricing_reference_authority(payload, auth_session=auth_session))
-        lookup = pricing_catalog_runtime_lookup_for_payload(payload, profile_id_from_payload(payload), auth_session=auth_session)
+        priced = payload_with_one_price_list(payload, auth_session)
+        reference = pricing_authority_reference_identity(exact_pricing_reference_authority(priced, auth_session=auth_session))
+        lookup = pricing_catalog_runtime_lookup_for_payload(priced, profile_id_from_payload(payload), auth_session=auth_session)
         staged = None
         if precondition:
             patch = quote_session_patch_payload(payload)
@@ -28460,8 +28594,8 @@ def apply_pricing_selections(
         view = PricingLedgerView(effective_pricing_ledger(persisted))
         # A Duplicate's rows come back one for one, the lines just granted with their price (#445).
         line_items = normalize_line_items_for_quote_basis_review(
-            payload, auth_session=auth_session, ledger_view=view, keep_rows=payload.get("keep_rows_as_sent") is True)
-        line_items = line_items_for_saved_pricing_reference(payload, line_items, auth_session)
+            priced, auth_session=auth_session, ledger_view=view, keep_rows=payload.get("keep_rows_as_sent") is True)
+        line_items = line_items_for_saved_pricing_reference(priced, line_items, auth_session)
         return {
             # Same contract as /api/line-items/normalize, plus each selection's outcome.
             **normalized_line_items_answer(payload, [canonicalize_primary_order_fields(row) for row in line_items]),
@@ -28884,9 +29018,11 @@ def price_line_items(
     detail. Storage errors are the caller's to answer. keep_rows: see
     normalize_line_items_for_quote_basis_review.
     """
+    payload = payload_with_one_price_list(payload, auth_session, for_review=True)
     commercial_review_block = quote_commercial_review_preflight(payload, auth_session=auth_session)
     if commercial_review_block:
         return LineItemPricing([], commercial_review_block)
+    payload = payload_with_one_price_list(payload, auth_session)
     pricing_reference_error = pricing_reference_authority_error(payload, auth_session=auth_session)
     if pricing_reference_error:
         if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
@@ -36456,7 +36592,7 @@ def runtime_dependency_health_cache_key() -> str:
 
 
 def uncached_health_status() -> dict[str, Any]:
-    generator_available = GENERATOR_PATH.is_file()
+    generator_available = GENERATOR_PATH.is_file() and GENERATOR_PATH.with_name("generate_quote.py").is_file()
     checks = [{"name": "quote_generator_script", "ok": bool(generator_available)}]
     storage_mode = configured_storage_mode()
     artifact_mode = configured_artifact_storage_mode()
@@ -37697,10 +37833,11 @@ def pre_generator_terminal_manifest(
             "declared_size_bytes": declared_size,
         }
         try:
-            max_bytes = MAX_PDF_BYTES if mime_type == "application/pdf" else MAX_IMAGE_BYTES
-            content = decode_reference_data_url_bytes(entry, max_bytes)
-            item["size_bytes"] = len(content)
-            item["sha256"] = hashlib.sha256(content).hexdigest()
+            facts = stored_picture(entry)
+            if facts is None:
+                content = decode_reference_data_url_bytes(entry, MAX_PDF_BYTES if mime_type == "application/pdf" else MAX_IMAGE_BYTES)
+                facts = StoredPicture(len(content), hashlib.sha256(content).hexdigest())
+            item["size_bytes"], item["sha256"] = facts.size, facts.sha256
         except (TypeError, ValueError):
             item["content_valid"] = False
         inputs.append(item)
@@ -38510,13 +38647,17 @@ def quote_job_admission(
     """Quote job input guards in their staff order; the first refusal wins.
 
     Returns the payload as the guards left it (profile defaults for a generation, the pricing
-    reference detail once every guard passed) and the refusal, or None when the job may start.
+    reference detail once every guard passed, and for a generation the one copy of the pricing reference they read)
+    and the refusal, or None when the job may start.
     """
     if not image_entries(payload):
         return payload, QuoteJobRefusal((MISSING_IMAGES_MESSAGE,), "images_missing")
     image_error = image_limit_error(payload)
     if image_error:
         return payload, QuoteJobRefusal((image_error,), "image_limit")
+    if job_type in {"generate", "generate_pdf"}:
+        # Its worker checks again. A Re pays for an AI answer right after these checks, so each reads the live reference.
+        payload = payload_with_one_price_list(payload, auth_session)
     pricing_reference_error = pricing_reference_authority_error(
         payload,
         auth_session=auth_session,
@@ -38676,6 +38817,12 @@ def create_job(
             return projected_public_job(existing, auth_session)
     if normalized_type in QUOTE_SPEND_OPERATIONS and binding is None:
         ensure_unbound_spend_request_is_new(requested_job_id, auth_session)
+    # Before the run's record and any spend claim: the page can ask again under the same id, with the contents.
+    with_pictures = payload_with_saved_pictures(payload, normalized_type, auth_session)
+    if with_pictures is None:
+        return with_refusal_code({"status": "blocked", "errors": [MISSING_IMAGES_MESSAGE], "reason_code": "stored_files_missing"},
+                                 "stored_files_missing")
+    payload = with_pictures
     job_id = requested_job_id or f"job-{secrets.token_hex(6)}"
     if binding is not None:
         validated_session_id = binding.session_id
@@ -38739,6 +38886,9 @@ def create_job(
                 "idempotent_replay": True,
             }
     payload, refusal = quote_job_admission(payload, normalized_type, auth_session)
+    if normalized_type != "draft":
+        # A draft is analysed with the copy it brought. Any other job's copy ends with its checks: its worker takes a newer one.
+        payload = payload_without_price_list(payload)
     if refusal is not None:
         return blocked(
             list(refusal.errors),
@@ -39398,7 +39548,10 @@ def _run_quote_job(
 
     requested = payload
     payload = generation_payload_with_profile_defaults(payload, auth_session=auth_session)
-    errors = validate_generation_payload(payload, auth_session=auth_session)
+    # The checks, the rows and the catalogue file of this run come from one reading of the pricing reference. The run's
+    # record, its saves and its publication never see the copy: they read the live one (#429).
+    priced = payload_with_one_price_list(payload, auth_session)
+    errors = validate_generation_payload(priced, auth_session=auth_session)
     try:
         append_runtime_telemetry(
             auth_session,
@@ -39428,15 +39581,15 @@ def _run_quote_job(
             else "generation_validation_failed"
         )
         return blocked(errors, "generation_validation_failed", pricing_reference_rejected=bool(review), cause=cause)
-    resolved_payload = payload_with_database_pricing_reference_detail(payload, auth_session=auth_session)
-    if resolved_payload is None:
+    priced = payload_with_database_pricing_reference_detail(priced, auth_session=auth_session)
+    if priced is None:
         log_database_pricing_reference_resolution_block(payload)
         return blocked(
             [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE],
             "pricing_reference_unavailable",
             pricing_reference_rejected=True,
         )
-    payload = resolved_payload
+    payload = payload_without_price_list(priced)
 
     quote_session_storage: LocalSqagStorage | DatabaseSqagStorage | None = None
     if isinstance(payload.get("quote_session"), dict):
@@ -39549,7 +39702,7 @@ def _run_quote_job(
     except SqagStorageAccessError as exc:
         return storage_block(exc)
     render = render_quote_files(
-        payload, job_id=job_id, job_tmp=job_tmp, output_dir=output_dir, pdf_mode=pdf_mode, auth_session=auth_session,
+        priced, job_id=job_id, job_tmp=job_tmp, output_dir=output_dir, pdf_mode=pdf_mode, auth_session=auth_session,
     )
     if isinstance(render, QuoteRenderStop):
         if render.storage_error is not None:
@@ -39736,10 +39889,13 @@ def _run_quote_job(
     pricing_bytes = pricing_catalog_path.read_bytes()
 
     input_references: list[dict[str, Any]] = []
-    for uploaded in uploaded_images:
-        source_path = Path(clean_text(uploaded.get("path")))
-        source_bytes = source_path.read_bytes() if source_path.is_file() else b""
-        input_references.append({"name": clean_text(uploaded.get("name"))[:128], "role": "booth_render", "content_type": clean_text(uploaded.get("type"))[:128], "size_bytes": len(source_bytes), "sha256": hashlib.sha256(source_bytes).hexdigest()})
+    for picture, uploaded in zip(image_entries(payload), uploaded_images, strict=True):
+        facts = stored_picture(picture)
+        if facts is None:
+            source_path = Path(clean_text(uploaded.get("path")))
+            source_bytes = source_path.read_bytes() if source_path.is_file() else b""
+            facts = StoredPicture(len(source_bytes), hashlib.sha256(source_bytes).hexdigest())
+        input_references.append({"name": clean_text(uploaded.get("name"))[:128], "role": "booth_render", "content_type": clean_text(uploaded.get("type"))[:128], "size_bytes": facts.size, "sha256": facts.sha256})
     normalized_brief = copy.deepcopy(brief)
     brief_webapp = normalized_brief.get("_webapp") if isinstance(normalized_brief.get("_webapp"), dict) else {}
     brief_webapp["uploaded_images"] = copy.deepcopy(input_references)
@@ -41395,10 +41551,12 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             return
         # A damaged selected pack fails closed with a support reference (#375).
         try:
+            payload = payload_with_one_price_list(payload, auth_session, for_review=True)
             commercial_review_block = quote_commercial_review_preflight(payload, auth_session=auth_session)
             if commercial_review_block:
                 self.send_json(commercial_review_block, status=400)
                 return
+            payload = payload_with_one_price_list(payload, auth_session)
             pricing_reference_error = pricing_reference_authority_error(payload, auth_session=self.current_auth_session())
             if pricing_reference_error:
                 if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:

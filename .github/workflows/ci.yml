@@ -372,7 +372,7 @@ jobs:
 
       - name: Check Python syntax
         run: |
-          python -m py_compile webapp/server.py webapp/internal_password_auth.py webapp/ai_gateway.py webapp/postgres_migrations.py tests/internal_password_browser_harness.py tests/test_runtime_privilege_contract.py scripts/migrate_sqag_storage.py scripts/preflight_sqag_migrations.py scripts/generate_quote.py scripts/live_ai_basis_chat_smoke.py scripts/build_pricing_catalog.py scripts/pricing_reference_cleanup.py scripts/pricing_reference_enrichment.py scripts/validate_dynamic_pricing_reference_rules.py scripts/validate_local_pdf_dependency_usage.py scripts/validate_runtime_privilege_contract.py scripts/assert_postgres17.py
+          python -m py_compile webapp/server.py webapp/internal_password_auth.py webapp/ai_gateway.py webapp/postgres_migrations.py tests/internal_password_browser_harness.py tests/test_runtime_privilege_contract.py scripts/migrate_sqag_storage.py scripts/preflight_sqag_migrations.py scripts/generate_quote.py scripts/start_generate_quote.py scripts/live_ai_basis_chat_smoke.py scripts/build_pricing_catalog.py scripts/pricing_reference_cleanup.py scripts/pricing_reference_enrichment.py scripts/validate_dynamic_pricing_reference_rules.py scripts/validate_local_pdf_dependency_usage.py scripts/validate_runtime_privilege_contract.py scripts/assert_postgres17.py
 
       - name: Guard local PDF dependency usage
         run: python scripts/validate_local_pdf_dependency_usage.py
