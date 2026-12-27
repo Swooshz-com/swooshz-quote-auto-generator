@@ -140,8 +140,14 @@ const opensLeftQuote = async (page) => {
   return { ...await work(page), said: await popup(page) };
 };
 
-// A tab seen a moment ago may be one that loads again, so New Quote leaves its quote for the next press (JUST_SEEN_MS in app.js).
-const sinceClosed = (page) => page.waitForTimeout(5500);
+// A tab seen a moment ago may be one that loads again, so New Quote leaves its quote for the next press (TAB_JUST_SEEN_MS in
+// app.js). Every tab but this one was last seen that much longer ago; newQuoteOpensTheOneAClosedTabLeft waits for real.
+const JUST_SEEN_MS = 5000;
+const sinceClosed = (page) => page.evaluate((ago) => {
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith("swooshz_tab_seen_v1:") && !key.endsWith(browserTabRecovery.id)) localStorage.setItem(key, String(Number(localStorage.getItem(key)) - ago));
+  }
+}, JUST_SEEN_MS);
 
 async function closedTabs() {
   // On no Dashboard, and its tab is gone: Logout says where it is, and New Quote opens it again, once.
@@ -153,16 +159,18 @@ async function closedTabs() {
     const besideOpenTab = await opensLeftQuote(page);
     await leaveBy(page, DASHBOARD);
     await closeTab(closed);
+    const rightAway = await opensLeftQuote(page);
+    await leaveBy(page, DASHBOARD);
     const asked = await logout.press();
     await logout.cancel();
-    await sinceClosed(page);
+    await page.waitForTimeout(JUST_SEEN_MS);
     const opened = await opensLeftQuote(page);
-    if (!holds(opened)) return { ok: false, detail: { besideOpenTab, asked, opened } };
+    if (!holds(opened)) return { ok: false, detail: { besideOpenTab, rightAway, asked, opened } };
     await leaveBy(page, DASHBOARD);
     await leaveAnyway(page);
     const after = await opensLeftQuote(page);
-    return { ok: isEmpty(besideOpenTab) && !besideOpenTab.said && logout.asks(asked, OTHER_TAB, `${FINISH_THERE} If that tab is closed, press New Quote on the Dashboard: it opens again.`)
-      && opened.said === EMPTY_NEXT && isEmpty(after) && !after.said, detail: { besideOpenTab, asked, opened, after } };
+    return { ok: isEmpty(besideOpenTab) && !besideOpenTab.said && isEmpty(rightAway) && !rightAway.said && logout.asks(asked, OTHER_TAB, `${FINISH_THERE} If that tab is closed, press New Quote on the Dashboard: it opens again.`)
+      && opened.said === EMPTY_NEXT && isEmpty(after) && !after.said, detail: { besideOpenTab, rightAway, asked, opened, after } };
   }, { expectedStarts: 0 });
 
   // The line promises an empty quote only when no other one waits.
@@ -285,11 +293,8 @@ async function openTabs() {
     await settled(first);
     await first.waitForTimeout(500);
     let taken = null;
-    let pressMs = 0;
     const files = await whileSilent(first, page, async () => {
-      const began = Date.now();
       taken = await opensLeftQuote(page);
-      pressMs = Date.now() - began - 3000;
     }) || 1;
     const kept = await work(first);
     await first.reload();
@@ -297,7 +302,7 @@ async function openTabs() {
     await first.waitForTimeout(500);
     const refreshed = await work(first);
     const whole = (seen) => seen.view === "quote" && seen.files === files && seen.details === DETAILS;
-    return { ok: isEmpty(taken) && !taken.said && whole(kept) && whole(refreshed), detail: { taken, pressMs, kept, refreshed } };
+    return { ok: isEmpty(taken) && !taken.said && whole(kept) && whole(refreshed), detail: { taken, kept, refreshed } };
   }, { expectedStarts: 0 });
 
   // The page's own script is slow to load, then every script: nothing in the window runs until then.

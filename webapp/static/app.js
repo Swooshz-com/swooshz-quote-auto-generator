@@ -27297,8 +27297,10 @@ async function boot() {
   clearLegacyLocalCompanyPresets();
   // This tab's id comes first: every record read below is this tab's own. A duplicated tab starts with none.
   const { duplicate, takenFrom } = await browserTabRecovery.start();
-  if (takenFrom) await takeSessionFilesOf(takenFrom).catch(() => {});
-  browserTabRecovery.letGoOfClosed();
+  if (takenFrom) {
+    await takeSessionFilesOf(takenFrom).catch(() => {});
+    browserTabRecovery.letGoOfClosed();
+  }
   const adoptedLegacyCopy = !duplicate && browserTabRecovery.adoptLegacyRecords();
   let earlierFiles = Promise.resolve([]);
   try {

@@ -11,7 +11,14 @@ class OpenTabLock {
     this.window = windowRef;
     this.tabId = "";
     this.letGo = () => {};
-    windowRef.addEventListener("pagehide", () => this.markSeen());
+    const leaving = () => this.markSeen();
+    windowRef.addEventListener("pagehide", leaving);
+    // After app.js's own listener once that is there: what the browser stopped with the page would else fail between the two,
+    // before the app knows that the page is going, and an unfinished Confirm or copy would not go on after a refresh.
+    windowRef.document.addEventListener("DOMContentLoaded", () => {
+      windowRef.removeEventListener("pagehide", leaving);
+      windowRef.addEventListener("pagehide", leaving);
+    });
     try {
       const id = windowRef.sessionStorage.getItem(OpenTabLock.ID_KEY);
       if (id) this.hold(id);
