@@ -14,7 +14,7 @@ excluded from its view layer stay excluded, and objects or collections switched 
 even when they show in the viewport (and the other way round). The same holds inside placed copies of a
 collection, and for modifiers and other settings that a file keeps twice, once for working in it and once for
 rendering: those for rendering count. Loose points, loose edges and lines without thickness are not drawn, so they
-are not measured; nor is what is hidden from the camera.
+are not measured; nor is what is hidden from the camera, a Shadow Catcher or in a collection set to Indirect Only.
 Drawn is the one list of all this, taken from what Blender itself lists when it draws; the .glb is written from
 that list and nothing else, and the note parts_missing says when something drawn is not in it, or may have another
 size.
@@ -185,7 +185,7 @@ def clean_scene(source, view_layer):
     for obj in source.collection.objects:
         scene.collection.objects.link(obj)
     bpy.context.window.scene = scene
-    copy_exclusions(view_layer.layer_collection, bpy.context.view_layer.layer_collection)
+    copy_layer_settings(view_layer.layer_collection, bpy.context.view_layer.layer_collection)
     show_only_what_renders()
     for other in list(bpy.data.scenes):
         if other != scene:
@@ -194,15 +194,17 @@ def clean_scene(source, view_layer):
     return scene
 
 
-def copy_exclusions(source, target):
-    """The new view layer excludes the same collections as the source one (a new view layer includes all)."""
+def copy_layer_settings(source, target):
+    """The new view layer excludes the same collections as the source one, and hides the same from the camera (a new view
+    layer includes and shows all)."""
     matching = {child.collection.name_full: child for child in target.children}
     for child in source.children:
         match = matching.get(child.collection.name_full)
         if match is None:
             continue
         match.exclude = child.exclude  # set before the children: Blender copies a parent's value down to them
-        copy_exclusions(child, match)
+        match.indirect_only = child.indirect_only
+        copy_layer_settings(child, match)
 
 
 def show_only_what_renders():
@@ -270,6 +272,7 @@ class Node:
         self.groups = groups  # the same for all that stand together, closest first: only there is a parent looked for
         self.placed = []  # the copies this one places, in Blender's order; one that is out only while it places others
         self.mesh, self.places = None, ()  # what it draws, as a mesh of our own, and where (standing)
+        self.shaped = False  # whether Blender has listed its mesh, which a copy too many does not keep
         self.above, self.below = None, []  # what it hangs from in the .glb, and what hangs from it
         self.holds = False  # whether Blender lists copies that it places
         self.drawn = False  # whether a picture shows a shape of its own
@@ -296,7 +299,7 @@ class Node:
         """Whether the thing listed right after this one is its own mesh, as Blender lists a text, curve or metaball.
         Its number is this one's with one more before it; in a collection that Geometry Nodes places whole, Blender has
         by then counted on by one, too."""
-        return (self.thing == thing and self.owner == owner and not self.mesh
+        return (self.thing == thing and self.owner == owner and not self.shaped
                 and len(number) == len(self.number) + 1 and number[2:] == self.number[1:])
 
     def closest_parent(self, beside):
@@ -341,7 +344,10 @@ class Node:
 class Drawn:
     """Everything the scene draws, in the file's own units. Blender axes: x width, y depth, z up."""
 
-    def __init__(self):
+    def __init__(self, engine):
+        self._engine = engine  # what the file itself renders with
+        # The scene's own objects in a collection set to Indirect Only; Cycles shows the hole of a holdout all the same.
+        self._indirect = {obj for obj in bpy.data.objects if obj.indirect_only_get() and not obj.holdout_get()}
         self.box = None
         self.triangles = 0
         self.boxes = {}  # object name: the box of what it draws, the copies it places included
@@ -376,6 +382,7 @@ class Drawn:
             if not corners[shape]:
                 continue
             node.drawn = True
+            node.shaped = obj.type == "MESH"
             if moving and any(slot.material and slot.material.original in moving for slot in obj.material_slots):
                 self.missing = True
             place = instance.matrix_world.copy()
@@ -403,8 +410,7 @@ class Drawn:
     def _listed(self, instance, source, number):
         """The node of what Blender lists next."""
         thing, owner = instance.object.original, source.original
-        # As a render has it. What a camera does not see, a picture shows at most in a mirror, through glass or by its shadow.
-        seen = instance.object.visible_camera and source.visible_camera
+        seen = self._is_seen(instance.object, source)
         last = self._path[-1] if self._path else None
         if last and last.is_drawn_as(thing, owner, number):
             return last
@@ -414,7 +420,7 @@ class Drawn:
             if listed.out and listed.placer and not listed.placed and not listed.cut:
                 listed.placer.placed.pop()  # nothing comes from it: a file can list millions that no camera sees
         if number and not self._path:
-            self._keep(Node(owner, owner, (), None, source.visible_camera))  # what it places has its name
+            self._keep(Node(owner, owner, (), None, self._is_seen(source, source)))  # what it places has its name
         placer = self._path[-1] if self._path else None
         if placer is None:
             return self._keep(Node(thing, owner, number, None, seen))
@@ -425,6 +431,18 @@ class Drawn:
                 or len(number) > len(placer.number) + 1 and not instance.particle_system):
             groups.append((placer, number[1:]))
         return self._keep(Node(thing, owner, number, placer, seen, groups))
+
+    def _is_seen(self, obj, source):
+        """Whether a camera sees it in a render, as Cycles asks (object.cpp): of a copy, the thing and the scene's own object
+        that places it, and only the latter for Indirect Only. What it does not see, a picture shows at most in a mirror,
+        through glass or by its shadow; of a Shadow Catcher, the shadow on it."""
+        if not (obj.visible_camera and source.visible_camera):
+            return False
+        if not (obj.is_shadow_catcher or source.is_shadow_catcher or source.original in self._indirect):
+            return True
+        if self._engine != "CYCLES" and obj.type in SHAPES:
+            self.missing = True  # the other engines do not know these two settings: the file's own render shows it
+        return False
 
     def _keep(self, node):
         self._path.append(node)
@@ -447,7 +465,12 @@ class Drawn:
         return len(self.nodes) < before
 
     def _cut(self, times):
-        placers = dict.fromkeys(node.placer for node in self.nodes if node.placer)
+        placers = {}  # what places a copy that is in the .glb, and what places that one too when it is not in there itself
+        for node in self.nodes:
+            placer = node.placer
+            while placer is not None and placer not in placers:
+                placers[placer] = None
+                placer = placer.placer if placer.out else None
         crowds = [(-len(placer.placed), index, placer) for index, placer in enumerate(placers)]
         heapq.heapify(crowds)
         while crowds and times > 0:
@@ -837,9 +860,10 @@ def facts_json(value):
 def main():
     kind, path, out, threads, facts_limit = sys.argv[sys.argv.index("--") + 1:]
     source, view_layer, scale, notes = load(kind, path)
+    engine = source.render.engine
     scene = clean_scene(source, view_layer)
     metres = 1.0 if scale is None else scale
-    drawn = Drawn()
+    drawn = Drawn(engine)
     if drawn.box is None:
         sys.exit(EXIT_EMPTY)
     objects = drawn.objects(scene, metres)

@@ -558,13 +558,13 @@ class NeonClientTests(GuardTestCase):
         self.assert_no_planted(json.dumps(result), err, PROVIDER_TEXT)
 
     def test_client_is_built_only_when_the_store_key_name_is_set(self) -> None:
-        self.assertEqual(guard.NEON_KEY_ENV, "NEONDB_SWOOSHZ_SQAG_API_KEY")
+        self.assertEqual(guard.NEON_KEY_ENV, "NEONDB_SWOOSHZ_API_KEY")
         self.assertIsNone(guard.neon_client_from_env({}))
         # The old name is not read: the key is passed under its credential-store name only.
         self.assertIsNone(guard.neon_client_from_env({"NEON_API_KEY": KEY}))
-        self.assertIsInstance(guard.neon_client_from_env({"NEONDB_SWOOSHZ_SQAG_API_KEY": KEY}), guard.NeonClient)
+        self.assertIsInstance(guard.neon_client_from_env({"NEONDB_SWOOSHZ_API_KEY": KEY}), guard.NeonClient)
         # A blank key still counts as set, so the API check runs and fails closed.
-        self.assertIsInstance(guard.neon_client_from_env({"NEONDB_SWOOSHZ_SQAG_API_KEY": ""}), guard.NeonClient)
+        self.assertIsInstance(guard.neon_client_from_env({"NEONDB_SWOOSHZ_API_KEY": ""}), guard.NeonClient)
 
 
 class CliTests(GuardTestCase):
@@ -669,7 +669,7 @@ class CliTests(GuardTestCase):
         with mock.patch.object(
             guard.NeonClient, "project_ids_named", side_effect=OSError(PROVIDER_TEXT)
         ) as call:
-            code, out, err = self.run_cli(url_value=url(REHEARSAL_HOST), extra_env={"NEONDB_SWOOSHZ_SQAG_API_KEY": KEY})
+            code, out, err = self.run_cli(url_value=url(REHEARSAL_HOST), extra_env={"NEONDB_SWOOSHZ_API_KEY": KEY})
         result, text = self.read_result()
         self.assertEqual(code, 2)
         self.assertEqual(result["reason"], guard.NEON_UNREACHABLE)

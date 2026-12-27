@@ -18,6 +18,8 @@ const REPOSITORY = "Swooshz-com/swooshz-quote-auto-generator";
 const MAX_VALID_MS = 24 * 60 * 60 * 1000;
 const KEYS = ["schema", "record", "release_commit", "host", "roles", "ai_cap_usd", "high_quality", "expires_at"];
 const AUTHORS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+// The test apps' addresses hold the server's own: the public line says "server-ip" for it, the private OK file the rest.
+const publicHost = (host) => host.replace(/^(quote-rehearsal(?:-copy)?)\.[0-9]{1,3}(?:\.[0-9]{1,3}){3}\.sslip\.io$/, "$1.server-ip.sslip.io");
 const LINE = /^LIVE-RUN-OK v1 release=([0-9a-f]{40}) host=([a-z0-9.-]{1,253}(?::[0-9]{1,5})?) roles=([a-z+]+) ai_cap_usd=([0-9.]{1,4}) high_quality=(yes|no) expires=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$/;
 
 export class OkError extends Error {}
@@ -86,7 +88,8 @@ export class ReleaseOk {
     const comment = await readComment(record);
     if (String(comment?.id) !== record || !AUTHORS.has(comment.author_association)) refuse("the recorded comment is not one by the repository's own people");
     const said = readOkLine(comment.body);
-    const differs = Object.entries({ release, host, roles, aiCapUsd: cap, highQuality, expires }).find(([key, value]) => said[key] !== value);
+    if (typeof host !== "string") refuse("host is not an address");
+    const differs = Object.entries({ release, host: publicHost(host), roles, aiCapUsd: cap, highQuality, expires }).find(([key, value]) => said[key] !== value);
     if (differs) refuse(`the OK file and the recorded comment differ (${differs[0]})`);
     const ends = moment(expires, "the expiry");
     if (ends <= now) refuse("it has expired");
