@@ -6,7 +6,8 @@ OUT receives booth.blend, booth_cm.blend (centimetre scene, compressed), booth.f
 booth.3ds, booth.glb, empty.blend, hostile.blend, linked.blend, hungry.blend, visibility.blend,
 big_facts.blend, copies.blend, copies_cm.blend, kept.blend, outlined.blend, instancers.blend,
 nested_instancers.blend, undrawn.blend, two_on_corners.blend, in_order.blend, posed.blend, linked_shapes.blend, bent_texts.blend,
-collection_placed_whole.blend, kept_twice.blend, edited.blend, hidden_from_camera.blend, one placed_<what>.blend for each of PLACED and one
+collection_placed_whole.blend, kept_twice.blend, edited.blend, hidden_from_camera.blend, only_a_shadow.blend,
+only_a_shadow_eevee.blend, one placed_<what>.blend for each of PLACED and one
 missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by
 absolute path. hostile.blend carries three scripts that would write into CANARY if they ever ran: a registered text block, a Python driver and a Freestyle style module,
 plus a compositor File Output node aimed there. hungry.blend is a small file whose subdivided objects need
@@ -28,6 +29,8 @@ that Blender's exporter, left to itself, writes twice, not at all or elsewhere t
 to write; two_on_corners.blend two things placed on the same corners; in_order.blend parts whose order and names count;
 posed.blend a part whose shape and colour are not those of its mesh; kept_twice.blend parts that look one way while
 working in the file and another way when it renders; edited.blend two parts that were being edited when it was saved; hidden_from_camera.blend things that no camera sees.
+only_a_shadow.blend holds things set to Shadow Catcher and collections set to Indirect Only, and only_a_shadow_eevee.blend
+the same in a file that renders with EEVEE, which knows neither.
 Each missing_<what>.blend holds something without faces, which a .glb cannot hold, more copies than the app reads, shapes
 that Blender does not say what they belong to, a setting that a key frame changes back, or something that is another size
 in a picture than while measuring. outlined.blend holds texts, curves and a surface placed as copies, and lines without thickness.
@@ -513,13 +516,13 @@ def only_knobs(add, link):
     return in_a_row(add, link, cube(add, 0.1))
 
 
-def row_of(obj):
-    """Three copies of a whole object, as Geometry Nodes places it."""
+def row_of(obj, count=3, apart=0.5):
+    """Copies of a whole object, as Geometry Nodes places it."""
     def build(add, link):
         picked = add("GeometryNodeObjectInfo")
         picked.inputs["Object"].default_value = obj
         picked.inputs["As Instance"].default_value = True
-        return in_a_row(add, link, picked.outputs["Geometry"])
+        return in_a_row(add, link, picked.outputs["Geometry"], count, apart)
     return node_tree(build)
 
 
@@ -865,6 +868,18 @@ def crowd(scene):
     counter(scene)
 
 
+def crowd_on_hidden_copies(scene):
+    """The same, each cube on a copy of its own that no camera sees: the cubes are the crowd all the same."""
+    stalk = bpy.data.collections.new("stalk")
+    stalk.objects.link(box("flower", (0.1, 0.1, 0.1), (0.0, 0.0, 0.0), 1.0))
+    holder = spare_part(scene, empty_placing("holder", stalk, (0.0, 0.0, 0.0)))
+    holder.visible_camera = False
+    lawn = with_nodes(bpy.data.objects.new("comp__75__grass", bpy.data.meshes.new("grass")), row_of(holder, 25_000, 0.0001))
+    lawn.location = (-2.5, 0.0, 0.5)
+    scene.collection.objects.link(lawn)
+    counter(scene)
+
+
 def turned_crowd(scene):
     """The same with turned and stretched copies: fewer of them fit in the scene description the app reads."""
     grass(scene, 25_000, 0.0001, turned=True)
@@ -990,8 +1005,9 @@ def many_chairs(scene):
 PLACED = (nodes_in_a_copy, only_nodes_in_a_copy, line_nodes_in_a_copy, corners_in_a_copy, ball_on_corners, texts_on_corners,
           nodes_on_corners, copies_on_faces, grandchild_of_corners, leaves_on_a_hidden_pot, tags_on_copies_that_place_nothing,
           things_that_do_not_render, copy_on_its_own_part, leaning_parts, many_chairs)
-MISSING = (hair, points, smoke, strands, crowd, turned_crowd, knobs_beside_a_chair, corners_in_a_collection_placed_whole,
-           keyed_switch, moved_surface, moved_surface_of_nodes, some_particles, nodes_ask_for_camera)
+MISSING = (hair, points, smoke, strands, crowd, crowd_on_hidden_copies, turned_crowd, knobs_beside_a_chair,
+           corners_in_a_collection_placed_whole, keyed_switch, moved_surface, moved_surface_of_nodes, some_particles,
+           nodes_ask_for_camera)
 
 
 def one_each(what, builds):
@@ -1184,15 +1200,20 @@ def edited():
     save("edited.blend")
 
 
+def no_glow_on_others(obj):
+    """The floor and the wall do not see it: they would turn magenta in the light."""
+    obj.visible_diffuse = obj.visible_glossy = False
+    return obj
+
+
 def hidden_from_camera():
     """Things that a camera does not see, though they still cast a shadow: a card that reaches past the floor, with a tag
     that it does see; a frame in a placed chair; a placed copy of a lamp; a rail that places knobs and does not show
     itself, with a flag that a camera does see; and more blades than Blender may list before copies are cut. The card, the
     frame and the lamp glow magenta, the tag and the flag green."""
     def hidden(obj):
-        # Nor do the floor and the wall see them: they would turn magenta in the light.
-        obj.visible_camera = obj.visible_diffuse = obj.visible_glossy = False
-        return obj
+        obj.visible_camera = False
+        return no_glow_on_others(obj)
     scene = floor_and_wall()
     card = hidden(glowing(box("comp__177__card", (8.0, 0.1, 1.0), (0.0, 0.0, 1.5), 1.0), MAGENTA))
     tag = glowing(box("comp__178__tag", (0.3, 0.3, 0.3), (0.0, -1.0, 0.0), 1.0), GREEN)
@@ -1213,6 +1234,45 @@ def hidden_from_camera():
         scene.collection.objects.link(thing)
     hidden(grass(scene, 81_000, 0.00006))
     save("hidden_from_camera.blend")
+
+
+def only_a_shadow():
+    """Things of which the file's own render shows no more than a shadow. Shadow Catcher: a ground that reaches past the floor,
+    a mat in a placed chair and a placed copy of a lamp. Indirect Only: a collection with a light card, which holds a tag in
+    another collection, and one with a stool, 10 m away, that a copy elsewhere places: the copy shows. What must not show is
+    magenta, the stool green."""
+    def catcher(obj):
+        obj.is_shadow_catcher = True
+        return no_glow_on_others(obj)
+
+    def indirect_only(name, obj):
+        made = bpy.data.collections.new(name)
+        scene.collection.children.link(made)
+        made.objects.link(obj)
+        bpy.context.view_layer.layer_collection.children[name].indirect_only = True
+        return made
+    scene = floor_and_wall()
+    ground = catcher(box("comp__190__ground", (9.0, 9.0, 0.02), (0.0, 0.0, -0.05), 1.0))
+    plain = bpy.data.materials.new("plain")
+    plain.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = MAGENTA + (1.0,)
+    ground.data.materials.append(plain)
+    chair, lamp = bpy.data.collections.new("chair"), bpy.data.collections.new("lamp")
+    chair.objects.link(box("seat", (0.4, 0.4, 0.5), (0.0, 0.0, 0.4), 1.0))
+    chair.objects.link(catcher(glowing(box("mat", (0.8, 0.8, 0.02), (0.0, 0.0, 0.1), 1.0), MAGENTA)))
+    lamp.objects.link(no_glow_on_others(glowing(box("bulb", (0.3, 0.3, 0.3), (0.0, 0.0, 0.3), 1.0), MAGENTA)))
+    scene.collection.objects.link(ground)
+    place(scene, "comp__191__chair", chair, (-2.0, -0.8, 0.0))
+    catcher(place(scene, "comp__192__lamp", lamp, (2.0, -0.8, 0.0)))
+    card = no_glow_on_others(glowing(box("comp__193__card", (8.0, 0.1, 1.0), (0.0, 0.0, 1.5), 1.0), MAGENTA))
+    tag = box("comp__194__tag", (0.3, 0.3, 0.3), (0.0, -1.0, 0.0), 1.0)
+    tag.parent = card
+    indirect_only("light_cards", card)
+    scene.collection.objects.link(tag)
+    stool = glowing(box("comp__195__stool", (0.3, 0.3, 0.6), (10.0, 0.0, 0.4), 1.0), GREEN)
+    place(scene, "comp__196__stool", indirect_only("stools", stool), (-9.0, -0.8, 0.0))
+    for name, engine in (("only_a_shadow.blend", "CYCLES"), ("only_a_shadow_eevee.blend", "BLENDER_EEVEE")):
+        scene.render.engine = engine
+        save(name)
 
 
 def placed_whole(scene, source, count):
@@ -1257,6 +1317,7 @@ collection_placed_whole()
 kept_twice()
 edited()
 hidden_from_camera()
+only_a_shadow()
 one_each("placed", PLACED)
 one_each("missing", MISSING)
 print("SQAG_FIXTURES_DONE")

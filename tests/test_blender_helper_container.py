@@ -354,6 +354,9 @@ class BlenderHelperContainerTests(unittest.TestCase):
         folder = writable_dir(self.work, name)
         for view in answer["views"]:
             (folder / f"{view['name']}.jpg").write_bytes(base64.b64decode(view["data"]))
+        return self.colours_in(folder)
+
+    def colours_in(self, folder):
         report = self.builder("--python-exit-code", "3", "--python", "/scripts/read_views.py", "--", "/views",
                               mounts=((folder, "/views", "ro"),))
         line = next(row for row in report.stdout.decode().splitlines() if row.startswith("SQAG_VIEWS "))
@@ -664,7 +667,7 @@ class BlenderHelperContainerTests(unittest.TestCase):
         self.assertEqual((names["comp__5__spotlight"], names["comp__6__camera"]), (0, 0))
 
     def test_shapes_that_cannot_be_exported_are_noted(self):
-        for what in ("hair", "points", "smoke", "strands", "crowd", "turned_crowd", "knobs_beside_a_chair",
+        for what in ("hair", "points", "smoke", "strands", "crowd", "crowd_on_hidden_copies", "turned_crowd", "knobs_beside_a_chair",
                      "corners_in_a_collection_placed_whole", "keyed_switch", "moved_surface_of_nodes"):
             with self.subTest(what):
                 name = f"missing_{what}.blend"
@@ -674,7 +677,7 @@ class BlenderHelperContainerTests(unittest.TestCase):
                     data = base64.b64decode(answer["glb"])
                     counter = next(part for part in evidence.parts if part.type == "counter")
                     self.assert_sizes((counter.width, counter.depth, counter.height), (1.0, 0.5, 1.0))
-                    if what == "crowd":
+                    if what != "turned_crowd":
                         self.assertEqual(len(glb_nodes(data)), 20_000)
                     else:  # the text of so many turned places is what fills up first
                         self.assertGreater(description_size(data), 0.85 * 4 * 1024 * 1024)
@@ -726,6 +729,34 @@ class BlenderHelperContainerTests(unittest.TestCase):
         self.assertEqual(set(glb_names(base64.b64decode(answer["glb"]))), set(measured) | {"seat"})
         self.assert_sizes(measured["comp__179__chair"], (0.4, 0.4, 0.5))
         self.assert_sizes(answer["facts"]["size"], (6.0, 3.0, 2.55))
+
+    def test_what_the_files_own_render_shows_only_a_shadow_of_is_left_out(self):
+        # Shadow Catcher and Indirect Only. First what the file's own scene renders, which everything else must follow.
+        own = writable_dir(self.work, "own-render")
+        self.builder("--python-exit-code", "3", "/fixtures/only_a_shadow.blend", "--python", "/scripts/own_render.py", "--", "/out",
+                     mounts=((self.fixtures, "/fixtures", "ro"), (own, "/out", "rw")))
+        shown, control = self.colours_in(own / "as_set"), self.colours_in(own / "not_set")
+        for view in shown:
+            with self.subTest("the file's own render", view=view):
+                self.assertLess(shown[view]["magenta"], 0.0001)
+                self.assertGreater(shown[view]["green"], 0.0005)  # a copy of what stands in such a collection does show
+                self.assertGreater(control[view]["magenta"], 0.01)  # control: only the two settings keep it out
+        answer, evidence = self.quick("only_a_shadow.blend")
+        for view, share in self.colours(answer, "views-only-a-shadow").items():
+            with self.subTest("pictures", view=view):
+                self.assertLess(share["magenta"], 0.0001)
+                self.assertGreater(share["green"], 0.0005)
+        measured = self.assert_exported("only_a_shadow.blend", answer, evidence, shapes=2 + 1 + 1 + 1)
+        left = {"comp__60__floor", "comp__66__wall", "comp__191__chair", "comp__194__tag", "comp__196__stool"}
+        with self.subTest("names"):
+            self.assertEqual(set(measured), left)
+            self.assertEqual(set(glb_names(base64.b64decode(answer["glb"]))), left | {"seat", "comp__195__stool"})
+        with self.subTest("sizes"):
+            self.assert_sizes(measured["comp__191__chair"], (0.4, 0.4, 0.5))
+            self.assert_sizes(answer["facts"]["size"], (6.0, 3.0, 2.55))
+        with self.subTest("a file that renders with EEVEE, which knows neither setting, is noted"):
+            facts = self.with_small_pictures("only_a_shadow_eevee.blend")["facts"]
+            self.assertEqual(({item["name"] for item in facts["objects"]}, facts["notes"]), (left, ["parts_missing"]))
 
     def test_facts_over_the_cap_are_trimmed_not_refused(self):
         # big_facts.blend writes several MB of facts (non-ASCII text is escaped to 6 bytes a character).
