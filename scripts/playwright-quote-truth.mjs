@@ -101,6 +101,15 @@ const cases = {
     await box.fill("1200 cartons");
     assert(await box.evaluate((input) => input.scrollWidth <= input.clientWidth), "the box cuts the number with its unit");
     await picture(page, "box");
+    await page.setViewportSize({ width: 375, height: 812 });
+    const phone = await box.evaluate((input) => {
+      const { left, right } = input.getBoundingClientRect();
+      return { whole: input.scrollWidth <= input.clientWidth, onScreen: left >= 0 && right <= innerWidth, sideways: document.documentElement.scrollWidth > innerWidth };
+    });
+    same(phone, { whole: true, onScreen: true, sideways: false }, "the box does not fit a phone");
+    await box.scrollIntoViewIfNeeded();
+    await picture(page, "box-phone");
+    await page.setViewportSize({ width: 1280, height: 900 });
     await box.fill("1200 nos");
     await page.locator("#quoteBasisPanel .basis-review-section-title, #quoteBasisPanel h2, #quoteBasisPanel h3").first().click();
     await box.waitFor({ state: "detached", timeout: 10000 });
