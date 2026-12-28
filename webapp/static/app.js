@@ -1946,6 +1946,8 @@ const FAILURE_CODE_MESSAGES = new Map([
   ["PROFILE_UNAVAILABLE", "The company profile was deleted or is not available. Choose another company profile, or save a new one, then try again."],
 ]);
 // An analysis, Re message, Excel or PDF run the server no longer knows, or one of a quote deleted since.
+// The server knows no such Re message, and this page never heard that it had arrived.
+const RE_NOT_SENT_MESSAGE = "Your Re message was not sent, or its reply is no longer there. Send it again.";
 const JOB_GONE_MESSAGE = "This run or its quote is no longer there. Open the quote again from the Dashboard, then start it again.";
 
 // The message of a failure with no words of its own at the place that shows it: a fixable cause says what to do.
@@ -18325,7 +18327,7 @@ async function buildAiBasisChatResponse(text, options = {}) {
       if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
       if (isInterruptedJobPoll(lookup)) return keepOperation(lookup);
       if (!lookup.ok) {
-        const [message, kept] = failedNotice(basisChatFriendlyError(lookup.data));
+        const [message, kept] = failedNotice(lookup.unknown ? failureMessage(RE_NOT_SENT_MESSAGE, lookup.data, "NOT_FOUND") : basisChatFriendlyError(lookup.data));
         finishBasisChatNotice(operation, "error", message, typingMessage, token, kept);
         return { errorDisplayed: true };
       }

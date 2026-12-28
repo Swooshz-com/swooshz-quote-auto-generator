@@ -1140,6 +1140,26 @@ async function typingOn() {
   const chat = page.locator("#basisChatPrompt");
   same([await chat.isVisible(), await chat.inputValue(), await page.evaluate(() => state.basisChat.lineIndex)], [true, "A darker tile, please", LINES.indexOf("tile")],
     "a Re message half typed before a refresh");
+
+  // Sent, but the page was left before it got there.
+  await page.route("**/api/jobs", () => {});
+  await page.locator("#basisChatSendButton").click();
+  await page.waitForFunction(() => state.activeJob?.type === "basis_chat" && state.activeJob.phase === "starting", null, { timeout: 15000 });
+  await refresh(page);
+  await page.unroute("**/api/jobs");
+  await page.waitForFunction(() => !state.activeJob, null, { timeout: 15000 });
+  const messages = await page.locator("#basisChatMessages .basis-chat-message").allInnerTexts();
+  same(messages.slice(-2).map((message) => message.split(/\n+/).at(-1)), ["A darker tile, please", "Your Re message was not sent, or its reply is no longer there. Send it again. Code: NOT_FOUND."], "a Re message that never got there");
+  await page.locator("#basisChatCloseButton").click();
+
+  // The quote is deleted meanwhile, so its Re box cannot open again.
+  const gone = await newTab(page);
+  await changes.modify(gone, quoteId, "basis");
+  await gone.locator('#basisReviewSurface li[data-basis-key="tile"] .basis-line-tool').click();
+  await gone.locator("#basisChatPrompt").fill("A darker tile, please");
+  same((await run.api(page, "DELETE", "/api/quote-sessions/" + quoteId)).status, 200, "the quote was not deleted");
+  await refresh(gone);
+  check((await dialog(gone)).startsWith('Not saved: You were typing "A darker tile, please" in quote Ref'), "a Re message half typed on a deleted quote", await dialog(gone));
 }
 
 const parts = { nothingNew, typingOn, refreshing, typing, closing, backAndForward, someoneElseSaves, closedAndSaved, deleted, later, offlineAndHidden, confirming, excel, copies };
