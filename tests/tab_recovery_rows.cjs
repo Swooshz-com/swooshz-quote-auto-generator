@@ -580,7 +580,7 @@ const cases = {
       const [renderFiles, renderHeaderLogoPreview, syncControlStates] = [() => { server.drawn += 1; }, () => {}, () => {}];
       const getJson = (_url, { signal }) => { server.reads += 1; return server.answer(signal); };
       ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
-      return new DraftFileContents({ saveWaitMs: 5, readLimitMs: 10 });
+      return new DraftFileContents({ saveWaitMs: 200, readLimitMs: 10 });
     `);
     const marked = (name, extra) => picture(name, { content_fingerprint: `mark of ${name}`, ...extra });
     const open = (answer) => {
@@ -621,14 +621,16 @@ const cases = {
     let release;
     const waiting = open(() => new Promise((resolve) => { release = () => resolve(whole(["a", "b"])); }));
     let saved = false;
-    await waiting.contents.loadBeforeSave();
+    let atOnce = false;
+    waiting.contents.loadBeforeSave().then(() => { atOnce = true; });
+    await new Promise((resolve) => setImmediate(resolve));
     waiting.state.images.push(marked("c", { data_url: "c" }));
     const owedSave = waiting.contents.loadBeforeSave().then(() => { saved = true; });
     await Promise.resolve();
     const waitsForOwed = !saved;
     release();
     await owedSave;
-    const results = { mayFollow, waitsForOwed,
+    const results = { mayFollow, atOnce, waitsForOwed,
       read: await seen(open(async () => whole(["a", "b"]))),
       slow: await seen(slow),
       never: await seen(open(stopped)),

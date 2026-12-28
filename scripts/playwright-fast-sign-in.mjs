@@ -4,6 +4,7 @@
 import { signIn } from "./internal-password-browser-test.mjs";
 import { DETAILS, DRAFT, FinishedQuoteChecks } from "./lib/finished-quote.mjs";
 import { LogoutPage } from "./lib/logout-page.mjs";
+import { syntheticPdf } from "./lib/synthetic-quote-run.mjs";
 
 const SESSION = "/api/session";
 const PROFILES = "/api/profiles";
@@ -379,12 +380,12 @@ class PicturedQuote {
     return quote;
   }
 
-  async open({ unsent = false } = {}) {
+  async open({ unsent = false, id = this.id } = {}) {
     const { page, run } = this.checks;
-    const path = `${LIST}/${this.id}`;
+    const path = `${LIST}/${id}`;
     this.held = await new HeldAnswers(page, [path], { unsent: unsent ? [path] : [], only: (request) => !request.headers()["x-sqag-pictures"] }).start();
     const first = page.waitForResponse((response) => new URL(response.url()).pathname === path && response.request().headers()["x-sqag-pictures"] === "later", WAIT);
-    await run.openDashboardQuote(page, this.id);
+    await run.openDashboardQuote(page, id);
     return (await (await first).json()).quote_session;
   }
 
@@ -409,6 +410,9 @@ async function pictured(checks) {
   const sent = quote.watch();
   const byName = (type) => sent.filter((body) => body.type === type).map((body) => body.payload.images.map((image) => [Boolean(image.session_file_key), image.data_url || ""]));
   const named = [Array(4).fill([true, ""])];
+  for (const panel of ["customer", "images", "output"]) await checks.run.openPanel(page, panel);
+  await flow.idle();
+  checks.expect(sent.length, 0, "going through the steps while the pictures are on their way saves the quote");
   await flow.excel();
   checks.expect(byName("generate"), named, "the Excel while the pictures are on their way");
   await flow.revise("vinyl", "Make it thicker", { text: "sqm synthetic vinyl floor finish, thicker", tag: null, quantity: 8, unit: "sqm" });
@@ -429,7 +433,8 @@ async function pictured(checks) {
 // quote opened, a picture taken out on another computer, and a read that fails.
 async function changing(checks) {
   const { page, flow, run } = checks;
-  await checks.priced({ customer: "Synthetic Other Pte Ltd", project: "Synthetic Hall", projectNumber: "SQ-OTHER" });
+  await checks.priced({ customer: "Synthetic Other Pte Ltd", project: "Synthetic Hall", projectNumber: "SQ-OTHER" },
+    [{ name: "synthetic-plans.pdf", mimeType: "application/pdf", buffer: syntheticPdf(96) }]);
   const other = await flow.quoteId();
   await flow.toDashboard();
   await opened(page);
@@ -492,6 +497,16 @@ async function changing(checks) {
   await drawn(page, 3);
   await page.waitForTimeout(1500);
   checks.expect([await pictures(page), await unsaved(page), sent.length], [{ drawn: [false, true, true, true], unavailable: true }, [false, false, false], 0], "a picture taken out on another computer");
+  await back();
+
+  // The page limit counts the pages of a PDF that is on its way.
+  await quote.open({ id: other });
+  await run.openPanel(page, "images");
+  await page.locator("#imageInput").setInputFiles({ name: "synthetic-one-more.pdf", mimeType: "application/pdf", buffer: syntheticPdf(1) });
+  await page.waitForTimeout(500);
+  await quote.held.stop();
+  await checks.saidSomething(/PDF references can have up to 96 pages in total/, "a PDF over the page limit");
+  checks.expect(await page.locator("#fileList .file-item").count(), 2, "a PDF over the page limit was added");
   await back();
 
   // Contents that cannot be read: today's words, and nothing of the quote is lost.

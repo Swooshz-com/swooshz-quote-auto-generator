@@ -28,7 +28,7 @@ class PicturesFollowTest(unittest.TestCase):
     def test_a_quote_opens_before_its_pictures_only_when_nothing_waits_for_them(self):
         result = run_case(self, "picturesFollow")
         self.assertEqual([name for name, may in result["mayFollow"].items() if may], ["same", "sent whole", "no file list"])
-        self.assertTrue(result["waitsForOwed"])
+        self.assertEqual([result["atOnce"], result["waitsForOwed"]], [True, True])
         here = {"coming": True, "loaded": ["a", "b"], "owed": False, "still": False, "persisted": 2, "drawn": True}
         self.assertEqual(result["read"], {**here, "reads": 1})
         # Each read stopped at its limit is followed by one with a longer limit, four in all.
