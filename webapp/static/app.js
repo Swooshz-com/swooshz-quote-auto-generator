@@ -28478,6 +28478,7 @@ function qtPlacements(t, keyOf) {
 }
 
 const QT_DISCARD_NOTE = "Your unsaved changes will be lost.";
+const QT_NAME_TAKEN = "Another template already has this name.";
 
 class QuoteTemplatesSettings {
   constructor({ api, permissions, onChoicesChanged }) {
@@ -28762,8 +28763,10 @@ class QuoteTemplatesSettings {
     return `You have ${this.list.limit} saved templates, the most a workspace can keep. Delete one to add or copy another.`;
   }
 
+  // A template keeps the name it has, also where two were saved under one name before the server refused that.
   nameTaken(name, exceptId) {
     const lower = name.toLowerCase();
+    if (String(this.template(exceptId)?.name ?? "").toLowerCase() === lower) return false;
     return this.list.templates.some((template) => template.id !== exceptId && String(template.name).toLowerCase() === lower);
   }
 
@@ -29036,8 +29039,14 @@ class QuoteTemplatesSettings {
     if (problem === "empty") return "Give the template a name.";
     if (problem === "hidden") return "The name has a hidden character. Retype it.";
     if (problem === "long") return `Keep the name to ${QT_RULES.nameMax} characters or fewer.`;
-    if (this.nameTaken(name.trim(), exceptId)) return "Another template already has this name.";
+    if (this.nameTaken(name.trim(), exceptId)) return QT_NAME_TAKEN;
     return "";
+  }
+
+  refuseName(problem) {
+    this.setNotice(this.el("qtNameError"), problem);
+    this.flashNote(`Not saved: ${problem.charAt(0).toLowerCase()}${problem.slice(1)}`);
+    this.el("qtNameInput").focus();
   }
 
   setSaveBusy(busy) {
@@ -29090,9 +29099,7 @@ class QuoteTemplatesSettings {
     }
     const nameProblem = this.nameProblem(name, editor.id);
     if (nameProblem) {
-      this.setNotice(this.el("qtNameError"), nameProblem);
-      this.flashNote(`Not saved: ${nameProblem.charAt(0).toLowerCase()}${nameProblem.slice(1)}`);
-      this.el("qtNameInput").focus();
+      this.refuseName(nameProblem);
       return;
     }
     const problems = editor.draft.problems();
@@ -29123,7 +29130,9 @@ class QuoteTemplatesSettings {
       return;
     }
     if (!ok && !stored) {
-      this.showSaveError(this.saveFailureText(status, data));
+      // Another admin took the name after this page read the list.
+      if (data?.reason === "template_name_taken") this.refuseName(QT_NAME_TAKEN);
+      else this.showSaveError(this.saveFailureText(status, data));
       // The list behind the editor is out of date, so "All templates" shows what is saved now.
       if (status === 409 || status === 404) this.loadList();
       return;

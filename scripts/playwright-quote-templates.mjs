@@ -578,6 +578,36 @@ try {
   assert.equal(await focusId(page), "qtNewButton");
   expectedFailures = [];
 
+  step("another admin took the name first: the page says so and keeps the changes; two that share a name stay usable");
+  await startChangedCopy(page, "Twin");
+  const twin = (await otherAdmin("POST", API, { definition: { ...(await page.evaluate(() => quoteTemplatesSettings.template("standard").definition)), name: "TWIN" } })).template;
+  expectedFailures = [409];
+  await page.locator("#qtSaveButton").click();
+  await page.locator("#qtNameError").getByText("Another template already has this name.", { exact: true }).waitFor();
+  assert.ok(await page.locator("#qtSaveError").isHidden(), "the name says it, not a second message");
+  assert.deepEqual([await focusId(page), await page.locator("#qtNameInput").inputValue(), (await editorState(page)).editing], ["qtNameInput", "Twin", true]);
+  await listReady(page);
+  await page.locator("#qtNameInput").fill("Twin two");
+  await page.locator("#qtSaveButton").click();
+  await page.locator("#qtListStatus").getByText('"Twin two" is ready').waitFor();
+  expectedFailures = [];
+  const twinTwo = await page.evaluate(() => quoteTemplatesSettings.savedTemplates().find((template) => template.name === "Twin two").id);
+  // Two saved under one name before the server refused that: each saves again as it is.
+  sql("update sqag_quote_templates set name = 'TWIN' where template_id = ?", twinTwo);
+  await page.locator("#settingsPricingTab").click();
+  await openTemplates(page);
+  await listReady(page);
+  await page.locator("#qtList .qt-row", { has: page.locator(`#qtMore-${twinTwo}`) }).getByRole("button", { name: "Edit TWIN", exact: true }).click();
+  await page.locator("#qtSaveButton").click();
+  await page.locator("#qtListStatus").getByText('"TWIN" is ready').waitFor();
+  assert.deepEqual(await page.evaluate((ids) => ids.map((id) => quoteTemplatesSettings.template(id)).map(({ name, save_number }) => [name, save_number]), [twin.id, twinTwo]),
+    [["TWIN", 1], ["TWIN", 2]]);
+  await otherAdmin("DELETE", `${API}/${twin.id}?save_number=1`);
+  await otherAdmin("DELETE", `${API}/${twinTwo}?save_number=2`);
+  await page.locator("#settingsPricingTab").click();
+  await openTemplates(page);
+  await listReady(page);
+
   step("a failed preview and a failed save show the support code, and the code stays");
   await startChangedCopy(page, "Fails");
   const failure = { status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Failed."], error_code: "INTERNAL_ERROR", error_reference: "ERR-1234ABCD" }) };

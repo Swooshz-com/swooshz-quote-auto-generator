@@ -62,7 +62,7 @@ only and writes all text as inline strings.
 | Key | Type | Rule |
 | --- | --- | --- |
 | `schema` | text | exactly `sqag.quote-template.v1` |
-| `name` | text | 1 to 60 characters |
+| `name` | text | 1 to 60 characters. A save refuses the name of another template in the workspace's list, Standard included, capitals ignored; two saved under one name by an earlier version keep it until one is renamed |
 | `page` | object | below |
 | `header` | object | `rows` 1 to 40: rows reserved at the top of page 1 for header blocks; must be fewer than `page.first_page_rows` |
 | `grid` | object | `columns`: 4 to 12 Excel columns, each `{width: 4 to 60, hidden?: bool}`; at least one visible |
