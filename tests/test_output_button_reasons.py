@@ -67,7 +67,7 @@ const appIsBusy = () => false;
 const STEP_BLOCKED_TITLE = "";
 const renderOutputValidationMessages = (errors) => { shownErrors = errors; };
 const showBlockedAction = (reason) => { shownReason = reason(); };
-eval(["outputIsOlder", "pricedFromOldReference", "pricesWaitForConfirm", "sayDownloadBlocked", "downloadButtonBlockReason", "pdfRowsValid", "updateDownloadButton", "outputHeaderStatus"].map(extract).join("\n"));
+eval(["outputIsOlder", "outputWaitsForConfirm", "pricedFromOldReference", "pricesWaitForConfirm", "sayDownloadBlocked", "downloadButtonBlockReason", "pdfRowsValid", "updateDownloadButton", "outputHeaderStatus"].map(extract).join("\n"));
 
 function check(name, setup, expected) {
   state = { activeSidePanel: "output", isGenerating: false, isPreparingOutput: false, quoteViewOnly: false,
@@ -119,6 +119,11 @@ for (const answer of ["", "The vinyl one"]) {
   assert.deepStrictEqual([shownReason, shownErrors], [QUESTIONS_FIRST_REASON, ["Row 1: Unit is required."]]);
 }
 check("an older Output, opened to read", oldPrices([redrawnRow], { originalOutputRows: [], basisConfirmed: false, quoteViewOnly: true }), both(PRICE));
+// So does an Output whose rows a Quote Basis change took out (a typed quantity, Re): it is not a quote without rows.
+const takenOut = (more = {}) => oldPrices([], { originalOutputRows: [], basisConfirmed: false, heldOutput: { rows: [pricedRow(current)], confirmedRows: [], lines: [] }, ...more });
+check("an Output emptied by a Quote Basis change", takenOut(), both(OLDER));
+check("an emptied Output, opened to read", takenOut({ quoteViewOnly: true }), both(PRICE));
+check("a quote never confirmed", takenOut({ heldOutput: null }), both(PRICE));
 check("preparing", () => { state.isPreparingOutput = true; },
   { excel: ["Preparing the quote...", "true"], pdf: ["Preparing the quote...", "true"] });
 check("generating", () => { state.isGenerating = true; },
@@ -138,6 +143,8 @@ state = { basisConfirmed: false };
 pendingRows = 0;
 assert.deepStrictEqual(outputHeaderStatus([{ description: "Synthetic row" }]), { label: "Confirm Quote Basis", className: "is-warn" });
 assert.strictEqual(outputHeaderStatus([]).label, "Draft");
+state = { basisConfirmed: false, outputRows: [], heldOutput: { rows: [], confirmedRows: [], lines: [] } };
+assert.deepStrictEqual(outputHeaderStatus([]), { label: "Confirm Quote Basis", className: "is-warn" });
 console.log("ok");
 """
 

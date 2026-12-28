@@ -5463,6 +5463,11 @@ def catalog_usage_detail(reference: str, detail: str, keeps_match: Callable[[str
     return "" if cut == "around" and not keeps(whole) else whole
 
 
+def other_script_words(text: str) -> str:
+    """The letters and digits of text that comparable_catalog_description_key leaves out: those of any other script."""
+    return "".join(char for char in text.casefold() if not char.isascii() and (char.isalpha() or char.isdecimal()))
+
+
 def catalog_words_beside_name(reference: str, detail: str) -> tuple[str, str]:
     """The words of detail that are not the name reference, and how the name was cut from them: "" (not cut), "after"
     (the name opens the words) or "around" (words on each side of a name behind a size)."""
@@ -5477,7 +5482,8 @@ def catalog_words_beside_name(reference: str, detail: str) -> tuple[str, str]:
             return detail_suffix, ""
     reference_key = comparable_catalog_description_key(reference)
     detail_key = comparable_catalog_description_key(detail)
-    if not detail_key or detail_key == reference_key or detail_key in reference_key:
+    # The key reads a-z and 0-9 only: words in another script are words of the detail too, unless the name holds them.
+    if detail_key in reference_key and other_script_words(detail) in other_script_words(reference):
         return "", ""
     # Keep independently supplied primary wording when removing the selected
     # name would leave only spatial context. The bracketed display name alone
@@ -6476,7 +6482,20 @@ def normalized_quantity_estimate(value: Any) -> dict[str, Any] | None:
     unit = clean_text(value.get("unit"))
     if quantity is None or not 0 < quantity <= 100000 or not unit:
         return None
-    return {"quantity": int(quantity) if quantity.is_integer() else quantity, "unit": unit[:40]}
+    # "asked": staff must type this line's size before Confirm (`ask_staff_about_two_sizes`).
+    return {"quantity": int(quantity) if quantity.is_integer() else quantity, "unit": unit[:40],
+            **({"asked": True} if value.get("asked") is True else {})}
+
+
+def basis_line_size_is_asked(line: dict[str, Any]) -> bool:
+    """Whether staff still have to type the size of a line the AI left open (app.js `basisQuantityIsAsked`): it is marked
+    so, and still has the size it came in with."""
+    estimate = normalized_quantity_estimate(line.get("quantity_estimate"))
+    if not estimate or not estimate.get("asked"):
+        return False
+    quantity = parse_float_or_none(line.get("quantity"))
+    return quantity is not None and abs(quantity - estimate["quantity"]) < 0.0005 and (
+        normalize_pricing_unit(line.get("unit")) == normalize_pricing_unit(estimate["unit"]))
 
 
 def normalize_basis_lines(value: Any) -> list[dict[str, Any]]:
@@ -27724,6 +27743,7 @@ BASIS_CONFIRMATION = BasisConfirmation(BasisConfirmationRules(
     split_text=multiline_list,
     tag=normalize_basis_tag,
     is_booth_fact=is_informational_dimension_basis_line,
+    size_is_asked=basis_line_size_is_asked,
     text_keys=QUOTE_BASIS_KEYS,
 ))
 
@@ -28865,7 +28885,8 @@ def project_deferred_pricing(
             or context["unit"] != canonical_pricing_authority_unit(line.get("unit"))
             or tag == "Exclude" or clean_text(line.get("pricing_keyword"))
             or (offer and not no_one_picks_a_match and line.get("possible_pricing_matches"))
-            or (not offer and not basis_line_allows_quote_output(line))
+            # Nor is an undecided line priced later, or one whose size staff still have to type: its offer is for the size it shows.
+            or (not offer and (not basis_line_allows_quote_output(line) or basis_line_size_is_asked(line)))
             or not raw_authority or raw_authority["variant"] != "none"
             or not isinstance(row_authority, dict) or row_authority.get("variant") != "none"
             or raw.get("price_mode") == "Included"
@@ -29341,16 +29362,8 @@ def provider_quantity(value: Any) -> Decimal | None:
     return number
 
 
-def provider_row_measurement(row: dict[str, Any], text: str, *, note: bool = False) -> tuple[Decimal | None, str]:
-    """The quantity and unit of an AI row: its own fields, checked against a size at the start of its text.
-    A note's words are its own (`normalize_basis_lines`), so a note is measured by its fields alone."""
-    quantity = provider_quantity(row.get("quantity"))
-    raw_unit = row.get("unit")
-    if raw_unit is not None and not isinstance(raw_unit, str):
-        provider_quote_response_invalid("unit_type")
-    unit = normalize_pricing_unit(raw_unit)
-    if note:
-        return quantity, unit
+def provider_words_size(text: Any) -> tuple[str, str] | None:
+    """The size an AI row's words start with, as (number as written, unit), or None."""
     # Use the existing prefix grammar, but inspect its original numeric token before
     # legacy parsing can strip punctuation or choose it over contradictory fields.
     pattern = LEADING_QUANTITY_PREFIX_RE.pattern.replace(
@@ -29358,9 +29371,27 @@ def provider_row_measurement(row: dict[str, Any], text: str, *, note: bool = Fal
         r"(?P<quantity>[-+]?(?:\d[\d,.]*(?:[eE][-+]?\d+)?|NaN|Infinity)%?)",
     )
     match = re.match(pattern, clean_text(text), flags=re.IGNORECASE)
-    if match:
-        prefix_quantity = provider_quantity(match.group("quantity"))
-        prefix_unit = normalize_quantity_prefix_unit(match.group("unit"))
+    if not match:
+        return None
+    number = match.group("quantity")
+    if re.fullmatch(r"[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?", number):  # "1,200 sqm"
+        number = number.replace(",", "")
+    return number, normalize_quantity_prefix_unit(match.group("unit"))
+
+
+def provider_row_measurement(row: dict[str, Any], text: str, *, note: bool = False) -> tuple[Decimal | None, str]:
+    """The quantity and unit of an AI row: its own fields, checked against a size at the start of its text.
+    A note's words are its own (`normalize_basis_lines`), so a note is measured by its fields alone. So is a line whose
+    other size staff are asked about (`ask_staff_about_two_sizes`)."""
+    quantity = provider_quantity(row.get("quantity"))
+    raw_unit = row.get("unit")
+    if raw_unit is not None and not isinstance(raw_unit, str):
+        provider_quote_response_invalid("unit_type")
+    unit = normalize_pricing_unit(raw_unit)
+    if note or (normalized_quantity_estimate(row.get("quantity_estimate")) or {}).get("asked"):
+        return quantity, unit
+    if words := provider_words_size(text):
+        prefix_quantity, prefix_unit = provider_quantity(words[0]), words[1]
         if quantity is not None and quantity != prefix_quantity:
             provider_quote_response_invalid("quantity_conflict")
         if unit and not pricing_units_share_quantity_basis(unit, prefix_unit):
@@ -30306,7 +30337,7 @@ def staff_footprint_rescale(
         # A predicted size keeps its Est. mark at the new size (owner: predicted quantities always show Est.).
         estimate = normalized_quantity_estimate(row.get("quantity_estimate"))
         if estimate and footprint_quantity_matches(estimate["quantity"], ai_area):
-            row["quantity_estimate"] = {"quantity": staff_quantity, "unit": row.get("unit")}
+            row["quantity_estimate"] = {**estimate, "quantity": staff_quantity, "unit": row.get("unit")}
         row.update(texts, quantity=staff_quantity)
         return True
 
@@ -30782,6 +30813,8 @@ def normalize_ai_draft(
         sections, duplicate_findings, duplicate_rows_flagged = DuplicateRowCheck(
             lambda quantity, unit: (pricing_ledger_quantity(quantity), canonical_pricing_authority_unit(unit)),
         ).flag(sections, line_items)
+    asked_findings = ([] if blockers or not has_payload_context
+                      else ask_staff_for_sizes(sections, [*line_items, *measured_rows], parsed.get("_asked_sizes") or {}, payload))
     legacy_basis = quote_basis_from_sections(sections)
     if blockers:
         sections = []
@@ -30802,6 +30835,8 @@ def normalize_ai_draft(
         "project": dimensions,
         "_ai_named_lines": sorted(line_words.ai_named_lines),
     }
+    if asked_findings:
+        result["_asked_quantity_findings"] = asked_findings
     if duplicate_findings:
         # The notes' only carrier: finalized_remote_draft_result hands them to the page as the draft's findings.
         result["_duplicate_row_findings"] = duplicate_findings
@@ -31844,15 +31879,106 @@ def mark_ai_estimated_quantities(parsed: dict[str, Any]) -> None:
                 break
 
 
+def analysis_has_no_staff(payload: Any) -> bool:
+    """Whether the analysis is for an API quote, which has no one to ask."""
+    snapshot = pricing_reference_snapshot_for_payload(payload if isinstance(payload, dict) else {})
+    return snapshot is not None and snapshot.for_api_quote
+
+
+def ask_staff_about_two_sizes(parsed: Any, payload: Any) -> list[tuple[dict[str, Any], str]]:
+    """Mark each line the AI gave two sizes for as one whose size staff type, where it used to refuse the whole analysis;
+    returned: those lines, each with what the AI gave.
+
+    The sizes are the line's own, its row's and those their words start with, "6 nos bar stools" at 5 nos. The line keeps
+    the first and its words stay as written: the app never chooses. A size of a wrong shape is still refused by
+    `admit_provider_quote_draft`, and so is an API quote."""
+    rows_of: dict[str, list[dict[str, Any]]] = {}
+    for row in parsed.get("line_items") if isinstance(parsed.get("line_items"), list) else []:
+        if isinstance(row, dict):
+            row.pop("quantity_estimate", None)  # The mark is the server's own.
+            row_id = next(filter(None, (clean_text(row.get(key)) for key in ("source_basis_line_id", "id", "source_line_item_id"))), "")
+            rows_of.setdefault(row_id, []).append(row)
+    if analysis_has_no_staff(payload):
+        return []
+    asked = []
+    for _section, line in raw_draft_physical_lines(parsed):
+        line_id = next(filter(None, (clean_text(line.get(key)) for key in ("id", "source_line_item_id", "source_basis_line_id"))), "")
+        rows = rows_of.get(line_id, []) if line_id else []
+        words = clean_text(line.get("text") or line.get("line") or line.get("description"))
+        try:
+            measured = [(provider_row_measurement(entry, "", note=True), provider_words_size(text))
+                        for entry, text in ((line, words), *((row, row.get("description")) for row in rows))]
+        except OpenAIAnalysisError:
+            continue
+        sizes: list[tuple[Decimal | None, str, str]] = []  # quantity (0: written so that it cannot be read), unit, as staff read it
+        for (quantity, unit), stated in measured:
+            if quantity is not None or unit:
+                sizes.append((quantity, unit, f"{'' if quantity is None else format_quantity_number(float(quantity))} {unit}".strip()))
+            if stated:
+                sizes.append((Decimal(stated[0]) if re.fullmatch(r"\d+(?:\.\d+)?", stated[0]) else Decimal(0), stated[1], " ".join(stated)))
+        units = [unit for _quantity, unit, _label in sizes if unit]
+        if (len({quantity for quantity, _unit, _label in sizes if quantity is not None}) < 2
+                and all(pricing_units_share_quantity_basis(units[0], unit) for unit in units)):
+            continue
+        kept = next((size for size in sizes if size[0] and size[0] <= PREDICTED_QUANTITY_MAX), None)
+        if kept is None:
+            continue
+        labels = list(dict.fromkeys(label for _quantity, _unit, label in sizes))
+        mark_size_as_asked((line, *rows), float(kept[0]), kept[1] or next(iter(units), ""))
+        in_words = " If its words name another size, correct them with Re." if measured[0][1] else ""
+        asked.append((line, f"more than one size for \"{words[:80]}\": {' and '.join(labels)}.{in_words}"))
+    return asked
+
+
+def mark_size_as_asked(entries: Iterable[dict[str, Any]], quantity: float, unit: Any) -> None:
+    """Give a line and its rows this size until staff type the right one."""
+    size = {"quantity": format_quantity_number(quantity), "unit": clean_text(unit)[:40] or PREDICTED_QUANTITY_FALLBACK_UNIT}
+    for entry in entries:
+        entry.update(size, quantity_estimate={**size, "asked": True})
+
+
+def ask_staff_for_sizes(sections: list[dict[str, Any]], every_row: list[dict[str, Any]], two_sizes: dict[str, str],
+                        payload: Any) -> list[dict[str, Any]]:
+    """The notes of a finished draft that ask staff for a line's size: the AI gave it two (two_sizes: what it gave, by line
+    id), or a number and no unit, which can be neither priced nor left to price later.
+
+    A page opened before an update shows a note only when it names no line in `line_ids`, so these name theirs in
+    `asked_line_id`. every_row: the draft's rows, and those its price-later offer is measured by."""
+    if analysis_has_no_staff(payload):
+        return []
+    findings = []
+    for line in basis_lines_of({"quote_basis_sections": sections}):
+        line_id = basis_line_id_of(line)
+        rows = [row for row in every_row if basis_line_id_of(row) == line_id]
+        gave = two_sizes.get(line_id)
+        # The draft may have given the line its listed item's unit, or the booth's new size.
+        quantity = parse_float_or_none(line.get("quantity"))
+        if not quantity or quantity <= 0:
+            quantity = (normalized_quantity_estimate(line.get("quantity_estimate")) or {}).get("quantity") if gave else None
+        if not line_id or not quantity:
+            continue
+        if not gave:
+            if quantity > PREDICTED_QUANTITY_MAX or line.get("note") is True or any(clean_text(entry.get("unit")) for entry in (line, *rows)):
+                continue
+            gave = f"no unit for \"{clean_text(line.get('text'))[:80]}\": {format_quantity_number(quantity)}."
+        mark_size_as_asked((line, *rows), quantity, line.get("unit"))
+        findings.append({"id": f"asked-quantity-{line_id}", "asked_line_id": line_id,
+                         "text": f"The AI gave {gave} Click its quantity and type the right one with its unit."})
+    return findings
+
+
 def complete_predicted_quantities(parsed, payload, auth_session, quantity_repair=None, *, precheck=None):
     """Sizing guarantee: one AI re-ask for the missing sizes only, then the booth-size rule."""
     separate_booth_profile_lines(parsed, payload)
     separate_note_lines(parsed)
     ask_staff_about_excluded_lines(parsed, payload)
     mark_ai_estimated_quantities(parsed)
+    asked = ask_staff_about_two_sizes(parsed, payload)
     if precheck is not None:
         precheck(parsed)
         with_an_id_on_every_line(parsed)  # Each missing size is asked for, and written, by its line's id.
+    # Always set, so an AI reply cannot bring its own. Read once every line has its id.
+    parsed["_asked_sizes"] = {basis_line_id_of(line): gave for line, gave in asked}
     catalog = raw_draft_catalog_entries(payload, auth_session)
     missing = raw_draft_lines_missing_quantity(parsed, catalog)
     outcome = {"missing_lines": len(missing), "ai_repair": "not_needed" if not missing else "not_attempted"}
@@ -32197,7 +32323,11 @@ def normalize_draft_response(data, shape_fingerprint, payload, auth_session, *, 
             # A missing field cannot make supplied identity/measurement conflicts
             # eligible for a repair. Probe only; never normalise this partial data.
             try:
-                admit_provider_quote_draft(response_contract.root.adapt(parsed), require_confidence=False,
+                supplied = response_contract.root.adapt(parsed)
+                if isinstance(supplied, dict):
+                    mark_ai_estimated_quantities(supplied)
+                    ask_staff_about_two_sizes(supplied, payload)
+                admit_provider_quote_draft(supplied, require_confidence=False,
                                            _missing_field_probe=True)
             except OpenAIAnalysisError as invalid:
                 raise AIModelOutputError("AI analysis returned an inconsistent quote response.", diagnostics={
@@ -32514,6 +32644,9 @@ def finalized_remote_draft_result(
         count_refused_lines_in_measured_units(adjusted_sections, line_items, source_units)
         require_provider_row_coverage(ai_basis.get("line_items", []), ai_basis.get("quote_basis_sections", []),
                                       line_items, adjusted_sections)
+    for line in basis_lines_of({"quote_basis_sections": adjusted_sections}):
+        if (line.get("quantity_estimate") or {}).get("asked") and (quantity := parse_float_or_none(line.get("quantity"))):
+            mark_size_as_asked((line,), quantity, line.get("unit"))  # The steps above can give the line another unit.
     adjusted_basis = quote_basis_from_sections(adjusted_sections)
     final_line_items = line_items or fallback_line_items
     # The seal attests provider-derived rows only, in the units the provider measured them in.
@@ -32530,7 +32663,7 @@ def finalized_remote_draft_result(
         f"{source}_draft_completed",
         diagnostic_details,
     )
-    notes = [*(note for key in ("_left_out_row_findings", "_duplicate_row_findings") for note in ai_basis.get(key) or []),
+    notes = [*(note for key in ("_asked_quantity_findings", "_left_out_row_findings", "_duplicate_row_findings") for note in ai_basis.get(key) or []),
              *staff_booth_rescale_findings(ai_basis.get("_staff_booth_rescale"), adjusted_sections)]
     return {
         "status": "drafted",
@@ -32542,8 +32675,8 @@ def finalized_remote_draft_result(
         "project": project,
         "_unmatched_source_measurements": ai_basis.get("_unmatched_source_measurements", {}),
         **({"pricing_analysis_seal": seal} if seal is not None else {}),
-        # #446: the server's own notes, in the Quote Basis card's existing Analysis Findings list: pricing
-        # reference rows the AI never saw, then likely duplicate rows, then the lines a Known details size changed or left.
+        # #446: the server's own notes, in the Quote Basis card's existing Analysis Findings list: lines whose
+        # size staff must type, then pricing reference rows the AI never saw, then likely duplicate rows, then the lines a Known details size changed or left.
         **({"analysis_findings": copy.deepcopy(notes)} if notes else {}),
         **(
             {"_forensic_pricing_counts": copy.deepcopy(ai_basis["_forensic_pricing_counts"])}

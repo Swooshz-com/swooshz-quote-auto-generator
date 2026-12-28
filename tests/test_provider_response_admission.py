@@ -573,10 +573,10 @@ class ProviderHTTPContractTest(unittest.TestCase):
         self.run_http(raw, exercise_selection=True)
 
     def test_real_draft_invalid_quantity_missing_scope_and_collision_reject_without_partial_result(self):
-        for case in ("comma", "prefix-conflict", "missing-ids", "orphan-id", "malformed-extra", "duplicate-id"):
+        # A second size in a row's words asks staff instead: tests/test_two_sizes_for_one_line.py.
+        for case in ("comma", "missing-ids", "orphan-id", "malformed-extra", "duplicate-id"):
             raw = draft()
             if case == "comma": raw["line_items"][0]["quantity"] = "12,5"
-            elif case == "prefix-conflict": raw["line_items"][0]["description"] = "3 sqm " + raw["line_items"][0]["description"]
             elif case == "missing-ids":
                 raw["line_items"][0].pop("source_basis_line_id")
                 raw["quote_basis_sections"][0]["lines"][0].pop("id")

@@ -1280,8 +1280,8 @@ class GenerateQuoteRowsTest(unittest.TestCase):
         self.assertEqual(page_setup.attrib.get("orientation"), "portrait")
         self.assertEqual(page_margins.attrib.get("top"), "0.74803149606299213")
         self.assertEqual(header_footer.attrib.get("alignWithMargins"), "0")
-        # Two red cell styles and fonts for the exclusions block.
-        self.assertEqual(counts["cellXfs"], 125)
+        # Two red cell styles and fonts for the exclusions block, and the style of a unit word shrunk to fit.
+        self.assertEqual(counts["cellXfs"], 126)
         self.assertEqual(counts["fonts"], 39)
         self.assertEqual(counts["numFmts"], 8)
         self.assertGreaterEqual(last_row, 40)
@@ -6275,7 +6275,7 @@ class QuantityLayoutTest(unittest.TestCase):
         )]
         preceding.extend(
             self.line(f"Boundary predecessor {index:02d}", 1, "sqm", 10.25)
-            for index in range(1, 12)
+            for index in range(1, 13)
         )
         boundary_line = self.line(
             "Boundary quantity item", 11.5, "linear metres per display section", 123.75,
