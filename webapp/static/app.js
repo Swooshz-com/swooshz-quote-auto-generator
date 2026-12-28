@@ -23385,7 +23385,9 @@ function renderQuoteSessionDeleteModal() {
     return;
   }
   const bulk = state.quoteSessionDeleteBulk || sessionIds.length > 1;
-  if (elements.quoteSessionDeleteTitle) elements.quoteSessionDeleteTitle.textContent = bulk ? "Delete selected quote sessions?" : "Delete quote session?";
+  if (elements.quoteSessionDeleteTitle) elements.quoteSessionDeleteTitle.textContent = bulk
+    ? `Delete ${sessionIds.length} selected quote session${sessionIds.length === 1 ? "" : "s"}?`
+    : "Delete quote session?";
   if (elements.quoteSessionDeleteText) {
     const localMessage = bulk ? QUOTE_SESSION_DELETE_BULK_MESSAGE : QUOTE_SESSION_DELETE_SINGLE_MESSAGE;
     const workspaceMessage = bulk

@@ -5676,7 +5676,7 @@ async function main() {
     await page.locator("#quoteSessionDeleteModal").waitFor({ state: "visible", timeout: 15000 });
     await expectQuoteSessionDeleteButtonFocused(page);
     const keyboardDeleteTitle = await page.locator("#quoteSessionDeleteTitle").innerText();
-    if (keyboardDeleteTitle !== "Delete selected quote sessions?") {
+    if (keyboardDeleteTitle !== `Delete ${visibleBulkRows} selected quote sessions?`) {
       throw new Error(`Unexpected keyboard bulk delete confirmation title: ${keyboardDeleteTitle}`);
     }
     await page.locator("#cancelQuoteSessionDeleteButton").click();
@@ -5686,7 +5686,7 @@ async function main() {
     await expectQuoteSessionDeleteButtonFocused(page);
     const dashboardDeleteModalShot = await screenshot(page, "dashboard-delete-modal.png");
     const bulkDeleteTitle = await page.locator("#quoteSessionDeleteTitle").innerText();
-    if (bulkDeleteTitle !== "Delete selected quote sessions?") {
+    if (bulkDeleteTitle !== `Delete ${visibleBulkRows} selected quote sessions?`) {
       throw new Error(`Unexpected bulk delete confirmation title: ${bulkDeleteTitle}`);
     }
     const bulkDeleteCopy = await page.locator("#quoteSessionDeleteText").innerText();

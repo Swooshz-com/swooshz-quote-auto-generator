@@ -19002,7 +19002,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn("dashboard-status-control", html)
         self.assertIn('id="quoteSessionDeleteModal"', html)
         self.assertIn("Delete quote session?", html)
-        self.assertIn("Delete selected quote sessions?", js)
+        self.assertIn('`Delete ${sessionIds.length} selected quote session${sessionIds.length === 1 ? "" : "s"}?`', js)
         self.assertIn(
             "This removes the local dashboard record and any saved local exports for this quote session. This cannot be undone.",
             js,

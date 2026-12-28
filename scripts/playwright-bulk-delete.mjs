@@ -276,6 +276,31 @@ const cases = {
     assert(!shown.dialog && !shown.note && !here(shown, ids).length && !shown.selected.length, "a full success is not plain", shown);
     return {};
   },
+  // Select all visible: the question says how many quotes go, all of them first, then the one left after a failure.
+  async selectAll() {
+    const { page, ids, sent, faults } = await visit("every", 12, (index) => `Synthetic customer with a long registered company name, branch ${index}`);
+    await page.locator("#dashboardPageSizeSelect").selectOption("0");
+    const asks = async (count) => {
+      await page.locator('[data-dashboard-panel-action="delete-selected"]').click();
+      const { dialog } = await screen(page);
+      assert(dialog === `Delete ${count} selected quote session${count === 1 ? "" : "s"}?`, "the question does not say how many quotes go", { dialog, count });
+    };
+    await page.locator("#dashboardSelectModeButton").click();
+    await page.locator("#dashboardSelectModeButton").click();
+    const { selected } = await screen(page);
+    assert(ids.every((id) => selected.includes(id)), "Select all visible did not tick every quote", selected);
+    await asks(selected.length);
+    await page.locator("#cancelQuoteSessionDeleteButton").click();
+    await page.locator('[data-dashboard-panel-action="clear-selection"]').last().click();
+    assert(!sent.length, "asking deleted a quote", sent);
+    await select(page, ids);
+    faults.set(ids[2], fail500);
+    await asks(12);
+    await confirm(page);
+    const left = await screen(page);
+    assert(left.dialog === "Delete 1 selected quote session?" && same(here(left, ids), [ids[2]]), "the question after a failure does not say how many are left", left);
+    return {};
+  },
   // The session ends part way: staff sign in again, and the open quote that was deleted does not come back.
   async sessionEnds() {
     const { page, ids, faults } = await visit("ended", 2);
