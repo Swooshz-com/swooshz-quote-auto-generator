@@ -1368,6 +1368,12 @@ def brief_rich_text_lines(
     return parsed if parsed else plain_rich_text_lines(fallback_lines, bold=fallback_bold)
 
 
+def client_address_lines(client: dict[str, Any]) -> list[Any]:
+    """The client's address as lines; a brief written by hand may give it as one text."""
+    address = client.get("address") or []
+    return address.splitlines() if isinstance(address, str) else address
+
+
 def written_lines(lines: list[list[RichTextRun]]) -> list[list[RichTextRun]]:
     return [runs for runs in lines if clean_text("".join(run.text for run in runs))]
 
@@ -1509,7 +1515,7 @@ def build_quote_rows(brief: dict[str, Any], lines: list[QuoteLine]) -> list[list
     rows: list[list[Any]] = [
         ["", "", "", "", "ESTIMATE"],
         [client.get("name", "")],
-        *[[line] for line in client.get("address", [])],
+        *[[line] for line in client_address_lines(client)],
         ["Attention:"],
         ["", client.get("attention", "")],
         ["", client.get("title", "")],
@@ -3912,7 +3918,7 @@ def write_quote_layout_xlsx(layout_template: Path, path: Path, brief: dict[str, 
     currency = brief.get("currency", "SGD")
     company = brief.get("company") if isinstance(brief.get("company"), dict) else {}
     company_name = clean_text(company.get("name"))
-    client_address_runs = brief_rich_text_lines(brief, "clientAddress", client.get("address") or [])
+    client_address_runs = brief_rich_text_lines(brief, "clientAddress", client_address_lines(client))
     header_line_runs = brief_rich_text_lines(brief, "headerDetails", company.get("header_lines") or [])
     set_ooxml_rich_text_cell(root, 6, 1, brief_rich_text_cell_runs(brief, "clientName", client.get("name", "")), layout_styles["client_name"])
     for offset, runs in enumerate(four_address_lines(client_address_runs), start=7):
@@ -4460,7 +4466,7 @@ class TemplateQuoteRenderer:
             if field == "client_name":
                 row = self._header_lines(block, row, col, self._field_lines("clientName", client.get("name", "")), bold)
             elif field == "client_address":
-                address = brief_rich_text_lines(self.brief, "clientAddress", client.get("address") or [])
+                address = brief_rich_text_lines(self.brief, "clientAddress", client_address_lines(client))
                 # Blank lines typed after the last one move nothing down.
                 written = max((number for number, runs in enumerate(address, start=1) if written_lines([runs])), default=0)
                 address = address[:max(written, block["address_rows"])]
@@ -5433,7 +5439,7 @@ def build_pdf_cell_map(brief: dict[str, Any], lines: list[QuoteLine]) -> dict[tu
         (124, 2): clean_text(signature.get("company_date_label")),
         (124, 5): clean_text(acceptance.get("date_label")),
     }
-    for offset, runs in enumerate(four_address_lines(plain_rich_text_lines(client.get("address") or [])), start=7):
+    for offset, runs in enumerate(four_address_lines(plain_rich_text_lines(client_address_lines(client))), start=7):
         cells[(offset, 1)] = "".join(run.text for run in runs)
 
     entries = render_quote_entries(lines, brief)

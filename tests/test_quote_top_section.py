@@ -94,6 +94,25 @@ class AddressLinesTest(unittest.TestCase):
         brief["rich_text"] = {"clientAddress": "".join(f"<div><b>{line}</b></div>" for line in address(6))}
         self.assertEqual(top_section(brief).rows_of(*address(6)), list(range(7, 13)))
 
+    def test_an_address_given_as_one_text_is_read_as_lines(self):
+        """The app sends a list; a brief written by hand may hold one text, which printed one letter on each row (#167)."""
+        for layout in (None, STANDARD_RAW):
+            for text, lines in (("1 Example Road\nUnit 2\r\nExample City", ["1 Example Road", "Unit 2", "Example City"]),
+                                ("1 Example Road", ["1 Example Road"]), ("", [""]), (None, [""])):
+                with self.subTest(layout="bundled" if layout is None else "Standard", text=text), tempfile.TemporaryDirectory() as folder:
+                    found = []
+                    for value in (text, lines):
+                        path = Path(folder) / "quotation.xlsx"
+                        brief = synthetic_brief()
+                        brief["client"]["address"] = value
+                        if layout is None:
+                            quote.write_quote_layout_xlsx(BUNDLED_LAYOUT, path, brief, synthetic_lines(2))
+                        else:
+                            quote.write_template_quote_xlsx(copy.deepcopy(layout), path, brief, synthetic_lines(2))
+                        found.append(workbook_summary(path)["cells"])
+                        found.append([row for row in quote.build_quote_rows(brief, synthetic_lines(2)) if any(row)])
+                    self.assertEqual(found[:2], found[2:])
+
     def test_blank_lines_typed_after_the_address_move_nothing_down(self):
         brief = self.brief(4)
         brief["rich_text"] = {"clientAddress": "".join(f"<div>{line}</div>" for line in address(4)) + "<div><br></div>" * 5}
