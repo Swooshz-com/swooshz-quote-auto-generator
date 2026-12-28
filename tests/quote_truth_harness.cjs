@@ -207,7 +207,13 @@ const cases = {
       ["2 2.4m panels", 2, "2.4m panels"], ["6 2x3m panels", 6, "2x3m panels"], ["3 boxes", 3, "boxes"], ["3 max loads", 3, "max loads"],
       ["3 half-days", 3, "half-days"], ["2 dozen chairs", 2, "dozen chairs"], ["3 one-way trips", 3, "one-way trips"], ["2 table and chair sets", 2, "table and chair sets"],
       ["1 lot supply and install", 1, "lot supply and install"], ["5 kg", 5, "kg"], ["5kg", 5, "kg"], ["2 tents", 2, "tents"], ["2 phone booths", 2, "phone booths"], ["2 grade-one panels", 2, "grade-one panels"],
-      ["1,200 cartons", 1200, "cartons"], ["1,200,000.5 sqm", 1200000.5, "sqm"], ["3 4x4 trucks", 3, "4x4 trucks"], ["3 days - rush", 3, "days - rush"]]) {
+      ["1,200 cartons", 1200, "cartons"], ["1,200,000.5 sqm", 1200000.5, "sqm"], ["3 4x4 trucks", 3, "4x4 trucks"], ["3 days - rush", 3, "days - rush"],
+      // One size whose own words hold a number, said without a hyphen, as a pack's count or as the one side it is for (PR 766 L10).
+      ["2 half days", 2, "half days"], ["3 one way trips", 3, "one way trips"], ["4 sets of four", 4, "sets of four"], ["2 three phase sockets", 2, "three phase sockets"],
+      ["6 m (one side)", 6, "m (one side)"], ["2 HALF DAYS", 2, "HALF DAYS"], ["3 One Way Trips", 3, "One Way Trips"], ["2 half height panels", 2, "half height panels"],
+      ["4 boxes of twenty-four", 4, "boxes of twenty-four"], ["2 twenty-four way boards", 2, "twenty-four way boards"], ["2 two tier shelves", 2, "two tier shelves"],
+      ["4 six seater tables", 4, "six seater tables"], ["2 two sided panels", 2, "two sided panels"], ["1 two storey booth", 1, "two storey booth"], ["2 half size sheets", 2, "half size sheets"], ["2 trips (one way)", 2, "trips (one way)"],
+      ["2 third-party crew", 2, "third-party crew"], ["3 half days of setup", 3, "half days of setup"], ["3 to-scale models", 3, "to-scale models"], ["4 sets of 4", 4, "sets of 4"]]) {
       assert.deepStrictEqual(read(text), { quantity, unit }, text);
     }
     for (const refused of ["3", "", "days", "6m x 6m", "6 m x 6 m", "6 m x 6m", "6mx6m", "6mx 6m", "6 x 6 m", "6 m by 6 m", "1.2.3", "1.2.3 m", "1,20 sqm", "1,2000 sqm",
@@ -220,10 +226,28 @@ const cases = {
       "6 nos @ 5", "6 and 3", "6 + 3", "6 to 8 m", "6 or 8 nos", "6*3", "6 * 3 nos", "6 nos \u00d7 3", "1,5 sqm", "6,5", "\uff16x\uff13", "6 nos 3", "6 nos3", "6 sqm3", "1 lot & 3 days", "3 pcs @ day rate", "3 nos + spares", "6 m * wide", "50% nos",
       // The same with the fraction, the second size or the thousands in words.
       "3 and a half days", "6 and a half sqm", "1 lot and three days", "6 by three m", "3 days and a half", "6 to eight nos", "1 lot or three days", "6 point five sqm",
-      "3 days and half", "2 and three quarter days", "2 crew for three days", "2 men three days", "5k flyers", "1.2k cartons", "1.5k sqm", "2 thousand nos"];
+      "3 days and half", "2 and three quarter days", "2 crew for three days", "2 men three days", "5k flyers", "1.2k cartons", "1.5k sqm", "2 thousand nos",
+      // Other fractions and multipliers in words, and a fraction joined to its unit (PR 766 L9); capitals and joined number words (L11).
+      "2 and three-quarters days", "3 and two-thirds days", "3 and a third days", "3 and a half-days", "1.5 million nos", "3 days and a half-day", "3 one-third days", "2 three-eighths sqm",
+      "1.5million nos", "1.5 mil nos", "3 days twice", "3 or half-days", "2 AND THREE-QUARTERS DAYS", "3 And Two-Thirds Days", "3 AND A THIRD DAYS", "3 And A Half-Days", "1.5 MILLION NOS",
+      "5K flyers", "3 Days And A Half", "2 and three-quarter days", "2 lots three-quarter days",
+      // A number word straight after the number that counts, measures or multiplies is a second number, however the measure is written.
+      "6 half sqm", "2 hundred chairs", "3 five sqm", "3 five square metres", "6 half square metres", "6 half running m", "2 three chairs", "2 three nos", "3 half", "3 one way", "2 half a day",
+      "3 five sq.m", "2 half boxes", "2 half boxes with lids", "2 three chairs for guests", "2 half dozen chairs", "3 two more days", "2 one third panels", "2 three man days", "3 two lot items", "2 one or more trips", "3one way trips",
+      "3 one way trips two days", "2 half days 20ft containers", "2 half days A1 sheets", "3 and-a-half days", "3 days and-a-half", "1 lot three-and-a-half days", "2 half days and a half", "4 sets of four of two", "4 of four", "2 lots of thousand", "2 sets of half",
+      // So is one before any word that is not known to make one thing with it: a measure cut short, people, a colour, a small word (PR 774 M1).
+      "6 half mtr length", "2 half mth rental", "2 half doz stools", "2 three men on site", "2 three white chairs", "3 half wk hire", "1 half yr lease", "6 half lm length",
+      "3 two pax on site", "5 six with spare", "2 three unheard-of things", "3 five part time crew", "3 half way trips", "6 half height", "2 three size sheets", "3 one way (return)", "6 HALF SQUARE METRES",
+      "3 days & a half-day",
+      // A note in brackets that says more than which one side it is.
+      "6 m (two sides)", "3 crew (one day)", "12 nos (one lot)", "6 m (one side) three", "6 m (one)", "12 nos (one free)"];
     assert.deepStrictEqual(wrong.filter((text) => read(text) !== null), []);
+    assert.deepStrictEqual([40, 41].map((length) => read(`3 ${"a".repeat(length)}`)?.quantity), [3, undefined], "a unit has up to 40 characters");
+    // Each multiplier and fraction in words is refused.
+    const words = ["hundred", "thousands", "million", "billion", "mil", "k", "twice", "thrice", "half", "halves", "quarters", "thirds", "fourths", "fifth", "sixth", "seventh", "eighths", "ninth", "tenths"];
+    assert.deepStrictEqual(words.map((word) => `3 ${word} boxes`).filter((text) => read(text) !== null), []);
     // A size in such words goes in where the line shows it.
-    assert.deepStrictEqual(plain(app.parseAskedQuantity("3 half days", { id: "line", quantity: "3", unit: "half days" })), { quantity: 3, unit: "half days" });
+    assert.deepStrictEqual(plain(app.parseAskedQuantity("3 half sqm", { id: "line", quantity: "3", unit: "half sqm" })), { quantity: 3, unit: "half sqm" });
     // Nor by the finding: each size it names is one answer, both together are none, and the item's own words are no size.
     state.analysisFindings.push({ asked_line_id: "both", text: 'The AI gave more than one size for "Frame: 2x3 and 6x3 and glass": 1 lot and 3 days and 2 pack 6. Click its quantity and type the right one with its unit.' });
     assert.deepStrictEqual(["1 lot and 3 days", "3 days and 2 pack 6", "1 lot and 3 days and 2 pack 6", "2x3", "6x3"].filter((text) => read(text, "lot", "both") !== null), []);
@@ -270,7 +294,7 @@ const cases = {
     start(analysed);
     type(undefined, { report: false });
     assert.deepStrictEqual(size(), [1, "lot", true], "leaving the box says nothing");
-    for (const refused of ["3", "6 1/2 sqm", "6x3", "1 lot and 3 days", "3 and a half days"]) assert.strictEqual(type(refused), "Enter one number with its unit, for example 6.5 sqm or 3 days.", refused);
+    for (const refused of ["3", "6 1/2 sqm", "6x3", "1 lot and 3 days", "3 and a half days", "2 and three-quarters days"]) assert.strictEqual(type(refused), "Enter one number with its unit, for example 6.5 sqm or 3 days.", refused);
     assert.deepStrictEqual(size(), [1, "lot", true], "two sizes are no answer");
     type();
     assert.deepStrictEqual(size(), [1, "lot", false], "Enter on the size shown is the answer");
@@ -279,7 +303,7 @@ const cases = {
     assert.deepStrictEqual(size(), [1200, "A1 sheets", false]);
     // Until Confirm the answer is corrected where it was given: its unit, its number alone, and back to the AI's own size.
     start(analysed);
-    for (const [text, quantity, unit] of [["3 dys", 3, "dys"], ["3 days", 3, "days"], ["4", 4, "days"], ["1 lot", 1, "lot"], ["2 crews", 2, "crews"]]) {
+    for (const [text, quantity, unit] of [["3 dys", 3, "dys"], ["3 days", 3, "days"], ["4", 4, "days"], ["1 lot", 1, "lot"], ["2 half days", 2, "half days"], ["2 crews", 2, "crews"]]) {
       assert.strictEqual(type(text), "", text);
       assert.strictEqual(shownInBox(), `${quantity} ${unit}`, "the box opens with the answer and its unit");
       assert.deepStrictEqual(size(), [quantity, unit, false], text);

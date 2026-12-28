@@ -29381,15 +29381,20 @@ def provider_quantity(value: Any) -> Decimal | None:
     return number
 
 
-def provider_words_size(text: Any) -> tuple[str, str] | None:
-    """The size an AI row's words start with, as (number as written, unit), or None."""
+def provider_words_size_match(text: Any) -> re.Match[str] | None:
+    """The size an AI row's words start with, its number as written."""
     # Use the existing prefix grammar, but inspect its original numeric token before
     # legacy parsing can strip punctuation or choose it over contradictory fields.
     pattern = LEADING_QUANTITY_PREFIX_RE.pattern.replace(
         r"(?P<quantity>\d[\d,]*(?:\.\d+)?)",
         r"(?P<quantity>[-+]?(?:\d[\d,.]*(?:[eE][-+]?\d+)?|NaN|Infinity)%?)",
     )
-    match = re.match(pattern, clean_text(text), flags=re.IGNORECASE)
+    return re.match(pattern, clean_text(text), flags=re.IGNORECASE)
+
+
+def provider_words_size(text: Any) -> tuple[str, str] | None:
+    """The size an AI row's words start with, as (number as written, unit), or None."""
+    match = provider_words_size_match(text)
     if not match:
         return None
     number = match.group("quantity")
@@ -31929,23 +31934,31 @@ def ask_staff_about_two_sizes(parsed: Any, payload: Any) -> list[tuple[dict[str,
                         for entry, text in ((line, words), *((row, row.get("description")) for row in rows))]
         except OpenAIAnalysisError:
             continue
-        sizes: list[tuple[Decimal | None, str, str]] = []  # quantity (0: written so that it cannot be read), unit, as staff read it
+        sizes: list[tuple[Decimal | None, str]] = []  # quantity (0: none, or written so that it cannot be read), unit
         for (quantity, unit), stated in measured:
             if quantity is not None or unit:
-                sizes.append((quantity, unit, f"{'' if quantity is None else format_quantity_number(float(quantity))} {unit}".strip()))
+                sizes.append((quantity, unit))
             if stated:
-                sizes.append((Decimal(stated[0]) if re.fullmatch(r"\d+(?:\.\d+)?", stated[0]) else Decimal(0), stated[1], " ".join(stated)))
-        units = [unit for _quantity, unit, _label in sizes if unit]
-        if (len({quantity for quantity, _unit, _label in sizes if quantity is not None}) < 2
+                sizes.append((Decimal(stated[0]) if re.fullmatch(r"\d+(?:\.\d+)?", stated[0]) else Decimal(0), stated[1]))
+        units = [unit for _quantity, unit in sizes if unit]
+        if (len({quantity for quantity, _unit in sizes if quantity is not None}) < 2
                 and all(pricing_units_share_quantity_basis(units[0], unit) for unit in units)):
             continue
         kept = next((size for size in sizes if size[0] and size[0] <= PREDICTED_QUANTITY_MAX), None)
         if kept is None:
             continue
-        labels = list(dict.fromkeys(label for _quantity, _unit, label in sizes))
-        mark_size_as_asked((line, *rows), float(kept[0]), kept[1] or next(iter(units), ""))
+        shared_unit = next(iter(units), "")
+        mark_size_as_asked((line, *rows), float(kept[0]), kept[1] or shared_unit)
         in_words = " If its words name another size, correct them with Re." if measured[0][1] else ""
-        asked.append((line, f"more than one size for \"{words[:80]}\": {' and '.join(labels)}.{in_words}"))
+        if shared_unit and all(quantity for quantity, _unit in sizes):
+            labels = dict.fromkeys(f"{format_quantity_number(float(quantity))} {unit or shared_unit}" for quantity, unit in sizes)
+            asked.append((line, f"more than one size for \"{words[:80]}\": {' and '.join(labels)}.{in_words}"))
+        else:
+            # A finding shows only sizes staff can type, so neither "5,5 nos", also where the item's words start with it, nor
+            # a number or a unit alone. No number stands after the name: app.js `askedSizeIsShown` takes one there as an answer.
+            stated = provider_words_size_match(words)
+            name = (words[stated.end():].lstrip(" .,:;-") if stated else "") or words
+            asked.append((line, f"no clear size for \"{name[:80]}\": check the files.{in_words}"))
     return asked
 
 
