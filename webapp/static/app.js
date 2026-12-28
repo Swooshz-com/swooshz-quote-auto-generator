@@ -16152,11 +16152,10 @@ function askedUnitIsOneSize(unit, apart) {
   const number = new RegExp(`\\p{N}|(?<![\\p{L}-])(?:${inWords})(?:-(?:and-)?(?:an?-)?(?:${inWords}))*(?![\\p{L}-])`, "iu");
   // "3 and" goes on with the number, and so does "3 days and a half-day".
   if (new RegExp(`^and(?!\\p{L})|^(?:plus|or|to|by)(?![\\p{L}-])|\\s(?:and|plus|or|to|by|&)[\\s-]+(?:an?[\\s-]+)?(?:${inWords})(?!\\p{L})`, "iu").test(unit)) return false;
-  // "one way trips" is read as "one-way trips": the word after the number word is one thing, and more words follow. Not where
-  // the number word measures or goes on with the number: "five square metres", "half a day", "two more days".
-  const measure = /(?<!\p{L})(?:[cdkm]?m|(?:milli|centi|kilo)?met(?:re|er)s?|inch(?:es)?|in|ft|foot|feet|yards?|yds?|miles?|sq[a-z]*|cu|cubic|cb[mf]|run|running|linear|lineal|k?g|kilos?|(?:kilo)?grams?|tons?|tonnes?|lbs?|pounds?|m?l|lit(?:re|er)s?|gallons?|percent|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|nights?|weeks?|months?|years?|k?w|watts?|volts?|amps?|nos?|pcs?|lots?|sets?|pairs?|dozens?)(?!\p{L})/iu;
-  const joined = unit.replace(new RegExp(`^(half)\\s+(?=days?(?!\\S))|^((?:${counts}|half)(?:-(?:${counts}))*)\\s+(?!(?:an?|the|of|and|or|to|by|x|times|per|more|extra|other|further|additional)\\s)(?=[a-z]*[a-rt-z]\\s+\\S)`, "i"),
-    (lead, half, count) => (measure.test(unit.slice(lead.length).replace(half ? /^\S+/ : "", "")) ? lead : `${half || count}-`));
+  // "one way trips" is read as "one-way trips", and "half days" as "half-days": only before a word that makes one thing with the
+  // number. Before any other word the number word is a second number: "half mtr length", "three men on site". Words that are
+  // also counted themselves are left out: "three man days", "five part time crew".
+  const joined = unit.replace(new RegExp(`^(half(?=\\s+(?:days?(?!\\S)|(?:size|height)\\s+\\p{L}))|(?:${counts})(?:-(?:${counts}))*(?=\\s+(?:way|phase|tier|seater|sided|storey)\\s+\\p{L}))\\s+`, "iu"), "$1-");
   const words = (apart ? joined : unit).replace(new RegExp(`(?<=\\S)\\s+of\\s+(?:\\d+|(?:${counts})(?:-(?:${counts}))*)$`, "i"), "")
     .replace(/(?<=\S)\s+\(one (?:side|end|way)\)$/i, "").split(/\s+/);
   const between = /[+*\u00d7=@%]|^x$/i;
