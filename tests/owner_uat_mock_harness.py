@@ -88,6 +88,8 @@ def serve(storage: str) -> int:
         raw = scenario['raw']
         # The provider path turns the AI's quantity_estimated flags into Est. marks before admission.
         if scenario.get('mark_estimates'): webapp.mark_ai_estimated_quantities(raw)
+        # The sizing step of a real draft, which asks staff about a line whose size the reply leaves open.
+        if scenario.get('complete_quantities'): raw = webapp.complete_predicted_quantities(raw, payload, auth_session)
         mock_invocations += 1
         (Path(sys.argv[2]).parent/'mock-provider-count.json').write_text(json.dumps({'mock_invocations':mock_invocations,'ai':'switched off'})+'\n')
         return webapp.normalize_ai_draft(raw,payload,require_confidence=True,auth_session=auth_session)

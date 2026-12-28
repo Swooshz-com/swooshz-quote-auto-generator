@@ -113,6 +113,8 @@ class DuplicateRowsDraftTest(unittest.TestCase):
             "one row with quantity 2": [line("pair", 7, "counters", quantity=2)],
             "same text, different quantity": [line("big", 7, "counter", quantity=3), line("small", 7, "counter", quantity=1)],
             "same text, different row": [line("first", 7, "counter"), line("second", 8, "counter")],
+            "a colour each in Chinese": [line("white", 7, "\u767d\u8272 counter"), line("black", 7, "\u9ed1\u8272 counter")],
+            "a colour each in Thai, one mark apart": [line("one", 7, "\u0e01\u0e34"), line("other", 7, "\u0e01\u0e35")],
         }
         for case, lines in cases.items():
             with self.subTest(case=case):
@@ -130,6 +132,11 @@ class DuplicateRowsDraftTest(unittest.TestCase):
         self.assertEqual([finding["line_ids"] for finding in self.duplicate_findings(result)], [["custom-a", "custom-b"]])
         self.assertEqual({self.basis(result)[line_id]["confidence"] for line_id in ("custom-a", "custom-b")},
                          {duplicate_rows.DUPLICATE_CONFIDENCE_CAP})
+
+    def test_rows_in_another_script_listed_twice_are_flagged(self):
+        lines = [line("custom-a", 7, "\u767d\u8272 \u524d\u53f0", keyword=False), line("custom-b", 7, "\u524d\u53f0, \u767d\u8272", keyword=False)]
+        result = self.draft(lines)
+        self.assertEqual([finding["line_ids"] for finding in self.duplicate_findings(result)], [["custom-a", "custom-b"]])
 
     def test_batched_and_reanalyse_drafts_flag_alike_without_repeating_the_finding(self):
         lines = [line("view-a", 7, "reception counter"), line("view-b", 7, "reception counter")]

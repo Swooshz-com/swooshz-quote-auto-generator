@@ -5076,6 +5076,16 @@ function applyDefaultQuoteCompanyFields() {
   restoreRichTextDetails(DEFAULT_QUOTE_COMPANY_RICH_TEXT, { partial: true });
 }
 
+// A profile takes the place of every Quote Company field. Emptied first, a field the profile lacks is empty, or has the
+// app's own label, and never keeps the words of the company before it. Customer's fields, currency and tax are left alone.
+function emptyQuoteCompanyFields() {
+  ["headerDetails", "paymentTerms", "standardNotes", "quoteCompanyName", "companySignatory", "companyTitle"]
+    .forEach((field) => setInputValue(elements[field], ""));
+  applyDefaultQuoteCompanyFields();
+  state.headerLogo = null;
+  if (elements.headerLogoInput) elements.headerLogoInput.value = "";
+}
+
 // The browser copy of a quote belongs to one tab (#209 row 4). The tab keeps an opaque id in its own sessionStorage,
 // which survives a refresh and a new sign-in in that tab; every localStorage record and stored file carries the id,
 // so a refresh brings back only this tab's quote. A new tab has no id and opens the Dashboard. A browser's "Duplicate
@@ -8560,6 +8570,7 @@ async function confirmProfileOverwriteSave(event) {
 function applySavedCompanyProfileProfile(profile = {}) {
   const defaults = profile.defaults && typeof profile.defaults === "object" ? profile.defaults : {};
   if (Object.keys(defaults).length) {
+    emptyQuoteCompanyFields();
     applyQuoteDetails(defaults, { includeLogo: true, clearLogo: true, partial: true });
   }
   // A replaced layout also invalidates exports when its company defaults are unchanged.
@@ -8646,6 +8657,7 @@ function takeNewestCompanyProfile(newest) {
   const before = quoteCompanyPresentationSignature();
   const mine = collectQuoteCompanyProfileDetails();
   const myLogo = state.headerLogo;
+  emptyQuoteCompanyFields();
   applyQuoteDetails(newest.defaults, { includeLogo: true, clearLogo: true, partial: true });
   holdOpenedCompanyProfile(newest);
   const saved = state.openedCompanyProfile.fields;
@@ -8899,22 +8911,11 @@ function loadSelectedPreset(options = {}) {
     if (options.silent !== true && !quoteCommercialReviewRequired()) {
       state.quoteCommercialLifecycle = "EXISTING";
       state.quoteCommercialRecoveryError = "";
-      state.quoteCommercialPreservedQuoteText = {};
     }
+    // Start-up and New Quote load it silently, into fields that are empty already.
+    if (options.silent !== true || emptyDefaultProfilePreset) emptyQuoteCompanyFields();
     const clearsLogo = Boolean(details.company && typeof details.company === "object");
     applyQuoteDetails(details, { includeLogo: true, clearLogo: clearsLogo, partial: true });
-    if (emptyDefaultProfilePreset) {
-      setInputValue(elements.headerDetails, "");
-      setInputValue(elements.paymentTerms, "");
-      setInputValue(elements.standardNotes, "");
-      setInputValue(elements.quoteCompanyName, "");
-      setInputValue(elements.companySignatory, "");
-      setInputValue(elements.companyTitle, "");
-      state.headerLogo = null;
-      if (elements.headerLogoInput) elements.headerLogoInput.value = "";
-      applyDefaultQuoteCompanyFields();
-      renderHeaderLogoPreview();
-    }
     holdOpenedCompanyProfile(preset.source === "company" ? preset : null);
   }
   const shouldInvalidateGeneratedExports = options.resetGeneratedState !== false
@@ -9388,11 +9389,17 @@ async function exportCurrentPreset(event) {
   renderPresetStatus(`Exported "${payload.profile.label}".`);
 }
 
+// Whether a profile holds anything Quote Company can show: a file of blank parts only would empty the step.
+function companyProfileHasContent(details = {}) {
+  const filled = (value) => [value].flat().some((part) => typeof part === "string" && part.trim());
+  // Any character outside a tag that is not a space.
+  const shows = (html) => typeof html === "string" && /(?:^|>)(?:\s|&nbsp;)*(?!&nbsp;)[^<\s]/.test(html);
+  return filled(details.company?.logo_data_url)
+    || COMPANY_PROFILE_FIELDS.some(([id, part, key]) => filled(details[part]?.[key]) || shows(details.rich_text?.[id]));
+}
+
 function normalizeImportedCompanyProfile(data = {}, fallbackLabel = "Imported Company Profile") {
   const profile = data.profile && typeof data.profile === "object" ? data.profile : data;
-  const directDetails = ["company", "quote_text", "signature", "rich_text"].some((key) => (
-    profile[key] && typeof profile[key] === "object"
-  ));
   const defaults = profile.defaults && typeof profile.defaults === "object"
     ? profile.defaults
     : profile.details && typeof profile.details === "object"
@@ -9401,10 +9408,8 @@ function normalizeImportedCompanyProfile(data = {}, fallbackLabel = "Imported Co
         ? data.defaults
         : data.details && typeof data.details === "object"
           ? data.details
-          : directDetails
-            ? profile
-            : {};
-  if (!Object.keys(defaults).length) {
+          : profile;
+  if (!companyProfileHasContent(defaults)) {
     throw new Error("The selected file does not contain importable company profile defaults.");
   }
   const label = safeProfileLabel(profile.label || profile.name || data.label || fallbackLabel, fallbackLabel);
@@ -10510,7 +10515,7 @@ function normalizedQuantityEstimate(value) {
   const quantity = Number(value.quantity);
   const unit = String(value.unit ?? "").trim();
   if (!(Number.isFinite(quantity) && quantity > 0 && quantity <= 100000) || !unit) return null;
-  return { quantity, unit: unit.slice(0, 40) };
+  return { quantity, unit: unit.slice(0, 40), ...(value.asked === true ? { asked: true } : {}) };
 }
 
 function basisQuantityIsEstimate(line = {}) {
@@ -10519,6 +10524,13 @@ function basisQuantityIsEstimate(line = {}) {
   return Boolean(estimate) && basisQuantityText(line.quantity) !== "" && Number.isFinite(quantity)
     && Math.abs(quantity - estimate.quantity) < 0.0005
     && normalizeUnit(line.unit || "") === normalizeUnit(estimate.unit);
+}
+
+// A line the AI gave two sizes for, or a number without a unit (server.py `ask_staff_about_two_sizes`): it shows one as Est.,
+// and staff type the right one before Confirm. The server refuses the Confirm too (`basis_line_size_is_asked`).
+function basisQuantityIsAsked(line = {}) {
+  return line.quantity_estimate?.asked === true && normalizeBasisTag(line.tag) !== "Exclude"
+    && !basisLineIsInformationalDimension(line) && basisQuantityIsEstimate(line);
 }
 
 function normalizeBasisLines(line = "") {
@@ -13355,7 +13367,7 @@ const QUESTIONS_FIRST_REASON = "On the Quote Basis step, answer all clarificatio
 // Output (outputIsOlder) no row is final before Confirm, whether its reference changed or not.
 function pricesWaitForConfirm() {
   if (state.quoteViewOnly || quoteCommercialReviewRequired()) return false;
-  if (outputIsOlder()) return true;
+  if (outputIsOlder() || outputWaitsForConfirm()) return true;
   const confirmed = new Map((state.originalOutputRows || []).map((row) => [row.source_basis_line_id, row]));
   const chosenAgain = state.quoteCommercialSnapshot?.origin === "explicit_reselection";
   // A typed price that no longer counts is staff's to give again: Confirm brings in none for its row (#209).
@@ -13373,7 +13385,7 @@ function downloadButtonBlockReason(validation, fileReady) {
     if (!pricesWaitForConfirm()) return "Price every row first.";
     // An analysis that only asked left no lines for Confirm to take, also once its questions are answered.
     if ((state.blockingClarificationQuestions || []).length) return QUESTIONS_FIRST_REASON;
-    return outputIsOlder() ? OLDER_OUTPUT_REASON : PRICE_CHANGED_REASON;
+    return outputIsOlder() || outputWaitsForConfirm() ? OLDER_OUTPUT_REASON : PRICE_CHANGED_REASON;
   }
   if (quoteCommercialReviewRequired()) return COMMERCIAL_DETAILS_REASON;
   if (state.isGenerating || state.isPreparingOutput) return "Preparing the quote...";
@@ -14301,13 +14313,13 @@ function sortOutputRows(rows = state.outputRows, mode = "pricing_reference") {
       const aBasisOrder = orderNumber(a.row.basis_order);
       const bBasisOrder = orderNumber(b.row.basis_order);
       if (aBasisOrder !== null || bBasisOrder !== null) {
-        return compareOrderValues([
-          aBasisOrder ?? 999999,
-          ...pricingReferenceOrder(a.row, a.index, appendedOrders),
-        ], [
-          bBasisOrder ?? 999999,
-          ...pricingReferenceOrder(b.row, b.index, appendedOrders),
-        ])
+        // Within a section by the pricing reference, as the files are (server.py `line_item_pricing_reference_order`), so a line
+        // whose item was picked on Quote Basis stands where the quote prints it; then as Quote Basis has them.
+        const basisOrder = (order, row, index) => [
+          order === null ? 999999 : Math.floor(order / 100000), // the section, see basisOrderValue
+          ...pricingReferenceOrder(row, order ?? 999999, appendedOrders), index,
+        ];
+        return compareOrderValues(basisOrder(aBasisOrder, a.row, a.index), basisOrder(bBasisOrder, b.row, b.index))
           || sectionCompare
           || descriptionCompare
           || a.index - b.index;
@@ -14623,6 +14635,11 @@ function retainExcludedBasisPricingRows(rows, { confirmed = false } = {}) {
 // opened again does: they are no longer the quote's lines, which state.lineItems holds (#209).
 function outputIsOlder(draft = state) {
   return !draft.basisConfirmed && Boolean(draft.outputRows?.length) && !draft.originalOutputRows?.length;
+}
+
+// A Quote Basis change that rebuilds the lines (a typed quantity, Re, Add line) takes the rows out of Output until Confirm.
+function outputWaitsForConfirm(draft = state) {
+  return !draft.basisConfirmed && !draft.outputRows?.length && Boolean(draft.heldOutput);
 }
 
 function outputRowsAreTheLines() {
@@ -14953,14 +14970,17 @@ function outputPricingSourceLabel() {
 
 function outputHeaderStatus(rows = state.outputRows) {
   const safeRows = Array.isArray(rows) ? rows : [];
-  if (!safeRows.length) return { label: "Draft", className: "is-empty" };
-  // Rows built before the latest Quote Basis edits are not ready until Quote Basis is confirmed again.
+  if (!safeRows.length && !outputWaitsForConfirm()) return { label: "Draft", className: "is-empty" };
+  // Rows built before the latest Quote Basis edits, or taken out by them, are not ready until Quote Basis is confirmed again.
   if (!state.basisConfirmed) return { label: "Confirm Quote Basis", className: "is-warn" };
   const stats = matchSummaryStats(safeRows);
   return stats.totalPending
     ? { label: "Needs pricing", className: "is-warn" }
     : { label: "Ready", className: "is-ok" };
 }
+
+// The empty Output's own words (index.html), and those of one a Quote Basis change emptied.
+const NO_OUTPUT_ROWS_TEXT = ["No output rows yet", "Confirm the quotation basis to review pricing rows before Excel download."];
 
 function updateOutputHeader(rows = state.outputRows) {
   const headings = elements.pricingMatchesBody?.closest?.("table")?.querySelectorAll("thead th");
@@ -14977,6 +14997,11 @@ function updateOutputHeader(rows = state.outputRows) {
   if (elements.outputStatusPill) {
     elements.outputStatusPill.textContent = status.label;
     elements.outputStatusPill.className = `output-status-pill ${status.className}`;
+  }
+  const [title, text] = outputWaitsForConfirm() ? [status.label, OLDER_OUTPUT_REASON] : NO_OUTPUT_ROWS_TEXT;
+  for (const [part, words] of [["strong", title], ["p", text]]) {
+    const element = elements.pricingEmptyState?.querySelector(part);
+    if (element) element.textContent = words;
   }
   if (elements.outputSourceLabel) {
     elements.outputSourceLabel.textContent = outputPricingSourceLabel();
@@ -15507,30 +15532,41 @@ function hasOpenClarificationQuestion() {
   return (state.blockingClarificationQuestions || []).some((question) => question.status !== "answered" && !String(question.answer || "").trim());
 }
 
+function askedQuantityReason(sections = state.quoteBasisSections) {
+  const line = basisSections(sections).flatMap((section) => section.lines || []).find(basisQuantityIsAsked);
+  return line ? `The size of "${line.text}" is not clear from the files. Click its quantity and type the right one with its unit.` : "";
+}
+
 function basisConfirmBlockReason(sections = state.quoteBasisSections) {
   if (quoteCommercialReviewRequired()) return quoteCommercialReviewText();
   if (quoteOutputProgressForNavigation()) {
     // Confirm rebuilds Output without the undecided lines, so one is refused here too (#569). An older quote saved
     // with no Quote Basis lines at all has none to decide.
     const hasLines = normalizeQuoteBasisSections(sections.length ? sections : state.quoteBasis).length > 0;
-    return hasLines && unresolvedConfirmLines(sections).length ? UNRESOLVED_BASIS_LINES_MESSAGE : "";
+    if (!hasLines) return "";
+    return unresolvedConfirmLines(sections).length ? UNRESOLVED_BASIS_LINES_MESSAGE : askedQuantityReason(sections);
   }
   if (hasOpenClarificationQuestion()) {
     return "Answer all clarification questions before confirming quotation basis.";
   }
   if (quoteBasisIsEmpty(sections)) return "There is no quotation basis to confirm yet. Press Re-Analyse to run the analysis.";
   if (unresolvedConfirmLines(sections).length) return UNRESOLVED_BASIS_LINES_MESSAGE;
+  const askedQuantity = askedQuantityReason(sections);
+  if (askedQuantity) return askedQuantity;
   // Confirm fills a blank line with its shown rule size; only a line it cannot fill (more than one output row) blocks.
   return basisSections(sections).some((section) => (section.lines || []).some((line) => basisLineNeedsQuantity(line) && !basisLineQuantityFillable(line)))
     ? "Enter a quantity for every line before confirming quotation basis."
     : "";
 }
 
-// The first line still to decide as staff read the card, top to bottom.
+// The first line still to decide as staff read the card, top to bottom; with none, the first whose quantity is asked.
 function firstUnresolvedBasisLineRef(sections = state.quoteBasisSections) {
+  const holdsConfirm = unresolvedConfirmLines(sections).length
+    ? (line) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line)
+    : basisQuantityIsAsked;
   for (const { sections: shownSections } of basisGroupsAsShown(basisSections(sections))) {
     for (const section of shownSections) {
-      const entry = section.reviewLineEntries.find(({ line }) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line));
+      const entry = section.reviewLineEntries.find(({ line }) => holdsConfirm(line));
       if (entry) return { sectionId: String(section.id || "").trim(), lineIndex: entry.index };
     }
   }
@@ -15609,12 +15645,12 @@ function hasPricingReferenceDescription(line = {}) {
 
 function basisLinePillLabel(line = {}, pricingRow = basisPricingRow(line)) {
   const tag = normalizeBasisTag(line.tag);
+  if (isPendingAiProposalLine(line)) return "AI Confirm";
+  // An undecided line asks for its decision, also one that kept a typed price or Included: the tick says which it has.
+  if (tag === "Confirm") return basisTagLabel(tag);
   const variant = pricingRow?.pricing_authority?.variant;
   if (tag !== "Exclude" && variant === "manual" && !typedPriceInOtherCurrency(pricingRow)) return "Manual price";
-  // An undecided standard row asks for a decision (owner, 25 Nov 2026); a tick makes it Included.
-  if (tag !== "Exclude" && variant === "included"
-    && (tag !== "Confirm" || !STANDARD_SERVICE_ROWS.some((row) => row.id === line.id))) return "Included";
-  if (isPendingAiProposalLine(line)) return "AI Confirm";
+  if (tag !== "Exclude" && variant === "included") return "Included";
   return basisTagLabel(tag);
 }
 
@@ -16080,13 +16116,14 @@ function basisQuantityEditButtonHtml(section, line, index, label) {
 
 function basisQuantityEditorHtml(section, line, index) {
   const item = basisCatalogueQuantityItem(line);
-  const unit = item ? item.unit : basisQuantityUnitText(line);
-  // With no unit yet the box takes "6 sqm", so the phone keyboard must allow letters.
+  const asked = !item && basisSizeWasAsked(line);
+  const unit = item ? item.unit : asked ? "" : basisQuantityUnitText(line);
+  // With no unit yet, or one of two to choose, the box takes "6 sqm", so the phone keyboard must allow letters.
   const label = unit ? `Quantity in ${unit}` : "Quantity and unit, for example 6 sqm";
   const target = item ? `data-basis-quantity-item="${escapeHtml(item.id)}"` : `data-basis-quantity-free="1"`;
   const predicted = basisPredictedQuantity(line);
-  const value = basisQuantityText(line.quantity) || (predicted ? (unit ? String(predicted.quantity) : predicted.quantity + " " + predicted.unit) : "");
-  return `<input class="basis-quantity-input" type="text" inputmode="${unit ? "decimal" : "text"}" value="${escapeHtml(value)}" placeholder="${unit ? "Qty" : "6 sqm"}" data-basis-section="${escapeHtml(section.id)}" data-basis-line-index="${index}" ${target} required aria-label="${escapeHtml(label)}" title="Enter to save, Esc to cancel">${unit ? ` ${escapeHtml(unit)}` : ""}`;
+  const value = asked ? askedQuantityText(line) : basisQuantityText(line.quantity) || (predicted ? (unit ? String(predicted.quantity) : predicted.quantity + " " + predicted.unit) : "");
+  return `<input class="basis-quantity-input${asked ? " basis-quantity-input-asked" : ""}" type="text" inputmode="${unit ? "decimal" : "text"}" value="${escapeHtml(value)}" placeholder="${unit ? "Qty" : "6 sqm"}" data-basis-section="${escapeHtml(section.id)}" data-basis-line-index="${index}" ${target} required aria-label="${escapeHtml(label)}" title="Enter to save, Esc to cancel">${unit ? ` ${escapeHtml(unit)}` : ""}`;
 }
 
 const BASIS_FREE_QUANTITY_UNITS = new Set(["sqm", "m", "m run", "m length", "nos", "lot", "sets"]);
@@ -16105,11 +16142,67 @@ function parseBasisFreeQuantity(value, lineUnit = "") {
   return { quantity, unit };
 }
 
+// The size an asked line shows, as its box holds it.
+function askedQuantityText(line = {}) {
+  return `${Number(String(line.quantity).replaceAll(",", ""))} ${basisQuantityUnitText(line)}`;
+}
+
+// Whether a line shows this size, or it is one of those the finding that asks for it names, after the item's quoted words.
+function askedSizeIsShown(typed, line) {
+  const plain = (text) => String(text || "").replace(/(\d),(?=\d{3})/g, "$1").replace(/\s+/g, " ").toLowerCase();
+  if (plain(typed) === plain(askedQuantityText(line))) return true;
+  if (/ and \d/.test(plain(typed))) return false;  // Two of its sizes.
+  const finding = (state.analysisFindings || []).find((entry) => entry?.asked_line_id && entry.asked_line_id === line.id);
+  const named = ` and ${plain(finding?.text).split('": ').at(-1)}`;
+  return [" and ", ". "].some((after) => named.includes(` and ${plain(typed)}${after}`));
+}
+
+// Whether the AI left this line's size open: until Confirm its answer, unit and all, can be corrected in the same box.
+function basisSizeWasAsked(line = {}) {
+  return basisQuantityIsAsked(line) || analysedBasisLines(state.originalAnalysisSnapshot).get(line.id)?.quantity_estimate?.asked === true;
+}
+
+// An answer holds one number, in digits, at its front: no other number in digits or words, and no fraction in words, unless it
+// is part of the unit, since the quote prints the whole answer and charges its first number.
+// Part of the unit is a square or cubic length ("ft2"), a first word that is a code or the size of what the next words count
+// ("A1 sheets", "20ft containers", "4x4 trucks"), a pack's count at the end ("sets of 4") and a number word joined to another
+// word ("half-days"). A sign to reckon with and an x of its own stand between two numbers.
+function askedUnitIsOneSize(unit, apart) {
+  const words = unit.replace(/(?<=\S)\s+of\s+\d+$/i, "").split(/\s+/);
+  // The words that are numbers here: those Re reads (REVISE_NUMBER_WORDS in webapp/server.py; tests/test_quote_truth.py holds
+  // the two lists together), the fractions and the "k" of "5k".
+  const inWords = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    + "eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand half quarter k").replaceAll(" ", "|");
+  const number = new RegExp(`\\p{N}|(?<![\\p{L}-])(?:${inWords})(?:-(?:${inWords}))*(?![\\p{L}-])`, "iu");
+  const between = /[+*\u00d7=@%]|^x$/i;
+  const area = /^(?:[cdkm]?m|ft)[23\u00b2\u00b3]$/i;
+  const code = /^[a-wyz]\d+$/i;
+  const size = /^(?![\d.]+$)\d+(?:\.\d+)?[a-wyz]*(?:[x\u00d7]\d+(?:\.\d+)?[a-wyz]*)*$/i;
+  const first = (text) => area.test(text) || (apart && words.length > 1 && (code.test(text) || size.test(text)));
+  return unit.length <= 40 && /^[\p{L}\d]/u.test(unit)
+    && words.every((text, index) => (index === 0 && first(text)) || !(number.test(text) || between.test(text)));
+}
+
+// The answer to an asked line: always a number with its unit. A size the page itself shows is always taken; for the rest,
+// when in doubt it is refused, since a wrong size reaches the customer.
+function parseAskedQuantity(value, line = {}) {
+  const typed = String(value ?? "").trim();
+  const match = typed.match(/^((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?![\d.,])(\s*)(\S.*)$/u);
+  const quantity = match ? Number(match[1].replaceAll(",", "")) : 0;
+  if (!(Number.isFinite(quantity) && quantity > 0)) return null;
+  const [, , space, words] = match;
+  if (!askedUnitIsOneSize(words, Boolean(space)) && !askedSizeIsShown(typed, line)) return null;
+  const unit = normalizeUnit(words);
+  // "m" is how the page shows a line in "m length".
+  return { quantity, unit: unit === basisQuantityUnitText(line) ? normalizeUnit(line.unit || "") : unit };
+}
+
 function basisFreeQuantityRefusal(line = {}) {
   const ids = new Set([line.id, line.source_line_item_id].filter(Boolean));
   if (state.lineItems.filter((row) => ids.has(row?.source_basis_line_id)).length > 1) {
     return "This line has more than one output row. Use Re to change its quantity.";
   }
+  if (basisSizeWasAsked(line)) return "Enter one number with its unit, for example 6.5 sqm or 3 days.";
   const unit = basisQuantityUnitText(line);
   return unit ? `Enter a quantity above 0 in ${unit}.` : "Enter a quantity above 0 with its unit: sqm, m, nos, lot or sets.";
 }
@@ -16121,7 +16214,9 @@ function applyBasisFreeQuantity(sectionId, lineIndex, value) {
   const lineNumber = Number(lineIndex);
   const currentLine = Number.isInteger(lineNumber) ? section?.lines?.[lineNumber] : null;
   if (!currentLine || !basisLineQuantityEditable(currentLine) || basisCatalogueQuantityItem(currentLine)) return false;
-  const parsed = parseBasisFreeQuantity(value, currentLine.unit);
+  // A line still asked takes no number alone; an answered one keeps its unit then, as every other line does.
+  const parsed = (basisSizeWasAsked(currentLine) && parseAskedQuantity(value, currentLine))
+    || (basisQuantityIsAsked(currentLine) ? null : parseBasisFreeQuantity(value, currentLine.unit));
   if (!parsed) return false;
   const ids = new Set([currentLine.id, currentLine.source_line_item_id].filter(Boolean));
   const linked = state.lineItems.filter((row) => ids.has(row?.source_basis_line_id));
@@ -16255,7 +16350,11 @@ function commitBasisQuantityEditor(input, { report = true } = {}) {
   if (input.dataset.basisQuantityDone) return;
   const target = basisQuantityEditTarget(input);
   const text = String(input.value ?? "").trim();
-  if (!target || text === basisQuantityText(target.line.quantity)) {
+  // Enter on the size an asked line shows says it is the right one; leaving the box (no report) says nothing.
+  const unchanged = target && (basisQuantityIsAsked(target.line)
+    ? !report && text === input.defaultValue
+    : text === (basisSizeWasAsked(target.line) ? input.defaultValue : basisQuantityText(target.line.quantity)));
+  if (!target || unchanged) {
     closeBasisQuantityEditor(input);
     return;
   }
@@ -19252,7 +19351,8 @@ function duplicateLineGroups(lineIds) {
   const groups = new Map();
   state.quoteBasisSections.flatMap((section) => section.lines || []).forEach((line) => {
     if (!lineIds.includes(line.id) || normalizeBasisTag(line.tag) === "Exclude") return;
-    const words = new Set(String(line.text || "").toLowerCase().match(/[a-z0-9]+(?:\.[0-9]+)?/g));
+    // The words in any script, as the server reads them (webapp/duplicate_rows.py `line_words`).
+    const words = new Set(String(line.text || "").toLowerCase().match(/[\p{L}\p{M}\p{N}]+(?:\.[0-9]+)?/gu));
     const key = JSON.stringify([line.pricing_keyword || "", [...words].sort(), numberOrNull(line.quantity), normalizeUnit(line.unit)]);
     groups.set(key, [...(groups.get(key) || []), line]);
   });
@@ -19272,8 +19372,12 @@ function duplicateLinesNote(lines) {
 // The findings as they read now. A duplicate note is kept as the ids of its lines only and worded here, so it follows
 // every change to them (X and back, quantity, Re, a chosen match, Known details size, Reset) and goes when they differ.
 function currentAnalysisFindings() {
+  const asks = (id) => (state.quoteBasisSections || []).some((section) => (section.lines || [])
+    .some((line) => [line.id, line.source_line_item_id].includes(id) && basisQuantityIsAsked(line)));
   return (Array.isArray(state.analysisFindings) ? state.analysisFindings : []).flatMap((finding) => (
-    Array.isArray(finding?.line_ids)
+    // A note that asks for a line's size goes once staff typed it, or left the line out.
+    finding?.asked_line_id ? (asks(finding.asked_line_id) ? [finding] : [])
+    : Array.isArray(finding?.line_ids)
       ? duplicateLineGroups(finding.line_ids).map((lines) => ({ ...finding, text: duplicateLinesNote(lines) }))
       : [finding]));
 }
@@ -22496,6 +22600,10 @@ const DUPLICATE_HAS_NO_FILES_MESSAGE = "Quote copied. The copy has the same Outp
 // A copy that could not be priced for itself (or whose commercial details need a check) has Download Excel and View PDF
 // off until Output's asks are done: the notice says so instead of sending staff to a button they cannot press.
 const DUPLICATE_NOT_READY_MESSAGE = "Quote copied, but the copy is not ready for Excel or PDF yet: open it, do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
+// The source's company profile is not in this person's list (another person's own, or deleted): the copy keeps the quote's
+// company details, but Download Excel is refused (PROFILE_UNAVAILABLE) until this person chooses a profile.
+const DUPLICATE_NEEDS_PROFILE_MESSAGE = "Quote copied, but its company profile is not in your list: open the copy, choose one on the Quote Company step (no need to press Load), then press Download Excel or View PDF.";
+const DUPLICATE_NOT_READY_NEEDS_PROFILE_MESSAGE = "Quote copied, but the copy is not ready for Excel or PDF yet, and its company profile is not in your list: open it, choose one on the Quote Company step (no need to press Load), do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
 
 // The server's answer did not hold every row of the copy: nothing is saved, and staff read what is wrong (#445).
 function copiedRowsMissingMessage(rows, inputRows) {
@@ -22723,7 +22831,10 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     renderQuoteDashboard();
     scrollDashboardSessionIntoView(state.dashboardActiveSessionId);
     // The source's Excel and PDF stay with the source (owner answer B3); the copy stops right before Generate (#445).
-    const notices = copyHasOutput ? [copyReadyForFiles ? DUPLICATE_HAS_NO_FILES_MESSAGE : DUPLICATE_NOT_READY_MESSAGE] : [];
+    const [readyMessage, notReadyMessage] = generationProfileIdForPayload()
+      ? [DUPLICATE_HAS_NO_FILES_MESSAGE, DUPLICATE_NOT_READY_MESSAGE]
+      : [DUPLICATE_NEEDS_PROFILE_MESSAGE, DUPLICATE_NOT_READY_NEEDS_PROFILE_MESSAGE];
+    const notices = copyHasOutput ? [copyReadyForFiles ? readyMessage : notReadyMessage] : [];
     if (leavesOut) notices.unshift(DUPLICATE_LEAVES_OUT_MESSAGE);
     if (copied.typedTaxStays) notices.push(COMMERCIAL_DETAILS_REASON);
     notices.push(...[replacedExchangeRateMessage()].filter(Boolean));
@@ -25554,6 +25665,10 @@ function setSidePanel(panelName, options = {}) {
     // The tax, currency or rate may have changed on Customer since the totals were last written (#209).
     renderPricingMatches(state.outputRows);
     renderMatchSummary({ pricing_matches: state.outputRows });
+  } else if (nextPanel === "output" && nextPanel !== previousPanel && outputWaitsForConfirm()) {
+    // The rows this change took out were still on the page, with their old quantities and total.
+    renderPricingMatches([]);
+    renderMatchSummary({ pricing_matches: [] });
   }
   elements.sideWorkspace.setAttribute("aria-hidden", "false");
   updateSidePanelNav();

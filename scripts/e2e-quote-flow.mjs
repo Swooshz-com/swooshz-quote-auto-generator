@@ -1203,7 +1203,7 @@ const scenarios = {
       same([await flow.quoteId(), await cases.aiCalls()], [id, 2], "the interrupted analysis did not come back to its quote from one AI call");
       await flow.checkBasis({
         "Matched:synthetic-floors": { carpet: ["Confirm", "42 sqm"] },
-        "Matched:synthetic-structures": { counter: ["Manual price", "2 nos."] },
+        "Matched:synthetic-structures": { counter: ["AI Confirm", "2 nos."] },
         ...SERVICES("Confirm"),
       }, "Quote Basis does not hold the interrupted analysis");
       await flow.decideLine("counter", "Include");
