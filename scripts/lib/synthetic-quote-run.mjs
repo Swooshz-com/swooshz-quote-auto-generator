@@ -317,6 +317,14 @@ export class SyntheticQuoteRun {
     return picture;
   }
 
+  // Next, until staff can type on the step it opens: the step shows a moment before the window over it closes, and no key
+  // reaches it until then.
+  async nextStep(page, panel) {
+    await page.locator("#sideNextButton").click();
+    await page.locator(panel).waitFor({ state: "visible" });
+    await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+  }
+
   // Dashboard to Quote Basis, as staff do it. startAnalysis false stops at the analysis confirmation, before it starts.
   // loadCompany false picks the company in the list without pressing Load, as staff may: the quote stays a new quote
   // (not one with its own commercial terms), which the server prices by rebuilding Output from Quote Basis.
@@ -328,16 +336,14 @@ export class SyntheticQuoteRun {
     await page.locator("#imageInput").setInputFiles([{ name: this.name + "-render.png", mimeType: "image/png", buffer: await this.png(page, 800, 600) }, ...references]);
     await page.locator("#fileList .file-item").nth(references.length).waitFor({ state: "visible" });
     if (knownDetails) await page.locator("#knownDetails").fill(knownDetails);
-    await page.locator("#sideNextButton").click();
-    await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
+    await this.nextStep(page, "#customerDetailsPanel");
     const customer = [["#clientNameEditor", details.customer || "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"], ["#clientTitleEditor", "Synthetic Lead"],
       ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", details.project || "Synthetic Project"], ["#showName", "Synthetic Show"],
       ["#projectNumberEditor", details.projectNumber || "SQ-" + Date.now().toString(36).toUpperCase()]];
     for (const [selector, value] of customer) await page.locator(selector).fill(value);
     await page.locator("#quoteDate").fill(details.date || new Date().toISOString().slice(0, 10));
     await atCustomer();
-    await page.locator("#sideNextButton").click();
-    await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
+    await this.nextStep(page, "#quoteCompanyPanel");
     const preset = this.companyPreset
       || await page.locator("#presetSelect option").evaluateAll((options, id) => options.map((option) => option.value).find((value) => value.startsWith("profile:" + id + ":")), profileId);
     await page.locator("#presetSelect").selectOption(preset);

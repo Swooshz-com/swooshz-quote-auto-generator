@@ -325,6 +325,7 @@ try {
   await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
   await page.locator("#sideNextButton").click();
   await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
+  await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 }); // no key reaches the step until its own window closes
   for (const [selector, value] of [["#clientNameEditor", "Synthetic UAT Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"], ["#clientTitleEditor", "Synthetic Lead"], ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", "Synthetic Owner UAT"], ["#showName", "Synthetic Show"], ["#projectNumberEditor", "UAT-" + Date.now().toString(36).toUpperCase()]]) await page.locator(selector).fill(value);
   await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
   if (quoteCurrency !== "SGD") {

@@ -100,7 +100,8 @@ class CustomerFixture {
     await this.page.locator("#fileList .file-item").waitFor({ state: "visible" });
     await this.page.locator("#sideNextButton").click();
     await this.page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible" });
-    await this.page.waitForFunction(() => Boolean(state.quoteCommercialSnapshot?.pricing_basis?.digest));
+    // No key reaches the step until its own window closes.
+    await this.page.waitForFunction(() => Boolean(state.quoteCommercialSnapshot?.pricing_basis?.digest) && !appIsBusy());
   }
 
   async respond(route) {
