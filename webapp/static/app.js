@@ -6939,16 +6939,15 @@ function otherTabCopyWasSaved({ record }) {
   return record.pricingDraftVersion !== "create";
 }
 
-// Copies of tabs closed for more than a day whose work reached the server, or whose quote is gone, are not kept any longer. A
-// new quote never saved is "gone" as well, and staff may not have dealt with a held copy ("Quote not saved") yet: nothing else
-// has that work, so those stay for ONLY_COPY_MAX_IDLE_MS. The server is not asked about one still on Upload: it has no such quote.
+// Copies of tabs closed for more than a day whose work reached the server are not kept any longer. When the quote is gone, or
+// was never saved, nothing else has that work, whether staff were told so or not: it stays for ONLY_COPY_MAX_IDLE_MS. The
+// server is not asked about one still on Upload: it has no such quote.
 async function dropSettledIdleCopies() {
   browserTabRecovery.otherTabCopies((record, tabId) => newQuoteCopyHasWork(record) && browserTabRecovery.isIdle(tabId, ONLY_COPY_MAX_IDLE_MS))
     .forEach(({ tabId }) => removeOtherTabCopy(tabId));
   for (const copy of browserTabRecovery.otherTabCopies((record, tabId) => browserTabRecovery.isIdle(tabId) && savedQuoteCopyIsUnsaved(record, tabId))) {
     const said = await askAboutOtherTabCopy(copy);
-    const isOver = (otherTabCopyWasSaved(copy) && !recoveryRecordIsHeld(copy.record)) || browserTabRecovery.isIdle(copy.tabId, ONLY_COPY_MAX_IDLE_MS);
-    if (said === "saved" || (said === "gone" && isOver)) removeOtherTabCopy(copy.tabId);
+    if (said === "saved" || (said === "gone" && browserTabRecovery.isIdle(copy.tabId, ONLY_COPY_MAX_IDLE_MS))) removeOtherTabCopy(copy.tabId);
   }
 }
 

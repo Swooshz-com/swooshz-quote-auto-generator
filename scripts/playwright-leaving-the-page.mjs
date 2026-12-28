@@ -764,8 +764,11 @@ async function deleted() {
   await unaware.locator("#confirmResetDraftButton").click({ timeout: 5000 }).catch(() => {});
   await unaware.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 15000 }).catch(() => check(false, "there is no way back to the Dashboard"));
   check((await tabRecords(spare)).some(([, id]) => id === closedId), "the closed tab's copy was not there to begin with");
+  // Nobody was told of the change this tab was closed with: it stays as long as one staff were told of.
   await daysLater(spare, closedId, 3);
-  same((await tabRecords(spare)).filter(([, id]) => id === closedId), [], "the copy of a deleted quote is kept for ever");
+  check((await keptOf(spare, closedId)).copies > 0, "the only copy of a change on a deleted quote is gone after three days");
+  await daysLater(spare, closedId, 40);
+  same(await keptOf(spare, closedId), { copies: 0, files: [] }, "the copy of a deleted quote is kept for ever");
 }
 
 // Days later, and after a release that saves another field: the copy still holds what staff changed, and nothing else.
