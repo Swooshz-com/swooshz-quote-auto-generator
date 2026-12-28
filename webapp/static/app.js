@@ -25114,7 +25114,7 @@ async function handleGenerate(options = {}) {
     renderMatchSummary({ pricing_matches: state.outputRows });
     if (postCommitProjectionWarning) {
       setResultStatus("Completed - refresh needed", "is-warn");
-      renderMessages([postCommitProjectionWarningMessage(postCommitProjectionWarning)], "warn");
+      renderMessages([postCommitProjectionWarningMessage(postCommitProjectionWarning), data.quote_template?.note], "warn");
     } else if (viewPdf && !state.pdfFile) {
       setResultStatus("PDF unavailable", "is-bad");
       const pdfStatus = data.export_status?.pdf_status || data.export_status?.pdf_readiness || "";
@@ -25124,7 +25124,8 @@ async function handleGenerate(options = {}) {
       showExportFailure([withErrorCode(`${reason} Download Excel is still available.`, "EXPORT_FAILED")]);
     } else {
       setResultStatus(viewPdf ? "PDF ready" : "Completed", "is-ok");
-      renderMessages([]);
+      // The server's own note when the quote template tagged to the pricing reference was deleted.
+      renderMessages([data.quote_template?.note], "warn");
     }
   }
   if (postCommitProjectionWarning) saveSessionState();
@@ -25402,7 +25403,7 @@ async function resumeSavedJob() {
       );
       if (postCommitProjectionWarning) {
         setResultStatus("Completed - refresh needed", "is-warn");
-        renderMessages([postCommitProjectionWarningMessage(postCommitProjectionWarning)], "warn");
+        renderMessages([postCommitProjectionWarningMessage(postCommitProjectionWarning), data.quote_template?.note], "warn");
       } else if (viewPdf && !state.pdfFile) {
         setResultStatus("PDF unavailable", "is-bad");
         const pdfStatus = data.export_status?.pdf_status || data.export_status?.pdf_readiness || "";
@@ -25412,7 +25413,7 @@ async function resumeSavedJob() {
         showExportFailure([withErrorCode(state.downloadFile ? `${reason} Download Excel is still available.` : reason, "EXPORT_FAILED")]);
       } else {
         setResultStatus(viewPdf ? "PDF ready" : "Completed", "is-ok");
-        renderMessages([]);
+        renderMessages([data.quote_template?.note], "warn");
       }
       clearPricingReviewMessages();
       setSidePanel("output");
