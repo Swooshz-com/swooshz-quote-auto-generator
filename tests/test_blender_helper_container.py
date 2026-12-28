@@ -32,7 +32,6 @@ REQUIRED = os.environ.get("SQAG_BLENDER_HELPER_REQUIRED") == "1"
 LEG = "SQAG_BLENDER_HELPER_LEG"
 # The tests of leg 1: the slowest three and one more, a little over half of the time. A new test lands in leg 2.
 FIRST_LEG = frozenset((
-    "test_a_probe",
     "test_shapes_that_cannot_be_exported_are_noted",
     "test_whatever_places_a_shape_the_glb_holds_it_once_where_it_is_drawn",
     "test_each_format_converts_to_views_and_a_glb_m1_reads",
@@ -247,23 +246,6 @@ class BlenderHelperContainerTests(unittest.TestCase):
         return [row.split(None, 1)[1].strip() for row in rows if row.strip()]
 
     # ------------------------------------------------------------------ tests
-
-    def test_a_probe(self):  # throwaway
-        for engine in ("CYCLES", "BLENDER_WORKBENCH", "BLENDER_EEVEE"):
-            started = time.monotonic()
-            try:
-                done = docker("run", "--rm", "--network", "none", "-e", "HOME=/tmp", "-v", f"{FIXTURE_SCRIPTS}:/scripts:ro",
-                              "--entrypoint", "/opt/blender/blender", IMAGE, "-b", "-Y", "--factory-startup", "--offline-mode",
-                              "--python-exit-code", "3", "--python", "/scripts/probe.py", "--", engine, timeout=150, check=False)
-                out, code = done.stdout.decode(errors="replace") + done.stderr.decode(errors="replace"), done.returncode
-            except subprocess.TimeoutExpired as late:
-                out, code = (late.stdout or b"").decode(errors="replace") + (late.stderr or b"").decode(errors="replace"), "late"
-            print(f"\nPROBE {engine} ended {code} after {time.monotonic() - started:.0f} s")
-            for line in out.splitlines():
-                if line.startswith("PROBE"):
-                    print(line)
-            if "PROBE done" not in out:
-                print("PROBE tail", out[-3000:])
 
     def test_each_format_converts_to_views_and_a_glb_m1_reads(self):
         for fixture, (kind, units_known, scale, part_types) in FORMATS.items():
