@@ -16137,21 +16137,33 @@ function basisSizeWasAsked(line = {}) {
 // An answer holds one number, in digits, at its front: no other number in digits or words, and no fraction in words, unless it
 // is part of the unit, since the quote prints the whole answer and charges its first number.
 // Part of the unit is a square or cubic length ("ft2"), a first word that is a code or the size of what the next words count
-// ("A1 sheets", "20ft containers", "4x4 trucks"), a pack's count at the end ("sets of 4") and a number word joined to another
-// word ("half-days"). A sign to reckon with and an x of its own stand between two numbers.
+// ("A1 sheets", "20ft containers", "4x4 trucks"), a pack's count at the end ("sets of 4", "sets of four"), a number word joined
+// to another word ("half-days") or that could be ("one way trips", "half days"), and a closing "(one side)". A sign to reckon
+// with, an x of its own and "and", "or", "to" or "by" before a number word stand between two numbers.
 function askedUnitIsOneSize(unit, apart) {
-  const words = unit.replace(/(?<=\S)\s+of\s+\d+$/i, "").split(/\s+/);
+  if (unit.length > 40) return false;
   // The words that are numbers here: those Re reads (REVISE_NUMBER_WORDS in webapp/server.py; tests/test_quote_truth.py holds
-  // the two lists together), the fractions and the "k" of "5k".
-  const inWords = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
-    + "eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand half quarter k").replaceAll(" ", "|");
-  const number = new RegExp(`\\p{N}|(?<![\\p{L}-])(?:${inWords})(?:-(?:${inWords}))*(?![\\p{L}-])`, "iu");
+  // the two lists together), and the other multipliers and fractions, with the "k" of "5k".
+  const counts = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    + "eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety").replaceAll(" ", "|");
+  const parts = ("hundreds? thousands? millions? billions? mil k twice thrice half halves quarters? thirds? fourths? fifths? sixths? sevenths? "
+    + "eighths? ninths? tenths?").replaceAll(" ", "|");
+  const inWords = `${counts}|${parts}`;
+  const number = new RegExp(`\\p{N}|(?<![\\p{L}-])(?:${inWords})(?:-(?:and-)?(?:an?-)?(?:${inWords}))*(?![\\p{L}-])`, "iu");
+  // "3 and" goes on with the number, and so does "3 days and a half-day".
+  if (new RegExp(`^and(?!\\p{L})|^(?:plus|or|to|by)(?![\\p{L}-])|\\s(?:and|plus|or|to|by|&)[\\s-]+(?:an?[\\s-]+)?(?:${inWords})(?!\\p{L})`, "iu").test(unit)) return false;
+  // "one way trips" is read as "one-way trips", and "half days" as "half-days": only before a word that makes one thing with the
+  // number. Before any other word the number word is a second number: "half mtr length", "three men on site". Words that are
+  // also counted themselves are left out: "three man days", "five part time crew".
+  const joined = unit.replace(new RegExp(`^(half(?=\\s+(?:days?(?!\\S)|(?:size|height)\\s+\\p{L}))|(?:${counts})(?:-(?:${counts}))*(?=\\s+(?:way|phase|tier|seater|sided|storey)\\s+\\p{L}))\\s+`, "iu"), "$1-");
+  const words = (apart ? joined : unit).replace(new RegExp(`(?<=\\S)\\s+of\\s+(?:\\d+|(?:${counts})(?:-(?:${counts}))*)$`, "i"), "")
+    .replace(/(?<=\S)\s+\(one (?:side|end|way)\)$/i, "").split(/\s+/);
   const between = /[+*\u00d7=@%]|^x$/i;
   const area = /^(?:[cdkm]?m|ft)[23\u00b2\u00b3]$/i;
   const code = /^[a-wyz]\d+$/i;
   const size = /^(?![\d.]+$)\d+(?:\.\d+)?[a-wyz]*(?:[x\u00d7]\d+(?:\.\d+)?[a-wyz]*)*$/i;
   const first = (text) => area.test(text) || (apart && words.length > 1 && (code.test(text) || size.test(text)));
-  return unit.length <= 40 && /^[\p{L}\d]/u.test(unit)
+  return /^[\p{L}\d]/u.test(unit)
     && words.every((text, index) => (index === 0 && first(text)) || !(number.test(text) || between.test(text)));
 }
 
