@@ -7,7 +7,7 @@ booth.3ds, booth.glb, empty.blend, hostile.blend, linked.blend, hungry.blend, vi
 big_facts.blend, copies.blend, copies_cm.blend, kept.blend, outlined.blend, instancers.blend,
 nested_instancers.blend, undrawn.blend, two_on_corners.blend, in_order.blend, posed.blend, linked_shapes.blend, bent_texts.blend,
 collection_placed_whole.blend, kept_twice.blend, edited.blend, hidden_from_camera.blend, only_a_shadow.blend,
-only_a_shadow_eevee.blend, one placed_<what>.blend for each of PLACED and one
+only_a_shadow_eevee.blend, only_eevee_shows.blend, only_workbench_shows.blend, holes.blend, one placed_<what>.blend for each of PLACED and one
 missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by
 absolute path. hostile.blend carries three scripts that would write into CANARY if they ever ran: a registered text block, a Python driver and a Freestyle style module,
 plus a compositor File Output node aimed there. hungry.blend is a small file whose subdivided objects need
@@ -30,7 +30,8 @@ to write; two_on_corners.blend two things placed on the same corners; in_order.b
 posed.blend a part whose shape and colour are not those of its mesh; kept_twice.blend parts that look one way while
 working in the file and another way when it renders; edited.blend two parts that were being edited when it was saved; hidden_from_camera.blend things that no camera sees.
 only_a_shadow.blend holds things set to Shadow Catcher and collections set to Indirect Only, and only_a_shadow_eevee.blend
-the same in a file that renders with EEVEE, which knows neither.
+the same in a file that renders with EEVEE, which knows neither. only_eevee_shows.blend and only_workbench_shows.blend hold
+something hidden from the camera that the engine they render with shows all the same, holes.blend what a render cuts out.
 Each missing_<what>.blend holds something without faces, which a .glb cannot hold, more copies than the app reads, shapes
 that Blender does not say what they belong to, a setting that a key frame changes back, or something that is another size
 in a picture than while measuring. outlined.blend holds texts, curves and a surface placed as copies, and lines without thickness.
@@ -1275,6 +1276,39 @@ def only_a_shadow():
         save(name)
 
 
+def shown_by_another_engine():
+    """What is hidden from the camera and shows all the same. EEVEE does not ask what places a copy: a banner is placed by an
+    empty that is hidden. Workbench asks nothing: a hidden pillar. Both stand off the floor, so they would change the size."""
+    scene = floor_and_wall()
+    banner = bpy.data.collections.new("banner")
+    banner.objects.link(box("cloth", (1.0, 0.1, 1.5), (0.0, 0.0, 0.8), 1.0))
+    place(scene, "comp__200__banner", banner, (5.0, 0.0, 0.0)).visible_camera = False
+    scene.render.engine = "BLENDER_EEVEE"
+    save("only_eevee_shows.blend")
+    scene = floor_and_wall()
+    pillar = box("comp__201__pillar", (0.4, 0.4, 3.0), (-4.0, 0.0, 1.5), 1.0)
+    pillar.visible_camera = False
+    scene.collection.objects.link(pillar)
+    scene.render.engine = "BLENDER_WORKBENCH"
+    save("only_workbench_shows.blend")
+
+
+def holes():
+    """A panel in a collection set to Holdout and a card in one set to Indirect Only as well: the file's own render, with
+    Cycles, shows a hole for each. Both glow magenta, which no picture may show, and a tag in plain view green."""
+    scene = floor_and_wall()
+    for name, obj, indirect in (("cut_out", box("comp__202__panel", (1.0, 0.1, 1.0), (-1.5, -0.8, 1.0), 1.0), False),
+                                ("cut_out_light", box("comp__203__card", (0.8, 0.1, 0.6), (1.5, -0.8, 1.0), 1.0), True)):
+        made = bpy.data.collections.new(name)
+        scene.collection.children.link(made)
+        made.objects.link(no_glow_on_others(glowing(obj, MAGENTA)))
+        layer = bpy.context.view_layer.layer_collection.children[name]
+        layer.holdout, layer.indirect_only = True, indirect
+    scene.collection.objects.link(glowing(box("comp__204__tag", (0.3, 0.3, 0.3), (0.0, -1.0, 0.5), 1.0), GREEN))
+    scene.render.engine = "CYCLES"
+    save("holes.blend")
+
+
 def placed_whole(scene, source, count):
     """The collection placed so many times as a whole by Geometry Nodes, 1 m apart."""
     def build(add, link):
@@ -1318,6 +1352,8 @@ kept_twice()
 edited()
 hidden_from_camera()
 only_a_shadow()
+shown_by_another_engine()
+holes()
 one_each("placed", PLACED)
 one_each("missing", MISSING)
 print("SQAG_FIXTURES_DONE")

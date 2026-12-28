@@ -767,6 +767,30 @@ class BlenderHelperContainerTests(unittest.TestCase):
             facts = self.with_small_pictures("only_a_shadow_eevee.blend")["facts"]
             self.assertEqual(({item["name"] for item in facts["objects"]}, facts["notes"]), (left, ["parts_missing"]))
 
+    def test_what_another_engine_shows_though_it_is_hidden_from_the_camera_is_noted(self):
+        # The pictures here are made by Cycles, which hides both; the file's own render shows them.
+        for engine in ("eevee", "workbench"):
+            with self.subTest(engine):
+                facts = self.with_small_pictures(f"only_{engine}_shows.blend")["facts"]
+                self.assertEqual(({item["name"] for item in facts["objects"]}, facts["notes"]),
+                                 ({"comp__60__floor", "comp__66__wall"}, ["parts_missing"]))
+                self.assert_sizes(facts["size"], (6.0, 3.0, 2.55))
+
+    def test_what_a_render_cuts_out_as_a_hole_is_measured_and_noted(self):
+        answer, evidence = self.quick("holes.blend")
+        sizes = {item["name"]: item["size"] for item in answer["facts"]["objects"]}
+        with self.subTest("measured"):
+            self.assertEqual(set(sizes), {"comp__60__floor", "comp__66__wall", "comp__202__panel", "comp__203__card", "comp__204__tag"})
+            self.assert_sizes(sizes["comp__202__panel"], (1.0, 0.1, 1.0))
+            self.assert_sizes(sizes["comp__203__card"], (0.8, 0.1, 0.6))
+            self.assertEqual({f"comp__{part.index}__{part.type}" for part in evidence.parts}, set(sizes))
+        with self.subTest("noted"):
+            self.assertEqual(answer["facts"]["notes"], ["parts_missing"])
+        for view, share in self.colours(answer, "views-holes").items():
+            with self.subTest("pictures", view=view):
+                self.assertLess(share["magenta"], 0.0001)
+                self.assertGreater(share["green"], 0.0005)
+
     def test_facts_over_the_cap_are_trimmed_not_refused(self):
         # big_facts.blend writes several MB of facts (non-ASCII text is escaped to 6 bytes a character).
         facts = self.with_small_pictures("big_facts.blend")["facts"]
