@@ -1,0 +1,175 @@
+// What the screens must do for someone at the keyboard (#443 row 25; release line LF-02): no key pressed while a window
+// is open acts on the page it covers, for every window the page has. Synthetic data, no paid AI.
+// Run some cases: node scripts/playwright-screen-standards.mjs --only=keys
+import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
+
+const run = new SyntheticQuoteRun("screen-standards");
+const only = process.argv.find((arg) => arg.startsWith("--only="))?.slice(7).split(",");
+const result = { cases: {} };
+const DRAFT = cannedDraft([
+  { id: "cabinet", section: "Synthetic Rentals", text: "nos. synthetic storage cabinet", quantity: 3, unit: "nos", keyword: "synthetic-rentals-synthetic-storage-cabinet" },
+  { id: "stool", section: "Synthetic Rentals", text: "nos. synthetic stool", quantity: 2, unit: "nos" },
+  { id: "mural", section: "Bespoke Works", text: "Hand painted mural", quantity: 2, unit: "nos" },
+], { profile: "6m x 6m booth footprint, corner" });
+
+let page, flow;
+const toDashboard = async () => {
+  await page.locator("#backToDashboardButton").click();
+  await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+};
+// The one quote made as staff make it, once a case needs it; the page is then on the Dashboard.
+let made = null;
+const quote = () => (made ||= (async () => {
+  await run.buildToBasis(page, { knownDetails: "Booth is 6m x 6m" });
+  await flow.idle();
+  const id = await flow.quoteId();
+  await toDashboard();
+  return id;
+})());
+const reopen = async (step) => {
+  await run.openDashboardQuote(page, await quote());
+  await run.openPanel(page, step);
+  await flow.idle();
+};
+
+// Each case starts and ends on the Dashboard.
+const cases = {
+  // One quote is selected on the Dashboard while a window is open. Whatever has the focus (a control of the window,
+  // nothing, or a control the window covers), the Dashboard's keys do nothing until it closes.
+  async keys() {
+    // Copies of a quote made as staff make it, so that Enter can open each of them.
+    const { customer_summary, quote_company_profile, pricing_reference, commercials, draft_state } = (await run.api(page, "GET", "/api/quote-sessions/" + await quote())).body.quote_session;
+    for (const name of ["one", "two", "three"]) {
+      const saved = await run.api(page, "POST", "/api/quote-sessions", {
+        customer_summary, quote_company_profile, pricing_reference, commercials, draft_state: { ...draft_state, images: [], headerLogo: null },
+        session_id: `quote-keys-${name}`, status: {}, expected_draft_version: "",
+      });
+      assert(saved.status === 200, "a synthetic quote was not saved", saved);
+    }
+    await page.evaluate(() => loadQuoteDashboard());
+    const deletes = [];
+    page.on("request", (request) => { if (request.method() === "DELETE") deletes.push(request.url()); });
+    const CARD = '#dashboardSessionsList [data-quote-session-id="quote-keys-two"]';
+    await page.locator(CARD).click();
+    const windows = () => page.evaluate(() => [...document.querySelectorAll('[aria-modal="true"]')].filter((box) => !box.hidden && box.getClientRects().length).map((box) => box.id));
+    const shown = async () => ({ view: await page.evaluate(() => state.activeAppView), selected: await page.evaluate(() => [...new Set([...dashboardSelectedSessionIds(), state.dashboardActiveSessionId].filter(Boolean))]), windows: await windows(), deletes: deletes.length });
+    const start = await shown();
+    same([start.view, start.selected, start.windows], ["dashboard", ["quote-keys-two"], []], "the case does not start with one selected quote and no window");
+
+    // The way it was found: Settings open, the focus on one of its tabs, Delete and then Enter.
+    await page.locator("#settingsButton").click();
+    await page.waitForFunction(() => state.pendingPricingReference?.items?.length && !pricingReferenceOperationBusy(), null, { timeout: 30000 });
+    await page.locator("#pricingReferenceManageTab").focus();
+    await page.keyboard.press("Delete");
+    await page.waitForTimeout(100); // the question takes the focus a moment later
+    same(await windows(), ["pricingReferenceModal"], "Delete in Settings asked to delete the quote behind it");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(100);
+    same(await shown(), { ...start, windows: ["pricingReferenceModal"] }, "Delete then Enter in Settings acted on the Dashboard");
+    await page.locator("#pricingReferenceCloseButton").click();
+
+    // Every window the page has, also one added later. A covered control is one that acts at once when it is pressed.
+    const all = await page.evaluate(() => [...document.querySelectorAll('[aria-modal="true"]')].map((box) => box.id));
+    const acted = [];
+    for (const id of all) {
+      await page.evaluate((name) => { document.getElementById(name).hidden = false; }, id);
+      const open = { ...start, windows: [id] };
+      for (const focus of ["", CARD, '[data-dashboard-panel-action="delete-session"]', "#dashboardSelectModeButton"]) {
+        for (const key of ["Delete", "ArrowDown", "ArrowUp", " ", "Enter"]) {
+          await page.evaluate((selector) => { document.activeElement?.blur?.(); if (selector) document.querySelector(selector).focus(); }, focus);
+          await page.keyboard.press(key);
+          const now = await shown();
+          if (JSON.stringify(now) === JSON.stringify(open)) continue;
+          acted.push(`${key} with ${focus || "nothing"} focused behind ${id}`);
+          // Back to one selected quote under this one window.
+          await page.evaluate(([name, card]) => {
+            for (const box of document.querySelectorAll('[aria-modal="true"]')) box.hidden = box.id !== name;
+            state.quoteSessionDeletePendingIds = [];
+            if (state.activeAppView !== "dashboard") showDashboard();
+            setDashboardSelection(card, { mode: "clear" });
+            setDashboardSelection(card, { mode: "single" });
+          }, [id, "quote-keys-two"]);
+        }
+      }
+      await page.evaluate((name) => { document.getElementById(name).hidden = true; }, id);
+    }
+    assert(!acted.length, `${acted.length} keys acted on the page behind a window`, acted.slice(0, 40));
+
+    // What's new covers the page too.
+    await page.locator("#whatsNewButton").click();
+    await page.locator("#whatsNewTitle").click();
+    for (const key of ["Delete", "ArrowDown", "Enter"]) await page.keyboard.press(key);
+    same(await shown(), start, "a key pressed in What's new acted on the Dashboard");
+    await page.keyboard.press("Escape");
+
+    // With no window open the same keys work: move, ask to delete, take the question back, open.
+    await page.evaluate(() => document.activeElement?.blur?.());
+    await page.keyboard.press("ArrowDown");
+    const [moved] = (await shown()).selected;
+    assert(moved && moved !== "quote-keys-two", "ArrowDown does not move on the Dashboard once the windows are closed", moved);
+    await page.keyboard.press("Delete");
+    same(await windows(), ["quoteSessionDeleteModal"], "Delete does not ask on the Dashboard once the windows are closed");
+    await page.keyboard.press("Escape");
+    // Escape with a covered control focused closes the window.
+    await page.keyboard.press("Delete");
+    await page.waitForFunction(() => document.activeElement?.id === "confirmQuoteSessionDeleteButton", null, { timeout: 5000 });
+    await page.locator(CARD).focus();
+    await page.keyboard.press("Escape");
+    same([await windows(), deletes], [[], []], "Escape does not close the delete question while a card behind it has the focus");
+    await page.evaluate(() => document.activeElement?.blur?.());
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => state.activeAppView === "quote" && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 15000 });
+    await toDashboard();
+    return { windows: all.length };
+  },
+
+  // "Quote not saved" opens over a box staff type in and leaves them in it: letters still go into the box, but Enter
+  // sends nothing while the message covers it.
+  async typing() {
+    await reopen("basis");
+    await page.locator('#basisReviewSurface li[data-basis-key="cabinet"] .basis-line-tool').click();
+    await page.locator("#basisChatPrompt").fill("Taller, ");
+    const jobs = [];
+    const count = (request) => { if (request.method() === "POST" && new URL(request.url()).pathname === "/api/jobs") jobs.push(request.url()); };
+    page.on("request", count);
+    await page.evaluate(() => showQuoteNotSavedModal("Synthetic refusal."));
+    await page.keyboard.type("please");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(300);
+    same([await page.locator("#basisChatPrompt").inputValue(), jobs, await page.locator("#excelGeneratingModal").isVisible()], ["Taller, please", [], true],
+      "typing on under a message lost letters or sent the Re message");
+    await page.keyboard.press("Escape");
+    page.off("request", count);
+    await page.locator("#basisChatPrompt").fill("");
+    await page.locator("#basisChatCloseButton").click();
+    await toDashboard();
+    return {};
+  },
+};
+
+try {
+  await run.start(DRAFT);
+  page = await run.signedInPage();
+  flow = new QuoteFlow(run, page);
+  await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 30000 });
+  const failures = [];
+  for (const [name, check] of Object.entries(cases)) {
+    if (only && !only.includes(name)) continue;
+    // Every case runs, so one failure does not hide another; the next one starts on a fresh Dashboard.
+    try { result.cases[name] = { status: "PASS", ...await check() }; } catch (error) {
+      failures.push(`${name}: ${error.message}`);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
+      await page.reload();
+      await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 30000 });
+      if (await page.evaluate(() => state.activeAppView !== "dashboard")) await toDashboard();
+    }
+  }
+  assert(!failures.length, `${failures.length} of the screen checks failed:\n${failures.join("\n")}`);
+  run.finish(result);
+} catch (error) {
+  run.fail(error);
+} finally {
+  await run.close();
+}

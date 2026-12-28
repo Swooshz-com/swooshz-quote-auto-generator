@@ -22230,9 +22230,10 @@ const state = {
   dashboardSelectedSessionIds: [],
   dashboardActiveSessionId: "quote-active123",
 };
-const elements = {
-  quoteSessionDeleteModal: { hidden: true },
-};
+let front = null; // the open window that lies over the others
+const windowKeys = { front: () => front };
+const whatsNewPanel = { isOpen: () => false };
+function profileActionsMenuIsOpen() { return false; }
 let deleteRequest = null;
 function requestQuoteSessionDelete(ids, options) {
   deleteRequest = { ids, options };
@@ -22241,6 +22242,7 @@ function requestQuoteSessionDelete(ids, options) {
 eval([
   extractFunction("safeQuoteSessionId"),
   extractFunction("dashboardSelectedSessionIds"),
+  extractFunction("dashboardIsInFront"),
   extractFunction("handleDashboardDeleteKey"),
 ].join("\n"));
 
@@ -22281,6 +22283,11 @@ assert.deepStrictEqual(deleteRequest, {
   ids: ["quote-one", "quote-two"],
   options: { bulk: true },
 });
+
+deleteRequest = null;
+front = {};
+assert.strictEqual(handleDashboardDeleteKey(event), false);
+assert.strictEqual(deleteRequest, null);
 """
         completed = subprocess.run(
             [node, "-e", script],
@@ -22325,18 +22332,9 @@ const state = {
   dashboardActiveSessionId: "quote-active123",
   quoteSessionRestoreBusy: false,
 };
-const elements = {
-  pricingReferenceTableOverlay: { hidden: true },
-  basisChatOverlay: { hidden: true },
-  profileLoadModal: { hidden: true },
-  profileOverwriteModal: { hidden: true },
-  profileNameModal: { hidden: true },
-  outputDeleteModal: { hidden: true },
-  quoteSessionDeleteModal: { hidden: true },
-  profileDeleteModal: { hidden: true },
-  pricingReferenceModal: { hidden: true },
-  analysisConfirmModal: { hidden: true },
-};
+let front = null; // the open window that lies over the others
+const windowKeys = { front: () => front };
+const whatsNewPanel = { isOpen: () => false };
 let modifiedSessionId = "";
 function profileActionsMenuIsOpen() { return false; }
 function modifyDashboardQuote(sessionId) { modifiedSessionId = sessionId; }
@@ -22346,6 +22344,7 @@ eval([
   extractFunction("dashboardSelectedSessionIds"),
   extractFunction("dashboardSessionById"),
   extractFunction("dashboardSessionCanModify"),
+  extractFunction("dashboardIsInFront"),
   extractFunction("handleDashboardEnterKey"),
 ].join("\n"));
 
@@ -22375,6 +22374,10 @@ const inputEvent = {
   preventDefault() { throw new Error("input Enter should not be intercepted"); },
 };
 assert.strictEqual(handleDashboardEnterKey(inputEvent), false);
+
+front = {};
+assert.strictEqual(handleDashboardEnterKey(event), false);
+assert.strictEqual(modifiedSessionId, "");
 """
         completed = subprocess.run(
             [node, "-e", script],
@@ -22611,8 +22614,10 @@ const state = {
   quoteSessionRestoreError: "",
 };
 const scrollCalls = [];
+let front = null; // the open window that lies over the others
+const windowKeys = { front: () => front };
+const whatsNewPanel = { isOpen: () => false };
 const elements = {
-  quoteSessionDeleteModal: { hidden: true },
   dashboardSessionsList: {
     contains(node) {
       return Boolean(node && node.inList);
@@ -22657,6 +22662,7 @@ eval([
   extractFunction("handleDashboardSelectModeButton"),
   extractFunction("handleDashboardSessionAction"),
   extractFunction("handleDashboardOutsideSelectionClick"),
+  extractFunction("dashboardIsInFront"),
   extractFunction("handleDashboardListArrowKey"),
 ].join("\n"));
 
@@ -22869,6 +22875,12 @@ handleDashboardOutsideSelectionClick({ target: outsideTarget });
 assert.strictEqual(state.dashboardSelectionMode, false);
 assert.deepStrictEqual(state.dashboardSelectedSessionIds, []);
 assert.strictEqual(state.dashboardActiveSessionId, "");
+
+front = {};
+event = keyEvent("ArrowDown");
+assert.strictEqual(handleDashboardListArrowKey(event), false);
+assert.strictEqual(state.dashboardActiveSessionId, "");
+front = null;
 
 state.dashboardActiveSessionId = "";
 state.activeAppView = "quote";

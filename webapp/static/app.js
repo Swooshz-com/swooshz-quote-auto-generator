@@ -23572,22 +23572,15 @@ function handleDashboardSessionKeydown(event) {
   setDashboardSelection(safeSessionId, { mode: state.dashboardSelectionMode ? "toggle" : "single" });
 }
 
+// The Dashboard's own keys (the arrows, Enter and Delete) work only while no window, What's new or menu lies over it.
+function dashboardIsInFront() {
+  return state.activeAppView === "dashboard" && !windowKeys.front() && !whatsNewPanel.isOpen() && !profileActionsMenuIsOpen();
+}
+
 function handleDashboardListArrowKey(event) {
   if (!["ArrowUp", "ArrowDown"].includes(event.key) || event.defaultPrevented) return false;
-  if (state.activeAppView !== "dashboard") return false;
+  if (!dashboardIsInFront()) return false;
   if (event.target?.closest?.("input, button, a, select, textarea, [contenteditable='true']")) return false;
-  if (profileActionsMenuIsOpen()) return false;
-  if (elements.pricingReferenceTableOverlay && !elements.pricingReferenceTableOverlay.hidden) return false;
-  if (elements.basisChatOverlay && !elements.basisChatOverlay.hidden) return false;
-  if (elements.profileLoadModal && !elements.profileLoadModal.hidden) return false;
-  if (elements.profileOverwriteModal && !elements.profileOverwriteModal.hidden) return false;
-  if (elements.profileNameModal && !elements.profileNameModal.hidden) return false;
-  if (elements.outputDeleteModal && !elements.outputDeleteModal.hidden) return false;
-  if (elements.quoteSessionDeleteModal && !elements.quoteSessionDeleteModal.hidden) return false;
-  if (elements.resetDraftConfirmModal && !elements.resetDraftConfirmModal.hidden) return false;
-  if (elements.profileDeleteModal && !elements.profileDeleteModal.hidden) return false;
-  if (elements.pricingReferenceModal && !elements.pricingReferenceModal.hidden) return false;
-  if (elements.analysisConfirmModal && !elements.analysisConfirmModal.hidden) return false;
 
   const visibleIds = dashboardVisibleSessionIds();
   if (!visibleIds.length) return false;
@@ -23610,20 +23603,8 @@ function handleDashboardListArrowKey(event) {
 
 function handleDashboardEnterKey(event) {
   if (event.key !== "Enter" || event.defaultPrevented) return false;
-  if (state.activeAppView !== "dashboard") return false;
+  if (!dashboardIsInFront()) return false;
   if (event.target?.closest?.("input, button, a, select, textarea, [contenteditable='true']")) return false;
-  if (profileActionsMenuIsOpen()) return false;
-  if (elements.pricingReferenceTableOverlay && !elements.pricingReferenceTableOverlay.hidden) return false;
-  if (elements.basisChatOverlay && !elements.basisChatOverlay.hidden) return false;
-  if (elements.profileLoadModal && !elements.profileLoadModal.hidden) return false;
-  if (elements.profileOverwriteModal && !elements.profileOverwriteModal.hidden) return false;
-  if (elements.profileNameModal && !elements.profileNameModal.hidden) return false;
-  if (elements.outputDeleteModal && !elements.outputDeleteModal.hidden) return false;
-  if (elements.quoteSessionDeleteModal && !elements.quoteSessionDeleteModal.hidden) return false;
-  if (elements.resetDraftConfirmModal && !elements.resetDraftConfirmModal.hidden) return false;
-  if (elements.profileDeleteModal && !elements.profileDeleteModal.hidden) return false;
-  if (elements.pricingReferenceModal && !elements.pricingReferenceModal.hidden) return false;
-  if (elements.analysisConfirmModal && !elements.analysisConfirmModal.hidden) return false;
 
   const selectedIds = dashboardSelectedSessionIds();
   if (selectedIds.length > 1) return false;
@@ -23637,11 +23618,9 @@ function handleDashboardEnterKey(event) {
 
 function handleDashboardDeleteKey(event) {
   if (event.key !== "Delete" || event.defaultPrevented) return false;
-  if (state.activeAppView !== "dashboard") return false;
+  if (!dashboardIsInFront()) return false;
   const selectionControl = event.target?.closest?.("[data-dashboard-select], [data-dashboard-select-control]");
   if (event.target?.closest?.("input, select, textarea, [contenteditable='true']") && !selectionControl) return false;
-  if (elements.quoteSessionDeleteModal && !elements.quoteSessionDeleteModal.hidden) return false;
-  if (elements.resetDraftConfirmModal && !elements.resetDraftConfirmModal.hidden) return false;
   const selectedIds = dashboardSelectedSessionIds();
   const activeId = safeQuoteSessionId(state.dashboardActiveSessionId || "");
   const deleteIds = selectedIds.length ? selectedIds : (activeId ? [activeId] : []);
@@ -26144,7 +26123,7 @@ class WhatsNewPanel {
 
   // Not over a dialog that is already open.
   static dialogOpen() {
-    return [...document.querySelectorAll('[aria-modal="true"]')].some((dialog) => !dialog.hidden && dialog.getClientRects().length);
+    return Boolean(windowKeys.front());
   }
 
   open() {
@@ -26386,17 +26365,61 @@ function staffAreTyping() {
   return Boolean(box?.getClientRects?.().length && box.matches("textarea, [contenteditable='true'], input:not([type='button'], [type='checkbox'], [type='file'], [type='radio'], [type='submit'])"));
 }
 
-// Tab then goes to the message's buttons, and Escape closes the message only, not the box with what was typed. Another box
-// that opened over the message has its own keys.
+// A message opened over the box staff type in, and they go on typing. Another box that opened over the message has its
+// own keys.
+function staffTypeUnderMessage() {
+  const { excelGeneratingModal, excelGeneratingActions } = elements;
+  return !excelGeneratingModal.hidden && !excelGeneratingActions.hidden && !otherBoxIsOpen()
+    && !excelGeneratingModal.contains(document.activeElement) && staffAreTyping();
+}
+
+// Tab then goes to the message's buttons, and Escape closes the message only, not the box with what was typed.
 function handleMessageKeysWhileTyping(event) {
-  const { excelGeneratingModal, saveAsNewQuoteButton, excelGeneratingCloseButton } = elements;
-  if (!["Tab", "Escape"].includes(event.key) || excelGeneratingModal.hidden || elements.excelGeneratingActions.hidden
-    || otherBoxIsOpen() || excelGeneratingModal.contains(document.activeElement) || !staffAreTyping()) return;
+  const { saveAsNewQuoteButton, excelGeneratingCloseButton } = elements;
+  if (!["Tab", "Escape"].includes(event.key) || !staffTypeUnderMessage()) return;
   event.preventDefault();
   event.stopPropagation();
   if (event.key === "Tab") focusActionButton([saveAsNewQuoteButton, excelGeneratingCloseButton].find(buttonCanAcceptClick));
   else hideExcelGeneratingModal();
 }
+
+// The keyboard while a window (a box marked aria-modal: Settings, a question, "Preparing Excel") is open: no key acts on
+// what the window in front covers, the page or another window (#443 row 25). Every window the page has is found by its
+// mark, so one added later needs nothing here.
+class WindowKeys {
+  static EDITS = /^(?:[biuvxyz]|Enter|Backspace|Delete)$/i;
+
+  static layer(box) {
+    return Number(getComputedStyle(box).zIndex) || 0;
+  }
+
+  // Keys that are the browser's own, such as F5 and Ctrl+R. F2 and F4 open boxes on this page.
+  static isBrowserKey({ key, ctrlKey, metaKey, altKey }) {
+    return /^F(?![24]$)\d+$/.test(key) || ((ctrlKey || metaKey || altKey) && !WindowKeys.EDITS.test(key));
+  }
+
+  // The open window that lies over the others, or null.
+  front() {
+    return [...document.querySelectorAll('[aria-modal="true"]')].filter((box) => !box.hidden && box.getClientRects().length)
+      .reduce((front, box) => (front && WindowKeys.layer(front) > WindowKeys.layer(box) ? front : box), null);
+  }
+
+  // Escape goes to the window instead. Letters typed on under a message still go into their box, but no Enter does more
+  // there than start a new line.
+  stopBehind(event) {
+    const { key, target } = event;
+    const front = this.front();
+    if (!front || target === document.body || front.contains(target) || elements.stepMessagePopup.contains(target)) return;
+    if (key === "Tab" || WindowKeys.isBrowserKey(event)) return;
+    const newLine = target.isContentEditable || (target.tagName === "TEXTAREA" && (target !== elements.basisChatPrompt || event.shiftKey));
+    if (staffTypeUnderMessage() && (key !== "Enter" || newLine)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (key === "Escape") front.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  }
+}
+
+const windowKeys = new WindowKeys();
 
 // A quote this page can no longer save to: another tab or session saved it first, or a save's outcome is unknown (#209:
 // a stale save never overwrites and never throws work away). The page keeps its work, and the "Quote not saved" dialog
@@ -27279,6 +27302,7 @@ function wireEvents() {
     }
   });
   document.addEventListener("keydown", handleMessageKeysWhileTyping, true);
+  document.addEventListener("keydown", (event) => windowKeys.stopBehind(event), true);
   document.addEventListener("keydown", (event) => {
     if (handleDashboardEnterKey(event)) return;
     if (handleDashboardListArrowKey(event)) return;
@@ -27321,8 +27345,7 @@ function wireEvents() {
         }
       } else if (!elements.analysisConfirmModal.hidden) {
         closeAnalysisConfirmModal();
-      } else if (stepMessagePopup.isOpen() && !event.target?.closest?.("input, textarea, select, [contenteditable='true']")
-        && ![...document.querySelectorAll('[aria-modal="true"]')].some((dialog) => !dialog.hidden && dialog.getClientRects().length)) {
+      } else if (stepMessagePopup.isOpen() && !event.target?.closest?.("input, textarea, select, [contenteditable='true']") && !windowKeys.front()) {
         // Escape closes a step message as its X does, unless it is leaving a field being edited or a dialog is open.
         stepMessagePopup.dismiss();
       }
