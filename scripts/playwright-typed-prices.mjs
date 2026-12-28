@@ -312,6 +312,12 @@ const parts = {
     await flow.analyseAgain(cannedDraft(LINES));
     await flow.toDashboard();
     await run.openDashboardQuote(page, id);
+    // While the line is still at Confirm the list price is refused, staff are told, and the typed price stays.
+    await run.openPanel(page, "output");
+    await pressUseReferencePrice(page, "vinyl");
+    await page.getByText("Reference price could not be confirmed.").filter({ visible: true }).first().waitFor({ timeout: 30000 });
+    await staff.idle(page);
+    await checkOutput(flow, BEFORE, "after a refused list price");
     await run.openPanel(page, "basis");
     await flow.decideLine("vinyl", "Include");
     await run.openPanel(page, "output");
@@ -319,17 +325,24 @@ const parts = {
     await run.openDashboardQuote(page, await staff.duplicate(page, id));
     await resetBasis(page);
     await confirmAgain(flow, listed, "after a list price was chosen in the Output of before, a copy was made, and Reset Draft in it");
-    await checkServices("after Reset Draft in a copy");
+    await run.moveTo(page, "203.0.113.17");
+    await flow.analyseAgain(cannedDraft(LINES));
+    await confirmAgain(flow, listed, "after the next Re-Analyse of the copy");
+    await checkServices("after Reset Draft and Re-Analyse in a copy");
     await checkExcel(flow, { amounts: { carpet: 144, vinyl: 104, door: 1000, chair: "Included", counter: LATER[1] }, totals: [2268, 204.12, 2472.12], currency: "SGD",
-      services: [[services[0][0], 900], [services[1][0], 120]] }, "after Reset Draft in a copy");
+      services: [[services[0][0], 900], [services[1][0], 120]] }, "after Reset Draft and Re-Analyse in a copy");
   },
 };
 
 // Use reference price in the row's own price cell; the server answers it.
-async function chooseListPrice(page, line) {
+async function pressUseReferencePrice(page, line) {
   const index = await staff.outputIndex(page, line);
   await page.locator(`#pricingMatchesBody tr[data-output-row="${index}"] [data-output-edit-field="unit_price_override"]`).first().click();
   await page.locator("#pricingMatchesBody [data-output-reference-action]").first().click();
+}
+
+async function chooseListPrice(page, line) {
+  await pressUseReferencePrice(page, line);
   await page.waitForFunction((id) => !state.outputReferenceSelection && state.outputRows.find((row) => row.source_basis_line_id === id)?.pricing_authority?.variant === "catalog", line, { timeout: 30000 });
   await staff.idle(page);
 }

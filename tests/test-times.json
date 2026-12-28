@@ -376,7 +376,7 @@
   "tests/test_two_sizes_for_one_line.py": 1.3,
   "tests/test_typed_details.py": 0.1,
   "tests/test_typed_prices_after_analysis.py": 22.0,
-  "tests/test_typed_prices_browser.py": 200.0,
+  "tests/test_typed_prices_browser.py": 215.0,
   "tests/test_typed_prices_long_browser.py": 41.0,
   "tests/test_typed_size_stays_later.py": 60.0,
   "tests/test_uat_checklist_controls.py": 2.2,
