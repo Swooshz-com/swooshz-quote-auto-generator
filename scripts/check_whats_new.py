@@ -15,7 +15,8 @@ fetch or read is refused, never passed.
 
 A fix to a release from before What's New existed needs no entry, and says so. Git decides that, not an option: neither
 the candidate nor the commit live runs has the notes file anywhere in its history. A file that was deleted or dropped
-in a merge is still in the history, so that candidate is refused.
+in a merge is still in the history, so that candidate is refused. So is every candidate while live is such a commit: what
+staff already read is then not in live's file, and only a person can compare it.
 """
 from __future__ import annotations
 
@@ -141,9 +142,13 @@ class ReleaseNotes:
         return parse_whats_new(within_size(raw), singapore_today())
 
     def live_entries(self, commit: str) -> tuple[WhatsNewEntry, ...]:
-        """The notes staff can already read; none where the commit live runs does not hold the file."""
+        """The notes staff can already read; none only where live's history never held the file."""
         what, advice = "the notes of the commit live runs", f"Run: git fetch origin {commit}"
         if not self._git(what, advice, "ls-tree", "--full-tree", "--name-only", commit, "--", NOTES):
+            if self.ever_had_notes("the commit live runs", commit):
+                raise WhatsNewError(f"the commit live runs no longer has {NOTES}, but its history does, so staff may already "
+                                    "have read this candidate's newest entry. Compare it by hand with the last notes in "
+                                    "that history, and ask the owner before building.")
             return ()
         raw = self._git(what, advice, "show", f"{commit}:{NOTES}")
         try:

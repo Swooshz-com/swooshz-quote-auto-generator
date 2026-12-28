@@ -1758,7 +1758,8 @@ entry), and `tests.test_request_work_budget` for the route's zero database work.
 The release preflight runs `python scripts/check_whats_new.py --release
 <candidate commit>`, which also refuses a candidate whose newest entry is not
 dated after the release live runs, or is not newer than the newest one in live's
-own notes, or anything it cannot fetch or read. It fetches live's
+own notes, or when the live commit lost a notes file its history held, or
+anything it cannot fetch or read. It fetches live's
 pin itself, gives each Git call 30 seconds and then stops it with every
 program it started, one started through a shell included, names a `--repository`
 that is not a repository as the problem, ignores Git's path settings in the environment,
