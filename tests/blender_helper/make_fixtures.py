@@ -1208,10 +1208,10 @@ def no_glow_on_others(obj):
 
 
 def hidden_from_camera():
-    """Things that a camera does not see, though they still cast a shadow: a card that reaches past the floor, with a tag
-    that it does see; a frame in a placed chair; a placed copy of a lamp; a rail that places knobs and does not show
-    itself, with a flag that a camera does see; and more blades than Blender may list before copies are cut. The card, the
-    frame and the lamp glow magenta, the tag and the flag green."""
+    """Things that a camera does not see when Cycles renders, though they still cast a shadow: a card that reaches past the
+    floor, with a tag that it does see; a frame in a placed chair; a placed copy of a lamp; a rail that places knobs and
+    does not show itself, with a flag that a camera does see; and more blades than Blender may list before copies are cut.
+    The card, the frame and the lamp glow magenta, the tag and the flag green."""
     def hidden(obj):
         obj.visible_camera = False
         return no_glow_on_others(obj)
@@ -1234,6 +1234,7 @@ def hidden_from_camera():
     for thing in (rail, flag):
         scene.collection.objects.link(thing)
     hidden(grass(scene, 81_000, 0.00006))
+    scene.render.engine = "CYCLES"  # a new file has EEVEE, which would show the lamp and the knobs
     save("hidden_from_camera.blend")
 
 
