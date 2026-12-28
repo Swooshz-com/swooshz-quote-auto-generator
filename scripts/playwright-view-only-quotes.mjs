@@ -307,11 +307,17 @@ try {
   const { expected_draft_version, ...unversioned } = generatePayload;
   // Also when only the top-level session_id names the quote, as the final save would read it.
   const { quote_session: { session_id: named, ...unnamed }, ...rest } = unversioned;
+  // The page names the pictures by their keys (#429). For another user's quote the server knows none of them, and starts nothing.
+  const byKey = await run.api(admin, "POST", "/api/jobs", { type: "generate", payload: unversioned });
+  refused["generate with the pictures by key"] = byKey.body.reason_code;
+  assert(unversioned.images.length && unversioned.images.every((image) => image.session_file_key && !image.data_url), "the owner's Excel did not name its pictures", unversioned.images);
+  assert(byKey.status === 400 && byKey.body.reason_code === "stored_files_missing" && !byKey.body.job_id, "another user's pictures were given out by key", byKey);
+  const images = await Promise.all(unversioned.images.map(async (image) => ({ ...image, session_file_key: "", data_url: `data:image/png;base64,${(await run.png(admin, 40, 30)).toString("base64")}` })));
   for (const [name, payload] of Object.entries({
     "generate without a version": unversioned, "generate with a version": { ...unversioned, expected_draft_version },
     "generate naming the quote at the top": { ...rest, quote_session: unnamed, session_id: named },
   })) {
-    const started = await run.api(admin, "POST", "/api/jobs", { type: "generate", payload });
+    const started = await run.api(admin, "POST", "/api/jobs", { type: "generate", payload: { ...payload, images } });
     assert(started.status === 202 && started.body.job_id, "the generate job was not started", started);
     let job = null;
     for (let poll = 0; poll < 120 && !["failed", "blocked", "completed", "needs_review"].includes(job?.status); poll++) {

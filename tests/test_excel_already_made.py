@@ -1,0 +1,152 @@
+"""Download Excel on a quote that did not change gives the file already made, never one that a run now would make
+differently (#429, owner decision INT-SQAG-202612260002 choice 6).
+
+The page asks for the file "only as made now": the file when nothing it was made from changed, else 204, and the page
+starts a run. Local files, a database and object storage. What the page does with the answer:
+scripts/playwright-fast-steps.mjs, part "made". Synthetic data, no paid AI.
+"""
+import copy
+import dataclasses
+import shutil
+import tempfile
+import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from unittest import mock
+
+from tests import test_quote_publication_projection as projection
+
+s = projection.s
+ASKED = "&only=as-made-now"
+
+
+class ExcelAlreadyMadeTest(unittest.TestCase):
+    def setUp(self):
+        self.quote = projection.PublicationProjectionTest()
+        self.quote.setUp()
+        self.addCleanup(self.quote.doCleanups)
+
+    @contextmanager
+    def finished_quote(self, mode):
+        with self.subTest(mode=mode), self.quote.case(mode):
+            _job, result, content = self.quote.publish()
+            yield self.quote.links(result)[0], content["xlsx"]
+
+    def ask(self, link, **kwargs):
+        status, body = self.quote.request(link + ASKED, **kwargs)[:2]
+        return status, body
+
+    def assert_made_anew(self, link, content, why):
+        self.assertEqual(self.ask(link), (204, b""), why)
+        # The file itself stays: only a press that asks for "as made now" goes on to a run.
+        self.assertEqual(self.quote.request(link)[:2], (200, content), why)
+
+    def test_an_unchanged_quote_gives_the_same_file(self):
+        for mode in ("local", "database", "object"):
+            with self.finished_quote(mode) as (link, content):
+                self.assertEqual(self.ask(link), (200, content))
+                self.quote.generator.assert_called_once()
+                # Only a link that names its file is answered.
+                self.assertEqual(self.quote.request(link.split("?")[0] + "?only=as-made-now")[0], 404)
+                self.assertEqual(self.ask(link.replace(self.quote.session_id, "quote-that-is-not-there")), (204, b""))
+                if mode != "local":
+                    self.assertEqual(self.ask(link, unauthenticated=True)[0], 401)
+
+    def test_another_release_template_or_older_proof_makes_it_anew(self):
+        resolve, read = s.resolve_quote_template, s.read_pricing_ledger_record
+
+        def another_template(*args, **kwargs):
+            found = resolve(*args, **kwargs)
+            return dataclasses.replace(found, record={**found.record, "sha256": "e" * 64})
+
+        def proof_without(mark):
+            def older(*args, **kwargs):
+                metadata, editable = copy.deepcopy(read(*args, **kwargs))
+                metadata["publication"]["proof"].pop(mark)
+                return metadata, editable
+            return older
+
+        changes = {
+            "another release": ("app_release_mark", lambda: "f" * 64),
+            "another template": ("resolve_quote_template", another_template),
+            **{"a proof without " + mark: ("read_pricing_ledger_record", proof_without(mark))
+               for mark in ("app_release", "other_inputs_digest", "quote_template")},
+        }
+        for mode in ("local", "database"):
+            with self.finished_quote(mode) as (link, content):
+                for why, (name, changed) in changes.items():
+                    with mock.patch.object(s, name, new=changed):
+                        self.assert_made_anew(link, content, why)
+                self.assertEqual(self.ask(link), (200, content), "as it was again")
+
+    def test_a_changed_profile_or_pricing_reference_makes_it_anew(self):
+        for mode, current in (("local", "local_current_publication_authority"), ("database", "database_current_publication_authority")):
+            with self.finished_quote(mode) as (link, content):
+                read = getattr(s, current)
+                for part in ("profile", "pricing_reference"):
+                    def changed(*args, **kwargs):
+                        authority = copy.deepcopy(read(*args, **kwargs))
+                        authority[part]["digest"] = "d" * 64
+                        return authority
+
+                    with mock.patch.object(s, current, new=changed):
+                        self.assertEqual(self.ask(link), (204, b""), part)
+                self.assertEqual(self.ask(link), (200, content), "as it was again")
+
+    def test_what_cannot_be_read_gives_no_file(self):
+        unread = mock.Mock(side_effect=s.SqagStorageAccessError("Synthetic storage failure."))
+        for mode, authority in (("local", "local_current_publication_authority"), ("database", "database_current_publication_authority")):
+            with self.finished_quote(mode) as (link, content):
+                for name in ("resolve_quote_template", authority):
+                    with mock.patch.object(s, name, new=unread):
+                        self.assertEqual(self.ask(link), (204, b""), name)
+                self.assertEqual(self.ask(link), (200, content), "read again")
+
+    def test_a_change_to_any_part_of_the_app_is_another_release(self):
+        # The mark the app works out itself, on a copy of its folders. They are named here, so one left out there is seen.
+        with tempfile.TemporaryDirectory() as folder:
+            copy_of_app = Path(folder)
+            for name in ("webapp", "scripts", "templates"):
+                shutil.copytree(s.PROJECT_ROOT / name, copy_of_app / name, ignore=shutil.ignore_patterns("__pycache__"))
+
+            def mark():
+                with mock.patch.object(s, "PROJECT_ROOT", new=copy_of_app):
+                    return s.app_release_mark.__wrapped__()
+
+            as_it_is = mark()
+            self.assertEqual(as_it_is, s.app_release_mark(), "the same files in another folder")
+            for name in ("scripts/generate_quote.py", "templates/quote-layout/quotation-layout.xlsx",
+                         "templates/quote-template/standard.json", "webapp/server.py", "webapp/static/app.js"):
+                with self.subTest(changed=name):
+                    path = copy_of_app / name
+                    content = path.read_bytes()
+                    path.write_bytes(content + b" ")
+                    self.assertNotEqual(mark(), as_it_is)
+                    path.write_bytes(content)
+                    self.assertEqual(mark(), as_it_is, "put back")
+
+    def save_as_finished(self, **changes):
+        """What the page saves of a finished quote: "generated" as before, with these changes."""
+        payload = copy.deepcopy(self.quote.payload)
+        payload["quote_session"]["status"] = {"quote_generated": True}
+        payload["quote_session"]["draft_state"].update(changes)
+        self.quote.storage.create_or_update_quote_session(payload)
+
+    def test_a_changed_picture_booth_size_or_line_makes_it_anew(self):
+        # Pictures and booth size are no part of the proof's own check, so the link still gives the file; only these marks
+        # say it is old.
+        picture = {"name": "synthetic.png", "type": "image/png", "size": 9, "content_fingerprint": "sha256:" + "a" * 64}
+        for mode in ("local", "database"):
+            with self.finished_quote(mode) as (link, content):
+                self.save_as_finished()
+                self.assertEqual(self.ask(link), (200, content), "a save that changes nothing")
+                for changes in ({"images": [picture]}, {"boothDimensions": {"width": 9, "depth": 3}}):
+                    self.save_as_finished(**changes)
+                    self.assert_made_anew(link, content, str(list(changes)))
+                [row] = self.quote.payload["quote_session"]["draft_state"]["outputRows"]
+                self.save_as_finished(outputRows=[{**row, "description": "Another synthetic row"}], outputRevision=1)
+                self.assertNotEqual(self.ask(link)[0], 200, "a changed line")
+
+
+if __name__ == "__main__":
+    unittest.main()

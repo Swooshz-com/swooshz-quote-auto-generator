@@ -241,7 +241,7 @@ const cases = {
       "no answer": { start: { status: 502, body: {} }, poll: { status: 502, body: {} } },
       "started, then failed": { start: { status: 202, body: { ...run, status: "queued" } }, poll: { status: 200, body: { ...run, ...failed, result: { ...run, ...failed } } } },
       "refreshed before the answer": { start: review, press: resume },
-      // Download Excel leaves "generating", and an Excel that failed after a refresh "details_review".
+      // Download Excel leaves "generating", which is only this page waiting (#429), and an Excel that failed after a refresh "details_review".
       ...Object.fromEntries(["generating", "details_review"].flatMap((stage) => [[`${stage}, reference changed`, { stage, start: review }], [`${stage}, too many requests`, { stage, start: starts["too many requests"] }]])),
       // The server takes a draft that holds the review, without its prices, so that one is never sent.
       "refreshed, the review known": { start: review, press: resume, before: `setQuoteCommercialReview("pricing_reference_digest_mismatch", "synthetic-reference", "company");`, saves: 0 },
@@ -249,7 +249,7 @@ const cases = {
     for (const [name, { asked = true, saves = 1, ...how }] of Object.entries(tried)) {
       const ended = await refusedAnalysis(how);
       assert.ok(ended.said, name + ": nothing is said");
-      assert.deepEqual([ended.facts, ended.asked, ended.onLeaving.length], [[how.stage || "completed", ...FINISHED_FACTS.slice(1)], asked, 0], name);
+      assert.deepEqual([ended.facts, ended.asked, ended.onLeaving.length], [[how.stage && how.stage !== "generating" ? how.stage : "completed", ...FINISHED_FACTS.slice(1)], asked, 0], name);
       assert.deepEqual(ended.byPress.map((save) => [ended.same(save), save.generated]), Array(saves).fill([true, true]), name);
     }
   },
