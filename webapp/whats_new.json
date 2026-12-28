@@ -2,6 +2,14 @@
   "schema": "sqag-whats-new/v1",
   "entries": [
     {
+      "date": "2026-12-28",
+      "title": "Faster Excel, PDF and long quotes",
+      "points": [
+        "Excel and PDF start and arrive sooner, most of all on quotes with pictures. Confirm Quotation Basis on a long quote is quicker too.",
+        "Download Excel on a quote that has not changed now gives you the file already made. Change the quote, its company profile, pricing reference or quote template, and you get a new one."
+      ]
+    },
+    {
       "date": "2026-12-26",
       "title": "Faster Dashboard and quote opening",
       "points": [

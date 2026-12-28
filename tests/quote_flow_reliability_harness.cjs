@@ -31,7 +31,8 @@ async function generationOutputCases() {
     + '\nvar quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };'
     + '\nvar draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() { return false; }, listIsOwed() { return false; }, listToSend(files) { return files; }, async load() {},'
     + ' noteCopy(...copy) { this.copy = copy; }, copySourceFor() { return ""; } };';
-  const productionSource = constants + '\n' + functions.join('\n') + '\n' + source.match(/^class HeldOutput \{[^]*?^\}/m)[0];
+  const productionSource = constants + '\n' + functions.join('\n') + '\n' + source.match(/^class HeldOutput \{[^]*?^\}/m)[0]
+    + '\n' + source.match(/^class PricingReferenceMemory \{[^]*?^\}/m)[0];
   function productionContext() {
     const c = vm.createContext({ console, Set, Map });
     vm.runInContext(productionSource, c);
@@ -75,6 +76,8 @@ async function generationOutputCases() {
       const noop=()=>{};
       Object.assign(c, {
         commitActiveOutputEditor:()=> 'none',quoteCommercialReviewRequired:()=>false,outputRowsValid:()=>({valid:true,errors:[]}),
+        // The Excel already made has its own test: scripts/playwright-fast-steps.mjs.
+        giveExcelAlreadyMade:async()=>false,
         missingDetailFields:()=>[],quoteSessionHasFreshOutputExports:()=>prior,normalizeActiveJob:x=>x,
         newClientJobId:()=> 'job-synthetic-output',saveSessionState:noop,setWorkflowStage:noop,
         setResultStatus:label=>statuses.push(label),renderMessages:noop,clearPricingReviewMessages:noop,renderOutputValidationMessages:noop,syncControlStates:noop,
@@ -287,7 +290,7 @@ async function resumedPdfStatusCases() {
       updateDownloadButton: () => { calls.updateDownload++; },
       showGeneratedExportReadyModal: () => { calls.modalAttempt++; const ready = !!state.pdfFile; if (ready) calls.readyShown++; return ready; },
     });
-    vm.runInContext(['adoptGenerationOutputRows', 'resumeSavedJob', 'validQuoteDraftVersion', 'acknowledgeGeneratedQuoteDraft', 'generationFailureMessages', 'showExportFailure',
+    vm.runInContext(['adoptGenerationOutputRows', 'resumeSavedJob', 'saveFinishedRun', 'outputRowsAreTheLines', 'outputIsOlder', 'validQuoteDraftVersion', 'acknowledgeGeneratedQuoteDraft', 'generationFailureMessages', 'showExportFailure',
       'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'rememberPricingSelectionAcknowledgement', 'rememberSavedDraftAsAcknowledged',
       'setDownloadFiles', 'revisionNumber', 'postCommitProjectionWarningFrom', 'postCommitProjectionWarningMessage'].map(extract).join('\n') + '\n' + RECOVERY_ACK_STUB
       + '\nvar draftFileContents = { listIsOwed() { return false; } };', context);
@@ -602,7 +605,7 @@ async function lifecycleCases() {
     assert.equal(state.quoteSessionLoadError, "");
   } else if (mode === "pdf") {
     const { context: c, calls, state, elements } = fixture([
-      "revisionNumber", "pdfFileIsFresh", "handleViewPdf", "sayDownloadBlocked", "pdfRowsValid", "downloadButtonBlockReason", "viewCurrentPdfFile", "closePdfTabIfSessionEnded", "sessionAllowsDownload", "authenticationRecoveryNavigating",
+      "revisionNumber", "pdfFileIsFresh", "handleViewPdf", "sayDownloadBlocked", "pdfRowsValid", "downloadButtonBlockReason", "viewCurrentPdfFile", "closePdfTabIfSessionEnded", "sessionAllowsDownload", "signInIsBeingRecovered", "authenticationRecoveryNavigating",
       "showGeneratedExportReadyModal", "handleGeneratedExportReadyAction", "hideExcelGeneratingModal",
     ]);
     elements.sideViewPdfButton = { getAttribute: () => "false" };
@@ -670,9 +673,9 @@ async function lifecycleCases() {
     assert(elements.excelGeneratingModal.hidden);
     c.waitForUiPaint = async () => {};
 
-    // Use the real generation/file-attachment path, with transport and final save held.
+    // Use the real generation/file-attachment path, with transport and final save held. The PDF does not wait for that save (#429).
     vm.runInContext([
-      "handleGenerate", "validQuoteDraftVersion", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages",
+      "handleGenerate", "saveFinishedRun", "outputRowsAreTheLines", "outputIsOlder", "lineItemsSayTheSame", "recoveryDraftValueFingerprint", "validQuoteDraftVersion", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages",
       "validPricingLedgerReceipt", "unchangedDraftLedgerMatches",
       "setDownloadFiles", "clearActiveJob", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
       "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage",
@@ -680,6 +683,7 @@ async function lifecycleCases() {
     state.activeSidePanel = "output";
     state.basisConfirmed = true;
     state.outputRows = [{ description: "Synthetic row" }];
+    state.lineItems = [];
     state.pdfFile = null;
     state.pdfFileRevision = -1;
     let release, releaseSave, saveStarted = false, generationReturned;
@@ -728,13 +732,10 @@ async function lifecycleCases() {
     assert.equal(openedUrls.length, 0);
     release();
     await new Promise(setImmediate);
-    assert(saveStarted, "Completed job reaches the final save before handleGenerate returns");
+    await pending;
+    assert(saveStarted, "Completed job reaches the final save");
     assert.equal(state.pdfFile.url, result.quote_session.exports.pdf.view_url);
     assert.equal(c.pdfFileIsFresh(), true);
-    assert.equal(generationReturned, undefined);
-    assert(!elements.excelGeneratingModal.hidden && !elements.excelGeneratingSpinner.hidden);
-    assert.equal(openedUrls.length, 0);
-    releaseSave(); await pending;
     assert.equal(generationReturned, true);
     assert(!elements.excelGeneratingModal.hidden && elements.excelGeneratingSpinner.hidden);
     assert.equal(elements.excelGeneratingTitle.textContent, "PDF ready");
@@ -743,6 +744,9 @@ async function lifecycleCases() {
     assert.equal(elements.excelGeneratingActionButton.dataset.exportAction, "pdf");
     assert.equal(state.restorableOverlay, "pdf_ready");
     assert.equal(openedUrls.length, 0, "Completion waits for a real Open PDF click");
+    releaseSave();
+    await new Promise(setImmediate);
+    assert.equal(elements.excelGeneratingTitle.textContent, "PDF ready", "the end of the last save leaves the PDF ready");
 
     c.commitActiveOutputEditor = () => "blocked";
     c.handleGeneratedExportReadyAction();

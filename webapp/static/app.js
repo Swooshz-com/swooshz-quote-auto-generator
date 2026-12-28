@@ -306,7 +306,7 @@ const state = {
   images: [],
   headerLogo: null,
   workflowStage: "needs_images",
-  stageBeforeAnalysis: "",
+  stageBeforeWaiting: "",
   activeAppView: "dashboard",
   restorableOverlay: "",
   dashboardOperation: null,
@@ -1158,55 +1158,129 @@ function exactPricingReferenceSectionTitle(value = "") {
       && String(item?.source || "") === selectedSource
     ))
     : null;
-  const items = Array.isArray(reference?.items) ? reference.items : [];
-  const lookup = new Map();
-  const sectionEvidence = new Map();
-  items.forEach((item) => {
-    const title = basisDisplayTitle(item?.reference_section || item?.source_section || item?.section || "");
-    if (!title) return;
-    referenceSectionTitleAliases(title).forEach((candidate) => {
-      const key = sectionTitleKey(candidate);
-      if (key && !lookup.has(key)) lookup.set(key, title);
+  return reference ? PricingReferenceMemory.of(reference).sectionTitle(text) : "";
+}
+
+// What is worked out from a pricing reference, once for as long as the page has it (#429). It belongs to the loaded
+// object, which is never changed: a newer list is a new object, starts with nothing here, and the old one's goes with it.
+class PricingReferenceMemory {
+  static #memories = new WeakMap();
+
+  static of(reference) {
+    const memories = PricingReferenceMemory.#memories;
+    if (!memories.has(reference)) memories.set(reference, new PricingReferenceMemory(reference));
+    return memories.get(reference);
+  }
+
+  #reference;
+  #keys = new Map();
+  #titles = new Map();
+  #sections = null;
+  #itemsById = null;
+  #itemsByWords = null;
+
+  constructor(reference) {
+    this.#reference = reference;
+  }
+
+  static #once(memory, key, make) {
+    if (!memory.has(key)) memory.set(key, make());
+    return memory.get(key);
+  }
+
+  static #grouped(items, keysOf) {
+    const groups = new Map();
+    items.filter((item) => item && typeof item === "object").forEach((item) => {
+      new Set(keysOf(item)).forEach((key) => {
+        if (key) PricingReferenceMemory.#once(groups, key, () => []).push(item);
+      });
     });
-    const evidenceValues = [
-      item?.reference_section,
-      item?.source_section,
-      item?.section,
-      item?.description,
-      ...(Array.isArray(item?.aliases) ? item.aliases : []),
-      ...(Array.isArray(item?.match_terms) ? item.match_terms : []),
-      ...(Array.isArray(item?.object_families) ? item.object_families : []),
-      ...(Array.isArray(item?.remarks) ? item.remarks : []),
-    ];
-    const evidenceTokens = sectionEvidence.get(title) || new Set();
-    evidenceValues.forEach((evidence) => {
-      sectionTitleKey(evidence).split(/\s+/).filter(Boolean).forEach((token) => evidenceTokens.add(token));
+    return groups;
+  }
+
+  get #catalogue() {
+    const { authority_items: authorityItems, items } = this.#reference;
+    return [authorityItems, items].find(Array.isArray) || [];
+  }
+
+  sectionKey(title) {
+    return PricingReferenceMemory.#once(this.#keys, title, () => sectionTitleKey(title));
+  }
+
+  // The reference's own title for these words, or "".
+  sectionTitle(text) {
+    return PricingReferenceMemory.#once(this.#titles, text, () => this.#findSectionTitle(text));
+  }
+
+  itemsWithId(id) {
+    this.#itemsById ??= PricingReferenceMemory.#grouped(this.#catalogue, (item) => [canonicalPricingAuthorityText(item.id || item.pricing_keyword || "")]);
+    return this.#itemsById.get(id) || [];
+  }
+
+  itemsWithWords(key) {
+    this.#itemsByWords ??= PricingReferenceMemory.#grouped(this.#catalogue, (item) => (
+      [item.description, item.catalog_description, item.pricing_reference_description].filter(Boolean).map(comparableCatalogueReferenceKey)
+    ));
+    return this.#itemsByWords.get(key) || [];
+  }
+
+  #readSections() {
+    const lookup = new Map();
+    const evidence = new Map();
+    const words = new Map();
+    const wordsOf = (value) => PricingReferenceMemory.#once(words, value, () => sectionTitleKey(value).split(/\s+/).filter(Boolean));
+    (Array.isArray(this.#reference.items) ? this.#reference.items : []).forEach((item) => {
+      const title = basisDisplayTitle(item?.reference_section || item?.source_section || item?.section || "");
+      if (!title) return;
+      if (!evidence.has(title)) {
+        evidence.set(title, new Set());
+        referenceSectionTitleAliases(title).forEach((candidate) => {
+          const key = sectionTitleKey(candidate);
+          if (key && !lookup.has(key)) lookup.set(key, title);
+        });
+      }
+      const tokens = evidence.get(title);
+      [
+        item?.reference_section,
+        item?.source_section,
+        item?.section,
+        item?.description,
+        ...(Array.isArray(item?.aliases) ? item.aliases : []),
+        ...(Array.isArray(item?.match_terms) ? item.match_terms : []),
+        ...(Array.isArray(item?.object_families) ? item.object_families : []),
+        ...(Array.isArray(item?.remarks) ? item.remarks : []),
+      ].forEach((value) => wordsOf(value).forEach((token) => tokens.add(token)));
     });
-    sectionEvidence.set(title, evidenceTokens);
-  });
-  const inputKeys = referenceSectionTitleAliases(text).map(sectionTitleKey).filter(Boolean);
-  const exact = inputKeys.map((key) => lookup.get(key)).find(Boolean);
-  if (exact) return exact;
-  const inputTokens = new Set(inputKeys.join(" ").split(/\s+/).filter(Boolean));
-  if (!inputTokens.size) return "";
-  let bestTitle = "";
-  let bestScore = 0;
-  let tied = false;
-  sectionEvidence.forEach((tokens, title) => {
-    let overlap = 0;
-    inputTokens.forEach((token) => {
-      if (tokens.has(token)) overlap += 1;
+    return { lookup, evidence };
+  }
+
+  #findSectionTitle(text) {
+    this.#sections ??= this.#readSections();
+    const { lookup, evidence } = this.#sections;
+    const inputKeys = referenceSectionTitleAliases(text).map((alias) => this.sectionKey(alias)).filter(Boolean);
+    const exact = inputKeys.map((key) => lookup.get(key)).find(Boolean);
+    if (exact) return exact;
+    const inputTokens = new Set(inputKeys.join(" ").split(/\s+/).filter(Boolean));
+    if (!inputTokens.size) return "";
+    let bestTitle = "";
+    let bestScore = 0;
+    let tied = false;
+    evidence.forEach((tokens, title) => {
+      let overlap = 0;
+      inputTokens.forEach((token) => {
+        if (tokens.has(token)) overlap += 1;
+      });
+      const score = overlap / inputTokens.size;
+      if (score >= 0.6 && score > bestScore) {
+        bestTitle = title;
+        bestScore = score;
+        tied = false;
+      } else if (score >= 0.6 && score === bestScore && title !== bestTitle) {
+        tied = true;
+      }
     });
-    const score = inputTokens.size ? overlap / inputTokens.size : 0;
-    if (score >= 0.6 && score > bestScore) {
-      bestTitle = title;
-      bestScore = score;
-      tied = false;
-    } else if (score >= 0.6 && score === bestScore && title !== bestTitle) {
-      tied = true;
-    }
-  });
-  return tied ? "" : bestTitle;
+    return tied ? "" : bestTitle;
+  }
 }
 
 function normalizeQuoteBasisTitle(value = "") {
@@ -1655,16 +1729,20 @@ function updateGeneratorCopy() {
     : generator.dropMeta;
 }
 
+// The page only waits in these: for an analysis, or for an Excel or PDF.
+const WAITING_STAGES = ["analyzing", "generating"];
+
 function setWorkflowStage(stage) {
-  if (stage === "analyzing" && state.workflowStage !== "analyzing") state.stageBeforeAnalysis = state.workflowStage;
+  if (WAITING_STAGES.includes(stage) && !WAITING_STAGES.includes(state.workflowStage)) state.stageBeforeWaiting = state.workflowStage;
   state.workflowStage = stage;
   document.body.dataset.workflowStage = stage;
 }
 
-// The step the quote is at, as it is saved. "analyzing" is only this page waiting: the quote keeps the step from before until
-// a result is there, so an analysis that is refused, or never starts, leaves it as it was (#250).
+// The step the quote is at, as it is saved. While this page only waits, the quote keeps the step from before until a result
+// is there, so an analysis that is refused, or never starts, leaves it as it was (#250), and an Excel or PDF of a saved
+// quote starts without saving it again (#429).
 function quoteWorkflowStage() {
-  return state.workflowStage === "analyzing" ? state.stageBeforeAnalysis : state.workflowStage;
+  return WAITING_STAGES.includes(state.workflowStage) ? state.stageBeforeWaiting : state.workflowStage;
 }
 
 function parseTimestampMs(value) {
@@ -3480,14 +3558,8 @@ function pricingAuthorityNumber(value) {
 
 function pricingReferenceCatalogItem(reference = currentPricingReference(), itemId = "") {
   const canonicalId = canonicalPricingAuthorityText(itemId);
-  const items = Array.isArray(reference?.authority_items)
-    ? reference.authority_items
-    : reference?.items;
-  if (!reference || !canonicalId || !Array.isArray(items)) return null;
-  const matches = items.filter((item) => (
-    item && typeof item === "object"
-    && canonicalPricingAuthorityText(item.id || item.pricing_keyword || "") === canonicalId
-  ));
+  if (!reference || !canonicalId) return null;
+  const matches = PricingReferenceMemory.of(reference).itemsWithId(canonicalId);
   return matches.length === 1 ? matches[0] : null;
 }
 
@@ -6094,13 +6166,28 @@ class DraftFileContents {
   serverHolds(sessionId, files) {
     const server = this.server;
     if (!server.files || !server.sessionId || server.sessionId !== safeQuoteSessionId(sessionId || "") || server.files.length !== files.length) return false;
-    const fingerprint = (file) => normalizedContentFingerprint(file.content_fingerprint);
-    return files.every((file, index) => {
-      const held = server.files[index];
-      return this.keyOf(file) === this.keyOf(held) && String(file.type || "") === String(held.type || "")
-        && (Number(file.size) || 0) === (Number(held.size) || 0)
-        && (!fingerprint(file) || !fingerprint(held) || fingerprint(file) === fingerprint(held));
+    return files.every((file, index) => this.isSameFile(file, server.files[index]));
+  }
+
+  isSameFile(file, held) {
+    const fingerprint = (one) => normalizedContentFingerprint(one.content_fingerprint);
+    return this.keyOf(file) === this.keyOf(held) && String(file.type || "") === String(held.type || "")
+      && (Number(file.size) || 0) === (Number(held.size) || 0)
+      && (!fingerprint(file) || !fingerprint(held) || fingerprint(file) === fingerprint(held));
+  }
+
+  // These pictures as a job of the open quote sends them: one the server holds goes by its key, without its contents (#429).
+  // The same list when there is none to name.
+  byKey(images) {
+    const { sessionId, files } = this.server;
+    if (!images?.some(referenceFileHasPayload) || !files || !sessionId || sessionId !== safeQuoteSessionId(state.quoteSessionId || "")) return images;
+    const held = new Map(files.map((file) => [this.keyOf(file), file]));
+    const sent = images.map((image, index) => {
+      const named = sessionImageMetadata(image, index);
+      const record = referenceFileHasPayload(image) && held.get(this.keyOf(named));
+      return record && this.isSameFile(named, record) ? { ...image, session_file_key: named.session_file_key, data_url: "" } : image;
     });
+    return sent.every((image, index) => image === images[index]) ? images : sent;
   }
 
   // The server said it holds exactly the list a save of these files would send, so a save need not send it.
@@ -7676,6 +7763,8 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   setResultStatus(state.aiFailed ? "No usable AI draft" : state.downloadFile ? "Completed" : "No job yet", state.aiFailed ? "is-bad" : state.downloadFile ? "is-ok" : "");
   setWorkflowStage(rejectedRestoredActiveJob || options.suppressAutomaticOperations === true
     ? restoredIdleStage(restoredState) : restoredWorkflowStage(restoredState));
+  // An earlier release saved "generating" as the quote's step, and did not say which one was before it.
+  if (state.workflowStage === "generating") state.stageBeforeWaiting = "generating";
   forgetQuoteErrors();
   if (state.aiFailed) {
     showAiFailureBanner();
@@ -9239,6 +9328,7 @@ async function fetchFile(url, fallbackName) {
   }
   return {
     ok: true,
+    status: response.status,
     blob,
     filename: filenameFromContentDisposition(response.headers.get("Content-Disposition"), fallbackName),
   };
@@ -10060,10 +10150,9 @@ function pricingReferenceNamedRowsText(result = state.pendingPricingReference) {
   ].filter(Boolean).join(" ");
 }
 
-// Shows one saved version in the editor, and holds it as the version opened.
+// Shows one saved version in the editor, and holds it as the version opened. The list the quotes use stays as it is (#429):
+// it is read again after a save.
 function showPricingReferenceInEditor(reference, revision) {
-  const existingIndex = state.pricingReferences.findIndex((item) => pricingReferenceSelectValue(item) === pricingReferenceSelectValue(reference));
-  if (existingIndex >= 0) state.pricingReferences[existingIndex] = reference;
   state.editingPricingReferenceId = reference.id || "";
   state.pendingPricingReference = pricingReferencePreviewFromReference(reference);
   if (elements.pricingReferenceName) elements.pricingReferenceName.value = reference.label || reference.id || "";
@@ -13289,7 +13378,8 @@ function sayDownloadBlocked(fileReady = () => downloadFileIsFresh(state.download
   showBlockedAction(() => downloadButtonBlockReason(rowsValid(), fileReady()), { details: false, title: STEP_BLOCKED_TITLE });
 }
 
-// A PDF already made for these rows opens as it is; Download Excel makes the workbook again on every press.
+// A PDF already made for these rows opens as it is. Download Excel gives the Excel already made only when the server says a
+// run now would make the same one, else it makes a new one, so its rows are read as for a new file.
 function pdfRowsValid() {
   return outputRowsValid(state.outputRows, { newFile: !pdfFileIsFresh(state.pdfFile) });
 }
@@ -13469,7 +13559,8 @@ async function downloadCurrentExcelFile(file = state.downloadFile) {
 // the press is answered: the file saved, or why not said.
 async function downloadSavedFile(url, fallbackName) {
   renderMessages([], "", { source: "download" });
-  if (!await sessionAllowsDownload()) return false;
+  if (await signInIsBeingRecovered()) return false;
+  // An ended sign-in is found by the file's own answer (fetchFile).
   const { ok, data, blob, filename, authenticationRecovery } = await fetchFile(url, fallbackName);
   if (authenticationRecovery || data?.page_unloading) return false;
   if (!ok) {
@@ -13530,8 +13621,8 @@ async function handleViewPdf(event) {
     if (generated) pdfReady = showGeneratedExportReadyModal(true);
   } finally {
     if (!pdfReady) hideExcelGeneratingModal();
-    // A refused save or a stopped run is said once "Generating PDF" closes (#209).
-    if (!pdfReady) quoteSaveConflict.reportAfterRun();
+    // A refused save or a stopped run is said once "Generating PDF" closes, or "PDF ready" after it (#209).
+    quoteSaveConflict.reportAfterRun();
   }
 }
 
@@ -13750,9 +13841,11 @@ function basisLineIsInformationalDimension(line = {}) {
 
 function outputRowSectionMatchesBasis(row = {}, sectionTitle = "") {
   if (!String(sectionTitle || "").trim()) return true;
-  const basisSection = sectionTitleKey(normalizeQuoteBasisTitle(sectionTitle));
+  const reference = currentPricingReference();
+  const keyOf = (title) => (reference ? PricingReferenceMemory.of(reference).sectionKey(title) : sectionTitleKey(title));
+  const basisSection = keyOf(normalizeQuoteBasisTitle(sectionTitle));
   if (!basisSection) return true;
-  const rowSection = sectionTitleKey(row.section);
+  const rowSection = keyOf(row.section);
   if (!rowSection) return true;
   return rowSection === basisSection;
 }
@@ -14532,7 +14625,9 @@ function quoteLineItems() {
 
 // Staff changed a row of Output, or deleted it (no row given). Rows of an older Output stay out of the quote's lines:
 // the next Confirm puts what staff did there on the line it was done for (HeldOutput).
-function changeOutputRow(index, row = null) {
+function changeOutputRow(index, changed = null) {
+  // As Output shows it, so the quote's lines are saved with it as they are, and not once more when its Excel starts (#429).
+  const row = changed && preserveOutputRowIdentity(changed, normalizeOutputRow(changed));
   const older = outputIsOlder();
   if (older) HeldOutput.holdOlder();
   const [before] = state.outputRows.splice(index, 1, ...(row ? [row] : []));
@@ -15911,27 +16006,6 @@ function comparableCatalogueReferenceKey(value = "") {
   return tokens.join(" ").replace(/^(?:m2|sqm|m length|m run|m|nos|no|lot|sets?)\s+/, "").trim();
 }
 
-// Index each loaded catalogue once (keyed by its items array) so every render stays O(lines).
-const catalogueReferenceKeyIndexes = new WeakMap();
-
-function catalogueItemsByReferenceKey(items) {
-  const cached = catalogueReferenceKeyIndexes.get(items);
-  if (cached && cached.length === items.length) return cached.index;
-  const index = new Map();
-  items.forEach((item) => {
-    if (!item || typeof item !== "object") return;
-    new Set([item.description, item.catalog_description, item.pricing_reference_description]
-      .filter(Boolean).map((value) => comparableCatalogueReferenceKey(value)).filter(Boolean))
-      .forEach((key) => {
-        const list = index.get(key);
-        if (list) list.push(item);
-        else index.set(key, [item]);
-      });
-  });
-  catalogueReferenceKeyIndexes.set(items, { length: items.length, index });
-  return index;
-}
-
 // The AI named one exact catalogue item of the selected reference but measured nothing.
 // Show that item and its catalogue price and ask only for the quantity. This is display
 // only: an entered quantity goes through the normal server pricing admission.
@@ -15941,9 +16015,8 @@ function basisCatalogueQuantityItem(line = {}) {
   const bracketed = bracketedCatalogReferenceParts(line.text || "");
   const key = bracketed ? comparableCatalogueReferenceKey(bracketed.reference) : "";
   const reference = currentPricingReference();
-  const items = Array.isArray(reference?.authority_items) ? reference.authority_items : reference?.items;
-  if (!key || !Array.isArray(items)) return null;
-  const matches = catalogueItemsByReferenceKey(items).get(key) || [];
+  if (!key || !reference) return null;
+  const matches = PricingReferenceMemory.of(reference).itemsWithWords(key);
   if (matches.length !== 1) return null;
   const item = matches[0];
   const id = String(item.id || item.pricing_keyword || "").trim();
@@ -19887,13 +19960,17 @@ async function recoverFromAuthenticationResponse(response, data) {
   return recoverRequiredAuthentication(401, body);
 }
 
+// True when the page is on its way to a new sign-in already, which this goes on with: nothing is asked for meanwhile.
+async function signInIsBeingRecovered() {
+  if (!state.authenticationRecoveryRequested) return false;
+  await recoverRequiredAuthentication(401, { status: "auth_required" });
+  return true;
+}
+
 // Plain-navigation downloads never reach JavaScript, so a 401 would surface as
 // a failed download. Check the session first; only a 401 stops the download.
 async function sessionAllowsDownload() {
-  if (state.authenticationRecoveryRequested) {
-    await recoverRequiredAuthentication(401, { status: "auth_required" });
-    return false;
-  }
+  if (await signInIsBeingRecovered()) return false;
   if (!state.authRequired) return true;
   const { status } = await getJson("/api/session", { logFetchFailure: false });
   return status !== 401;
@@ -23563,11 +23640,16 @@ async function startJob(type, payload, options = {}) {
   }
   // An Excel run saves the quote too. How it ends is read later, or never when the page is left meanwhile.
   const sending = ["generate", "generate_pdf"].includes(type) ? ownQuoteSaves.send("", { change: false }) : null;
-  const started = await postJson("/api/jobs", {
+  const send = (sent) => postJson("/api/jobs", {
     type,
-    payload,
+    payload: sent,
     ...(options.jobId ? { job_id: options.jobId } : {}),
   }, sending ? { headers: sending.headers } : {});
+  // The server takes no picture of a Re by its key (server.py `payload_with_saved_pictures`), so those go as they are.
+  const images = type === "basis_chat" ? payload.images : draftFileContents.byKey(payload.images);
+  let started = await send(images === payload.images ? payload : { ...payload, images });
+  // The server lost one after all: it started nothing, and is asked once more with the contents.
+  if (images !== payload.images && started.data?.reason_code === "stored_files_missing") started = await send(payload);
   if (sending) ownQuoteSaves.answered(sending, started);
   return started;
 }
@@ -23606,13 +23688,19 @@ async function readJob(jobId, { onStatus, startUnconfirmed = false } = {}) {
   }
 }
 
+// A job is asked for often at first, as most end within seconds, then less often.
+const JOB_ASKED_OFTEN_MS = 15000;
+const JOB_WAIT_AT_FIRST_MS = 250;
+const JOB_WAIT_MS = 900;
+
 async function pollJob(jobId, onStatus) {
+  const startedAt = Date.now();
   while (jobId) {
     const answer = await readJob(jobId, { onStatus });
     if (!answer.ok) return answer;
     if (typeof onStatus === "function") onStatus(answer.data);
     if (FINAL_JOB_STATUSES.has(answer.data.status)) return answer;
-    await delay(900);
+    await delay(Date.now() - startedAt < JOB_ASKED_OFTEN_MS ? JOB_WAIT_AT_FIRST_MS : JOB_WAIT_MS);
   }
   return { ok: false, data: { status: "failed", errors: genericFailureMessages() } };
 }
@@ -24705,6 +24793,39 @@ function adoptGenerationOutputRows(data = {}, inputRows = state.lineItems, optio
   return data;
 }
 
+// Download Excel on a quote that did not change gives the file already made, without a new run (#429). The server is asked,
+// as only it knows whether the template, the pricing reference, the company profile and this release of the app are still
+// the ones the file was made with. False when a run has to make the file, which also says what is wrong, if anything is.
+async function giveExcelAlreadyMade() {
+  await quoteSessionDraftSavePromise?.catch(() => null);
+  const { quoteSessionId: sessionId, downloadFile: { url, name } } = state;
+  if (!quoteSessionDraftIsConfirmed(sessionId, quoteSessionDraftComparisonKey(), sessionFileRecordsFromDraft())) return false;
+  const { ok, status, blob, filename, authenticationRecovery, data } = await fetchFile(`${url}&only=as-made-now`, name || "quotation.xlsx");
+  if (authenticationRecovery || data?.page_unloading) return true;
+  // Another press started a run meanwhile, or this quote is no longer open to be changed here.
+  if (!ok || status !== 200) return state.isGenerating || state.quoteViewOnly || state.quoteSessionId !== sessionId;
+  downloadBlobFile(filename, blob);
+  return true;
+}
+
+// The last save of an Excel or PDF run. The server has the file already, so staff get it without waiting for this save (#429).
+// A failed one says so by itself, once the file's own box is closed (RefusedQuoteSave, QuoteSaveConflict).
+// It keeps the lines as the run sent them: a quote opened again holds them without the mark that keeps staff's own unit.
+function saveFinishedRun() {
+  if (state.basisConfirmed && outputRowsAreTheLines()) state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+  saveQuoteSessionDraftState({ quoteGenerated: true }).catch(() => {});
+}
+
+// Whether two lists of line items say the same, by the server's rule (server.py `quote_row_as_staff_left_it`): a quote opened
+// again writes a field that holds nothing, which the page that saved it left out, and that is no change to save (#429).
+function lineItemsSayTheSame(rows, others) {
+  const said = (list) => recoveryDraftValueFingerprint(list.map(({ output_unit_locked: _locked, ...row }) => Object.fromEntries(
+    Object.entries(row).filter(([, value]) => value !== undefined && !["\"\"", "null", "[]", "{}"].includes(JSON.stringify(value))),
+  )));
+  return said(rows) === said(others);
+}
+
+// True when a run made a file that is ready to give.
 async function handleGenerate(options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   if (state.isGenerating || state.quoteViewOnly) return;
@@ -24725,7 +24846,10 @@ async function handleGenerate(options = {}) {
       syncControlStates();
       return;
     }
-    if (state.basisConfirmed) state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+    if (state.basisConfirmed) {
+      const lines = retainExcludedBasisPricingRows(outputRowsToLineItems());
+      if (!lineItemsSayTheSame(lines, state.lineItems)) state.lineItems = lines;
+    }
   }
   if (!state.basisConfirmed) {
     if (hasSubmittedQuoteBasis()) {
@@ -24754,6 +24878,8 @@ async function handleGenerate(options = {}) {
     setWorkflowStage("basis_review");
     return;
   }
+
+  if (!viewPdf && downloadFileIsFresh() && await giveExcelAlreadyMade()) return false;
 
   const jobType = viewPdf ? "generate_pdf" : "generate";
   const operation = normalizeActiveJob({
@@ -24880,11 +25006,8 @@ async function handleGenerate(options = {}) {
       renderMessages([]);
     }
   }
-  if (postCommitProjectionWarning) {
-    saveSessionState();
-  } else {
-    await saveQuoteSessionDraftState({ quoteGenerated: true });
-  }
+  if (postCommitProjectionWarning) saveSessionState();
+  else saveFinishedRun();
   syncControlStates();
   return postCommitProjectionWarning
     ? false
@@ -25179,16 +25302,12 @@ async function resumeSavedJob() {
     }
     renderPricingMatches(state.outputRows);
     renderMatchSummary({ pricing_matches: state.outputRows });
-    if (postCommitProjectionWarning) {
-      saveSessionState();
-    } else {
-      await saveQuoteSessionDraftState({ quoteGenerated: true });
-    }
     state.isGenerating = false;
     clearActiveJob();
+    if (postCommitProjectionWarning) saveSessionState();
+    else saveFinishedRun();
     syncControlStates();
-    if (!needsPricingReview && !postCommitProjectionWarning && showGeneratedExportReadyModal(viewPdf)) return;
-    hideExcelGeneratingModal();
+    if (needsPricingReview || postCommitProjectionWarning || !showGeneratedExportReadyModal(viewPdf)) hideExcelGeneratingModal();
     return;
   }
 
@@ -26110,7 +26229,8 @@ const waitingQuoteNotice = {
 
 // notice: isTrue, waits, anyView and shown, as waitingQuoteNotice keeps them.
 function showQuoteNotSavedModal(message, title = "Quote not saved", notice) {
-  if (otherBoxIsOpen() || notice?.waits?.()) {
+  // "PDF ready" holds the button that opens the file, so it is not covered either.
+  if (otherBoxIsOpen() || state.restorableOverlay === "pdf_ready" || notice?.waits?.()) {
     waitingQuoteNotice.hold(message, title, notice);
     return;
   }
@@ -26971,8 +27091,8 @@ function wireEvents() {
       if (generated) await downloadCurrentExcelFile();
     } finally {
       hideExcelGeneratingModal();
-      // A refused save or a stopped run is said once "Generating Excel" closes (#209).
-      if (!generated) quoteSaveConflict.reportAfterRun();
+      // A refused save, also the one after the file, or a stopped run is said once "Generating Excel" closes (#209).
+      quoteSaveConflict.reportAfterRun();
     }
   });
   elements.sideViewPdfButton.addEventListener("click", handleViewPdf);

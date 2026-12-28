@@ -43,6 +43,8 @@ FROZEN_EPOCH = 1_796_000_000.0  # one fixed clock for wall time; the monotonic c
 # The forensic manifests record the app revision, read from the checkout's git HEAD (the fixture
 # clears GIT_REVISION): a commit id on CI, often empty in a worktree. Pin one synthetic value.
 FIXED_APP_REVISION = "0" * 40
+# A finished quote's proof names the release that made its files, a digest of the app's own files: every change would move it.
+FIXED_APP_RELEASE = "0" * 64
 
 
 class FrozenDatetime(dt.datetime):
@@ -193,6 +195,7 @@ class StaffPaths:
             stack.enter_context(mock.patch.object(s.secrets, "token_hex", side_effect=self.fixed_hex))
             stack.enter_context(mock.patch.object(s.secrets, "token_urlsafe", side_effect=self.fixed_urlsafe))
             stack.enter_context(mock.patch.object(s, "runtime_application_revision", return_value=FIXED_APP_REVISION))
+            stack.enter_context(mock.patch.object(s, "app_release_mark", return_value=FIXED_APP_RELEASE))
             stack.enter_context(mock.patch.object(s, "xlsx_bytes_with_embedded_layout_rules", host_independent_layout))
             stack.enter_context(mock.patch.object(s, "pricing_catalog_path_for_payload", lf_pricing_catalog))
             # Rate limits count wall time, which is frozen here: start from empty buckets.

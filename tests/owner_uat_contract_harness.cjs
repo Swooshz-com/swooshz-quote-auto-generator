@@ -64,6 +64,7 @@ function outputCatalogueBaseline(){return null;}
 function currentPricingReference(){return {items:[]};}
 function selectedPricingReferenceCurrency(){return 'SGD';}
 function pricingReferenceCatalogItem(){return null;}
+function normalizeOutputRow(row){return row;}
 const PRICING_AUTHORITY_TRUSTED_VARIANTS=new Set(['manual','catalog','included']);
 const DEFAULT_CURRENCY_LABEL='SGD';
 function normalizeCurrencyLabel(v){return String(v).toUpperCase();}
@@ -94,7 +95,7 @@ if (input.mode==='reopen') {
   (async()=>{
     for(const type of ['generate','generate_pdf','draft','basis_chat']) {
       let posts=0;const options=[];
-      const c={state:{},ownQuoteSaves:{ page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null },blocked:true,commitActiveOutputEditor:value=>{options.push(value);return c.blocked?'blocked':'unchanged';},postJson:async()=>{posts++;return {ok:true,data:{job_id:'synthetic-job'}};}};
+      const c={state:{},draftFileContents:{byKey:images=>images},ownQuoteSaves:{ page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null },blocked:true,commitActiveOutputEditor:value=>{options.push(value);return c.blocked?'blocked':'unchanged';},postJson:async()=>{posts++;return {ok:true,data:{job_id:'synthetic-job'}};}};
       vm.createContext(c);vm.runInContext(extract('startJob'),c);
       const rejected=await c.startJob(type,{},{});assert.equal(rejected.ok,false);assert.equal(rejected.data.status,'blocked');assert.equal(posts,0);assert.equal(options[0].commit,false);
       c.blocked=false;assert.equal((await c.startJob(type,{},{})).ok,true);assert.equal(posts,1);
@@ -320,7 +321,7 @@ if (input.mode==='reopen') {
     quoteSessionDraftSaveTimer:null,quoteSessionDraftSavePromise:null,browserRecoveryEpoch:0,quoteSaveConflict,Promise,JSON,
     appIsBusy:()=>false,sayOpenPriceBox:noop,blockedStepMessage:{refresh:noop},refusedQuoteSave,quoteSavePace:new QuoteSavePace(),
     buildPricingAuthority,normalizeOutputPricingAuthority,collectQuoteExchangeRate:()=>1,collectQuoteCurrency:()=>'SGD',quoteCommercialStateIsOwned,
-    outputCatalogueBaseline,currentPricingReference,selectedPricingReferenceCurrency,pricingReferenceCatalogItem,PRICING_AUTHORITY_TRUSTED_VARIANTS,
+    outputCatalogueBaseline,currentPricingReference,selectedPricingReferenceCurrency,pricingReferenceCatalogItem,normalizeOutputRow,PRICING_AUTHORITY_TRUSTED_VARIANTS,
     DEFAULT_CURRENCY_LABEL,normalizeCurrencyLabel,canonicalPricingAuthorityText,outputRowsValid,
     outputRowsToLineItems:()=>c.state.outputRows.map(row=>({...row})),
     updateDownloadButton:noop,renderOutputValidationMessages:noop,renderMatchSummary:noop,syncControlStates:noop,saveSessionState:noop,
@@ -413,6 +414,7 @@ if (input.mode==='reopen') {
 } else if (input.mode==='alignment') {
   const sectionTitleKey=(value)=>String(value||'').toLowerCase();
   const normalizeQuoteBasisTitle=(value)=>value;
+  const currentPricingReference=()=>null;
   const outputRowCoversBasisLine=()=>true;
   eval(extract('outputRowSectionMatchesBasis'));
   eval(extract('outputRowBasisMatchRank'));

@@ -35018,6 +35018,65 @@ def quote_artifact_matches_publication_proof(
     )
 
 
+APP_RELEASE_FOLDERS = ("webapp", "scripts", "templates")
+
+
+@functools.lru_cache(maxsize=1)
+def app_release_mark() -> str:
+    """This release of the app: a digest of every file it is made of, so any other release has another one (#429).
+
+    The live server is not told its commit (`runtime_application_revision` is empty there), so the files say it.
+    """
+    mark = hashlib.sha256()
+    for folder in APP_RELEASE_FOLDERS:
+        for path in sorted((PROJECT_ROOT / folder).rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                mark.update(f"{path.relative_to(PROJECT_ROOT).as_posix()}\n".encode("utf-8"))
+                mark.update(hashlib.sha256(path.read_bytes()).digest())
+    return mark.hexdigest()
+
+
+def quote_publication_other_inputs_digest(patch: dict[str, Any]) -> str:
+    """What a run is given of the quote beside its commercial state: the pictures and the booth size."""
+    draft_state = quote_session_draft_state(patch)
+    images = draft_state.get("images") if isinstance(draft_state.get("images"), list) else []
+    return quote_session_safe_digest({
+        "images": [{key: image.get(key) for key in ("name", "type", "size", "content_fingerprint")}
+                   for image in images if isinstance(image, dict)],
+        "booth_dimensions": draft_state.get("boothDimensions"),
+    })
+
+
+def quote_files_are_as_made_now(storage: LocalSqagStorage | DatabaseSqagStorage, session_id: str) -> bool:
+    """Whether a run now would make the quote's current files again as they are, so Download Excel may give the one
+    already made (#429). Whoever serves the file still checks its publication proof.
+
+    A profile, pricing reference or template that changed since, another release of the app, and a file made before the
+    proof recorded these all say no. So does what cannot be read: the run that follows says what is wrong.
+    """
+    try:
+        metadata, _editable = read_pricing_ledger_record(storage, session_id)
+        publication = metadata.get("publication") if isinstance(metadata.get("publication"), dict) else {}
+        proof = publication.get("proof") if isinstance(publication.get("proof"), dict) else {}
+        made_with = proof.get("quote_template") if isinstance(proof.get("quote_template"), dict) else {}
+        if (
+            proof.get("app_release") != app_release_mark()
+            or proof.get("other_inputs_digest") != quote_publication_other_inputs_digest(quote_session_proof_patch(metadata))
+        ):
+            return False
+        payload = quote_session_authority_payload(metadata)
+        authority = (
+            database_current_publication_authority(storage, payload)
+            if isinstance(storage, DatabaseSqagStorage) else local_current_publication_authority(payload)
+        )
+        if not quote_session_publication_authority_matches(metadata, authority):
+            return False
+        template = resolve_quote_template(explicit_pricing_reference_selection(payload), storage).record
+        return bool(made_with.get("digest")) and made_with["digest"] == template["sha256"]
+    except SqagStorageAccessError:
+        return False
+
+
 def quote_session_publication_proof(
     metadata: dict[str, Any],
     patch: dict[str, Any],
@@ -35081,6 +35140,8 @@ def quote_session_publication_proof(
         })
         proof["quote_template"] = binding["quote_template"]
         proof["admitted_draft_version"] = binding["admitted_draft_version"]
+        proof["app_release"] = app_release_mark()
+        proof["other_inputs_digest"] = quote_publication_other_inputs_digest(patch)
     return _validate_quote_publication_authority_proof(proof)
 
 
@@ -40742,8 +40803,14 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if storage is None:
                 return
             valid_comparison, comparison = quote_publication_query(parsed.query)
-            if not valid_comparison:
+            only_as_made_now = parse_qs(parsed.query).get("only") == ["as-made-now"]
+            if not valid_comparison or (only_as_made_now and comparison is None):
                 self.send_saved_file_refusal({"error": "Not found"}, 404)
+                return
+            if only_as_made_now and not quote_files_are_as_made_now(storage, quote_session_download_match.group(1)):
+                self.send_response(204)
+                self.send_security_headers()
+                self.end_headers()
                 return
             self.send_quote_session_download(quote_session_download_match.group(1), quote_session_download_match.group(2), storage, expected_publication=comparison)
             return
