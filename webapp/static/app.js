@@ -26211,8 +26211,26 @@ function showQuoteNotSavedModal(message, title = "Quote not saved", notice) {
   elements.excelGeneratingActionButton.hidden = true;
   elements.excelGeneratingModal.classList.add("is-ready");
   // Work this page cannot save to its quote gets the two ways out (#209).
-  queueActionButtonFocus(quoteSaveConflict.offerChoices() ? elements.saveAsNewQuoteButton : elements.excelGeneratingCloseButton);
+  const button = quoteSaveConflict.offerChoices() ? elements.saveAsNewQuoteButton : elements.excelGeneratingCloseButton;
+  if (!staffAreTyping()) queueActionButtonFocus(button);
   notice?.shown?.();
+}
+
+// The keyboard is in a box staff type in. A message then opens over the page and leaves it there: every letter still goes
+// into the box, and no space or Enter closes the message unread.
+function staffAreTyping() {
+  return Boolean(document.activeElement?.matches?.("textarea, [contenteditable='true'], input:not([type='button'], [type='checkbox'], [type='file'], [type='radio'], [type='submit'])"));
+}
+
+// Tab then goes to the message's buttons, and Escape closes the message only, not the box with what was typed.
+function handleMessageKeysWhileTyping(event) {
+  const { excelGeneratingModal, saveAsNewQuoteButton, excelGeneratingCloseButton } = elements;
+  if (!["Tab", "Escape"].includes(event.key) || excelGeneratingModal.hidden || elements.excelGeneratingActions.hidden
+    || excelGeneratingModal.contains(document.activeElement) || !staffAreTyping()) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === "Tab") focusActionButton([saveAsNewQuoteButton, excelGeneratingCloseButton].find(buttonCanAcceptClick));
+  else hideExcelGeneratingModal();
 }
 
 // A quote this page can no longer save to: another tab or session saved it first, or a save's outcome is unknown (#209:
@@ -27095,6 +27113,7 @@ function wireEvents() {
       dismissGeneratedExportReadyModal();
     }
   });
+  document.addEventListener("keydown", handleMessageKeysWhileTyping, true);
   document.addEventListener("keydown", (event) => {
     if (handleDashboardEnterKey(event)) return;
     if (handleDashboardListArrowKey(event)) return;

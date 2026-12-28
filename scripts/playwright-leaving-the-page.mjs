@@ -1169,6 +1169,24 @@ async function typingOn() {
   await page.waitForFunction((id) => state.dashboardActiveSessionId !== id && !state.quoteSessionRestoreBusy && !appIsBusy(), quoteId, { timeout: 60000 });
   check((await notice()).startsWith("Some changes to the quote you copied are not saved, so the copy does not have them."), "Duplicate with a closed tab's change", await notice());
 
+  const copyId = await page.evaluate(() => state.dashboardActiveSessionId);
+  await changes.modify(page, copyId, "customer");
+  await someoneElse(copyId, "carpet");
+  const title = page.locator("#projectTitleEditor");
+  await title.fill("");
+  await freshPace(page);
+  await title.pressSequentially("Synthetic", { delay: 20 });
+  await page.waitForFunction(() => !elements.excelGeneratingModal.hidden, null, { timeout: 15000 });
+  await page.waitForTimeout(200);
+  await page.keyboard.type(" title two", { delay: 20 });
+  same([(await title.innerText()).trim(), (await dialog(page)).includes(CHANGED_ELSEWHERE)], ["Synthetic title two", true], "typing on under the message");
+  // Tab goes to the message, and Escape closes nothing but the message.
+  await page.keyboard.press("Tab");
+  same(await page.evaluate(() => document.activeElement?.id), "saveAsNewQuoteButton", "Tab from the box to the message");
+  await title.focus();
+  await page.keyboard.press("Escape");
+  same([await dialog(page), (await title.innerText()).trim()], ["", "Synthetic title two"], "Escape while typing");
+
   // The quote is deleted meanwhile, so its Re box cannot open again.
   const gone = await newTab(page);
   await changes.modify(gone, quoteId, "basis");
