@@ -297,7 +297,9 @@ async function verifyDelayedGenerationAdmission(page,cell,editor,index,outputDir
     }
     assert(focusTrail.every(({field})=>!field),'Tab reached a price behind the open window: '+JSON.stringify(focusTrail));
     await page.locator('tr[data-output-row="'+index+'"] [data-output-edit-field="unit_price_override"]').focus();
-    await page.keyboard.press('Enter');assert.equal(await editor.count(),0,'Busy generation must refuse opening another editor');
+    // The window stops the key itself, so the click is what meets the price's own refusal while the page is busy.
+    await page.keyboard.press('Enter');assert.equal(await editor.count(),0,'A key opened a price behind the open window');
+    await cell.locator('.output-cell-text').dispatchEvent('click');assert.equal(await editor.count(),0,'Busy generation must refuse opening another editor');
     // Inject only a transient editor fixture to challenge final dispatch even if
     // a future entry or delayed event bypasses the busy opening guard.
     await page.evaluate(i=>{
