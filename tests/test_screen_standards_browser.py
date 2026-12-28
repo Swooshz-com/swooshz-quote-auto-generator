@@ -1,5 +1,5 @@
 """What the screens must do for someone at the keyboard, in the real UI (#443 rows 17, 21, 25 and 38): no key acts on
-the page a window covers, Tab stays inside the window, and a quote card shows the teal outline only for the keyboard.
+the page a window covers, Tab stays inside the window, and the teal outline shows only for the keyboard.
 Synthetic data, no paid AI."""
 import json
 import os
@@ -9,7 +9,7 @@ import unittest
 from tests.rendered_browser_support import owned_browser_evidence_directory
 from tests import test_webapp as fixtures
 
-CASES = ["keys", "windows", "cards", "typing"]
+CASES = ["keys", "windows", "cards", "places", "typing"]
 
 
 class ScreenStandardsBrowserTest(unittest.TestCase):

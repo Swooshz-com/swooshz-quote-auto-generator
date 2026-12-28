@@ -9558,7 +9558,11 @@ body.privacy-page {
 .company-preset-profile-card .company-preset-action-panel > button:focus-visible,
 .company-preset-profile-card .company-preset-more > .company-preset-more-button:focus-visible,
 .excel-generating-actions:has([data-export-action="pdf"]) > button:focus-visible,
-.excel-generating-actions:has(> #saveAsNewQuoteButton:not([hidden])) > button:focus-visible {
+.excel-generating-actions:has(> #saveAsNewQuoteButton:not([hidden])) > button:focus-visible,
+.basis-quantity-edit:focus-visible,
+.basis-line-possible-match:focus-visible,
+.dashboard-duplicate-action:focus-visible,
+.dashboard-delete-action:focus-visible {
   outline: 2px solid var(--green);
   outline-offset: 2px;
 }

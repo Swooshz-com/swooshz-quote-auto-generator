@@ -1,7 +1,7 @@
 // What the screens must do for someone at the keyboard (#443 rows 17, 21, 25 and 38; release line LF-02): no key pressed
 // while a window is open acts on the page it covers, and Tab stays inside that window and comes back to its first control,
-// for every window the page has; and a quote card shows the app's teal outline when Tab reaches it, never for the mouse.
-// Synthetic data, no paid AI.
+// for every window the page has; and a quote card, a quantity, a possible match and the Dashboard's Duplicate Quote and
+// delete buttons show the app's teal outline when Tab reaches them, never for the mouse. Synthetic data, no paid AI.
 // Run some cases: node scripts/playwright-screen-standards.mjs --only=keys
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
@@ -28,6 +28,19 @@ const quote = () => (made ||= (async () => {
   const id = await flow.quoteId();
   await toDashboard();
   return id;
+})());
+// Copies of it, so that more than one quote can be ticked and Enter can open each of them.
+let copied = null;
+const copies = () => (copied ||= (async () => {
+  const { customer_summary, quote_company_profile, pricing_reference, commercials, draft_state } = (await run.api(page, "GET", "/api/quote-sessions/" + await quote())).body.quote_session;
+  for (const name of ["one", "two", "three"]) {
+    const saved = await run.api(page, "POST", "/api/quote-sessions", {
+      customer_summary, quote_company_profile, pricing_reference, commercials, draft_state: { ...draft_state, images: [], headerLogo: null },
+      session_id: `quote-keys-${name}`, status: {}, expected_draft_version: "",
+    });
+    assert(saved.status === 200, "a synthetic quote was not saved", saved);
+  }
+  await page.evaluate(() => loadQuoteDashboard());
 })());
 const reopen = async (step) => {
   await run.openDashboardQuote(page, await quote());
@@ -72,16 +85,7 @@ const cases = {
   // One quote is selected on the Dashboard while a window is open. Whatever has the focus (a control of the window,
   // nothing, or a control the window covers), the Dashboard's keys do nothing until it closes.
   async keys() {
-    // Copies of a quote made as staff make it, so that Enter can open each of them.
-    const { customer_summary, quote_company_profile, pricing_reference, commercials, draft_state } = (await run.api(page, "GET", "/api/quote-sessions/" + await quote())).body.quote_session;
-    for (const name of ["one", "two", "three"]) {
-      const saved = await run.api(page, "POST", "/api/quote-sessions", {
-        customer_summary, quote_company_profile, pricing_reference, commercials, draft_state: { ...draft_state, images: [], headerLogo: null },
-        session_id: `quote-keys-${name}`, status: {}, expected_draft_version: "",
-      });
-      assert(saved.status === 200, "a synthetic quote was not saved", saved);
-    }
-    await page.evaluate(() => loadQuoteDashboard());
+    await copies();
     const deletes = [];
     page.on("request", (request) => { if (request.method() === "DELETE") deletes.push(request.url()); });
     const CARD = '#dashboardSessionsList [data-quote-session-id="quote-keys-two"]';
@@ -247,6 +251,22 @@ const cases = {
   async cards() {
     await quote();
     await checkOutline(".dashboard-session-card", "-2px");
+    return {};
+  },
+
+  // The other five the owner named (INT-SQAG-202612270017).
+  async places() {
+    await copies();
+    await reopen("basis");
+    await checkOutline(".basis-quantity-edit", "2px");
+    await checkOutline(".basis-line-possible-match", "2px");
+    await toDashboard();
+    await page.locator(".dashboard-session-card").first().click();
+    await checkOutline('[data-dashboard-panel-action="duplicate-session"]', "2px");
+    await checkOutline('[data-dashboard-panel-action="delete-session"]', "2px");
+    await page.locator("#dashboardSelectModeButton").click(); // Select
+    await page.locator("#dashboardSelectModeButton").click(); // Select all visible
+    await checkOutline('[data-dashboard-panel-action="delete-selected"]', "2px");
     return {};
   },
 
