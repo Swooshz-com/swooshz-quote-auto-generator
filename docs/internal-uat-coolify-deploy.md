@@ -864,10 +864,22 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    quote's recorded XLSX and PDF hashes and sizes on live with what Pass A
    downloaded and checked on the copy, unless the quote was saved again after
    the copy was taken. It does not start when a picked quote is missing from
-   Pass A's result. Its last line and its `not_compared` name each picked quote
-   it could not compare, normally one staff saved since: before live is kept,
-   compare that quote's recorded hashes with the ones of the first Pass A by
-   hand, or look at what changed. Every channel it opens is read-only: the browser and
+   Pass A's result. Its last line says how many picked quotes it compared
+   (`compared`), and `not_compared` names each other one with the reason:
+   - `changed since`: staff saved it after the copy was taken.
+   - `no file on either side`: neither the copy nor live offers a file of it.
+   - `file withdrawn`: its company profile or pricing reference was saved, so
+     the app no longer offers the file (or offered none on the copy). Where
+     Pass A had the file, live's record of it still has the same hash.
+   - `no longer on live`: the app answers that it has no such quote. Ask staff
+     who deleted it. If nobody did, the release lost it: roll back.
+   - `check not finished`: the walk stopped first.
+
+   Before live is kept, compare each of these by hand: its recorded hashes with
+   the ones of the first Pass A, or what changed. A file that differs, or that
+   is gone for any other reason, still stops the check. A run that compared
+   none ends as failed, with `files compared with Pass A` as its last step; see
+   8.5. Every channel it opens is read-only: the browser and
    its own API requests send only reads and the sign-in form, refuse
    anything else before it is sent, and list both in the result. It never
    runs the click probe: a click on live would save. Then run
@@ -900,7 +912,12 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    deploying it: run Pass B again on the previous image and record the
    release as failed. Exit 2 refused before any effect and exit 1 failed
    part way: live may still run the candidate, so pin the previous image by
-   hand and deploy at once. A failed identity check also means pinning the
+   hand and deploy at once. When `files compared with Pass A` is the only step
+   of Pass B that failed, nothing is wrong yet, but nothing was shown to be
+   right either: compare the picked quotes by hand before you run the rollback.
+   All in order: record what was compared, and keep the candidate without the
+   rollback command, which rolls back every failed result. Anything that
+   differs, or that you cannot compare: run it. A failed identity check also means pinning the
    previous image and deploying again.
    - **What staff see after a rollback** (seen on 25 Dec 2026 on the version
      before): a quote analysed on the newer version and not yet confirmed opens,

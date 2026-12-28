@@ -270,6 +270,29 @@ async function changeShowNameWithoutNext(origin, sessionId) {
   }
 }
 
+// Staff at work on live between the copy and Pass B: an admin saves the pricing reference again, which withdraws the files
+// made with it, and somebody deletes a quote.
+async function staffWorkSinceTheCopy(origin, referenceId, deletedQuote) {
+  const { chromium } = await import("playwright");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await signIn(page, origin);
+    const answers = await page.evaluate(async ([reference, quote]) => {
+      const session = await (await fetch("/api/session")).json();
+      const send = (method, url, body) => fetch(url, { method, headers: { "content-type": "application/json", [session.csrf_header]: session.csrf_token }, body: body && JSON.stringify(body) });
+      const route = "/api/settings/pricing-references";
+      const { pricing_reference: saved, save_revision } = await (await fetch(`${route}/${reference}?source=company`)).json();
+      const again = await send("POST", route, { id: saved.id, source: "company", label: saved.label, tax: saved.tax, currency: saved.currency,
+        items: saved.items.map(({ sale_unit_price, ...item }) => ({ ...item, internal_cost: 99 })), update_existing: true, editing_reference_id: saved.id, save_revision });
+      return [again.status, (await send("DELETE", `/api/quote-sessions/${quote}`)).status];
+    }, [referenceId, deletedQuote]);
+    assert.deepEqual(answers, [200, 200], "the staff changes were not saved");
+  } finally {
+    await browser.close();
+  }
+}
+
 async function startHarness(dirs, storage) {
   // The harness takes the repository root first, then its data folders.
   const child = spawn(python, [path.join(root, "tests", "internal_password_browser_harness.py"), root, dirs.data, dirs.output, dirs.tmp, dirs.logs, dirs.pricing, "--storage", storage], {
@@ -323,7 +346,7 @@ async function runAllProfiles(t, storage) {
       assert.equal(parsed.result, code === 0 ? "pass" : "fail");
       const scan = spawnSync(python, [path.join(root, "scripts", "scan_sensitive_fixtures.py"), "--root", root, "--path", file, "--fail-on-review"], { cwd: root, encoding: "utf8" });
       assert.equal(scan.status, 0, `${profile} result has sensitive-fixture findings: ${scan.stdout}`);
-      return { parsed, file };
+      return { parsed, file, last: outcome.stdout.trim().split("\n").at(-1) };
     };
     const step = (parsed, name) => parsed.steps.find((entry) => entry.name === name);
     // live-readonly runs first, on an empty app, so any write it made would land.
@@ -480,6 +503,10 @@ async function runAllProfiles(t, storage) {
     // Pass B also showed all quotes on the dashboard, and the proxy check above saw no write from it.
     assert.ok(passB.parsed.dashboard_all_sessions > 0, "Pass B never showed all quotes on the dashboard");
     for (const n of [1, 2]) assert.equal(step(passB.parsed, `quote ${n} reopens read-only`).detail.pass_a, "same files");
+    // The draft has no file on either side, so it is named and never counted as compared.
+    const oneNotCompared = { compared: 2, not_compared: [{ id: seed.parsed.seed.draft_session_id, reason: "no file on either side" }] };
+    assert.deepEqual(step(passB.parsed, "files compared with Pass A").detail, oneNotCompared);
+    assert.deepEqual(JSON.parse(passB.last), { profile: "live-readonly", result: "pass", steps: passB.parsed.steps.length, ...oneNotCompared });
     if (countsBeforeB) assert.deepEqual(tableRowCounts(), countsBeforeB, "Pass B wrote rows to the database (telemetry included)");
     const asset = path.join(dirs.results, "app.js");
     const verify = await result("verify", ["--seed-file", seed.file, "--no-ai", "--asset-out", asset]);
@@ -534,6 +561,22 @@ async function runAllProfiles(t, storage) {
     assert.deepEqual(doubled.detail.failures.map((line) => line.replace(/: .*$/, "")), changing.map((sample) => `${sample.group}:${sample.action} serialised too much data`), JSON.stringify(doubled.detail));
     assert.ok(doubled.detail.failures.every((line) => /"serialised":[0-9]+,"allowed":[0-9]+/.test(line)), JSON.stringify(doubled.detail.failures));
     assert.ok(Number.isInteger(doubled.detail.stubbed_saves), JSON.stringify(doubled.detail));
+    // Pass B again after staff worked on live: a quote with withdrawn files, one saved since and one deleted. It names all
+    // three and goes on to the end, but a run that compared nothing is no clean pass.
+    await staffWorkSinceTheCopy(harness.origin, seed.parsed.seed.pricing_reference_id, seed.parsed.seed.draft_session_id);
+    await fs.writeFile(manifestFile, JSON.stringify({ ...JSON.parse(await fs.readFile(manifestFile, "utf8")), cases: manifestIds.map((id) => ({ id, reasons: ["generated"] })) }));
+    front.log.length = 0;
+    const nothingCompared = await result("live-readonly", ["--manifest", manifestFile, "--expect-files", passA.file], "pass-b-later", { code: 1 });
+    assert.deepEqual(front.log.filter((line) => !/^(GET|HEAD) /.test(line)), ["POST /login"], "the later Pass B sent a write to the server");
+    assert.deepEqual(nothingCompared.parsed.steps.filter((entry) => entry.status !== "pass").map((entry) => entry.name), ["files compared with Pass A"]);
+    const noneCompared = {
+      compared: 0,
+      not_compared: [
+        { id: manifestIds[0], reason: "file withdrawn" }, { id: manifestIds[1], reason: "changed since" }, { id: manifestIds[2], reason: "no longer on live" },
+      ],
+    };
+    assert.deepEqual(step(nothingCompared.parsed, "files compared with Pass A").detail, noneCompared);
+    assert.deepEqual(JSON.parse(nothingCompared.last), { profile: "live-readonly", result: "fail", steps: nothingCompared.parsed.steps.length, ...noneCompared });
     const exit = await harness.stop();
     stopped = true;
     assert.equal(exit.code, storage === "database" ? 0 : null, `harness did not stop cleanly: ${harness.stderr()}`);

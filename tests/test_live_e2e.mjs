@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { AI_CAP_MAX_USD, AiBudget, AiCapError, loadBudget, reportedUsd, saveBudget } from "../scripts/lib/ai-budget.mjs";
 import { derivedReasons, ManifestError, REASON_CODES, targetsDocument, validateManifest, walkTargets } from "../scripts/lib/live-cases.mjs";
-import { assertNoWriteAttempted, basisPageChecks, browserGuard, compareWithPassA, DB_GUARD_MAX_AGE_MS, exportFacts, loadRunInputs, needsDbGuard, notCompared, parseArgs, readDbGuard, quoteSaveWaitMs, readPassAFiles, savedAck, saveStub, showAllSessions, UsageError } from "../scripts/rehearsal-check.mjs";
+import { assertNoWriteAttempted, basisPageChecks, browserGuard, comparedFiles, compareWithPassA, DB_GUARD_MAX_AGE_MS, exportFacts, goneFromLive, loadRunInputs, needsDbGuard, parseArgs, readDbGuard, quoteSaveWaitMs, readPassAFiles, savedAck, saveStub, showAllSessions, UsageError } from "../scripts/rehearsal-check.mjs";
 // The ids-first listing (#390 run 2, hold 3) through namespaces, so the rest of
 // this file still loads where those exports do not exist.
 import * as liveCases from "../scripts/lib/live-cases.mjs";
@@ -461,16 +461,82 @@ test("an Excel-only quote (the default) is checked on its XLSX and never fails o
   assert.deepEqual(exportFacts({}), { xlsx: { available: false, availability: "not_recorded" }, pdf: { available: false, availability: "not_recorded" } });
 });
 
+// What the app answers for a saved quote (project_saved in webapp/server.py). A withdrawn file is no longer offered but its
+// record stays in the answer, and the quote still counts as generated: only its profile or pricing reference was saved.
+const SAVED = "2026-11-20T01:00:00Z";
+const offered = (n, size) => ({ exists: true, missing: false, stale: false, availability: "available", sha256: hex(n), size_bytes: size });
+const unoffered = (n, size) => ({ ...offered(n, size), exists: null, missing: null, availability: "unverified" });
+const notMade = { filename: null, exists: false, missing: false, stale: false, availability: "not_recorded" };
+const readbackOf = (xlsx, pdf = notMade, { saved = SAVED, generated = true } = {}) => ({ updated_at: saved, status: { quote_generated: generated }, exports: { xlsx, pdf } });
+const passAOf = (...copies) => new Map(copies.map((copy, index) => [id(index + 1), { updated_at: copy.updated_at, files: exportFacts(copy) }]));
+const compared = (copy, live) => compareWithPassA(id(1), live, exportFacts(live), passAOf(copy)).pass_a;
+
 test("Pass B compares live's recorded hashes with Pass A's, unless the quote changed after the copy", () => {
-  const files = { xlsx: { available: true, sha256: hex(1), size_bytes: 900 }, pdf: { available: false, availability: "not_recorded" } };
-  const expected = new Map([[id(1), { updated_at: "2026-11-20T01:00:00Z", files }]]);
-  assert.deepEqual(compareWithPassA(id(1), { updated_at: "2026-11-20T01:00:00Z" }, files, expected), { pass_a: "same files" });
-  const changed = { ...files, xlsx: { ...files.xlsx, sha256: hex(9) } };
-  assert.throws(() => compareWithPassA(id(1), { updated_at: "2026-11-20T01:00:00Z" }, changed, expected), /xlsx file differs/);
-  const gainedPdf = { ...files, pdf: { available: true, sha256: hex(2), size_bytes: 40 } };
-  assert.throws(() => compareWithPassA(id(1), { updated_at: "2026-11-20T01:00:00Z" }, gainedPdf, expected), /pdf file differs/);
-  assert.deepEqual(compareWithPassA(id(1), { updated_at: "2026-11-20T02:00:00Z" }, changed, expected), { pass_a: "changed since" });
-  assert.deepEqual(compareWithPassA(id(2), { updated_at: "x" }, files, expected), { pass_a: "not walked" });
+  const copy = readbackOf(offered(1, 900));
+  assert.equal(compared(copy, copy), "same files");
+  assert.equal(compared(readbackOf(offered(1, 900), offered(2, 40)), readbackOf(offered(1, 900), offered(2, 40))), "same files");
+  for (const xlsx of [offered(9, 900), offered(1, 901), { ...offered(1, 900), stale: true }, { ...offered(1, 900), exists: false }, notMade]) {
+    assert.throws(() => compared(copy, readbackOf(xlsx)), /xlsx file differs/, JSON.stringify(xlsx));
+  }
+  assert.throws(() => compared(copy, readbackOf(offered(1, 900), offered(2, 40))), /pdf file differs/);
+  assert.equal(compared(copy, readbackOf(offered(9, 900), notMade, { saved: "2026-11-20T02:00:00Z" })), "changed since");
+  assert.deepEqual(compareWithPassA(id(2), copy, exportFacts(copy), passAOf(copy)), { pass_a: "not walked" });
+});
+
+test("Pass B never calls a quote with no file on either side the same", () => {
+  const draft = readbackOf(notMade, notMade, { generated: false });
+  assert.equal(compared(draft, draft), "no file on either side");
+  // Withdrawn before the copy was taken: offered on neither side.
+  assert.equal(compared(readbackOf(unoffered(1, 900)), readbackOf(unoffered(1, 900))), "no file on either side");
+  // A file on one side only is a difference.
+  assert.throws(() => compared(draft, readbackOf(offered(1, 900))), /xlsx file differs/);
+});
+
+test("Pass B goes on when a file is only withdrawn, and stops when its record is not Pass A's", () => {
+  const copy = readbackOf(offered(1, 900), offered(2, 40));
+  assert.equal(compared(copy, readbackOf(unoffered(1, 900), unoffered(2, 40))), "file withdrawn");
+  // Withdrawn on the copy and offered again on live: the settings were put back.
+  assert.equal(compared(readbackOf(unoffered(1, 900)), readbackOf(offered(1, 900))), "file withdrawn");
+  for (const [name, live] of Object.entries({
+    "another file is recorded": readbackOf(unoffered(9, 900), unoffered(2, 40)),
+    "another size is recorded": readbackOf(unoffered(1, 900), unoffered(2, 41)),
+    // The app calls the quote generated only while its stored file is the one it names.
+    "the stored file is gone": readbackOf(unoffered(1, 900), unoffered(2, 40), { generated: false }),
+    "one file is offered and the other is not": readbackOf(offered(1, 900), unoffered(2, 40)),
+    "the record holds no hash": readbackOf({ ...unoffered(1, 900), sha256: undefined }, unoffered(2, 40)),
+  })) assert.throws(() => compared(copy, live), /file differs/, name);
+});
+
+test("a picked quote that is missing from live's list goes on only when live says it is gone", async () => {
+  const listed = [{ session_id: id(1) }];
+  const answers = { [id(2)]: [404, { error: "Not found" }], [id(3)]: [200, { quote_session: { session_id: id(3) } }], [id(4)]: [503, { error_code: "RESULT_NOT_READY" }], [id(5)]: [404, "404 page not found"] };
+  const run = (expectedFiles) => ({
+    baseUrl: "https://app.example.test", options: { expectedFiles },
+    api: { get: async (url) => {
+      const [status, body] = answers[url.split("/").at(-1)];
+      return { status: () => status, json: async () => { if (typeof body === "string") throw new SyntaxError("not JSON"); return body; } };
+    } },
+  });
+  assert.deepEqual(await goneFromLive(run(new Map()), [id(1), id(2)], listed), [id(2)]);
+  for (const n of [3, 4, 5]) await assert.rejects(goneFromLive(run(new Map()), [id(1), id(n)], listed), /A manifest quote is not listed/, `quote ${n}`);
+  // Pass A walks the copy, where nobody may have deleted anything yet.
+  await assert.rejects(goneFromLive(run(undefined), [id(1), id(2)], listed), /A manifest quote is not listed/);
+});
+
+test("Pass B names every picked quote it did not compare, with the reason, and counts both", () => {
+  const walked = (quote, pass_a, status = "pass") => ({ name: "quote", status, detail: { id: quote, pass_a } });
+  const targets = { name: "walk targets", status: "pass", detail: { gone: [id(6)] } };
+  const steps = [targets, walked(id(1), "same files"), walked(id(2), "changed since"), walked(id(3), "no file on either side"), walked(id(4), "file withdrawn"), walked(id(8), "same files")];
+  assert.deepEqual(comparedFiles([1, 2, 3, 4, 5, 6].map(id), { steps }), {
+    compared: 1,
+    not_compared: [
+      { id: id(2), reason: "changed since" }, { id: id(3), reason: "no file on either side" }, { id: id(4), reason: "file withdrawn" },
+      { id: id(5), reason: "check not finished" }, { id: id(6), reason: "no longer on live" },
+    ],
+  });
+  // A manifest that picks no quote is judged by the newest ones it walked.
+  assert.deepEqual(comparedFiles([], { steps, targets: [id(8)] }), { compared: 1, not_compared: [] });
+  assert.equal(comparedFiles([], { steps: [], targets: [] }).compared, 0);
 });
 
 test("Pass B takes only a passing Pass A walk that downloaded the files", async () => {
@@ -484,7 +550,7 @@ test("Pass B takes only a passing Pass A walk that downloaded the files", async 
   }
   await assert.rejects(readPassAFiles(path.join(dir, "missing.json")), /unreadable/);
 
-  // A picked quote that Pass A did not walk stops Pass B before any request; one that changed since is named at the end.
+  // A picked quote that Pass A did not walk stops Pass B before any request.
   const manifest = path.join(dir, "cases.json");
   const picked = async (...ids) => {
     await fs.writeFile(manifest, JSON.stringify({ ...JSON.parse(await fs.readFile(new URL("../deploy/rehearsal/live-cases.json", import.meta.url), "utf8")), approval: { approved: true, approved_at: "2026-11-20", record: "issuecomment-1234567" }, cases: ids.map((quote) => ({ id: quote, reasons: ["generated"] })) }));
@@ -492,8 +558,6 @@ test("Pass B takes only a passing Pass A walk that downloaded the files", async 
   };
   await picked(id(1));
   await assert.rejects(picked(id(1), id(2)), (error) => error instanceof UsageError && error.message.includes(id(2)) && !error.message.includes(id(1)));
-  const walked = (quote, pass_a, status = "pass") => ({ name: "quote", status, detail: { id: quote, pass_a } });
-  assert.deepEqual(notCompared([id(1), id(2), id(3)], { steps: [walked(id(1), "same files"), walked(id(2), "changed since"), walked(id(3), "same files", "fail")] }), [id(2), id(3)]);
 });
 
 function fakeRoute(method, url) {
@@ -628,7 +692,7 @@ test("the page checks catch a block without its own tick and X, an empty booth b
 // The two largest real quotes' sizes and clicks on the copy of live (#390 hold 8), then the CI job's
 // reopened quote with its real saves: character counts only. What their lines cost was not read then, so it is worked out
 // from their number of lines: two flags on a line, and the entry of a line and its row in a line save.
-const lineCosts = (lines) => ({ line_flags_bytes: lines * 48, row_marks_bytes: 0, line_request_bytes: lines * 280, price_check_bytes: 0 });
+const lineCosts = (lines) => ({ line_flags_bytes: lines * 48, row_marks_bytes: 0, line_request_bytes: lines * 280, price_check_bytes: 0, basis_flags_bytes: 0, restored_ticks_bytes: 0 });
 const measuredQuotes = [
   { sizes: { quote_bytes: 145344, quote_as_text_bytes: 157700, browser_copy_bytes: 305149, restored_key_bytes: 157538, sections_bytes: 26872, basis_bytes: 7860, view_bytes: 668, ...lineCosts(54) }, clicks: [350222, 350686, 351609, 352076, 352073], idle: 27336, burst: [4, 1, 1431126] },
   { sizes: { quote_bytes: 209210, quote_as_text_bytes: 229500, browser_copy_bytes: 440527, restored_key_bytes: 229332, sections_bytes: 29071, basis_bytes: 8248, view_bytes: 668, ...lineCosts(41) }, clicks: [486763], idle: 29071, burst: [5, 0, 2435538] },
@@ -792,13 +856,43 @@ const probedQuotes = [
       ["Unmatched:line_cross", 0, 13458, 0], ["Unmatched:line_tick", 1, 2793439, 275999], ["Unmatched:block_cross", 1, 1183127, 535], ["Unmatched:block_tick", 1, 1184431, 1351],
       ["Matched:burst", 5, 3576615, 951], ["Unmatched:burst", 5, 3576341, 1291],
     ] },
-];
+  // On 28 Dec 2026 (#260 row 28): healthy quotes the check failed until it counted a line's tag in the basis text, what ticks
+  // wrote in the restore key, and the second look at a price whose words the row no longer has.
+  { name: "245 lines in one block",
+    sizes: { quote_bytes: 923565, browser_copy_bytes: 2133152, sections_bytes: 98048, basis_bytes: 11220, line_flags_bytes: 581, row_marks_bytes: 0, basis_flags_bytes: 245, restored_ticks_bytes: 834, line_request_bytes: 66185, price_check_bytes: 75232 },
+    clicks: [
+      ["Matched:line_cross", 1, 4712733, 520], ["Matched:line_tick", 1, 4712730, 520], ["Matched:block_cross", 1, 4712733, 520], ["Matched:block_tick", 1, 4712731, 520],
+      ["Review:line_cross", 1, 4712701, 482], ["Review:line_tick", 1, 4712693, 480], ["Review:block_cross", 1, 10584278, 925084], ["Review:block_tick", 1, 10577422, 924349],
+      ["Review:burst", 5, 14934958, 1011],
+    ] },
+  { name: "212 lines of its own in one block, ticked without a price",
+    sizes: { quote_bytes: 747593, browser_copy_bytes: 1748134, sections_bytes: 34516, basis_bytes: 8313, line_flags_bytes: 515, row_marks_bytes: 19716, basis_flags_bytes: 212, restored_ticks_bytes: 21299, line_request_bytes: 81509, price_check_bytes: 698 },
+    setAsideAt: 4, after: { quote_bytes: 933781, browser_copy_bytes: 1997751, sections_bytes: 34518, basis_bytes: 8314, line_flags_bytes: 513, row_marks_bytes: 19709, basis_flags_bytes: 211, restored_ticks_bytes: 21289, line_request_bytes: 81509, price_check_bytes: 0 },
+    clicks: [
+      ["Matched:line_cross", 1, 3569402, 520], ["Matched:line_tick", 1, 3569401, 520], ["Matched:block_cross", 1, 3569402, 520], ["Matched:block_tick", 1, 3569403, 520],
+      ["Unmatched:line_cross", 1, 9473365, 934564], ["Unmatched:line_tick", 1, 4066084, 594], ["Unmatched:block_cross", 1, 9705513, 936675], ["Unmatched:block_tick", 1, 9865989, 954271],
+      ["Unmatched:burst", 5, 12506334, 1291],
+    ] },
+  { name: "24 rows whose price was given for the bracketed words",
+    sizes: { quote_bytes: 218637, browser_copy_bytes: 502347, sections_bytes: 14700, basis_bytes: 2444, line_flags_bytes: 635, row_marks_bytes: 2198, basis_flags_bytes: 8, restored_ticks_bytes: 3041, line_request_bytes: 13433, price_check_bytes: 20452 },
+    setAsideAt: 8, after: { quote_bytes: 268552, browser_copy_bytes: 567619, sections_bytes: 14702, basis_bytes: 2445, line_flags_bytes: 633, row_marks_bytes: 1912, basis_flags_bytes: 7, restored_ticks_bytes: 2728, line_request_bytes: 13433, price_check_bytes: 0 },
+    clicks: [
+      ["Matched:line_cross", 1, 1113483, 454], ["Matched:line_tick", 1, 1113584, 464], ["Matched:block_cross", 1, 1114676, 1647], ["Matched:block_tick", 1, 1115298, 1710],
+      ["Review:line_cross", 1, 1114080, 482], ["Review:line_tick", 1, 1114072, 480], ["Review:block_cross", 1, 1114081, 482], ["Review:block_tick", 1, 1114070, 480],
+      ["Unmatched:line_cross", 1, 2723155, 269335], ["Unmatched:line_tick", 1, 1162539, 604], ["Unmatched:block_cross", 1, 1162317, 544], ["Unmatched:block_tick", 1, 1162537, 604],
+      ["Matched:burst", 5, 3514943, 953], ["Unmatched:burst", 5, 3515870, 1378],
+    ] },
+].map((quote) => {
+  // The quotes of 26 December were probed before these two sizes were read: without them their budgets are only tighter.
+  const read = (sizes) => sizes && { basis_flags_bytes: 0, restored_ticks_bytes: 0, ...sizes };
+  return { ...quote, sizes: read(quote.sizes), after: read(quote.after) };
+});
 const probedSamples = ({ sizes, setAsideAt = Infinity, after, clicks }) => clicks.map(([click, changing, serialisedBytes, saved], index) => {
   const [group, action] = click.split(":");
   const outputSetAside = index === setAsideAt ? 1 : 0;
   // As probeOpenQuote judges them: the tick that sets Output aside is judged on the sizes after it.
   const held = index < setAsideAt ? sizes : after;
-  return { click, held, outputSetAside, posts: saved ? [{ files: 0, lineSave: !outputSetAside, bytes: saved }] : [],
+  return { click, held, outputSetAside, posts: saved ? [{ files: 0, lineSave: saved < held.quote_bytes / 2, bytes: saved }] : [],
     sample: { group, action, clicks: action === "burst" ? 5 : 1, changingClicks: changing, serialisedBytes, outputSetAside } };
 });
 
@@ -812,6 +906,16 @@ test("every click of quotes of many shapes fits its budget, and one extra copy o
       assert.deepEqual(judged({ ...sample, serialisedBytes: sample.serialisedBytes + held.quote_bytes }, posts, budget), tooMuch, name + ": one extra draft copy");
       assert.deepEqual(judged({ ...sample, serialisedBytes: sample.serialisedBytes + held.browser_copy_bytes }, posts, budget), tooMuch, name + ": one extra browser copy");
     }
+  }
+});
+
+test("a price the page looks at twice where it need not goes over, on a quote where some prices take a second look", () => {
+  const { sizes, clicks } = probedQuotes.at(-1);
+  const budget = clickProbe.quoteClickBudget(sizes);
+  for (const [click, changing, serialisedBytes, saved] of clicks.slice(0, 4)) {
+    // One more look at every price each time the page checks them: the same characters again.
+    const again = clickProbe.PRICE_CHECKS * sizes.price_check_bytes;
+    assert.deepEqual(judged({ changingClicks: changing, serialisedBytes: serialisedBytes + again }, [{ files: 0, lineSave: true, bytes: saved }], budget), ["serialised too much data"], click);
   }
 });
 
@@ -901,7 +1005,7 @@ test("every size a byte budget adds is bounded by something the page cannot rais
   assert.deepEqual(over({ ...confirmed, browser_copy_bytes: 749582 + 332153, rendered_rows_bytes: 47422 + 332153 }, 420000), [inRows], "a second draft among the rendered rows");
   // Rows and lines cannot be counted up until their allowance hides a copy of the quote.
   const hides = "the allowances for rows and lines are as large as the quote";
-  for (const name of ["line_flags_bytes", "row_marks_bytes", "line_request_bytes", "price_check_bytes"]) assert.deepEqual(over({ ...small, [name]: small.quote_bytes }, small.quote_bytes), [hides], name);
+  for (const name of ["line_flags_bytes", "row_marks_bytes", "basis_flags_bytes", "restored_ticks_bytes", "line_request_bytes", "price_check_bytes"]) assert.deepEqual(over({ ...small, [name]: small.quote_bytes }, small.quote_bytes), [hides], name);
   for (const { name, sizes, after } of probedQuotes) for (const held of [sizes, after ?? sizes]) assert.ok(clickProbe.rowAndLineAllowance(held) < held.quote_bytes, name);
   // A missing or unreadable limit fails; it never means no limit.
   for (const limit of [undefined, Number.NaN, 0]) assert.deepEqual(over(small, limit), [inDraft]);
