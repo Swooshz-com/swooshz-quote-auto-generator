@@ -260,6 +260,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `Quote could not be saved. Check the quote details and try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved. Check your permission to save quotes and try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved. Enter an exchange rate above 0 on the Customer step.` | 1 | Its code is added where it is shown |
+| `Quote could not be saved. The exchange rate on the Customer step is for the pricing reference picked there. Press Next there to use that one, or choose this quote's own pricing reference again and enter its rate.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved. Please sign in again and try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved. Please try again before generating the quote.` | 1 | Its code is added where it is shown |
 | `Quote templates are not available on this server.` | 1 | Information; nothing failed |

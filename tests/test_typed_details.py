@@ -32,7 +32,7 @@ const filled = { value: "made up" };
 console.log(JSON.stringify(input.map((date) => load([], ["missingCustomerFields"], {
   elements: { ...Object.fromEntries(["clientName", "clientAttention", "clientTitle", "clientAddress", "projectTitle", "showName", "projectNumber"].map((name) => [name, filled])),
     quoteDate: { value: date } },
-  syncRichTextSources() {}, splitLines: (text) => [text], currentPricingReference: () => ({}), pendingPricingReference: () => null, collectQuoteExchangeRate: () => 1,
+  syncRichTextSources() {}, splitLines: (text) => [text], currentPricingReference: () => ({}), pendingPricingReference: () => null, exchangeRateIsMissing: () => false,
 }, "missingCustomerFields")())));
 """, list(self.DATES))
         self.assertEqual(dict(zip(self.DATES, said, strict=True)), self.DATES)

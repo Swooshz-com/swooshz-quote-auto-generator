@@ -4407,7 +4407,7 @@ const elements = {
   richTextEditors: [{ dataset: { richTextSource: "headerDetails" }, innerHTML: "<div><strong>Saved header</strong></div>" }],
 };
 const state = {
-  leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {},
   quoteCommercialLifecycle: "RECOVERED",
   quoteCommercialTouched: { quoteCurrency: false, quoteExchangeRate: false, quoteTaxLabel: false, quoteTaxRate: false },
   quoteCommercialSnapshot: {
@@ -4495,8 +4495,11 @@ function renderHeaderLogoPreview() {}
 function renderPresetStatus() {}
 function syncQuoteCommercialContextPills() {}
 
+// No pricing reference is picked here; that is in tests/test_own_currency_rate.py.
+function pendingPricingReferenceSelectionChanged() { return false; }
+function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "ownCurrencyRateMessage",
   "hasOwnValue", "hasMeaningfulQuoteDetailValue", "normalizeTaxLabel", "normalizeTaxRate", "taxRatePercentText", "commercialTaxRateOrNull",
   "normalizeCurrencyLabel", "isStandardCurrencyCode", "normalizedCustomCurrencyInput", "customCurrencyInputIsValid",
   "setQuoteCurrencyControls", "syncQuoteCurrencyCustomInput", "quoteCurrencyControlValue", "emptyQuoteCommercialTouched",
@@ -20295,6 +20298,8 @@ function normalizeTaxRate(value, fallback) { return Number.isFinite(Number(value
 function normalizeCurrencyLabel(value) { return String(value || "SGD").trim().toUpperCase(); }
 function taxRatePercentText(value) { return String(Number(value) * 100).replace(/\.0+$/, ""); }
 function updateSidePanelNav() { navUpdates += 1; }
+// The rate that goes with a picked reference is in tests/test_own_currency_rate.py.
+function syncQuoteExchangeRateField() {}
 
 eval([
   "pricingReferenceSelectValue",
@@ -20845,7 +20850,7 @@ const elements = {
 let checkpointVerified = true;
 function customerStepCheckpointIsCurrent() { return checkpointVerified; }
 // A usable rate; the refusal of one that is not is covered by scripts/playwright-reset-draft-confirm.mjs.
-function collectQuoteExchangeRate() { return 1; }
+function exchangeRateIsMissing() { return false; }
 for (const name of ["ADD_FILES_FOR_STEP_REASON", "ADD_FILES_FOR_ANALYSIS_REASON"]) {
   globalThis[name] = source.match(new RegExp(`const ${name} = "(.*)";`))[1];
 }
@@ -25399,7 +25404,7 @@ eval([
   "isPlainObject", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions",
   "currentReinclusionRows",
   "withoutReincludedSelection",
-  "quoteWorkflowStage", "buildSessionSnapshot",
+  "quoteWorkflowStage", "exchangeRatesByKey", "buildSessionSnapshot",
   "detachedBasisChatAuthorityValue",
   "basisChatBrowserSnapshot",
   "activeJobBrowserSnapshot",
@@ -27208,7 +27213,7 @@ const elements = {
   quoteExchangeRate: {},
 };
 const state = {
-  leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {},
   lineItems: [],
   outputRows: [{ description: "Generated row", amount: 100 }],
   outputRevision: 0,
@@ -27228,8 +27233,11 @@ function syncControlStates() {}
 function quoteSessionDraftStateCanSave() { return false; }
 function queueQuoteSessionDraftStateSave() { saved = true; }
 
+// No pricing reference is picked here; that is in tests/test_own_currency_rate.py.
+function pendingPricingReferenceSelectionChanged() { return false; }
+function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "revisionNumber",
   "markOutputRowsDirty",
   "emptyQuoteCommercialTouched",
@@ -27319,7 +27327,7 @@ const elements = {
   selectedPricingReferenceTax: { textContent: "" },
 };
 const state = {
-  leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {},
   lineItems: [],
   pricingReferenceId: "sgd-ref",
   pricingReferenceSource: "bundled",
@@ -27351,8 +27359,11 @@ function syncRichTextSources() {}
 function normalizeBoothDimensions(project = {}) { return project; }
 function linesValue(value) { return Array.isArray(value) ? value.join("\n") : String(value || ""); }
 
+// No pricing reference is picked here; that is in tests/test_own_currency_rate.py.
+function pendingPricingReferenceSelectionChanged() { return false; }
+function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27401,11 +27412,12 @@ assert.strictEqual(elements.quoteTaxLabel.value, "GST");
 assert.strictEqual(elements.quoteTaxRate.value, "9");
 
 elements.quoteCurrency.value = "AUD";
+handleQuoteDetailFieldChange({ target: elements.quoteCurrency });
+assert.strictEqual(elements.quoteExchangeRate.value, "");
 elements.quoteExchangeRate.value = "2";
 elements.quoteTaxLabel.value = "VAT";
 elements.quoteTaxRate.value = "8";
 [
-  elements.quoteCurrency,
   elements.quoteExchangeRate,
   elements.quoteTaxLabel,
   elements.quoteTaxRate,
@@ -27536,7 +27548,7 @@ const elements = {
   selectedPricingReferenceTax: { textContent: "" },
 };
 const state = {
-  leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {},
   pricingReferenceId: "koncept-eq",
   pricingReferenceSource: "local",
   pricingReferences: [
@@ -27572,8 +27584,11 @@ function todayDateInputValue() { return "2026-07-02"; }
 function applyQuoteDateFormatFromHtml() {}
 function setInputValue(element, value = "") { if (element) element.value = String(value || ""); }
 
+// No pricing reference is picked here; that is in tests/test_own_currency_rate.py.
+function pendingPricingReferenceSelectionChanged() { return false; }
+function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27708,7 +27723,7 @@ const elements = {
   sideWorkspace: { setAttribute() {} },
 };
 const state = {
-  leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {},
   activeSidePanel: "images",
   profileId: "",
   defaultPricingReferenceId: "",
@@ -27753,8 +27768,10 @@ function updateOutputHeader() {}
 function updatePricingReferenceDeleteButton() {}
 function setInputValue(element, value = "") { if (element) element.value = String(value || ""); }
 
+// No pricing reference is picked here; that is in tests/test_own_currency_rate.py.
+function pendingPricingReferenceSelectionChanged() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27960,7 +27977,7 @@ const elements = {
   dateLabel: { value: "" },
 };
 const state = {
-  leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {},
   lineItems: [],
   pricingReferenceId: "sgd-ref",
   pricingReferenceSource: "bundled",
@@ -28005,8 +28022,12 @@ function normalizeBoothDimensions(project = {}) { return project; }
 function linesValue(value) { return Array.isArray(value) ? value.join("\n") : String(value || ""); }
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
 
+// No pricing reference is picked here; that is in tests/test_own_currency_rate.py.
+function pendingPricingReferenceSelectionChanged() { return false; }
+function pricingReferenceChoiceIsOwed() { return false; }
+function updateSidePanelNav() {}
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -28060,11 +28081,12 @@ assert.strictEqual(elements.quoteTaxLabel.value, "GST");
 assert.strictEqual(elements.quoteTaxRate.value, "9");
 
 elements.quoteCurrency.value = "AUD";
+handleQuoteDetailFieldChange({ target: elements.quoteCurrency });
+assert.strictEqual(elements.quoteExchangeRate.value, "");
 elements.quoteExchangeRate.value = "2";
 elements.quoteTaxLabel.value = "VAT";
 elements.quoteTaxRate.value = "8";
 [
-  elements.quoteCurrency,
   elements.quoteExchangeRate,
   elements.quoteTaxLabel,
   elements.quoteTaxRate,
@@ -28407,6 +28429,8 @@ assert.deepStrictEqual(normalizeQuoteCommercialReview(durableReview), durableRev
 
         script = r"""
 function commitActiveOutputEditor(){return "unchanged";}
+// The rate in the box is in tests/test_own_currency_rate.py.
+function syncQuoteExchangeRateField() {}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");

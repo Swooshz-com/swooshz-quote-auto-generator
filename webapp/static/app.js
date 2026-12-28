@@ -419,7 +419,9 @@ const state = {
   // A quote made by another staff member, open for reading (the server's view_only). Nothing on it is saved.
   quoteViewOnly: false,
   activeJob: null,
-  // The rate the quote had in each currency staff left since (exchangeRateKey). Kept in this tab only.
+  // The two currencies the rate box shows the rate of, and what it said for the ones it showed before
+  // (syncQuoteExchangeRateField). Kept in this tab only.
+  exchangeRateBoxKey: null,
   leftExchangeRates: {},
   // The rate the opened quote was saved with in its reference's own currency, where it is 1 (CU-03). Kept in this tab only.
   replacedExchangeRate: null,
@@ -3079,6 +3081,7 @@ function resetPendingPricingReferenceSelection() {
   const appliedValue = shownPricingReferenceValue();
   const changed = elements.profileSelect.value !== appliedValue;
   if (changed) elements.profileSelect.value = appliedValue;
+  syncQuoteExchangeRateField();
   renderPendingPricingReferenceBasis();
   updateSidePanelNav();
   return changed;
@@ -4121,6 +4124,7 @@ function restoreQuoteCommercialOverrideSnapshot(snapshot = {}, options = {}) {
   }
   syncQuoteCurrencyCustomInput();
   committedOutputCurrency = quoteCurrencyControlValue();
+  state.exchangeRateBoxKey = null;
   syncQuoteExchangeRateField();
   syncQuoteCommercialContextPills();
   updateOutputHeader();
@@ -4177,24 +4181,60 @@ function exchangeRateKey() {
   return `${quotePricesCurrency()} ${collectQuoteCurrency()}`;
 }
 
-function collectQuoteExchangeRate() {
-  if (quoteIsInReferenceCurrency()) return 1;
-  const value = Number(String(elements.quoteExchangeRate?.value || "").trim());
+// The two currencies on the screen, which the rate box is for. They are not the quote's yet while Next has not taken the
+// pricing reference staff picked, or while a custom currency has no three letters.
+function shownExchangeRateKey() {
+  const picked = pendingPricingReferenceSelectionChanged() || pricingReferenceChoiceIsOwed() ? pickedPricingReference() : null;
+  const pricesIn = picked ? normalizeCurrencyLabel(picked.currency) : quotePricesCurrency();
+  // The quote goes to the picked one's currency with it, except one staff chose (takePricingReferenceCurrency).
+  return `${pricesIn} ${picked && !quoteCommercialFieldIsTouched("quoteCurrency") ? pricesIn : quoteCurrencyControlValue()}`;
+}
+
+function exchangeRateBoxIsAlways1() {
+  const [pricesIn, currency] = shownExchangeRateKey().split(" ");
+  return Boolean(pricesIn) && pricesIn === currency;
+}
+
+function exchangeRateNumber(text) {
+  const value = Number(String(text ?? "").trim());
   return Number.isFinite(value) && value > 0 ? value : null;
 }
 
+// Each rate of this quote by its two currencies, the one in the box too.
+function exchangeRatesByKey() {
+  const key = state.exchangeRateBoxKey;
+  return !key ? state.leftExchangeRates : { ...state.leftExchangeRates, [key]: elements.quoteExchangeRate?.value || "" };
+}
+
+// The rate the quote's money is worked out with, also while the box shows the one for two other currencies. null: nobody
+// typed one yet, and it is never taken as 1.
+function collectQuoteExchangeRate() {
+  if (quoteIsInReferenceCurrency()) return 1;
+  const key = exchangeRateKey();
+  return exchangeRateNumber(key === shownExchangeRateKey() ? elements.quoteExchangeRate?.value : exchangeRatesByKey()[key]);
+}
+
+// Whether staff must type a rate before Next. An unfinished custom currency has none yet: its letters come first.
+function exchangeRateIsMissing() {
+  return Boolean(quoteCurrencyControlValue()) && !exchangeRateBoxIsAlways1() && exchangeRateNumber(elements.quoteExchangeRate?.value) === null;
+}
+
+// A rate is for two currencies, from the prices' to the quote's. When the two on the screen change, what the box says is put
+// away for the old two, and the box shows what was put away for the new two, or nothing: staff type it, 1 included (#443).
+// Whoever puts a saved rate in the box clears exchangeRateBoxKey first, so it counts for the two on the screen.
 function syncQuoteExchangeRateField() {
   if (elements.quoteExchangeRateField) elements.quoteExchangeRateField.hidden = false;
   if (!elements.quoteExchangeRate) return;
-  if (quoteIsInReferenceCurrency()) {
-    elements.quoteExchangeRate.value = "1";
-    return;
+  const key = shownExchangeRateKey(), last = state.exchangeRateBoxKey;
+  if (last !== null && last !== key) {
+    const [pricesIn, currency] = key.split(" "), [pricesWereIn, currencyWas] = last.split(" "), { value } = elements.quoteExchangeRate;
+    state.leftExchangeRates = exchangeRatesByKey();
+    // Nobody knows what the prices were in, or are in now: the rate may be a real one, so it stays and staff are asked to check it.
+    const stays = currency === currencyWas && !(pricesIn && pricesWereIn);
+    elements.quoteExchangeRate.value = state.leftExchangeRates[key] ?? (stays ? value : "");
   }
-  // Back in a currency staff left: its rate is there again, once, so one they type over it stays.
-  const { [exchangeRateKey()]: left, ...others } = state.leftExchangeRates;
-  if (left === undefined) return;
-  elements.quoteExchangeRate.value = left;
-  state.leftExchangeRates = others;
+  state.exchangeRateBoxKey = key;
+  if (exchangeRateBoxIsAlways1()) elements.quoteExchangeRate.value = "1";
 }
 
 // What staff read when a rate other than 1 does not count.
@@ -4221,10 +4261,7 @@ function quoteExchangeRateText(value = collectQuoteExchangeRate()) {
 
 function quoteFxMultiplier(value = collectQuoteExchangeRate()) {
   const number = Number(value);
-  if (Number.isFinite(number) && number > 0) return number;
-  const ownedCommercial = typeof state !== "undefined"
-    && ["EXISTING", "RECOVERED"].includes(String(state.quoteCommercialLifecycle || ""));
-  return ownedCommercial ? Number.NaN : 1;
+  return Number.isFinite(number) && number > 0 ? number : Number.NaN;
 }
 
 function syncQuoteCommercialContextPills() {
@@ -4327,14 +4364,14 @@ function takePricingReferenceCurrency(previousCurrency = "") {
   const currency = selectedPricingReferenceCurrency();
   const typedCurrency = quoteCommercialFieldIsTouched("quoteCurrency");
   const typedRate = quoteCommercialFieldIsTouched("quoteExchangeRate");
-  const differs = collectQuoteCurrency() !== currency || collectQuoteExchangeRate() !== 1;
+  const money = () => `${collectQuoteCurrency()} ${collectQuoteExchangeRate()}`, before = money();
+  // From here the quote's prices are in the reference's currency, whatever its own record of them says.
+  state.quoteCommercialSnapshot = null;
   if (!typedCurrency) setQuoteCurrencyControls(currency);
-  if (collectQuoteCurrency() === currency) {
-    setInputValue(elements.quoteExchangeRate, "1");
-    syncQuoteCommercialContextPills();
-    if (differs && state.outputRows.length) markOutputRowsDirty();
-    updateOutputHeader();
-  }
+  syncQuoteExchangeRateField();
+  syncQuoteCommercialContextPills();
+  if (money() !== before && state.outputRows.length) markOutputRowsDirty();
+  updateOutputHeader();
   return currency !== previousCurrency && (typedCurrency || typedRate);
 }
 
@@ -4368,7 +4405,7 @@ function resetQuoteCommercialFieldsToSelectedPricingReference(options = {}) {
   setInputValue(elements.taxRate, taxRatePercentText(tax.rate ?? DEFAULT_TAX_RATE));
   setQuoteCurrencyControls(currency);
   setInputValue(elements.quoteExchangeRate, "1");
-  state.leftExchangeRates = {};
+  Object.assign(state, { exchangeRateBoxKey: null, leftExchangeRates: {} });
   setInputValue(elements.quoteTaxLabel, normalizeTaxLabel(tax.label || DEFAULT_TAX_LABEL));
   setInputValue(elements.quoteTaxRate, taxRatePercentText(tax.rate ?? DEFAULT_TAX_RATE));
   if (quoteCommercialReviewRequired()) {
@@ -5026,7 +5063,7 @@ function applyQuoteDetails(details = {}, options = {}) {
     const savedExchangeRate = Number(hasOwnValue(details, "exchange_rate") || ownedCommercial ? details.exchange_rate : 1);
     setInputValue(elements.quoteExchangeRate, Number.isFinite(savedExchangeRate) && savedExchangeRate > 0 ? String(savedExchangeRate) : "");
   }
-  if (!partial) state.leftExchangeRates = {};
+  if (!partial) Object.assign(state, { exchangeRateBoxKey: null, leftExchangeRates: {} });
   syncQuoteExchangeRateField();
   syncQuoteCommercialContextPills();
   if (shouldApply(quoteText, "terms_heading", partial)) setInputValue(elements.termsHeading, quoteText.terms_heading);
@@ -6598,7 +6635,7 @@ function buildSessionSnapshot() {
     clarificationFileSignature: state.clarificationFileSignature,
     boothDimensions: state.boothDimensions,
     knownDetailsSize: state.knownDetailsSize,
-    leftExchangeRates: state.leftExchangeRates,
+    leftExchangeRates: exchangeRatesByKey(),
     originalAnalysisSnapshot: state.originalAnalysisSnapshot,
     // Only quotes started from #363 carry this record; older drafts keep their saved shape.
     ...standardServiceDecisionsForSave(),
@@ -9527,6 +9564,7 @@ function renderProfileOptions() {
   elements.profileSelect.setAttribute("aria-disabled", String(elements.profileSelect.disabled));
   renderSelectedPricingReferenceSummary();
   renderPricingReferenceDeleteOptions();
+  syncQuoteExchangeRateField();
 }
 
 function firstPricingReferenceOptionValue() {
@@ -12997,6 +13035,7 @@ function handleProfileSelectionChange() {
     resetPendingPricingReferenceSelection();
     return;
   }
+  syncQuoteExchangeRateField();
   renderPendingPricingReferenceBasis();
   updateSidePanelNav();
 }
@@ -18728,7 +18767,7 @@ function missingCustomerFields() {
   else if (!/^20\d{2}-/.test(elements.quoteDate.value.trim())) missing.push("Quote date with a year from 2000 to 2099");
   if (!elements.projectNumber.value.trim()) missing.push("Project number");
   // A rate that is needed and not above 0 is refused, never read as 1 (#442).
-  if (collectQuoteExchangeRate() === null) missing.push("Exchange rate above 0");
+  if (exchangeRateIsMissing()) missing.push("Exchange rate above 0");
   return missing;
 }
 
@@ -20892,6 +20931,9 @@ function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
     message = QUOTE_SAVE_UNVERIFIED_MESSAGE;
   } else if (QUOTE_COMMERCIAL_REVIEW_REASONS.has(failure?.review_reason)) {
     message = quoteCommercialReviewText({ reason_code: failure.review_reason });
+  } else if (failure?.exchange_rate_invalid && pendingPricingReferenceSelectionChanged()) {
+    // The box is for a pricing reference that is only picked: the quote's own two currencies have no rate yet.
+    message = "Quote could not be saved. The exchange rate on the Customer step is for the pricing reference picked there. Press Next there to use that one, or choose this quote's own pricing reference again and enter its rate.";
   } else if (failure?.exchange_rate_invalid) {
     message = "Quote could not be saved. Enter an exchange rate above 0 on the Customer step.";
   } else if (failure?.fetch_failed) {
@@ -21149,7 +21191,10 @@ function keepOpenEntries() {
     notKept(activeOutputEditor?.editor || elements.quoteCurrencyCustom);
     // Without it, the quote and its browser copy take everything else.
     revokeOutputEditor();
-    if (commitActiveOutputEditor() === "blocked") setQuoteCurrencyControls(committedOutputCurrency);
+    if (commitActiveOutputEditor() === "blocked") {
+      setQuoteCurrencyControls(committedOutputCurrency);
+      syncQuoteExchangeRateField();
+    }
     renderPricingMatches(state.outputRows);
     resumeBlockedOutputDraftSave();
   }
@@ -21408,11 +21453,13 @@ function handleQuoteDetailFieldChange(event = {}) {
       sayCurrencyKept(typedRows);
       return;
     }
-    if (!candidate) { syncQuoteCurrencyCustomInput(); return; }
-    if (candidate !== previousCurrency) renderMessages([], "", { source: CURRENCY_KEPT_SOURCE });
-    if (candidate !== previousCurrency && !quoteIsInReferenceCurrency()) {
-      state.leftExchangeRates = { ...state.leftExchangeRates, [exchangeRateKey()]: elements.quoteExchangeRate?.value || "" };
+    if (!candidate) {
+      syncQuoteCurrencyCustomInput();
+      syncQuoteExchangeRateField();
+      updateSidePanelNav();
+      return;
     }
+    if (candidate !== previousCurrency) renderMessages([], "", { source: CURRENCY_KEPT_SOURCE });
     const sameCurrency = candidate === committedOutputCurrency;
     committedOutputCurrency = candidate;
     elements.quoteCurrency?.setCustomValidity("");
@@ -21422,7 +21469,11 @@ function handleQuoteDetailFieldChange(event = {}) {
       if (elements.quoteCurrencyCustom.value !== normalizedValue) elements.quoteCurrencyCustom.value = normalizedValue;
     }
     // The second event of the same choice, also of a refused one: the quote and its files stay as they are.
-    if (sameCurrency) return;
+    if (sameCurrency) {
+      syncQuoteExchangeRateField();
+      updateSidePanelNav();
+      return;
+    }
   }
   const commercialChanged = quoteCommercialFieldChanged(event.target);
   const quoteCompanyChanged = [
@@ -21445,7 +21496,7 @@ function handleQuoteDetailFieldChange(event = {}) {
   const rateField = event.target === elements.quoteExchangeRate;
   const typedRate = rateField ? Number(elements.quoteExchangeRate.value) : 1;
   if (!rateField || event.type === "change") syncQuoteExchangeRateField();
-  if (event.type === "change" && typedRate !== 1 && quoteIsInReferenceCurrency()) {
+  if (event.type === "change" && typedRate !== 1 && exchangeRateBoxIsAlways1()) {
     renderMessages([`${ownCurrencyRateMessage()} For another currency, choose the currency first, then type its rate.`], "warn");
   }
   if (event.type === "change" && event.target === elements.quoteTaxRate) {
@@ -21453,11 +21504,13 @@ function handleQuoteDetailFieldChange(event = {}) {
     const typedTax = elements.quoteTaxRate.value, { rate } = collectTaxDetails();
     if (rate !== null && (typedTax === "" || Number(typedTax) < 0 || Number(typedTax) > 100)) setInputValue(elements.quoteTaxRate, taxRatePercentText(rate));
   }
-  if (event.type === "change" && rateField && collectQuoteExchangeRate() === null) {
+  if (event.type === "change" && rateField && exchangeRateIsMissing()) {
     elements.quoteExchangeRate.setCustomValidity(QUOTE_EXCHANGE_RATE_INVALID_MESSAGE);
     elements.quoteExchangeRate.reportValidity?.();
   }
-  if (commercialChanged && (state.outputRows.length || state.downloadFile || state.pdfFile)) {
+  // A rate typed for a pricing reference that is only picked changes nothing of the quote yet.
+  const notTheQuotesRate = rateField && shownExchangeRateKey() !== exchangeRateKey();
+  if (commercialChanged && !notTheQuotesRate && (state.outputRows.length || state.downloadFile || state.pdfFile)) {
     markOutputRowsDirty();
   } else if (quoteCompanyChanged) {
     invalidateGeneratedExportsForPresentationChange();
@@ -25746,7 +25799,7 @@ function updateSidePanelNav() {
   const isBasisStep = state.activeSidePanel === "basis";
   const isOutputStep = state.activeSidePanel === "output";
   const busy = appIsBusy() || state.customerStepCheckpointSaveBusy;
-  elements.quoteExchangeRate?.setCustomValidity?.(collectQuoteExchangeRate() === null ? QUOTE_EXCHANGE_RATE_INVALID_MESSAGE : "");
+  elements.quoteExchangeRate?.setCustomValidity?.(exchangeRateIsMissing() ? QUOTE_EXCHANGE_RATE_INVALID_MESSAGE : "");
   elements.resetImagesButton.hidden = state.activeSidePanel !== "images";
   elements.clearCustomerButton.hidden = state.activeSidePanel !== "customer";
   elements.clearQuoteCompanyButton.hidden = state.activeSidePanel !== "quote_company";

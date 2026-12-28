@@ -1,5 +1,6 @@
 """A quote in the currency of its pricing reference always has an exchange rate of 1, on the page and on the server, also
-when it was saved with another one, and a rate typed for another currency stays (#260). Synthetic data, no network."""
+when it was saved with another one, and a rate typed for another currency stays (#260). Any other currency waits for a rate
+staff type (#443 row 23, #209 row 63). Synthetic data, no network."""
 import copy
 import json
 import subprocess
@@ -9,10 +10,12 @@ from tests import test_webapp as fixtures
 
 webapp = fixtures.webapp
 LIVES = ("NEW_UNINITIALISED", "EXISTING", "RECOVERED")
+WAITS = ("", None, 0, [])  # no rate yet, so no total either
 OWN = "This quote is in SGD, the currency of its pricing reference, so its exchange rate is 1."
 CHOOSE_FIRST = OWN + " For another currency, choose the currency first, then type its rate."
 SAVED_WITH = OWN + " It was saved with 1.35."
 FILES = " The files made before (Excel) may still have the prices at 1.35"
+CHECK = "Check the quote's commercial details first."
 
 
 class OwnCurrencyRateOnThePageTest(unittest.TestCase):
@@ -33,10 +36,10 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
 
     def test_back_in_the_references_currency_the_rate_is_1_and_the_typed_one_waits_for_its_own(self):
         self.assert_each_life("SGD", [["currency", "USD"], ["rate", "1.35"], ["currency", "SGD"], ["currency", "USD"], ["custom", " sgd "]], [
-            ("1", 1, 518.4, []), ("1.35", 1.35, 699.84, []), ("1", 1, 518.4, []), ("1.35", 1.35, 699.84, []), ("1", 1, 518.4, [])])
+            WAITS, ("1.35", 1.35, 699.84, []), ("1", 1, 518.4, []), ("1.35", 1.35, 699.84, []), ("1", 1, 518.4, [])])
 
     def test_a_rate_typed_in_the_references_currency_does_not_count_and_staff_are_told(self):
-        self.assert_each_life("SGD", [["rate", "1.35"], ["currency", "USD"]], [("1", 1, 518.4, [CHOOSE_FIRST]), ("1", 1, 518.4, [])])
+        self.assert_each_life("SGD", [["rate", "1.35"], ["currency", "USD"]], [("1", 1, 518.4, [CHOOSE_FIRST]), WAITS])
 
     def test_each_currency_keeps_the_rate_typed_for_it_also_after_a_refresh(self):
         def step(kind, value, rate, total):
@@ -44,7 +47,7 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
 
         # 518.40 x 1.35 = 699.84, x 3 = 1,555.20.
         usd, aud, sgd = (1.35, 699.84), (3, 1555.2), (1, 518.4)
-        steps = [step("currency", "USD", *sgd), step("rate", "1.35", *usd), step("currency", "SGD", *sgd), step("currency", "AUD", *sgd), step("rate", "3", *aud),
+        steps = [(["currency", "USD"], WAITS), step("rate", "1.35", *usd), step("currency", "SGD", *sgd), (["currency", "AUD"], WAITS), step("rate", "3", *aud),
                  step("currency", "SGD", *sgd), step("currency", "USD", *usd), step("currency", "SGD", *sgd), step("currency", "AUD", *aud),
                  # Straight from one to the other, and with a refresh of the tab in between.
                  step("currency", "USD", *usd), step("currency", "AUD", *aud), step("currency", "SGD", *sgd), step("refresh", None, *sgd), step("currency", "USD", *usd),
@@ -63,10 +66,10 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
         })
         rates = {name: [(step["box"], step["rate"]) for step in steps[2:]] for name, steps in seen.items()}
         self.assertEqual(rates, {
-            "in the reference's own currency": [("1.35", 1.35), ("1", 1)],
-            "other prices": [("1", 1), ("1", 1), ("1", 1)],
+            "in the reference's own currency": [("", None), ("1", 1)],
+            "other prices": [("1", 1), ("", None), ("", None)],
             "other prices in the same currency": [("1", 1), ("1", 1), ("1.35", 1.35)],
-            "another quote": [("1", 1), ("1", 1), ("1", 1)],
+            "another quote": [("1", 1), ("1", 1), ("", None)],
         })
 
     def test_an_emptied_rate_is_still_empty_after_a_refresh_and_next_waits(self):
@@ -94,7 +97,7 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
         walk = [["currency", "USD"], ["rate", "0.74"], ["tax", "8"], ["currency", "AUD"], ["rate", "3"], ["startAgain", None], ["currency", "USD"], ["currency", "AUD"]]
         for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
             with self.subTest(life=life):
-                self.assertEqual([(step["currency"], step["rate"], step["tax"]) for step in seen[5:]], [("SGD", 1, "0"), ("USD", 1, "0"), ("AUD", 1, "0")])  # no pricing reference yet, so no tax
+                self.assertEqual([(step["currency"], step["rate"], step["tax"]) for step in seen[5:]], [("SGD", 1, "0"), ("USD", None, "0"), ("AUD", None, "0")])  # no pricing reference yet, so no tax
 
     def test_the_first_page_starts_at_the_defaults_whatever_the_browser_puts_in_the_boxes(self):
         """The page has no tax of its own in the box, and a browser can fill the boxes again as they were."""
@@ -154,8 +157,110 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
         """It names a line and a price that the analysis may have written anew, and Output is closed until the next Confirm."""
         self.assert_said([["typed", 20], ["currency", "USD"], ["analysedAgain", None]], 1, [("SGD", [], "", False)])
 
-    def opened(self, *steps, **saved):
-        return {life: {"life": life, "currency": "SGD", "walk": [["open", saved], *steps]} for life in LIVES}
+    def test_one_foreign_currency_after_another_asks_for_its_own_rate(self):
+        """#209 row 63: USD at 1.35, then THB, left THB at 1.35."""
+        self.assert_each_life("SGD", [["currency", "USD"], ["rate", "1.35"], ["currency", "THB"], ["refresh", None], ["custom", "JPY"], ["rate", "1"], ["currency", "USD"], ["custom", "JPY"]], [
+            WAITS, ("1.35", 1.35, 699.84, []), WAITS, WAITS, WAITS, ("1", 1, 518.4, []), ("1.35", 1.35, 699.84, []), ("1", 1, 518.4, [])])
+
+    def test_a_saved_rate_comes_back_in_its_currency(self):
+        for life, seen in self.walks(self.opened(["currency", "EUR"], ["currency", "USD"], ["reopen", None], currency="USD", rate=1.35, prices="ref-sgd")).items():
+            with self.subTest(life=life):
+                self.assertEqual([step["box"] for step in seen], ["1.35", "", "1.35", "1.35"])
+
+    def test_a_picked_reference_has_its_own_rate_and_the_quote_counts_with_its_own_until_next(self):
+        """A quote in USD at 1.35. A pricing reference in AUD is picked and 0.9 typed for it: (box, rate the quote has, whether Next waits)."""
+        usd, waits, picked, taken = ("1.35", 1.35, False), ("", 1.35, True), ("0.9", 1.35, False), ("0.9", 0.9, False)
+        aud = [["pick", "ref-aud"], ["rate", "0.9"]]
+        for name, steps, expected in (
+            ("taken", [["take", None]], [taken]),
+            ("put back", [["pick", "ref-sgd"], ["take", None], ["pick", "ref-aud"]], [usd, usd, picked]),
+            ("dropped", [["unpick", None]], [usd]),
+            ("another in the quote's currency", [["pick", "ref-usd"], ["take", None]], [("1", 1.35, False), ("1", 1, False)]),
+            ("left before Next", [["reopen", None]], [usd]),
+            ("refreshed before Next", [["refresh", None], ["pick", "ref-aud"]], [usd, picked]),
+            ("gone to another currency meanwhile", [["moved", ["ref-aud", "EUR"]], ["rate", "1.1"], ["take", None]], [waits, ("1.1", 1.35, False), ("1.1", 1.1, False)]),
+        ):
+            for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [["currency", "USD"], ["rate", "1.35"], *aud, *steps]} for life in LIVES}).items():
+                with self.subTest(name, life=life):
+                    self.assertEqual([(step["box"], step["rate"], step["next"]) for step in seen[1:]], [usd, waits, picked, *expected])
+                    self.assertEqual([text for step in seen for text in step["said"] if text != CHECK], [])
+
+    def test_a_reference_picked_for_a_quote_whose_currency_nobody_chose_needs_no_rate(self):
+        """The quote goes to its currency with Next, so nobody is asked for a rate that is 1 by then."""
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [["pick", "ref-usd"], ["take", None], ["currency", "SGD"]]} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["currency"], step["box"], step["rate"], step["next"]) for step in seen], [("SGD", "1", 1, False), ("USD", "1", 1, False), ("SGD", "", None, True)])
+
+    def test_a_currency_chosen_beside_a_picked_reference_is_never_saved_at_a_rate_nobody_typed(self):
+        """A finished quote went to THB at 1 in the background, with a picked reference's box empty or full: nobody typed that 1.
+        Without a rate the server refuses the save, so the saved quote stays as it was, and staff read what to do."""
+        rate_first = "Quote could not be saved. Enter an exchange rate above 0 on the Customer step. Code: NEEDS_INPUT."
+        next_first = ("Quote could not be saved. The exchange rate on the Customer step is for the pricing reference picked there. Press Next there to use that one, "
+                      "or choose this quote's own pricing reference again and enter its rate. Code: NEEDS_INPUT.")
+        walk = [["currency", "THB"], ["notSaved", None], ["pick", "ref-aud"], ["notSaved", None], ["rate", "22"], ["notSaved", None], ["pick", "ref-sgd"], ["notSaved", None], ["pick", "ref-aud"], ["take", None]]
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["box"], step["rate"], step["next"]) for step in seen], [
+                    *[("", None, True)] * 4, *[("22", None, False)] * 2, *[("", None, True)] * 2, ("22", None, False), ("22", 22, False)])
+                self.assertEqual([step["sent"] for step in seen if "sent" in step], [rate_first, next_first, next_first, rate_first])
+
+    def test_a_refresh_beside_a_picked_reference_puts_no_1_in_the_box(self):
+        for steps in ([], [["rate", "22"]]):
+            for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [["currency", "THB"], ["pick", "ref-aud"], *steps, ["refresh", None], ["pick", "ref-sgd"]]} for life in LIVES}).items():
+                with self.subTest(typed=bool(steps), life=life):
+                    self.assertEqual((seen[-1]["currency"], seen[-1]["box"], seen[-1]["rate"], seen[-1]["next"]), ("THB", "", None, True))
+
+    def test_a_rate_typed_for_a_picked_reference_is_never_saved_as_the_quotes_own(self):
+        """A quote in USD at 1.5, 0.22 typed for a picked reference and no Next: it went out at 0.22."""
+        for name, steps in (("put back", [["pick", "ref-sgd"]]), ("opened again", [["reopen", None]])):
+            for life, seen in self.walks(self.opened(["pick", "ref-aud"], ["rate", "0.22"], *steps, currency="USD", rate=1.5, prices="ref-sgd")).items():
+                with self.subTest(name, life=life):
+                    self.assertEqual([(step["box"], step["rate"], step["total"]) for step in seen], [("1.5", 1.5, 777.6), ("", 1.5, 777.6), ("0.22", 1.5, 777.6), ("1.5", 1.5, 777.6)])
+
+    def test_a_rate_typed_for_a_picked_reference_leaves_the_quotes_files_current(self):
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [["currency", "USD"], ["rate", "1.35"], ["excelMade", None], ["pick", "ref-aud"], ["rate", "0.9"]]} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual([step["excel"] for step in seen[2:]], [True] * 3)
+
+    def test_a_rate_typed_beside_an_unfinished_custom_currency_is_not_the_one_of_the_quotes_currency(self):
+        """THB at 25; Custom, 12 and 30 typed; THB again. The box said 30 and the opened quote 25."""
+        thb = ("25", 25, 12960)
+        for name, steps, expected in (
+            ("chosen again", [["currency", "THB"], ["reopen", None]], [thb, thb]),
+            ("refreshed", [["refresh", None]], [thb]),
+            ("left with it", [["keepOpen", None], ["reopen", None]], [thb, thb]),
+            ("finished", [["custom", "JPY"], ["currency", "THB"]], [("", None, 0), thb]),
+        ):
+            for life, seen in self.walks(self.opened(["custom", "12"], ["rate", "30"], *steps, currency="THB", rate=25, prices="ref-sgd")).items():
+                with self.subTest(name, life=life):
+                    self.assertEqual([(step["box"], step["rate"], step["total"]) for step in seen], [thb, ("", 25, 12960), ("30", 25, 12960), *expected])
+                    self.assertFalse(seen[1]["next"], "a rate is asked for before the currency has its letters")
+
+    def test_a_reference_that_went_to_another_currency_asks_for_its_rate(self):
+        """An admin changed its currency from SGD, or from the quote's own USD, to EUR. The quote stays in USD: staff chose that."""
+        for own, rate in (("SGD", 1.35), ("USD", 1)):
+            cases = self.opened(["wentTo", "EUR"], ["pick", "ref-" + own.lower()], ["rate", "1.1"], ["take", None], own=own, currency="USD", rate=rate, prices="ref-" + own.lower())
+            for life, seen in self.walks(cases).items():
+                with self.subTest(own=own, life=life):
+                    self.assertEqual([(step["box"], step["rate"]) for step in seen], [(str(rate), rate), (str(rate), rate), ("", rate), ("1.1", rate), ("1.1", 1.1)])
+        for life, seen in self.walks(self.opened(["changedReference", "EUR"], currency="USD", rate=1.35, prices="ref-sgd")).items():
+            with self.subTest("no rate typed yet", life=life):
+                self.assertEqual((seen[-1]["box"], seen[-1]["rate"], seen[-1]["recorded"]), ("", None, "intentional_empty"))
+
+    def test_a_quote_whose_currency_nobody_chose_goes_with_its_reference_to_another_currency(self):
+        """Both at a rate of 1, so nothing waits for a rate, and the record the quote keeps of itself holds one."""
+        for life, seen in self.walks(self.opened(["changedReference", "EUR"], ["reopen", None], currency="SGD", rate=1, prices="ref-sgd", currencyTyped=False)).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["currency"], step["box"], step["rate"], step["next"], step["recorded"]) for step in seen], [("SGD", "1", 1, False, "captured"), *[("EUR", "1", 1, False, "captured")] * 2])
+
+    def test_a_rate_stays_when_nobody_knows_what_the_prices_were_in(self):
+        """The quote's pricing reference is gone and it kept no record of it: staff choose another and are asked to check."""
+        for life, seen in self.walks(self.opened(["onlyReference", "ref-aud"], ["pick", "ref-aud"], ["take", None], currency="USD", rate=1.35, gone=True)).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["box"], step["said"]) for step in seen if step["box"] != "1.35" or step["said"]], [("1.35", [CHECK])])
+
+    def opened(self, *steps, own="SGD", **saved):
+        return {life: {"life": life, "currency": own, "walk": [["open", saved], *steps]} for life in LIVES}
 
     def test_a_quote_saved_with_another_rate_opens_at_1_and_its_old_excel_is_not_offered(self):
         for name, cases, expected in (
@@ -223,7 +328,7 @@ class TypedPriceSentToTheServerTest(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         reference = webapp.exact_pricing_reference_authority(fixtures.valid_payload())["detail"]
         self.assertEqual(reference["currency"], "SGD")
-        cases = {(currency, life): {"life": life, "currency": "SGD", "reference": reference, "walk": [["currency", currency], ["typed", 41.5], ["asked", None]]}
+        cases = {(currency, life): {"life": life, "currency": "SGD", "reference": reference, "walk": [["currency", currency], *([] if currency == "SGD" else [["rate", "1.35"]]), ["typed", 41.5], ["asked", None]]}
                  for currency in currencies for life in LIVES}
         seen = self.walks({" ".join(name): case for name, case in cases.items()})
         for name in cases:

@@ -178,6 +178,10 @@ function confirmBasis() {throw new Error("Basis confirmation not part of these c
 const blockedStepMessage = {say() {}, refresh() {}, forget() {}};
 function showBlockedAction() {}
 function showBlockedBasisAction() {}
+// The rate is covered by tests/test_own_currency_rate.py.
+function syncQuoteExchangeRateField() {}
+function exchangeRatesByKey() {return {};}
+function exchangeRateIsMissing() {return false;}
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; these controls keep the plain dialog.
 const quoteSaveConflict = {held() {return false;}, report() {return false;}, offerChoices() {return false;}, noteSize() {}};
 // A refused save (#209 row 30) is covered by the rendered saved-changes test.

@@ -408,8 +408,9 @@ export class QuoteFlow {
   }
 
   // The server refused a step because the pricing reference changed. The message says how to go on, and these are its steps:
-  // the list on Customer shows no reference until staff choose one, then Next.
-  async chooseReferenceAgain() {
+  // the list on Customer shows no reference until staff choose one, then Next. rate: for a quote in a currency of its own
+  // whose reference went to another one: Next asks for the rate between the two, and goes on once it is typed.
+  async chooseReferenceAgain({ rate = "" } = {}) {
     await this.page.waitForFunction(() => !appIsBusy() && quoteCommercialReviewRequired(), null, { timeout: 60000 });
     await this.idle();
     const said = await this.page.locator("#stepMessagePopupMessages:visible, #excelGeneratingModal:visible").allInnerTexts();
@@ -421,6 +422,12 @@ export class QuoteFlow {
       "the pricing reference list does not ask staff to choose");
     await this.page.locator("#profileSelect").selectOption("company::synthetic-reference");
     await this.page.locator("#sideNextButton").click();
+    if (rate) {
+      await this.page.locator("#stepMessagePopupMessages").getByText("Complete Customer details: Exchange rate above 0.").waitFor({ timeout: 60000 });
+      await this.page.locator("#quoteExchangeRate").fill(rate);
+      await this.page.locator("#quoteExchangeRate").press("Tab");
+      await this.page.locator("#sideNextButton").click();
+    }
     await this.page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company", null, { timeout: 60000 });
     await this.idle();
   }
