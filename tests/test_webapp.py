@@ -46187,10 +46187,11 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
     def test_static_escape_closes_pricing_reference_modal_without_settings_hub(self):
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
-        escape_handler = js.split('document.addEventListener("keydown"', 1)[1].split("elements.topbarBrandButton", 1)[0]
+        # What Escape does in each window; tests/test_screen_standards_browser.py presses it in all of them.
+        closers = js.split("const windowKeys = new WindowKeys({", 1)[1].split("\n});\n", 1)[0]
 
-        self.assertIn("elements.pricingReferenceModal && !elements.pricingReferenceModal.hidden", escape_handler)
-        self.assertNotIn("settingsModal", escape_handler)
+        self.assertIn("closePricingReferenceModal();", closers.split("  pricingReferenceModal: ", 1)[1])
+        self.assertNotIn("settingsModal", closers)
 
     def test_static_repeated_clarification_blockers_keep_clarification_ui(self):
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
