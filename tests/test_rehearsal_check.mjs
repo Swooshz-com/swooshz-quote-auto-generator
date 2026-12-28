@@ -282,8 +282,8 @@ async function staffWorkSinceTheCopy(origin, referenceId, deletedQuote) {
       const session = await (await fetch("/api/session")).json();
       const send = (method, url, body) => fetch(url, { method, headers: { "content-type": "application/json", [session.csrf_header]: session.csrf_token }, body: body && JSON.stringify(body) });
       const route = "/api/settings/pricing-references";
-      const { pricing_reference: saved, save_revision } = await (await fetch(`${route}/${reference}?source=company`)).json();
-      const again = await send("POST", route, { id: saved.id, source: "company", label: saved.label, tax: saved.tax, currency: saved.currency,
+      const { pricing_reference: saved, save_revision } = await (await fetch(`${route}/${reference}`)).json();
+      const again = await send("POST", route, { id: saved.id, source: saved.source, label: saved.label, tax: saved.tax, currency: saved.currency,
         items: saved.items.map(({ sale_unit_price, ...item }) => ({ ...item, internal_cost: 99 })), update_existing: true, editing_reference_id: saved.id, save_revision });
       return [again.status, (await send("DELETE", `/api/quote-sessions/${quote}`)).status];
     }, [referenceId, deletedQuote]);
