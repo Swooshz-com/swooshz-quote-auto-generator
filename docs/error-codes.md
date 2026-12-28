@@ -272,6 +272,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `Reference unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `Remove one reference to add another. Maximum ... reference files.` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `Sessions could not be loaded.` | 1 | A title, step state or short label; the message beside it has the code |
+| `Some changes to the quote you copied are not saved, so the copy does not have them. They are in another tab. If that tab is closed, press Modify quote on that quote in the Dashboard.` | 1 | Information; nothing failed |
 | `Some prices could not be confirmed. Reopen the saved quote and review those matches before trying again.` | 1 | Its code is added where it is shown |
 | `Template not saved.` | 1 | A title, step state or short label; the message beside it has the code |
 | `The ... column heading is too long.` | 1 | A field to correct, marked where it is |
@@ -327,6 +328,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `Workbook PDF export was unavailable, so no PDF was created.` | 2 | Its code is added where it is shown |
 | `Workspace unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `You are signed out. Sign in, then try again.` | 1 | Its code is added where it is shown |
+| `Your Re message was not sent, or its reply is no longer there. Send it again.` | 1 | Its code is added where it is shown |
 | `Your changes in Settings are not saved and will be lost.` | 1 | A question before logging out |
 | `Your last changes to this quote are not saved and will be lost.` | 1 | A question before logging out; the reason beside it has the code |
 | `disabled title="Catalogue price unavailable"` | 1 | Why a button is off, or what to do next; nothing was tried |

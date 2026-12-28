@@ -16267,10 +16267,14 @@ function commitBasisQuantityEditor(input, { report = true } = {}) {
   if (applied) return;
   delete input.dataset.basisQuantityDone;
   if (report && typeof input.reportValidity === "function") {
-    input.setCustomValidity(input.dataset.basisQuantityFree ? basisFreeQuantityRefusal(target.line) : "Enter a quantity above 0.");
+    input.setCustomValidity(basisQuantityRefusal(input));
     input.reportValidity();
     input.setCustomValidity("");
   }
+}
+
+function basisQuantityRefusal(input) {
+  return input.dataset.basisQuantityFree ? basisFreeQuantityRefusal(basisQuantityEditTarget(input)?.line) : "Enter a quantity above 0.";
 }
 
 function handleQuoteBasisQuantity(event) {
@@ -16278,9 +16282,12 @@ function handleQuoteBasisQuantity(event) {
   if (!input) return;
   refusedQuoteSave.say();
   if (event.type === "focusout") {
-    // Leaving the box saves a changed value; an invalid value is put back rather than kept half-typed.
+    // Leaving the box saves a changed value; an invalid value is put back rather than kept half-typed, and staff are told.
     commitBasisQuantityEditor(input, { report: false });
-    if (!input.dataset.basisQuantityDone && input.isConnected) closeBasisQuantityEditor(input);
+    if (input.dataset.basisQuantityDone || !input.isConnected) return;
+    const typed = String(input.value ?? "").trim().slice(0, 80);
+    renderMessages([`${typed ? `"${typed}" was not entered. ` : ""}${basisQuantityRefusal(input)}`], "warn", { source: "basis_quantity" });
+    closeBasisQuantityEditor(input);
     return;
   }
   if (event.key === "Escape") {
@@ -22206,6 +22213,16 @@ async function openClosedTabCopy(isWanted, { onlyIfSure = false } = {}) {
   return loadsAgain;
 }
 
+// Whether another tab of this browser holds changes to the quote that the server lacks: a copy of the quote is made without them.
+async function otherTabHoldsChangesOf(sessionId) {
+  try {
+    const copies = browserTabRecovery.otherTabCopies((record, tabId) => safeQuoteSessionId(record.quoteSessionId || "") === sessionId && savedQuoteCopyIsUnsaved(record, tabId));
+    return (await Promise.all(copies.map(askAboutOtherTabCopy))).some((said) => said === "unsaved");
+  } catch {
+    return false; // A browser that refuses its storage kept no copy.
+  }
+}
+
 async function modifyDashboardQuote(sessionId, options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   const safeSessionId = safeQuoteSessionId(sessionId || "");
@@ -22473,6 +22490,8 @@ function copiedQuoteBasis(draftState) {
     : { quoteBasis: canonicalQuoteBasis(quoteBasisFromSections(quoteBasisSections)), quoteBasisSections };
 }
 
+// Another tab of this browser holds changes to the source that never reached the server.
+const DUPLICATE_LEAVES_OUT_MESSAGE = "Some changes to the quote you copied are not saved, so the copy does not have them. They are in another tab. If that tab is closed, press Modify quote on that quote in the Dashboard.";
 const DUPLICATE_HAS_NO_FILES_MESSAGE = "Quote copied. The copy has the same Output but no Excel or PDF yet: open it and press Download Excel or View PDF to make them.";
 // A copy that could not be priced for itself (or whose commercial details need a check) has Download Excel and View PDF
 // off until Output's asks are done: the notice says so instead of sending staff to a button they cannot press.
@@ -22679,6 +22698,8 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
       dashboardRestoreError(COPY_REFERENCES_UNREAD_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE");
       return false;
     }
+    const leavesOut = await otherTabHoldsChangesOf(sourceSessionId);
+    if (!operationIsCurrent()) return false;
     const copied = await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, operation.targetSessionId, operationIsCurrent);
     if (!copied) return false;
     if (copied.error !== undefined) {
@@ -22703,6 +22724,7 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     scrollDashboardSessionIntoView(state.dashboardActiveSessionId);
     // The source's Excel and PDF stay with the source (owner answer B3); the copy stops right before Generate (#445).
     const notices = copyHasOutput ? [copyReadyForFiles ? DUPLICATE_HAS_NO_FILES_MESSAGE : DUPLICATE_NOT_READY_MESSAGE] : [];
+    if (leavesOut) notices.unshift(DUPLICATE_LEAVES_OUT_MESSAGE);
     if (copied.typedTaxStays) notices.push(COMMERCIAL_DETAILS_REASON);
     notices.push(...[replacedExchangeRateMessage()].filter(Boolean));
     if (notices.length) renderMessages(notices, "warn", { source: "duplicate", anyView: true });

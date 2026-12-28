@@ -1152,6 +1152,23 @@ async function typingOn() {
   same(messages.slice(-2).map((message) => message.split(/\n+/).at(-1)), ["A darker tile, please", "Your Re message was not sent, or its reply is no longer there. Send it again. Code: NOT_FOUND."], "a Re message that never got there");
   await page.locator("#basisChatCloseButton").click();
 
+  const notice = () => page.evaluate(() => (stepMessagePopup.isOpen() ? stepMessagePopup.text : ""));
+  await (await run.basisControl(page, "tile", "[data-basis-quantity-edit]")).click();
+  await page.locator("#basisReviewSurface .basis-quantity-input").first().fill("none");
+  await page.keyboard.press("Tab");
+  same([await notice(), (await sizes(page)).tile], ['"none" was not entered. Enter a quantity above 0 in sqm.', "5"], "a size the quote cannot take");
+
+  const closing = await newTab(page);
+  await changes.modify(closing, quoteId, "basis");
+  await cutOff(closing);
+  await untag(closing, "edge");
+  await closeTab(closing);
+  await changes.toDashboard(page);
+  await page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).first().click();
+  await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
+  await page.waitForFunction((id) => state.dashboardActiveSessionId !== id && !state.quoteSessionRestoreBusy && !appIsBusy(), quoteId, { timeout: 60000 });
+  check((await notice()).startsWith("Some changes to the quote you copied are not saved, so the copy does not have them."), "Duplicate with a closed tab's change", await notice());
+
   // The quote is deleted meanwhile, so its Re box cannot open again.
   const gone = await newTab(page);
   await changes.modify(gone, quoteId, "basis");
