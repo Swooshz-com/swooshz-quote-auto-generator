@@ -1,5 +1,5 @@
-// The exchange rate of a quote in another currency than its pricing reference, from Customer to the Excel (#443 rows 23
-// and 9, #209 row 63). One line costs SGD 100. Synthetic data, no paid AI. Run one part: node scripts/playwright-exchange-rate.mjs new|picked.
+// The exchange rate of a quote in another currency than its pricing reference, from Customer to the Excel (#443 rows 23,
+// 16 and 9, #209 row 63). One line costs SGD 100. Synthetic data, no paid AI. Run one part: node scripts/playwright-exchange-rate.mjs new|picked.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
@@ -100,6 +100,15 @@ const parts = {
       await rate(page, "0.75");
       await currency(page, "THB");
       same([await box(page), await refused(page)], ["", RATE_MISSING], "the rate typed for USD stayed for THB");
+      // A code that is not three letters says so. Staff may fill in another box first: the cursor stays where they type.
+      await currency(page, "__CUSTOM__");
+      await page.locator("#quoteCurrencyCustom").fill("12");
+      const unused = 'Currency "12" is not used: a custom currency needs its three letters, such as JPY. Type them, or choose a currency from the list. This quote is still in THB.';
+      same([await refused(page), await page.locator("#sideNextButton").getAttribute("title")], [`This step is blocked. ${unused} Code: NEEDS_INPUT.`, unused],
+        "a custom currency of the wrong shape does not say why");
+      await page.locator("#showName").fill("");
+      await page.locator("#showName").pressSequentially("Synthetic Show");
+      same(await page.locator("#showName").inputValue(), "Synthetic Show", "typing in another box moved the cursor to the currency");
       await currency(page, "USD");
       same(await box(page), "0.75", "the rate typed for USD did not come back");
     } });

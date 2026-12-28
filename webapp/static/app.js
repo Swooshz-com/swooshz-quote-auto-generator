@@ -15541,12 +15541,22 @@ function commitActiveOutputEditor(options = {}) {
     if (options.commit !== false) sayOpenPriceBox();
     return outcome;
   }
-  if (!options.currencyChange && committedOutputCurrency && quoteCurrencyControlValue() !== committedOutputCurrency) {
-    elements.quoteCurrency?.setCustomValidity("Complete or cancel the prospective quote currency before continuing.");
+  // A press that leaves Customer waits for a custom currency's letters. A save in the background does not: the quote is
+  // still in the currency it had.
+  const unused = options.currencyChange || options.commit === false ? "" : unusedCurrencyReason();
+  if (unused) {
+    elements.quoteCurrency?.setCustomValidity(unused);
     elements.quoteCurrency?.reportValidity();
     return "blocked";
   }
   return outcome;
+}
+
+// Why the currency on Customer is not the quote's: a custom one counts once its three letters are there.
+function unusedCurrencyReason() {
+  if (!committedOutputCurrency || quoteCurrencyControlValue() === committedOutputCurrency) return "";
+  const typed = String(elements.quoteCurrencyCustom?.value || "").trim();
+  return `${typed ? `Currency "${typed}" is not used: a` : "A"} custom currency needs its three letters, such as JPY. Type them, or choose a currency from the list. This quote is still in ${committedOutputCurrency}.`;
 }
 
 function renderBasisEmptyState(message = "Load images, complete Customer and Quote Company, then start analysis to review the draft here.") {
@@ -21462,7 +21472,7 @@ function sayCurrencyKept(rows) {
 function handleQuoteDetailFieldChange(event = {}) {
   const previousCurrency = collectQuoteCurrency();
   const currencyControl = event.target === elements.quoteCurrency || event.target === elements.quoteCurrencyCustom;
-  if (commitActiveOutputEditor({ currencyChange: currencyControl }) === "blocked") {
+  if (commitActiveOutputEditor({ currencyChange: true }) === "blocked") {
     if (currencyControl) setQuoteCurrencyControls(previousCurrency);
     return;
   }
@@ -25641,7 +25651,7 @@ function customerNextBlockReason() {
     if (!state.pricingReferences.length) return MISSING_PRICING_REFERENCES_MESSAGE;
     return quoteCommercialReviewRequired() ? quoteCommercialReviewText() : CHOOSE_PRICING_REFERENCE_MESSAGE;
   }
-  return customerDetailsBlockReason();
+  return unusedCurrencyReason() || customerDetailsBlockReason();
 }
 
 function checkpointGatedSidePanel(panelName) {
@@ -26730,7 +26740,8 @@ async function withQuoteStepLoading(operation) {
 
 async function goToNextSidePanel(options = {}) {
   if (appIsBusy() || state.customerStepCheckpointSaveBusy) return false;
-  if (commitActiveOutputEditor() === "blocked") return false;
+  // Next says itself why a custom currency is not used (customerNextBlockReason).
+  if (commitActiveOutputEditor({ currencyChange: true }) === "blocked") return false;
   const index = activeSidePanelIndex();
   const step = state.activeSidePanel;
   // Confirm after a failed analysis says that failure, not that the placeholder line it left needs a decision (#250).

@@ -16,6 +16,7 @@ CHOOSE_FIRST = OWN + " For another currency, choose the currency first, then typ
 SAVED_WITH = OWN + " It was saved with 1.35."
 FILES = " The files made before (Excel) may still have the prices at 1.35"
 CHECK = "Check the quote's commercial details first."
+UNUSED = "{} custom currency needs its three letters, such as JPY. Type them, or choose a currency from the list. This quote is still in SGD."
 GONE = "The pricing reference picked on Customer is no longer there{} Code: PRICING_REFERENCE_UNAVAILABLE."
 GONE_KEEPS = GONE.format(", so the quote stays with the one it had. Pick another there if it should not.")
 GONE_OWED = GONE.format(". Pick another one.")
@@ -274,6 +275,24 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
                 with self.subTest(name, life=life):
                     self.assertEqual([(step["box"], step["rate"], step["total"]) for step in seen], [thb, ("", 25, 12960), ("30", 25, 12960), *expected])
                     self.assertFalse(seen[1]["next"], "a rate is asked for before the currency has its letters")
+
+    def test_an_unfinished_custom_currency_holds_a_press_but_nothing_typed_in_another_box(self):
+        """Each letter typed elsewhere took the cursor to the currency list, and was not saved."""
+        walk = [["custom", "12"], ["client", "Synthetic Exhibitions"], ["leave", None], ["custom", "JPY"], ["rate", "1"], ["leave", None]]
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual([seen[step]["sent"] for step in (1, 2, 5)], [
+                    {"saved": ["Synthetic Exhibitions"] * 2}, {"left": False, "bubble": UNUSED.format('Currency "12" is not used: a')}, {"left": True, "bubble": ""}])
+                self.assertEqual([step["said"] for step in seen], [[]] * 6)
+
+    def test_next_says_why_a_custom_currency_is_not_used_each_time(self):
+        """In the message window, also after its X, and it goes once the currency has its letters."""
+        for text, start in (("12", 'Currency "12" is not used: a'), ("JP", 'Currency "JP" is not used: a'), ("", "A")):
+            why = f"This step is blocked. {UNUSED.format(start)} Code: NEEDS_INPUT."
+            walk = [["custom", text], ["next", None], ["closeMessage", None], ["next", None]]
+            for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
+                with self.subTest(text, life=life):
+                    self.assertEqual([(step["window"], step["currency"]) for step in seen], [("", "SGD"), (why, "SGD"), ("", "SGD"), (why, "SGD")])
 
     def test_a_reference_that_went_to_another_currency_asks_for_its_rate(self):
         """An admin changed its currency from SGD, or from the quote's own USD, to EUR. The quote stays in USD: staff chose that."""

@@ -12,7 +12,7 @@ const ignored = new Proxy(function () {}, {
   get: (target, key) => (key === Symbol.toPrimitive ? () => "" : key === "length" ? 0 : key === Symbol.iterator ? function* () {} : ignored),
   apply: () => ignored, set: () => true,
 });
-const field = (value, kept = (next) => next) => ({ kept: value, get value() { return this.kept; }, set value(next) { this.kept = kept(String(next ?? "")); }, setCustomValidity() {}, reportValidity() {}, setAttribute() {} });
+const field = (value, kept = (next) => next) => ({ kept: value, get value() { return this.kept; }, set value(next) { this.kept = kept(String(next ?? "")); }, bubble: "", setCustomValidity(text) { this.bubble = text; }, reportValidity() {}, setAttribute() {} });
 const CODES = ["SGD", "AUD", "CNY", "EUR", "GBP", "IDR", "MYR", "THB", "USD", "__CUSTOM__"];
 const fields = {
   quoteCurrency: field("SGD", (next) => (CODES.includes(next) ? next : "")), quoteCurrencyCustom: field(""), quoteExchangeRateField: field(""),
@@ -52,6 +52,7 @@ const newQuote = (life, currency, own) => {
   Object.assign(state, JSON.parse(emptyPage), { browserRecoveryScope: "synthetic", pricingReferences: references, pricingReferenceId: "ref-" + currency.toLowerCase(), pricingReferenceSource: "local",
     quoteCommercialLifecycle: life, activeAppView: "quote", outputRevision: 5, downloadFileRevision: 5, downloadFile: { url: "/synthetic.xlsx", name: "quotation.xlsx" } });
   if (own) Object.assign(state, { pricingReferences: [own], pricingReferenceId: own.id, pricingReferenceSource: own.source });
+  forgetQuoteErrors(); stepMessagePopup.close();
   resetQuoteCommercialTouched();
   applyQuoteDetails({ currency, exchange_rate: 1, tax: { label: "GST", rate: 0.09 } });
   setQuoteCurrencyControls(currency); fields.quoteExchangeRate.value = "1"; fields.quoteTaxLabel.value = "GST"; fields.quoteTaxRate.value = "9";
@@ -74,6 +75,18 @@ const steps = {
   // The page reads the pricing references again, and this one went to another currency.
   moved([id, currency]) { state.pricingReferences = references.map((entry) => (entry.id === id ? { ...entry, currency } : entry)); renderProfileOptions(); },
   onlyReference(id) { state.pricingReferences = references.filter((entry) => entry.id === id); },
+  // Staff type in another box, and the page saves by itself meanwhile.
+  client(text) {
+    const saved = [], page = { saveSessionState, queueQuoteSessionDraftStateSave, quoteSessionDraftStateCanSave };
+    saveSessionState = () => {}; quoteSessionDraftStateCanSave = () => true;
+    queueQuoteSessionDraftStateSave = () => { if (!openBoxHoldsSave({})) saved.push(collectQuoteDetails().client.name); };
+    fields.clientName.value = text; changed(fields.clientName);
+    ({ saveSessionState, queueQuoteSessionDraftStateSave, quoteSessionDraftStateCanSave } = page);
+    return { saved };
+  },
+  // Staff press something that leaves Customer, such as a step's tab or Dashboard.
+  leave() { return { left: commitActiveOutputEditor() !== "blocked", bubble: fields.quoteCurrency.bubble }; },
+  async next() { Object.assign(state, { activeSidePanel: "customer", images: [{ name: "synthetic.png", type: "image/png", size: 1 }] }); await goToNextSidePanel(); },
   // The page is left with what staff were typing.
   keepOpen() { keepOpenEntries(); },
   // What staff read when the server refuses to save the quote without a rate.
