@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
 // Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
-const RECOVERY_ACK_STUB = "var ownQuoteSaves = { page: 'page-1', send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null }; var recoveryAcknowledgedDraft = { sessionId: '', version: '', fingerprint: '' }; function rememberRecoveryAcknowledgedDraft() {} function setRecoveryAcknowledgedDraft() {} function recoveryDraftFingerprint() { return ''; }";
+const RECOVERY_ACK_STUB = "var ownQuoteSaves = { page: 'page-1', send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false }; var recoveryAcknowledgedDraft = { sessionId: '', version: '', fingerprint: '' }; function rememberRecoveryAcknowledgedDraft() {} function setRecoveryAcknowledgedDraft() {} function recoveryDraftFingerprint() { return ''; }";
 const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -360,14 +360,14 @@ function fixture(names) {
     showExcelGeneratingModal() { elements.excelGeneratingModal.hidden = false; elements.excelGeneratingSpinner.hidden = false; calls.push("show"); },
     hideExcelGeneratingModal() { elements.excelGeneratingModal.hidden = true; calls.push("hide"); },
     // A message that waits for another box (#209 row 52) is covered by the rendered saved-changes test.
-    otherBoxIsOpen: () => false, queueActionButtonFocus: (button) => button?.focus(),
+    document: { activeElement: null }, otherBoxIsOpen: () => false, queueActionButtonFocus: (button) => button?.focus(),
     commitActiveOutputEditor: () => "none", activeSidePanelIndex: () => 1,
     quoteDependencyChangesForNext: () => [], quoteHasDerivedResults: () => false,
     applyPendingPricingReferenceSelection() {}, advanceCustomerStep: async () => true,
     requestStartAnalysis() { calls.push("analysis_choice"); },
     requestQuoteDependencyChangeConfirmation() { calls.push("dependency_choice"); },
   });
-  vm.runInContext([...new Set(["showQuoteNotSavedModal", "showBlockedAction", "showExportFailure", "stepNotSaved", "quoteSessionDraftSynchronizationFailureMessage", ...names])].map(extract).join("\n"), context);
+  vm.runInContext([...new Set(["showQuoteNotSavedModal", "staffAreTyping", "showBlockedAction", "showExportFailure", "stepNotSaved", "quoteSessionDraftSynchronizationFailureMessage", ...names])].map(extract).join("\n"), context);
   return { context, calls, state, elements };
 }
 

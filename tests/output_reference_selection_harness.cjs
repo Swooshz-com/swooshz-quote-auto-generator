@@ -67,7 +67,7 @@ async function run(test = {}) {
     queueQuoteSessionDraftStateSave:()=>calls.push('save'),resumeBlockedOutputDraftSave:()=>{},
     saveSessionState:()=>{}, refusedQuoteSave:{hold(){}},
     // Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
-    ownQuoteSaves:{ page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null },
+    ownQuoteSaves:{ page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false },
     quoteSessionDraftComparisonKey:JSON.stringify,
     rememberConfirmedQuoteSessionDraft:(id,key)=>checkpoints.push({id,key}),
     // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.

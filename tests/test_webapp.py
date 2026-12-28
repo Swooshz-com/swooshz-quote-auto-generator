@@ -25279,7 +25279,8 @@ function tabRecordKey(key) { return `${key}:${"a".repeat(32)}`; }
 const browserTabRecovery = { touch() {} };
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
 let entryNotKept = null;
-const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null };
+const halfTypedReMessage = { now: () => null, restore() {} };
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 const MAX_REFERENCE_IMAGES = 8;
 const state = {
   isBooting: false,
@@ -28293,7 +28294,8 @@ function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
 let entryNotKept = null;
-const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null };
+const halfTypedReMessage = { now: () => null, restore() {} };
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 function currentBrowserRecoveryScope() { return "scope"; }
 function persistSessionFiles() { return Promise.resolve(); }
 
@@ -28596,7 +28598,8 @@ function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
 let entryNotKept = null;
-const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null };
+const halfTypedReMessage = { now: () => null, restore() {} };
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 function currentBrowserRecoveryScope() { return "scope"; }
 function persistSessionFiles() { return Promise.resolve(); }
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
@@ -28877,7 +28880,8 @@ function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
 let entryNotKept = null;
-const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null };
+const halfTypedReMessage = { now: () => null, restore() {} };
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 function persistSessionFiles() { return Promise.resolve(); }
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
 
@@ -29246,6 +29250,7 @@ let browserRecoveryEpoch = 0;
 const browserTabRecovery = { id: "b".repeat(32), touch: () => {}, key: name => `${name}:${"b".repeat(32)}` };
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
 let entryNotKept = null;
+const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 let quoteSessionDraftSaveTimer = null;
 let quoteSessionInitialSavePromise = null;
@@ -30529,7 +30534,7 @@ const quoteSessionDraftStateCanSave = () => true;
 const referenceFileHasPayload = (file) => Boolean(file?.data_url);
 const draftFileContents = new (eval("(" + source.slice(source.indexOf("class DraftFileContents {"), source.indexOf("\n}\n", source.indexOf("class DraftFileContents {")) + 2) + ")"))();
 const saveSessionState = () => {}, refusedQuoteSave = { say() {} };
-const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null };
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 const currentQuoteSessionDraftState = () => ({
   version: draftVersion,
   savedAt: `time-${draftVersion}`,

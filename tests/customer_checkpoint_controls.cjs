@@ -183,8 +183,9 @@ const quoteSaveConflict = {held() {return false;}, report() {return false;}, off
 // A refused save (#209 row 30) is covered by the rendered saved-changes test.
 const refusedQuoteSave = {hold() {}, refused() {}, clear() {}, noteFiles() {}, say() {}};
 // Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
-const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null };
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 let entryNotKept = null;
+const halfTypedReMessage = { now: () => null, restore() {} };
 // So is a message that waits for another box (#209 row 52).
 function otherBoxIsOpen() {return false;}
 // What a refused price says is covered by tests/test_refused_press_browser.py.
@@ -193,7 +194,7 @@ function queueActionButtonFocus(button) {button?.focus?.();}
 const quoteSavePace = new (eval("(" + source.match(/^class QuoteSavePace \{[^]*?^\}/m)[0] + ")"))();
 function quoteBasisIsTooLong() {return false;}
 const draftFileContents = {noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() {return false;}, listIsOwed() {return false;}, listIsConfirmed() {return true;}, listToSend(files) {return files;}, copySourceFor() {return "";}};
-const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "stepNotSaved", "showQuoteNotSavedModal",
+const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "stepNotSaved", "showQuoteNotSavedModal", "staffAreTyping",
   "safeQuoteSessionId", "isPlainObject", "revisionNumber", "splitLines",
   "normalizeTextNewlines", "normalizedContentFingerprint", "pendingPricingReference",
   "safeQuoteSessionErrorReference", "canStartAnalysis", "startQuoteSessionDraftSaveAfterCustomerStep",
