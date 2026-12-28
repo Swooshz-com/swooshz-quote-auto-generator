@@ -29,6 +29,8 @@ class PicturesFollowTest(unittest.TestCase):
         result = run_case(self, "picturesFollow")
         self.assertEqual([name for name, may in result["mayFollow"].items() if may], ["same", "sent whole", "no file list"])
         self.assertEqual([result["atOnce"], result["waitsForOwed"]], [True, True])
+        self.assertEqual(result["prints"], ["fingerprint of a", "fingerprint of b"])
+        self.assertEqual(result["leftMeanwhile"], {"loaded": ["", ""], "persisted": 0, "holds": "quote-synthetic-2"})
         here = {"coming": True, "loaded": ["a", "b"], "owed": False, "still": False, "persisted": 2, "drawn": True}
         self.assertEqual(result["read"], {**here, "reads": 1})
         # Each read stopped at its limit is followed by one with a longer limit, four in all.

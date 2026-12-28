@@ -574,7 +574,7 @@ const cases = {
     const picture = (name, extra = {}) => ({ session_file_key: name, name: `${name}.png`, type: "image/png", size: 5, ...extra });
     const run = new Function("state", "server", "normalizedContentFingerprint", `
       const window = globalThis;
-      const contentFingerprintFromDataUrl = async (value) => "fingerprint of " + value;
+      const contentFingerprintFromDataUrl = async (value) => { server.onFingerprint?.(); return "fingerprint of " + value; };
       const persistSessionFiles = async (files) => { server.persisted = files.length; };
       const sessionFileRecordsFromDraft = () => state.images.filter((image) => image.data_url);
       const [renderFiles, renderHeaderLogoPreview, syncControlStates] = [() => { server.drawn += 1; }, () => {}, () => {}];
@@ -631,7 +631,16 @@ const cases = {
     const waitsForOwed = !saved;
     release();
     await owedSave;
-    const results = { mayFollow, atOnce, waitsForOwed,
+    // Each picture gets the fingerprint of the contents that came, whatever the draft said of it.
+    const own = open(async () => whole(["a", "b"]));
+    await own.done;
+    const prints = own.state.images.map((image) => image.content_fingerprint);
+    // Another quote opened while the fingerprints are worked out: this one's answer changes nothing.
+    const left = open(async () => whole(["a", "b"]));
+    left.server.onFingerprint = () => left.contents.noteServerFiles("quote-synthetic-2", [picture("a"), picture("b")]);
+    await left.done;
+    const leftMeanwhile = { loaded: left.state.images.map((image) => image.data_url || ""), persisted: left.server.persisted, holds: left.contents.server.sessionId };
+    const results = { mayFollow, atOnce, waitsForOwed, prints, leftMeanwhile,
       read: await seen(open(async () => whole(["a", "b"]))),
       slow: await seen(slow),
       never: await seen(open(stopped)),
