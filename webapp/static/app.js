@@ -7166,11 +7166,12 @@ async function restoreSessionImages(savedImages = [], serverFiles = null) {
   const restoredImages = images
     .map((image) => {
       const key = String(image?.session_file_key || "").trim();
-      // A file without its contents says nothing the draft does not say, and has no fingerprint.
-      const stored = key && referenceFileHasPayload(fileMap.get(key)) ? fileMap.get(key) : null;
+      const stored = key ? fileMap.get(key) : null;
       return {
         ...image,
         ...(stored || {}),
+        // The server's record has none while its contents are on their way (#429).
+        content_fingerprint: stored?.content_fingerprint || image?.content_fingerprint,
         type: stored?.type || image?.type || referenceFileType(stored || image),
         size: Number.isFinite(Number(stored?.size ?? image?.size)) ? Number(stored?.size ?? image?.size) : 0,
       };

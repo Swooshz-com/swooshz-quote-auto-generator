@@ -389,7 +389,8 @@ class PicturedQuote {
   static async make(checks) {
     const { page, flow, run } = checks;
     const more = [];
-    for (const width of [320, 330, 340]) more.push({ name: `synthetic-side-${width}.png`, mimeType: "image/png", buffer: await run.png(page, width, 200) });
+    // The server keeps a long name cut short.
+    for (const width of [320, 330, 340]) more.push({ name: `synthetic-side-${width}${width === 340 ? "r".repeat(190) : ""}.png`, mimeType: "image/png", buffer: await run.png(page, width, 200) });
     await checks.priced(DETAILS, more);
     await flow.idle();
     const quote = new PicturedQuote();
@@ -409,6 +410,23 @@ class PicturedQuote {
     return (await (await first).json()).quote_session;
   }
 
+  // All the page keeps of the quote's files but their contents, and the draft it compares with the saved one.
+  kept() {
+    const facts = ({ data_url, ...file }) => Object.entries(file).sort(([a], [b]) => (a < b ? -1 : 1));
+    return this.checks.page.evaluate(() => ({ images: state.images, logo: [state.headerLogo], held: draftFileContents.server.files, draft: quoteSessionDraftComparisonKey() }))
+      .then(({ images, logo, held, draft }) => ({ images: images.map(facts), logo: logo.map(facts), held: held.map(facts), draft }));
+  }
+
+  // The quote opened with its pictures in the first answer, as before they followed.
+  async openWhole() {
+    const { page, run } = this.checks;
+    const path = `**${LIST}/${this.id}`;
+    const whole = (route) => { const { "x-sqag-pictures": later, ...headers } = route.request().headers(); return route.continue({ headers }); };
+    await page.route(path, whole);
+    await run.openDashboardQuote(page, this.id);
+    await page.unroute(path, whole);
+  }
+
   // What this page sends from now on: every save and every job.
   watch() {
     const sent = [];
@@ -424,6 +442,18 @@ class PicturedQuote {
 async function pictured(checks) {
   const { page, flow } = checks;
   const quote = await PicturedQuote.make(checks);
+  // Opened either way, the page keeps the same of the quote's files: at once, and once the pictures are here.
+  const back = async () => { await flow.toDashboard(); await opened(page); };
+  await quote.openWhole();
+  const whole = await quote.kept();
+  await back();
+  await quote.open();
+  const early = await quote.kept();
+  checks.expect([early.images, early.logo, early.draft], [whole.images, whole.logo, whole.draft], "what the page keeps of the files while the pictures are on their way");
+  await quote.held.stop();
+  await drawn(page, 4);
+  checks.expect(await quote.kept(), whole, "what the page keeps of the files once the pictures are here");
+  await back();
   const first = await quote.open();
   checks.expect(first.draft_files.map((file) => [file.file_role, "data_url" in file]), [...Array(4).fill(["reference", false]), ["quote_company_logo", true]], "the first answer brings the pictures' contents");
   checks.expect([await pictures(page), await unsaved(page)], [{ drawn: [false, false, false, false], unavailable: false }, [false, false, false]], "the quote while its pictures are on their way");
