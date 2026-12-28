@@ -659,11 +659,57 @@ test("R7: the public line names a test app without its server's address, and onl
   for (const app of ["quote-rehearsal", "quote-rehearsal-copy"]) {
     const file = { ...OK, host: `${app}.192.0.2.7.sslip.io` };
     assert.equal((await readOk({ file, comment: says(`${app}.server-ip.sslip.io`) })).host, file.host);
-    await assert.rejects(readOk({ file, comment: says(file.host) }), /differ \(host\)/);
+    await assert.rejects(readOk({ file, comment: says(file.host) }), /server-ip/);
     await assert.rejects(readOk({ file, comment: says(`${app === "quote-rehearsal" ? "quote-rehearsal-copy" : "quote-rehearsal"}.server-ip.sslip.io`) }), /differ \(host\)/);
   }
   for (const live of ["quote.192.0.2.7.sslip.io", "quote-rehearsal.example.test"]) {
     await assert.rejects(readOk({ file: { ...OK, host: live }, comment: says("quote-rehearsal.server-ip.sslip.io") }), /differ \(host\)/);
+  }
+});
+
+// 192.0.2.7 is an address kept for examples; each of these spells it, or one like it, as a host name or a browser can.
+const ADDRESS_FORMS = {
+  "the plain form": "quote-rehearsal.192.0.2.7.sslip.io",
+  "with a port": "quote-rehearsal.192.0.2.7.sslip.io:8443",
+  "in dashes": "quote-rehearsal.192-0-2-7.sslip.io",
+  "in dashes in the app's own name": "quote-rehearsal-copy-192-0-2-7.sslip.io",
+  "in hex": "quote-rehearsal.c0000207.nip.io",
+  "in hex joined to the name": "quote-rehearsal-c0000207.nip.io",
+  "in hex of letters only": "quote-rehearsal.cafebabe.nip.io",
+  "in hex of letters only, joined": "quote-cafebabe.nip.io",
+  "as one number": "quote-rehearsal.3221225991.example.test",
+  "under another wildcard name": "192.0.2.7.wildcard.example.test",
+  "as a bare address": "192.0.2.7",
+  "as a bare address with a port": "192.0.2.7:8443",
+  "as a bare number": "3221225991",
+  "as a bare hex number": "0xc0000207",
+  "with a short last part": "192.0.519",
+  "in octal": "0300.0.2.7",
+  "as the newer kind of address": "2001-db8--1.sslip.io",
+  "written backwards": "7.2.0.192.in-addr.example.test",
+};
+
+test("R7: the public line never holds an address, however it is written", async () => {
+  for (const [name, host] of Object.entries(ADDRESS_FORMS)) {
+    const comment = { ...COMMENT, body: COMMENT.body.replace(HOST, host) };
+    await assert.rejects(readOk({ file: { ...OK, host }, comment }), (error) => error instanceof OkError && /server-ip/.test(error.message) && !error.message.includes(host), name);
+  }
+});
+
+test("R7: a host with an address is said in public with server-ip in its place, and still names one app", async () => {
+  const says = (host) => ({ ...COMMENT, body: COMMENT.body.replace(HOST, host) });
+  for (const [host, said] of Object.entries({
+    "quote-rehearsal.192-0-2-7.sslip.io": "quote-rehearsal.server-ip.sslip.io",
+    "quote-rehearsal.cafebabe.nip.io": "quote-rehearsal.server-ip.nip.io",
+    "192.0.2.7:8443": "server-ip:8443",
+    "app2.example.test": "server-ip.example.test",
+    // Words that only look like hex stay as they are.
+    "facade.decade-cafe.example.test:8443": "facade.decade-cafe.example.test:8443",
+  })) {
+    assert.equal((await readOk({ file: { ...OK, host }, comment: says(said) })).host, host);
+    for (const other of ["other.server-ip.sslip.io", "server-ip", said.replace(/:\d+$/, "") + ":1"]) {
+      await assert.rejects(readOk({ file: { ...OK, host }, comment: says(other) }), /differ \(host\)/, `${host} as ${other}`);
+    }
   }
 });
 

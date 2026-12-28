@@ -190,7 +190,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
      The last one refuses a candidate whose newest entry is not dated after
      the release live runs (the commit its pin names, by Singapore date), or
-     is not newer than the newest entry live already has, and says which. It
+     is not newer than the newest entry live already has, and says which. When
+     the commit live runs lost its notes file, it refuses too and says what to
+     compare by hand. It
      fetches the pin itself and names the fetch to run for a commit this
      computer does not have. The file holds one entry per date, so a second
      release on the day of live's commit, or on or before the date of live's
@@ -779,7 +781,10 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      run does not start unless both say the same. For a test app the comment
      says the word `server-ip` where its host has the server's address
      (`quote-rehearsal-copy.server-ip.sslip.io`); only the file, which stays on
-     this computer, has the real host. Any address in the file would fit that word,
+     this computer, has the real host. The rule is the same for every host: a
+     part with a digit in it, or with eight hex letters, is written `server-ip`,
+     and a line that shows one is refused, however the address is written. Any
+     address in the file would fit that word,
      so compare the file's host with the app's address in Coolify before the run.
      The comment holds the line
      once, and it ends within 24 hours of that comment. No script writes either
