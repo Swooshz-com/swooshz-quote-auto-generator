@@ -9,9 +9,12 @@ from __future__ import annotations
 import base64
 import contextlib
 import copy
+import datetime as dt
+import io
 import json
 import os
 import sqlite3
+import sys
 import time
 import unittest
 from unittest import mock
@@ -21,7 +24,7 @@ from tests import test_quote_line_decisions as lines
 from tests import test_webapp as existing
 from tests.gateway_test_support import install_mock_responses_transport, json_response, revise_line_reply
 from tests.test_pricing_reference_storage import REFERENCE_ID, pricing_reference
-from webapp import server as s
+from webapp import forensics, server as s
 
 UNAVAILABLE = "SQAG storage is not available for this workspace."
 REFERENCE_ROUTE = "/api/settings/pricing-references"
@@ -355,7 +358,7 @@ class ActivityRecordRefusalTest(unittest.TestCase):
                             self.assertNotIn(PRIVATE, json.dumps(answer))
                 broken.clear()
 
-    # A save the database takes back at its commit.
+    # A save the database takes back at its commit, and a start that is refused.
 
     @contextlib.contextmanager
     def failing_commit(self, table):
@@ -445,6 +448,39 @@ class ActivityRecordRefusalTest(unittest.TestCase):
                     self.assertRaises(KeyError):
                 backend.fixture.storage.change_profile_access(
                     self.profile_id, {"version": 1, "owner_user_id": None, "visibility": "shared"}, revision=1)
+
+    def start_an_hour_later(self):
+        """What main() of a deployed app does, and its words on screen. Nothing listens."""
+        class Started(Exception):
+            pass
+
+        now, screen = forensics.utc_now, io.StringIO()
+        with (mock.patch.dict(s.JOBS, {}, clear=True), contextlib.redirect_stderr(screen),
+              mock.patch.object(forensics, "utc_now", lambda: now() + dt.timedelta(hours=1)),
+              mock.patch.object(s, "deploy_requires_storage_guard", return_value=False),  # It refuses SQLite.
+              mock.patch.object(s, "ThreadingHTTPServer", side_effect=Started),
+              mock.patch.object(sys, "argv", ["server.py", "--port", "0"])):
+            try:
+                return s.main(), screen.getvalue()
+            except Started:
+                return "started", screen.getvalue()
+
+    def test_a_start_that_cannot_close_an_unfinished_run_says_why(self):
+        """The screen gives the reference of the log line (#306, row 72). The first start after records work closes the run."""
+        with self.app(ai=True):
+            self.first_record()
+            self.while_analysis_starts = lambda: self.refuse_records("the record is refused")
+            self.assert_ordinary_refusal(self.ai_draft(), REFUSALS["the record is refused"][1])
+            code, screen = self.start_an_hour_later()
+            [entry] = self.logged("forensic_reconciliation_failed")
+            self.assertEqual((code, screen), (2, (
+                "Refusing deploy mode because runs left unfinished before this start could not be checked and closed. Check the "
+                "database connection and that it stores new records, then start again. "
+                f"Reference {entry['error_reference']}.\n")))
+            self.assertEqual(self.sql("select status from sqag_generation_runs"), [("queued",)])
+            self.accept_records()
+            self.assertEqual(self.start_an_hour_later(), ("started", ""))
+            self.assertEqual(self.sql("select status from sqag_generation_runs"), [("abandoned",)])
 
 
 if __name__ == "__main__":

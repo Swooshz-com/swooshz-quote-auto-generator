@@ -43511,6 +43511,11 @@ def main() -> int:
         error_reference = new_error_reference()
         write_local_log("forensic_reconciliation_failed", unexpected_error_log_details(error_reference, exc))
         if configured_app_mode() == "deploy":
+            safe_stderr(
+                "Refusing deploy mode because runs left unfinished before this start could not be checked and closed. "
+                "Check the database connection and that it stores new records, then start again. "
+                f"Reference {error_reference}.\n"
+            )
             return 2
     quote_api, on_stop_signal = {}, contextlib.nullcontext()
     if quote_api_enabled:
