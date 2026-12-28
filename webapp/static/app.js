@@ -15092,7 +15092,7 @@ function renderPricingMatches(rows = []) {
         ${renderOutputEditCell(row, index, "quantity")}
         ${renderOutputEditCell(row, index, "unit")}
         ${renderOutputPriceCells(row, index)}
-        <td class="amount-cell ${outputCellDisplayValue(row, "amount") === "???" ? "is-pending" : ""}" data-output-label="Amount">${escapeHtml(outputCellDisplayValue(row, "amount"))}</td>
+        <td class="amount-cell ${outputCellDisplayValue(row, "amount") === "???" ? "is-pending" : ""}${outputPricingIsDeferred(row) ? " is-deferred" : ""}" data-output-label="Amount">${escapeHtml(outputCellDisplayValue(row, "amount"))}</td>
         <td class="output-row-actions" data-output-label="Delete">
           <button class="output-delete-button" type="button" data-output-delete-row="${index}" aria-label="Delete row">Del</button>
         </td>

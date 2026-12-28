@@ -1,4 +1,5 @@
-// What the screens must do for someone at the keyboard (#443 rows 17, 21, 25 and 38; release line LF-02): no key pressed
+// What the screens must do at every width staff use (#443 row 20; release line LF-01): no words run under the button
+// beside them. And for someone at the keyboard (rows 17, 21, 25 and 38; release line LF-02): no key pressed
 // while a window is open acts on the page it covers, and Tab stays inside that window and comes back to its first control,
 // for every window the page has; and a quote card, a quantity, a possible match and the Dashboard's Duplicate Quote and
 // delete buttons show the app's teal outline when Tab reaches them, never for the mouse. Synthetic data, no paid AI.
@@ -268,6 +269,33 @@ const cases = {
     await page.locator("#dashboardSelectModeButton").click(); // Select all visible
     await checkOutline('[data-dashboard-panel-action="delete-selected"]', "2px");
     return {};
+  },
+
+  // "Price to be discussed" is longer than any amount: it stands clear of Del at the widths staff use, the narrowest that
+  // still show a table included (from 880 px down each row is a card), and amounts keep one line.
+  async amounts() {
+    await reopen("basis");
+    await run.tickOpenLines(page);
+    for (const line of ["stool", "mural"]) await flow.decideLine(line, "Include");
+    await flow.confirmPricing();
+    const shown = {};
+    for (const [width, height] of [[900, 800], [1024, 768], [1280, 800], [1440, 900], [1920, 1080], [375, 812]]) {
+      await page.setViewportSize({ width, height });
+      shown[width] = await page.evaluate(() => [...document.querySelectorAll("#pricingMatchesBody tr[data-output-row]")].map((row) => {
+        const cell = row.querySelector(".amount-cell"), button = row.querySelector(".output-delete-button").getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        const words = range.getBoundingClientRect();
+        const beside = words.top < button.bottom && button.top < words.bottom;
+        return { text: cell.innerText.trim(), gap: beside ? Math.round(button.left - words.right) : null, lines: range.getClientRects().length };
+      }));
+      assert(shown[width].some(({ text }) => text === "Price to be discussed"), "the quote has no line to price later", shown[width]);
+      assert(shown[width].every(({ gap }) => gap === null || gap >= 0), `words run under Del at ${width} px`, shown[width]);
+      assert(shown[width].every(({ text, lines }) => lines === 1 || text === "Price to be discussed"), `an amount is broken over lines at ${width} px`, shown[width]);
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await toDashboard();
+    return { shown };
   },
 
   // "Quote not saved" opens over a box staff type in and leaves them in it: letters still go into the box, but Enter
