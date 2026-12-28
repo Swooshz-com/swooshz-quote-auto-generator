@@ -437,5 +437,22 @@ const cases = {
       assert.deepEqual(page.sent.filter((one) => one.url === "/api/quote-sessions").map(({ body }) => body.draft_state.quoteDetails.client.name), saves, name);
     }
   },
+  // An analysis the server does not know and this page never heard had started, as the sign-in ended first or the start never
+  // got there (#209): never "failed", and never its quote that is gone. One that had started is still told as before.
+  async neverStarted() {
+    const words = {};
+    for (const [name, job, press] of [
+      ["kept over a sign-in", `jobKeptForSignIn(startedJob("draft"))`, "resumeSavedJob()"],
+      ["asked for by Re-Analyse", `startedJob("draft", { phase: "running" })`, "handleDraftBasis()"],
+      ["had started", `startedJob("draft", { phase: "running", generationRunId: "run-20261226-000000-00000001" })`, "resumeSavedJob()"],
+    ]) {
+      const page = openPage((url) => (url.startsWith("/api/jobs/") ? refusals.gone : null));
+      page.run(`analysisInputSignature = () => "synthetic"; state.activeJob = { ...${job}, inputSignature: "synthetic" };`);
+      await page.run(press);
+      assert.deepEqual([page.json("[state.isAnalysisRunning, state.activeJob]"), page.sent.some((one) => one.url === "/api/jobs")], [[false, null], false], name);
+      words[name] = page.json("said").at(-1);
+    }
+    console.log(JSON.stringify(words));
+  },
 };
 cases[process.argv[2]]().catch((error) => { console.error(error); process.exitCode = 1; });

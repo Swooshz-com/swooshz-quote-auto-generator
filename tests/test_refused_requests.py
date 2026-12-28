@@ -142,6 +142,12 @@ class RefusedRequestsTest(unittest.TestCase):
     def test_an_undone_change_does_not_stay_on_the_server(self):
         self.run_case("undone", {})
 
+    def test_an_analysis_that_never_started_says_so(self):
+        words = json.loads(self.run_case("neverStarted", {"gone": coded(404, {"error": "Not found"})}))
+        for never in ("kept over a sign-in", "asked for by Re-Analyse"):
+            self.assertRegex(words[never], r"^The analysis did not start, or its result is no longer there\. Press Re-Analyse to start it\. .*Code: NOT_FOUND\.$")
+        self.assertRegex(words["had started"], r"^AI analysis failed\. This run or its quote is no longer there\. ")
+
 
 if __name__ == "__main__":
     unittest.main()

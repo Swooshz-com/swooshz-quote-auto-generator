@@ -2053,7 +2053,9 @@ const STEP_BLOCKED_TITLE = "This step is blocked.";
 const ADD_FILES_FOR_STEP_REASON = "Add reference files before opening this step.";
 const ADD_FILES_FOR_ANALYSIS_REASON = "Add at least one reference file before starting analysis.";
 const NO_COMPANY_PROFILE_REASON = "Choose a company profile under Current Profile before starting analysis.";
-const ANALYSIS_NOT_STARTED_MESSAGE = "The analysis did not start: the connection or your sign-in ended first. Press Re-Analyse to start it.";
+// The server knows no such analysis, and this page never heard that it had started: the sign-in ended first or the start
+// never got there, or, rarely, the server started again since and forgot it.
+const ANALYSIS_NOT_STARTED_MESSAGE = "The analysis did not start, or its result is no longer there. Press Re-Analyse to start it.";
 const COMMERCIAL_DETAILS_REASON = "Check the quote's commercial details first.";
 const COPY_REFERENCES_UNREAD_MESSAGE = "The new quote was not made: the pricing references could not be read. Nothing was changed. Try again.";
 const VIEW_ONLY_FILE_REASON = "Only an existing file can be opened in a view-only quote.";
@@ -23883,7 +23885,7 @@ async function handleDraftBasis(options = {}) {
     includeDraftContext: hasFeedback,
   }), operation.id);
   if (started.unanswered) {
-    state.activeJob = { ...operation, phase: "running", startUnanswered: true };
+    state.activeJob = { ...operation, phase: "running" };
     handleInterruptedJobPoll("draft", started);
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_start_unanswered" });
     return;
@@ -23971,10 +23973,10 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
   transitionGenerationContext(state.quoteSessionId, finishedRunId);
 
   if (!polled.ok || ["blocked", "failed"].includes(polled.data.status)) {
-    if (polled.unknown && job.startUnanswered) {
-      // A start nobody answered, of a run the server does not know, did not reach it.
-      showQuoteBeforeAnalysis();
-      showAiFailureBanner(failureMessage(ANALYSIS_NOT_STARTED_MESSAGE, polled.data, "NOT_FOUND"));
+    if (polled.unknown && !job.generationRunId) {
+      showQuoteBeforeAnalysis("ready_to_analyze");
+      clearAiFailureBanner();
+      sayAnalysisNotDone(failureMessage(ANALYSIS_NOT_STARTED_MESSAGE, polled.data, "NOT_FOUND"));
     } else showDraftRefused(polled.data);
     finish("draft_poll_failed");
     return;
@@ -25090,7 +25092,7 @@ async function resumeSavedJob() {
     if (!restarted.ok) {
       if (restarted.data?.page_unloading || restarted.aborted) return;
       if (isInterruptedJobPoll(restarted)) {
-        state.activeJob = { ...activeJob, phase: "running", startUnanswered: true };
+        state.activeJob = { ...activeJob, phase: "running" };
         handleInterruptedJobPoll("draft", restarted);
         restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_start_unanswered" });
         return;

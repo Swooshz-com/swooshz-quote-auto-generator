@@ -281,7 +281,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `The connection was interrupted, so this page cannot tell whether your last change was saved. Please try again.` | 1 | Its code is added where it is shown |
 | `The connection was interrupted. Check your internet connection, then try again.` | 1 | Its code is added where it is shown |
 | `The export completed but did not return a PDF file.` | 2 | Its code is added where it is shown |
-| `The analysis did not start: the connection or your sign-in ended first. Press Re-Analyse to start it.` | 1 | Its code is added where it is shown |
+| `The analysis did not start, or its result is no longer there. Press Re-Analyse to start it.` | 1 | Its code is added where it is shown |
 | `The logo of this company profile cannot be kept. Use a PNG or JPEG logo of 2 MB or less, then save again.` | 1 | Its code is added where it is shown |
 | `The new quote was not made: the pricing reference changed and could not be read again. Nothing was changed. Try again.` | 1 | Its code is added where it is shown |
 | `The new quote was not made: the pricing references could not be read. Nothing was changed. Try again.` | 1 | Its code is added where it is shown |

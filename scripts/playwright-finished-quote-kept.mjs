@@ -130,7 +130,7 @@ async function old(checks) {
   await checks.page.unroute("**/api/jobs**", offline);
   await checks.page.unroute("**/api/jobs/**", offline);
   await checks.flow.refresh();
-  await checks.saidSomething(/^AI analysis failed\. The analysis did not start: /, "a start that never reached the server is called a lost run or quote");
+  await checks.saidSomething(/^The analysis did not start, or its result is no longer there\. /, "a start that never reached the server is called failed, or a lost run or quote");
 }
 
 // A file still being made when the sign-in ends is finished by the server, and stays there after signing in again.
