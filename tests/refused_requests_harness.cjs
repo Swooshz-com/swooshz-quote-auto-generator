@@ -30,8 +30,8 @@ function openPage(answer) {
     MutationObserver: observer, ResizeObserver: observer, BroadcastChannel: class { postMessage() {} close() {} addEventListener() {} },
     fetch: async (url, options = {}) => {
       const body = options.body ? JSON.parse(options.body) : null;
+      sent.push({ url, body }); // Also one whose answer never comes: answer() throws.
       const { status, body: data } = answer(url, body) || { status: 200, body: {} };
-      sent.push({ url, body });
       const text = JSON.stringify(data);
       return { ok: status < 400, status, headers: { get: () => null }, text: async () => text, json: async () => world.JSON.parse(text) };
     },
@@ -406,6 +406,36 @@ const cases = {
     const before = page.sent.length;
     assert.equal(await page.run("saveQuoteBeforeLeaving({})"), true);
     assert.deepEqual(page.sent.slice(before).map((one) => one.url), []);
+  },
+  // A change whose save got no answer, put back by staff while the quote's prices need a review (#209): leaving the quote sends
+  // what the page shows only when the server took the change, so the quote never loses its prices for nothing.
+  async undone() {
+    for (const [name, { arrived, reads = true, meanwhile = "", saves, leaves }] of Object.entries({
+      "the save arrived": { arrived: true, saves: ["Another Client", "Synthetic Client"], leaves: true },
+      "the save never arrived": { arrived: false, saves: ["Another Client"], leaves: true },
+      "the server cannot say": { arrived: true, reads: false, saves: ["Another Client"], leaves: false },
+      "another quote was opened meanwhile": { arrived: true, meanwhile: `state.quoteSessionId = "quote-00000002"; state.pricingDraftVersion = "${"9".repeat(64)}";`,
+        saves: ["Another Client"], leaves: false },
+    })) {
+      let version = 1, lost = true;
+      const session = () => ({ session_id: "quote-00000001", draft_version: String(version).repeat(64), pricing_ledger: { revision: 0, rows: {} } });
+      const page = openPage((url) => {
+        if (url.startsWith("/api/quote-sessions/")) {
+          page.run(meanwhile);
+          return reads ? { status: 200, body: { quote_session: session() } } : { status: 503, body: { error_code: "CAPACITY_UNAVAILABLE" } };
+        }
+        if (url !== "/api/quote-sessions") return null;
+        version += !lost || arrived ? 1 : 0;
+        if (lost) throw new TypeError("Synthetic: no answer");
+        return { status: 200, body: { status: "saved", quote_session: session() } };
+      });
+      page.run(`${FINISHED} elements.clientName.value = "Another Client";`);
+      assert.equal(await page.run("saveQuoteBeforeLeaving({})"), false, name);
+      lost = false;
+      page.run(`setQuoteCommercialReview("pricing_reference_digest_mismatch", "synthetic-reference", "company"); elements.clientName.value = "Synthetic Client";`);
+      assert.equal(await page.run("saveQuoteBeforeLeaving({})"), leaves, name);
+      assert.deepEqual(page.sent.filter((one) => one.url === "/api/quote-sessions").map(({ body }) => body.draft_state.quoteDetails.client.name), saves, name);
+    }
   },
 };
 cases[process.argv[2]]().catch((error) => { console.error(error); process.exitCode = 1; });

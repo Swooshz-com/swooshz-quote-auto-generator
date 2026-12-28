@@ -6850,6 +6850,24 @@ class OwnQuoteSaves {
     this.sent = null;
   }
 
+  // Staff put back a change whose save got no answer, while the quote's prices need a review: sending the page now takes the
+  // prices off the quote, so it is sent only when that save did arrive, which took them off already. Nothing arrived when
+  // the quote is still at the version it was sent from. unread: the server did not say.
+  async settleWhenNoneArrived() {
+    const { sent } = this;
+    const answer = await getJson(`/api/quote-sessions/${encodeURIComponent(sent.sessionId)}`,
+      { persistSession: false, sessionId: sent.sessionId, expectedStatus: 404, headers: OwnQuoteSaves.headers(sent) });
+    if (this.unanswered() !== sent) return { current: false };
+    // A quote that is gone, or changed: the save that follows is told so.
+    if (!answer.ok) return answer.status === 404 ? {} : { unread: answer };
+    if (answer.data?.quote_session?.draft_version === sent.version) {
+      // Still named with the next save, should it arrive after all.
+      this.sent = { ...sent, change: false };
+      saveSessionState();
+    }
+    return {};
+  }
+
   // The browser copy was written, or could not be: then it is older than the page.
   copyWritten(written = true) {
     if (!written) {
@@ -20292,7 +20310,7 @@ function confirmServerLoadedQuoteSessionDraft(sessionId) {
 function quoteSessionDraftIsConfirmed(sessionId, draftKey, draftFiles) {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   if (safeSessionId && safeSessionId === safeQuoteSessionId(state.quoteSessionId || "")
-    && onlyPricingReviewChangedDraft(draftKey) && !draftFileContents.listIsOwed()) return true;
+    && onlyPricingReviewChangedDraft(draftKey) && !draftFileContents.listIsOwed() && !ownQuoteSaves.changeIsUnheard()) return true;
   return Boolean(
     safeSessionId
     && quoteSessionConfirmedDraftSessionId === safeSessionId
@@ -20595,6 +20613,11 @@ async function saveQuoteSessionDraftState(options = {}) {
     }
     if (listIncomplete || (priorSave && !options.draftState && !Array.isArray(options.draftFiles))) {
       draftFiles = copyFileRecords(sessionFileRecordsFromDraft());
+    }
+    if (ownQuoteSaves.changeIsUnheard() && onlyPricingReviewChangedDraft(draftKey)) {
+      const asked = await ownQuoteSaves.settleWhenNoneArrived();
+      if (asked.current === false) return null;
+      if (asked.unread) return refuseQuoteSessionSave(asked.unread, "/api/quote-sessions", options.saveFailure);
     }
     if (!options.sendUnchanged && !(options.withOwedList && draftFileContents.listIsOwed()) && quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
       return { session_id: currentSessionId };
