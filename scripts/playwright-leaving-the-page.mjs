@@ -1154,7 +1154,12 @@ async function typingOn() {
 
   const notice = () => page.evaluate(() => (stepMessagePopup.isOpen() ? stepMessagePopup.text : ""));
   await (await run.basisControl(page, "tile", "[data-basis-quantity-edit]")).click();
-  await page.locator("#basisReviewSurface .basis-quantity-input").first().fill("none");
+  const size = page.locator("#basisReviewSurface .basis-quantity-input").first();
+  await size.fill("7");
+  await page.evaluate(() => showQuoteNotSavedModal("Synthetic refusal."));
+  await page.keyboard.press("Escape");
+  same([await dialog(page), await size.isVisible() && await size.inputValue()], ["", "7"], "Escape over an open size box");
+  await size.fill("none");
   await page.keyboard.press("Tab");
   same([await notice(), (await sizes(page)).tile], ['"none" was not entered. Enter a quantity above 0 in sqm.', "5"], "a size the quote cannot take");
 

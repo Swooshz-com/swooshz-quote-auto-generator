@@ -383,7 +383,33 @@ const cases = {
       await page.run("returnToDashboard()");
       words[name] = [again, page.json("dialogs").at(-1) || "", page.json("state.activeAppView"), logout, leaves];
     }
+    // Each of these alone is something to lose, though the quote itself is as the server has it.
+    const chat = `Object.assign(state.basisChat, `;
+    for (const [name, open] of [["an entry that could not be kept", `entryNotKept = { text: "7", sessionId: "quote-00000001" };`],
+      ["a Re question that waits", `${chat}{ completionNotice: { kind: "clarification", message: "Which floor?" } });`],
+      ["a Re reply on its way", `${chat}{ authorityOwner: { status: "running" } });`], ["a Re proposal", `${chat}{ proposal: {}, authorityOwner: { status: "proposal" } });`],
+      ["a file list still owed", `draftFileContents.noteServerFiles("quote-00000001", []);`], ["nothing", ""]]) {
+      const page = openPage(() => null);
+      page.run(`${FINISHED} state.images = [{ name: "a.png", type: "image/png", data_url: "data:image/png;base64,AA==" }];
+        rememberConfirmedQuoteSessionDraft("quote-00000001", quoteSessionDraftComparisonKey());
+        draftFileContents.noteServerFiles("quote-00000001", sessionFileRecordsFromDraft());
+        rememberRecoveryAcknowledgedDraft("quote-00000001", state.pricingDraftVersion, quoteSessionDraftComparisonKey());
+        requireQuoteDraftReopen(); ${open}`);
+      await page.run("returnToDashboard()");
+      assert.deepEqual([page.json("dialogs.length"), page.json("state.activeAppView")], name === "nothing" ? [0, "dashboard"] : [1, "quote"], name);
+    }
     console.log(JSON.stringify(words));
+  },
+  // A half-typed Re message whose box cannot open again is said whole, also after another refresh (#209).
+  async longReMessage() {
+    const text = "A darker tile, please. ".repeat(43).trim();
+    const page = openPage(() => null);
+    page.run(`halfTypedReMessage.restore({ quoteSessionId: "quote-00000001", reMessage: { text: ${JSON.stringify(text)}, sectionId: "gone", lineIndex: 0, sessionId: "quote-00000001" } });
+      halfTypedReMessage.sayIfNotPutBack(); sayEntryNotKept();
+      entryNotKept = recoveryEntryNotKept(JSON.parse(JSON.stringify(buildRecoverySnapshot()))); sayEntryNotKept();`);
+    const said = page.json("dialogs");
+    assert.equal(said.length, 2);
+    for (const words of said) assert.ok(words.startsWith(`You were typing "${text}" when this page was left, and it was not saved.`), words);
   },
   // The save before Re-Analyse gets no answer, the pricing reference changes and the page is refreshed: a quote staff did not
   // change keeps its total and Excel, as nothing is saved when they leave it (#250).

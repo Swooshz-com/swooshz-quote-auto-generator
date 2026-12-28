@@ -139,6 +139,9 @@ class RefusedRequestsTest(unittest.TestCase):
                 self.assertIn("Reopen drops the changes on this page", again)
                 self.assertEqual(left, [again, "quote", losses, leaves])
 
+    def test_a_long_re_message_is_said_back_whole(self):
+        self.run_case("longReMessage", {})
+
     def test_an_undone_change_does_not_stay_on_the_server(self):
         self.run_case("undone", {})
 

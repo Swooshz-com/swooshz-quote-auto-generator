@@ -1945,9 +1945,9 @@ const FAILURE_CODE_MESSAGES = new Map([
   ["BASIS_STALE", "This quote changed in another tab or session. Reopen it to see the latest version, then try again."],
   ["PROFILE_UNAVAILABLE", "The company profile was deleted or is not available. Choose another company profile, or save a new one, then try again."],
 ]);
-// An analysis, Re message, Excel or PDF run the server no longer knows, or one of a quote deleted since.
 // The server knows no such Re message, and this page never heard that it had arrived.
 const RE_NOT_SENT_MESSAGE = "Your Re message was not sent, or its reply is no longer there. Send it again.";
+// An analysis, Re message, Excel or PDF run the server no longer knows, or one of a quote deleted since.
 const JOB_GONE_MESSAGE = "This run or its quote is no longer there. Open the quote again from the Dashboard, then start it again.";
 
 // The message of a failure with no words of its own at the place that shows it: a fixable cause says what to do.
@@ -18289,7 +18289,7 @@ const halfTypedReMessage = {
   // Called once the page has opened again.
   sayIfNotPutBack() {
     if (!this.kept) return;
-    entryNotKept ||= { text: this.kept.text.trim().slice(0, 80), sessionId: this.kept.sessionId };
+    entryNotKept ||= { text: this.kept.text.trim(), sessionId: this.kept.sessionId };
     this.kept = null;
   },
 };
@@ -21117,7 +21117,7 @@ let entryNotKept = null;
 
 function recoveryEntryNotKept(copy) {
   const { text, sessionId } = isPlainObject(copy.entryNotKept) ? copy.entryNotKept : {};
-  return typeof text === "string" && text && sessionId && sessionId === safeQuoteSessionId(copy.quoteSessionId || "") ? { text: text.slice(0, 80), sessionId } : null;
+  return typeof text === "string" && text && sessionId && sessionId === safeQuoteSessionId(copy.quoteSessionId || "") ? { text, sessionId } : null;
 }
 
 // What staff are typing as the page is left counts as entered, as when they click elsewhere.
@@ -26343,8 +26343,9 @@ function showQuoteNotSavedModal(message, title = "Quote not saved", notice) {
   notice?.shown?.();
 }
 
-// The keyboard is in a box staff type in, not one that just closed (the browser moves it a moment later). A message then opens over the page and leaves it there: every letter still goes
-// into the box, and no space or Enter closes the message unread.
+// The keyboard is in a box staff type in, not one that just closed (the browser moves it a moment later). A message then
+// opens over the page and leaves it there: every letter still goes into the box, and no space or Enter closes the message
+// unread.
 function staffAreTyping() {
   const box = document.activeElement;
   return Boolean(box?.getClientRects?.().length && box.matches("textarea, [contenteditable='true'], input:not([type='button'], [type='checkbox'], [type='file'], [type='radio'], [type='submit'])"));
@@ -26393,7 +26394,7 @@ class QuoteSaveConflict {
   // again nor leaving it loses anything.
   holdsNoChange() {
     const taken = this.held() ? recoveryAcknowledgement() : null;
-    return Boolean(taken) && !entryNotKept && !state.basisChat?.proposal && !state.basisChat?.authorityOwner && !halfTypedReMessage.now()
+    return Boolean(taken) && !entryNotKept && !state.basisChat?.authorityOwner && !halfTypedReMessage.now()
       && !basisChatReplyWaits(state.basisChat, state.activeJob) && !draftFileContents.listIsOwed()
       && recoveryDraftFingerprint(quoteSessionDraftComparisonKey()) === taken.draft;
   }
