@@ -1745,6 +1745,8 @@ equal. A new kind of remembered result needs a row there.
 
 `webapp/whats_new.json` holds the dated release notes staff will see, newest
 first; `webapp/whats_new.py` reads it and refuses anything it does not know.
+An entry may be dated up to 31 days ahead (`MAX_DAYS_AHEAD`), so a version is
+tested with the note of its release day; staff see it as soon as it runs.
 `GET /api/whats-new` serves the entries only after the sign-in guard (60 reads
 a minute per client), opens no database, and answers a broken file with a
 generic error whose reference is in the server log. Before merging a change to
@@ -1754,8 +1756,9 @@ entry breaks by entry and point number, never the entry's text. Run
 (the same test runs the checker on the repository's file, so CI refuses a bad
 entry), and `tests.test_request_work_budget` for the route's zero database work.
 The release preflight runs `python scripts/check_whats_new.py --release
-<candidate commit>`, which also refuses a candidate with no entry dated after
-the release live runs, or anything it cannot fetch or read. It fetches live's
+<candidate commit>`, which also refuses a candidate whose newest entry is not
+dated after the release live runs, or is not newer than the newest one in live's
+own notes, or anything it cannot fetch or read. It fetches live's
 pin itself, gives each Git call 30 seconds and then stops it with every
 program it started, one started through a shell included, names a `--repository`
 that is not a repository as the problem, ignores Git's path settings in the environment,

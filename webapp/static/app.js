@@ -16152,18 +16152,25 @@ function basisSizeWasAsked(line = {}) {
   return basisQuantityIsAsked(line) || analysedBasisLines(state.originalAnalysisSnapshot).get(line.id)?.quantity_estimate?.asked === true;
 }
 
-// Whether a typed unit leaves one size. The quote prints the whole answer and charges its first number, so a further number
-// may stand only where it is part of the unit: a square or cubic length ("ft2"), a first word that is a code or the size of
-// what the next words count ("A1 sheets", "20ft containers", "4x4 trucks"), and a pack's count at the end ("sets of 4").
-// Any other number, a sign to reckon with and an x of its own can mean a second size ("6x3", "6 1/2 sqm", "1 lot and 3 days").
+// An answer holds one number, in digits, at its front: no other number in digits or words, and no fraction in words, unless it
+// is part of the unit, since the quote prints the whole answer and charges its first number.
+// Part of the unit is a square or cubic length ("ft2"), a first word that is a code or the size of what the next words count
+// ("A1 sheets", "20ft containers", "4x4 trucks"), a pack's count at the end ("sets of 4") and a number word joined to another
+// word ("half-days"). A sign to reckon with and an x of its own stand between two numbers.
 function askedUnitIsOneSize(unit, apart) {
   const words = unit.replace(/(?<=\S)\s+of\s+\d+$/i, "").split(/\s+/);
-  const word = /^(?!x$)[^\p{N}+*\u00d7=@%]+$/iu;
+  // The words that are numbers here: those Re reads (REVISE_NUMBER_WORDS in webapp/server.py; tests/test_quote_truth.py holds
+  // the two lists together), the fractions and the "k" of "5k".
+  const inWords = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    + "eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand half quarter k").replaceAll(" ", "|");
+  const number = new RegExp(`\\p{N}|(?<![\\p{L}-])(?:${inWords})(?:-(?:${inWords}))*(?![\\p{L}-])`, "iu");
+  const between = /[+*\u00d7=@%]|^x$/i;
   const area = /^(?:[cdkm]?m|ft)[23\u00b2\u00b3]$/i;
   const code = /^[a-wyz]\d+$/i;
   const size = /^(?![\d.]+$)\d+(?:\.\d+)?[a-wyz]*(?:[x\u00d7]\d+(?:\.\d+)?[a-wyz]*)*$/i;
   const first = (text) => area.test(text) || (apart && words.length > 1 && (code.test(text) || size.test(text)));
-  return unit.length <= 40 && /^[\p{L}\d]/u.test(unit) && words.every((text, index) => word.test(text) || (index === 0 && first(text)));
+  return unit.length <= 40 && /^[\p{L}\d]/u.test(unit)
+    && words.every((text, index) => (index === 0 && first(text)) || !(number.test(text) || between.test(text)));
 }
 
 // The answer to an asked line: always a number with its unit. A size the page itself shows is always taken; for the rest,
@@ -16185,7 +16192,7 @@ function basisFreeQuantityRefusal(line = {}) {
   if (state.lineItems.filter((row) => ids.has(row?.source_basis_line_id)).length > 1) {
     return "This line has more than one output row. Use Re to change its quantity.";
   }
-  if (basisSizeWasAsked(line)) return "Enter the quantity with its unit, for example 6 nos or 3 days.";
+  if (basisSizeWasAsked(line)) return "Enter one number with its unit, for example 6.5 sqm or 3 days.";
   const unit = basisQuantityUnitText(line);
   return unit ? `Enter a quantity above 0 in ${unit}.` : "Enter a quantity above 0 with its unit: sqm, m, nos, lot or sets.";
 }

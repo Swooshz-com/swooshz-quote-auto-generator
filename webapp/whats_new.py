@@ -26,6 +26,9 @@ MAX_ENTRIES = 500
 MAX_POINTS = 6
 MAX_TITLE_CHARS = 80
 MAX_POINT_CHARS = 240
+# An entry carries its release day and is tested before it, so a date may lie ahead. Further than this is a slip in the
+# month or year.
+MAX_DAYS_AHEAD = 31
 # Entries are written and read on Singapore dates, so a CI runner on UTC agrees with the release day.
 SINGAPORE = dt.timezone(dt.timedelta(hours=8), "SGT")
 
@@ -190,8 +193,8 @@ def _date(place: str, value: Any, today: dt.date) -> dt.date:
         day = dt.date.fromisoformat(value)
     except ValueError:
         raise WhatsNewError(f"{place}: the date must be a real date written YYYY-MM-DD.") from None
-    if day > today:
-        raise WhatsNewError(f"{place}: the date is in the future.")
+    if (day - today).days > MAX_DAYS_AHEAD:
+        raise WhatsNewError(f"{place}: the date is more than {MAX_DAYS_AHEAD} days ahead. Check its month and year.")
     return day
 
 
