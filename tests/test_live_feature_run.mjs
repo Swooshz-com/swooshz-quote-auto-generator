@@ -677,6 +677,9 @@ const ADDRESS_FORMS = {
   "in hex joined to the name": "quote-rehearsal-c0000207.nip.io",
   "in hex of letters only": "quote-rehearsal.cafebabe.nip.io",
   "in hex of letters only, joined": "quote-cafebabe.nip.io",
+  "in hex of letters only, in halves": "quote-rehearsal.cafe-babe.nip.io",
+  "in hex of letters only, in pairs": "quote-rehearsal-ca-fe-ba-be.nip.io",
+  "in hex of letters only, in dotted pairs": "quote-rehearsal.ca.fe.ba.be.nip.io",
   "as one number": "quote-rehearsal.3221225991.example.test",
   "under another wildcard name": "192.0.2.7.wildcard.example.test",
   "as a bare address": "192.0.2.7",
@@ -701,6 +704,7 @@ test("R7: a host with an address is said in public with server-ip in its place, 
   for (const [host, said] of Object.entries({
     "quote-rehearsal.192-0-2-7.sslip.io": "quote-rehearsal.server-ip.sslip.io",
     "quote-rehearsal.cafebabe.nip.io": "quote-rehearsal.server-ip.nip.io",
+    "quote-rehearsal.ca.fe.ba.be.nip.io": "quote-rehearsal.server-ip.nip.io",
     "192.0.2.7:8443": "server-ip:8443",
     "app2.example.test": "server-ip.example.test",
     // Words that only look like hex stay as they are.

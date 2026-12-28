@@ -19,15 +19,15 @@ const MAX_VALID_MS = 24 * 60 * 60 * 1000;
 const KEYS = ["schema", "record", "release_commit", "host", "roles", "ai_cap_usd", "high_quality", "expires_at"];
 const AUTHORS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 // A test app's host holds its server's address, which a comment must not show. An address can be written in many ways, but
-// never in plain words: every part of a host with a digit in it, or with eight hex letters, is said as "server-ip", and
-// only the private OK file has the rest. A port stays, so that two apps on one server still differ.
-const NOT_PLAIN_WORDS = /[0-9]|(?:^|-)[a-f]{8}(?:-|$)/;
+// never in plain words: every part of a host with a digit in it, and eight hex letters, whole or in pairs, are said as
+// "server-ip", and only the private OK file has the rest. A port stays, so that two apps on one server still differ.
+const SERVER = "server-ip";
+const HEX_LETTERS = /(^|[.-])(?:[a-f]{2}[.-]?){4}(?=[.-]|$)/g;
 function publicHost(host) {
   const [, name, port] = /^(.*?)((?::[0-9]+)?)$/s.exec(host);
-  const said = name.split(".").map((part) => (NOT_PLAIN_WORDS.test(part) ? SERVER : part));
+  const said = name.replace(HEX_LETTERS, `$1${SERVER}`).split(".").map((part) => (/[0-9]/.test(part) ? SERVER : part));
   return said.filter((part, at) => part !== SERVER || said[at - 1] !== SERVER).join(".") + port;
 }
-const SERVER = "server-ip";
 const LINE = /^LIVE-RUN-OK v1 release=([0-9a-f]{40}) host=([a-z0-9.-]{1,253}(?::[0-9]{1,5})?) roles=([a-z+]+) ai_cap_usd=([0-9.]{1,4}) high_quality=(yes|no) expires=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$/;
 
 export class OkError extends Error {}

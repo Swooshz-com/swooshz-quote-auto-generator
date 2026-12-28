@@ -791,8 +791,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      says the word `server-ip` where its host has the server's address
      (`quote-rehearsal-copy.server-ip.sslip.io`); only the file, which stays on
      this computer, has the real host. The rule is the same for every host: a
-     part with a digit in it, or with eight hex letters, is written `server-ip`,
-     and a line that shows one is refused, however the address is written. Any
+     part with a digit in it is written `server-ip`, and so are eight hex letters,
+     whole or in pairs, and a line that shows one is refused, however the address is written. Any
      address in the file would fit that word,
      so compare the file's host with the app's address in Coolify before the run.
      The comment holds the line
