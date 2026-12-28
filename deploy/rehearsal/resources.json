@@ -131,11 +131,11 @@
     },
     {
       "id": "uat-login-password",
-      "kind": "credential_store_entry",
-      "name": "SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD",
+      "kind": "generated_secrets",
+      "name": "SQAG_INTERNAL_ADMIN_LOGIN_PASSWORD on quote-rehearsal-copy",
       "lifetime": "per_run",
-      "created_by": "Generated on the laptop for one run straight into the credential store (toolkit-env), never shown in chat. It is the copy app's sign-in password for the owner's own email (live_copy.run_values), bound to the owner's user id on the copy only, never their live password. The owner reads it there for the UAT on the copy.",
-      "delete": "Removed with toolkit env in step 9, with the copy service."
+      "created_by": "Made for one run by the script that sets the quote-rehearsal-copy service's values, straight onto that service in Coolify and nowhere else: never printed, never in a file or a chat. It is the copy app's sign-in password for the owner's own email (live_copy.run_values), bound to the owner's user id on the copy only, never their live password. The checks read it from Coolify into the one command that needs it; the owner reads it in Coolify for the UAT on the copy.",
+      "delete": "Removed with the copy service in step 9."
     },
     {
       "id": "neon-access",
@@ -263,7 +263,7 @@
       "SQAG_INTERNAL_ALLOWED_EMAILS_ADMIN": "The owner's email only. This run's made-up staff email, for the staff lines, comes after the owner's in the list above and never here.",
       "SQAG_INTERNAL_IDENTITY_BINDINGS_JSON": "[] when live has no identity binding for that email. If it has one, the owner supplies that one row; without it the walk fails with a not-owned quote, never a false pass.",
       "SQAG_DATABASE_URL": "The data branch's runtime URL after its password reset.",
-      "SQAG_INTERNAL_ADMIN_LOGIN_PASSWORD": "SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD, generated for this run (the generated rule), never live's password. Pass A and the agent UAT sign in with it as SQAG_REHEARSAL_LOGIN_PASSWORD; the owner reads it from the credential store for the owner UAT."
+      "SQAG_INTERNAL_ADMIN_LOGIN_PASSWORD": "Made for this run (the generated rule) straight onto the quote-rehearsal-copy service, never live's password and never shown. Pass A and the agent UAT sign in with it as SQAG_REHEARSAL_LOGIN_PASSWORD, read from Coolify into that one command; the owner reads it in Coolify for the owner UAT."
     },
     "ai_cap_usd": 1
   }

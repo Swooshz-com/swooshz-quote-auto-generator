@@ -538,15 +538,20 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      prints.
    - On the branch, read the one `workspace_id` in
      `public.sqag_quote_sessions` (an opaque id; read nothing else).
-   - Generate this run's copy password straight into the laptop credential
-     store as `SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD` with `toolkit env`.
-     It is the copy's sign-in for the checks and for the UAT in 8.2, never
-     the owner's live password, and never pasted into the chat.
+   - This run's copy password is made on the copy app and stays there. When
+     the agent sets the copy service's values below, its script makes the
+     password (the map's generated rule) and writes it straight to
+     `SQAG_INTERNAL_ADMIN_LOGIN_PASSWORD` of `quote-rehearsal-copy` in Coolify,
+     without printing it. It is the copy's sign-in for the checks and for the
+     UAT in 8.2, never the owner's live password. No agent sees it, and it is
+     never written in a chat or a file: a check's script reads it from Coolify
+     into the one command that needs it, and the owner reads it in Coolify
+     (8.2). Not `toolkit env`: that takes a value from the owner only.
    - In Coolify, create the service `quote-rehearsal-copy` from
      `deploy/rehearsal/compose-live-copy.yaml` with the host
      `quote-rehearsal-copy.<server-ip>.sslip.io`. Set its values as for
      `quote-rehearsal` in step 3, with `REHEARSAL_IMAGE_ID` the candidate,
-     `SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD` as the admin password and the
+     this run's copy password as the admin password and the
      map's `live_copy` run values: the workspace id, the owner's own sign-in
      email (twice) and `[]` for the identity bindings, or the one row the
      owner supplies. Give it the test staff sign-in now, before the first
@@ -570,7 +575,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      $copy = "https://quote-rehearsal-copy.<server-ip>.sslip.io"
      $copyGuard = "$out\db-url-set-copy.json"
      $env:SQAG_REHEARSAL_LOGIN_EMAIL = "<the owner's own sign-in email>"
-     $env:SQAG_REHEARSAL_LOGIN_PASSWORD = <SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD from the credential store>
+     $env:SQAG_REHEARSAL_LOGIN_PASSWORD = <SQAG_INTERNAL_ADMIN_LOGIN_PASSWORD of quote-rehearsal-copy, read from Coolify by the script that starts this command, never shown>
      node scripts\rehearsal-check.mjs --profile live-readonly --base-url $copy --manifest deploy\rehearsal\live-cases.json --targets-out "$out\walk-targets.json" --targets-only --result "$out\copy-ids.json" --db-guard $copyGuard
      ```
 
@@ -695,7 +700,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    extends it. AI calls made during UAT use live's key and cost the same as
    on live. Changes made during UAT stay on the copy and are deleted with it.
    - **Agent UAT.** The agent signs in to the copy in a browser as the owner
-     would (the owner's email and `SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD`)
+     would (the owner's email and the copy's password, which the script that
+     signs the browser in reads from Coolify and never shows)
      and goes through every line of the [release UAT checklist](internal-uat.md)
      on the copy, plus this release's own UAT steps. A line that needs nothing of
      live's data counts here too when it was recorded on the first test app (step
@@ -734,9 +740,12 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - **Hand-off message**, from the acting thread to the owner:
 
      > The test app is ready for your UAT: https://quote-rehearsal-copy.<server-ip>.sslip.io.
-     > Sign in with your own email and the password in the credential store
-     > under SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD (not your live
-     > password). It runs candidate <short> on a copy of live data taken at
+     > Sign in with your own email and this copy's own password (not your live
+     > password). To see it, open Coolify, then the project and environment live
+     > is in, then the service quote-rehearsal-copy, then Environment Variables,
+     > and press the eye beside SQAG_INTERNAL_ADMIN_LOGIN_PASSWORD. Only look,
+     > change nothing there, and check the service's name first: live and the
+     > first test app are on the same page. It runs candidate <short> on a copy of live data taken at
      > <recorded time>; what you change there stays on the copy. On this copy
      > only, a quote of yours that you reopen keeps Quote Basis locked until
      > you press Next in Customer; live does not do this. A quote another
@@ -1012,9 +1021,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      Coolify and the `rehearsal-<short>` and `rehearsal-copy-<short>` Neon
      branches. The bucket itself stays. Never delete anything whose name does
      not say rehearsal.
-   - Drop the run's generated secrets and remove
-     `SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD` from the credential store
-     with `toolkit env`.
+   - Drop the run's generated secrets. The copy's password went with the
+     `quote-rehearsal-copy` service.
    - Store the build record, the preflight outputs, the guard results, every
      check result, the copy reports, the UAT results and AI ledgers of the copy
      and of live, and any rollback record in the evidence store, then remove
