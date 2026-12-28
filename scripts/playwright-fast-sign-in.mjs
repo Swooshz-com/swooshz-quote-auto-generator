@@ -656,7 +656,7 @@ async function copied(checks) {
 }
 
 // The connection fails while the pictures are on their way. Lost once, they are asked for again; and a file added meanwhile
-// is saved without another step once they are here: after a read that ran into its limit, and after an Excel.
+// is saved without another step once they are here: after a read that ran into its limit, and after an Excel that failed.
 async function lost(checks) {
   const { page, flow, run } = checks;
   const quote = await PicturedQuote.make(checks);
@@ -711,7 +711,7 @@ async function lost(checks) {
   checks.expect(await page.locator("#excelGeneratingModal").isHidden(), true, "Quote not saved is said of a file that is saved");
   await leave(checks);
 
-  // The pictures come while an Excel is made: the file added before it is saved when the Excel is done.
+  // The pictures come while an Excel is made that then fails, so it saves nothing itself: the file added before is saved.
   const held = await quote.open().then(() => quote.held);
   await run.openPanel(page, "images");
   await choose(page, await pictureFile(checks, "synthetic-during.png", 360));
@@ -719,7 +719,7 @@ async function lost(checks) {
   const started = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/jobs", WAIT);
   let finish;
   const made = new Promise((resolve) => { finish = resolve; });
-  const job = async (route) => { await made; return route.fallback(); };
+  const job = async (route) => { await made; return route.fulfill({ json: { job_id: new URL(route.request().url()).pathname.split("/").pop(), status: "failed", errors: ["Synthetic"], error_code: "EXPORT_FAILED" } }); };
   await page.route("**/api/jobs/*", job);
   await page.locator("#sideDownloadButton").click();
   await started;
@@ -728,7 +728,7 @@ async function lost(checks) {
   checks.expect(await page.evaluate(() => appIsBusy()), true, "the Excel is still being made");
   finish();
   await page.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
-  checks.expect(await savedAlone(7), [true, [false, false, false]], "a file added before an Excel, its pictures here while that is made");
+  checks.expect(await savedAlone(7), [true, [false, false, false]], "a file added before an Excel that fails, its pictures here meanwhile");
   await short(false);
 }
 
