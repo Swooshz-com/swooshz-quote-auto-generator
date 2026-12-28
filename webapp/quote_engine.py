@@ -160,12 +160,26 @@ def bracketed_reference_matches_catalog_item(value: Any, item: dict[str, Any]) -
     )
 
 
+SPATIAL_RELATIONS = r"in front of|next to|at|around|near|beside|behind"
+# These can also join two parts of one thing ("print on board"), so they only ever keep an item, never refuse one.
+PLACE_RELATIONS = rf"{SPATIAL_RELATIONS}|over|above|on"
+
+
 def catalog_spatial_context_parts(value: Any) -> tuple[str, str] | None:
     """Split only a single, unambiguous spatial relation in independent wording.
 
     This recognises grammar, not catalogue objects. Negation, coordination and
     punctuation leave the existing conservative family checks in charge.
     """
+    return _parts_around_one_relation(value, SPATIAL_RELATIONS)
+
+
+def catalog_place_parts(value: Any) -> tuple[str, str] | None:
+    """As `catalog_spatial_context_parts`, with every word of `PLACE_RELATIONS`: what stands there, and where."""
+    return _parts_around_one_relation(value, PLACE_RELATIONS)
+
+
+def _parts_around_one_relation(value: Any, words: str) -> tuple[str, str] | None:
     text = clean_customer_quote_line_text(value)
     scope_text = re.sub(r"^(?:sqm|m|nos?|pcs?|lot|sets?)\.\s+", "", text, flags=re.IGNORECASE)
     # A single final full stop ends this phrase; ellipses and sentence breaks do not.
@@ -174,7 +188,7 @@ def catalog_spatial_context_parts(value: Any) -> tuple[str, str] | None:
         return None
     if re.search(r"\b(?:no|not|never|nowhere|without|neither|nor|except|excluding|excluded|removed|omitted|deleted|absent|and|or|only)\b|\b[a-z]+n['\u2019]t\b|[,;:!?()\[\]/&+]", text, re.IGNORECASE):
         return None
-    relations = list(re.finditer(r"\b(?:in front of|next to|at|around|near|beside|behind)\b", text, re.IGNORECASE))
+    relations = list(re.finditer(rf"\b(?:{words})\b", text, re.IGNORECASE))
     if len(relations) != 1:
         return None
     relation = relations[0]
@@ -599,6 +613,11 @@ class CatalogEvidence:
         own = {selected.identity} if selected.identity and key in selected.reference_keys else set()
         return self._ids_by_key.get(key, set()) | own
 
+    def ids_of_the_same_name(self, item: dict[str, Any]) -> set[str]:
+        """The other rows that a line's words cannot tell from this one: they have its name, whatever unit each starts with."""
+        selected = self.row(item)
+        return {row_id for key in selected.reference_keys if key for row_id in self._ids_by_key.get(key, ())} - {selected.identity}
+
     def longest_names(
         self, words: list[str], selected: CatalogRowEvidence, *, at_start: bool,
     ) -> tuple[int, set[int], set[str]]:
@@ -637,19 +656,23 @@ def catalog_family_evidence_tokens(
     """Return independent row-detail tokens, selected-reference evidence, and mismatch state."""
     evidence = CatalogEvidence.of(catalog_items)
     selected = evidence.row(item)
-    only_selected = {selected.identity} if selected.identity else None
+
+    def named(ids: set[str]) -> bool:
+        # A name that several rows have is this row's too: its id, and then the unit, tell them apart (#446).
+        return bool(selected.identity) and selected.identity in ids
+
     bracketed = evidence.read(bracketed_catalog_reference_parts, line_text)
     if bracketed:
         reference, detail = bracketed
         reference_key = evidence.read(comparable_catalog_description_key_without_leading_unit, reference)
-        if reference_key and evidence.ids_with_reference_key(reference_key, selected) == only_selected:
+        if reference_key and named(evidence.ids_with_reference_key(reference_key, selected)):
             return evidence.read(catalog_family_tokens, detail), True, False, clean_text(detail)
         return set(), False, True, ""
 
     description_words = evidence.read(comparable_catalog_description_key_without_leading_unit, line_text).split()
     longest, _starts, matching_ids = evidence.longest_names(description_words, selected, at_start=True)
     if longest:
-        if matching_ids == only_selected:
+        if named(matching_ids):
             # A name in original unbracketed wording is independent evidence.
             # Do not erase it when it is the primary of a spatial description.
             spatial = evidence.read(catalog_spatial_context_parts, line_text)
@@ -659,7 +682,7 @@ def catalog_family_evidence_tokens(
 
     longest, matching_positions, matching_ids = evidence.longest_names(description_words, selected, at_start=False)
     if longest:
-        if matching_ids == only_selected and len(matching_positions) == 1:
+        if named(matching_ids) and len(matching_positions) == 1:
             start = next(iter(matching_positions))
             detail_words = description_words[:start] + description_words[start + longest:]
             detail_text = " ".join(detail_words)
@@ -709,6 +732,29 @@ def catalog_detail_matches_other_catalog_object_family(
     )
 
 
+def other_object_is_only_the_place(line_text: Any, item: dict[str, Any], evidence: CatalogEvidence) -> bool:
+    """Whether the other listed object in a line only says where this item stands, as in "arm light over the counter".
+
+    The words in front of the place word have to name this item in full and, read as a line of their own, fit it. An object
+    that takes words from both sides ("print on foam board") is no place: it is another item."""
+    bracketed = evidence.read(bracketed_catalog_reference_parts, line_text)
+    text = bracketed[1] if bracketed else line_text
+    placed = evidence.read(catalog_place_parts, text)
+    if not placed:
+        return False
+    whole, primary, place = (set(evidence.read(catalog_family_token_sequence, part)) for part in (text, *placed))
+    own = evidence.own_families(evidence.row(item))
+    if not any(family <= primary for family in own) or catalog_line_contradicts_item(placed[0], item, catalog_items=evidence):
+        return False
+    return all(family <= primary or family <= place for family in evidence.detail_evidence(whole, whole).named - own)
+
+
+def names_several_catalog_items(line_text: Any, item: dict[str, Any], catalog_items: list[dict[str, Any]] | CatalogEvidence) -> bool:
+    """Whether the words name this item and another alike, so that they alone cannot choose between the two."""
+    evidence = CatalogEvidence.of(catalog_items)
+    return bool(evidence.ids_of_the_same_name(item)) and catalog_family_evidence_tokens(line_text, item, evidence)[1]
+
+
 def catalog_line_contradicts_item(
     line_text: Any,
     item: dict[str, Any],
@@ -737,7 +783,7 @@ def catalog_line_contradicts_item(
         evidence,
         selected_reference_established=selected_reference,
         detail_text=detail_text,
-    ):
+    ) and not other_object_is_only_the_place(line_text, item, evidence):
         return True
     if selected_reference or not line_tokens or not item_tokens:
         return False

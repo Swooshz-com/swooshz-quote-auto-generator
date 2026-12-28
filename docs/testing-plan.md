@@ -2590,6 +2590,13 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
   over the app's own routes and by an API caller. The AI is asked exactly the same, and both quotes have the same
   lines, words, sizes and priced-later marks, which the staff Excel shows line by line. Prices and totals are not
   compared: an API quote takes no price from the pricing reference today, so it ends with no Excel.
+- `tests.test_lines_keep_their_listed_item`: a line the AI ties to a listed item keeps the item, its words and its price, in the
+  staff Excel's cells and in the API draft. Where two items share a name, the AI's id decides, then the unit; two that the
+  list tells apart by their price alone are both offered to staff, and the line has no price until they pick. A line that
+  no id ties to an item takes neither. Words in front of a listed name stay on the line as those behind it do; the Excel
+  prints a line at its list price by the listed name alone, as before. "over", "above" and "on" say where a thing stands,
+  as "at" and "near" do, when the words in front of them name the item in full; they never refuse an item, so a name that
+  holds one of them ("Carpet on underlay") is read whole. A line of another object still takes no listed price.
 
 ## Pricing match measurement
 
