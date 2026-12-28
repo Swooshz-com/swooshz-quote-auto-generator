@@ -1791,6 +1791,9 @@ def ensure_worksheet_child(root: ET.Element, local_name: str) -> ET.Element:
 
 
 def ensure_merge_ref(root: ET.Element, ref: str) -> None:
+    first, last = ref.split(":")
+    if first == last:
+        return  # one cell has nothing to merge with
     merge_cells = root.find(f"{NS_MAIN}mergeCells")
     if merge_cells is None:
         merge_cells = ET.Element(f"{NS_MAIN}mergeCells")
@@ -3545,11 +3548,16 @@ def write_numbered_text_section(
     heading_font: dict[str, str | None],
     body_font: dict[str, str | None],
     number_column: int = 1,
+    text_column: int | None = None,
     last_column: int = 9,
     max_width: float = OPTIONAL_TEXT_LINE_MAX_WIDTH_EM,
     page: PageModel = LEGACY_PAGE,
 ) -> tuple[int, int, bool]:
-    """Write a heading and numbered items (terms or notes); the heading stays with the first item."""
+    """Write a heading and numbered items (terms or notes); the heading stays with the first item. The items' text stands
+    in `text_column`, else in the column after their numbers; in the numbers' own column it follows the number."""
+    text_column = text_column or number_column + 1
+    if text_column == number_column:
+        item_runs = [[RichTextRun(f"{index:.2f} "), *runs] for index, runs in enumerate(item_runs, start=1)]
     moved = False
     last_row = 0
     heading_admission_height = len(wrap_rich_text_runs(heading_runs, max_width=max_width))
@@ -3565,8 +3573,8 @@ def write_numbered_text_section(
         )
     for index, runs in enumerate(item_runs, start=1):
         row_number, last_row, item_moved = write_optional_text_block(
-            root, row_number, runs, name=name, text_column=number_column + 1, style=body_style,
-            number=index, number_style=number_style, number_column=number_column,
+            root, row_number, runs, name=name, text_column=text_column, style=body_style,
+            number=index if text_column != number_column else None, number_style=number_style, number_column=number_column,
             last_column=last_column, max_width=max_width, page=page, **body_font,
         )
         moved = moved or item_moved
@@ -4372,6 +4380,10 @@ class TemplateQuoteRenderer:
         """The first of these columns that prints: text written in a hidden one would not show."""
         return next((col for col in range(first, last + 1) if not self.grid[col - 1]["hidden"]), first)
 
+    def _text_col(self, col: int, last: int) -> int:
+        """Where a text set in from `col` starts: the next column that prints, else `col` itself."""
+        return next((after for after in range(col + 1, last + 1) if not self.grid[after - 1]["hidden"]), col)
+
     def _header_text_rows(self, block: dict[str, Any]) -> tuple[int, int]:
         """First and last row a header block's text stands on. The company details fill only as much of their box as they
         have lines."""
@@ -4511,11 +4523,12 @@ class TemplateQuoteRenderer:
     def _render_header_free_text(self, block: dict[str, Any]) -> None:
         texts = ([(block["heading"], True)] if block["heading"] else []) + [(line, False) for line in block["lines"]]
         color = block["style"].get("color")
+        last = block["col"] + block["span"] - 1
+        col = self._printing_col(block["col"], last)
         for offset, (text, bold) in enumerate(texts[:block["rows"]]):
             row = block["row"] + offset
-            set_ooxml_cell(self.root, row, block["col"], text, self._block_style(block, bold=bold or block["style"].get("bold", False), color=color))
-            if block["span"] > 1:
-                ensure_merge_ref(self.root, f"{cell_ref(row, block['col'])}:{cell_ref(row, block['col'] + block['span'] - 1)}")
+            set_ooxml_cell(self.root, row, col, text, self._block_style(block, bold=bold or block["style"].get("bold", False), color=color))
+            ensure_merge_ref(self.root, f"{cell_ref(row, col)}:{cell_ref(row, last)}")
 
     # Body blocks ---------------------------------------------------------------------------
 
@@ -4699,7 +4712,7 @@ class TemplateQuoteRenderer:
     def _render_body_free_text(self, block: dict[str, Any], start: int) -> tuple[int, int] | None:
         last = block["col"] + block["span"] - 1
         col = self._printing_col(block["col"], last)
-        line_col = min(col + 1, last)
+        line_col = self._text_col(col, last)
         max_width = self._text_budget(line_col, last)
         heading_style = self._block_style(block, bold=True, vertical="top", wrap=True)
         body_style = self._block_style(block, vertical="top", wrap=True)
@@ -4732,7 +4745,8 @@ class TemplateQuoteRenderer:
         if not (heading or item_runs):
             return None
         last = block["col"] + block["span"] - 1
-        col = min(self._printing_col(block["col"], last), last - 1)
+        col = self._printing_col(block["col"], last)
+        text_col = self._text_col(col, last)
         heading_style = self._block_style(block, bold=True, vertical="top", wrap=True)
         body_style = self._block_style(block, vertical="top", wrap=True)
         number_style = self._block_style(block, vertical="top", horizontal="left")
@@ -4740,7 +4754,7 @@ class TemplateQuoteRenderer:
             self.root, start, brief_rich_text_cell_runs(self.brief, rich_heading, heading), item_runs,
             name=name, has_heading=bool(heading), heading_style=heading_style, body_style=body_style,
             number_style=number_style, heading_font=self.styles.font(heading_style), body_font=self.styles.font(body_style),
-            number_column=col, last_column=last, max_width=self._text_budget(col + 1, last), page=self.page,
+            number_column=col, text_column=text_col, last_column=last, max_width=self._text_budget(text_col, last), page=self.page,
         )
         self.manual_pagination = self.manual_pagination or moved
         self.optional_text_written = True
@@ -4751,8 +4765,9 @@ class TemplateQuoteRenderer:
         for block in blocks:
             style = self._block_style(block)
             label_style = self._block_style(block, horizontal="left")
+            last = block["col"] + block["span"] - 1
             sides[block["type"]] = SigningColumns(
-                block["col"], block["col"] + block["span"] - 1, style, label_style,
+                self._printing_col(block["col"], last), last, style, label_style,
                 self.styles.font(style), self.styles.font(label_style), block["line_chars"],
             )
         company = self.brief.get("company") if isinstance(self.brief.get("company"), dict) else {}

@@ -211,8 +211,11 @@ and a line wider than the room beside it goes on in the next row, measured with
 the font's own letter widths (`TEXT_WIDTHS` in `scripts/quote_template.py`). The
 header blocks below it and the item table then start that many rows further down.
 A block set right or centred is not wrapped. A top section that leaves no room on
-page 1 for the item table's heading is refused before the Excel is written. Text
-whose first column is hidden starts in the block's first visible column.
+page 1 for the item table's heading is refused before the Excel is written. Every
+text, below the top section too, starts in a column that prints: one whose first
+column is hidden starts in the block's first visible column, and the lines of
+terms, notes and free text in the next visible one. In a block with one visible
+column the lines stand in that column, behind their numbers.
 
 Item-table column keys: `position`, `quantity`, `unit`, `description`,
 `unit_price`, `amount`, each at most once; `description` and `amount` are

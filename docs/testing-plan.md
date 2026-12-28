@@ -1126,7 +1126,8 @@ the owner-approved CI lane.
   and, where LibreOffice is, `python -m unittest tests.test_quote_pdf_pages`. They
   cover every address line on its own row, long lines going on in the next row
   (measured against true letter widths written in the test), the blocks and items
-  below moving down, a formatted Project number, text in a hidden column, a logo
+  below moving down, a formatted Project number, text in a hidden column (every
+  text block with each choice of hidden columns), a logo
   that ends above the text and keeps its shape on every page, a top section too
   tall for page 1, and a quote date outside 2000 to 2099 or a logo that is not a
   PNG or JPEG refused by the page and the server. The table heading the print cuts
