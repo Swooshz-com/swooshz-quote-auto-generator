@@ -29694,19 +29694,22 @@ def states_only_a_size(value: str) -> bool:
 # joins two of them. A name is only read here, so they take more ways of writing than the readers that write a line's words anew.
 # A number may follow a full stop ("max.72 sqm"), but not the "sqm." that the text cleaner makes of "m 2." in "8 m 2.4m".
 NAMED_SIDE = r"(?:w(?:ide|idth)?|d(?:eep|epth)?|l(?:ong|ength)?)"
-NAMED_WORD_END = rf"(?:(?![a-z\d%])|(?=x\W*(?:(?:{NAMED_SIDE}|h(?:t|eight)?)\W*)?\d))"  # The "m" of "8mx9mxH4m" ends before the "x".
+NAMED_HIGH = r"(?:h(?:t|igh|eight)?|tall)"
+NAMED_TIMES = r"(?:x|by|[\u00d7\u2715*])"
+NAMED_WORD_END = rf"(?:(?![a-z\d%])|(?=x\W*(?:(?:{NAMED_SIDE}|{NAMED_HIGH})\W*)?\d))"  # The "m" of "8mx9mxH4m" ends before the "x".
 NAMED_NUMBER_RE = re.compile(
     rf"(?:(?<![a-wyz\d])(?P<before>{NAMED_SIDE})\W*|(?P<code>[a-wyz]))?(?:{BOOTH_SIZE_NUMBER_START}|(?<=[a-z]\.)(?<!sqm\.))(?P<number>{BOOTH_SIZE_NUMBER})"
     r"(?:[\s+\-()]*(?P<square>s(?:q(?:uare|r)?)?[\s.\-]*)?"
     r"(?P<unit>mm|millimet(?:re|er)s?|cm|centimet(?:re|er)s?|m(?:s|tr?s?|et(?:re|er)s?)?|f(?:t|eet|oot)?|['\u2019\u2032])"
-    rf"(?P<squared>\^?2|\s+\^?2(?!\.\d|\s*\w)|[\s.]*sq(?:uared)?)?(?=(?:{NAMED_SIDE}|h)?{NAMED_WORD_END}))?"
+    rf"(?P<squared>\^?2|\s+\^?2(?!\.\d|\s*\w)|[\s.]*sq(?:uared)?)?(?=(?:{NAMED_SIDE}|{NAMED_HIGH})?{NAMED_WORD_END}))?"
     # "10m x 4m H" gives a height, "6m x 6m high gloss" does not. "10kg" and "10%" measure something else.
-    rf"(?:(?:[\s(\[]*|-)(?P<side>{NAMED_SIDE}){NAMED_WORD_END}(?:(?!/)|(?<=[mt][wdl]))|(?P<other>(?!{NAMED_WORD_END}).|[\s(\[]*h(?:igh|eight)?(?=[)\],;]|\s*(?:$|x\b))))?")
+    rf"(?:(?:[\s(\[]*|-)(?P<side>{NAMED_SIDE}){NAMED_WORD_END}(?:(?!/)|(?<=[mt][wdl]))|(?P<other>[\s(\[]*(?P<high>(?:in\s+)?{NAMED_HIGH})"
+    rf"(?=[)\],;]|\.?\s*(?:$|x\b|{NAMED_TIMES}\W*(?:{NAMED_SIDE}\W*)?\d))|(?!{NAMED_WORD_END}).))?")
 NAMED_JOINER_RE = re.compile(
-    r"\W*(?:(?P<x>x|by|[\u00d7\u2715*])|(?P<slash>/)"
+    rf"\W*(?:(?P<x>{NAMED_TIMES})|(?P<slash>/)"
     r"|(?P<list>[,;&+~\-\u2010-\u2015\u2212]|or|(?:(?:up\s*)?to|and)(?:\W*max)?|(?:un)?till?|max(?:imum)?))\W*")
-# Right in front of a number: "H.4m", "Height: 4m", "x H 4m". The letter before a bracket names a hall: "Hall H (8m x 9m)".
-NAMED_HEIGHT_RE = re.compile(r"(?<![a-wyz\d])h(?:[\s.:=]*|(?:t|eight)[\s.:=(]*)$")
+# Right in front of a number: "H.4m", "Height: 4m", "x H 4m", "(H) 4m". The letter before a bracket names a hall: "Hall H (8m x 9m)".
+NAMED_HEIGHT_RE = re.compile(r"(?<![a-wyz\d])h(?:(?:(?<=\(h)\))?[\s.:=]*|(?:t|eight)[\s.:=()]*)$")
 
 
 def named_joiner(text: str, start: int, end: int) -> str:
@@ -29714,12 +29717,12 @@ def named_joiner(text: str, start: int, end: int) -> str:
     return joiner.lastgroup if joiner else ""
 
 
-def named_numbers(text: str, doubtful_heights_too: bool) -> tuple[list[re.Match[str]], list[str]]:
+def named_numbers(text: str, doubtful: tuple[str, ...]) -> tuple[list[re.Match[str]], list[str]]:
     """The numbers of text, an item's name, and what joins each to the next ("x", "slash", "list" or ""), without a height
     that would hide the two sides (#385 row 52).
 
     One between them is sure: "8mW x 4mH x 9mD". One in front is not, as "H 4m x 8m x 9m" is written like "Hall H 6m x 6m" and
-    "4m in height 6m x 6m". It is left out with doubtful_heights_too only."""
+    "4m in height 6m x 6m". A doubtful one is left out only where its place, "between" or "front", is in doubtful."""
     numbers = list(NAMED_NUMBER_RE.finditer(text))
     joiners = [named_joiner(text, one.end(), two.start()) for one, two in itertools.pairwise(numbers)]
 
@@ -29732,20 +29735,23 @@ def named_numbers(text: str, doubtful_heights_too: bool) -> tuple[list[re.Match[
         word = NAMED_HEIGHT_RE.search(text, start, height.start())
         in_front = word or height["code"] == "h"
         # A side with a name of its own is no height: "Hall H W8m x D9m".
-        if height["side"] or height["before"] or not (in_front or (height["other"] or "").lstrip(" ([").startswith("h")):
+        if height["side"] or height["before"] or not (in_front or height["high"] or height["other"] == "h"):
             continue
         between, sure = "", False
         if place:
             before = numbers[place - 1]
-            by_x = joiners[place] == "x" == named_joiner(text, start, word.start() if word else height.start())
-            # Both are sides, or none has a unit until the last: "8 x 4H x 9m". One of "10m x 4mH x 3 nos" is a count, and
-            # "8 x 9 x 4H x 3 nos" has its two sides already.
-            if by_x and "x" not in joiners[max(place - 2, 0):place - 1] and measured(after) >= measured(before) and (measured(before) or not height["unit"]):
+            end = word.start() if word else height.start()
+            joined, third = named_joiner(text, start, end), "x" in joiners[max(place - 2, 0):place - 1]
+            # Both are sides, or the first has no unit: "8 x 4H x 9m", "6 x 3mH x 6m". One of "10m x 4mH x 3 nos" is a count, as are
+            # the 2 of "2 x 4mH x 8m" and the 3 of "8 x 9 x 4H x 3 nos", which has its two sides already.
+            if joiners[place] == "x" == joined and measured(after) >= measured(before) and (measured(after) or not third) and (
+                    not height["unit"] or all(measured(side) or booth_length_in_metres(side["number"], "m") > 2 for side in (before, after))):
                 between = "x"
             elif all(side["side"] or side["before"] for side in (before, after)):
                 between = "list"
-            sure = between and measured(before)  # The 2 of "2 x H 6 x 6m" may be a count.
-        if sure or doubtful_heights_too and (between or in_front):
+            # The first 2 of "2 x H 6 x 6m" and "2 x 8m x 4mH x 9m" may be a count, and "10W lamp, package H 6m x 6m deep" names a package.
+            sure = between and measured(before) and not third and (joined or not re.search(r"\w", text[start:end]))
+        if sure or between and "between" in doubtful or in_front and "front" in doubtful:
             del numbers[place]
             joiners[max(place - 1, 0):place + 1] = [between] if place else []
     return numbers, joiners
@@ -29755,9 +29761,10 @@ def booth_sizes_in(name: str) -> list[float]:
     """Every size that name, a price list item's, gives, each by itself in sqm.
 
     Where a height is doubtful, the name gives the sizes with it and without: staff see a price that comes off without need, but
-    not one that stays at the wrong size."""
+    not one that stays at the wrong size. "Hall H 6 x 3mH x 6m" has one between its sides, and none in front."""
     text = clean_customer_quote_line_text(unicodedata.normalize("NFKC", name)).lower()
-    return list(dict.fromkeys(size for doubtful_too in (True, False) for size in sizes_of_named_numbers(*named_numbers(text, doubtful_too))))
+    return list(dict.fromkeys(size for doubtful in (("between", "front"), ("between",), ())
+                              for size in sizes_of_named_numbers(*named_numbers(text, doubtful))))
 
 
 def sizes_of_named_numbers(numbers: list[re.Match[str]], joiners: list[str]) -> list[float]:
