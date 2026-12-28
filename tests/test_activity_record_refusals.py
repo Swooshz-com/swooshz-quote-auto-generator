@@ -383,8 +383,18 @@ class ActivityRecordRefusalTest(unittest.TestCase):
             yield
         self.assertEqual(refused, ["COMMIT"])
 
+    def assert_logged_as(self, save, error_reference):
+        """The line in the log file for this reference names the save and the kind of fault."""
+        lines = [json.loads(line) for file in s.configured_log_root().rglob("*.jsonl")
+                 for line in file.read_text(encoding="utf-8").splitlines()]
+        [entry] = [line["details"] for line in lines if line["event"] == "server_error"
+                   and line["details"]["error_reference"] == error_reference]
+        self.assertEqual(entry["error_type"], "DatabaseError")
+        self.assertIn(save, [place.split(":")[1] for place in entry["failure_site"]])
+
     def settings_saves(self):
-        """Each settings save by name: its table, and a request made from what is stored now."""
+        """Saves of profiles and pricing references by name: the table, the method the log names, and a request made
+        from what is stored now."""
         call = self.backend.call
         profile = {"id": "synthetic-profile", "display_name": "Synthetic profile", "company": {"name": "Synthetic company"}}
         self.assertEqual(call("POST", REFERENCE_ROUTE, {**pricing_reference(10), "source": "company"})[0], 200)
@@ -402,23 +412,23 @@ class ActivityRecordRefusalTest(unittest.TestCase):
                                      "editing_reference_id": REFERENCE_ID, "save_revision": opened["save_revision"]}
 
         return {
-            "profile": ("sqag_profiles", lambda: change_profile(operation="update", display_name="Synthetic new name")),
-            "profile access": ("sqag_profiles", lambda: change_profile(operation="access", access={
+            "profile": ("sqag_profiles", "_write_profile", lambda: change_profile(operation="update", display_name="Synthetic new name")),
+            "profile access": ("sqag_profiles", "change_profile_access", lambda: change_profile(operation="access", access={
                 "version": 1, "owner_user_id": "synthetic-owner", "visibility": "shared"})),
-            "pricing reference": ("sqag_pricing_references", reference),
-            "template choice": ("sqag_pricing_references", lambda: (
+            "pricing reference": ("sqag_pricing_references", "save_pricing_reference", reference),
+            "template choice": ("sqag_pricing_references", "set_pricing_reference_quote_template", lambda: (
                 TEMPLATE_ROUTE, {"source": "company", "quote_template_id": "standard"})),
         }
 
-    def test_a_settings_save_that_fails_at_its_commit_is_answered_and_not_stored(self):
-        """Every settings save says so in the same words (#306, row 73). Two of them store in their own way for each
-        place the files can be kept."""
+    def test_a_profile_or_pricing_reference_save_that_fails_at_its_commit_is_answered_and_not_stored(self):
+        """The saves of profiles and pricing references say so in the same words (#306, row 73), and the log says which
+        save it was. Two of them store in their own way for each place the files can be kept."""
         for files, saves in (("object", None), ("database", ("profile", "pricing reference"))):
             with self.app() as backend, mock.patch.dict(os.environ, {"SQAG_ARTIFACT_STORAGE_MODE": files}):
                 requests = self.settings_saves()
                 for save in saves or requests:
                     with self.subTest(files=files, save=save):
-                        table, request = requests[save]
+                        table, method, request = requests[save]
                         route, body = request()
                         stored = self.sql(f"select * from {table}")
                         with self.failing_commit(table):
@@ -427,8 +437,7 @@ class ActivityRecordRefusalTest(unittest.TestCase):
                             (status, answer["status"], answer["errors"], answer["error_code"]),
                             (503, "failed", [s.QUOTE_ARTIFACT_STORAGE_UNAVAILABLE_MESSAGE], "CAPACITY_UNAVAILABLE"), answer)
                         self.assertEqual(self.sql(f"select * from {table}"), stored)
-                        [entry] = [e for e in self.logged("server_error") if e["error_reference"] == answer["error_reference"]]
-                        self.assertEqual(entry["error_type"], "DatabaseError")
+                        self.assert_logged_as(method, answer["error_reference"])
                         # The same request goes through once the database takes it.
                         status, answer = backend.call("POST", route, body)
                         self.assertEqual((status, answer["status"]), (200, "saved"), answer)
@@ -439,6 +448,7 @@ class ActivityRecordRefusalTest(unittest.TestCase):
             with self.failing_commit("sqag_profiles"), self.assertRaises(s.SqagStorageAccessError) as refused:
                 backend.fixture.storage.save_profile({"id": "synthetic-profile", "label": "Synthetic profile"})
             self.assertEqual((refused.exception.status, refused.exception.reason), (503, "object_artifact_storage_unavailable"))
+            self.assert_logged_as("_write_profile", s.storage_access_error_payload(refused.exception)["error_reference"])
             self.assertEqual(self.sql("select count(*) from sqag_profiles where profile_id = 'synthetic-profile'"), [(0,)])
 
     def test_a_fault_in_our_own_code_is_not_called_a_storage_fault(self):
