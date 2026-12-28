@@ -24251,14 +24251,6 @@ class HeldOutput {
     return row.price_mode === "Included" && row.pricing_authority?.variant !== "included";
   }
 
-  // Left to price later at the last Confirm, and asked for a price since without one typed: for another size in an earlier
-  // release, or for words since typed back. Not where Excel stopped for the price of the unit typed: that row has no price
-  // on record in its own unit, and a price that ended with its unit still shows.
-  static lostLater(row, confirmed) {
-    return outputPricingIsDeferred(confirmed) && !row.deferred_pricing && row.price_mode !== "Included" && ["", null, undefined].includes(row.unit_price_override)
-      && (row.pricing_authority?.variant === "historical" || (row.pricing_authority?.variant === "none" && normalizeUnit(row.unit) === normalizeUnit(confirmed.unit)));
-  }
-
   static isEdited({ own, confirmed, fields }) {
     return Boolean(fields.length) || HeldOutput.price(own) !== HeldOutput.price(confirmed) || HeldOutput.includedWithoutRecord(own);
   }
@@ -24280,11 +24272,10 @@ class HeldOutput {
     // A change in Quote Basis may already have put the line's own words on the row.
     const words = fields.filter((field) => HeldOutput.WORDS.includes(field) && current[field] === mine[field]);
     const quantity = line?.quantity > 0 ? line.quantity : confirmed.quantity;
-    const lost = HeldOutput.lostLater(row, confirmed);
-    if (!words.length && !lost && current.quantity === numberOrNull(quantity)) return null;
+    if (!words.length && current.quantity === numberOrNull(quantity)) return null;
     const { pricing_authority, deferred_pricing, ...rest } = row;
     const next = { ...rest, quantity, ...Object.fromEntries(words.map((field) => [field, confirmed[field]])) };
-    if (!words.length && !lost && !(confirmed.deferred_pricing && pricing_authority?.variant === "none")) return normalizeLineItem({ ...next, pricing_authority });
+    if (!words.length && !(confirmed.deferred_pricing && pricing_authority?.variant === "none")) return normalizeLineItem({ ...next, pricing_authority });
     const authority = typedPriceAuthority(heldPriceAuthority(row), next);
     if (authority) return normalizeLineItem({ ...next, pricing_authority: authority });
     // Its price ended with the words it was given for: a line left for later is left for later again, any other asks afresh.
@@ -24387,8 +24378,9 @@ class HeldOutput {
       row = copiedOutputRow(priceTyped ? { ...built, ...kept } : next,
         { price_mode: "Priced", pricing_authority: { variant: own.pricing_authority?.variant === "none" ? "none" : "historical" } });
     }
-    // Left to price later, and only its size is typed: it stays so (#209).
-    if (outputPricingIsDeferred(built) && words(row) === words(built) && (outputPricingIsDeferred(own) || HeldOutput.lostLater(own, built))) {
+    // Left to price later, and only its size is typed: it stays so (#209). A row that asks for a price goes on asking, as
+    // nothing saved tells one that an earlier release made ask from one whose typed price ended with its unit.
+    if (outputPricingIsDeferred(built) && outputPricingIsDeferred(own) && words(row) === words(built)) {
       row = normalizeOutputRow(rowPricedLater(row, built.deferred_pricing));
     }
     const [mine, now] = [own, row].map(HeldOutput.fields);

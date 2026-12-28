@@ -119,14 +119,14 @@ class TypedSizeStaysLaterTest(unittest.TestCase):
         shown = self.quotes.page(self.backend, ["open", "quote-typed-size-copy"], ["output", ["canopy", "quantity", "3"]], ["confirm", None], ["request", None], known=KNOWN)
         self.assert_later(shown, canopy="3 nos", vase="4 lot")
 
-    def test_a_quote_left_at_a_missing_price_by_an_earlier_release_is_healed(self):
+    def test_a_quote_left_at_a_missing_price_by_an_earlier_release_can_be_put_right(self):
         confirm, request = ["confirm", None], ["request", None]
-        # Typed in Output: the next Confirm brings it back.
-        for name, edit, where, back, size in (("quantity", ["quantity", "8"], "output", (), "8 nos"), ("unit", ["unit", "sets"], "unit", (), "5 sets"),
-                                              ("the line's own size again", ["quantity", "8"], "output", (["output", ["canopy", "quantity", "5"]],), "5 nos")):
+        # Typed in Output: saved as a row whose typed price ended, so Confirm goes on asking. Reset Draft there leaves it for later again.
+        for name, edit, where, size in (("quantity", ["quantity", "8"], "output", "8 nos"), ("unit", ["unit", "sets"], "unit", "5 sets")):
             with self.subTest(name):
-                shown = self.quote(*CONFIRMED, ["output", ["canopy", *edit]], ["lost", ["canopy", where]], *back, ["save", None], ["open", "{quote}"], confirm, request)
-                self.assertEqual(len(shown[-5]["errors"]), 1)
+                shown = self.quote(*CONFIRMED, ["output", ["canopy", *edit]], ["lost", ["canopy", where]], ["save", None], ["open", "{quote}"], confirm,
+                                   ["reset", None], ["output", ["canopy", *edit]], confirm, request)
+                self.assertEqual([(step["later"]["canopy"][1], len(step["errors"])) for step in (shown[-5], shown[-4])], [(False, 1), (True, 0)])
                 self.assert_later(shown, canopy=size)
         # Typed on Quote Basis: the line's tick does, as for a line that was never ticked; Confirm alone goes on asking.
         typed = (*ANSWERS, ["type", ["canopy", "8"]], ["tick", None], confirm, ["lost", ["canopy", "basis"]], ["save", None], ["open", "{quote}"])
@@ -146,15 +146,29 @@ class TypedSizeStaysLaterTest(unittest.TestCase):
                 *_, edit, confirmed = self.quote(*CONFIRMED, *steps, ["confirm", None])
                 self.assertEqual((edit["later"], confirmed["later"]["canopy"][1]), (False, False))
                 self.assertTrue(edit["errors"])
-        with self.subTest("a price typed in Output that ended with its unit"):
-            for back in ((), (["output", ["canopy", "unit", "nos"]],)):
-                *_, edit, confirmed = self.quote(*CONFIRMED, ["output", ["canopy", "unit_price_override", "9"]], ["output", ["canopy", "unit", "sets"]], *back, ["confirm", None])
-                self.assertEqual((edit["later"], confirmed["later"]["canopy"][1], len(confirmed["errors"])), (False, False, 1))
         with self.subTest("a price that ended with its unit"):
             # Staff gave a price, so nothing goes to "Price to be discussed" without them.
             shown = self.quote(*ANSWERS, ["tick", None], ["price", ["canopy", 9]], ["confirm", None], ["output", ["canopy", "unit", "sets"]], ["confirm", None])
             self.assertEqual([step["later"] if isinstance(step["later"], bool) else step["later"]["canopy"][1] for step in shown[-3:]], [False] * 3)
             self.assertTrue(shown[-1]["errors"])
+
+    def test_a_price_that_ended_with_its_unit_is_asked_for_until_staff_decide(self):
+        # Staff gave the line a price in Output, then another unit. Nothing but staff may take the question away, whatever comes after.
+        confirm, copy = ["confirm", None], "quote-typed-size-lapsed-"
+        for name, *back in (("another unit",), ("and back", ["output", ["crew", "unit", "days"]])):
+            own = copy + name.split()[-1]
+            steps = [["output", ["crew", "unit", "sets"]], *back, confirm, confirm, ["sort", "category_name"], confirm, ["save", None],
+                     ["open", "{quote}"], confirm, ["save", None], ["open", "{quote}"], ["duplicate", ["{quote}", own]], ["open", own], confirm, ["save", None], ["open", own], confirm,
+                     ["output", ["crew", "quantity", "7"]], confirm, ["type", ["crew", "9"]], confirm, confirm, ["type", ["crew", "9 lot"]], confirm, confirm]
+            shown = self.quote(*CONFIRMED, ["output", ["crew", "unit_price_override", "9"]], *steps, ["reset", None], ["tag", ["crew", "Include"]], confirm,
+                               ["output", ["crew", "quantity", "3"]], confirm, ["request", None])
+            for at, (step, then) in enumerate(zip(steps, shown[len(CONFIRMED) + 1:])):
+                if step[0] in ("output", "confirm"):
+                    with self.subTest(name, step=at, did=step):
+                        self.assertEqual((then["later"] if step[0] == "output" else then["later"]["crew"][1], len(then["errors"])), (False, 1))
+            with self.subTest(name, then="Reset Draft on Output and the line's tick, as Quote Basis has another size since"):
+                self.assertEqual(shown[-4]["later"]["crew"], [9, True])
+                self.assert_later(shown, crew="3 lot")
 
     def test_a_unit_the_price_list_has_the_item_in_is_asked_for_its_price(self):
         # "synthetic carpet tile" is listed by the sqm: the server, which decides, stops the Excel, and Output asks for the price from then on.
@@ -168,7 +182,8 @@ class TypedSizeStaysLaterTest(unittest.TestCase):
             self.backend, ["open", name], ["answered", answer], ["save", None], ["open", name], confirm, ["output", ["tile", "unit", "nos"]], confirm, known=KNOWN)
         self.assertEqual([len(step["errors"]) for step in (answered, confirmed)], [1, 1])
         self.assertEqual(confirmed["later"]["tile"], [3, False])
-        self.assertEqual((fixed["size"], again["later"]["tile"], again["errors"]), ([3, "nos"], [3, True], []))
+        # Its first unit again: only staff leave a row for later that asks for a price.
+        self.assertEqual((fixed["size"], again["later"]["tile"], len(again["errors"])), ([3, "nos"], [3, False], 1))
 
 
 if __name__ == "__main__":

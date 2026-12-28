@@ -128,6 +128,10 @@ const steps = {
     const done = commitOutputEditor(editor), now = state.outputRows.find((entry) => entry.source_basis_line_id === id);
     return { done, size: [Number(now.quantity), now.unit], later: outputPricingIsDeferred(now), errors: outputRowsValid().errors };
   },
+  // Staff choose another order for Output's rows.
+  async sort(mode) { state.outputSortMode = mode; state.outputRows = sortOutputRows(state.outputRows); return { errors: outputRowsValid().errors }; },
+  // Staff press Reset Draft on Output.
+  async reset() { await resetOutputDraft(); return { later: Object.fromEntries(state.outputRows.map((row) => [row.source_basis_line_id, [Number(row.quantity), outputPricingIsDeferred(row)]])), errors: outputRowsValid().errors }; },
   // The quote as an earlier release left it at "???": the row lost its price-later receipts (where: "output", "unit" if its
   // unit was typed there, or "basis").
   async lost([id, where]) {
