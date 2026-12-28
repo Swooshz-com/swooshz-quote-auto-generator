@@ -686,6 +686,37 @@ try {
   assert.equal(await tagged("synthetic-tag-a"), copyTemplateId, "the server stored the pick");
   await shot(page, "manage-template-tag", ".pricing-reference-settings-panel");
 
+  step("Cancel shows how many pricing references use a template, also after one was tagged with the template open");
+  const usage = (id) => page.locator("#qtList .qt-row", { has: page.locator(`#qtMore-${id}`) }).locator(".qt-row-meta");
+  await openTemplates(page);
+  await listReady(page);
+  assert.equal(await usage(extra.id).innerText(), "Not used by any pricing reference yet");
+  await page.getByRole("button", { name: "Edit Tag me", exact: true }).click();
+  await page.locator("#settingsPricingTab").click();
+  await page.locator("#deletePricingReferenceSelect").selectOption("company::synthetic-tag-b");
+  await tagSelect.selectOption(extra.id);
+  await tagStatus.getByText('Quotes priced with "Synthetic Tag B" now use Tag me.').waitFor();
+  await page.locator("#settingsTemplatesTab").click();
+  assert.equal((await editorState(page)).editing, true);
+  await page.locator("#qtCancelButton").click();
+  await listReady(page);
+  assert.equal(await usage(extra.id).innerText(), "Used by 1 pricing reference");
+  await page.waitForFunction((id) => document.activeElement.id === id, `qtMore-${extra.id}`);
+  // Opened and cancelled without leaving the section, the list is not read again.
+  const listReads = [];
+  const countReads = (request) => { if (request.method() === "GET" && request.url() === base + API) listReads.push(1); };
+  page.on("request", countReads);
+  await page.getByRole("button", { name: "Edit Tag me", exact: true }).click();
+  await page.locator("#qtCancelButton").click();
+  assert.equal(await focusId(page), `qtMore-${extra.id}`);
+  page.off("request", countReads);
+  assert.deepEqual(listReads, []);
+  await page.locator("#settingsPricingTab").click();
+  await page.locator("#deletePricingReferenceSelect").selectOption("company::synthetic-tag-b");
+  await tagSelect.selectOption("default");
+  await tagStatus.getByText('Quotes priced with "Synthetic Tag B" now use the workspace default (Standard copy).').waitFor();
+  await page.locator("#deletePricingReferenceSelect").selectOption("company::synthetic-tag-a");
+
   step("the pricing reference's template by keyboard: arrow keys only look, Escape goes back, Enter saves once");
   tagPosts.length = 0;
   await tagSelect.focus();

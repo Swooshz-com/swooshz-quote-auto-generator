@@ -28499,6 +28499,7 @@ class QuoteTemplatesSettings {
     this.onChoicesChanged = onChoicesChanged;
     this.list = { status: "idle", templates: [], defaultId: "standard", limit: 10, savedCount: 0, errorText: "" };
     this.listRequest = 0;
+    this.listMayBeOld = false;
     this.editor = null;
     this.selectedKey = null;
     this.selectedCol = null;
@@ -28534,7 +28535,7 @@ class QuoteTemplatesSettings {
       button.addEventListener("keydown", (event) => this.sectionTabKey(event));
     });
     this.el("qtNewButton")?.addEventListener("click", () => this.openEditor("new", null));
-    this.el("qtBackButton")?.addEventListener("click", () => { if (this.mayLeaveEditor()) this.closeEditor(); });
+    this.el("qtBackButton")?.addEventListener("click", () => { if (this.mayLeaveEditor()) this.leaveEditor(); });
     this.el("qtCancelButton")?.addEventListener("click", (event) => this.cancelEditor(event));
     // Holding Enter repeats the click; only a new press may discard.
     this.el("qtCancelButton")?.addEventListener("keydown", (event) => { if (event.repeat && event.key === "Enter") event.preventDefault(); });
@@ -28618,6 +28619,8 @@ class QuoteTemplatesSettings {
     if (this.el("settingsPricingSection")) this.el("settingsPricingSection").hidden = section !== "pricing";
     if (this.el("settingsTemplatesSection")) this.el("settingsTemplatesSection").hidden = section !== "templates";
     if (this.el("settingsPricingFooter")) this.el("settingsPricingFooter").hidden = section !== "pricing";
+    // Back with a template still open: a pricing reference may have been tagged meanwhile, so its Cancel reads the list again.
+    if (section === "templates" && this.editor) this.listMayBeOld = true;
     if (section === "templates" && !this.editor && this.list.status !== "loading") this.loadList();
     this.syncChrome();
   }
@@ -28791,6 +28794,7 @@ class QuoteTemplatesSettings {
   async loadList({ focusNew = false } = {}) {
     const request = this.listRequest + 1;
     this.listRequest = request;
+    this.listMayBeOld = false;
     this.list.status = "loading";
     this.setNotice(this.el("qtListStatus"), "");
     this.renderList();
@@ -29019,10 +29023,18 @@ class QuoteTemplatesSettings {
     if (this.saveBusy) return;
     if (this.isDirty() && this.discardAsked()) {
       if (event?.detail > 1) return; // the second half of the double click that asked
-      this.closeEditor();
+      this.leaveEditor();
     } else if (this.mayLeaveEditor()) {
-      this.closeEditor();
+      this.leaveEditor();
     }
+  }
+
+  async leaveEditor() {
+    const rowId = this.editor?.rowId;
+    this.closeEditor();
+    if (!this.listMayBeOld) return;
+    await this.loadList();
+    if (!this.editor && this.sectionActive()) this.focusRow(rowId);
   }
 
   // Forgets the open template and removes its page and side panel, so no field of a closed editor stays
