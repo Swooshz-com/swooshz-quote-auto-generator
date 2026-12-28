@@ -686,6 +686,10 @@ RATE_LIMIT_LAST_PRUNE_AT = 0.0
 RATE_LIMIT_LOCK = threading.Lock()
 class ThreadingHTTPServer(_ThreadingHTTPServer):
     """Own authentication state, and the composed Quotation API if any, for exactly this running HTTP instance."""
+    # Connections that may wait to be taken: each question is one of its own, and a page that opens asks many at once. With the
+    # standard 5, a few people opening the app together were refused, or waited a second to try again.
+    request_queue_size = 128
+
     def __init__(self, *args, internal_auth=None, quote_api_admission=None, whats_new=None, quote_api=None,
                  **kwargs):
         self.quote_api = quote_api  # QuoteApiAssembly; None while the Quotation API switch is off.
