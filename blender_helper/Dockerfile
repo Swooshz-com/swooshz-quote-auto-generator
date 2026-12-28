@@ -1,7 +1,7 @@
 # Blender helper: turns one 3D file into pictures, measurements and a .glb (docs/blender-helper.md).
 # Pinned base image (multi-arch index digest) and pinned outside files (dist.lock, checked by SHA-256).
 # The base image is named once, literally, so Dependabot can read and update it; every other stage builds on it.
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS base
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS base
 
 # Downloads the pinned files. CI replaces the "dist" stage with its own cache:
 #   docker build --build-context dist=<folder holding the files> blender_helper
