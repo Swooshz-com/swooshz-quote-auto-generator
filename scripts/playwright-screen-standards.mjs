@@ -1,6 +1,7 @@
-// What the screens must do for someone at the keyboard (#443 rows 21, 25 and 38; release line LF-02): no key pressed while
-// a window is open acts on the page it covers, and Tab stays inside that window and comes back to its first control, for
-// every window the page has. Synthetic data, no paid AI.
+// What the screens must do for someone at the keyboard (#443 rows 17, 21, 25 and 38; release line LF-02): no key pressed
+// while a window is open acts on the page it covers, and Tab stays inside that window and comes back to its first control,
+// for every window the page has; and a quote card shows the app's teal outline when Tab reaches it, never for the mouse.
+// Synthetic data, no paid AI.
 // Run some cases: node scripts/playwright-screen-standards.mjs --only=keys
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
@@ -38,6 +39,29 @@ const focused = () => page.evaluate(() => {
   const { id, className } = document.activeElement;
   return { id: id || String(className), window: document.activeElement.closest('[aria-modal="true"]')?.id || "" };
 });
+const TEAL = (offset) => ["solid", "2px", "rgb(15, 118, 110)", offset];
+const outline = (selector) => page.locator(selector).first().evaluate(async (element) => {
+  await Promise.all(element.getAnimations().map((change) => change.finished)); // the style moves over a moment
+  const { outlineStyle, outlineWidth, outlineColor, outlineOffset } = getComputedStyle(element);
+  return [outlineStyle, outlineWidth, outlineColor, outlineOffset];
+});
+// Reached by Tab from the control before it, as staff do; then pressed on with the mouse, which must show no outline.
+const checkOutline = async (selector, offset) => {
+  const target = page.locator(selector).first();
+  await target.scrollIntoViewIfNeeded();
+  await target.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  assert(await target.evaluate((element) => element === document.activeElement), selector + " is not a Tab stop", await focused());
+  same(await outline(selector), TEAL(offset), selector + " does not show the outline by keyboard");
+  await page.evaluate(() => document.activeElement.blur());
+  await target.hover();
+  await page.mouse.down();
+  const pressed = (await outline(selector))[0];
+  await page.mouse.move(0, 0); // let go elsewhere, so that the button is not pressed; on the Dashboard that clears the selection
+  await page.mouse.up();
+  same(pressed, "none", selector + " shows the outline for the mouse");
+};
 const openSettings = async () => {
   await page.locator("#settingsButton").click();
   await page.waitForFunction(() => state.pendingPricingReference?.items?.length && !pricingReferenceOperationBusy(), null, { timeout: 30000 });
@@ -217,6 +241,13 @@ const cases = {
     assert((await focused()).id !== "resetQuoteBasisButton", "Tab stands still with no window open", await focused());
     await toDashboard();
     return { settings: settings.length };
+  },
+
+  // The outline is drawn just inside the card: the list cuts off what is outside it (owner, INT-SQAG-202612250003).
+  async cards() {
+    await quote();
+    await checkOutline(".dashboard-session-card", "-2px");
+    return {};
   },
 
   // "Quote not saved" opens over a box staff type in and leaves them in it: letters still go into the box, but Enter

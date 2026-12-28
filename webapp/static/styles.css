@@ -9563,6 +9563,12 @@ body.privacy-page {
   outline-offset: 2px;
 }
 
+/* Just inside the card (owner, INT-SQAG-202612250003): the list cuts off what is drawn outside it. */
+.dashboard-session-card:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: -2px;
+}
+
 @media (max-width: 640px) {
   .basis-line-actions > button,
   .company-preset-profile-card .company-preset-action-panel > button,
