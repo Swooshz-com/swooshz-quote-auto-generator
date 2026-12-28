@@ -271,15 +271,15 @@ const cases = {
     return {};
   },
 
-  // "Price to be discussed" is longer than any amount: it stands clear of Del at the widths staff use, the narrowest that
-  // still show a table included (from 880 px down each row is a card), and amounts keep one line.
+  // "Price to be discussed" is longer than any amount: in the table it takes two lines clear of Del, also at 881 px, the
+  // narrowest page that shows a table (below it each row is a card), and amounts keep one line.
   async amounts() {
     await reopen("basis");
     await run.tickOpenLines(page);
     for (const line of ["stool", "mural"]) await flow.decideLine(line, "Include");
     await flow.confirmPricing();
     const shown = {};
-    for (const [width, height] of [[900, 800], [1024, 768], [1280, 800], [1440, 900], [1920, 1080], [375, 812]]) {
+    for (const [width, height] of [[881, 800], [1024, 768], [1280, 800], [1440, 900], [1920, 1080], [375, 812]]) {
       await page.setViewportSize({ width, height });
       shown[width] = await page.evaluate(() => [...document.querySelectorAll("#pricingMatchesBody tr[data-output-row]")].map((row) => {
         const cell = row.querySelector(".amount-cell"), button = row.querySelector(".output-delete-button").getBoundingClientRect();
@@ -291,7 +291,7 @@ const cases = {
       }));
       assert(shown[width].some(({ text }) => text === "Price to be discussed"), "the quote has no line to price later", shown[width]);
       assert(shown[width].every(({ gap }) => gap === null || gap >= 0), `words run under Del at ${width} px`, shown[width]);
-      assert(shown[width].every(({ text, lines }) => lines === 1 || text === "Price to be discussed"), `an amount is broken over lines at ${width} px`, shown[width]);
+      assert(shown[width].every(({ text, lines }) => lines === 1 || (text === "Price to be discussed" && (width < 881 || lines === 2))), `an amount is broken over lines at ${width} px`, shown[width]);
     }
     await page.setViewportSize({ width: 1280, height: 900 });
     await toDashboard();

@@ -6503,9 +6503,12 @@ td input {
 }
 
 /* "Price to be discussed" is words, not an amount: it takes a second line instead of running under Del (owner,
-   INT-SQAG-202612270017). */
-.amount-cell.is-deferred {
-  white-space: normal;
+   INT-SQAG-202612270017). Narrower, each row is a card with the amount on a line of its own. */
+@media (min-width: 881px) {
+  .amount-cell.is-deferred {
+    padding-inline: 4px;
+    white-space: normal;
+  }
 }
 
 /* ============================================================
