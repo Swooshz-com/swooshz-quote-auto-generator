@@ -20,6 +20,8 @@ function extract(name, text = source) {
 }
 
 assert.ok(boot.startsWith('async function boot() {'));
+// What the page's reader gives for a body cut short or not JSON.
+const jsonFromResponse = (response) => response.json().catch(() => ({ status: 'failed', response_parse_failed: true }));
 const startupReads = source.match(/\nclass StartupReads \{[^]*?\n\}\n/)[0];
 
 // kept: what the page restored that changes which question goes out early, or whether the early list still counts.
@@ -29,6 +31,7 @@ async function check(mode, kept = {}) {
   const pending = new Promise(resolve => { release = resolve; });
   const c = {
     state: { isBooting: true, activeAppView: kept.view || 'quote', activeJob: null, signInId: 'now' },
+    jsonFromResponse,
     fetch: async (url) => { calls.push(['ask-early', url]); return { status: 200, json: async () => ({ browser_recovery_scope: 'current', early: url }) }; },
     getJson: async (url) => { calls.push(['ask', url]); return { ok: true, status: 200, data: {} }; },
     safeWorkspaceViewJson: () => (kept.view ? { activeAppView: kept.view } : null),
@@ -189,7 +192,7 @@ async function checkEarlyAnswers() {
   for (const [name, response, age, counts, scope = 'me'] of cases) {
     let now = 1000000;
     const again = [];
-    const c = vm.createContext({});
+    const c = vm.createContext({ jsonFromResponse });
     vm.runInContext(startupReads + ';this.StartupReads = StartupReads;', c);
     const reads = new c.StartupReads({ now: () => now, scope: () => scope,
       ask: async () => { if (!response) throw new TypeError('lost'); return response; },

@@ -24051,7 +24051,7 @@ class StartupReads {
   }
 
   start(url) {
-    const answer = this.ask(url).then(async (response) => ({ status: response.status, data: await response.json(), at: this.now() }));
+    const answer = this.ask(url).then(async (response) => ({ status: response.status, data: await jsonFromResponse(response), at: this.now() }));
     this.early.set(url, answer.catch(() => null));
   }
 
