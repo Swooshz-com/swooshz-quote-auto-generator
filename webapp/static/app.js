@@ -2243,9 +2243,13 @@ function pictureLogoDataUrl(dataUrl = "") {
 const ACCEPTED_REFERENCE_FILE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
 const ACCEPTED_REFERENCE_FILES_MESSAGE = "Add JPG, PNG, WebP or PDF files only.";
 
+// The last file that was not taken, as staff were told of it: an analysis that waited for its read does not start.
+let refusedFileMessage = "";
+
 // A file staff chose that was not taken, in Upload, the company profile or Settings: said in the popup.
 function showFileRefusal(message, code) {
-  renderMessages([withErrorCode(message, code)], "error", { source: "file", anyView: true });
+  refusedFileMessage = withErrorCode(message, code);
+  renderMessages([refusedFileMessage], "error", { source: "file", anyView: true });
 }
 
 // The same beside the upload.
@@ -2807,7 +2811,8 @@ function removeImageAt(index) {
     if (!quoteHasDerivedResults()) setWorkflowStage("needs_images");
     setImageUploadStatus("");
   } else {
-    setImageUploadStatus(`${state.images.length} reference file${state.images.length === 1 ? "" : "s"} loaded.`);
+    // Not while files are read: the count would stand before what is said of them, and be old by then.
+    setImageUploadStatus(uploadLine.reads ? "" : `${state.images.length} reference file${state.images.length === 1 ? "" : "s"} loaded.`);
   }
   keepQuoteChange();
 }
@@ -19538,7 +19543,10 @@ function readClarificationAnswers(form = qs("#clarificationForm")) {
 
 async function handleClarificationSubmit(event) {
   event.preventDefault();
-  readClarificationAnswers(event.currentTarget);
+  // Pressed again while the first press waits for a file: this one changes nothing that the first still sends.
+  if (appIsBusy()) return;
+  if (state.browserRecoveryFileOperations && !await filesAreReadForAnalysis()) return;
+  readClarificationAnswers();
   if ((state.blockingClarificationQuestions || []).some((question) => !String(question.answer || "").trim())) {
     renderClarificationQuestions();
     return;
@@ -24045,18 +24053,20 @@ function syncControlStates() {
 }
 
 // A file staff chose belongs to the analysis, so none starts, or is paid for, while the page still reads one. False when
-// it must not start: the sign-in ended, a file could not be read (said here), or the page is busy, as with an earlier
-// press that waits here already.
+// it must not start: the sign-in ended, a file was not taken during the wait (unreadable, over a limit: staff see that
+// first and press again to go on without it), or the page is busy, as with an earlier press that waits here already.
 async function filesAreReadForAnalysis() {
   if (appIsBusy()) return false;
-  const unreadFile = await waitForDraftFileReads({ title: FILE_BEING_READ_MESSAGE, message: "The analysis can start when it has been read." });
+  refusedFileMessage = "";
+  await waitForDraftFileReads({ title: FILE_BEING_READ_MESSAGE, message: "The analysis can start when it has been read." });
   if (state.authenticationRecoveryRequested) {
     await recoverRequiredAuthentication(401, { status: "auth_required" });
     return false;
   }
   if (appIsBusy()) return false;
-  if (unreadFile) renderMessages([unreadFile], "error");
-  return !unreadFile;
+  // Said again, because a file chosen after it cleared the popup.
+  if (refusedFileMessage) renderMessages([refusedFileMessage], "error", { source: "file", anyView: true });
+  return !refusedFileMessage;
 }
 
 async function handleDraftBasis(options = {}) {

@@ -1,5 +1,6 @@
 """Upload counts its files right and says what it does with each (#384 rows 45 and 46): the page's own code on made-up files,
 their reads held where the order matters. The real page is walked by tests.test_upload_reads_browser."""
+import json
 import unittest
 
 from tests.test_error_codes import run_page
@@ -13,29 +14,35 @@ const file = (name, { size = 10, type = "image/png", held = false, broken = fals
 const booths = (from, to, options) => Array.from({ length: to - from + 1 }, (_, index) => file(`booth${from + index}`, options));
 const upload = (names) => {
   const entry = (name) => ({ name, type: "image/png", size: 10, content_fingerprint: "", data_url: "data:image/png;base64," + name });
-  const state = { images: names.map(entry) };
+  const state = { images: names.map(entry), browserRecoveryFileOperations: 0 };
   const line = { textContent: "" };
   const popups = [];
   const held = [];
+  const reads = [];
+  let busy = false;
   const stubs = {
-    state, elements: { imageUploadStatus: line }, window: { setTimeout: () => 0, clearTimeout() {} }, FILE_READ_MAX_MS: 1000, unreadFileMessage: "",
-    PdfPageCount: { MAX_MS: 1, of: async () => 0 },
-    fileToDataUrl: ({ name, held: waits, broken }) => new Promise((done, fail) => {
-      const read = () => (broken ? fail(new Error("synthetic read failure")) : done("data:image/png;base64," + name));
+    state, elements: { imageUploadStatus: line }, window: { setTimeout, clearTimeout }, FILE_READ_MAX_MS: 1000, unreadFileMessage: "",
+    PdfPageCount: { MAX_MS: 1, of: async (dataUrl) => Number(/(\d+)-pages/.exec(dataUrl)?.[1] || 0) },
+    fileToDataUrl: ({ name, type, held: waits, broken }) => new Promise((done, fail) => {
+      reads.push(name);
+      const read = () => (broken ? fail(new Error("synthetic read failure")) : done(`data:${type};base64,${name}`));
       if (waits) held.push(read); else read();
     }),
     contentFingerprintFromDataUrl: async (dataUrl) => "content " + dataUrl, normalizedContentFingerprint: () => "",
     renderMessages: (messages) => popups.push(...messages), renderFiles() {}, quoteHasDerivedResults: () => false, setWorkflowStage() {},
     currentGenerator: () => ({ imageNoun: "reference file" }), keepQuoteChange() {},
+    refusedFileMessage: "", appIsBusy: () => busy, setDashboardLoadingState: (on) => { busy = on; },
   };
   const constants = ["ERROR_CODES", "MAX_REFERENCE_IMAGES", "MAX_REFERENCE_IMAGE_MIB", "MAX_REFERENCE_PDF_MIB", "MAX_REFERENCE_TOTAL_MIB", "MAX_REFERENCE_PDF_PAGES",
     "ACCEPTED_REFERENCE_FILE_TYPES", "ACCEPTED_REFERENCE_FILES_MESSAGE", ...["FILE_BEING_READ_MESSAGE", "uploadLine"].filter((name) => source.includes(`\nconst ${name} = `))];
   const names_ = ["withErrorCode", "showFileRefusal", "refuseReferenceFiles", "isAcceptedReferenceFile", "referenceFileType", "isPdfReference", "referencePdfPages",
     "readChosenFile", "filesToImageEntries", "referenceFileEntry", "imageDuplicateKey", "uniqueImageEntries", "imageCapacity", "showUploadLine", "setImageUploadStatus",
-    "sayUploadResult", "withReferenceFileRead", "referenceFileIsTooLarge", "addReferenceFiles", "readImagesFromFiles"].filter(has);
-  const page = load(constants, names_, stubs, "{ choose: readImagesFromFiles, unread: () => unreadFileMessage }");
+    "sayUploadResult", "withReferenceFileRead", "referenceFileIsTooLarge", "addReferenceFiles", "readImagesFromFiles", "removeImageAt",
+    "withBrowserRecoveryFileOperation", "waitForDraftFileReads", "filesAreReadForAnalysis"].filter(has);
+  const page = load(constants, names_, stubs, `{ choose: (files) => withBrowserRecoveryFileOperation(() => readImagesFromFiles(files)), remove: removeImageAt,
+    mayStart: ${has("filesAreReadForAnalysis") ? "filesAreReadForAnalysis" : "null"}, unread: () => unreadFileMessage }`);
   return {
-    choose: page.choose,
+    choose: page.choose, remove: page.remove, mayStart: page.mayStart, reads, popups,
     line: () => line.textContent,
     release: () => held.splice(0).forEach((read) => read()),
     result: () => ({ names: state.images.map((image) => image.name), line: line.textContent, popups, unread: page.unread() }),
@@ -65,10 +72,13 @@ class CountTest(UploadCase):
         self.assertEqual(seen["popups"], [])
 
     def test_only_the_new_files_past_the_eighth_are_counted_as_skipped(self):
-        seen = self.upload('const page = upload(["booth1", "booth2", "booth3", "booth4", "booth5"]); await page.choose(booths(4, 13)); return page.result();')
+        seen = self.upload('const page = upload(["booth1", "booth2", "booth3", "booth4", "booth5"]); await page.choose(booths(4, 13)); return { ...page.result(), reads: page.reads.length };')
         self.assertEqual(seen["names"], names(*range(1, 9)))
         self.assertEqual(seen["line"], "3 new reference files added. 2 duplicate files skipped. 5 files skipped because the maximum is 8.")
         self.assertEqual(seen["popups"], ["5 files skipped because the maximum is 8. Code: UPLOAD_LIMIT_EXCEEDED."])
+
+        # The rest is not even read.
+        self.assertEqual(seen["reads"], 8)
 
     def test_two_choices_read_at_once_never_make_more_than_eight(self):
         seen = self.upload('''const page = upload(["booth1"]);
@@ -128,6 +138,11 @@ class WordsTest(UploadCase):
         second = f"{first} Add JPG, PNG, WebP or PDF files only."
         self.assertEqual(seen, [READING, f"{first} {READING}", f"{second} {READING}", f"{second} 1 new reference file added.", READING, "1 new reference file added."])
 
+    def test_a_file_removed_during_a_read_leaves_no_old_count(self):
+        seen = self.upload('''const page = upload(["booth1", "booth2", "booth3"]); const read = page.choose([file("late", { held: true })]);
+          page.remove(0); const during = page.line(); page.release(); await read; const after = page.result(); page.remove(0); return [during, after.names, after.line, page.line()];''')
+        self.assertEqual(seen, [READING, [*names(2, 3), "late"], "1 new reference file added.", "2 reference files loaded."])
+
     def test_no_refused_read_leaves_the_words_standing(self):
         for chosen in ('file("bad", { held: true, broken: true })', 'file("booth1", { held: true })', '...booths(2, 4, { held: true, size: 48 * MIB })'):
             with self.subTest(chosen):
@@ -135,6 +150,37 @@ class WordsTest(UploadCase):
                 self.assertEqual(seen[0], READING)
                 self.assertNotIn(READING, seen[1])
                 self.assertTrue(seen[1])
+
+
+class StartTest(UploadCase):
+    """An analysis that waited for a file starts only when no file was turned away meanwhile (#384 rows 47 and 49)."""
+
+    def start(self, on_quote, chosen, before=""):
+        return self.upload(f'''const page = upload({json.dumps(on_quote)}); {before} const read = page.choose([{chosen}]); page.popups.length = 0;
+          const starts = page.mayStart(); const again = await page.mayStart(); page.release(); await read; return {{ starts: await starts, again, popups: page.popups }};''')
+
+    def test_a_file_turned_away_during_the_wait_stops_the_start_and_is_said(self):
+        good = 'file("good", { held: true })'
+        for name, on_quote, chosen, said in (
+            ("pages", [], 'file("97-pages", { held: true, type: "application/pdf" })', "PDF references can have up to 96 pages in total across PDFs. Code: UPLOAD_LIMIT_EXCEEDED."),
+            ("total size", names(1), "...booths(2, 4, { held: true, size: 48 * MIB })", "Choose up to 128 MiB of reference files in total. Code: UPLOAD_LIMIT_EXCEEDED."),
+            ("too many", names(*range(1, 8)), "...booths(8, 9, { held: true })", "1 file skipped because the maximum is 8. Code: UPLOAD_LIMIT_EXCEEDED."),
+            ("too large", names(1), good + ', file("large", { size: 57 * MIB })', f"1 file skipped. {TOO_LARGE} Code: UPLOAD_LIMIT_EXCEEDED."),
+            ("unreadable", names(1), good + ', file("bad", { broken: true })', f"1 file skipped. {UNREADABLE} Code: FILE_UNREADABLE."),
+            ("type", names(1), good + ', file("notes.txt", { type: "text/plain" })', "Add JPG, PNG, WebP or PDF files only. Code: UNSUPPORTED_MEDIA."),
+        ):
+            with self.subTest(name):
+                seen = self.start(on_quote, chosen)
+                self.assertEqual((seen["starts"], seen["again"], seen["popups"][-1:]), (False, False, [said]))
+
+    def test_a_file_that_is_taken_or_was_turned_away_before_the_press_stops_nothing(self):
+        for name, chosen, before in (
+            ("taken", 'file("good", { held: true })', ""),
+            ("there already", 'file("booth1", { held: true })', ""),
+            ("said before", 'file("good", { held: true })', 'await page.choose([file("large", { size: 57 * MIB })]);'),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.start(names(1), chosen, before), {"starts": True, "again": False, "popups": []})
 
 
 if __name__ == "__main__":

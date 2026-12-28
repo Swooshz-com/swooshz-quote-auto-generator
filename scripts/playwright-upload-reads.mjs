@@ -3,7 +3,7 @@
 // Each part has a server and a browser of its own: node scripts/playwright-upload-reads.mjs <part> [piece of a check's name].
 // Synthetic data and the mock AI only, no paid AI. Every check of the part runs and is reported, so a failure lists them all.
 import { AnalysisCases, basisArrived, outcome, reply, settled } from "./lib/analysis-cases.mjs";
-import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
+import { SyntheticQuoteRun, syntheticPdf } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("upload-reads");
 const cases = new AnalysisCases(run, process.argv[3] || "");
@@ -29,7 +29,7 @@ const holdReads = async (page, { broken = false } = {}) => {
   }, broken);
   return () => page.evaluate(() => window.releaseReads());
 };
-const choose = async (page, name = SECOND) => page.locator("#imageInput").setInputFiles({ name, mimeType: "image/png", buffer: await run.png(page, 640, 480) });
+const choose = async (page, file = {}) => page.locator("#imageInput").setInputFiles({ name: SECOND, mimeType: "image/png", buffer: await run.png(page, 640, 480), ...file });
 const shown = (page) => page.evaluate(() => ({
   line: elements.imageUploadStatus.textContent, files: state.images.map((image) => image.name), view: state.activeAppView, running: state.isAnalysisRunning,
   wait: elements.dashboardLoadingModal.hidden ? "" : `${elements.dashboardLoadingTitle.textContent} ${elements.dashboardLoadingMessage.textContent}`,
@@ -48,6 +48,18 @@ const readyWhileReading = async (page, options) => {
   const chosen = await shown(page);
   await run.openPanel(page, "quote_company");
   return { release, chosen };
+};
+// The questions of a first analysis answered with Enter, a file chosen before that but not read.
+const answersWhileReading = async (page, starts, file) => {
+  await cases.askQuestions(page);
+  await run.openPanel(page, "images");
+  const release = await holdReads(page);
+  await choose(page, file);
+  await run.openPanel(page, "basis");
+  await page.locator("#basisReviewSurface [data-clarification-index]").first().fill("2 metres");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(400);
+  return { release, waiting: { ...await shown(page), starts: starts.length } };
 };
 const confirmOpens = (page) => page.waitForFunction(() => !elements.analysisConfirmModal.hidden, null, { timeout: 15000 });
 
@@ -81,19 +93,32 @@ async function analysisWaits() {
     return { ok: waits(waiting) && !waiting.starts && bothFiles(sent[0]), detail: { waiting } };
   }, HELD);
 
-  await testCase("answersWaitForTheFile", async (page, starts, sent) => {
-    await cases.askQuestions(page);
-    await run.openPanel(page, "images");
-    const release = await holdReads(page);
-    await choose(page);
-    await run.openPanel(page, "basis");
-    await cases.answerQuestions(page, "2 metres");
-    await page.waitForTimeout(400);
-    const waiting = { ...await shown(page), starts: starts.length };
+  // Enter, and Enter again while the page waits: one analysis, with all the first press sends.
+  await testCase("answersWaitForTheFileAndASecondEnterChangesNothing", async (page, starts, sent) => {
+    const { release, waiting } = await answersWhileReading(page, starts);
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(200);
+    const pressedAgain = { ...await shown(page), starts: starts.length };
     await release();
     await page.waitForFunction(() => state.lineItems.length && !state.isAnalysisRunning, null, { timeout: 60000 });
-    const answers = JSON.parse(sent[1]).payload.blocking_clarification_questions.map((question) => question.answer);
-    return { ok: waits(waiting) && waiting.starts === 1 && bothFiles(sent[1]) && answers.join() === "2 metres", detail: { waiting, answers } };
+    const { user_feedback: words, blocking_clarification_questions: asked } = JSON.parse(sent[1]).payload;
+    const answers = asked.map((question) => question.answer).join();
+    return { ok: waits(waiting) && waits(pressedAgain) && pressedAgain.starts === 1 && bothFiles(sent[1]) && answers === "2 metres"
+      && words === "Use these clarification answers to generate the final Quote Basis.", detail: { waiting, pressedAgain, answers, words } };
+  }, { expectedStarts: 2 });
+
+  // Read, then refused for its pages: staff see that before they pay, and the next press goes on without the file.
+  await testCase("aFileRefusedAfterItsReadStopsTheAnswers", async (page, starts, sent) => {
+    const { release, waiting } = await answersWhileReading(page, starts, { name: "long.pdf", mimeType: "application/pdf", buffer: syntheticPdf(97) });
+    await release();
+    await page.waitForFunction(() => !appIsBusy() && !state.browserRecoveryFileOperations, null, { timeout: 15000 });
+    await page.waitForTimeout(500);
+    const after = { ...await shown(page), starts: starts.length, answer: await page.locator("#basisReviewSurface [data-clarification-index]").first().inputValue() };
+    await page.locator("#basisReviewSurface button[type=submit]").click();
+    await page.waitForFunction(() => state.lineItems.length && !state.isAnalysisRunning, null, { timeout: 60000 });
+    return { ok: waits(waiting) && after.starts === 1 && !after.wait && !after.running && after.answer === "2 metres"
+      && after.popup === "PDF references can have up to 96 pages in total across PDFs. Code: UPLOAD_LIMIT_EXCEEDED."
+      && JSON.parse(sent[1]).payload.images.length === 1, detail: { waiting, after } };
   }, { expectedStarts: 2 });
 
   await testCase("aFileThatCannotBeReadStopsTheStart", async (page) => {
