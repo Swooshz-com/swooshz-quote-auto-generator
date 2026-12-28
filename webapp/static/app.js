@@ -4368,10 +4368,10 @@ function replacedExchangeRateMessage() {
 }
 
 // A quote in another currency than its prices at a rate of 1 nobody said is right: the box started with 1 once, so staff may
-// have left it (#443). A quote whose pricing reference is gone is asked for one first.
+// have left it (#443). One whose pricing reference is gone is asked for that first, and one saved without a currency says nothing.
 function untypedRateOfOneMessage() {
   const pricesIn = quotePricesCurrency(), currency = collectQuoteCurrency();
-  if (quoteCommercialReviewRequired() || currency === pricesIn || collectQuoteExchangeRate() !== 1
+  if (quoteCommercialReviewRequired() || !currency || currency === pricesIn || collectQuoteExchangeRate() !== 1
     || state.rateOfOneMeant.includes(exchangeRateKey())) return "";
   const said = `This quote is in ${currency} at an exchange rate of 1: ${pricesIn} 100 is charged as ${currency} 100.`;
   if (state.quoteViewOnly) return said;

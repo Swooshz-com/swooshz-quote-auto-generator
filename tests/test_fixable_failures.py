@@ -178,7 +178,7 @@ console.log(JSON.stringify(input.map((reason) => load(REVIEW_CONSTANTS, REVIEW_F
 console.log(JSON.stringify(input.map(([count, reason, picked]) => load([...REVIEW_CONSTANTS, "CHOOSE_PRICING_REFERENCE_MESSAGE"],
   [...REVIEW_FUNCTIONS, ...CHOICE_FUNCTIONS, "customerNextBlockReason"], { state: { quoteCommercialReview: reason ? review(reason) : null, pricingReferences: references(count),
     pricingReferenceSelectionIntent: picked ? { id: picked, source: "company" } : null }, isPlainObject: (value) => Boolean(value) && typeof value === "object",
-    hasReferenceFilesForNavigation: () => true, pendingPricingReference: () => null, currentPricingReference: () => null, customerDetailsBlockReason: () => "" },
+    hasReferenceFilesForNavigation: () => true, pendingPricingReference: () => null, currentPricingReference: () => null, customerDetailsBlockReason: () => "", unusedCurrencyReason: () => "" },
   "customerNextBlockReason")())));
 """, [case[:3] for case in cases])
         self.assertEqual(said, [words for *_, words in cases])

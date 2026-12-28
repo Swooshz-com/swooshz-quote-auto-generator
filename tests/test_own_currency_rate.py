@@ -309,6 +309,7 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
             ("1 is right for another currency", {**OLD, "meant": ["SGD EUR"]}, [ASKED]),
             ("another rate", {**OLD, "rate": 1.35}, []),
             ("the reference's own currency", {"currency": "SGD", "rate": 1, "prices": "ref-sgd"}, []),
+            ("saved without a currency", {"currency": "", "rate": 1, "prices": "ref-sgd"}, []),
             ("its pricing reference is gone: the page asks for one first", {**OLD, "gone": True}, []),
             ("nobody knows what its prices are in", {"currency": "USD", "rate": 1, "gone": True}, []),
         ):
