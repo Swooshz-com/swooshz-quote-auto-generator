@@ -1856,21 +1856,17 @@ h3 {
 }
 
 .dashboard-selected-items strong {
-  overflow: hidden;
   color: var(--ink);
   font-size: 13px;
   font-weight: 820;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .dashboard-selected-items li span {
-  overflow: hidden;
   color: var(--muted);
   font-size: 11px;
   font-weight: 760;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .dashboard-selected-items li small {
@@ -1887,13 +1883,6 @@ h3 {
 .dashboard-selected-items li > span {
   color: var(--green-dark);
   text-transform: uppercase;
-}
-
-.dashboard-selected-items p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
 }
 
 .dashboard-selected-setup {
@@ -2779,8 +2768,7 @@ h3 {
 }
 
 .dashboard-selected-summary-grid dd,
-.dashboard-selected-details dd,
-.dashboard-selected-items p {
+.dashboard-selected-details dd {
   font-size: 14px;
 }
 

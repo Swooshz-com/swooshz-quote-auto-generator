@@ -23088,7 +23088,7 @@ function dashboardSelectedItemList(sessions = []) {
     <div class="dashboard-selected-items" aria-label="Selected quote sessions">
       <span>Selected items</span>
       <ul>
-        ${sessions.slice(0, 6).map((session) => {
+        ${sessions.map((session) => {
           const customer = dashboardSessionCustomerText(session);
           const project = dashboardSessionProjectText(session);
           const shortReference = dashboardShortSessionReference(session);
@@ -23104,7 +23104,6 @@ function dashboardSelectedItemList(sessions = []) {
           `;
         }).join("")}
       </ul>
-      ${sessions.length > 6 ? `<p>${sessions.length - 6} more selected.</p>` : ""}
     </div>
   `;
 }
@@ -23123,6 +23122,9 @@ function dashboardSelectedCloseButton(label = "Clear selection") {
 function renderDashboardBulkPanel(selectedIds = []) {
   const sessions = dashboardSelectedSessions();
   const total = sessions.length;
+  // Taking one quote off a long list leaves staff where they were in it.
+  const list = () => elements.dashboardSelectedSessionPanel.querySelector(".dashboard-selected-items ul");
+  const scrolledTo = list()?.scrollTop || 0;
   elements.dashboardSelectedSessionPanel.innerHTML = `
     <header class="dashboard-selected-header">
       <div>
@@ -23143,6 +23145,7 @@ function renderDashboardBulkPanel(selectedIds = []) {
       <button class="secondary-button" type="button" data-dashboard-panel-action="clear-selection">Clear selection</button>
     </div>
   `;
+  if (scrolledTo) list().scrollTop = scrolledTo;
 }
 
 function renderDashboardSinglePanel(activeSession = {}) {
