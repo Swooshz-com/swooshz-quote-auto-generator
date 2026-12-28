@@ -22,6 +22,8 @@ class LeavingThePageBrowserTest(unittest.TestCase):
     test_a_closed_tab_the_tab_the_browser_brings_back_and_two_tabs = part('closing')
     test_back_with_the_page_kept_and_loaded_again = part('backAndForward')
     test_someone_else_saves_too = part('someoneElseSaves')
+    test_someone_else_saves_and_nothing_here_is_new = part('nothingNew')
+    test_what_staff_are_typing_stays_or_they_are_told = part('typingOn')
     test_modify_and_logout_after_a_tab_was_closed = part('closedAndSaved')
     test_a_deleted_quote = part('deleted')
     test_days_later_and_after_a_release = part('later')

@@ -151,7 +151,8 @@ a quantity and no unit, it gives its unit only when it says the same number. A c
 the words a price was given for are never read for a size (`normalized_line_text_quantity_parts` and `row_quantity_parts`, mirrored by
 `normalizedLineTextQuantityParts` and `normalizeLineItem`). When the AI's reply gives one
 line two sizes, or a number without a unit, the draft keeps the line at the first with
-`quantity_estimate.asked`, a finding names what the AI gave, and Confirm waits, on the page and on
+`quantity_estimate.asked`, a finding names what the AI gave (or, where that is no whole size staff could type, such as
+"5,5 nos", says that no clear size was given), and Confirm waits, on the page and on
 the server, until staff type the size with its unit (`ask_staff_for_sizes`,
 `basis_confirmation.py::line_is_undecided`, `basisQuantityIsAsked`). A quote-service request has no
 one to ask and is refused as before. The outcome is built on demand

@@ -115,6 +115,42 @@ class RefusedRequestsTest(unittest.TestCase):
     def test_an_older_output_names_confirm_and_no_changed_reference(self):
         self.run_case("olderOutput", {})
 
+    def test_a_deleted_quote_is_never_called_changed(self):
+        # What the server answers of a quote that is gone: tests/test_quote_page_saves.py asks it on each storage.
+        gone = {**CONFLICT["conflict"]["body"], "quote_gone": True}
+        words = json.loads(self.run_case("deletedQuote", {"save": {"status": 409, "body": gone}, "run": {**gone, "status": "failed"}}))
+        for press, (said, others) in words.items():
+            with self.subTest(press=press):
+                self.assertRegex(said, r"^This quote is no longer in the Dashboard: it was deleted, or you can no longer open it\. .*Code: NOT_FOUND\.$")
+                self.assertEqual(others, 0)
+
+    def test_a_lost_save_before_an_analysis_costs_no_total(self):
+        self.run_case("lostSaveThenReview", {})
+
+    def test_a_page_with_nothing_new_is_not_told_that_it_loses_changes(self):
+        # The server looked at this page's own saves: the change is somebody else's.
+        conflict = {"status": 409, "body": {**CONFLICT["conflict"]["body"], "page_saves_checked": True}}
+        words = json.loads(self.run_case("nothingNew", {"conflict": conflict}))
+        self.assertEqual(words["nothing of their own"], [
+            "This quote changed in another tab or session. Reopen it to see the latest version, then try again. Code: BASIS_STALE.", "", "dashboard", [], True])
+        for own, losses, leaves in (("a change of their own", ["unsaved"], False), ("a Re message half typed", ["unsaved", "message"], True)):
+            with self.subTest(own=own):
+                again, *left = words[own]
+                self.assertIn("Reopen drops the changes on this page", again)
+                self.assertEqual(left, [again, "quote", losses, leaves])
+
+    def test_a_long_re_message_is_said_back_whole(self):
+        self.run_case("longReMessage", {})
+
+    def test_an_undone_change_does_not_stay_on_the_server(self):
+        self.run_case("undone", {})
+
+    def test_an_analysis_that_never_started_says_so(self):
+        words = json.loads(self.run_case("neverStarted", {"gone": coded(404, {"error": "Not found"})}))
+        for never in ("kept over a sign-in", "asked for by Re-Analyse"):
+            self.assertRegex(words[never], r"^The analysis did not start, or its result is no longer there\. Press Re-Analyse to start it\. .*Code: NOT_FOUND\.$")
+        self.assertRegex(words["had started"], r"^AI analysis failed\. This run or its quote is no longer there\. ")
+
 
 if __name__ == "__main__":
     unittest.main()

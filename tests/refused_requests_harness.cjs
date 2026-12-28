@@ -30,8 +30,8 @@ function openPage(answer) {
     MutationObserver: observer, ResizeObserver: observer, BroadcastChannel: class { postMessage() {} close() {} addEventListener() {} },
     fetch: async (url, options = {}) => {
       const body = options.body ? JSON.parse(options.body) : null;
+      sent.push({ url, body }); // Also one whose answer never comes: answer() throws.
       const { status, body: data } = answer(url, body) || { status: 200, body: {} };
-      sent.push({ url, body });
       const text = JSON.stringify(data);
       return { ok: status < 400, status, headers: { get: () => null }, text: async () => text, json: async () => world.JSON.parse(text) };
     },
@@ -337,6 +337,148 @@ const cases = {
       "On the Quote Basis step, answer all clarification questions, then press Generate final Quote Basis.", answer);
     // Nobody can press Confirm in a quote opened to read.
     assert.equal(reason(`take("b", "explicit_reselection");`, "", "state.quoteViewOnly = true;"), "Price every row first.");
+  },
+  // Confirm, a change and an Excel run on a quote that was deleted meanwhile (#209) all name the deletion, and Reset Draft adds
+  // no other reason.
+  async deletedQuote() {
+    const words = {};
+    const press = { "Confirm after a change": `elements.clientName.value = "Another Client"; confirmBasis()`, "a change": `elements.clientName.value = "Another Client"; saveQuoteBeforeLeaving({})`,
+      "an Excel run": `generationFailureMessages(${JSON.stringify(refusals.run)}, state.pricingDraftVersion)`,
+      "Reset Draft": `settlePricingSelection({ status: 409, data: ${JSON.stringify(refusals.save.body)} }, state.pricingDraftVersion, {}); resetPricesNotGiven({ status: 409, data: ${JSON.stringify(refusals.save.body)} })` };
+    for (const [name, act] of Object.entries(press)) {
+      const page = openPage((url, body) => (url === "/api/quote-sessions" ? refusals.save
+        : /normalize/.test(url) ? { status: 200, body: { status: "normalized", line_items: body.line_items } } : null));
+      page.run(FINISHED);
+      const told = await page.run(act);
+      await page.wait();
+      page.run("quoteSaveConflict.report()");
+      words[name] = [page.json("dialogs").at(-1), Array.isArray(told) ? told.length : 0];
+    }
+    console.log(JSON.stringify(words));
+  },
+  // The save before Re-Analyse gets no answer and never arrives, and a colleague saves the quote (#209): a page that holds
+  // nothing of staff's own does not tell them that Reopen drops their changes, and Back asks nothing.
+  async nothingNew() {
+    const words = {};
+    for (const [name, change] of [["nothing of their own", ""], ["a change of their own", `elements.clientName.value = "Another Client";`],
+      ["a Re message half typed", `elements.basisChatOverlay.hidden = false; elements.basisChatPrompt.value = "A darker tile";`]]) {
+      let lost = true;
+      const page = openPage((url) => {
+        if (url !== "/api/quote-sessions") return null;
+        if (lost) throw new TypeError("Synthetic: no answer");
+        return refusals.conflict;
+      });
+      page.run(`${FINISHED} analysisInputSignature = () => ""; replaceChangedMarkup = () => {};
+        state.images = [{ name: "a.png", type: "image/png", data_url: "data:image/png;base64,AA==" }];
+        rememberConfirmedQuoteSessionDraft("quote-00000001", quoteSessionDraftComparisonKey());
+        draftFileContents.noteServerFiles("quote-00000001", sessionFileRecordsFromDraft());
+        rememberRecoveryAcknowledgedDraft("quote-00000001", state.pricingDraftVersion, quoteSessionDraftComparisonKey()); ${change}`);
+      await page.run("handleDraftBasis()");
+      const leaves = await page.run("saveQuoteBeforeLeaving({})");
+      lost = false;
+      await page.run("handleDraftBasis()");
+      const again = page.json("dialogs").at(-1);
+      page.run("dialogs.length = 0; logout.otherTabs = new Map();");
+      const logout = page.json("logout.losses('').map(({ kind }) => kind)");
+      await page.run("returnToDashboard()");
+      words[name] = [again, page.json("dialogs").at(-1) || "", page.json("state.activeAppView"), logout, leaves];
+    }
+    // Each of these alone is something to lose, though the quote itself is as the server has it.
+    const chat = `Object.assign(state.basisChat, `;
+    for (const [name, open] of [["an entry that could not be kept", `entryNotKept = { text: "7", sessionId: "quote-00000001" };`],
+      ["a Re question that waits", `${chat}{ completionNotice: { kind: "clarification", message: "Which floor?" } });`],
+      ["a Re reply on its way", `${chat}{ authorityOwner: { status: "running" } });`], ["a Re proposal", `${chat}{ proposal: {}, authorityOwner: { status: "proposal" } });`],
+      ["a file list still owed", `draftFileContents.noteServerFiles("quote-00000001", []);`], ["nothing", ""]]) {
+      const page = openPage(() => null);
+      page.run(`${FINISHED} state.images = [{ name: "a.png", type: "image/png", data_url: "data:image/png;base64,AA==" }];
+        rememberConfirmedQuoteSessionDraft("quote-00000001", quoteSessionDraftComparisonKey());
+        draftFileContents.noteServerFiles("quote-00000001", sessionFileRecordsFromDraft());
+        rememberRecoveryAcknowledgedDraft("quote-00000001", state.pricingDraftVersion, quoteSessionDraftComparisonKey());
+        requireQuoteDraftReopen(); ${open}`);
+      await page.run("returnToDashboard()");
+      assert.deepEqual([page.json("dialogs.length"), page.json("state.activeAppView")], name === "nothing" ? [0, "dashboard"] : [1, "quote"], name);
+    }
+    console.log(JSON.stringify(words));
+  },
+  // A half-typed Re message whose box cannot open again is said whole, also after another refresh (#209).
+  async longReMessage() {
+    const text = "A darker tile, please. ".repeat(43).trim();
+    const page = openPage(() => null);
+    page.run(`halfTypedReMessage.restore({ quoteSessionId: "quote-00000001", reMessage: { text: ${JSON.stringify(text)}, sectionId: "gone", lineIndex: 0, sessionId: "quote-00000001" } });
+      halfTypedReMessage.sayIfNotPutBack(); sayEntryNotKept();
+      entryNotKept = recoveryEntryNotKept(JSON.parse(JSON.stringify(buildRecoverySnapshot()))); sayEntryNotKept();`);
+    const said = page.json("dialogs");
+    assert.equal(said.length, 2);
+    for (const words of said) assert.ok(words.startsWith(`You were typing "${text}" when this page was left, and it was not saved.`), words);
+  },
+  // The save before Re-Analyse gets no answer, the pricing reference changes and the page is refreshed: a quote staff did not
+  // change keeps its total and Excel, as nothing is saved when they leave it (#250).
+  async lostSaveThenReview() {
+    let lost = true;
+    const page = openPage((url) => {
+      if (url === "/api/quote-sessions" && lost) throw new TypeError("Synthetic: no answer");
+      return null;
+    });
+    page.run(`${FINISHED} analysisInputSignature = () => ""; replaceChangedMarkup = () => {};
+      state.images = [{ name: "a.png", type: "image/png", data_url: "data:image/png;base64,AA==" }];
+      rememberConfirmedQuoteSessionDraft("quote-00000001", quoteSessionDraftComparisonKey());
+      draftFileContents.noteServerFiles("quote-00000001", sessionFileRecordsFromDraft());
+      rememberRecoveryAcknowledgedDraft("quote-00000001", state.pricingDraftVersion, quoteSessionDraftComparisonKey());`);
+    await page.run("handleDraftBasis()");
+    lost = false;
+    page.run("saveSessionState(); var kept = JSON.parse(JSON.stringify(buildRecoverySnapshot())); forgetRecoveryAcknowledgedDraft(); take('b', 'initial_capture');");
+    await page.run("applyQuoteSessionSnapshot(kept, { suppressAutomaticOperations: true })");
+    page.run(`setQuoteCommercialReview("pricing_reference_digest_mismatch", "synthetic-reference", "company"); acknowledgePricingReviewInDraft();`);
+    const before = page.sent.length;
+    assert.equal(await page.run("saveQuoteBeforeLeaving({})"), true);
+    assert.deepEqual(page.sent.slice(before).map((one) => one.url), []);
+  },
+  // A change whose save got no answer, put back by staff while the quote's prices need a review (#209): leaving the quote sends
+  // what the page shows only when the server took the change, so the quote never loses its prices for nothing.
+  async undone() {
+    for (const [name, { arrived, reads = true, meanwhile = "", saves, leaves }] of Object.entries({
+      "the save arrived": { arrived: true, saves: ["Another Client", "Synthetic Client"], leaves: true },
+      "the save never arrived": { arrived: false, saves: ["Another Client"], leaves: true },
+      "the server cannot say": { arrived: true, reads: false, saves: ["Another Client"], leaves: false },
+      "another quote was opened meanwhile": { arrived: true, meanwhile: `state.quoteSessionId = "quote-00000002"; state.pricingDraftVersion = "${"9".repeat(64)}";`,
+        saves: ["Another Client"], leaves: false },
+    })) {
+      let version = 1, lost = true;
+      const session = () => ({ session_id: "quote-00000001", draft_version: String(version).repeat(64), pricing_ledger: { revision: 0, rows: {} } });
+      const page = openPage((url) => {
+        if (url.startsWith("/api/quote-sessions/")) {
+          page.run(meanwhile);
+          return reads ? { status: 200, body: { quote_session: session() } } : { status: 503, body: { error_code: "CAPACITY_UNAVAILABLE" } };
+        }
+        if (url !== "/api/quote-sessions") return null;
+        version += !lost || arrived ? 1 : 0;
+        if (lost) throw new TypeError("Synthetic: no answer");
+        return { status: 200, body: { status: "saved", quote_session: session() } };
+      });
+      page.run(`${FINISHED} elements.clientName.value = "Another Client";`);
+      assert.equal(await page.run("saveQuoteBeforeLeaving({})"), false, name);
+      lost = false;
+      page.run(`setQuoteCommercialReview("pricing_reference_digest_mismatch", "synthetic-reference", "company"); elements.clientName.value = "Synthetic Client";`);
+      assert.equal(await page.run("saveQuoteBeforeLeaving({})"), leaves, name);
+      assert.deepEqual(page.sent.filter((one) => one.url === "/api/quote-sessions").map(({ body }) => body.draft_state.quoteDetails.client.name), saves, name);
+    }
+  },
+  // An analysis the server does not know and this page never heard had started, as the sign-in ended first or the start never
+  // got there (#209): never "failed", and never its quote that is gone. One that had started is still told as before.
+  async neverStarted() {
+    const words = {};
+    for (const [name, job, press] of [
+      ["kept over a sign-in", `jobKeptForSignIn(startedJob("draft"))`, "resumeSavedJob()"],
+      ["asked for by Re-Analyse", `startedJob("draft", { phase: "running" })`, "handleDraftBasis()"],
+      ["had started", `startedJob("draft", { phase: "running", generationRunId: "run-20261226-000000-00000001" })`, "resumeSavedJob()"],
+    ]) {
+      const page = openPage((url) => (url.startsWith("/api/jobs/") ? refusals.gone : null));
+      page.run(`analysisInputSignature = () => "synthetic"; state.activeJob = { ...${job}, inputSignature: "synthetic" };`);
+      await page.run(press);
+      assert.deepEqual([page.json("[state.isAnalysisRunning, state.activeJob]"), page.sent.some((one) => one.url === "/api/jobs")], [[false, null], false], name);
+      words[name] = page.json("said").at(-1);
+    }
+    console.log(JSON.stringify(words));
   },
 };
 cases[process.argv[2]]().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -1945,6 +1945,8 @@ const FAILURE_CODE_MESSAGES = new Map([
   ["BASIS_STALE", "This quote changed in another tab or session. Reopen it to see the latest version, then try again."],
   ["PROFILE_UNAVAILABLE", "The company profile was deleted or is not available. Choose another company profile, or save a new one, then try again."],
 ]);
+// The server knows no such Re message, and this page never heard that it had arrived.
+const RE_NOT_SENT_MESSAGE = "Your Re message was not sent, or its reply is no longer there. Send it again.";
 // An analysis, Re message, Excel or PDF run the server no longer knows, or one of a quote deleted since.
 const JOB_GONE_MESSAGE = "This run or its quote is no longer there. Open the quote again from the Dashboard, then start it again.";
 
@@ -2053,7 +2055,9 @@ const STEP_BLOCKED_TITLE = "This step is blocked.";
 const ADD_FILES_FOR_STEP_REASON = "Add reference files before opening this step.";
 const ADD_FILES_FOR_ANALYSIS_REASON = "Add at least one reference file before starting analysis.";
 const NO_COMPANY_PROFILE_REASON = "Choose a company profile under Current Profile before starting analysis.";
-const ANALYSIS_NOT_STARTED_MESSAGE = "The analysis did not start: the connection or your sign-in ended first. Press Re-Analyse to start it.";
+// The server knows no such analysis, and this page never heard that it had started: the sign-in ended first or the start
+// never got there, or, rarely, the server started again since and forgot it.
+const ANALYSIS_NOT_STARTED_MESSAGE = "The analysis did not start, or its result is no longer there. Press Re-Analyse to start it.";
 const COMMERCIAL_DETAILS_REASON = "Check the quote's commercial details first.";
 const COPY_REFERENCES_UNREAD_MESSAGE = "The new quote was not made: the pricing references could not be read. Nothing was changed. Try again.";
 const VIEW_ONLY_FILE_REASON = "Only an existing file can be opened in a view-only quote.";
@@ -6686,7 +6690,7 @@ function recoveryDraftValueFingerprint(value) {
 
 function setRecoveryAcknowledgedDraft(sessionId, version, fingerprint, draft = "") {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
-  if (!safeSessionId || !validQuoteDraftVersion(version) || typeof fingerprint !== "string" || !fingerprint) {
+  if (!safeSessionId || !(validQuoteDraftVersion(version) || version === false) || typeof fingerprint !== "string" || !fingerprint) {
     forgetRecoveryAcknowledgedDraft();
     return;
   }
@@ -6824,7 +6828,8 @@ class OwnQuoteSaves {
   }
 
   // Called as a request that can save the quote is sent, from the version the page holds. Returns what answered() needs, with
-  // the request's headers. change: false for an Excel or PDF run, which saves the quote as it already is on the server.
+  // the request's headers. change: false for one that saves the quote as it already is on the server: an Excel or PDF run,
+  // and the save before an analysis when staff changed nothing.
   send(covers = "", { change = true } = {}) {
     const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
     const before = { sent: this.unanswered(), kept: this.kept };
@@ -6857,6 +6862,24 @@ class OwnQuoteSaves {
 
   accepted() {
     this.sent = null;
+  }
+
+  // Staff put back a change whose save got no answer, while the quote's prices need a review: sending the page now takes the
+  // prices off the quote, so it is sent only when that save did arrive, which took them off already. Nothing arrived when
+  // the quote is still at the version it was sent from. unread: the server did not say.
+  async settleWhenNoneArrived() {
+    const { sent } = this;
+    const answer = await getJson(`/api/quote-sessions/${encodeURIComponent(sent.sessionId)}`,
+      { persistSession: false, sessionId: sent.sessionId, expectedStatus: 404, headers: OwnQuoteSaves.headers(sent) });
+    if (this.unanswered() !== sent) return { current: false };
+    // A quote that is gone, or changed: the save that follows is told so.
+    if (!answer.ok) return answer.status === 404 ? {} : { unread: answer };
+    if (answer.data?.quote_session?.draft_version === sent.version) {
+      // Still named with the next save, should it arrive after all.
+      this.sent = { ...sent, change: false };
+      saveSessionState();
+    }
+    return {};
   }
 
   // The browser copy was written, or could not be: then it is older than the page.
@@ -6930,16 +6953,15 @@ function otherTabCopyWasSaved({ record }) {
   return record.pricingDraftVersion !== "create";
 }
 
-// Copies of tabs closed for more than a day whose work reached the server, or whose quote is gone, are not kept any longer. A
-// new quote never saved is "gone" as well, and staff may not have dealt with a held copy ("Quote not saved") yet: nothing else
-// has that work, so those stay for ONLY_COPY_MAX_IDLE_MS. The server is not asked about one still on Upload: it has no such quote.
+// Copies of tabs closed for more than a day whose work reached the server are not kept any longer. When the quote is gone, or
+// was never saved, nothing else has that work, whether staff were told so or not: it stays for ONLY_COPY_MAX_IDLE_MS. The
+// server is not asked about one still on Upload: it has no such quote.
 async function dropSettledIdleCopies() {
   browserTabRecovery.otherTabCopies((record, tabId) => newQuoteCopyHasWork(record) && browserTabRecovery.isIdle(tabId, ONLY_COPY_MAX_IDLE_MS))
     .forEach(({ tabId }) => removeOtherTabCopy(tabId));
   for (const copy of browserTabRecovery.otherTabCopies((record, tabId) => browserTabRecovery.isIdle(tabId) && savedQuoteCopyIsUnsaved(record, tabId))) {
     const said = await askAboutOtherTabCopy(copy);
-    const isOver = (otherTabCopyWasSaved(copy) && !recoveryRecordIsHeld(copy.record)) || browserTabRecovery.isIdle(copy.tabId, ONLY_COPY_MAX_IDLE_MS);
-    if (said === "saved" || (said === "gone" && isOver)) removeOtherTabCopy(copy.tabId);
+    if (said === "saved" || (said === "gone" && browserTabRecovery.isIdle(copy.tabId, ONLY_COPY_MAX_IDLE_MS))) removeOtherTabCopy(copy.tabId);
   }
 }
 
@@ -7000,6 +7022,8 @@ function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) {
   const acknowledged = recoveryAcknowledgement();
   const copy = { ...snapshot, page: ownQuoteSaves.page, cleanAt: acknowledged ? { ...acknowledged, open: recoveryWorkIsOpen(snapshot.basisChat) } : null };
   if (entryNotKept && entryNotKept.sessionId === safeQuoteSessionId(state.quoteSessionId || "")) copy.entryNotKept = entryNotKept;
+  const reMessage = halfTypedReMessage.now();
+  if (reMessage) copy.reMessage = reMessage;
   // A page being left, hidden or signed in again may next be read by a newer release (recoveryCopyFingerprint).
   if (state.quoteSessionDraftSaveStarted && (state.isPageUnloading || state.authenticationRecoveryRequested || document.visibilityState === "hidden")) {
     copy.draftFingerprint = recoveryCopyFingerprint(copy);
@@ -7651,7 +7675,10 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   state.originalAnalysisSnapshot = restoredState.originalAnalysisSnapshot || null;
   state.standardServiceRows = normalizeStandardServiceDecisions(restoredState.standardServiceRows);
   ownQuoteSaves.restore(isOwnedBrowserSnapshot ? savedState : null);
-  if (isOwnedBrowserSnapshot) entryNotKept = recoveryEntryNotKept(savedState);
+  if (isOwnedBrowserSnapshot) {
+    entryNotKept = recoveryEntryNotKept(savedState);
+    halfTypedReMessage.restore(savedState);
+  }
   const recoveredVersion = isOwnedBrowserSnapshot ? savedState.pricingDraftVersion : options.serverDraftVersion;
   state.pricingDraftVersion = targetSessionId ? false : "";
   state.quoteSaveConflictAnnounced = false;
@@ -7785,8 +7812,8 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   if (!loadedFromServer && savedMarker && savedMarker.version === restoredVersion && typeof savedMarker.draft === "string"
     && (savedMarker.open !== true || recoveryWorkIsOpen())) {
     try {
-      // Not while a save sent from there has no answer: it may have taken something else to the server.
-      copyMatchesMarker = !ownQuoteSaves.unanswered() && recoveryCopyFingerprint(savedState) === savedMarker.draft;
+      // Not while a change sent from there has no answer: the server may hold something else.
+      copyMatchesMarker = !ownQuoteSaves.changeIsUnheard() && recoveryCopyFingerprint(savedState) === savedMarker.draft;
     } catch {
       copyMatchesMarker = false;
     }
@@ -7880,7 +7907,7 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
   const version = state.pricingDraftVersion;
   const own = ownQuoteSaves.unanswered();
   if (!validQuoteDraftVersion(version) && !(version === "create" && own)) return;
-  const clean = !own && recoveryCleanDraftVersion() === version;
+  const clean = !ownQuoteSaves.changeIsUnheard() && recoveryCleanDraftVersion() === version;
   const recoveryEpoch = browserRecoveryEpoch;
   const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`,
     { persistSession: false, sessionId, expectedStatus: 404, headers: OwnQuoteSaves.headers(own) });
@@ -15300,11 +15327,12 @@ async function applyOutputReferencePricing(button) {
     if (!restored && acknowledgement?.outcome !== "selected") {
       if (acknowledgement || selectionDraftKey) saveSessionState();
       const reason = FAILURE_CODE_MESSAGES.get(errorCodeFrom(data, ""));
-      const message = data.status === "conflict" ? PRICING_SELECTION_STALE_MESSAGE
+      const message = heldBecause(data) ? QUOTE_GONE_MESSAGE
+        : data.status === "conflict" ? PRICING_SELECTION_STALE_MESSAGE
         : state.pricingDraftVersion === false ? "Reference price could not be confirmed. Reopen the saved quote before trying again."
         : reason ? `Reference price could not be confirmed. ${reason}`
         : "Reference price could not be confirmed. Review this row before exporting.";
-      renderOutputValidationMessages([withErrorCode(message, data.status === "conflict" ? "BASIS_STALE"
+      renderOutputValidationMessages([withErrorCode(message, data.status === "conflict" ? heldBecause(data) || "BASIS_STALE"
         : errorCodeFrom(data, "PRICING_REFERENCE_UNAVAILABLE"))]);
       return "blocked";
     }
@@ -16155,21 +16183,33 @@ function basisSizeWasAsked(line = {}) {
 // An answer holds one number, in digits, at its front: no other number in digits or words, and no fraction in words, unless it
 // is part of the unit, since the quote prints the whole answer and charges its first number.
 // Part of the unit is a square or cubic length ("ft2"), a first word that is a code or the size of what the next words count
-// ("A1 sheets", "20ft containers", "4x4 trucks"), a pack's count at the end ("sets of 4") and a number word joined to another
-// word ("half-days"). A sign to reckon with and an x of its own stand between two numbers.
+// ("A1 sheets", "20ft containers", "4x4 trucks"), a pack's count at the end ("sets of 4", "sets of four"), a number word joined
+// to another word ("half-days") or that could be ("one way trips", "half days"), and a closing "(one side)". A sign to reckon
+// with, an x of its own and "and", "or", "to" or "by" before a number word stand between two numbers.
 function askedUnitIsOneSize(unit, apart) {
-  const words = unit.replace(/(?<=\S)\s+of\s+\d+$/i, "").split(/\s+/);
+  if (unit.length > 40) return false;
   // The words that are numbers here: those Re reads (REVISE_NUMBER_WORDS in webapp/server.py; tests/test_quote_truth.py holds
-  // the two lists together), the fractions and the "k" of "5k".
-  const inWords = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
-    + "eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand half quarter k").replaceAll(" ", "|");
-  const number = new RegExp(`\\p{N}|(?<![\\p{L}-])(?:${inWords})(?:-(?:${inWords}))*(?![\\p{L}-])`, "iu");
+  // the two lists together), and the other multipliers and fractions, with the "k" of "5k".
+  const counts = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    + "eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety").replaceAll(" ", "|");
+  const parts = ("hundreds? thousands? millions? billions? mil k twice thrice half halves quarters? thirds? fourths? fifths? sixths? sevenths? "
+    + "eighths? ninths? tenths?").replaceAll(" ", "|");
+  const inWords = `${counts}|${parts}`;
+  const number = new RegExp(`\\p{N}|(?<![\\p{L}-])(?:${inWords})(?:-(?:and-)?(?:an?-)?(?:${inWords}))*(?![\\p{L}-])`, "iu");
+  // "3 and" goes on with the number, and so does "3 days and a half-day".
+  if (new RegExp(`^and(?!\\p{L})|^(?:plus|or|to|by)(?![\\p{L}-])|\\s(?:and|plus|or|to|by|&)[\\s-]+(?:an?[\\s-]+)?(?:${inWords})(?!\\p{L})`, "iu").test(unit)) return false;
+  // "one way trips" is read as "one-way trips", and "half days" as "half-days": only before a word that makes one thing with the
+  // number. Before any other word the number word is a second number: "half mtr length", "three men on site". Words that are
+  // also counted themselves are left out: "three man days", "five part time crew".
+  const joined = unit.replace(new RegExp(`^(half(?=\\s+(?:days?(?!\\S)|(?:size|height)\\s+\\p{L}))|(?:${counts})(?:-(?:${counts}))*(?=\\s+(?:way|phase|tier|seater|sided|storey)\\s+\\p{L}))\\s+`, "iu"), "$1-");
+  const words = (apart ? joined : unit).replace(new RegExp(`(?<=\\S)\\s+of\\s+(?:\\d+|(?:${counts})(?:-(?:${counts}))*)$`, "i"), "")
+    .replace(/(?<=\S)\s+\(one (?:side|end|way)\)$/i, "").split(/\s+/);
   const between = /[+*\u00d7=@%]|^x$/i;
   const area = /^(?:[cdkm]?m|ft)[23\u00b2\u00b3]$/i;
   const code = /^[a-wyz]\d+$/i;
   const size = /^(?![\d.]+$)\d+(?:\.\d+)?[a-wyz]*(?:[x\u00d7]\d+(?:\.\d+)?[a-wyz]*)*$/i;
   const first = (text) => area.test(text) || (apart && words.length > 1 && (code.test(text) || size.test(text)));
-  return unit.length <= 40 && /^[\p{L}\d]/u.test(unit)
+  return /^[\p{L}\d]/u.test(unit)
     && words.every((text, index) => (index === 0 && first(text)) || !(number.test(text) || between.test(text)));
 }
 
@@ -16358,10 +16398,14 @@ function commitBasisQuantityEditor(input, { report = true } = {}) {
   if (applied) return;
   delete input.dataset.basisQuantityDone;
   if (report && typeof input.reportValidity === "function") {
-    input.setCustomValidity(input.dataset.basisQuantityFree ? basisFreeQuantityRefusal(target.line) : "Enter a quantity above 0.");
+    input.setCustomValidity(basisQuantityRefusal(input));
     input.reportValidity();
     input.setCustomValidity("");
   }
+}
+
+function basisQuantityRefusal(input) {
+  return input.dataset.basisQuantityFree ? basisFreeQuantityRefusal(basisQuantityEditTarget(input)?.line) : "Enter a quantity above 0.";
 }
 
 function handleQuoteBasisQuantity(event) {
@@ -16369,9 +16413,12 @@ function handleQuoteBasisQuantity(event) {
   if (!input) return;
   refusedQuoteSave.say();
   if (event.type === "focusout") {
-    // Leaving the box saves a changed value; an invalid value is put back rather than kept half-typed.
+    // Leaving the box saves a changed value; an invalid value is put back rather than kept half-typed, and staff are told.
     commitBasisQuantityEditor(input, { report: false });
-    if (!input.dataset.basisQuantityDone && input.isConnected) closeBasisQuantityEditor(input);
+    if (input.dataset.basisQuantityDone || !input.isConnected) return;
+    const typed = String(input.value ?? "").trim().slice(0, 80);
+    renderMessages([`${typed ? `"${typed}" was not entered. ` : ""}${basisQuantityRefusal(input)}`], "warn", { source: "basis_quantity" });
+    closeBasisQuantityEditor(input);
     return;
   }
   if (event.key === "Escape") {
@@ -18232,8 +18279,40 @@ function restoreBasisChatOverlay() {
     quantityLabel: saved.quantityLabel,
     preserveState: true,
   });
+  halfTypedReMessage.putBack();
   return true;
 }
+
+// The Re message staff were typing when the page was left: kept in the tab's browser copy and put back in its box, on the
+// line it was for. When the box does not open again, staff are told what was in it (sayEntryNotKept).
+const halfTypedReMessage = {
+  kept: null,
+
+  now() {
+    if (!reMessageIsTyped()) return this.kept;
+    const { sectionId, lineIndex } = state.basisChat;
+    return { text: String(elements.basisChatPrompt.value).slice(0, 1000), sectionId, lineIndex, sessionId: safeQuoteSessionId(state.quoteSessionId || "") };
+  },
+
+  restore({ reMessage, quoteSessionId }) {
+    this.kept = isPlainObject(reMessage) && typeof reMessage.text === "string" && reMessage.text.trim() && reMessage.sessionId
+      && reMessage.sessionId === safeQuoteSessionId(quoteSessionId || "") ? reMessage : null;
+  },
+
+  putBack() {
+    const { kept } = this;
+    if (!kept || kept.sectionId !== state.basisChat.sectionId || kept.lineIndex !== state.basisChat.lineIndex) return;
+    this.kept = null;
+    elements.basisChatPrompt.value = kept.text;
+  },
+
+  // Called once the page has opened again.
+  sayIfNotPutBack() {
+    if (!this.kept) return;
+    entryNotKept ||= { text: this.kept.text.trim(), sessionId: this.kept.sessionId };
+    this.kept = null;
+  },
+};
 
 function closeBasisChatOverlay() {
   basisChatOverlayGeneration += 1;
@@ -18386,7 +18465,7 @@ async function buildAiBasisChatResponse(text, options = {}) {
       if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
       if (isInterruptedJobPoll(lookup)) return keepOperation(lookup);
       if (!lookup.ok) {
-        const [message, kept] = failedNotice(basisChatFriendlyError(lookup.data));
+        const [message, kept] = failedNotice(lookup.unknown ? failureMessage(RE_NOT_SENT_MESSAGE, lookup.data, "NOT_FOUND") : basisChatFriendlyError(lookup.data));
         finishBasisChatNotice(operation, "error", message, typingMessage, token, kept);
         return { errorDisplayed: true };
       }
@@ -18930,7 +19009,12 @@ function rememberSavedDraftAsAcknowledged(sessionId, version, draftKey, fingerpr
 function requireQuoteDraftReopen(unanswered = "") {
   if (!unanswered && ownQuoteSaves.changeMayBeOwn) unanswered = "CONNECTION_LOST";
   ownQuoteSaves.changeMayBeOwn = false;
-  if (state.pricingDraftVersion !== false) Object.assign(state, { quoteSaveConflictAnnounced: false, quoteSaveUnanswered: unanswered });
+  if (state.pricingDraftVersion !== false) {
+    Object.assign(state, { quoteSaveConflictAnnounced: false, quoteSaveUnanswered: unanswered });
+    // What the server took from this page last stays known under the hold (QuoteSaveConflict.holdsNoChange).
+    if (recoveryAcknowledgement() && !ownQuoteSaves.changeIsUnheard()) recoveryAcknowledgedDraft = { ...recoveryAcknowledgedDraft, version: false };
+    else forgetRecoveryAcknowledgedDraft();
+  }
   state.pricingDraftVersion = false;
   saveSessionState();
 }
@@ -18942,6 +19026,7 @@ function quoteHeldCode() {
 }
 
 function quoteHeldMessage() {
+  if (quoteHeldCode() === "BASIS_STALE" && quoteSaveConflict.holdsNoChange()) return FAILURE_CODE_MESSAGES.get("BASIS_STALE");
   return { BASIS_STALE: QUOTE_SAVE_CONFLICT_MESSAGE, NOT_FOUND: QUOTE_GONE_MESSAGE, RESULT_NOT_READY: QUOTE_SAVE_UNVERIFIED_MESSAGE }[quoteHeldCode()] || QUOTE_SAVE_UNANSWERED_MESSAGE;
 }
 
@@ -19006,7 +19091,7 @@ function settlePricingSelection(result, expectedVersion, sending) {
     || Boolean(serverQuoteCommercialReviewFromResponse(data)) || data?.reason_code === "exchange_rate_invalid");
   ownQuoteSaves.answered(sending, result);
   if (result.ok || (!refused && (status === 409 || data?.status === "conflict"))) {
-    Object.assign(state, { pricingDraftVersion: false, quoteSaveConflictAnnounced: false, quoteSaveUnanswered: result.ok ? "INTERNAL_ERROR" : "" });
+    Object.assign(state, { pricingDraftVersion: false, quoteSaveConflictAnnounced: false, quoteSaveUnanswered: result.ok ? "INTERNAL_ERROR" : heldBecause(data) });
     return false;
   }
   state.pricingDraftVersion = expectedVersion;
@@ -19520,9 +19605,9 @@ function noteCopiedRowsPutBack() {
   return true;
 }
 
-// Why the rows Reset Draft put back have no price. A quote changed elsewhere is said in the "Quote not saved" dialog.
+// Why the rows Reset Draft put back have no price. A quote changed or deleted elsewhere is said in the "Quote not saved" dialog.
 function resetPricesNotGiven(answer) {
-  if (!answer || (answer.data?.status === "conflict" && !state.quoteSaveUnanswered)) return [];
+  if (!answer || (answer.data?.status === "conflict" && (!state.quoteSaveUnanswered || state.quoteSaveUnanswered === "NOT_FOUND"))) return [];
   const notGiven = "The prices of the rows Reset Draft put back were not given.";
   if (state.quoteSaveUnanswered) return [withErrorCode(`${notGiven} The server did not answer. Reopen the quote, then press Reset Draft again.`, state.quoteSaveUnanswered)];
   if (answer.data?.fetch_failed || answer.status >= 500) return [failureMessage(`${notGiven} The server did not answer. Press Reset Draft again.`, answer.data)];
@@ -20408,7 +20493,7 @@ function confirmServerLoadedQuoteSessionDraft(sessionId) {
 function quoteSessionDraftIsConfirmed(sessionId, draftKey, draftFiles) {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   if (safeSessionId && safeSessionId === safeQuoteSessionId(state.quoteSessionId || "")
-    && onlyPricingReviewChangedDraft(draftKey) && !draftFileContents.listIsOwed()) return true;
+    && onlyPricingReviewChangedDraft(draftKey) && !draftFileContents.listIsOwed() && !ownQuoteSaves.changeIsUnheard()) return true;
   return Boolean(
     safeSessionId
     && quoteSessionConfirmedDraftSessionId === safeSessionId
@@ -20510,7 +20595,7 @@ function refuseQuoteSessionSave(result, url, saveFailure = null, sent = {}) {
   // explicit save still compares that version before it can write.
   if (failure.draft_stale || (result.ok && !failure.fetch_failed)) {
     if (result.ok) failure.draft_reopen = true;
-    requireQuoteDraftReopen(result.ok ? "RESULT_NOT_READY" : "");
+    requireQuoteDraftReopen(result.ok ? "RESULT_NOT_READY" : failure.held_because);
   }
   if (result.ok) {
     failure.error_reference ||= newClientErrorReference();
@@ -20572,7 +20657,9 @@ async function saveCurrentQuoteSession(options = {}) {
     } else {
       quoteSavePace.sent();
       // Without its file list, a save does not hold everything while a file change is owed.
-      const sending = ownQuoteSaves.send(payload.draft_files || !draftFileContents.listIsOwed() ? payloadFingerprint : "");
+      const holdsAll = Boolean(payload.draft_files) || !draftFileContents.listIsOwed();
+      const holdsNothingNew = holdsAll && !payload.draft_files && Boolean(payloadFingerprint) && recoveryAcknowledgement()?.draft === payloadFingerprint;
+      const sending = ownQuoteSaves.send(holdsAll ? payloadFingerprint : "", { change: !holdsNothingNew });
       result = await postJson("/api/quote-sessions", payload, { persistSession: false, sessionId: requestedContextSessionId, headers: sending.headers });
       ownQuoteSaves.answered(sending, result);
     }
@@ -20710,6 +20797,11 @@ async function saveQuoteSessionDraftState(options = {}) {
     if (listIncomplete || (priorSave && !options.draftState && !Array.isArray(options.draftFiles))) {
       draftFiles = copyFileRecords(sessionFileRecordsFromDraft());
     }
+    if (ownQuoteSaves.changeIsUnheard() && onlyPricingReviewChangedDraft(draftKey)) {
+      const asked = await ownQuoteSaves.settleWhenNoneArrived();
+      if (asked.current === false) return null;
+      if (asked.unread) return refuseQuoteSessionSave(asked.unread, "/api/quote-sessions", options.saveFailure);
+    }
     if (!options.sendUnchanged && !(options.withOwedList && draftFileContents.listIsOwed()) && quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
       return { session_id: currentSessionId };
     }
@@ -20769,7 +20861,14 @@ function quoteSessionSaveFailureFrom(result = {}) {
     // The last one names staff's file, so it is never logged (logClientEvent).
     limit_message: result.status === 413 && typeof data.limit_message === "string" ? data.limit_message.trim() : "",
     quote_too_long: data.reason_code === "quote_too_long",
+    held_because: heldBecause(data),
   };
+}
+
+// Why a refused request holds the quote (requireQuoteDraftReopen): the server says when it has no such quote any more, also
+// when it was deleted while its Excel was made (reason_code). An older server never does, and Reopen then finds out.
+function heldBecause(data) {
+  return data?.quote_gone === true || data?.reason_code === "quote_gone" ? "NOT_FOUND" : "";
 }
 
 // The code of a save that did not go through: what this page found out about it, else what the server said.
@@ -21038,7 +21137,7 @@ let entryNotKept = null;
 
 function recoveryEntryNotKept(copy) {
   const { text, sessionId } = isPlainObject(copy.entryNotKept) ? copy.entryNotKept : {};
-  return typeof text === "string" && text && sessionId && sessionId === safeQuoteSessionId(copy.quoteSessionId || "") ? { text: text.slice(0, 80), sessionId } : null;
+  return typeof text === "string" && text && sessionId && sessionId === safeQuoteSessionId(copy.quoteSessionId || "") ? { text, sessionId } : null;
 }
 
 // What staff are typing as the page is left counts as entered, as when they click elsewhere.
@@ -21455,6 +21554,8 @@ function showDashboard(options = {}) {
 
 // The last save before the quote is left. True once the server holds it, its files included.
 async function saveQuoteBeforeLeaving(saveFailure) {
+  // Nothing on this page is new: a save still without an answer took nothing of staff's, so nobody else's change matters.
+  if (!ownQuoteSaves.changeIsUnheard() && recoveryCleanDraftVersion({ besideOpenWork: true }) && !draftFileContents.listIsOwed()) return true;
   // The change may be saved already without the file list it was held back from: it is sent again even so, which gives
   // a slow server the time to answer with its files before staff leave.
   const save = () => saveQuoteSessionDraftState({
@@ -21510,6 +21611,10 @@ async function returnToDashboard({ agreed = false } = {}) {
   }
   // While this page holds work it cannot save, Back to Dashboard and the brand ask every time and stay on the quote
   // until staff choose Save as a new quote or Reopen, or agree to leave a quote that is gone (#209).
+  if (quoteSaveConflict.holdsNoChange()) {
+    quoteSaveConflict.leave();
+    return;
+  }
   if (quoteSaveConflict.askToLeave() || quoteSaveConflict.report()) return;
   if (state.pricingDraftVersion === false || state.quoteViewOnly) {
     clearQuoteSessionDraftSaveTimer();
@@ -22244,6 +22349,16 @@ async function openClosedTabCopy(isWanted, { onlyIfSure = false } = {}) {
   return loadsAgain;
 }
 
+// Whether another tab of this browser holds changes to the quote that the server lacks: a copy of the quote is made without them.
+async function otherTabHoldsChangesOf(sessionId) {
+  try {
+    const copies = browserTabRecovery.otherTabCopies((record, tabId) => safeQuoteSessionId(record.quoteSessionId || "") === sessionId && savedQuoteCopyIsUnsaved(record, tabId));
+    return (await Promise.all(copies.map(askAboutOtherTabCopy))).some((said) => said === "unsaved");
+  } catch {
+    return false; // A browser that refuses its storage kept no copy.
+  }
+}
+
 async function modifyDashboardQuote(sessionId, options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   const safeSessionId = safeQuoteSessionId(sessionId || "");
@@ -22511,6 +22626,8 @@ function copiedQuoteBasis(draftState) {
     : { quoteBasis: canonicalQuoteBasis(quoteBasisFromSections(quoteBasisSections)), quoteBasisSections };
 }
 
+// Another tab of this browser holds changes to the source that never reached the server.
+const DUPLICATE_LEAVES_OUT_MESSAGE = "Some changes to the quote you copied are not saved, so the copy does not have them. They are in another tab. If that tab is closed, press Modify quote on that quote in the Dashboard.";
 const DUPLICATE_HAS_NO_FILES_MESSAGE = "Quote copied. The copy has the same Output but no Excel or PDF yet: open it and press Download Excel or View PDF to make them.";
 // A copy that could not be priced for itself (or whose commercial details need a check) has Download Excel and View PDF
 // off until Output's asks are done: the notice says so instead of sending staff to a button they cannot press.
@@ -22721,6 +22838,8 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
       dashboardRestoreError(COPY_REFERENCES_UNREAD_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE");
       return false;
     }
+    const leavesOut = await otherTabHoldsChangesOf(sourceSessionId);
+    if (!operationIsCurrent()) return false;
     const copied = await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, operation.targetSessionId, operationIsCurrent);
     if (!copied) return false;
     if (copied.error !== undefined) {
@@ -22748,6 +22867,7 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
       ? [DUPLICATE_HAS_NO_FILES_MESSAGE, DUPLICATE_NOT_READY_MESSAGE]
       : [DUPLICATE_NEEDS_PROFILE_MESSAGE, DUPLICATE_NOT_READY_NEEDS_PROFILE_MESSAGE];
     const notices = copyHasOutput ? [copyReadyForFiles ? readyMessage : notReadyMessage] : [];
+    if (leavesOut) notices.unshift(DUPLICATE_LEAVES_OUT_MESSAGE);
     if (copied.typedTaxStays) notices.push(COMMERCIAL_DETAILS_REASON);
     notices.push(...[replacedExchangeRateMessage()].filter(Boolean));
     if (notices.length) renderMessages(notices, "warn", { source: "duplicate", anyView: true });
@@ -23969,7 +24089,7 @@ async function handleDraftBasis(options = {}) {
     includeDraftContext: hasFeedback,
   }), operation.id);
   if (started.unanswered) {
-    state.activeJob = { ...operation, phase: "running", startUnanswered: true };
+    state.activeJob = { ...operation, phase: "running" };
     handleInterruptedJobPoll("draft", started);
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_start_unanswered" });
     return;
@@ -24057,10 +24177,10 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
   transitionGenerationContext(state.quoteSessionId, finishedRunId);
 
   if (!polled.ok || ["blocked", "failed"].includes(polled.data.status)) {
-    if (polled.unknown && job.startUnanswered) {
-      // A start nobody answered, of a run the server does not know, did not reach it.
-      showQuoteBeforeAnalysis();
-      showAiFailureBanner(failureMessage(ANALYSIS_NOT_STARTED_MESSAGE, polled.data, "NOT_FOUND"));
+    if (polled.unknown && !job.generationRunId) {
+      showQuoteBeforeAnalysis("ready_to_analyze");
+      clearAiFailureBanner();
+      sayAnalysisNotDone(failureMessage(ANALYSIS_NOT_STARTED_MESSAGE, polled.data, "NOT_FOUND"));
     } else showDraftRefused(polled.data);
     finish("draft_poll_failed");
     return;
@@ -25039,14 +25159,10 @@ function generationFailureMessages(data, submittedVersion, blocked = false) {
     return quoteSaveConflict.reportRun({ message, title: "Excel stopped" }) ? [] : [message];
   }
   if (data?.basis_undecided === true) return [withErrorCode(UNRESOLVED_BASIS_LINES_MESSAGE, "NEEDS_INPUT")];
-  if (data?.reason_code === "quote_gone") {
-    if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen("NOT_FOUND");
-    return quoteSaveConflict.report() ? [] : [withErrorCode(QUOTE_GONE_MESSAGE, "NOT_FOUND")];
-  }
-  if (data?.reason_code === "quote_draft_stale") {
-    if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen();
+  if (heldBecause(data) || data?.reason_code === "quote_draft_stale") {
+    if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen(heldBecause(data));
     // Said in the "Quote not saved" dialog when this page holds the work (#209).
-    return quoteSaveConflict.report() ? [] : [withErrorCode(QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE")];
+    return quoteSaveConflict.report() ? [] : [heldBecause(data) ? withErrorCode(QUOTE_GONE_MESSAGE, "NOT_FOUND") : withErrorCode(QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE")];
   }
   if (errorCodeFrom(data) === "IDEMPOTENCY_CONFLICT") {
     return [failureMessage("This was already sent once. Open the quote again from the Dashboard to see its result. If there is none, start it again.", data)];
@@ -25195,7 +25311,7 @@ async function resumeSavedJob() {
     if (!restarted.ok) {
       if (restarted.data?.page_unloading || restarted.aborted) return;
       if (isInterruptedJobPoll(restarted)) {
-        state.activeJob = { ...activeJob, phase: "running", startUnanswered: true };
+        state.activeJob = { ...activeJob, phase: "running" };
         handleInterruptedJobPoll("draft", restarted);
         restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_start_unanswered" });
         return;
@@ -26257,8 +26373,29 @@ function showQuoteNotSavedModal(message, title = "Quote not saved", notice) {
   elements.excelGeneratingActionButton.hidden = true;
   elements.excelGeneratingModal.classList.add("is-ready");
   // Work this page cannot save to its quote gets the two ways out (#209).
-  queueActionButtonFocus(quoteSaveConflict.offerChoices() ? elements.saveAsNewQuoteButton : elements.excelGeneratingCloseButton);
+  const button = quoteSaveConflict.offerChoices() ? elements.saveAsNewQuoteButton : elements.excelGeneratingCloseButton;
+  if (!staffAreTyping()) queueActionButtonFocus(button);
   notice?.shown?.();
+}
+
+// The keyboard is in a box staff type in, not one that just closed (the browser moves it a moment later). A message then
+// opens over the page and leaves it there: every letter still goes into the box, and no space or Enter closes the message
+// unread.
+function staffAreTyping() {
+  const box = document.activeElement;
+  return Boolean(box?.getClientRects?.().length && box.matches("textarea, [contenteditable='true'], input:not([type='button'], [type='checkbox'], [type='file'], [type='radio'], [type='submit'])"));
+}
+
+// Tab then goes to the message's buttons, and Escape closes the message only, not the box with what was typed. Another box
+// that opened over the message has its own keys.
+function handleMessageKeysWhileTyping(event) {
+  const { excelGeneratingModal, saveAsNewQuoteButton, excelGeneratingCloseButton } = elements;
+  if (!["Tab", "Escape"].includes(event.key) || excelGeneratingModal.hidden || elements.excelGeneratingActions.hidden
+    || otherBoxIsOpen() || excelGeneratingModal.contains(document.activeElement) || !staffAreTyping()) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === "Tab") focusActionButton([saveAsNewQuoteButton, excelGeneratingCloseButton].find(buttonCanAcceptClick));
+  else hideExcelGeneratingModal();
 }
 
 // A quote this page can no longer save to: another tab or session saved it first, or a save's outcome is unknown (#209:
@@ -26286,6 +26423,15 @@ class QuoteSaveConflict {
   // This page holds work that it cannot write to its own quote.
   held() {
     return state.pricingDraftVersion === false && !state.quoteViewOnly && Boolean(safeQuoteSessionId(state.quoteSessionId || ""));
+  }
+
+  // Held, and nothing on this page is staff's own: the quote is as the server last took it from here, so neither opening it
+  // again nor leaving it loses anything.
+  holdsNoChange() {
+    const taken = this.held() ? recoveryAcknowledgement() : null;
+    return Boolean(taken) && !entryNotKept && !state.basisChat?.authorityOwner && !halfTypedReMessage.now()
+      && !basisChatReplyWaits(state.basisChat, state.activeJob) && !draftFileContents.listIsOwed()
+      && recoveryDraftFingerprint(quoteSessionDraftComparisonKey()) === taken.draft;
   }
 
   // Only staff working on the quote are asked: the Dashboard, a page being left and a sign-in in progress stay quiet.
@@ -26441,13 +26587,16 @@ class QuoteSaveConflict {
       loss: "This quote was deleted, or you can no longer open it. Your last changes to it will be lost.",
       detail: withErrorCode("To keep your work, press Cancel, then Save as a new quote.", "NOT_FOUND"),
     }, {
-      confirm: () => {
-        clearSessionState();
-        resetCurrentQuoteDraftState();
-        showDashboard();
-      },
+      confirm: () => this.leave(),
       cancel: () => this.report(),
     });
+  }
+
+  // The Dashboard, and this browser keeps nothing of the held quote.
+  leave() {
+    clearSessionState();
+    resetCurrentQuoteDraftState();
+    showDashboard();
   }
 
   // Opens the saved quote as Modify quote does; the changes on this page are dropped.
@@ -26829,7 +26978,7 @@ class Logout {
   findLosses(unsaved) {
     const losses = [];
     const add = (kind, text, reason = "") => losses.push({ kind, text, reason });
-    const notSaved = quoteSaveConflict.held() ? withErrorCode(quoteHeldMessage(), quoteHeldCode()) : unsaved;
+    const notSaved = !quoteSaveConflict.held() ? unsaved : quoteSaveConflict.holdsNoChange() ? "" : withErrorCode(quoteHeldMessage(), quoteHeldCode());
     if (notSaved) add("unsaved", ownQuoteSaves.unanswered() ? Logout.MAY_NOT_BE_SAVED : Logout.NOT_SAVED, notSaved);
     const { activeJob, basisChat } = state;
     // A Re message also counts as a running analysis for the page.
@@ -27129,6 +27278,7 @@ function wireEvents() {
       dismissGeneratedExportReadyModal();
     }
   });
+  document.addEventListener("keydown", handleMessageKeysWhileTyping, true);
   document.addEventListener("keydown", (event) => {
     if (handleDashboardEnterKey(event)) return;
     if (handleDashboardListArrowKey(event)) return;
@@ -27669,6 +27819,7 @@ async function boot() {
   showOlderRecoveryCopyHoldNotice();
   // A restored quote this page cannot save (after a reload or a new sign-in) says so at once, with its two ways out.
   quoteSaveConflict.report({ once: true });
+  halfTypedReMessage.sayIfNotPutBack();
   sayEntryNotKept();
   quoteSaveConflict.noteSize();
   if (newSignIn) saveWorkspaceViewState();

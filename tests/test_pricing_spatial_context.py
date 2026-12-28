@@ -628,7 +628,8 @@ let autosaves = null; // Counted where one is safe.
 let notedUnsaved = 0; // A refused request leaves work unsaved, so no message may say that the rest is saved (#209).
 const refusedQuoteSave = { hold() { notedUnsaved += 1; } };
 // Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
-const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null };
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
+const recoveryAcknowledgement = () => null, forgetRecoveryAcknowledgedDraft = () => {};
 const queueQuoteSessionDraftStateSave = () => (autosaves === null ? assert.fail("unsafe autosave") : autosaves += 1);
 const commitActiveOutputEditor = () => "idle";
 const recordSavedExclusions = () => {};
@@ -658,7 +659,7 @@ function extract(start, end) {
   assert(first >= 0 && last > first);
   return app.slice(first, last);
 }
-eval(extract("function numberOrNull", "\nfunction ")
+eval(extract("function numberOrNull", "\nfunction ") + extract("function heldBecause", "\n}\n") + "\n}\n"
   + extract("function currentReinclusionRows", "// Saved drafts keep a line")
   + extract("function validQuoteDraftVersion", "function captureOriginalAnalysisSnapshot")
   + extract("function pricedRowsAreComplete", "async function applySessionData")

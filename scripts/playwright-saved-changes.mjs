@@ -328,7 +328,7 @@ async function refusals() {
 }
 
 // "Quote not saved" while another box is open (#209 row 52): it waits, and is shown with the focus once the last box is
-// closed. Every fault is listed, so one run names them all.
+// closed. With no other box it leaves the keyboard where staff type (row 69). Every fault is listed, so one run names them all.
 async function boxes() {
   const page = await opened(priceList.slice(0, 1));
   await reopenHere(page, "quote_company");
@@ -408,6 +408,7 @@ async function boxes() {
   check(await page.evaluate(() => [...document.querySelectorAll(".modal-overlay")].map((box) => box.id).sort()), known, "a box this check does not know");
   for (const [id, close] of Object.entries(closers)) {
     await change(failed, () => page.evaluate((box) => {
+      document.activeElement.blur(); // A box takes the keyboard.
       if (box === "resetDraftConfirmModal") resetDraftConfirm.open({}, null, {});
       document.getElementById(box).hidden = false;
       document.getElementById(box).classList.add("is-open");
@@ -435,7 +436,8 @@ async function boxes() {
 
   // The other way round: a box that opens over the message is closed first.
   await change(failed);
-  check(await screen(), notSaved, "no other box");
+  check(await screen(), only("Quote not saved"), "no other box");
+  check(await page.evaluate(() => document.activeElement?.id), "companyTitleEditor", "no other box: the keyboard stays where staff type");
   await page.evaluate(() => { state.profileNameMode = "save"; renderProfileNameModal(); });
   await press("Escape");
   check((await screen()).boxes, ["Quote not saved"], "a box opened over the message, one Esc");

@@ -18,7 +18,7 @@ from unittest import mock
 from tests import test_quote_line_decisions as lines
 from tests.publication_storage_support import s
 
-SAVE = "/api/quote-sessions"
+SAVE, SELECT = "/api/quote-sessions", "/api/quote-sessions/pricing-selections"
 HEADER = "X-SQAG-Page-Saves"
 PAGE, RELOADED, OTHER = "a" * 32, "b" * 32, "c" * 32
 
@@ -144,6 +144,87 @@ class QuotePageSavesTest(unittest.TestCase):
         self.refused(backend, "quote-own-new", lambda: self.save(backend, payload, "", "Synthetic earlier page"), checked=False)
         self.saved(self.save(backend, payload, "", "Synthetic second save", f"{PAGE}:1-2"))
         self.assertEqual(self.project(backend, "quote-own-new"), "Synthetic second save")
+
+    def select(self, backend, session_id, payload, version, saves=None):
+        """A page's request for catalogue prices, which saves the quote too."""
+        draft = payload["draft_state"]
+        body = {"quote_session": {**copy.deepcopy(payload), "session_id": session_id}, "line_items": copy.deepcopy(draft["lineItems"]),
+                "expected_draft_version": version, "pricing_reference": copy.deepcopy(payload["pricing_reference"]),
+                **{f"pricing_reference_{key}": payload["pricing_reference"][key] for key in ("id", "source")},
+                "pricing_selections": [{"source_basis_line_id": "ld-carpet", "catalog_item_id": "synthetic-item", "expected_revision": 0}]}
+        return backend.call("POST", SELECT, body, {HEADER: saves} if saves else None)
+
+    def delete(self, backend, session_id):
+        # A session that may write, as the page has.
+        self.assertEqual(backend.call("DELETE", f"{SAVE}/{session_id}", {})[0], 200)
+
+    @on_each_storage
+    def test_a_save_of_a_deleted_quote_says_that_it_is_gone(self, backend):
+        payload, opened = self.create(backend, "quote-deleted")
+        self.delete(backend, "quote-deleted")
+        for name, send in (
+            ("whole quote", lambda: self.save(backend, payload, opened, "Synthetic change", f"{PAGE}:1-1")),
+            ("an earlier page", lambda: self.save(backend, payload, opened, "Synthetic change")),
+            ("a tick", lambda: self.tick(backend, "quote-deleted", opened, f"{PAGE}:1-1")),
+            ("prices", lambda: self.select(backend, "quote-deleted", payload, opened, f"{PAGE}:1-1")),
+        ):
+            with self.subTest(save=name):
+                status, body = send()
+                # Still refused as before for a page opened before this, which reads only the first two.
+                self.assertEqual((status, body["status"], body.get("quote_gone")), (409, "conflict", True), body)
+                self.assertEqual(backend.call("GET", f"{SAVE}/quote-deleted")[0], 404, "a refused save brought the quote back")
+
+    @on_each_storage
+    def test_a_quote_that_changed_is_not_called_gone(self, backend):
+        payload, opened = self.create(backend, "quote-changed")
+        self.saved(self.save(backend, payload, opened, "Synthetic other person", f"{OTHER}:1-1"))
+        for send in (lambda: self.save(backend, payload, opened, "Synthetic late save", f"{PAGE}:1-1"),
+                     lambda: self.save(backend, payload, "", "Synthetic new quote", f"{PAGE}:1-1"),
+                     lambda: self.tick(backend, "quote-changed", opened, f"{PAGE}:1-1")):
+            status, body = send()
+            self.assertEqual((status, body["reason_code"]), (409, "quote_draft_stale"))
+            self.assertNotIn("quote_gone", body)
+
+    def test_a_deleted_quote_is_named_before_its_changed_price_list(self):
+        # Only database storage checks a save against the price list; local files have no signed-in user.
+        with lines.DatabaseBackend(self).running() as backend:
+            payload, opened = self.create(backend, "quote-priced-deleted")
+            kept, kept_version = self.create(backend, "quote-priced-kept")
+            storage, reference_id = backend.fixture.storage, payload["pricing_reference"]["id"]
+            changed = lines.existing.workspace_pricing_reference(reference_id)
+            changed["items"][0]["markup_multiplier"] = 3
+            changed["items"][0].pop("sale_unit_price")
+            storage.save_pricing_reference(s.normalize_pricing_reference_payload(changed))
+            self.delete(backend, "quote-priced-deleted")
+            status, body = self.save(backend, kept, kept_version, "Synthetic change", f"{PAGE}:1-1")
+            self.assertEqual((status, body["quoteCommercialReview"]["reason_code"]), (400, "pricing_reference_digest_mismatch"))
+            for send in (self.save(backend, payload, opened, "Synthetic change", f"{PAGE}:1-1"),
+                         self.select(backend, "quote-priced-deleted", payload, opened, f"{PAGE}:1-1")):
+                self.assertEqual((send[0], send[1].get("quote_gone")), (409, True), send)
+            # Somebody else's quote is refused as before: nothing says whether it is there.
+            with mock.patch.object(s.DatabaseSqagStorage, "_quote_session_editable_by_current_user", return_value=False):
+                self.assertEqual(self.save(backend, kept, kept_version, "Synthetic change", f"{PAGE}:1-1"), (status, body))
+
+    def test_a_quote_deleted_as_its_save_is_checked_is_gone_too(self):
+        # Another server process deletes it after this save read it. Local files are one process, whose lock keeps that out.
+        for backend_class in (lines.DatabaseBackend, DatabaseFilesBackend):
+            with backend_class(self).running() as backend:
+                checked = s.QuoteDraftPrecondition.from_version
+                for name, send in (("whole", lambda: self.save(backend, payload, opened, "Synthetic change", f"{PAGE}:1-1")),
+                                   ("tick", lambda: self.tick(backend, session_id, opened, f"{PAGE}:1-1"))):
+                    session_id = "quote-deleted-during-" + name
+                    payload, opened = self.create(backend, session_id)
+
+                    def then_deleted(*args, **kwargs):
+                        precondition = checked(*args, **kwargs)
+                        self.assertTrue(backend.fixture.reopen().delete_quote_session(session_id))
+                        return precondition
+
+                    with self.subTest(storage=backend_class.__name__, save=name), mock.patch.object(
+                            s.QuoteDraftPrecondition, "from_version", side_effect=then_deleted):
+                        status, body = send()
+                        self.assertEqual((status, body.get("reason_code"), body.get("quote_gone")), (409, "quote_draft_stale", True), body)
+                    self.assertEqual(backend.call("GET", f"{SAVE}/{session_id}")[0], 404, "a refused save brought the quote back")
 
     @on_each_storage
     def test_a_header_that_is_not_a_list_of_saves_counts_as_none(self, backend):
