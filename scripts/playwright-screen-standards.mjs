@@ -1,6 +1,6 @@
 // What the screens must do at every width staff use (#443 row 20; release line LF-01): no words run under the button
 // beside them. And for someone at the keyboard (rows 17, 21, 25 and 38; release line LF-02): no key pressed
-// while a window is open acts on the page it covers, and Tab stays inside that window and comes back to its first control,
+// while a window is open acts on what it covers, the page or another window (Escape too), and Tab stays inside that window and comes back to its first control,
 // for every window the page has; and a quote card, a quantity, a possible match and the Dashboard's Duplicate Quote and
 // delete buttons show the app's teal outline when Tab reaches them, never for the mouse. Synthetic data, no paid AI.
 // Run some cases: node scripts/playwright-screen-standards.mjs --only=keys
@@ -76,6 +76,7 @@ const checkOutline = async (selector, offset) => {
   await page.mouse.up();
   same(pressed, "none", selector + " shows the outline for the mouse");
 };
+const windows = () => page.evaluate(() => [...document.querySelectorAll('[aria-modal="true"]')].filter((box) => !box.hidden && box.getClientRects().length).map((box) => box.id));
 const openSettings = async () => {
   await page.locator("#settingsButton").click();
   await page.waitForFunction(() => state.pendingPricingReference?.items?.length && !pricingReferenceOperationBusy(), null, { timeout: 30000 });
@@ -91,7 +92,6 @@ const cases = {
     page.on("request", (request) => { if (request.method() === "DELETE") deletes.push(request.url()); });
     const CARD = '#dashboardSessionsList [data-quote-session-id="quote-keys-two"]';
     await page.locator(CARD).click();
-    const windows = () => page.evaluate(() => [...document.querySelectorAll('[aria-modal="true"]')].filter((box) => !box.hidden && box.getClientRects().length).map((box) => box.id));
     const shown = async () => ({ view: await page.evaluate(() => state.activeAppView), selected: await page.evaluate(() => [...new Set([...dashboardSelectedSessionIds(), state.dashboardActiveSessionId].filter(Boolean))]), windows: await windows(), deletes: deletes.length });
     const start = await shown();
     same([start.view, start.selected, start.windows], ["dashboard", ["quote-keys-two"], []], "the case does not start with one selected quote and no window");
@@ -114,7 +114,7 @@ const cases = {
       await page.evaluate((name) => { document.getElementById(name).hidden = false; }, id);
       const open = { ...start, windows: [id] };
       for (const focus of ["", CARD, '[data-dashboard-panel-action="delete-session"]', "#dashboardSelectModeButton"]) {
-        for (const key of ["Delete", "ArrowDown", "ArrowUp", " ", "Enter"]) {
+        for (const key of ["Delete", "ArrowDown", "ArrowUp", " ", "Control+ ", "Enter"]) {
           await page.evaluate((selector) => { document.activeElement?.blur?.(); if (selector) document.querySelector(selector).focus(); }, focus);
           await page.keyboard.press(key);
           const now = await shown();
@@ -246,6 +246,52 @@ const cases = {
     assert((await focused()).id !== "resetQuoteBasisButton", "Tab stands still with no window open", await focused());
     await toDashboard();
     return { settings: settings.length };
+  },
+
+  // Escape with one window over another: it does to the one in front what it does when that one is open alone, and nothing
+  // to the one it covers.
+  async escape() {
+    await reopen("basis");
+    // As staff do it: a message typed in Re, Settings opened over it with the mouse, Escape.
+    const words = "Taller, 2.4 m, and in white";
+    await page.locator('#basisReviewSurface li[data-basis-key="cabinet"] .basis-line-tool').click();
+    await page.locator("#basisChatPrompt").fill(words);
+    await openSettings();
+    same(await windows(), ["basisChatOverlay", "pricingReferenceModal"], "Settings does not open over Re");
+    await page.keyboard.press("Escape");
+    same([await windows(), await page.locator("#basisChatPrompt").inputValue()], [["basisChatOverlay"], words], "Escape in Settings closed Re behind it or lost its message");
+    await page.keyboard.press("Escape");
+    same(await windows(), [], "Escape does not close Re once it is the window in front");
+
+    // Every window the page has, also one added later, alone and then two at a time. The window in front is the one the
+    // mouse meets in the middle of the page.
+    const all = await page.evaluate(() => [...document.querySelectorAll('[aria-modal="true"]')].map((box) => box.id));
+    const escape = async (open) => {
+      const front = await page.evaluate((names) => {
+        document.activeElement?.blur?.();
+        for (const box of document.querySelectorAll('[aria-modal="true"]')) box.hidden = !names.includes(box.id);
+        return document.elementFromPoint(innerWidth / 2, innerHeight / 2).closest('[aria-modal="true"]')?.id;
+      }, open);
+      assert(open.includes(front), "no window lies in the middle of the page", { open, front });
+      await page.keyboard.press("Escape");
+      return { front, left: await windows() };
+    };
+    const stays = [];
+    for (const name of all) if ((await escape([name])).left.length) stays.push(name);
+    // Nothing to close: the two spinners (a finished "Excel ready" does close), and Feedback, which has its own X.
+    same(stays, ["excelGeneratingModal", "dashboardLoadingModal", "feedbackModal"], "Escape alone no longer closes the windows it should");
+    const wrong = [];
+    for (const [at, one] of all.entries()) {
+      for (const other of all.slice(at + 1)) {
+        const { front, left } = await escape([one, other]);
+        const right = [one, other].filter((name) => name !== front || stays.includes(name));
+        if (JSON.stringify(left) !== JSON.stringify(right)) wrong.push(`${front} over ${front === one ? other : one} left ${left.join(" and ") || "none"}`);
+      }
+    }
+    await page.evaluate(() => { for (const box of document.querySelectorAll('[aria-modal="true"]')) box.hidden = true; });
+    assert(!wrong.length, `Escape did not act on the window in front for ${wrong.length} pairs`, wrong);
+    await toDashboard();
+    return { windows: all.length };
   },
 
   // The outline is drawn just inside the card: the list cuts off what is outside it (owner, INT-SQAG-202612250003).

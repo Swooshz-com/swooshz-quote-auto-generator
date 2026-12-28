@@ -9,7 +9,7 @@ import unittest
 from tests.rendered_browser_support import owned_browser_evidence_directory
 from tests import test_webapp as fixtures
 
-CASES = ["keys", "windows", "cards", "places", "amounts", "typing"]
+CASES = ["keys", "windows", "escape", "cards", "places", "amounts", "typing"]
 
 
 class ScreenStandardsBrowserTest(unittest.TestCase):

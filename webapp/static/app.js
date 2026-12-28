@@ -26391,12 +26391,14 @@ function handleMessageKeysWhileTyping(event) {
 
 // The keyboard while a window (a box marked aria-modal: Settings, a question, "Preparing Excel") is open: no key acts on
 // what the window in front covers, the page or another window (#443 row 25), and Tab goes round that window (rows 21 and
-// 38). Every window the page has is found by its mark, so one added later needs nothing here.
+// 38). Every window the page has is found by its mark, so one added later needs nothing here, but for what Escape does in
+// it (closers, by the window's id): Escape acts on the window in front only, and one not named there stays open.
 class WindowKeys {
-  static EDITS = /^(?:[biuvxyz]|Enter|Backspace|Delete)$/i;
+  static EDITS = /^(?:[ biuvxyz]|Enter|Backspace|Delete)$/i;
   static CONTROLS = "a[href], button, input, select, textarea, summary, [tabindex], [contenteditable='true']";
 
-  constructor() {
+  constructor(closers) {
+    this.closers = closers;
     // The window staff last clicked or focused something in. After a click on plain text, or once the control they used
     // is redrawn, nothing has the focus and only the browser knows their place.
     this.lastUsed = null;
@@ -26444,6 +26446,18 @@ class WindowKeys {
     if (key === "Escape") front.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
   }
 
+  // True when a window is open: Escape is then its key alone, whatever else is open behind it.
+  escape(event) {
+    const front = this.front();
+    if (!front) return false;
+    const close = this.closers[front.id];
+    if (close) {
+      event.preventDefault();
+      close();
+    }
+    return true;
+  }
+
   // Tab goes from the front window's last control to its first, and Shift+Tab the other way; in between the browser moves
   // the focus. A step message that shows over the window comes after its last control. True when Tab is dealt with here.
   tab(event) {
@@ -26469,7 +26483,26 @@ class WindowKeys {
   }
 }
 
-const windowKeys = new WindowKeys();
+const windowKeys = new WindowKeys({
+  excelGeneratingModal: () => dismissGeneratedExportReadyModal(),
+  pricingReferenceTableOverlay: () => closePricingReferenceTableOverlay(),
+  resetDraftConfirmModal: () => resetDraftConfirm.cancel(),
+  basisChatOverlay: () => closeBasisChatOverlay(),
+  quoteDependencyConfirmModal: () => cancelQuoteDependencyChange(),
+  profileLoadModal: () => hideProfileLoadModal({ focusButton: true }),
+  profileOverwriteModal: () => hideProfileOverwriteModal({ focusInput: true }),
+  profileNameModal: () => hideProfileNameModal(),
+  outputDeleteModal: () => hideOutputDeleteModal(),
+  quoteSessionDeleteModal: () => hideQuoteSessionDeleteModal(),
+  profileDeleteModal: () => hideProfileDeleteModal(),
+  analysisConfirmModal: () => closeAnalysisConfirmModal(),
+  qtDeleteModal: () => quoteTemplatesSettings.closeDelete(),
+  pricingReferenceModal: () => {
+    if (quoteTemplatesSettings.handleEscape()) return;
+    if (elements.pricingReferenceDeleteConfirm && !elements.pricingReferenceDeleteConfirm.hidden) hidePricingReferenceDeleteConfirm();
+    else closePricingReferenceModal();
+  },
+});
 
 // A quote this page can no longer save to: another tab or session saved it first, or a save's outcome is unknown (#209:
 // a stale save never overwrites and never throws work away). The page keeps its work, and the "Quote not saved" dialog
@@ -27358,48 +27391,15 @@ function wireEvents() {
     if (handleDashboardEnterKey(event)) return;
     if (handleDashboardListArrowKey(event)) return;
     if (handleDashboardDeleteKey(event)) return;
-    if (event.key === "Escape") {
-      if (!WhatsNewPanel.dialogOpen() && whatsNewPanel.close({ focusButton: true })) {
-        // Escape closes only the What's new panel and gives the bell its focus back; a dialog opened over it goes first.
-        event.preventDefault();
-      } else if (!otherBoxIsOpen() && dismissGeneratedExportReadyModal()) {
-        event.preventDefault();
-      } else if (profileActionsMenuIsOpen()) {
-        closeProfileActionsMenu({ focusButton: true });
-      } else if (elements.pricingReferenceTableOverlay && !elements.pricingReferenceTableOverlay.hidden) {
-        closePricingReferenceTableOverlay();
-      } else if (resetDraftConfirm.isOpen()) {
-        resetDraftConfirm.cancel();
-      } else if (!elements.basisChatOverlay.hidden) {
-        closeBasisChatOverlay();
-      } else if (elements.quoteDependencyConfirmModal && !elements.quoteDependencyConfirmModal.hidden) {
-        cancelQuoteDependencyChange();
-      } else if (elements.profileLoadModal && !elements.profileLoadModal.hidden) {
-        hideProfileLoadModal({ focusButton: true });
-      } else if (elements.profileOverwriteModal && !elements.profileOverwriteModal.hidden) {
-        hideProfileOverwriteModal({ focusInput: true });
-      } else if (elements.profileNameModal && !elements.profileNameModal.hidden) {
-        hideProfileNameModal();
-      } else if (elements.outputDeleteModal && !elements.outputDeleteModal.hidden) {
-        hideOutputDeleteModal();
-      } else if (elements.quoteSessionDeleteModal && !elements.quoteSessionDeleteModal.hidden) {
-        hideQuoteSessionDeleteModal();
-      } else if (elements.profileDeleteModal && !elements.profileDeleteModal.hidden) {
-        hideProfileDeleteModal();
-      } else if (elements.pricingReferenceModal && !elements.pricingReferenceModal.hidden) {
-        if (quoteTemplatesSettings.handleEscape()) {
-          event.preventDefault();
-        } else if (elements.pricingReferenceDeleteConfirm && !elements.pricingReferenceDeleteConfirm.hidden) {
-          hidePricingReferenceDeleteConfirm();
-        } else {
-          closePricingReferenceModal();
-        }
-      } else if (!elements.analysisConfirmModal.hidden) {
-        closeAnalysisConfirmModal();
-      } else if (stepMessagePopup.isOpen() && !event.target?.closest?.("input, textarea, select, [contenteditable='true']") && !windowKeys.front()) {
-        // Escape closes a step message as its X does, unless it is leaving a field being edited or a dialog is open.
-        stepMessagePopup.dismiss();
-      }
+    if (event.key !== "Escape" || windowKeys.escape(event)) return;
+    if (whatsNewPanel.close({ focusButton: true })) {
+      // Escape closes only the What's new panel and gives the bell its focus back; a window opened over it goes first.
+      event.preventDefault();
+    } else if (profileActionsMenuIsOpen()) {
+      closeProfileActionsMenu({ focusButton: true });
+    } else if (stepMessagePopup.isOpen() && !event.target?.closest?.("input, textarea, select, [contenteditable='true']")) {
+      // Escape closes a step message as its X does, unless it is leaving a field being edited.
+      stepMessagePopup.dismiss();
     }
   });
 
@@ -28702,9 +28702,8 @@ class QuoteTemplatesSettings {
     if (body) body.scrollTop = 0;
   }
 
-  // Escape: closes the delete confirm or the row menu first; in the editor it only clears the selection.
+  // Escape in Settings: closes the row menu first; in the editor it only clears the selection.
   handleEscape() {
-    if (this.el("qtDeleteModal") && !this.el("qtDeleteModal").hidden) { this.closeDelete(); return true; }
     if (this.menuOpen) { this.closeRowMenu(true); return true; }
     if (this.editor && this.sectionActive()) {
       if (this.selectedKey || this.selectedCol !== null) this.selectNone();

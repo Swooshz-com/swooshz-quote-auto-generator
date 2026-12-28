@@ -15690,9 +15690,9 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn('this.notice("Loading updates", WhatsNewPanel.typingDots())', owner)
         self.assertNotIn("whats-new-error", css + js + html)
         self.assertNotIn("whats-new-loading", css + js + html)
-        # Escape closes the panel before anything else, unless a dialog opened over it, which closes first.
-        escape = js.split('if (handleDashboardDeleteKey(event)) return;\n    if (event.key === "Escape") {', 1)[1]
-        self.assertTrue(escape.lstrip().startswith("if (!WhatsNewPanel.dialogOpen() && whatsNewPanel.close({ focusButton: true })) {"))
+        # Escape closes the panel before anything else, unless a window opened over it, which closes first.
+        escape = js.split('if (event.key !== "Escape" || windowKeys.escape(event)) return;', 1)[1]
+        self.assertTrue(escape.lstrip().startswith("if (whatsNewPanel.close({ focusButton: true })) {"))
         self.assertIn("void whatsNewPanel.load();", js)
         self.assertIn(".whats-new-anchor[data-unseen=\"false\"] .whats-new-dot", css)
         # The tight-row rules hold only from 1261 px and only while the bell shows, so the narrower top bar, and the
