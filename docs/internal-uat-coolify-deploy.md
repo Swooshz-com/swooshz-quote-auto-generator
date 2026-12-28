@@ -173,9 +173,12 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - Each release adds a plain-words entry to `webapp/whats_new.json` before
      it deploys: at the top, merged before the image is built, dated the day
      of the release, saying what changed for staff, with no run ids,
-     infrastructure, security details or private data. Staff read it from the
-     bell in the top bar (What's new). The agent drafts it; the owner approves
-     its wording during the UAT on the copy (8.2), before the deploy.
+     infrastructure, security details or private data. The date may be written
+     up to 31 days ahead, so the version tested is the one that goes live;
+     staff see the entry, with its date, as soon as that version runs. Staff
+     read it from the bell in the top bar (What's new). The agent drafts it;
+     the owner approves its wording during the UAT on the copy (8.2), before
+     the deploy.
    - The checks pass on the candidate:
 
      ```powershell
@@ -186,12 +189,13 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      ```
 
      The last one refuses a candidate whose newest entry is not dated after
-     the release live runs (the commit its pin names, by Singapore date). It
+     the release live runs (the commit its pin names, by Singapore date), or
+     is not newer than the newest entry live already has, and says which. It
      fetches the pin itself and names the fetch to run for a commit this
      computer does not have. The file holds one entry per date, so a second
-     release whose live commit is from the same day is refused too: release
-     the next day with its entry written, or dated, that day, or ask the owner
-     whether this release goes without a note.
+     release on the day of live's commit, or on or before the date of live's
+     newest entry, needs an entry with a later date: date it the next free
+     day, or ask the owner whether this release goes without a note.
    - A fix cut from a release that has no What's New panel needs no entry:
      staff could not see one. Run the last check from `main` with the fix's
      commit, as the fix may not have the script. It answers "none needed" only
