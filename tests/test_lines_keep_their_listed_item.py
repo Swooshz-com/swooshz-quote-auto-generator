@@ -304,7 +304,8 @@ class PlaceWordTest(unittest.TestCase):
             listed("track", "LED arm light track system", "nos"), listed("wall", "Partition wall", "sqm"), listed("high", "Partition wall above 3m high", "sqm"),
             listed("rail", "Light rail system", "nos"),
             listed("counter", "Reception counter with shelf", "nos", object_families=["counter", "counter with shelf"]),
-            listed("sign", "Sign above door", "nos", object_families=["door", "sign above door"])]})
+            listed("sign", "Sign above door", "nos", object_families=["door", "sign above door"]),
+            listed("spot", "Spotlight", "nos", object_families=["spotlight", "clamped counter spotlight"])]})
         evidence = quote_engine.CatalogEvidence(list(lookup.values()))
         for words, item_id, refused in (
                 ("Print on foam board", "print", False), ("Print on foam board, matt", "print", False),
@@ -316,7 +317,9 @@ class PlaceWordTest(unittest.TestCase):
                 ("Partition wall above 4m tall", "wall", True),
                 # An ordinary word that both names hold does not make them one.
                 ("LED arm light on rail", "arm", False), ("LED arm light with bracket above the counter", "arm", False),
-                ("LED arm light above the counter", "arm", False), ("LED arm light above the door", "arm", False)):
+                ("LED arm light above the counter", "arm", False), ("LED arm light above the door", "arm", False),
+                # A longer name of the same item is no other item.
+                ("Spotlight above the counter", "spot", False)):
             with self.subTest(words=words, item=item_id):
                 self.assertEqual(quote_engine.catalog_line_contradicts_item(words, lookup[item_id], catalog_items=evidence), refused)
 
