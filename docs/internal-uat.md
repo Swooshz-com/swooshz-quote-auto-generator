@@ -197,7 +197,7 @@ mark; `Controls` names the ids or attributes of the controls the line uses.
 
 | Line | Do | Expect | Who | Width | Eye | Controls |
 | --- | --- | --- | --- | --- | --- | --- |
-| DB-01 | Open the Dashboard. | "Loading sessions..." then "Showing 1-N of M sessions." The Total sessions, Generated and Exports ready counts match the rows. Record how long the list took. | B | DM | | `#dashboardSessionCount`, `#dashboardTotalSessions`, `#dashboardGeneratedSessions`, `#dashboardExportedSessions` |
+| DB-01 | Open the Dashboard. | "Loading quote sessions..." with a dash in each count, then "Showing 1-N of M sessions." The Total sessions, Generated and Exports ready counts match the rows. Record how long the list took. | B | DM | | `#dashboardSessionCount`, `#dashboardTotalSessions`, `#dashboardGeneratedSessions`, `#dashboardExportedSessions` |
 | DB-02 | Compare the rows each role sees. | A staff member sees only their own quotes. An admin sees every quote in the workspace, and a selected quote says who made it ("Created by", or Unknown). | B | D | | `#dashboardSessionsList` |
 | DB-03 | Search for a run quote's synthetic customer name, then for text no quote has, then clear the box. | Only matching rows and "Showing 1-N of N matching sessions."; then "No matching sessions."; then every row again. | B | DM | | `#dashboardSearchInput` |
 | DB-04 | Sort by Date Created, then Modified Date. | The order follows the chosen date, newest first. | B | D | | `#dashboardSortSelect` |

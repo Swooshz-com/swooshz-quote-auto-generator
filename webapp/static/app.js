@@ -316,6 +316,8 @@ const state = {
   quoteSessions: [],
   quoteSessionLoadError: "",
   quoteSessionDashboardLoadId: 0,
+  // The Dashboard has no list yet: the page opened, or the list was emptied to be read again.
+  quoteSessionsLoading: true,
   quoteSessionDashboardBusy: false,
   quoteSessionRestoreError: "",
   quoteSessionRestoreBusy: false,
@@ -21701,6 +21703,7 @@ async function loadQuoteDashboard(options = {}) {
   }
   state.quoteSessionLoadError = "";
   state.quoteSessions = [];
+  state.quoteSessionsLoading = true;
   state.dashboardActiveSessionId = "";
   state.dashboardSelectedSessionIds = [];
   renderQuoteDashboard();
@@ -21710,6 +21713,7 @@ async function loadQuoteDashboard(options = {}) {
     if (status === 401 && data?.status === "auth_required") return;
     // A reply cut off before its end carries no list: that is a failed read, not an empty list.
     const listRead = Boolean(ok && Array.isArray(data?.quote_sessions));
+    state.quoteSessionsLoading = false;
     if (!listRead) {
       state.quoteSessions = [];
       state.quoteSessionLoadError = genericFailureMessage(data);
@@ -21985,9 +21989,10 @@ function updateDashboardSummary() {
   const sessions = state.quoteSessions;
   const generated = sessions.filter((session) => quoteSessionStatus(session).key === "generated").length;
   const exported = sessions.filter(quoteSessionHasAvailableExport).length;
-  if (elements.dashboardTotalSessions) elements.dashboardTotalSessions.textContent = String(sessions.length);
-  if (elements.dashboardGeneratedSessions) elements.dashboardGeneratedSessions.textContent = String(generated);
-  if (elements.dashboardExportedSessions) elements.dashboardExportedSessions.textContent = String(exported);
+  const shown = (count) => (state.quoteSessionsLoading ? "-" : String(count));
+  if (elements.dashboardTotalSessions) elements.dashboardTotalSessions.textContent = shown(sessions.length);
+  if (elements.dashboardGeneratedSessions) elements.dashboardGeneratedSessions.textContent = shown(generated);
+  if (elements.dashboardExportedSessions) elements.dashboardExportedSessions.textContent = shown(exported);
 }
 
 function dashboardModifiedText(session = {}) {
@@ -23722,7 +23727,9 @@ function renderQuoteDashboard() {
   const hasSessions = state.quoteSessions.length > 0;
   const hasRows = filtered.length > 0;
   if (elements.dashboardSessionCount) {
-    elements.dashboardSessionCount.textContent = hasError
+    elements.dashboardSessionCount.textContent = state.quoteSessionsLoading
+      ? "Loading quote sessions..."
+      : hasError
       ? "Sessions could not be loaded."
       : hasSessions
         ? filtered.length > 0
@@ -23736,7 +23743,7 @@ function renderQuoteDashboard() {
   if (elements.dashboardErrorState) elements.dashboardErrorState.hidden = !hasError;
   if (elements.dashboardErrorText) elements.dashboardErrorText.textContent = withErrorCode(state.quoteSessionLoadError || GENERIC_FAILURE_MESSAGE);
   if (elements.dashboardEmptyState) {
-    elements.dashboardEmptyState.hidden = hasError || hasRows;
+    elements.dashboardEmptyState.hidden = state.quoteSessionsLoading || hasError || hasRows;
     if (elements.dashboardEmptyEyebrow) elements.dashboardEmptyEyebrow.textContent = hasSessions ? "NO MATCHES" : "QUOTE LIST";
     const strong = elements.dashboardEmptyState.querySelector("strong");
     const detail = elements.dashboardEmptyState.querySelector("p");
