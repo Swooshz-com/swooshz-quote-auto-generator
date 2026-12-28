@@ -791,6 +791,24 @@ class BlenderHelperContainerTests(unittest.TestCase):
                 self.assertLess(share["magenta"], 0.0001)
                 self.assertGreater(share["green"], 0.0005)
 
+    def test_a_hole_that_only_the_pictures_show_is_measured_and_noted(self):
+        # The pictures here are made by Cycles, which cuts these out; the file's own render shows them.
+        left = {"comp__60__floor", "comp__66__wall", "comp__204__tag"}
+        for name, cut_out in (("holes_workbench", {"comp__202__panel": (1.0, 0.1, 1.0), "comp__203__card": (0.8, 0.1, 0.6)}),
+                              ("hole_eevee", {"comp__205__banner": (1.0, 0.1, 1.5)})):
+            answer = self.with_small_pictures(f"{name}.blend")
+            sizes = {item["name"]: item["size"] for item in answer["facts"]["objects"]}
+            with self.subTest("measured", file=name):
+                self.assertEqual(set(sizes), left | set(cut_out))
+                for part, size in cut_out.items():
+                    self.assert_sizes(sizes[part], size, part)
+            with self.subTest("noted", file=name):
+                self.assertEqual(answer["facts"]["notes"], ["parts_missing"])
+            for view, share in self.colours(answer, f"views-{name}").items():
+                with self.subTest("pictures", file=name, view=view):
+                    self.assertLess(share["magenta"], 0.0001)
+                    self.assertGreater(share["green"], 0.0005)
+
     def test_facts_over_the_cap_are_trimmed_not_refused(self):
         # big_facts.blend writes several MB of facts (non-ASCII text is escaped to 6 bytes a character).
         facts = self.with_small_pictures("big_facts.blend")["facts"]

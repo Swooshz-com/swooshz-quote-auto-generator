@@ -1051,16 +1051,15 @@ class DrawnTests(unittest.TestCase):
                 drawn = self.drawn((floor, 0), (lawn, 0), (tuft, 9, lawn, (0,)), engine=engine)
                 self.assertEqual((self.tree(drawn), drawn.box[1][0], drawn.missing), ([("floor", None)], 0.5, noted))
 
-    def test_a_shape_that_the_files_engine_draws_as_a_hole_is_measured_and_noted(self):
-        # Cycles asks the scene's own object, so of a copy only what places it. EEVEE asks a copy for its own setting and for
-        # the collection of what places it, not for the setting of that one. Workbench knows no holes.
-        for place, setting, engines in (("panel", "is_holdout", {"CYCLES", "BLENDER_EEVEE"}),
-                                        ("panel", "in_holdout_collection", {"CYCLES", "BLENDER_EEVEE"}),
-                                        ("copy", "is_holdout", {"CYCLES"}),
-                                        ("copy", "in_holdout_collection", {"CYCLES", "BLENDER_EEVEE"}),
+    def test_a_shape_that_is_a_hole_in_the_pictures_or_the_files_own_render_is_measured_and_noted(self):
+        # Cycles makes the pictures, whatever engine the file has. It asks the scene's own object, so of a copy only what
+        # places it. EEVEE also asks a copy for its own setting.
+        every = {"CYCLES", "BLENDER_EEVEE", "BLENDER_WORKBENCH"}
+        for place, setting, engines in (("panel", "is_holdout", every), ("panel", "in_holdout_collection", every),
+                                        ("copy", "is_holdout", every), ("copy", "in_holdout_collection", every),
                                         ("part", "is_holdout", {"BLENDER_EEVEE"}),
                                         ("part", "in_holdout_collection", set())):  # the collection it is copied from
-            for engine in ("CYCLES", "BLENDER_EEVEE", "BLENDER_WORKBENCH"):
+            for engine in sorted(every):
                 with self.subTest(place, setting=setting, engine=engine):
                     things = {"panel": FileObject("panel"), "copy": placed_collection("copy"), "part": FileObject("part")}
                     setattr(things[place], setting, True)
@@ -1073,17 +1072,18 @@ class DrawnTests(unittest.TestCase):
         for thing in (rig, gone, bare):
             thing.is_holdout = True
         gone.visible_camera, bare.loop_triangles = False, []
-        for engine in ("CYCLES", "BLENDER_EEVEE"):
+        for engine in ("CYCLES", "BLENDER_EEVEE"):  # Workbench shows the one that is hidden from the camera
             self.assertFalse(self.drawn((floor, 0), (rig, 0), (gone, 1), (bare, 2), engine=engine).missing, engine)
 
     def test_a_hole_in_a_collection_set_to_indirect_only_is_measured(self):
         for setting in ("is_holdout", "in_holdout_collection"):  # Cycles shows the hole all the same
-            with self.subTest(setting):
-                hole = FileObject("hole")
-                hole.indirect_only = True
-                setattr(hole, setting, True)
-                drawn = self.drawn((hole, 1))
-                self.assertEqual((self.tree(drawn), drawn.box[1][0], drawn.missing), ([("hole", None)], 1.5, True))
+            for engine in ("CYCLES", "BLENDER_EEVEE", "BLENDER_WORKBENCH"):
+                with self.subTest(setting, engine=engine):
+                    hole = FileObject("hole")
+                    hole.indirect_only = True
+                    setattr(hole, setting, True)
+                    drawn = self.drawn((hole, 1), engine=engine)
+                    self.assertEqual((self.tree(drawn), drawn.box[1][0], drawn.missing), ([("hole", None)], 1.5, True))
 
     def test_a_thing_that_only_its_copies_tell_of_is_not_named_when_a_render_shows_only_its_shadow(self):
         for setting in ("is_shadow_catcher", "indirect_only"):
