@@ -4,6 +4,8 @@ This index describes the active documentation set for the internal SQAG/SAQG
 quote-generator module. SQAG owns the quote-specific local workflow. Future
 platform concerns belong in `Swooshz-com/swooshz-platform`.
 
+All rights are reserved: see [LICENSE](../LICENSE).
+
 ## Source Map
 
 See [the repo map](repo-map.md) (`docs/repo-map.md`) for parts, entry points, sources of truth and ownership.
