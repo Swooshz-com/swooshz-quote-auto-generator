@@ -621,9 +621,10 @@ const cases = {
     let release;
     const waiting = open(() => new Promise((resolve) => { release = () => resolve(whole(["a", "b"])); }));
     let saved = false;
-    let atOnce = false;
-    waiting.contents.loadBeforeSave().then(() => { atOnce = true; });
+    let went = false;
+    waiting.contents.loadBeforeSave().then(() => { went = true; });
     await new Promise((resolve) => setImmediate(resolve));
+    const atOnce = went;
     waiting.state.images.push(marked("c", { data_url: "c" }));
     const owedSave = waiting.contents.loadBeforeSave().then(() => { saved = true; });
     await Promise.resolve();
