@@ -1180,7 +1180,7 @@ test("the sign-ins are out of the environment before gh, git, the steps file or 
   const expires = new Date(Date.now() + 3600000).toISOString().replace(/\.\d+Z$/, "Z");
   const file = path.join(work, "ok-env.json");
   fs.writeFileSync(file, JSON.stringify({ ...OK, host: "127.0.0.1:1", expires_at: expires }));
-  const line = LINE.replace(HOST, "127.0.0.1:1").replace(/expires=.*/, `expires=${expires}`);
+  const line = LINE.replace(HOST, "server-ip:1").replace(/expires=.*/, `expires=${expires}`);
   const ledgers = path.join(work, "ledgers");
   const printed = [];
   const start = () => {
