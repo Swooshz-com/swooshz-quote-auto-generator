@@ -2592,6 +2592,8 @@ class PdfPageCount {
 
 // The pages of each PDF, as far as the page can count them in time.
 async function referencePdfPages(images) {
+  // Pages are counted in the contents, also of a PDF still on its way.
+  if (images.some((image) => isPdfReference(image) && !referenceFileHasPayload(image))) await draftFileContents.picturesHere();
   const until = Date.now() + PdfPageCount.MAX_MS;
   const pages = new Map();
   for (const image of images.filter(isPdfReference)) pages.set(image, await PdfPageCount.of(image.data_url, until));
@@ -2733,8 +2735,6 @@ async function readImagesFromFiles(files) {
     return;
   }
   if (!images.length) return;
-  // Pages are counted in the contents of every PDF, those still on their way included.
-  if (images.some(isPdfReference) && state.images.some(isPdfReference)) await draftFileContents.picturesHere();
   // Only adding a PDF can be refused: a quote saved before the limit keeps the pages it has.
   const pdfPages = images.some(isPdfReference) ? await referencePdfPages([...state.images, ...images]) : new Map();
   const { unique, duplicateCount } = uniqueImageEntries(images);
