@@ -12,6 +12,11 @@ class FastSignInBrowserTest(BrowserParts, unittest.TestCase):
     script = "playwright-fast-sign-in.mjs"
 
     test_a_list_that_loads_says_so_and_only_an_empty_workspace_says_that_it_is_empty = part("loading")
+    test_a_sign_in_asks_its_three_questions_at_once_and_a_refresh_on_a_quote_asks_no_list = part("asked")
+    test_another_persons_sign_in_throws_the_first_persons_early_answers_away = part("another")
+    test_an_ended_session_moves_to_the_sign_in_once_on_the_sessions_answer_alone = part("ended")
+    test_an_early_list_that_waited_too_long_is_asked_for_again = part("waited")
+    test_a_refresh_during_an_excel_leaves_the_new_file_on_the_dashboard = part("made")
 
 
 if __name__ == "__main__":

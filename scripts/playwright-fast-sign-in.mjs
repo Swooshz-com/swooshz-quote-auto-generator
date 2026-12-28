@@ -5,12 +5,16 @@ import { signIn } from "./internal-password-browser-test.mjs";
 import { FinishedQuoteChecks } from "./lib/finished-quote.mjs";
 import { LogoutPage } from "./lib/logout-page.mjs";
 
+const SESSION = "/api/session";
+const PROFILES = "/api/profiles";
 const LIST = "/api/quote-sessions";
 const WAIT = { timeout: 30000 };
+const ANOTHER_PERSON = ["alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password"];
 
-// The page's GET requests for these paths: which were asked, in order, and their answers held back until let go.
+// The page's GET requests for these paths: which were asked, in order, and their answers held back until let go. unsent:
+// the paths whose question itself waits, so the server answers it as things are when it is let go.
 class HeldAnswers {
-  constructor(page, paths) {
+  constructor(page, paths, { unsent = [] } = {}) {
     this.page = page;
     this.asked = [];
     this.answered = [];
@@ -23,6 +27,7 @@ class HeldAnswers {
       const { pathname } = new URL(route.request().url());
       if (route.request().method() !== "GET" || !this.waiting.has(pathname)) return route.fallback();
       this.asked.push(pathname);
+      if (unsent.includes(pathname)) await this.waiting.get(pathname).free;
       const response = await route.fetch().catch(() => null);
       await this.waiting.get(pathname).free;
       this.answered.push(pathname);
@@ -44,12 +49,11 @@ class HeldAnswers {
     await this.page.unroute("**/api/**", this.route);
   }
 
-  async until(done, message) {
-    const end = Date.now() + 15000;
-    while (!done(this)) {
-      if (Date.now() > end) throw new Error(`${message}: asked ${this.asked.join(" ") || "nothing"}`);
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
+  // Whether it came to this; the seconds only end a page that never does.
+  async until(done, seconds = 15) {
+    const end = Date.now() + seconds * 1000;
+    while (!done(this) && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 25));
+    return done(this);
   }
 }
 
@@ -60,18 +64,37 @@ const dashboard = (page) => page.evaluate(() => ({
   emptyCard: !document.querySelector("#dashboardEmptyState").hidden,
   quotes: document.querySelectorAll("#dashboardSessionsList [data-quote-session-id]").length,
 }));
+const opened = (page) => page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionDashboardBusy, null, WAIT);
+const logouts = new WeakMap(); // one for each window
+const signOut = async (page) => {
+  await LogoutPage.booted(page);
+  if (!logouts.has(page)) logouts.set(page, new LogoutPage(page));
+  return logouts.get(page).press();
+};
+// Notes in every page of this browser whether the words were ever on it, or a message was.
+async function watchFor(page, words) {
+  await page.addInitScript((words) => {
+    window.everShown = { words: false, message: "" };
+    new MutationObserver(() => {
+      if (document.body?.textContent.includes(words)) window.everShown.words = true;
+      const popup = document.querySelector("#stepMessagePopup");
+      if (popup && !popup.hidden) window.everShown.message = popup.textContent.trim();
+    }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["hidden"] });
+  }, words);
+  return () => page.evaluate(() => window.everShown);
+}
 const LOADING = { tiles: ["-", "-", "-"], line: "Loading quote sessions...", emptyCard: false, quotes: 0 };
 
 // While the list loads nobody reads that there are no quotes; an empty workspace says so once the list is there.
 async function loading(checks) {
   const { page, flow } = checks;
-  const ready = () => page.waitForFunction(() => !state.isBooting && !state.quoteSessionDashboardBusy, null, WAIT);
+  const ready = () => opened(page);
   const markup = await (await page.request.get(checks.run.server.baseUrl + "/")).text();
-  await LogoutPage.booted(page);
-  await new LogoutPage(page).press();
+  await signOut(page);
   const held = await new HeldAnswers(page, [LIST]).start();
   await signIn(page, checks.run.server.baseUrl);
-  await held.until(() => held.asked.length, "the list was not asked");
+  await held.until(() => held.asked.length);
+  await page.waitForFunction(() => typeof elements !== "undefined", null, WAIT);
   checks.expect(await dashboard(page), LOADING, "the Dashboard of an empty workspace while its list loads");
   await held.stop();
   await ready();
@@ -83,7 +106,7 @@ async function loading(checks) {
   await flow.idle();
   const back = await new HeldAnswers(page, [LIST]).start();
   await page.locator("#backToDashboardButton").click();
-  await back.until(() => back.asked.length, "Back to Dashboard did not ask for the list");
+  await back.until(() => back.asked.length);
   checks.expect(await dashboard(page), LOADING, "Back to Dashboard while its list loads");
   await back.stop();
   await ready();
@@ -92,7 +115,8 @@ async function loading(checks) {
   // A search typed while the list loads draws the Dashboard again.
   const again = await new HeldAnswers(page, [LIST]).start();
   await page.reload();
-  await again.until(() => again.asked.length, "a refresh did not ask for the list");
+  await again.until(() => again.asked.length);
+  await page.waitForFunction(() => typeof elements !== "undefined", null, WAIT);
   await page.evaluate(() => { elements.dashboardSearchInput.value = "synthetic"; elements.dashboardSearchInput.dispatchEvent(new Event("input", { bubbles: true })); });
   checks.expect(await dashboard(page), LOADING, "the Dashboard drawn again while its list loads");
   await again.stop();
@@ -107,4 +131,126 @@ async function loading(checks) {
   await page.unroute(`**${LIST}`, fail);
 }
 
-await new FinishedQuoteChecks("fast-sign-in").runPart({ loading });
+// The page asks who is signed in, for the profiles and for the list at once, and each of them once. A refresh on a quote
+// needs no list.
+async function asked(checks) {
+  const { page, flow } = checks;
+  const all = [SESSION, PROFILES, LIST];
+  await signOut(page);
+  const held = await new HeldAnswers(page, all).start();
+  await signIn(page, checks.run.server.baseUrl);
+  await held.until(() => held.asked.length >= 3);
+  checks.expect([[...held.asked].sort(), held.answered], [[...all].sort(), []], "what a sign-in asks before the first answer");
+  // The two others say nothing before it is known who is signed in.
+  held.letGo(PROFILES, LIST);
+  await held.until(() => held.answered.length >= 2);
+  await page.waitForTimeout(300);
+  checks.expect([await dashboard(page), await page.evaluate(() => [state.browserRecoveryScope, state.profiles.length, state.quoteSessions.length])],
+    [LOADING, ["", 0, 0]], "the page before the session's answer");
+  held.letGo(SESSION);
+  await opened(page);
+  checks.expect([...held.asked].sort(), [...all].sort(), "a sign-in asks something twice");
+  await held.stop();
+
+  await checks.priced();
+  await flow.idle();
+  const refresh = await new HeldAnswers(page, all).start();
+  refresh.letGo();
+  await flow.refresh();
+  await flow.idle();
+  checks.expect([...refresh.asked].sort(), [PROFILES, SESSION], "a refresh on a quote");
+  await refresh.stop();
+}
+
+// Another person signs in while this window's questions are on their way: the first person's answers are thrown away.
+async function another(checks) {
+  const { page, flow, run } = checks;
+  await checks.priced({ customer: "Synthetic First Person Pte Ltd", project: "Synthetic Booth", projectNumber: "SQ-FIRST" });
+  const id = await flow.quoteId();
+  await flow.toDashboard();
+  await opened(page);
+  const seen = await watchFor(page, "Synthetic First Person");
+  const held = await new HeldAnswers(page, [SESSION, PROFILES, LIST], { unsent: [SESSION] }).start();
+  held.letGo(PROFILES, LIST);
+  await page.reload();
+  await page.waitForFunction(() => typeof browserTabRecovery !== "undefined", null, WAIT);
+  await held.until(() => held.answered.length >= 2, 5);
+  // This window does not hear of it, as one the browser had put to sleep.
+  await page.evaluate(() => { browserTabRecovery.onSignOut = () => {}; browserTabRecovery.onSignIn = () => {}; });
+  const other = await page.context().newPage();
+  await other.goto(run.server.baseUrl);
+  await signOut(other);
+  await signIn(other, run.server.baseUrl, ...ANOTHER_PERSON);
+  await opened(other);
+  await held.stop();
+  await opened(page);
+  const after = await page.evaluate((id) => ({ email: state.staffEmail, quotes: state.quoteSessions.length, quote: state.quoteSessionId || "",
+    stored: Object.keys(localStorage).filter((key) => localStorage.getItem(key).includes(id)) }), id);
+  checks.expect([after, (await seen()).words], [{ email: ANOTHER_PERSON[0], quotes: 0, quote: "", stored: [] }, false], "another person's sign-in shows or keeps the first person's work");
+
+  // And one after the other in the same window.
+  await signOut(page);
+  await signIn(page, run.server.baseUrl);
+  await opened(page);
+  checks.expect((await dashboard(page)).quotes, 1, "the first person's list"); // so there is something to show
+  await signOut(page);
+  await signIn(page, run.server.baseUrl, ...ANOTHER_PERSON);
+  await opened(page);
+  checks.expect([(await dashboard(page)).quotes, (await seen()).words], [0, false], "the next person at this computer sees the first one's quotes");
+}
+
+// The session has ended: the page moves to the sign-in once, on the session's answer alone, with no message over it.
+async function ended(checks) {
+  const { page, run } = checks;
+  const seen = await watchFor(page, "Synthetic");
+  await opened(page);
+  const moves = [];
+  page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) moves.push(new URL(frame.url()).pathname); });
+  const held = await new HeldAnswers(page, [SESSION, PROFILES, LIST], { unsent: [SESSION, PROFILES, LIST] }).start();
+  await page.reload();
+  await held.until(() => held.asked.length >= 3, 5);
+  await run.api(page, "POST", "/logout");
+  held.letGo(PROFILES, LIST);
+  await held.until(() => held.answered.length >= 2, 5);
+  await page.waitForTimeout(500);
+  checks.expect([moves, (await seen()).message], [["/"], ""], "the page before the session's answer");
+  held.letGo(SESSION);
+  await page.waitForURL("**/login", WAIT);
+  await page.waitForTimeout(500);
+  checks.expect(moves, ["/", "/login"], "an ended session moves to the sign-in once");
+}
+
+// An early list that waited too long for the session's answer is asked for again.
+async function waited(checks) {
+  const { page, flow, run } = checks;
+  await checks.priced();
+  const id = await flow.quoteId();
+  await flow.toDashboard();
+  await opened(page);
+  const held = await new HeldAnswers(page, [SESSION, LIST]).start();
+  held.letGo(LIST);
+  await page.reload();
+  await held.until(() => held.answered.length, 5);
+  const { status } = await run.api(page, "DELETE", `/api/quote-sessions/${id}`);
+  checks.expect(status, 200, "the quote was not deleted meanwhile");
+  await page.waitForTimeout(5200);
+  await held.stop();
+  await opened(page);
+  checks.expect((await dashboard(page)).quotes, 0, "the Dashboard shows a list from before");
+}
+
+// A refresh while an Excel is made: the Dashboard then has the new file.
+async function made(checks) {
+  const { page, flow } = checks;
+  await checks.priced();
+  await flow.idle();
+  await page.locator("#sideDownloadButton").click();
+  await page.waitForFunction(() => state.activeJob?.type === "generate" && state.activeJob.phase === "running", null, WAIT);
+  await flow.refresh();
+  await flow.idle();
+  await flow.toDashboard();
+  await opened(page);
+  checks.expect((await dashboard(page)).tiles, ["1", "1", "1"], "the Dashboard after a refresh during an Excel");
+}
+
+await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made });

@@ -12633,9 +12633,10 @@ async function deleteSelectedPricingReference() {
   await deleteRepoPricingReference(selected.id, selected.source || "");
 }
 
-async function loadProfiles() {
+// read: how the answer is had; when the page opens it was asked for earlier (StartupReads).
+async function loadProfiles(read = getJson) {
   const context = beginAuthorityProfileRequest();
-  const { ok, data } = await getJson("/api/profiles");
+  const { ok, data } = await read("/api/profiles");
   if (!authorityProfileRequestIsFresh(context)) return false;
   if (!ok || !isPlainObject(data) || !Array.isArray(data.profiles) || !Array.isArray(data.pricing_references)) return false;
   if (!data.profiles.every((profile) => isPlainObject(profile)
@@ -21708,7 +21709,7 @@ async function loadQuoteDashboard(options = {}) {
   state.dashboardSelectedSessionIds = [];
   renderQuoteDashboard();
   try {
-    const { ok, data, status } = await getJson("/api/quote-sessions", { logFetchFailure: false });
+    const { ok, data, status } = await (options.read || getJson)("/api/quote-sessions", { logFetchFailure: false });
     if (state.quoteSessionDashboardLoadId !== loadId) return;
     if (status === 401 && data?.status === "auth_required") return;
     // A reply cut off before its end carries no list: that is a failed read, not an empty list.
@@ -23961,6 +23962,32 @@ function logClientEvent(event, details = {}, answer = null) {
     headers,
     body: JSON.stringify({ event, details: unreadableFile ? { ...details, errors: ["FILE_UNREADABLE"] } : details }),
   }).catch(() => {});
+}
+
+// What the page needs to open, asked for while the session's answer is still on its way (#429). An early answer says nothing
+// by itself: only the session's answer says who is signed in, or that nobody is. It counts once, and only when the server
+// made it for that same person and it came a few seconds ago at most. Any other is asked for again as if it never came.
+class StartupReads {
+  static FRESH_MS = 5000;
+
+  // ask: sends a request and does nothing else with its answer. askAgain: getJson. scope: who is signed in, once known.
+  constructor({ ask, askAgain, scope, now }) {
+    Object.assign(this, { ask, askAgain, scope, now, early: new Map() });
+  }
+
+  start(url) {
+    const answer = this.ask(url).then(async (response) => ({ status: response.status, data: await response.json(), at: this.now() }));
+    this.early.set(url, answer.catch(() => null));
+  }
+
+  async answer(url, options) {
+    const early = await this.early.get(url);
+    this.early.delete(url);
+    const age = early ? this.now() - early.at : -1;
+    const counts = age >= 0 && age <= StartupReads.FRESH_MS && early.status === 200
+      && Boolean(this.scope()) && early.data?.browser_recovery_scope === this.scope();
+    return counts ? { ok: true, status: 200, data: early.data } : this.askAgain(url, options);
+  }
 }
 
 async function initializeSession() {
@@ -27729,6 +27756,11 @@ async function boot() {
     browserTabRecovery.letGoOfClosed();
   }
   const adoptedLegacyCopy = !duplicate && browserTabRecovery.adoptLegacyRecords();
+  const startupReads = new StartupReads({ ask: (url) => fetch(url), askAgain: getJson, scope: currentBrowserRecoveryScope, now: Date.now });
+  const readEarly = (url, options) => startupReads.answer(url, options);
+  startupReads.start("/api/profiles");
+  // A refresh on a quote shows no list.
+  if (!takenFrom && safeWorkspaceViewJson()?.activeAppView !== "quote") startupReads.start("/api/quote-sessions");
   let earlierFiles = Promise.resolve([]);
   try {
     sessionReady = await initializeSession();
@@ -27750,6 +27782,7 @@ async function boot() {
     workspaceView = restoredWorkspaceViewState();
     if (takenFrom) workspaceView = { ...(workspaceView || buildWorkspaceViewSnapshot()), activeAppView: "quote", activeSidePanel: safeSessionJson()?.activeSidePanel };
     newSignIn = workspaceViewIsFromEarlierSignIn(workspaceView);
+    if (newSignIn && workspaceView.activeAppView === "quote") startupReads.start("/api/quote-sessions");
     const recoveringAuthentication = authenticationRecoveryMarkerPresent();
     if (recoveringAuthentication || newSignIn) {
       clearDashboardOperation();
@@ -27760,7 +27793,7 @@ async function boot() {
     } else dashboardOperation = restoredDashboardOperation();
     if (dashboardOperation) setDashboardLoadingState(true, dashboardOperationLoadingOptions(dashboardOperation));
     try {
-      profilesReady = await loadProfiles();
+      profilesReady = await loadProfiles(readEarly);
       if (profilesReady) profilesReady = startupPricingReferenceIsAvailable();
     } catch {
       // An unavailable prerequisite must not admit or rewrite saved authority.
@@ -27794,6 +27827,8 @@ async function boot() {
   // Staff who signed in again during an analysis or a Re message stay on its quote, where its result or failure shows, and
   // so do staff whose Re reply had arrived and waits for them (#209).
   const resumesAnalysis = ["draft", "basis_chat"].includes(state.activeJob?.type) || basisChatReplyWaits(state.basisChat, state.activeJob);
+  // What goes on now, or a save of the page just left that is still on its way, may change the list after it was read.
+  const listMayChange = Boolean(state.activeJob || dashboardOperation || ownQuoteSaves.unanswered());
   await resumeSavedJob();
   if (dashboardOperation && !state.activeJob) {
     const resumed = await resumeDashboardOperation(dashboardOperation);
@@ -27816,7 +27851,7 @@ async function boot() {
     }
   } else {
     showDashboard({ load: false });
-    await loadQuoteDashboard({ preserveViewState: true });
+    await loadQuoteDashboard({ preserveViewState: true, ...(listMayChange ? {} : { read: readEarly }) });
   }
   // What the restored copy holds beyond the server's is saved now, not only with the next change (#209).
   if (state.activeAppView === "quote" && refusedQuoteSave.own().unsent && !quoteSaveConflict.held()) queueQuoteSessionDraftStateSave({ sessionStateSaved: true, delay: 0 });

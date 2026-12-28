@@ -40827,7 +40827,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 write_local_log("quote_publication_projection_failed", unexpected_error_log_details(error_reference, exc))
                 self.send_json(failed_result_payload(error_reference), status=500)
                 return
-            self.send_json({"quote_sessions": sessions})
+            self.send_json({"quote_sessions": sessions, "browser_recovery_scope": browser_recovery_scope(auth_session)})
             return
         quote_session_download_match = re.fullmatch(r"/api/quote-sessions/([A-Za-z0-9_-]+)/download/([A-Za-z0-9_-]+)", path)
         if quote_session_download_match:
@@ -40971,6 +40971,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 "default_pricing_reference_id": workspace_pricing_reference_id(workspace),
                 "company_id": workspace["company"]["id"],
                 "workspace": workspace,
+                # Whose answer this is: the page asks for it before it knows who is signed in (app.js StartupReads).
+                "browser_recovery_scope": browser_recovery_scope(self.current_auth_session()),
             })
             return
         if path == "/api/settings":
