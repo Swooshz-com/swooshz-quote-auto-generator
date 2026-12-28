@@ -555,9 +555,10 @@ async function changing(checks) {
   await page.locator("#imageInput").setInputFiles({ name: "synthetic-one-more.pdf", mimeType: "application/pdf", buffer: syntheticPdf(1) });
   await page.waitForTimeout(500);
   await quote.held.stop();
+  // One let in gives no message to wait for.
+  await page.waitForFunction(() => !elements.stepMessagePopup.hidden || state.images.length > 2, null, { timeout: 60000 });
+  if (await page.evaluate(() => state.images.length) !== 2) throw new Error("FAULT a PDF over the page limit was added");
   await checks.saidSomething(/PDF references can have up to 96 pages in total/, "a PDF over the page limit");
-  // Stops here: the page would go on trying to save what the server refuses.
-  if (await page.locator("#fileList .file-item").count() !== 2) throw new Error("FAULT a PDF over the page limit was added");
   await back();
 
   // Contents that cannot be read: today's words, and nothing of the quote is lost.
