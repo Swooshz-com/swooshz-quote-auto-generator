@@ -237,7 +237,8 @@ async function checkSaveCompletionBoundary() {
       'pricingAuthorityContext','pricingAuthorityContextMatches','pricingAuthorityNumber','pricingReferenceAuthorityBasis',
       'pricingReferenceCatalogItem','pricingAuthorityCatalogDescription','normalizePricingAuthority',
       'pricingAuthorityPresentationRow','normalizeOutputPricingAuthority','bracketedCatalogReferenceParts',
-      'quoteCommercialStrictDataEqual','isPlainObject'].map(name => extract(name)).join('\n');
+      'quoteCommercialStrictDataEqual','isPlainObject'].map(name => extract(name)).join('\n')
+    + source.match(/\nclass PricingReferenceMemory \{[^]*?\n\}\n/)[0];
   const item = {id:'synthetic-item',section:'Synthetic',description:'Synthetic panel',unit_hint:'sqm',sale_unit_price:9.5};
   const catalogReference = {...reference,authority_items:[item]};
   const row = {source_basis_line_id:'row-a',section:item.section,description:item.description,unit:'sqm',pricing_keyword:item.id};

@@ -440,6 +440,8 @@ async function verifyCatalogueBaselineDisplay(page,index,fixture,outputDir) {
           elements.quoteExchangeRate.value='2';
           state.outputRows[index]=normalizeOutputRow(synchronizeOwnedOutputRowPrice({...state.outputRows[index],quantity:3},'10',{force:true,quoteCurrencyPrice:false}));
         }
+        // A changed list reaches the page as a new object, never as a change to the loaded one.
+        state.pricingReferences=structuredClone(state.pricingReferences);
         // Settle the normal derived pricingMatches projection before the no-effect check.
         renderPricingMatches(state.outputRows);renderPricingMatches(state.outputRows);
         const snapshot=()=>JSON.stringify({rows:state.outputRows,lineItems:state.lineItems,revision:state.outputRevision,refs:state.pricingReferences,
@@ -508,6 +510,7 @@ async function verifyCatalogueBaselineDisplay(page,index,fixture,outputDir) {
         if(name==='invalid-price')item.sale_unit_price=null,item.catalog_unit_price=null,item.unit_price=null;
         if(name==='bracketed-description')row.description='['+item.description+'] - Synthetic detail';
         row.pricing_authority.context=pricingAuthorityContext(row);
+        state.pricingReferences=structuredClone(state.pricingReferences);
         const snapshot=()=>JSON.stringify(state);
         const before=snapshot();
         const html=renderOutputPriceCells(row,index);
