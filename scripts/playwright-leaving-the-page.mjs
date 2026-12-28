@@ -1130,7 +1130,19 @@ async function nothingNew() {
   same((await sizes(typed)).tile, "31", "the size typed before a lost save");
 }
 
-const parts = { nothingNew, refreshing, typing, closing, backAndForward, someoneElseSaves, closedAndSaved, deleted, later, offlineAndHidden, confirming, excel, copies };
+// What staff type stays, or they are told: a Re message over a refresh, a size the quote cannot take, a closed tab's change
+// that a Duplicate leaves out, and words typed on as "Quote not saved" opens.
+async function typingOn() {
+  const { page, quoteId } = await start();
+  await page.locator('#basisReviewSurface li[data-basis-key="tile"] .basis-line-tool').click();
+  await page.locator("#basisChatPrompt").fill("A darker tile, please");
+  await refresh(page);
+  const chat = page.locator("#basisChatPrompt");
+  same([await chat.isVisible(), await chat.inputValue(), await page.evaluate(() => state.basisChat.lineIndex)], [true, "A darker tile, please", LINES.indexOf("tile")],
+    "a Re message half typed before a refresh");
+}
+
+const parts = { nothingNew, typingOn, refreshing, typing, closing, backAndForward, someoneElseSaves, closedAndSaved, deleted, later, offlineAndHidden, confirming, excel, copies };
 const part = process.argv[2] || "refreshing";
 try {
   assert(parts[part], "unknown part", part);

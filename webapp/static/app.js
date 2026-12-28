@@ -7010,6 +7010,8 @@ function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) {
   const acknowledged = recoveryAcknowledgement();
   const copy = { ...snapshot, page: ownQuoteSaves.page, cleanAt: acknowledged ? { ...acknowledged, open: recoveryWorkIsOpen(snapshot.basisChat) } : null };
   if (entryNotKept && entryNotKept.sessionId === safeQuoteSessionId(state.quoteSessionId || "")) copy.entryNotKept = entryNotKept;
+  const reMessage = halfTypedReMessage.now();
+  if (reMessage) copy.reMessage = reMessage;
   // A page being left, hidden or signed in again may next be read by a newer release (recoveryCopyFingerprint).
   if (state.quoteSessionDraftSaveStarted && (state.isPageUnloading || state.authenticationRecoveryRequested || document.visibilityState === "hidden")) {
     copy.draftFingerprint = recoveryCopyFingerprint(copy);
@@ -7661,7 +7663,10 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   state.originalAnalysisSnapshot = restoredState.originalAnalysisSnapshot || null;
   state.standardServiceRows = normalizeStandardServiceDecisions(restoredState.standardServiceRows);
   ownQuoteSaves.restore(isOwnedBrowserSnapshot ? savedState : null);
-  if (isOwnedBrowserSnapshot) entryNotKept = recoveryEntryNotKept(savedState);
+  if (isOwnedBrowserSnapshot) {
+    entryNotKept = recoveryEntryNotKept(savedState);
+    halfTypedReMessage.restore(savedState);
+  }
   const recoveredVersion = isOwnedBrowserSnapshot ? savedState.pricingDraftVersion : options.serverDraftVersion;
   state.pricingDraftVersion = targetSessionId ? false : "";
   state.quoteSaveConflictAnnounced = false;
@@ -18134,8 +18139,40 @@ function restoreBasisChatOverlay() {
     quantityLabel: saved.quantityLabel,
     preserveState: true,
   });
+  halfTypedReMessage.putBack();
   return true;
 }
+
+// The Re message staff were typing when the page was left: kept in the tab's browser copy and put back in its box, on the
+// line it was for. When the box does not open again, staff are told what was in it (sayEntryNotKept).
+const halfTypedReMessage = {
+  kept: null,
+
+  now() {
+    if (!reMessageIsTyped()) return this.kept;
+    const { sectionId, lineIndex } = state.basisChat;
+    return { text: String(elements.basisChatPrompt.value).slice(0, 1000), sectionId, lineIndex, sessionId: safeQuoteSessionId(state.quoteSessionId || "") };
+  },
+
+  restore({ reMessage, quoteSessionId }) {
+    this.kept = isPlainObject(reMessage) && typeof reMessage.text === "string" && reMessage.text.trim() && reMessage.sessionId
+      && reMessage.sessionId === safeQuoteSessionId(quoteSessionId || "") ? reMessage : null;
+  },
+
+  putBack() {
+    const { kept } = this;
+    if (!kept || kept.sectionId !== state.basisChat.sectionId || kept.lineIndex !== state.basisChat.lineIndex) return;
+    this.kept = null;
+    elements.basisChatPrompt.value = kept.text;
+  },
+
+  // Called once the page has opened again.
+  sayIfNotPutBack() {
+    if (!this.kept) return;
+    entryNotKept ||= { text: this.kept.text.trim().slice(0, 80), sessionId: this.kept.sessionId };
+    this.kept = null;
+  },
+};
 
 function closeBasisChatOverlay() {
   basisChatOverlayGeneration += 1;
@@ -26185,7 +26222,7 @@ class QuoteSaveConflict {
   // again nor leaving it loses anything.
   holdsNoChange() {
     const taken = this.held() ? recoveryAcknowledgement() : null;
-    return Boolean(taken) && !entryNotKept && !state.basisChat?.proposal && !state.basisChat?.authorityOwner && !reMessageIsTyped()
+    return Boolean(taken) && !entryNotKept && !state.basisChat?.proposal && !state.basisChat?.authorityOwner && !halfTypedReMessage.now()
       && !basisChatReplyWaits(state.basisChat, state.activeJob) && !draftFileContents.listIsOwed()
       && recoveryDraftFingerprint(quoteSessionDraftComparisonKey()) === taken.draft;
   }
@@ -27574,6 +27611,7 @@ async function boot() {
   showOlderRecoveryCopyHoldNotice();
   // A restored quote this page cannot save (after a reload or a new sign-in) says so at once, with its two ways out.
   quoteSaveConflict.report({ once: true });
+  halfTypedReMessage.sayIfNotPutBack();
   sayEntryNotKept();
   quoteSaveConflict.noteSize();
   if (newSignIn) saveWorkspaceViewState();
