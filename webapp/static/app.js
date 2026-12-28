@@ -2177,7 +2177,7 @@ function clearAiFailureBanner() {
 // Another quote is on the page: an error staff closed on the last one does not stay closed on this one.
 function forgetQuoteErrors() {
   state.analysisNotDone = "";
-  ["analysis", "file", "export", "download", CURRENCY_KEPT_SOURCE].forEach((source) => renderMessages([], "", { source }));
+  ["analysis", "file", "export", "download", CURRENCY_KEPT_SOURCE, PICKED_REFERENCE_GONE_SOURCE].forEach((source) => renderMessages([], "", { source }));
   blockedStepMessage.forget();
 }
 
@@ -3052,9 +3052,21 @@ function pickedPricingReference() {
   return pricingReferenceId && source ? pricingReferenceFromSelectionValue(`${source}::${pricingReferenceId}`) : null;
 }
 
-// What the list shows as chosen: the quote's own reference, or, while a choice is owed, only what staff picked.
+// What the list shows as chosen: what staff picked until Next takes it, else the quote's own reference, or none while a
+// choice is owed.
 function shownPricingReferenceValue() {
-  return pricingReferenceSelectValue((pricingReferenceChoiceIsOwed() ? pickedPricingReference() : currentPricingReference()) || {});
+  return pricingReferenceSelectValue(pickedPricingReference() || (pricingReferenceChoiceIsOwed() ? null : currentPricingReference()) || {});
+}
+
+const PICKED_REFERENCE_GONE_SOURCE = "picked_reference_gone";
+
+// Deleted in Settings, here or by another admin, after staff picked it: the list shows the quote's own again, and they are told.
+function dropPickedReferenceThatIsGone() {
+  if (!state.pricingReferenceSelectionIntent || !state.pricingReferences.length || pickedPricingReference()) return;
+  resetPendingPricingReferenceSelection();
+  const next = currentPricingReference() && !pricingReferenceChoiceIsOwed()
+    ? ", so the quote stays with the one it had. Pick another there if it should not." : ". Pick another one.";
+  renderMessages([withErrorCode(`The pricing reference picked on Customer is no longer there${next}`, "PRICING_REFERENCE_UNAVAILABLE")], "error", { source: PICKED_REFERENCE_GONE_SOURCE });
 }
 
 // The list of pricing references. While a choice is owed it starts with an entry that is none of them, so picking the
@@ -3968,7 +3980,8 @@ function renderQuoteCommercialReviewState() {
     return false;
   }
   const review = state.quoteCommercialReview || {};
-  renderMessages([withErrorCode(quoteCommercialReviewText(review), "PRICING_REFERENCE_UNAVAILABLE")], "error", {
+  // That the picked one is gone says to choose too, and why staff must do it again.
+  if (stepMessagePopup.source !== PICKED_REFERENCE_GONE_SOURCE) renderMessages([withErrorCode(quoteCommercialReviewText(review), "PRICING_REFERENCE_UNAVAILABLE")], "error", {
     source: "commercial_review", key: JSON.stringify([review.reason_code, review.blocked_identity]),
   });
   setResultStatus("Pricing review required", "is-warn");
@@ -6636,6 +6649,7 @@ function buildSessionSnapshot() {
     boothDimensions: state.boothDimensions,
     knownDetailsSize: state.knownDetailsSize,
     leftExchangeRates: exchangeRatesByKey(),
+    pickedPricingReference: state.pricingReferenceSelectionIntent,
     originalAnalysisSnapshot: state.originalAnalysisSnapshot,
     // Only quotes started from #363 carry this record; older drafts keep their saved shape.
     ...standardServiceDecisionsForSave(),
@@ -7830,6 +7844,11 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   // An earlier release saved "generating" as the quote's step, and did not say which one was before it.
   if (state.workflowStage === "generating") state.stageBeforeWaiting = "generating";
   forgetQuoteErrors();
+  // A pricing reference picked before the refresh is still picked. The quote's own rate is in the box by now.
+  if (isOwnedBrowserSnapshot && isPlainObject(savedState.pickedPricingReference)) {
+    state.pricingReferenceSelectionIntent = savedState.pickedPricingReference;
+    renderProfileOptions();
+  }
   if (state.aiFailed) {
     showAiFailureBanner();
   } else {
@@ -9020,6 +9039,7 @@ function clearCustomerDetails() {
   setInputValue(elements.quoteDate, todayDateInputValue());
   applyQuoteDateFormatFromHtml("");
   setInputValue(elements.projectNumber, "");
+  state.pricingReferenceSelectionIntent = null;
   resetQuoteCommercialFieldsToSelectedPricingReference({ markOwned: true });
   clearGeneratedQuoteState();
   renderProfileOptions();
@@ -9564,7 +9584,9 @@ function renderProfileOptions() {
   elements.profileSelect.setAttribute("aria-disabled", String(elements.profileSelect.disabled));
   renderSelectedPricingReferenceSummary();
   renderPricingReferenceDeleteOptions();
+  dropPickedReferenceThatIsGone();
   syncQuoteExchangeRateField();
+  if (state.pricingReferenceSelectionIntent) renderPendingPricingReferenceBasis();
 }
 
 function firstPricingReferenceOptionValue() {
@@ -10009,7 +10031,6 @@ function showPricingReferenceDeleteConfirm(reference) {
 
 function openSettingsModal() {
   if (!canManagePricingReferences()) return;
-  if (state.activeSidePanel === "customer" && !pricingReferenceChoiceIsOwed()) resetPendingPricingReferenceSelection();
   openPricingReferenceModal();
 }
 
@@ -12783,7 +12804,8 @@ function quoteDependencyChangesForNext() {
   if (!quoteHasDerivedResults()) return [];
   const changes = [];
   if (referenceFilesChangedSinceAnalysis()) changes.push("reference_files");
-  if (pendingPricingReferenceSelectionChanged()) changes.push("pricing_reference");
+  // Next on Customer takes a picked pricing reference, not the step before it.
+  if (state.activeSidePanel === "customer" && pendingPricingReferenceSelectionChanged()) changes.push("pricing_reference");
   return changes;
 }
 
@@ -13035,6 +13057,7 @@ function handleProfileSelectionChange() {
     resetPendingPricingReferenceSelection();
     return;
   }
+  renderMessages([], "", { source: PICKED_REFERENCE_GONE_SOURCE });
   syncQuoteExchangeRateField();
   renderPendingPricingReferenceBasis();
   updateSidePanelNav();
@@ -21589,7 +21612,7 @@ function showQuoteFlow() {
 
 function showDashboard(options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
-  if (state.activeSidePanel === "customer") resetPendingPricingReferenceSelection();
+  resetPendingPricingReferenceSelection();
   state.activeAppView = "dashboard";
   // The Re box lies under the top bar, so staff can leave its quote with it open.
   if (elements.basisChatOverlay?.hidden === false) closeBasisChatOverlay();
@@ -25739,9 +25762,6 @@ function setSidePanel(panelName, options = {}) {
   }
   const previousPanel = state.activeSidePanel;
   if (nextPanel !== previousPanel) renderMessages([], "", { source: "left_new_quote" });
-  if (previousPanel === "customer" && nextPanel !== "customer" && !pricingReferenceChoiceIsOwed()) {
-    resetPendingPricingReferenceSelection();
-  }
   const [title, eyebrow, subtitle] = panelTitles[nextPanel] || panelTitles.images;
   state.activeSidePanel = nextPanel;
   if (nextPanel === "customer" && previousPanel !== "customer" && !state.quoteViewOnly) {

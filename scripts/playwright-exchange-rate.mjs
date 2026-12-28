@@ -1,5 +1,5 @@
-// The exchange rate of a quote in another currency than its pricing reference, from Customer to the Excel (#443 row 23, #209
-// row 63). One line costs SGD 100. Synthetic data, no paid AI. Run one part: node scripts/playwright-exchange-rate.mjs new|picked.
+// The exchange rate of a quote in another currency than its pricing reference, from Customer to the Excel (#443 rows 23
+// and 9, #209 row 63). One line costs SGD 100. Synthetic data, no paid AI. Run one part: node scripts/playwright-exchange-rate.mjs new|picked.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
@@ -22,6 +22,7 @@ const said = (page) => page.evaluate(() => (stepMessagePopup.isOpen() ? document
 const box = (page) => page.locator("#quoteExchangeRate").inputValue();
 const currency = (page, code) => page.locator("#quoteCurrency").selectOption(code);
 const pick = (page, label) => page.locator("#profileSelect").selectOption({ label });
+const picked = (page) => page.locator("#profileSelect option:checked").textContent();
 const rate = async (page, value) => {
   await page.locator("#quoteExchangeRate").fill(value);
   await page.locator("#quoteExchangeRate").press("Tab");
@@ -71,6 +72,23 @@ async function withAnotherReference(flow, { code, cost }) {
   await page.waitForFunction(() => !state.isBooting && state.pricingReferences.length > 1 && !appIsBusy(), null, { timeout: 60000 });
 }
 
+// A pricing reference picked on Customer stays picked over Back and Next, a look at Settings and a refresh, each before Next.
+async function lookAround(flow, label) {
+  const { page } = flow, basis = page.locator("#selectedPricingReferenceSummary"), waits = "Selected. Continue to apply this pricing reference.";
+  await page.locator("#sideBackButton").click();
+  await page.waitForFunction(() => state.activeSidePanel === "images", null, { timeout: 30000 });
+  await next(flow, "customer");
+  same(await picked(page), label, "the picked pricing reference was lost on Back");
+  await page.locator("#settingsButton").click();
+  await page.locator("#pricingReferenceModal").waitFor({ state: "visible" });
+  await page.locator("#pricingReferenceCloseButton").click();
+  await page.locator("#pricingReferenceModal").waitFor({ state: "hidden" });
+  same(await picked(page), label, "the picked pricing reference was lost in Settings");
+  await flow.refresh();
+  await flow.idle();
+  same([await picked(page), await basis.textContent()], [label, waits], "the picked pricing reference was lost on a refresh");
+}
+
 const parts = {
   // A rate is asked for every other currency, and SGD 100 at 0.75 is USD 75 up to the Excel.
   async new(flow) {
@@ -102,7 +120,9 @@ const parts = {
     const { page } = flow;
     await withAnotherReference(flow, { code: "AUD", cost: 100 });
     await run.buildToBasis(page, { atCustomer: async () => {
+      assert(await picked(page) !== "Synthetic Reference", "the list already shows the pricing reference to pick");
       await pick(page, "Synthetic Reference");
+      await lookAround(flow, "Synthetic Reference");
       await currency(page, "USD");
       await rate(page, "0.75");
     } });
@@ -135,6 +155,7 @@ const parts = {
     await flow.refresh();
     await flow.idle();
     await stillInUsd("after a refresh");
+    same([await picked(page), await box(page)], ["Synthetic Other", ""], "a refresh changed what was picked, or its empty rate");
     await pick(page, "Synthetic Reference");
     same([await box(page), await refused(page)], ["", RATE_MISSING], "a rate of 1 nobody typed is in the box");
     await rate(page, "26.5");

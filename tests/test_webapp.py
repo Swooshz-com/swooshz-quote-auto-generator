@@ -19866,6 +19866,7 @@ const firstImage = {
   session_file_key: "first-key",
 };
 const state = {
+  activeSidePanel: "customer",
   images: [firstImage],
   blockingClarificationQuestions: [],
   originalAnalysisSnapshot: null,
@@ -19905,6 +19906,10 @@ assert.deepStrictEqual(quoteDependencyChangesForNext(), []);
 elements.profileSelect.value = "local::reference-b";
 state.pricingReferenceSelectionIntent = { id: "reference-b", source: "local" };
 assert.deepStrictEqual(quoteDependencyChangesForNext(), ["pricing_reference"]);
+// A pick stays while staff look at Upload, and only Next on Customer takes it (#443).
+state.activeSidePanel = "images";
+assert.deepStrictEqual(quoteDependencyChangesForNext(), []);
+state.activeSidePanel = "customer";
 
 elements.profileSelect.value = "bundled::reference-a";
 state.pricingReferenceSelectionIntent = null;
@@ -20298,8 +20303,11 @@ function normalizeTaxRate(value, fallback) { return Number.isFinite(Number(value
 function normalizeCurrencyLabel(value) { return String(value || "SGD").trim().toUpperCase(); }
 function taxRatePercentText(value) { return String(Number(value) * 100).replace(/\.0+$/, ""); }
 function updateSidePanelNav() { navUpdates += 1; }
-// The rate that goes with a picked reference is in tests/test_own_currency_rate.py.
+// The rate that goes with a picked reference, and the message of a deleted one, are in tests/test_own_currency_rate.py.
 function syncQuoteExchangeRateField() {}
+const PICKED_REFERENCE_GONE_SOURCE = "";
+function renderMessages() {}
+function isPlainObject(value) { return Boolean(value) && typeof value === "object"; }
 
 eval([
   "pricingReferenceSelectValue",
@@ -20317,6 +20325,7 @@ eval([
   "renderPendingPricingReferenceBasis",
   "quoteCommercialReviewRequired",
   "pricingReferenceChoiceIsOwed", "pickedPricingReference", "shownPricingReferenceValue",
+  "pendingPricingReferenceSelection",
   "resetPendingPricingReferenceSelection",
   "handleProfileSelectionChange",
 ].map(extractFunction).join("\n"));
@@ -23999,7 +24008,7 @@ eval([
   "applyPricingReferenceCommercialDefaults",
   "renderSelectedPricingReferenceSummary",
   "quoteCommercialSnapshotPricingBasis",
-  "renderProfileOptions", "renderPricingReferenceChoices",
+  "renderProfileOptions", "dropPickedReferenceThatIsGone", "renderPricingReferenceChoices",
   "pricingReferenceChoiceIsOwed", "pickedPricingReference", "shownPricingReferenceValue",
   "nextStepBlockReason",
   "updateSidePanelNav",
@@ -28655,7 +28664,7 @@ eval([
   "quoteCommercialRestorationReviewReason",
   "setQuoteCommercialReview",
   "syncSelectedPricingReference",
-  "renderProfileOptions", "renderPricingReferenceChoices", "pricingReferenceFromSelectionValue",
+  "renderProfileOptions", "dropPickedReferenceThatIsGone", "renderPricingReferenceChoices", "pricingReferenceFromSelectionValue",
   "pricingReferenceChoiceIsOwed", "pickedPricingReference", "shownPricingReferenceValue",
   "quoteSessionSnapshotForRestoration",
   "validQuoteDraftVersion",

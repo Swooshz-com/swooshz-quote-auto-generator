@@ -16,6 +16,9 @@ CHOOSE_FIRST = OWN + " For another currency, choose the currency first, then typ
 SAVED_WITH = OWN + " It was saved with 1.35."
 FILES = " The files made before (Excel) may still have the prices at 1.35"
 CHECK = "Check the quote's commercial details first."
+GONE = "The pricing reference picked on Customer is no longer there{} Code: PRICING_REFERENCE_UNAVAILABLE."
+GONE_KEEPS = GONE.format(", so the quote stays with the one it had. Pick another there if it should not.")
+GONE_OWED = GONE.format(". Pick another one.")
 
 
 class OwnCurrencyRateOnThePageTest(unittest.TestCase):
@@ -147,7 +150,7 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
     def test_the_message_goes_once_a_currency_is_taken_or_another_quote_is_opened(self):
         words = self.kept("SGD", "20.00")
         self.assert_said([["typed", 20], ["currency", "USD"], ["includedLine", None], ["currency", "USD"]], 2, [("SGD", [], words, True), ("USD", [], "", False)])
-        self.assert_said([["typed", 20], ["currency", "USD"], ["open", {"currency": "SGD", "rate": 1}]], 1, [("SGD", [], "", True)])
+        self.assert_said([["typed", 20], ["currency", "USD"], ["open", {"currency": "SGD", "rate": 1, "prices": "ref-sgd"}]], 1, [("SGD", [], "", True)])
 
     def test_while_output_is_closed_the_message_says_to_confirm_first(self):
         words = self.kept("SGD", "20.00", "Confirm the quotation basis first. Then, in Output,")
@@ -174,16 +177,52 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
         for name, steps, expected in (
             ("taken", [["take", None]], [taken]),
             ("put back", [["pick", "ref-sgd"], ["take", None], ["pick", "ref-aud"]], [usd, usd, picked]),
-            ("dropped", [["unpick", None]], [usd]),
+            ("left for the Dashboard", [["dashboard", None]], [usd]),
             ("another in the quote's currency", [["pick", "ref-usd"], ["take", None]], [("1", 1.35, False), ("1", 1, False)]),
             ("left before Next", [["reopen", None]], [usd]),
-            ("refreshed before Next", [["refresh", None], ["pick", "ref-aud"]], [usd, picked]),
+            ("refreshed before Next", [["refresh", None], ["take", None]], [picked, taken]),
             ("gone to another currency meanwhile", [["moved", ["ref-aud", "EUR"]], ["rate", "1.1"], ["take", None]], [waits, ("1.1", 1.35, False), ("1.1", 1.1, False)]),
         ):
             for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [["currency", "USD"], ["rate", "1.35"], *aud, *steps]} for life in LIVES}).items():
                 with self.subTest(name, life=life):
                     self.assertEqual([(step["box"], step["rate"], step["next"]) for step in seen[1:]], [usd, waits, picked, *expected])
                     self.assertEqual([text for step in seen for text in step["said"] if text != CHECK], [])
+
+    def test_a_picked_reference_that_was_deleted_goes_and_staff_are_told_each_time(self):
+        """Deleted in Settings, here or by another admin: the quote keeps its own, with its rate."""
+        usd = [["currency", "USD"], ["rate", "1.35"]]
+        for name, steps in (
+            ("read again", [["pick", "ref-aud"], ["deleted", "ref-aud"]]),
+            ("one after another", [["pick", "ref-aud"], ["deleted", "ref-aud"], ["closeMessage", None], ["pick", "ref-usd"], ["deleted", "ref-usd"]]),
+            ("after a refresh", [["pick", "ref-aud"], ["refresh", "ref-aud"]]),
+        ):
+            for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [*usd, *steps]} for life in LIVES}).items():
+                with self.subTest(name, life=life):
+                    self.assertEqual({key: seen[-1][key] for key in ("list", "box", "rate", "said", "window")},
+                                     {"list": "ref-sgd", "box": "1.35", "rate": 1.35, "said": [GONE_KEEPS], "window": GONE_KEEPS})
+
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [["pick", "ref-aud"], ["deleted", "ref-aud"], ["open", {"currency": "SGD", "rate": 1, "prices": "ref-sgd"}]]} for life in LIVES}).items():
+            with self.subTest("another quote opened", life=life):
+                self.assertEqual([step["window"] for step in seen[1:]], [GONE_KEEPS, ""])
+
+    def test_a_picked_reference_that_was_deleted_while_a_choice_is_owed_asks_for_another(self):
+        """The quote has none to stay with. After a refresh only the older review was said, nothing of the pick."""
+        for name, steps in (("read again", [["deleted", "ref-aud"]]), ("after a refresh", [["refresh", "ref-aud"]])):
+            for life, seen in self.walks(self.opened(["wentTo", "EUR"], ["pick", "ref-aud"], *steps, currency="USD", rate=1.35, prices="ref-sgd")).items():
+                with self.subTest(name, life=life):
+                    self.assertEqual((seen[2]["list"], seen[-1]["list"], seen[-1]["window"]), ("ref-aud", "", GONE_OWED))
+
+    def test_a_picked_reference_stays_while_the_list_could_not_be_read(self):
+        for life, seen in self.walks(self.opened(["pick", "ref-aud"], ["notRead", None], currency="USD", rate=1.35, prices="ref-sgd")).items():
+            with self.subTest(life=life):
+                self.assertEqual((seen[-1]["list"], [text for step in seen for text in step["said"] if "no longer there" in text]), ("ref-aud", []))
+
+    def test_reset_draft_on_customer_drops_the_picked_reference(self):
+        """It cleared the currency and the rate, and Next then took the picked one all the same."""
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [["pick", "ref-aud"], ["currency", "USD"], ["rate", "0.9"], ["customerReset", None], ["take", None]]} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["list"], step["currency"], step["box"], step["rate"]) for step in seen], [
+                    ("ref-aud", "SGD", "1", 1), ("ref-aud", "USD", "", None), ("ref-aud", "USD", "0.9", None), *[("ref-sgd", "SGD", "1", 1)] * 2])
 
     def test_a_reference_picked_for_a_quote_whose_currency_nobody_chose_needs_no_rate(self):
         """The quote goes to its currency with Next, so nobody is asked for a rate that is 1 by then."""
