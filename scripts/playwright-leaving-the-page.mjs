@@ -64,7 +64,7 @@ const daysLater = async (page, id, days) => {
 // This page's saves never leave it. A browser sends the last save of a closing page past every test hook, so it is done here.
 // waiting: they get no answer, not even a failure, whose dialog would close an open box or cover the page.
 const cutOff = (page, { waiting = false } = {}) => page.evaluate((hangs) => {
-  const real = window.fetch;
+  const real = window.realFetch = window.fetch;
   window.fetch = (url, options) => (options?.method !== "POST" || !String(url).includes("/api/quote-sessions") ? real(url, options)
     : hangs ? new Promise(() => {}) : Promise.reject(new TypeError("Synthetic: cut off")));
 }, waiting);
@@ -1092,7 +1092,42 @@ async function excel() {
   check(out.signedOut, "Logout asks about an Excel run in another tab", out);
 }
 
-const parts = { refreshing, typing, closing, backAndForward, someoneElseSaves, closedAndSaved, deleted, later, offlineAndHidden, confirming, excel, copies };
+// The save before Re-Analyse never arrives, and someone else saves the quote: a page that holds nothing of staff's own opens
+// the quote as it is now, and says nothing of changes that would be lost.
+async function nothingNew() {
+  const { page, quoteId } = await start();
+  const [again, back, typed] = [await newTab(page), await newTab(page), await newTab(page)];
+  for (const each of [again, back, typed]) await changes.modify(each, quoteId, "basis");
+  const reAnalyse = async (each) => {
+    await each.locator("#analyseAgainButton").click();
+    await each.locator("#analysisConfirmStartButton").click();
+    await each.waitForFunction(() => !appIsBusy() && (!elements.excelGeneratingModal.hidden || stepMessagePopup.isOpen()), null, { timeout: 15000 });
+    return each.evaluate(() => (elements.excelGeneratingModal.hidden ? stepMessagePopup.list.innerText : ""));
+  };
+  for (const each of [page, again, back, typed]) {
+    await cutOff(each);
+    if (each === typed) await changes.typeSize(typed, "tile", "31");
+    if (each === typed) await heard(typed);
+    const lost = await reAnalyse(each);
+    check(lost.includes("Code: CONNECTION_LOST."), "the words of a lost save before Re-Analyse", lost);
+    // The next save goes out again.
+    await each.evaluate(() => { window.fetch = window.realFetch; });
+  }
+  await someoneElse(quoteId, "carpet");
+  await refresh(page);
+  same([await dialog(page), (await tags(page)).carpet], ["", "Exclude"], "a refresh with nothing new");
+  await reAnalyse(again);
+  same(await dialog(again), "Quote not saved: This quote changed in another tab or session. Reopen it to see the latest version, then try again. Code: BASIS_STALE.", "Re-Analyse again with nothing new");
+  await back.locator("#backToDashboardButton").click();
+  await back.waitForFunction(() => !appIsBusy() && (state.activeAppView === "dashboard" || !elements.excelGeneratingModal.hidden), null, { timeout: 30000 });
+  same([await back.evaluate(() => state.activeAppView), await dialog(back)], ["dashboard", ""], "Back with nothing new");
+  // A size typed there is staff's own.
+  await refresh(typed);
+  check((await dialog(typed)).includes("Reopen drops the changes on this page"), "a refresh with a change of their own", await dialog(typed));
+  same((await sizes(typed)).tile, "31", "the size typed before a lost save");
+}
+
+const parts = { nothingNew, refreshing, typing, closing, backAndForward, someoneElseSaves, closedAndSaved, deleted, later, offlineAndHidden, confirming, excel, copies };
 const part = process.argv[2] || "refreshing";
 try {
   assert(parts[part], "unknown part", part);

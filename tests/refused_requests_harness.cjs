@@ -356,5 +356,56 @@ const cases = {
     }
     console.log(JSON.stringify(words));
   },
+  // The save before Re-Analyse gets no answer and never arrives, and a colleague saves the quote (#209): a page that holds
+  // nothing of staff's own does not tell them that Reopen drops their changes, and Back asks nothing.
+  async nothingNew() {
+    const words = {};
+    for (const [name, change] of [["nothing of their own", ""], ["a change of their own", `elements.clientName.value = "Another Client";`],
+      ["a Re message half typed", `elements.basisChatOverlay.hidden = false; elements.basisChatPrompt.value = "A darker tile";`]]) {
+      let lost = true;
+      const page = openPage((url) => {
+        if (url !== "/api/quote-sessions") return null;
+        if (lost) throw new TypeError("Synthetic: no answer");
+        return refusals.conflict;
+      });
+      page.run(`${FINISHED} analysisInputSignature = () => ""; replaceChangedMarkup = () => {};
+        state.images = [{ name: "a.png", type: "image/png", data_url: "data:image/png;base64,AA==" }];
+        rememberConfirmedQuoteSessionDraft("quote-00000001", quoteSessionDraftComparisonKey());
+        draftFileContents.noteServerFiles("quote-00000001", sessionFileRecordsFromDraft());
+        rememberRecoveryAcknowledgedDraft("quote-00000001", state.pricingDraftVersion, quoteSessionDraftComparisonKey()); ${change}`);
+      await page.run("handleDraftBasis()");
+      const leaves = await page.run("saveQuoteBeforeLeaving({})");
+      lost = false;
+      await page.run("handleDraftBasis()");
+      const again = page.json("dialogs").at(-1);
+      page.run("dialogs.length = 0; logout.otherTabs = new Map();");
+      const logout = page.json("logout.losses('').map(({ kind }) => kind)");
+      await page.run("returnToDashboard()");
+      words[name] = [again, page.json("dialogs").at(-1) || "", page.json("state.activeAppView"), logout, leaves];
+    }
+    console.log(JSON.stringify(words));
+  },
+  // The save before Re-Analyse gets no answer, the pricing reference changes and the page is refreshed: a quote staff did not
+  // change keeps its total and Excel, as nothing is saved when they leave it (#250).
+  async lostSaveThenReview() {
+    let lost = true;
+    const page = openPage((url) => {
+      if (url === "/api/quote-sessions" && lost) throw new TypeError("Synthetic: no answer");
+      return null;
+    });
+    page.run(`${FINISHED} analysisInputSignature = () => ""; replaceChangedMarkup = () => {};
+      state.images = [{ name: "a.png", type: "image/png", data_url: "data:image/png;base64,AA==" }];
+      rememberConfirmedQuoteSessionDraft("quote-00000001", quoteSessionDraftComparisonKey());
+      draftFileContents.noteServerFiles("quote-00000001", sessionFileRecordsFromDraft());
+      rememberRecoveryAcknowledgedDraft("quote-00000001", state.pricingDraftVersion, quoteSessionDraftComparisonKey());`);
+    await page.run("handleDraftBasis()");
+    lost = false;
+    page.run("saveSessionState(); var kept = JSON.parse(JSON.stringify(buildRecoverySnapshot())); forgetRecoveryAcknowledgedDraft(); take('b', 'initial_capture');");
+    await page.run("applyQuoteSessionSnapshot(kept, { suppressAutomaticOperations: true })");
+    page.run(`setQuoteCommercialReview("pricing_reference_digest_mismatch", "synthetic-reference", "company"); acknowledgePricingReviewInDraft();`);
+    const before = page.sent.length;
+    assert.equal(await page.run("saveQuoteBeforeLeaving({})"), true);
+    assert.deepEqual(page.sent.slice(before).map((one) => one.url), []);
+  },
 };
 cases[process.argv[2]]().catch((error) => { console.error(error); process.exitCode = 1; });

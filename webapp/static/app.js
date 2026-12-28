@@ -6676,7 +6676,7 @@ function recoveryDraftValueFingerprint(value) {
 
 function setRecoveryAcknowledgedDraft(sessionId, version, fingerprint, draft = "") {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
-  if (!safeSessionId || !validQuoteDraftVersion(version) || typeof fingerprint !== "string" || !fingerprint) {
+  if (!safeSessionId || !(validQuoteDraftVersion(version) || version === false) || typeof fingerprint !== "string" || !fingerprint) {
     forgetRecoveryAcknowledgedDraft();
     return;
   }
@@ -6814,7 +6814,8 @@ class OwnQuoteSaves {
   }
 
   // Called as a request that can save the quote is sent, from the version the page holds. Returns what answered() needs, with
-  // the request's headers. change: false for an Excel or PDF run, which saves the quote as it already is on the server.
+  // the request's headers. change: false for one that saves the quote as it already is on the server: an Excel or PDF run,
+  // and the save before an analysis when staff changed nothing.
   send(covers = "", { change = true } = {}) {
     const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
     const before = { sent: this.unanswered(), kept: this.kept };
@@ -7775,8 +7776,8 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   if (!loadedFromServer && savedMarker && savedMarker.version === restoredVersion && typeof savedMarker.draft === "string"
     && (savedMarker.open !== true || recoveryWorkIsOpen())) {
     try {
-      // Not while a save sent from there has no answer: it may have taken something else to the server.
-      copyMatchesMarker = !ownQuoteSaves.unanswered() && recoveryCopyFingerprint(savedState) === savedMarker.draft;
+      // Not while a change sent from there has no answer: the server may hold something else.
+      copyMatchesMarker = !ownQuoteSaves.changeIsUnheard() && recoveryCopyFingerprint(savedState) === savedMarker.draft;
     } catch {
       copyMatchesMarker = false;
     }
@@ -7870,7 +7871,7 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
   const version = state.pricingDraftVersion;
   const own = ownQuoteSaves.unanswered();
   if (!validQuoteDraftVersion(version) && !(version === "create" && own)) return;
-  const clean = !own && recoveryCleanDraftVersion() === version;
+  const clean = !ownQuoteSaves.changeIsUnheard() && recoveryCleanDraftVersion() === version;
   const recoveryEpoch = browserRecoveryEpoch;
   const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`,
     { persistSession: false, sessionId, expectedStatus: 404, headers: OwnQuoteSaves.headers(own) });
@@ -18812,7 +18813,12 @@ function rememberSavedDraftAsAcknowledged(sessionId, version, draftKey, fingerpr
 function requireQuoteDraftReopen(unanswered = "") {
   if (!unanswered && ownQuoteSaves.changeMayBeOwn) unanswered = "CONNECTION_LOST";
   ownQuoteSaves.changeMayBeOwn = false;
-  if (state.pricingDraftVersion !== false) Object.assign(state, { quoteSaveConflictAnnounced: false, quoteSaveUnanswered: unanswered });
+  if (state.pricingDraftVersion !== false) {
+    Object.assign(state, { quoteSaveConflictAnnounced: false, quoteSaveUnanswered: unanswered });
+    // What the server took from this page last stays known under the hold (QuoteSaveConflict.holdsNoChange).
+    if (recoveryAcknowledgement() && !ownQuoteSaves.changeIsUnheard()) recoveryAcknowledgedDraft = { ...recoveryAcknowledgedDraft, version: false };
+    else forgetRecoveryAcknowledgedDraft();
+  }
   state.pricingDraftVersion = false;
   saveSessionState();
 }
@@ -18824,6 +18830,7 @@ function quoteHeldCode() {
 }
 
 function quoteHeldMessage() {
+  if (quoteHeldCode() === "BASIS_STALE" && quoteSaveConflict.holdsNoChange()) return FAILURE_CODE_MESSAGES.get("BASIS_STALE");
   return { BASIS_STALE: QUOTE_SAVE_CONFLICT_MESSAGE, NOT_FOUND: QUOTE_GONE_MESSAGE, RESULT_NOT_READY: QUOTE_SAVE_UNVERIFIED_MESSAGE }[quoteHeldCode()] || QUOTE_SAVE_UNANSWERED_MESSAGE;
 }
 
@@ -20449,7 +20456,9 @@ async function saveCurrentQuoteSession(options = {}) {
     } else {
       quoteSavePace.sent();
       // Without its file list, a save does not hold everything while a file change is owed.
-      const sending = ownQuoteSaves.send(payload.draft_files || !draftFileContents.listIsOwed() ? payloadFingerprint : "");
+      const holdsAll = Boolean(payload.draft_files) || !draftFileContents.listIsOwed();
+      const holdsNothingNew = holdsAll && !payload.draft_files && Boolean(payloadFingerprint) && recoveryAcknowledgement()?.draft === payloadFingerprint;
+      const sending = ownQuoteSaves.send(holdsAll ? payloadFingerprint : "", { change: !holdsNothingNew });
       result = await postJson("/api/quote-sessions", payload, { persistSession: false, sessionId: requestedContextSessionId, headers: sending.headers });
       ownQuoteSaves.answered(sending, result);
     }
@@ -21339,6 +21348,8 @@ function showDashboard(options = {}) {
 
 // The last save before the quote is left. True once the server holds it, its files included.
 async function saveQuoteBeforeLeaving(saveFailure) {
+  // Nothing on this page is new: a save still without an answer took nothing of staff's, so nobody else's change matters.
+  if (!ownQuoteSaves.changeIsUnheard() && recoveryCleanDraftVersion({ besideOpenWork: true }) && !draftFileContents.listIsOwed()) return true;
   // The change may be saved already without the file list it was held back from: it is sent again even so, which gives
   // a slow server the time to answer with its files before staff leave.
   const save = () => saveQuoteSessionDraftState({
@@ -21394,6 +21405,10 @@ async function returnToDashboard({ agreed = false } = {}) {
   }
   // While this page holds work it cannot save, Back to Dashboard and the brand ask every time and stay on the quote
   // until staff choose Save as a new quote or Reopen, or agree to leave a quote that is gone (#209).
+  if (quoteSaveConflict.holdsNoChange()) {
+    quoteSaveConflict.leave();
+    return;
+  }
   if (quoteSaveConflict.askToLeave() || quoteSaveConflict.report()) return;
   if (state.pricingDraftVersion === false || state.quoteViewOnly) {
     clearQuoteSessionDraftSaveTimer();
@@ -26142,6 +26157,15 @@ class QuoteSaveConflict {
     return state.pricingDraftVersion === false && !state.quoteViewOnly && Boolean(safeQuoteSessionId(state.quoteSessionId || ""));
   }
 
+  // Held, and nothing on this page is staff's own: the quote is as the server last took it from here, so neither opening it
+  // again nor leaving it loses anything.
+  holdsNoChange() {
+    const taken = this.held() ? recoveryAcknowledgement() : null;
+    return Boolean(taken) && !entryNotKept && !state.basisChat?.proposal && !state.basisChat?.authorityOwner && !reMessageIsTyped()
+      && !basisChatReplyWaits(state.basisChat, state.activeJob) && !draftFileContents.listIsOwed()
+      && recoveryDraftFingerprint(quoteSessionDraftComparisonKey()) === taken.draft;
+  }
+
   // Only staff working on the quote are asked: the Dashboard, a page being left and a sign-in in progress stay quiet.
   staffAreOnQuote() {
     return state.activeAppView === "quote" && !state.isBooting && !state.isPageUnloading
@@ -26295,13 +26319,16 @@ class QuoteSaveConflict {
       loss: "This quote was deleted, or you can no longer open it. Your last changes to it will be lost.",
       detail: withErrorCode("To keep your work, press Cancel, then Save as a new quote.", "NOT_FOUND"),
     }, {
-      confirm: () => {
-        clearSessionState();
-        resetCurrentQuoteDraftState();
-        showDashboard();
-      },
+      confirm: () => this.leave(),
       cancel: () => this.report(),
     });
+  }
+
+  // The Dashboard, and this browser keeps nothing of the held quote.
+  leave() {
+    clearSessionState();
+    resetCurrentQuoteDraftState();
+    showDashboard();
   }
 
   // Opens the saved quote as Modify quote does; the changes on this page are dropped.
@@ -26683,7 +26710,7 @@ class Logout {
   findLosses(unsaved) {
     const losses = [];
     const add = (kind, text, reason = "") => losses.push({ kind, text, reason });
-    const notSaved = quoteSaveConflict.held() ? withErrorCode(quoteHeldMessage(), quoteHeldCode()) : unsaved;
+    const notSaved = !quoteSaveConflict.held() ? unsaved : quoteSaveConflict.holdsNoChange() ? "" : withErrorCode(quoteHeldMessage(), quoteHeldCode());
     if (notSaved) add("unsaved", ownQuoteSaves.unanswered() ? Logout.MAY_NOT_BE_SAVED : Logout.NOT_SAVED, notSaved);
     const { activeJob, basisChat } = state;
     // A Re message also counts as a running analysis for the page.

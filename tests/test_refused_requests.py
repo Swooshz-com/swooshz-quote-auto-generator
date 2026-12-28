@@ -124,6 +124,21 @@ class RefusedRequestsTest(unittest.TestCase):
                 self.assertRegex(said, r"^This quote is no longer in the Dashboard: it was deleted, or you can no longer open it\. .*Code: NOT_FOUND\.$")
                 self.assertEqual(others, 0)
 
+    def test_a_lost_save_before_an_analysis_costs_no_total(self):
+        self.run_case("lostSaveThenReview", {})
+
+    def test_a_page_with_nothing_new_is_not_told_that_it_loses_changes(self):
+        # The server looked at this page's own saves: the change is somebody else's.
+        conflict = {"status": 409, "body": {**CONFLICT["conflict"]["body"], "page_saves_checked": True}}
+        words = json.loads(self.run_case("nothingNew", {"conflict": conflict}))
+        self.assertEqual(words["nothing of their own"], [
+            "This quote changed in another tab or session. Reopen it to see the latest version, then try again. Code: BASIS_STALE.", "", "dashboard", [], True])
+        for own, losses, leaves in (("a change of their own", ["unsaved"], False), ("a Re message half typed", ["unsaved", "message"], True)):
+            with self.subTest(own=own):
+                again, *left = words[own]
+                self.assertIn("Reopen drops the changes on this page", again)
+                self.assertEqual(left, [again, "quote", losses, leaves])
+
 
 if __name__ == "__main__":
     unittest.main()
