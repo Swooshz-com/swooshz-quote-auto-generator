@@ -112,6 +112,11 @@ class UnitWordsStayWholeTest(unittest.TestCase):
         cells = {how: self.quantity_cells(path) for how, path in self.files_of([(41, "telecommunications")])}
         self.assertEqual({how: column.get("telecommunications") for how, column in cells.items()}, {"bundled layout": None, "quote template": True})
 
+    def test_the_table_s_own_font_counts(self):
+        # Standard's table is Calibri, not bold: the unit prints at 6.1 points there. In Arial it would be 5.7, in bold 5.95.
+        [cells] = [self.quantity_cells(path) for how, path in self.files_of([(41, "telecommunications-kits")]) if how == "quote template"]
+        self.assertIs(cells.get("telecommunications-kits"), True)
+
     def test_a_word_too_long_to_be_read_in_smaller_type_is_cut_as_before(self):
         # 13 of the widest letters would print at 5 points; so would a unit of 25 ordinary ones.
         for unit in ("mmmmmmmmmmmmm", "interconnections-per-hall"):
@@ -122,16 +127,16 @@ class UnitWordsStayWholeTest(unittest.TestCase):
                     self.assertNotIn(True, cells.values())
 
     def test_a_unit_column_of_its_own_has_the_same_smallest_type(self):
-        # Column C of this template is 36 points wide in Arial 10: "workstations" prints at 6.5 points there, the last one would at 3.
-        units = ("nos", "man days", "workstations", "interconnections-per-hall")
+        # Column C of this template is 36 points wide in Arial 10: "workstations" prints at 6.5 points there, the fourth would at 3.
+        units = ("nos", "man days", "workstations", "interconnections-per-hall", "sets")
         lines = [dataclasses.replace(line, unit=unit) for line, unit in zip(templates.synthetic_lines(len(units)), units, strict=True)]
         tmp, path = templates.render(templates.custom_template(), templates.synthetic_brief(), lines)
         with tmp:
             cells = self.quantity_cells(path, "C")
-        self.assertEqual([cells.get(unit) for unit in units], [False, True, True, None])
-        # The last one is broken over lines, as in the quantity column, so none of its letters is lost.
+        self.assertEqual([cells.get(unit) for unit in units], [False, True, True, None, False])
+        # The fourth is broken over lines, as in the quantity column. None of its letters is lost, and the next item stands below it.
         words = list(cells)
-        self.assertEqual("".join(words[words.index("workstations") + 1:]), units[-1])
+        self.assertEqual("".join(words[words.index("workstations") + 1:words.index("sets")]), "interconnections-per-hall")
         self.assertEqual(sum(cells.values()), 2)
 
 

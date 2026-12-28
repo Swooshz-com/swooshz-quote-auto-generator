@@ -80,6 +80,11 @@ const DONE_BUT_LOST = {
 const idle = (page) => page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy()
   && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
 const free = (page) => page.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
+// Back to Dashboard on a quote whose files were all taken out asks first: it is deleted.
+const leaveAnyway = async (page) => {
+  await page.locator("#backToDashboardButton").click();
+  await page.locator("#confirmResetDraftButton", { hasText: "Leave anyway" }).click();
+};
 const dialog = (page) => page.evaluate(() => {
   const modal = document.querySelector("#excelGeneratingModal");
   return modal && !modal.hidden ? document.querySelector("#excelGeneratingTitle").innerText.trim() : "";
@@ -216,7 +221,7 @@ async function backFromAnUnfinishedQuote() {
         answered += 1;
         return answer(route);
       });
-      await page.locator("#backToDashboardButton").click();
+      await leaveAnyway(page);
       await free(page);
       const after = await leaving(page);
       const title = await dialog(page);
@@ -229,7 +234,7 @@ async function backFromAnUnfinishedQuote() {
       let gone = false;
       if (after.view === "quote") {
         await page.locator("#excelGeneratingCloseButton").click();
-        await page.locator("#backToDashboardButton").click();
+        await leaveAnyway(page);
         await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
         gone = !await onServer(page, before.quote);
       }
@@ -242,7 +247,7 @@ async function backFromAnUnfinishedQuote() {
     await unfinishedQuote(page);
     const { quote } = await leaving(page);
     const removed = await run.api(page, "DELETE", `/api/quote-sessions/${quote}`);
-    await page.locator("#backToDashboardButton").click();
+    await leaveAnyway(page);
     await free(page);
     const after = await leaving(page);
     check("backGoesOnWhenTheQuoteIsAlreadyGone", removed.status === 200 && after.view === "dashboard" && await dialog(page) === "", { removed, after });

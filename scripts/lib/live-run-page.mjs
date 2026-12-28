@@ -83,7 +83,16 @@ export class AppPage extends QuoteFlow {
         must(!open.length, "a box of the app is in the way", open);
         throw error;
       });
-      await page.waitForFunction(() => !appIsBusy() && (document.querySelector("#quoteDashboardPanel.is-active") || document.querySelector("#excelGeneratingModal.is-ready")));
+      const asked = page.locator("#resetDraftConfirmModal");
+      const settled = () => page.waitForFunction(() => !elements.resetDraftConfirmModal.hidden
+        || (!appIsBusy() && (document.querySelector("#quoteDashboardPanel.is-active") || document.querySelector("#excelGeneratingModal.is-ready"))));
+      await settled();
+      // A step that stopped on Upload left a new quote of the run there, or a Re message: the app asks before it drops them.
+      if (await asked.isVisible()) {
+        must((await this.text("#resetDraftConfirmTitle")) === "Leave and lose this work?", "the app asks something else before the Dashboard opens");
+        await page.locator("#confirmResetDraftButton").click();
+        await settled();
+      }
     }
     const size = page.locator("#dashboardPageSizeSelect:enabled");
     if (await size.count()) await size.selectOption("0");
@@ -150,7 +159,7 @@ export class AppPage extends QuoteFlow {
     const { page } = this;
     if (await page.locator("#pricingReferenceModal").isHidden()) await page.locator("#settingsButton").click();
     await page.locator("#pricingReferenceModal").waitFor({ state: "visible" });
-    await this.#settingsIdle();
+    await this.settingsIdle();
     if (tab === "templates") {
       await page.locator("#settingsTemplatesTab").click();
       await page.locator("#qtList .qt-row").first().waitFor();
@@ -165,10 +174,17 @@ export class AppPage extends QuoteFlow {
     await page.locator(sign).waitFor({ state: "visible" });
   }
 
-  #settingsIdle() { return this.page.waitForFunction(() => !pricingReferenceOperationBusy(), null, { timeout: 120000 }); }
+  settingsIdle() { return this.page.waitForFunction(() => !pricingReferenceOperationBusy(), null, { timeout: 120000 }); }
+
+  // The saved price lists as the server has them, by name.
+  async priceListNames() {
+    const response = await this.page.request.get(`${this.window.baseUrl}/api/settings/pricing-references`);
+    must(response.status() === 200, "the price lists cannot be read from the server", response.status());
+    return (await response.json()).pricing_references.map((list) => list.label);
+  }
 
   async closeSettings() {
-    await this.#settingsIdle();
+    await this.settingsIdle();
     await this.page.locator("#pricingReferenceCloseButton").click();
     await this.page.locator("#pricingReferenceModal").waitFor({ state: "hidden" });
   }

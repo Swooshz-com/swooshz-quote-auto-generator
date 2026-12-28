@@ -96,7 +96,7 @@ const cases = {
     assert(await page.evaluate(() => state.activeSidePanel === "basis" && !state.basisConfirmed), "a tick alone let Confirm through");
     await picture(page, "refused");
 
-    // Leaving the box says nothing, a number alone is refused, and the box shows all of a long answer.
+    // Leaving the box says nothing, a number alone or two sizes are refused, and the box shows all of a long answer.
     let box = await openBox(page, "posts");
     same(await box.inputValue(), "1200 nos", "the box does not hold the size shown");
     await box.fill("1200 cartons");
@@ -116,9 +116,15 @@ const cases = {
     await box.waitFor({ state: "detached", timeout: 10000 });
     holds(await pageText(page), NO_UNIT, "clicking away answered the question");
     box = await openBox(page, "crew");
-    await box.fill("3");
-    await box.press("Enter");
-    same(await box.evaluate((input) => [input.isConnected, input.value]), [true, "3"], "a number without its unit was taken");
+    // The page clears the message as soon as the browser has shown it.
+    await box.evaluate((input) => input.addEventListener("invalid", () => { input.dataset.said = input.validationMessage; }));
+    for (const refused of ["3", "6x3", "6 1/2 sqm", "1 lot and 3 days"]) {
+      await box.fill(refused);
+      await box.evaluate((input) => { delete input.dataset.said; });
+      await box.press("Enter");
+      same(await box.evaluate((input) => [input.isConnected, input.value, input.dataset.said]),
+        [true, refused, "Enter the quantity with its unit, for example 6 nos or 3 days."], "a number alone or two sizes were taken");
+    }
     await box.press("Escape");
 
     // The size typed is the line's own from then on, and is corrected in the same box. Enter on the one shown is an answer too.
