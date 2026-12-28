@@ -26389,10 +26389,17 @@ function handleMessageKeysWhileTyping(event) {
 }
 
 // The keyboard while a window (a box marked aria-modal: Settings, a question, "Preparing Excel") is open: no key acts on
-// what the window in front covers, the page or another window (#443 row 25). Every window the page has is found by its
-// mark, so one added later needs nothing here.
+// what the window in front covers, the page or another window (#443 row 25), and Tab goes round that window (rows 21 and
+// 38). Every window the page has is found by its mark, so one added later needs nothing here.
 class WindowKeys {
   static EDITS = /^(?:[biuvxyz]|Enter|Backspace|Delete)$/i;
+  static CONTROLS = "a[href], button, input, select, textarea, summary, [tabindex], [contenteditable='true']";
+
+  constructor() {
+    // The window staff last clicked or focused something in. After a click on plain text, or once the control they used
+    // is redrawn, nothing has the focus and only the browser knows their place.
+    this.lastUsed = null;
+  }
 
   static layer(box) {
     return Number(getComputedStyle(box).zIndex) || 0;
@@ -26401,6 +26408,19 @@ class WindowKeys {
   // Keys that are the browser's own, such as F5 and Ctrl+R. F2 and F4 open boxes on this page.
   static isBrowserKey({ key, ctrlKey, metaKey, altKey }) {
     return /^F(?![24]$)\d+$/.test(key) || ((ctrlKey || metaKey || altKey) && !WindowKeys.EDITS.test(key));
+  }
+
+  // What Tab stops at inside a box, in order.
+  static stops(box) {
+    return [...box.querySelectorAll(WindowKeys.CONTROLS)]
+      .filter((control) => control.tabIndex >= 0 && !control.matches(":disabled") && control.checkVisibility({ visibilityProperty: true }));
+  }
+
+  bind() {
+    const note = ({ target }) => { this.lastUsed = target.closest?.('[aria-modal="true"]') || null; };
+    document.addEventListener("focusin", note);
+    document.addEventListener("pointerdown", note, true);
+    document.addEventListener("keydown", (event) => this.stopBehind(event), true);
   }
 
   // The open window that lies over the others, or null.
@@ -26421,6 +26441,30 @@ class WindowKeys {
     event.preventDefault();
     event.stopPropagation();
     if (key === "Escape") front.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  }
+
+  // Tab goes from the front window's last control to its first, and Shift+Tab the other way; in between the browser moves
+  // the focus. A step message that shows over the window comes after its last control. True when Tab is dealt with here.
+  tab(event) {
+    const front = event.key === "Tab" && !event.defaultPrevented ? this.front() : null;
+    if (!front) return false;
+    const popup = elements.stepMessagePopup;
+    const inWindow = WindowKeys.stops(front);
+    const stops = [...inWindow, ...(stepMessagePopup.isOpen() && WindowKeys.layer(popup) >= WindowKeys.layer(front) ? WindowKeys.stops(popup) : [])];
+    const step = event.shiftKey ? -1 : 1;
+    const end = stops.at(event.shiftKey ? -1 : 0);
+    const at = stops.indexOf(document.activeElement);
+    if (inWindow[at] && inWindow[at + step]) return false;
+    if (at < 0 && stops.length && this.lastUsed === front) {
+      // The browser goes on from their place. Should that be the page behind, the focus comes back.
+      document.addEventListener("focusin", ({ target }) => {
+        if (this.front() === front && !front.contains(target) && !popup.contains(target)) end.focus();
+      }, { once: true });
+      return false;
+    }
+    event.preventDefault();
+    (at < 0 ? end : stops[(at + step + stops.length) % stops.length])?.focus();
+    return true;
   }
 }
 
@@ -27307,8 +27351,9 @@ function wireEvents() {
     }
   });
   document.addEventListener("keydown", handleMessageKeysWhileTyping, true);
-  document.addEventListener("keydown", (event) => windowKeys.stopBehind(event), true);
+  windowKeys.bind();
   document.addEventListener("keydown", (event) => {
+    if (windowKeys.tab(event)) return;
     if (handleDashboardEnterKey(event)) return;
     if (handleDashboardListArrowKey(event)) return;
     if (handleDashboardDeleteKey(event)) return;

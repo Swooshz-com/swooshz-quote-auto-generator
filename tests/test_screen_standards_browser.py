@@ -1,5 +1,5 @@
-"""What the screens must do for someone at the keyboard, in the real UI (#443 row 25): no key acts on the page a window
-covers. Synthetic data, no paid AI."""
+"""What the screens must do for someone at the keyboard, in the real UI (#443 rows 21, 25 and 38): no key acts on the
+page a window covers, and Tab stays inside the window. Synthetic data, no paid AI."""
 import json
 import os
 import subprocess
@@ -8,7 +8,7 @@ import unittest
 from tests.rendered_browser_support import owned_browser_evidence_directory
 from tests import test_webapp as fixtures
 
-CASES = ["keys", "typing"]
+CASES = ["keys", "windows", "typing"]
 
 
 class ScreenStandardsBrowserTest(unittest.TestCase):

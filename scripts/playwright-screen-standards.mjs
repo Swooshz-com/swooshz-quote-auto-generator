@@ -1,5 +1,6 @@
-// What the screens must do for someone at the keyboard (#443 row 25; release line LF-02): no key pressed while a window
-// is open acts on the page it covers, for every window the page has. Synthetic data, no paid AI.
+// What the screens must do for someone at the keyboard (#443 rows 21, 25 and 38; release line LF-02): no key pressed while
+// a window is open acts on the page it covers, and Tab stays inside that window and comes back to its first control, for
+// every window the page has. Synthetic data, no paid AI.
 // Run some cases: node scripts/playwright-screen-standards.mjs --only=keys
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
@@ -33,6 +34,15 @@ const reopen = async (step) => {
   await flow.idle();
 };
 
+const focused = () => page.evaluate(() => {
+  const { id, className } = document.activeElement;
+  return { id: id || String(className), window: document.activeElement.closest('[aria-modal="true"]')?.id || "" };
+});
+const openSettings = async () => {
+  await page.locator("#settingsButton").click();
+  await page.waitForFunction(() => state.pendingPricingReference?.items?.length && !pricingReferenceOperationBusy(), null, { timeout: 30000 });
+};
+
 // Each case starts and ends on the Dashboard.
 const cases = {
   // One quote is selected on the Dashboard while a window is open. Whatever has the focus (a control of the window,
@@ -58,8 +68,7 @@ const cases = {
     same([start.view, start.selected, start.windows], ["dashboard", ["quote-keys-two"], []], "the case does not start with one selected quote and no window");
 
     // The way it was found: Settings open, the focus on one of its tabs, Delete and then Enter.
-    await page.locator("#settingsButton").click();
-    await page.waitForFunction(() => state.pendingPricingReference?.items?.length && !pricingReferenceOperationBusy(), null, { timeout: 30000 });
+    await openSettings();
     await page.locator("#pricingReferenceManageTab").focus();
     await page.keyboard.press("Delete");
     await page.waitForTimeout(100); // the question takes the focus a moment later
@@ -122,6 +131,92 @@ const cases = {
     await page.waitForFunction(() => state.activeAppView === "quote" && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 15000 });
     await toDashboard();
     return { windows: all.length };
+  },
+
+  // Tab goes round the open window both ways and stops at each control once; the page behind it is never reached.
+  async windows() {
+    const round = async (name, key) => {
+      const stops = await page.locator(`#${name}`).evaluate((box) => [...box.querySelectorAll("a[href], button, input, select, textarea")]
+        .filter((control) => !control.disabled && control.tabIndex >= 0 && control.getClientRects().length).length);
+      const seen = [];
+      for (let press = 0; press < stops; press += 1) {
+        await page.keyboard.press(key);
+        const at = await focused();
+        assert(at.window === name, `${key} left ${name}`, { seen, at });
+        seen.push(at.id);
+      }
+      assert(new Set(seen).size === stops, `${key} does not stop at every control of ${name} once`, { seen, stops });
+      return seen;
+    };
+    await openSettings();
+    const settings = await round("pricingReferenceModal", "Tab");
+    assert(["pricingReferenceCloseButton", "settingsPricingTab", "pricingReferenceManageTab", "pricingReferenceImportTab"].every((control) => settings.includes(control)),
+      "Tab does not come back to the X and the tabs of Settings", settings);
+    await round("pricingReferenceModal", "Shift+Tab");
+    // A click on plain text takes the focus away but keeps the place: Tab goes on from there, not from the X.
+    await page.locator("#pricingReferenceModalTitle").click();
+    await page.keyboard.press("Tab");
+    same((await focused()).id, "pricingReferenceCloseButton", "Tab after a click on the title does not go to the control after it");
+    await page.locator("#pricingReferenceModalTitle").click();
+    await page.keyboard.press("Shift+Tab");
+    same((await focused()).id, "pricingReferenceCancelButton", "Shift+Tab from the title does not go to the last control of Settings");
+
+    // The rows open over Settings: Tab stays in the window in front, and goes on from a row whose text was clicked.
+    await page.locator("#pricingReferenceManageStatus [data-pricing-reference-table-open]").click();
+    await page.locator("#pricingReferenceTableCloseButton").focus();
+    await page.keyboard.press("Shift+Tab");
+    assert((await focused()).window === "pricingReferenceTableOverlay", "Tab left the rows for the window behind them", await focused());
+    const row = page.locator("#pricingReferenceTableOverlay tbody tr").nth(2);
+    await row.locator("td").nth(6).click({ position: { x: 4, y: 4 } });
+    const before = await row.evaluate((node) => [...document.querySelectorAll("#pricingReferenceTableOverlay tbody tr")].indexOf(node));
+    await page.keyboard.press("Tab");
+    const after = await page.evaluate(() => [...document.querySelectorAll("#pricingReferenceTableOverlay tbody tr")].indexOf(document.activeElement.closest("tr")));
+    assert(after === before || after === before + 1, "Tab after a click on a row's text does not go on from that row", { before, after, at: await focused() });
+    await page.locator("#pricingReferenceTableCloseButton").click();
+
+    // An empty file is refused in a message over the window: its X is the stop after the window's last control.
+    await page.locator("#pricingReferenceImportTab").click();
+    await page.locator("#pricingReferenceFile").setInputFiles({ name: "empty.csv", mimeType: "text/csv", buffer: Buffer.from("") });
+    await page.locator("#stepMessagePopup.is-error").waitFor({ state: "visible", timeout: 10000 });
+    await page.locator("#pricingReferenceCloseButton").focus();
+    await page.keyboard.press("Shift+Tab");
+    same((await focused()).id, "stepMessagePopupClose", "the X of a message over the window cannot be reached");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Tab");
+    same((await focused()).id, "pricingReferenceCloseButton", "Tab does not go back into the window once the message is closed");
+    await page.locator("#pricingReferenceCloseButton").click();
+
+    // Every window the page has: Tab from a control it covers goes into it and never comes out, both ways.
+    const left = [];
+    for (const id of await page.evaluate(() => [...document.querySelectorAll('[aria-modal="true"]')].map((box) => box.id))) {
+      await page.evaluate((name) => { document.getElementById(name).hidden = false; }, id);
+      const stops = await page.evaluate((name) => WindowKeys.stops(document.getElementById(name)).length, id);
+      for (const key of ["Tab", "Shift+Tab"]) {
+        await page.locator("#newQuoteButton").focus();
+        for (let press = 0; press < Math.min(stops, 12) + 1; press += 1) {
+          await page.keyboard.press(key);
+          const at = await focused();
+          // A window with nothing to press (a spinner) keeps the focus where it was.
+          if (at.window !== id && !(stops === 0 && at.id === "newQuoteButton")) { left.push(`${key} ${press + 1} in ${id} went to ${at.id}`); break; }
+        }
+      }
+      await page.evaluate((name) => { document.getElementById(name).hidden = true; }, id);
+    }
+    assert(!left.length, "Tab left a window", left);
+
+    await reopen("basis");
+    await page.locator("#resetQuoteBasisButton").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.activeElement.id === "cancelResetDraftButton", null, { timeout: 5000 });
+    same([await round("resetDraftConfirmModal", "Tab"), await round("resetDraftConfirmModal", "Shift+Tab")],
+      [["confirmResetDraftButton", "cancelResetDraftButton"], ["confirmResetDraftButton", "cancelResetDraftButton"]], "Tab does not go between Cancel and Reset Draft");
+    await page.keyboard.press("Escape");
+    // Without a window Tab goes on through the page.
+    await page.locator("#resetQuoteBasisButton").focus();
+    await page.keyboard.press("Tab");
+    assert((await focused()).id !== "resetQuoteBasisButton", "Tab stands still with no window open", await focused());
+    await toDashboard();
+    return { settings: settings.length };
   },
 
   // "Quote not saved" opens over a box staff type in and leaves them in it: letters still go into the box, but Enter

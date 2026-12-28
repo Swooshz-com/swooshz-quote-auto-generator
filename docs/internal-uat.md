@@ -428,7 +428,7 @@ synthetic file); otherwise record NOT RUN.
 | Line | Do | Expect | Who | Width | Eye | Controls |
 | --- | --- | --- | --- | --- | --- | --- |
 | LF-01 | Every screen and dialog above at 1440 px and 375 px. | Nothing cut off, overlapping or scrolling sideways; one main action per screen; footers never cover content. Screenshots of each. | B | DM | H | |
-| LF-02 | Tab through each screen. | Every action is reachable and the focus outline shows. | B | D | | |
+| LF-02 | Tab through each screen, and through Settings and Reset Draft while they are open. | Every action is reachable and the focus outline shows. In an open window Tab goes round that window only and comes back to its X and tabs. | B | D | | |
 | LF-03 | Sign in, open a quote, review Output and open the PDF on a real phone (iPhone Safari and Android Chrome). | Everything works and reads well. | B | M | H | |
 | LF-04 | Read every label, note and message met in this run. | Plain words staff use; no internal names, units or ids. | B | DM | H | |
 
