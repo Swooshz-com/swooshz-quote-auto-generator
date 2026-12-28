@@ -241,7 +241,10 @@ for (const step of input.steps) {
     const index = state.outputRows.findIndex((row) => row.source_basis_line_id === step.use_reference), row = state.outputRows[index];
     const item = outputReferenceCatalogItem(row, reference);
     const line = outputIsOlder() ? HeldOutput.lineItemOf(row) : null; // of an older Output, the quote's own line takes it too
-    const atListPrice = (entry) => normalizeOutputRow({ ...entry, pricing_authority: buildPricingAuthority("catalog", entry, { price: item.sale_unit_price, reference, catalogItem: item }) });
+    const atListPrice = (entry) => {
+      const next = { ...entry, pricing_keyword: item.id, price_mode: "Priced" };
+      return normalizeOutputRow({ ...next, pricing_authority: buildPricingAuthority("catalog", next, { price: item.sale_unit_price, reference, catalogItem: item }) });
+    };
     changeOutputRow(index, atListPrice(row));
     if (line) state.lineItems = state.lineItems.map((entry) => (entry === line ? outputRowsToLineItems([atListPrice(outputRowFromLineItem(line))])[0] : entry));
   }

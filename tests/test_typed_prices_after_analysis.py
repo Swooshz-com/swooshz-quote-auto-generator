@@ -199,6 +199,18 @@ class TypedPricesAfterAnalysisTest(unittest.TestCase):
         prices, page = self.after(*edit("graphic", unit_price_override="99"), self.AGAIN, {"confirmed": True}, {"use_reference": "graphic"}, {"price_list_changed": True}, self.RESET)
         self.assertEqual((prices["graphic"], page["findings"]), (("historical", None), []))
 
+    def test_a_list_price_chosen_for_another_item_or_unit_is_not_put_on_the_line_reset_draft_brings_back(self):
+        """Re gave the line another item or unit before the list price was chosen. Reset Draft puts the analysis' own line back,
+        with the price typed for that one."""
+        by_the_piece = {"adopt": draft(graphic=("Graphics", "Synthetic wall graphic", 2, "nos", "graphic-item"), print=("Graphics", "Synthetic wall graphic, printed", 1, "sqm", "graphic-item"))}
+        with_banner = {"adopt": draft(banner=("Graphics", "Synthetic hanging banner", 1, "sqm", "banner-item"))}
+        for name, analysis, change, listed in (("item", with_banner, {"text": "Synthetic hanging banner", "pricing_keyword": "banner-item"}, 55), ("unit", by_the_piece, {"unit": "sqm"}, 21)):
+            with self.subTest(name):
+                steps = [analysis, {"confirmed": True}, *edit("graphic", unit_price_override="99"), analysis, {"confirmed": True},
+                         {"reword": {"id": "graphic", **change}}, {"tag": {"id": "graphic", "tag": "Include"}}, {"confirmed": True}, {"use_reference": "graphic"}]
+                self.assertEqual(self.after(*steps)[0]["graphic"], ("catalog", listed))
+                self.assertEqual(self.after(*steps, self.RESET)[0]["graphic"], ("manual", 99))
+
     def test_reset_draft_still_puts_back_what_no_list_price_was_chosen_for(self):
         both = [*edit("graphic", description="Wall print", unit_price_override="99"), *edit("carpet", description="Carpet, sky blue", unit_price_override="88.8"), self.AGAIN, {"confirmed": True}]
         prices, page = self.after(*both, {"use_reference": "graphic"}, {"basis_quantity": {"id": "graphic", "value": "3"}}, self.RESET)

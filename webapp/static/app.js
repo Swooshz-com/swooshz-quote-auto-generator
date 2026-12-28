@@ -10913,16 +10913,16 @@ function standardServiceOwnRow(row, rows) {
 }
 
 // A standard row as the quote's rows until now (before) have it. The AI is never sent these rows, so nothing else keeps what
-// staff did there (#445): a price they typed stays with the words, quantity and unit it is for, words stay with Included
-// too, and a row that asks for a price goes on asking, never Included without a word.
+// staff did there (#445): their words, section, quantity and unit stay, with a price they typed and with Included, and a row
+// that asks for a price goes on asking, never Included without a word.
 function standardServiceRowNow(row, before) {
   const own = standardServiceOwnRow(row, before);
   const held = own && heldPriceAuthority(own);
   const asks = own?.price_mode === "Priced" && (!held || ["none", "historical"].includes(held.variant));
   const priced = held?.variant === "manual" || asks;
   if (!priced && held?.variant !== "included") return row;
-  const worded = { ...row, title: own.section || row.title, text: own.description || row.text };
-  return priced ? { ...worded, quantity: own.quantity, unit: own.unit, held, priced } : worded;
+  const kept = { ...row, title: own.section || row.title, text: own.description || row.text, quantity: own.quantity, unit: own.unit };
+  return priced ? { ...kept, held, priced } : kept;
 }
 
 function standardServiceLineItem({ held, priced = false, ...row }) {
@@ -10947,7 +10947,8 @@ function standardServiceLineItem({ held, priced = false, ...row }) {
 // lines offering the same service, and their pricing rows, are dropped so neither row is duplicated. onScreen: the lines
 // as staff have them, by id, when they apply a booth size. One of those is no suggestion: it stays whatever its words now
 // say (#446). A standard row there stays as it is, its line too: a size does not change it, and a line written here from
-// what was typed in Output would count as a change staff made on Quote Basis, which ends what they typed (#445).
+// what was typed in Output would count as a change staff made on Quote Basis, which ends what they typed (#445). So would
+// another title over it: its section keeps the one it has there.
 // before: the rows the quote has until now, for what staff did on a standard row.
 function withStandardServiceRows(sections = [], lineItems = [], decisions = null, onScreen = new Map(), before = lineItems) {
   if (!decisions) return { sections, lineItems };
@@ -10963,9 +10964,10 @@ function withStandardServiceRows(sections = [], lineItems = [], decisions = null
     return lines.length ? [{ ...section, lines }] : [];
   });
   const standardRows = STANDARD_SERVICE_ROWS.map((row) => standardServiceRowNow(row, before));
+  const titleOnScreen = (id) => onScreen.has(id) && sections.find((section) => section?.id === id)?.title;
   const standardSections = standardRows.map((row) => ({
     id: row.id,
-    title: row.title,
+    title: titleOnScreen(row.id) || row.title,
     lines: [{ ...(onScreen.get(row.id) || { id: row.id, text: row.text, quantity: row.quantity, unit: row.unit, confidence: 100 }), tag: decisions[row.id] || "Confirm" }],
   }));
   return {

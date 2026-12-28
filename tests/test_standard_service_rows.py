@@ -406,6 +406,14 @@ class StandardServiceRowsTest(unittest.TestCase):
                 self.assertEqual([item["description"] for item in step["line_items"] if item["source_basis_line_id"] == other],
                                  [{PM: "Lump sum for project management", WASTE: "Waste disposal / Recycling at production venue"}[other]])
 
+    def test_quantity_and_unit_typed_on_an_included_standard_row_stay(self):
+        size = {"apply_size": {**FIRST_ANALYSIS, "project": {"booth_width": 6, "booth_depth": 6}}}
+        again = {"adopt": SECOND_ANALYSIS}
+        for order in ([again], [again, again], [again, {"reset": True}], [again, size]):
+            with self.subTest(order=[next(iter(step)) for step in order]):
+                step = self.run_steps([*self.TICKED, self.edit("quantity", "2"), self.edit("unit", "lot"), *order])["steps"][-1]
+                self.assertEqual(self.fee(step), ((2, "lot", "Included", "included", 0), (2, "lot")))
+
     def test_a_typed_price_keeps_the_quantity_and_unit_it_was_typed_for(self):
         """2 x 500 is 1,000 for the customer, and stays that after any number of analyses."""
         size = {"apply_size": {**FIRST_ANALYSIS, "project": {"booth_width": 6, "booth_depth": 6}}}
@@ -668,7 +676,7 @@ class TypedServicePriceThroughConfirmTest(unittest.TestCase):
         typed = [*self.typed(PM, description="Site office, hired", quantity="2", unit_price_override="500"),
                  *self.typed(WASTE, section="Site services", description="2 x skip hire, 3 trips", unit="lot", unit_price_override="120")]
         orders = ([again, confirm], [again, again, confirm], [again, confirm, again, confirm], [again, reset, confirm], [again, confirm, reset, confirm],
-                  [again, size, confirm], [confirm, again, confirm], [reset, again, confirm])
+                  [again, size, confirm], [confirm, again, confirm], [reset, again, confirm], [size, confirm], [size, confirm, size, confirm])
         for order in orders:
             with self.subTest(order=[next(iter(step)) for step in order]):
                 step, brief = self.brief(*typed, *order)
