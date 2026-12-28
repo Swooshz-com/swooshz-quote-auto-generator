@@ -190,6 +190,7 @@ from webapp.quote_engine import (
     item_section_values,
     legacy_pricing_catalog_id_aliases,
     names_several_catalog_items,
+    other_script_words,
     line_has_exclusion_scope,
     line_matches_catalog_description,
     normalize_catalog_section,
@@ -5463,11 +5464,6 @@ def catalog_usage_detail(reference: str, detail: str, keeps_match: Callable[[str
     if keeps(words):
         return words
     return "" if cut == "around" and not keeps(whole) else whole
-
-
-def other_script_words(text: str) -> str:
-    """The letters and digits of text that comparable_catalog_description_key leaves out: those of any other script."""
-    return "".join(char for char in text.casefold() if not char.isascii() and (char.isalpha() or char.isdecimal()))
 
 
 def catalog_words_beside_name(reference: str, detail: str) -> tuple[str, str]:
@@ -25337,13 +25333,14 @@ def raw_basis_chat_target(
     return sections, section_index, line_index, admitted
 
 
-def possible_pricing_match_from_item(item: dict[str, Any], score: int) -> dict[str, Any]:
-    """A price list item as one of the matches a line offers staff."""
+def possible_pricing_match_from_item(item: dict[str, Any], score: int, catalog_evidence: CatalogEvidence) -> dict[str, Any]:
+    """A price list item as one of the matches a line offers staff, with its price where the list has its name twice."""
     match = {
         "pricing_keyword": clean_text(item.get("id")),
         "description": clean_customer_quote_line_text(item.get("pricing_reference_description") or item.get("catalog_description") or item.get("description")),
         "section": normalize_catalog_section(item.get("section")),
         "unit": catalog_item_unit_hint(item),
+        "catalog_unit_price": item.get("sale_unit_price") if catalog_evidence.ids_of_the_same_name(item) else None,
         "score": score,
     }
     reference_section = clean_basis_section_title(item.get("reference_section"))
@@ -25657,7 +25654,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             if not item_id or item_id in seen or possible_match_compatibility(line, item):
                 continue
             seen.add(item_id)
-            matches.append(possible_pricing_match_from_item(item, score))
+            matches.append(possible_pricing_match_from_item(item, score, catalog_evidence))
         return matches
 
     def attach_possible_pricing_matches(sections: list[dict[str, Any]]) -> None:
@@ -27049,25 +27046,44 @@ class ItemsNamedByTheReply:
 
     The item the AI names by its id is the one, unless that item is counted in another unit than the AI measured: a panel sold
     by the piece is not the match of 72 sqm, and its price never held at Confirm. Then the one item of the same name that is
-    counted in the measured unit is meant. Where two would do and the AI was shown nothing but the name of either, its id is a
-    guess: the entry gets no item, and `choices` holds both for staff. An entry without its item keeps its words and size. A size
-    with no unit is left to the check each line has."""
+    counted in the measured unit is meant. Two items of one name are open to staff, who are offered both, where the list tells
+    them apart by their price alone, so that the AI's id is a guess, and where a line and its row name one each. An entry
+    without its item keeps its words and size. A size with no unit is left to the check each line has."""
 
-    def __init__(self, source_units: Mapping[str, str], catalog_lookup: Mapping[str, dict[str, Any]]):
+    def __init__(self, source_units: Mapping[str, str], catalog_lookup: Mapping[str, dict[str, Any]], lines: Iterable[Any], rows: Iterable[Any]):
         self.source_units, self.catalog_lookup = source_units, catalog_lookup
         self.evidence = CatalogEvidence(list(catalog_lookup.values()))
-        self.choices: dict[str, list[str]] = {}  # {line id: the ids of the items of one name that fit it}
+        self.choices: dict[str, list[str]] = {}  # {line id: the ids of the items of one name that staff choose from}
+        meant: dict[str, list[list[Any]]] = {}
+        for entry, id_key in (*((line, "id") for line in lines), *((row, "source_basis_line_id") for row in rows)):
+            if isinstance(entry, dict) and (line_id := safe_resource_id(entry.get(id_key), "")):
+                meant.setdefault(line_id, []).append(self.meant(entry, line_id))
+        for line_id, each in meant.items():
+            if choice := next((ids for ids in each if len(ids) > 1), None) or self.disagreement(each):
+                self.choices[line_id] = choice
 
     @staticmethod
     def shown(item: dict[str, Any]) -> list[Any]:
-        """What the AI is told of an item beside its id."""
-        return [item.get(key) for key in (
-            "section", "unit_hint", "pricing_reference_description", "aliases", "match_terms", "object_families")]
+        """What a person wrote of an item, as the AI is shown it. Search words that staff never see do not tell two apart."""
+        remarks = [remark[:MAX_PROMPT_CATALOG_DESCRIPTION_CHARS] for remark in item["remarks"][:MAX_PROMPT_CATALOG_ALIASES]]
+        return [item["section"], item["unit_hint"], item["pricing_reference_description"], remarks]
 
-    def item_id(self, entry: dict[str, Any], line_id: str) -> str:
+    def disagreement(self, each: list[list[Any]]) -> list[str]:
+        """The items of one name, sold at two prices or in two units, that a line and its rows name between them."""
+        ids = list(dict.fromkeys(item_id for named in each for item_id in named if item_id in self.catalog_lookup))
+        for item_id in ids:
+            alike = self.evidence.ids_of_the_same_name(self.catalog_lookup[item_id])
+            both = [other for other in ids if other == item_id or other in alike]
+            sold = {(item.get("sale_unit_price"), catalog_item_unit_hint(item)) for item in map(self.catalog_lookup.get, both)}
+            if len(sold) > 1:
+                return both
+        return []
+
+    def meant(self, entry: dict[str, Any], line_id: str) -> list[Any]:
+        """The id of the item a line or row names, the ids of all it may mean, or none."""
         named, measured = self.catalog_lookup.get(clean_text(entry.get("pricing_keyword"))), self.source_units.get(line_id)
         if not named:
-            return entry.get("pricing_keyword")
+            return [entry.get("pricing_keyword")]
 
         def fits(item: dict[str, Any]) -> bool:
             unit = catalog_item_unit_hint(item)
@@ -27078,18 +27094,17 @@ class ItemsNamedByTheReply:
         if fits(named):
             alike = [item for item in alike if self.shown(item) == self.shown(named)
                      and item.get("sale_unit_price") != named.get("sale_unit_price")]
-            if not alike:
-                return entry["pricing_keyword"]
             alike.insert(0, named)
-        elif len(alike) == 1:
-            return alike[0]["id"]
-        if alike and line_id:
-            self.choices[line_id] = [item["id"] for item in alike]
-        return ""
+        return [item["id"] for item in alike]
 
     def settled(self, entries: list[Any], id_key: str) -> list[Any]:
         """These lines or rows, each with the item it is, or none."""
-        return [{**entry, "pricing_keyword": self.item_id(entry, safe_resource_id(entry.get(id_key), ""))}
+        def item_id(entry: dict[str, Any]) -> Any:
+            line_id = safe_resource_id(entry.get(id_key), "")
+            meant = self.meant(entry, line_id)
+            return meant[0] if len(meant) == 1 and meant[0] not in self.choices.get(line_id, ()) else ""
+
+        return [{**entry, "pricing_keyword": item_id(entry)}
                 if isinstance(entry, dict) and "pricing_keyword" in entry else entry for entry in entries]
 
 
@@ -30866,7 +30881,7 @@ def normalize_ai_draft(
     measured_rows = provider_measured_rows(raw_line_items, raw_sections, line_words)
     source_units = pricing_analysis_source_units(measured_rows)
     replied_rows = raw_line_items
-    named_items = ItemsNamedByTheReply(source_units, catalog_lookup)
+    named_items = ItemsNamedByTheReply(source_units, catalog_lookup, basis_lines_of({"quote_basis_sections": raw_sections}), raw_line_items)
     raw_sections = [{**section, "lines": named_items.settled(section.get("lines") or [], "id")} for section in raw_sections]
     raw_line_items, measured_rows = (named_items.settled(rows, "source_basis_line_id") for rows in (raw_line_items, measured_rows))
     trusted_input_authorities: dict[str, dict[str, Any]] = {}
@@ -30955,7 +30970,7 @@ def normalize_ai_draft(
     if staff_rescale:
         result["_staff_booth_rescale"] = {
             **staff_rescale_of_final_draft(staff_rescale, sections),
-            "passed_items": [possible_pricing_match_from_item(catalog_lookup[item_id], 1) for item_id in passed_items]}
+            "passed_items": [possible_pricing_match_from_item(catalog_lookup[item_id], 1, named_items.evidence) for item_id in passed_items]}
     if staff_dimensions:
         result["_staff_booth_size"] = staff_dimensions
     elif staff_problem:

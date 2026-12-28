@@ -1705,6 +1705,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
             (f"8m x 9m D {floor}", "", f"8m x 9m D {floor}", VINYL, floor),
             (f"8m x 9m deep {floor}, grey loop", VINYL, f"8m x 9m deep {floor}, grey loop", VINYL, f"{floor}, grey loop"),
             ("72 sqm [72 sqm] - 8m x 9m grey carpet", CARPET, "72 sqm [72 sqm] - 8m x 9m grey carpet", CARPET, "grey carpet"),
+            ("8m x 9m sqm synthetic carpet tile with ramp at 2 sides", CARPET, "8m x 9m sqm synthetic carpet tile with ramp at 2 sides", CARPET,
+             "[ sqm synthetic carpet tile ] - with ramp at 2 sides"),
             # The draft leaves this one in the AI's section, not in its item's.
             ("8m x 9m sqm synthetic carpet tile with ramp, 2 sides", CARPET, "8m x 9m sqm synthetic carpet tile with ramp, 2 sides", CARPET,
              "synthetic carpet tile with ramp, 2 sides"),

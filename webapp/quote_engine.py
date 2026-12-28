@@ -126,6 +126,11 @@ def comparable_catalog_description_key_without_leading_unit(value: Any) -> str:
     return re.sub(r"^(?:m2|sqm|m length|m run|m|nos|no|lot|sets?)\s+", "", key).strip()
 
 
+def other_script_words(value: Any) -> str:
+    """The letters and digits of a text that comparable_catalog_description_key leaves out: those of any other script."""
+    return "".join(char for char in str(value or "").casefold() if not char.isascii() and (char.isalpha() or char.isdecimal()))
+
+
 def bracketed_catalog_reference_parts(value: Any) -> tuple[str, str] | None:
     text = clean_customer_quote_line_text(value)
     match = re.match(r"^\[\s*(?P<reference>.+?)\s*\](?:\s*-\s*(?P<detail>.*))?$", text)
@@ -483,6 +488,10 @@ class CatalogRowEvidence:
         return frozenset(tuple(key.split()) for key in self.reference_keys) - {()}
 
     @cached_property
+    def other_script(self) -> str:
+        return other_script_words(next(iter(catalog_reference_values(self.item)), ""))
+
+    @cached_property
     def inference_tokens(self) -> frozenset[str]:
         return frozenset(
             token
@@ -554,6 +563,7 @@ class CatalogEvidence:
         self._rows = {id(item): CatalogRowEvidence(item) for item in self.items if isinstance(item, dict)}
         self._wording: dict[tuple[Callable[[Any], Any], str], Any] = {}
         self._details: dict[tuple[frozenset[str], frozenset[str]], DetailFamilyEvidence] = {}
+        self._scripts_meant: dict[tuple[str, str], str | None] = {}
 
     @classmethod
     def of(cls, catalog_items: list[dict[str, Any]] | CatalogEvidence | None) -> CatalogEvidence:
@@ -613,10 +623,43 @@ class CatalogEvidence:
         own = {selected.identity} if selected.identity and key in selected.reference_keys else set()
         return self._ids_by_key.get(key, set()) | own
 
-    def ids_of_the_same_name(self, item: dict[str, Any]) -> set[str]:
-        """The other rows that a line's words cannot tell from this one: they have its name, whatever unit each starts with."""
+    @cached_property
+    def _ids_by_script(self) -> dict[str, dict[str, set[str]]]:
+        """The rows of each key by the words of their names that no key holds: those in another script."""
+        ids: dict[str, dict[str, set[str]]] = {}
+        for row in self._identified_rows:
+            for key in row.reference_keys:
+                ids.setdefault(key, {}).setdefault(row.other_script, set()).add(row.identity)
+        return ids
+
+    def script_meant(self, key: str, text: Any) -> str | None:
+        """Which rows with this key a text means, by their words in another script: those it says first, or else the rows without
+        any. None where that does not tell its rows apart."""
+        scripts = self._ids_by_script.get(key, {})
+        if len(scripts) < 2:
+            return None
+        said = self.read(other_script_words, text)
+        if (key, said) not in self._scripts_meant:
+            named = [script for script in scripts if script and script in said]
+            self._scripts_meant[key, said] = min(
+                named, key=lambda script: (said.find(script), -len(script)), default="" if "" in scripts else None)
+        return self._scripts_meant[key, said]
+
+    def script_fits(self, selected: CatalogRowEvidence, text: Any) -> bool:
+        """Whether a text's words in another script leave it this row."""
+        return all(self.script_meant(key, text) in (None, selected.other_script) for key in selected.reference_keys)
+
+    def ids_of_the_same_name(self, item: dict[str, Any], text: Any = None) -> set[str]:
+        """The other rows that have this one's name, whatever unit each starts with; or those that a text which names it cannot
+        tell from it."""
         selected = self.row(item)
-        return {row_id for key in selected.reference_keys if key for row_id in self._ids_by_key.get(key, ())} - {selected.identity}
+        ids: set[str] = set()
+        for key in selected.reference_keys:
+            if key or selected.other_script:
+                rows = self._ids_by_script.get(key, {})
+                meant = selected.other_script if text is None else self.script_meant(key, text)
+                ids |= self._ids_by_key.get(key, set()) if meant is None else rows.get(meant, set())
+        return ids - {selected.identity}
 
     def longest_names(
         self, words: list[str], selected: CatalogRowEvidence, *, at_start: bool,
@@ -657,15 +700,18 @@ def catalog_family_evidence_tokens(
     evidence = CatalogEvidence.of(catalog_items)
     selected = evidence.row(item)
 
+    bracketed = evidence.read(bracketed_catalog_reference_parts, line_text)
+
     def named(ids: set[str]) -> bool:
         # A name that several rows have is this row's too: its id, and then the unit, tell them apart (#446).
-        return bool(selected.identity) and selected.identity in ids
+        return bool(selected.identity) and selected.identity in ids and evidence.script_fits(selected, bracketed[0] if bracketed else line_text)
 
-    bracketed = evidence.read(bracketed_catalog_reference_parts, line_text)
     if bracketed:
         reference, detail = bracketed
         reference_key = evidence.read(comparable_catalog_description_key_without_leading_unit, reference)
-        if reference_key and named(evidence.ids_with_reference_key(reference_key, selected)):
+        # A name all in another script has no key: it is this row's when the script is.
+        known = reference_key or selected.other_script and selected.other_script == evidence.read(other_script_words, reference)
+        if known and named(evidence.ids_with_reference_key(reference_key, selected)):
             return evidence.read(catalog_family_tokens, detail), True, False, clean_text(detail)
         return set(), False, True, ""
 
@@ -689,6 +735,8 @@ def catalog_family_evidence_tokens(
             return evidence.read(catalog_family_tokens, detail_text), True, False, detail_text
         return set(), False, True, ""
 
+    if "" in selected.reference_keys and not evidence.script_fits(selected, line_text):
+        return set(), False, True, ""
     detail_text = evidence.read(comparable_catalog_description_key_without_leading_unit, line_text)
     return evidence.read(catalog_family_tokens, detail_text), False, False, detail_text
 
@@ -736,7 +784,9 @@ def other_object_is_only_the_place(line_text: Any, item: dict[str, Any], evidenc
     """Whether the other listed object in a line only says where this item stands, as in "arm light over the counter".
 
     The words in front of the place word have to name this item in full and, read as a line of their own, fit it. An object
-    that takes words from both sides ("print on foam board") is no place: it is another item."""
+    that takes words from both sides ("print on foam board") is no place: it is another item, also where the line leaves out
+    some of its name. So is one that has this item's name and more of the line's words, as "wall over 3m high" has of
+    "wall over 3m": the line means the longer item."""
     bracketed = evidence.read(bracketed_catalog_reference_parts, line_text)
     text = bracketed[1] if bracketed else line_text
     placed = evidence.read(catalog_place_parts, text)
@@ -746,13 +796,23 @@ def other_object_is_only_the_place(line_text: Any, item: dict[str, Any], evidenc
     own = evidence.own_families(evidence.row(item))
     if not any(family <= primary for family in own) or catalog_line_contradicts_item(placed[0], item, catalog_items=evidence):
         return False
-    return all(family <= primary or family <= place for family in evidence.detail_evidence(whole, whole).named - own)
+    said = evidence.detail_evidence(whole, whole)
+    if not all(family <= primary or family <= place for family in said.named - own):
+        return False
+    for words, families in said.partly_named.items():
+        # Neither the place word nor one such as "with" makes two objects one.
+        things = (words - CATALOG_INFERENCE_STOP_WORDS) & (primary | place)
+        joined = not (things <= primary or things <= place)
+        longer = not words <= primary and any(family <= words for family in own)
+        if (joined or longer) and not families <= own:
+            return False
+    return True
 
 
 def names_several_catalog_items(line_text: Any, item: dict[str, Any], catalog_items: list[dict[str, Any]] | CatalogEvidence) -> bool:
     """Whether the words name this item and another alike, so that they alone cannot choose between the two."""
     evidence = CatalogEvidence.of(catalog_items)
-    return bool(evidence.ids_of_the_same_name(item)) and catalog_family_evidence_tokens(line_text, item, evidence)[1]
+    return bool(evidence.ids_of_the_same_name(item, line_text)) and catalog_family_evidence_tokens(line_text, item, evidence)[1]
 
 
 def catalog_line_contradicts_item(
@@ -1146,6 +1206,11 @@ def pricing_catalog_runtime_lookup(payload_json: dict[str, Any]) -> dict[str, di
             "description": clean_customer_quote_line_text(raw_description),
             "pricing_reference_description": raw_description,
             "sale_unit_price": pricing_reference_sale_unit_price(item),
+            "remarks": [
+                clean_text(remark)
+                for remark in (item.get("remarks") if isinstance(item.get("remarks"), list) else [])
+                if clean_text(remark)
+            ],
             "aliases": [
                 clean_text(alias)
                 for alias in (item.get("aliases") if isinstance(item.get("aliases"), list) else [])

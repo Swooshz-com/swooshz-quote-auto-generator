@@ -2591,12 +2591,15 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
   lines, words, sizes and priced-later marks, which the staff Excel shows line by line. Prices and totals are not
   compared: an API quote takes no price from the pricing reference today, so it ends with no Excel.
 - `tests.test_lines_keep_their_listed_item`: a line the AI ties to a listed item keeps the item, its words and its price, in the
-  staff Excel's cells and in the API draft. Where two items share a name, the AI's id decides, then the unit; two that the
-  list tells apart by their price alone are both offered to staff, and the line has no price until they pick. A line that
-  no id ties to an item takes neither. Words in front of a listed name stay on the line as those behind it do; the Excel
+  staff Excel's cells and in the API draft. Where two items share a name, the AI's id decides, then the unit. Both are offered
+  to staff, and the line has no price until they pick, where section, unit, name and remarks are the same (match terms,
+  which staff never see, do not count), and where the AI's line names one and its row the other. Offers that read alike
+  also say their price, or else their section; `tests.test_quote_truth_browser` picks one in the page. Names that differ
+  only in another script are two names. A line that no id ties to an item takes neither. Words in front of a listed name stay on the line as those behind it do; the Excel
   prints a line at its list price by the listed name alone, as before. "over", "above" and "on" say where a thing stands,
   as "at" and "near" do, when the words in front of them name the item in full; they never refuse an item, so a name that
-  holds one of them ("Carpet on underlay") is read whole. A line of another object still takes no listed price.
+  holds one of them ("Carpet on underlay") is read whole. A line of another object still takes no listed price, nor does
+  one that means a longer listed item ("Partition wall over 3m", with "Partition wall over 3m high" listed too).
 
 ## Pricing match measurement
 

@@ -608,8 +608,9 @@ no unit, so the export stops.
 A listed item counted in another unit than the price list's, such as 5 nos of an item sold by the sqm, is no match: the
 line keeps its own size and is priced later. Before this, the quote stopped.
 Where the price list holds the same name more than once, the item the analysis names by its id is the one. If only another
-item of that name is counted in the line's unit, that one is taken. If the list shows no difference between two that fit but
-their price, the line gets neither and is priced later.
+item of that name is counted in the line's unit, that one is taken. The line gets neither and is priced later if the section,
+unit, name and remarks of two that fit are the same and only their prices differ, or if the analysis names one of them for the
+line and the other for its price row. Names in different scripts, such as "LED" with two different Chinese words, are two names.
 
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,

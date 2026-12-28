@@ -26,13 +26,22 @@ def listed(item_id, name, unit, price=20, **fields):
 HOARDINGS = (listed("by-m", "m timber hoarding", "m", 30), listed("by-sqm", "sqm timber hoarding", "sqm", 50))
 CARPETS = (listed("plain", "Carpet", "sqm", 10), listed("heavy", "Carpet", "sqm", 24))
 FURNITURE = (listed("sofa", "Two seater sofa", "nos", 80), listed("mat", "Woven floor mat", "sqm", 12))
+# Each second item is the first and more, and costs more.
+LONGER = (listed("print", "Direct print", "sqm", 20), listed("on-board", "Direct print on 5mm board", "sqm", 60),
+          listed("wall", "Partition wall", "sqm", 30), listed("high-wall", "Partition wall over 3m high", "sqm", 55),
+          listed("tv", "LED TV", "nos", 200), listed("on-stand", "LED TV on mobile floor stand", "nos", 320))
+# Names that only their Chinese words tell apart: a light box and a screen.
+CHINESE = (listed("box", "LED \u706f\u7bb1", "nos", 40), listed("screen", "LED \u5c4f\u5e55", "sqm", 500))
 LIGHTS = (listed("arm", "LED arm light", "nos", 15), listed("counter", "Reception counter", "nos", 300, object_families=["counter"]))
 
 
 class ListedLinesTest(unittest.TestCase):
     """Each test's lines are {id: (words, the item the AI names, quantity, unit)}."""
 
+    row_items = {}  # {line id: the item its row names}, where that is not the line's own
+
     def setUp(self):
+        existing.WebappServerTest().reset_rate_limit_state()
         self.path = same.StaffAndApiSameQuoteTest()
         self.addCleanup(self.path.doCleanups)
         with mock.patch.object(same, "large_picture", return_value=b""):
@@ -48,7 +57,7 @@ class ListedLinesTest(unittest.TestCase):
         snapshot["pricing_basis"]["digest"] = saved["digest_sha256"]
 
     def replying(self, lines):
-        return mock.patch.object(same, "LINES", {line_id: (*line, ()) for line_id, line in lines.items()})
+        return mock.patch.multiple(same, LINES={line_id: (*line, ()) for line_id, line in lines.items()}, ROW_ITEMS=self.row_items)
 
     def as_drafted(self, draft):
         """Each line as the draft holds it: its item, its words and unit, and the items it offers instead."""
@@ -88,9 +97,10 @@ class ListedLinesTest(unittest.TestCase):
         path, request, picks = self.path, self.request, dict(picks)
         draft = {key: drafted[key] for key in ("line_items", "quote_basis_sections", "pricing_analysis_seal")}
         lines = [line["id"] for section in draft["quote_basis_sections"] for line in section["lines"]]
-        ticked = reach.StaffLinesReachExcelTest.page(
+        steps = reach.StaffLinesReachExcelTest.page(
             self, draft, *({"pick": {"id": line_id, "item": item}} for line_id, item in picks.items()),
-            *({"tag": {"id": line_id, "tag": "Include"}} for line_id in (*lines, *reach.STANDARD_ROWS)))[-1]
+            *({"tag": {"id": line_id, "tag": "Include"}} for line_id in (*lines, *reach.STANDARD_ROWS)))
+        self.buttons, self.picked, ticked = steps[0]["offers"], steps[len(picks)]["raw"], steps[-1]
         self.assertEqual(ticked["undecided"], [])
         request.update({**ticked["raw"], "pricing_analysis_seal": draft["pricing_analysis_seal"]})
         sync = existing.WebappServerTest()._ledger_sync
@@ -138,9 +148,71 @@ class ListedLinesTest(unittest.TestCase):
         self.list_items(*CARPETS)
         self.assertIsNone(self.excel(self.staff_draft({"first": ("Carpet, grey", "heavy", 30, "sqm")})))
 
+    def test_search_words_that_staff_never_see_do_not_tell_two_items_apart(self):
+        plain, heavy = CARPETS
+        terms = [f"carpet {number}" for number in range(6)]
+        for name, hidden in (("words the AI is not shown", {"match_terms": [*terms, "heavy"]}),
+                             ("words an import added", {"match_terms": ["carpeting"], "aliases": ["floor carpet"], "object_families": ["carpet", "carpeting"]})):
+            with self.subTest(name):
+                self.setUp()
+                self.list_items({**plain, "match_terms": terms}, {**heavy, "match_terms": terms, **hidden})
+                drafted = self.assert_drafted({"first": ("Carpet, grey", "heavy", 30, "sqm")}, {"first": ("", "Carpet, grey", "sqm", ["heavy", "plain"])})
+                self.assertEqual(self.excel(drafted, {"first": "plain"}), [("Carpet", "30 sqm", "300.0")])
+
+    def test_the_offers_of_one_name_say_what_each_costs(self):
+        self.list_items(*CARPETS)
+        drafted = self.staff_draft({"first": ("Carpet, grey", "heavy", 30, "sqm")})
+        self.assertEqual(self.excel(drafted, {"first": "plain"}), [("Carpet", "30 sqm", "300.0")])
+        self.assertEqual(self.buttons["first"], ["Possible match: Carpet, 24.00 SGD per sqm", "Possible match: Carpet, 10.00 SGD per sqm"])
+        [picked] = [line for section in self.picked["quote_basis_sections"] for line in section["lines"] if line["id"] == "first"]
+        self.assertEqual((picked["pricing_keyword"], picked["catalog_unit_price"]), ("plain", 10))
+        # Offers that nobody can mix up read as their names alone; those of one name and price say their section too.
+        [line] = [line for section in drafted["quote_basis_sections"] for line in section["lines"] if line["id"] == "first"]
+        for offers, words in (
+                ([("m timber hoarding", "Walls", "m", 30), ("sqm timber hoarding", "Walls", "sqm", 50)], ["m timber hoarding", "sqm timber hoarding"]),
+                ([("Carpet", "Floors", "sqm", 1200), ("carpet", "Stairs", "sqm", 1200), ("Carpet", "Floors", "m", 7.5), ("Rug", "Floors", "nos", 9)],
+                 ["Carpet, 1,200.00 SGD per sqm, Floors", "carpet, 1,200.00 SGD per sqm, Stairs", "Carpet, 7.50 SGD per m", "Rug"]),
+                ([("Carpet", "Floors", "sqm", None), ("Carpet", "Floors", "m", None)], ["Carpet, sqm", "Carpet, m"])):
+            with self.subTest(offers=words):
+                line["possible_pricing_matches"] = [
+                    {"pricing_keyword": f"item-{index}", "description": name, "section": section, "unit": unit, "catalog_unit_price": price}
+                    for index, (name, section, unit, price) in enumerate(offers)]
+                [shown] = reach.StaffLinesReachExcelTest.page(self, {key: drafted[key] for key in ("line_items", "quote_basis_sections", "pricing_analysis_seal")})
+                self.assertEqual(shown["offers"]["first"], [f"Possible match: {text}" for text in words])
+
+    def test_a_line_and_its_row_that_name_one_item_each_are_offered_both(self):
+        plain, heavy = CARPETS
+        self.list_items({**plain, "remarks": ["No underlay"]}, {**heavy, "remarks": ["With heavy underlay"]}, *HOARDINGS)
+        self.row_items = {"first": "heavy", "second": "by-sqm"}
+        drafted = self.assert_drafted(
+            {"first": ("Carpet, grey", "plain", 30, "sqm"), "second": ("Timber hoarding, white", "by-m", 9, "sqm")},
+            {"first": ("", "Carpet, grey", "sqm", ["plain", "heavy"]), "second": ("by-sqm", "[ sqm timber hoarding ] - White", "sqm", [])})
+        self.assertEqual(self.excel(drafted, {"first": "plain"}), [("Carpet", "30 sqm", "300.0"), ("sqm timber hoarding", "9 sqm", "450.0")])
+
+    def test_names_that_only_another_script_tells_apart_are_two_names(self):
+        self.list_items(*CHINESE)
+        box, screen = (item["description"] for item in CHINESE)
+        # The first two are measured as the screen is sold, the third names the box in its words and the screen by its id.
+        lines = {"unit": (box, "box", 4, "sqm"), "english": ("LED light box", "box", 6, "sqm"), "words": (f"{box}, white", "screen", 2, ""), "right": (box, "box", 3, "nos")}
+        drafted = self.staff_draft(lines)
+        # The screen, sold by the area measured, is offered by its own name; it is never put on the line.
+        self.assertEqual({line_id: (item, words, offers) for line_id, (item, words, _unit, offers) in self.as_drafted(drafted).items()},
+                         {"unit": ("", box, ["screen"]), "english": ("", "LED light box", ["screen"]), "words": ("", f"{box}, white", []), "right": ("box", f"[ {box} ]", [])})
+        self.assertIsNone(self.excel(drafted))
+
+    def test_two_items_of_one_name_all_in_another_script_are_both_offered(self):
+        name = "\u5730\u6bef"
+        self.list_items(listed("rug", name, "sqm", 10), listed("thick-rug", name, "sqm", 24), listed("tile", "\u5730\u7816", "sqm", 30))
+        drafted = self.assert_drafted({"rug": (name, "thick-rug", 5, "sqm"), "tile": ("\u5730\u7816", "tile", 2, "sqm"),
+                                       "other": (name, "tile", 3, "sqm")},
+                                      {"rug": ("", name, "sqm", ["thick-rug", "rug"]), "tile": ("tile", "[ \u5730\u7816 ]", "sqm", []),
+                                       "other": ("", name, "sqm", [])})
+        self.assertEqual(self.excel(drafted, {"rug": "rug"}), [
+            (name, "5 sqm", "50.0"), ("\u5730\u7816", "2 sqm", "60.0"), (name, "3 sqm", LATER)])
+
     def test_the_item_the_ai_names_is_kept_where_the_list_tells_the_two_apart(self):
         plain, heavy = CARPETS
-        self.list_items(plain, {**heavy, "match_terms": ["carpet", "with heavy underlay"]})
+        self.list_items(plain, {**heavy, "remarks": ["With heavy underlay"]})
         drafted = self.assert_drafted({"first": ("Carpet, grey", "heavy", 30, "sqm"), "second": ("Carpet, blue", "plain", 6, "sqm")},
                                       {"first": ("heavy", "[ Carpet ] - Grey", "sqm", []), "second": ("plain", "[ Carpet ] - Blue", "sqm", [])})
         self.assertEqual(self.excel(drafted), [("Carpet", "6 sqm", "60.0"), ("Carpet", "30 sqm", "720.0")])
@@ -174,6 +246,19 @@ class ListedLinesTest(unittest.TestCase):
             {word: (f"LED arm light {word} the counter", "arm", count, "nos") for count, word in enumerate(words, 2)},
             {word: ("arm", f"[ LED arm light ] - LED arm light {word} the counter", "nos", []) for word in words})
         self.assertEqual(self.excel(drafted), [("LED arm light", f"{count} nos", f"{count * 15}.0") for count, _ in enumerate(words, 2)])
+
+    def test_a_line_that_means_a_longer_listed_item_does_not_take_the_shorter_ones_price(self):
+        self.list_items(*LONGER, *LIGHTS)
+        lines = {"print": ("Direct print on board", "print", 3, "sqm"), "wall": ("Partition wall over 3m", "wall", 12, "sqm"),
+                 "tv": ("LED TV on floor stand", "tv", 1, "nos"), "light": ("LED arm light over the counter", "arm", 2, "nos")}
+        drafted = self.staff_draft(lines)
+        api = self.api_draft(lines)
+        self.assertEqual(self.as_drafted(drafted), self.as_drafted(api))
+        self.assertEqual({line_id: said[:2] for line_id, said in self.as_drafted(drafted).items()},
+                         {**{line_id: ("", lines[line_id][0]) for line_id in ("print", "wall", "tv")},
+                          "light": ("arm", "[ LED arm light ] - LED arm light over the counter")})
+        self.assertEqual(sorted(self.excel(drafted)), sorted([
+            ("LED arm light", "2 nos", "30.0"), *((words, f"{quantity} {unit}", LATER) for words, item, quantity, unit in lines.values() if item != "arm")]))
 
     # What stays as it was
 
@@ -215,13 +300,21 @@ class PlaceWordTest(unittest.TestCase):
     def test_a_place_word_that_joins_the_words_of_one_thing_changes_nothing(self):
         lookup = s.pricing_catalog_runtime_lookup({"items": [
             listed("print", "Print on foam board", "sqm"), listed("board", "Foam board", "sqm"), listed("arm", "LED arm light", "nos"),
-            listed("vinyl", "Vinyl print", "sqm"), listed("mount", "Canvas mounted vinyl print", "sqm")]})
+            listed("vinyl", "Vinyl print", "sqm"), listed("mount", "Canvas mounted vinyl print", "sqm"),
+            listed("track", "LED arm light track system", "nos"), listed("wall", "Partition wall", "sqm"), listed("high", "Partition wall above 3m high", "sqm"),
+            listed("rail", "Light rail system", "nos"),
+            listed("counter", "Reception counter with shelf", "nos", object_families=["counter", "counter with shelf"]),
+            listed("sign", "Sign above door", "nos", object_families=["door", "sign above door"])]})
         evidence = quote_engine.CatalogEvidence(list(lookup.values()))
         for words, item_id, refused in (
                 ("Print on foam board", "print", False), ("Print on foam board, matt", "print", False),
                 ("Foam board", "print", True), ("Print on foam board", "arm", True),
                 # The other item takes words from both sides, so it is what the line is about, not where it stands.
-                ("Vinyl print on mounted canvas", "vinyl", True), ("Vinyl print on foam board", "vinyl", True)):
+                ("Vinyl print on mounted canvas", "vinyl", True), ("Vinyl print on foam board", "vinyl", True),
+                # So it is when the line leaves out some of that item's name, whichever words the two share.
+                ("Vinyl print on foam", "vinyl", True), ("Vinyl print on canvas", "vinyl", True), ("LED arm light on track", "arm", True), ("LED arm light on rail", "arm", True),
+                ("Partition wall above 4m tall", "wall", True), ("LED arm light with bracket above the counter", "arm", False),
+                ("LED arm light above the counter", "arm", False), ("LED arm light above the door", "arm", False)):
             with self.subTest(words=words, item=item_id):
                 self.assertEqual(quote_engine.catalog_line_contradicts_item(words, lookup[item_id], catalog_items=evidence), refused)
 
