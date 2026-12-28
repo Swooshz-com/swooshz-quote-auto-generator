@@ -180,7 +180,7 @@ class ListedLinesTest(unittest.TestCase):
     def test_a_line_of_another_object_takes_no_listed_price(self):
         self.list_items(*LIGHTS, *FURNITURE)
         lines = {"none": ("Hanging fabric sign", "", 2, "nos"), "other": ("Reception counter", "arm", 1, "nos"),
-                 "turned": ("Reception counter on the LED arm light", "arm", 4, "nos"), "joined": ("LED arm light and counter", "arm", 5, "nos")}
+                 "turned": ("Counter on the LED arm light", "arm", 4, "nos"), "joined": ("LED arm light and counter", "arm", 5, "nos")}
         drafted = self.staff_draft(lines)
         self.assertEqual({line_id: said[:2] for line_id, said in self.as_drafted(drafted).items()},
                          {line_id: ("", words) for line_id, (words, *_) in lines.items()})
@@ -197,10 +197,11 @@ class ListedLinesTest(unittest.TestCase):
 
     def test_a_line_that_no_id_ties_to_an_item_takes_neither_of_two_that_share_its_name(self):
         # As when a saved quote's lines are read again: the words name both, so the line stays as it is.
-        self.list_items(*CARPETS, *HOARDINGS)
+        # The longer name is one that the words of a row alone can find.
+        self.list_items(*CARPETS, *HOARDINGS, listed("long-m", "m straight timber partition", "m"), listed("long-sqm", "sqm straight timber partition", "sqm"))
         payload, auth = self.path.fixture.payload, self.path.fixture.auth
         lookup = s.pricing_catalog_runtime_lookup_for_payload(payload, payload["profile_id"], auth_session=auth)
-        for name, unit in ((name, unit) for name in ("Carpet", "Timber hoarding") for unit in ("sqm", "m", "nos", "")):
+        for name, unit in ((name, unit) for name in ("Carpet", "Timber hoarding", "Straight timber partition") for unit in ("sqm", "m", "nos", "")):
             with self.subTest(name=name, unit=unit):
                 row = {"source_basis_line_id": "line-1", "section": "Graphics", "description": name, "quantity": 5, "unit": unit}
                 sections = [{"id": "graphics", "title": "Graphics", "lines": [
@@ -211,12 +212,16 @@ class ListedLinesTest(unittest.TestCase):
 
 
 class PlaceWordTest(unittest.TestCase):
-    def test_the_place_words_that_only_keep_an_item_never_refuse_one(self):
+    def test_a_place_word_that_joins_the_words_of_one_thing_changes_nothing(self):
         lookup = s.pricing_catalog_runtime_lookup({"items": [
-            listed("print", "Print on foam board", "sqm"), listed("board", "Foam board", "sqm"), listed("arm", "LED arm light", "nos")]})
+            listed("print", "Print on foam board", "sqm"), listed("board", "Foam board", "sqm"), listed("arm", "LED arm light", "nos"),
+            listed("vinyl", "Vinyl print", "sqm"), listed("mount", "Canvas mounted vinyl print", "sqm")]})
         evidence = quote_engine.CatalogEvidence(list(lookup.values()))
-        for words, item_id, refused in (("Print on foam board", "print", False), ("Print on foam board, matt", "print", False),
-                                        ("Foam board", "print", True), ("Print on foam board", "arm", True)):
+        for words, item_id, refused in (
+                ("Print on foam board", "print", False), ("Print on foam board, matt", "print", False),
+                ("Foam board", "print", True), ("Print on foam board", "arm", True),
+                # The other item takes words from both sides, so it is what the line is about, not where it stands.
+                ("Vinyl print on mounted canvas", "vinyl", True), ("Vinyl print on foam board", "vinyl", True)):
             with self.subTest(words=words, item=item_id):
                 self.assertEqual(quote_engine.catalog_line_contradicts_item(words, lookup[item_id], catalog_items=evidence), refused)
 
