@@ -8,6 +8,7 @@ import { LogoutPage } from "./lib/logout-page.mjs";
 const SESSION = "/api/session";
 const PROFILES = "/api/profiles";
 const LIST = "/api/quote-sessions";
+const FLOOR = "sqm synthetic vinyl floor finish";
 const WAIT = { timeout: 30000 };
 const ANOTHER_PERSON = ["alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password"];
 
@@ -248,9 +249,110 @@ async function made(checks) {
   await page.waitForFunction(() => state.activeJob?.type === "generate" && state.activeJob.phase === "running", null, WAIT);
   await flow.refresh();
   await flow.idle();
+  await page.locator("#excelGeneratingCloseButton").click(); // the file is ready
   await flow.toDashboard();
   await opened(page);
   checks.expect((await dashboard(page)).tiles, ["1", "1", "1"], "the Dashboard after a refresh during an Excel");
 }
 
-await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made });
+// The quote this page keeps, saved whole: the Dashboard opens without asking the server for it, so no late answer about it can
+// change what staff do next. Opening it reads it first.
+async function kept(checks) {
+  const { page, flow, run } = checks;
+  await checks.priced();
+  const first = await flow.quoteId();
+  await flow.toDashboard();
+  await opened(page);
+  await checks.priced({ customer: "Synthetic Second Pte Ltd", project: "Synthetic Hall", projectNumber: "SQ-SECOND" });
+  const second = await flow.quoteId();
+  await flow.toDashboard();
+  await opened(page);
+  const held = await new HeldAnswers(page, [`${LIST}/${second}`]).start();
+  const customer = () => page.evaluate(() => [state.quoteSessionId, elements.clientName.value]);
+  // A page that waits for the kept quote is let go in the end, so that what comes after is still checked.
+  const refresh = async (how) => {
+    await page.reload();
+    const free = await opened(page).then(() => true, () => false);
+    checks.expect([free, free && (await dashboard(page)).quotes], [true, 2], `the Dashboard waits for the kept quote ${how}`);
+  };
+  await refresh("after a refresh");
+  await page.locator("#newQuoteButton").click();
+  await page.locator("#imageIntake").waitFor({ state: "visible", ...WAIT });
+  await page.locator("#knownDetails").fill("Synthetic new quote words");
+  held.letGo();
+  await page.waitForTimeout(1500);
+  checks.expect(await page.evaluate(() => [state.activeAppView, state.quoteSessionId || "", elements.knownDetails.value, elements.clientName.value]),
+    ["quote", "", "Synthetic new quote words", ""], "a late answer about the kept quote changed a new quote");
+  await held.stop();
+
+  // The same with Modify on another quote.
+  await page.evaluate(() => { elements.knownDetails.value = ""; });
+  await page.locator("#backToDashboardButton").click();
+  await opened(page);
+  await run.openDashboardQuote(page, second);
+  await flow.toDashboard();
+  await opened(page);
+  const again = await new HeldAnswers(page, [`${LIST}/${second}`]).start();
+  await refresh("before another is opened");
+  await run.openDashboardQuote(page, first);
+  again.letGo();
+  await page.waitForTimeout(1500);
+  checks.expect(await customer(), [first, "Synthetic Customer Pte Ltd"], "a late answer about the kept quote changed another quote");
+  await again.stop();
+
+  // Changed on another computer meanwhile: the Dashboard does not wait, and opening it waits for the newer one.
+  await flow.toDashboard();
+  await opened(page);
+  const other = await flow.secondBrowser(first);
+  await other.typePrice(FLOOR, "44");
+  await other.idle();
+  await other.page.context().close();
+  const newer = await new HeldAnswers(page, [`${LIST}/${first}`]).start();
+  await page.reload();
+  await opened(page);
+  const opening = run.openDashboardQuote(page, first);
+  await newer.until(() => newer.asked.length);
+  await page.waitForTimeout(500);
+  checks.expect(await page.evaluate(() => [state.activeAppView, state.quoteSessionRestoreBusy]), ["dashboard", true], "opening the kept quote does not wait for the server");
+  await newer.stop();
+  await opening;
+  checks.expect(await page.evaluate((floor) => state.outputRows.find((row) => row.description === floor).effective_unit_price, FLOOR), 44, "the kept quote opens without a change made elsewhere");
+}
+
+// Signing in again with a quote left open. With nothing unsaved the Dashboard opens without that quote's answer; with a
+// change the server never had, the quote is compared and saved first, as before.
+async function again(checks) {
+  const { page, flow, run } = checks;
+  await checks.priced();
+  await flow.idle();
+  const id = await flow.quoteId();
+  const endSession = async () => {
+    await run.api(page, "POST", "/logout");
+    await page.reload(); // the server's own page asks to sign in
+  };
+  await endSession();
+  const held = await new HeldAnswers(page, [`${LIST}/${id}`]).start();
+  await signIn(page, run.server.baseUrl);
+  const free = await opened(page).then(() => true, () => false);
+  checks.expect([free, held.asked, (await dashboard(page)).quotes, await page.evaluate(() => state.activeAppView)], [true, [], 1, "dashboard"],
+    "a new sign-in waits for the quote left open, though all of it is saved");
+  await held.stop();
+
+  await run.openDashboardQuote(page, id);
+  await run.openPanel(page, "output");
+  const fail = (route) => (route.request().method() === "POST" ? route.abort() : route.fallback());
+  await page.route(`**${LIST}`, fail);
+  const editor = await flow.openPriceEditor(FLOOR);
+  await editor.fill("33");
+  await editor.press("Enter");
+  await page.waitForTimeout(900);
+  await endSession();
+  await page.unroute(`**${LIST}`, fail);
+  await signIn(page, run.server.baseUrl);
+  await opened(page);
+  await flow.idle();
+  checks.expect([(await checks.quote(id)).draft_state.outputRows.find((row) => row.description === FLOOR).effective_unit_price, await page.evaluate(() => state.activeAppView)],
+    [33, "dashboard"], "a change that was not saved before the sign-in ended is lost");
+}
+
+await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made, kept, again });

@@ -7889,6 +7889,19 @@ function showOlderRecoveryCopyHoldNotice() {
   showQuoteNotSavedModal(quoteSessionDraftSynchronizationFailureMessage({ draft_stale: true }));
 }
 
+// The quote this tab kept is on the server as it is here, and nothing of it waits: no job, reply, half-typed entry or file,
+// and no save without an answer.
+function keptQuoteIsSettled() {
+  const version = state.pricingDraftVersion;
+  return validQuoteDraftVersion(version) && recoveryCleanDraftVersion() === version && !ownQuoteSaves.unanswered()
+    && !quoteSaveConflict.held() && !entryNotKept && !halfTypedReMessage.now() && !basisChatReplyWaits(state.basisChat, state.activeJob)
+    && !draftFileContents.listIsOwed();
+}
+
+function keptQuoteIsOnDashboard() {
+  return quoteDraftShouldPersistToDashboard() || currentQuoteSessionIsRestoredFromDashboard();
+}
+
 // After a refresh or a new sign-in in this tab, the server's copy of the restored quote wins (#209 row 4). The same
 // version keeps this tab's copy. A newer server version replaces a copy that holds nothing the server lacks, as Modify
 // quote opens it: nothing was changed, or the last save reached the server though its answer did not reach this page. A newer
@@ -27744,6 +27757,7 @@ async function boot() {
   let dashboardOperation = null;
   let workspaceView = null;
   let newSignIn = false;
+  let leftQuote = false;
   let sessionReady = false;
   let profilesReady = false;
   setDashboardLoadingState(true, { title: "Restoring workspace", message: "Loading your saved quote and returning to the last open menu." });
@@ -27808,7 +27822,14 @@ async function boot() {
     }
     const quoteRestored = await setInitialValues();
     if (workspaceView) applyWorkspaceViewState(workspaceView, { quoteRestored });
-    if (quoteRestored) await reconcileRestoredQuoteWithServer({ adoptedLegacyCopy });
+    const settled = quoteRestored && !adoptedLegacyCopy && keptQuoteIsSettled();
+    // A new sign-in leaves such a quote for the Dashboard, as below.
+    if (settled && newSignIn && state.activeAppView === "quote" && keptQuoteIsOnDashboard()) {
+      state.activeAppView = "dashboard";
+      leftQuote = true;
+    }
+    // On the Dashboard nothing waits for a quote saved whole: opening it from there reads it from the server first (#429).
+    if (quoteRestored && !(settled && state.activeAppView === "dashboard")) await reconcileRestoredQuoteWithServer({ adoptedLegacyCopy });
     earlierFiles.then((files) => draftFileContents.load(files)).catch(() => {});
     if (state.activeAppView === "quote") showQuoteFlow();
     else showDashboard({ load: false });
@@ -27845,13 +27866,12 @@ async function boot() {
     // A draft too early to be listed on the Dashboard stays open instead,
     // because leaving would discard it. So does a quote this page cannot save:
     // it says so below, so its work is never dropped by Modify later (#209).
-    if (newSignIn && !resumesAnalysis && !quoteSaveConflict.held()
-      && (quoteDraftShouldPersistToDashboard() || currentQuoteSessionIsRestoredFromDashboard())) {
+    if (newSignIn && !resumesAnalysis && !quoteSaveConflict.held() && keptQuoteIsOnDashboard()) {
       await returnToDashboard();
     }
   } else {
     showDashboard({ load: false });
-    await loadQuoteDashboard({ preserveViewState: true, ...(listMayChange ? {} : { read: readEarly }) });
+    await loadQuoteDashboard({ preserveViewState: !leftQuote, ...(listMayChange ? {} : { read: readEarly }) });
   }
   // What the restored copy holds beyond the server's is saved now, not only with the next change (#209).
   if (state.activeAppView === "quote" && refusedQuoteSave.own().unsent && !quoteSaveConflict.held()) queueQuoteSessionDraftStateSave({ sessionStateSaved: true, delay: 0 });

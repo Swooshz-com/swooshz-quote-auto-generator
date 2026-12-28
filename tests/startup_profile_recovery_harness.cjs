@@ -28,7 +28,7 @@ async function check(mode, kept = {}) {
   let release;
   const pending = new Promise(resolve => { release = resolve; });
   const c = {
-    state: { isBooting: true, activeAppView: kept.view || 'quote', activeJob: null },
+    state: { isBooting: true, activeAppView: kept.view || 'quote', activeJob: null, signInId: 'now' },
     fetch: async (url) => { calls.push(['ask-early', url]); return { status: 200, json: async () => ({ browser_recovery_scope: 'current', early: url }) }; },
     getJson: async (url) => { calls.push(['ask', url]); return { ok: true, status: 200, data: {} }; },
     safeWorkspaceViewJson: () => (kept.view ? { activeAppView: kept.view } : null),
@@ -55,7 +55,10 @@ async function check(mode, kept = {}) {
     initializeSession: async () => mode !== 'session-failed',
     // The What's new list loads once sign-in is ready (#198).
     whatsNewPanel: { load: async () => calls.push(['whats-new']) },
-    restoredWorkspaceViewState: () => null,
+    restoredWorkspaceViewState: () => (kept.view ? { activeAppView: kept.view, signInId: kept.newSignIn ? 'before' : 'now' } : null),
+    clearDashboardOperation() {}, saveWorkspaceViewState() {}, overlayKeptForSignIn: () => '',
+    keptQuoteIsSettled: () => kept.settled === true, keptQuoteIsOnDashboard: () => kept.onDashboard !== false,
+    returnToDashboard: async () => calls.push(['return-to-dashboard']),
     authenticationRecoveryMarkerPresent: () => false,
     restoredDashboardOperation: () => kept.operation || null,
     dashboardOperationLoadingOptions: () => ({}),
@@ -74,7 +77,7 @@ async function check(mode, kept = {}) {
     resumeSavedJob: async () => calls.push(['resume-job']),
     // An action that could not go on leaves staff on the Dashboard.
     resumeDashboardOperation: async () => { calls.push(['resume-dashboard']); return false; },
-    loadQuoteDashboard: async ({ read }) => { calls.push(['load-dashboard', read ? (await read('/api/quote-sessions')).data.early || '' : 'asked now']); },
+    loadQuoteDashboard: async ({ read, preserveViewState }) => { calls.push(['load-view', preserveViewState], ['load-dashboard', read ? (await read('/api/quote-sessions')).data.early || '' : 'asked now']); },
     restoreRestorableOverlay: () => calls.push(['overlay']),
     withErrorCode: (text) => text,
     showOlderRecoveryCopyHoldNotice: () => calls.push(['older-copy-notice']),
@@ -138,6 +141,36 @@ async function checkEarlyList() {
     assert.deepStrictEqual([...order].sort((a, b) => a - b), order, 'an early answer was used before the other sign-ins were checked');
   }
   return cases.length;
+}
+
+// The kept quote is compared with the server's before anything shows, unless all of it is saved and the page goes to the
+// Dashboard, also from a quote left open before a new sign-in (#429).
+async function checkKeptQuote() {
+  const cases = [
+    [{ view: 'dashboard', settled: true }, ['load-view true']],
+    [{ view: 'dashboard' }, ['reconcile', 'load-view true']],
+    [{ view: 'quote', settled: true }, ['reconcile']],
+    [{ view: 'quote', settled: true, newSignIn: true }, ['load-view false']],
+    [{ view: 'quote', newSignIn: true }, ['reconcile', 'return-to-dashboard']],
+    [{ view: 'quote', settled: true, newSignIn: true, onDashboard: false }, ['reconcile']],
+  ];
+  for (const [kept, expected] of cases) {
+    const calls = await check('ready', kept);
+    assert.deepStrictEqual(calls.filter(x => ['reconcile', 'return-to-dashboard', 'load-view'].includes(x[0])).map(x => x.join(' ')), expected, JSON.stringify(kept));
+  }
+  // Each thing that waits, or may be missing on the server, keeps it from being settled.
+  const settled = (change = {}) => {
+    const c = vm.createContext({ state: { pricingDraftVersion: 'v1', basisChat: {}, activeJob: null }, validQuoteDraftVersion: (value) => value === 'v1',
+      recoveryCleanDraftVersion: () => 'v1', ownQuoteSaves: { unanswered: () => null }, quoteSaveConflict: { held: () => false }, entryNotKept: null,
+      halfTypedReMessage: { now: () => null }, basisChatReplyWaits: () => false, draftFileContents: { listIsOwed: () => false }, ...change });
+    return vm.runInContext(extract('keptQuoteIsSettled') + ';keptQuoteIsSettled()', c);
+  };
+  const waits = [{ state: { pricingDraftVersion: 'create' } }, { state: { pricingDraftVersion: false } }, { recoveryCleanDraftVersion: () => '' },
+    { ownQuoteSaves: { unanswered: () => ({ change: false }) } }, { quoteSaveConflict: { held: () => true } }, { entryNotKept: { text: '7' } },
+    { halfTypedReMessage: { now: () => ({ text: 'Re' }) } }, { basisChatReplyWaits: () => true }, { draftFileContents: { listIsOwed: () => true } }];
+  assert.strictEqual(settled(), true);
+  waits.forEach((change, index) => assert.strictEqual(settled(change), false, 'waiting work ' + index));
+  return cases.length + waits.length;
 }
 
 // An early answer counts once, only for the person signed in, only whole and only for a few seconds; else it is asked again.
@@ -342,5 +375,6 @@ async function checkSaveCompletionBoundary() {
   }
   const completionCases = await checkSaveCompletionBoundary();
   const earlyCases = await checkEarlyList() + await checkEarlyAnswers();
-  process.stdout.write(JSON.stringify({status:'PASS', cases:5, referenceCases:cases.length, contentCases:contentCases.length, completionCases, earlyCases, baseCompletionRed:true, headCompletionGreen:true})+'\n');
+  const keptCases = await checkKeptQuote();
+  process.stdout.write(JSON.stringify({status:'PASS', cases:5, referenceCases:cases.length, contentCases:contentCases.length, completionCases, earlyCases, keptCases, baseCompletionRed:true, headCompletionGreen:true})+'\n');
 })().catch(e => { console.error(e); process.exitCode=1; });
