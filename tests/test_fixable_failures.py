@@ -112,7 +112,7 @@ class LostExcelRunTest(unittest.TestCase):
         lost = coded_answer({"error": "Not found"}, 404)
         broken = {"status": "completed", "output_rows": None}
         said = run_page(self, r"""
-const page = load(["ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "PRICING_AUTHORITY_VARIANTS"], [...HELPERS, "adoptGenerationOutputRows", "generationFailureMessages"],
+const page = load(["ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "PRICING_AUTHORITY_VARIANTS"], [...HELPERS, "adoptGenerationOutputRows", "heldBecause", "generationFailureMessages"],
   { state: { lineItems: [], outputRows: [] }, isPlainObject: (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value) },
   "{ adoptGenerationOutputRows, generationFailureMessages }");
 console.log(JSON.stringify(input.map((answer) => page.generationFailureMessages(page.adoptGenerationOutputRows(answer, []), "v1"))));
@@ -136,7 +136,7 @@ console.log(JSON.stringify(input.map(([reason, count]) => {
   const stubs = { state, renderMessages: (messages) => { if (messages.length) out.popup = messages[0]; }, setResultStatus() {}, clearAiFailureBanner() {},
     isPlainObject: (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value), safeQuoteSessionErrorReference: () => "",
     quoteSaveConflict: {}, requireQuoteDraftReopen() {}, appIsBusy: () => false, syncPricingReferenceChoices() {} };
-  const page = load(REVIEW_CONSTANTS, [...REVIEW_FUNCTIONS, "renderQuoteCommercialReviewState", "generationFailureMessages", "blockedAnalysisReason",
+  const page = load(REVIEW_CONSTANTS, [...REVIEW_FUNCTIONS, "renderQuoteCommercialReviewState", "heldBecause", "generationFailureMessages", "blockedAnalysisReason",
     "showAiBlockedBanner", "stepNotSaved", "quoteSessionSaveFailureCode", "quoteSessionDraftSynchronizationFailureMessage"], stubs,
     "{ quoteCommercialReviewText, blockedStepCode, renderQuoteCommercialReviewState, generationFailureMessages, blockedAnalysisReason, showAiBlockedBanner, stepNotSaved, quoteSessionDraftSynchronizationFailureMessage }");
   out.text = page.quoteCommercialReviewText();
@@ -356,7 +356,7 @@ console.log(JSON.stringify(input.map((code) => page.genericFailureMessage({ erro
     normalizeImportedCompanyProfile: (data) => data, renderMessages: (messages) => shown.push(...messages) };
   const page = load([...REVIEW_CONSTANTS, "NO_QUOTE_BASIS_MESSAGE", "MAX_REFERENCE_IMAGES", "MAX_REFERENCE_IMAGE_MIB", "MAX_REFERENCE_PDF_MIB",
     "ACCEPTED_REFERENCE_FILE_TYPES", "ACCEPTED_REFERENCE_FILES_MESSAGE", "PROFILE_FILE_UNREADABLE_MESSAGE"],
-  [...REVIEW_FUNCTIONS, "generationFailureMessages", "analysisJobFailureMessage", "aiFailureText", "showFileRefusal", "refuseReferenceFiles", "isAcceptedReferenceFile",
+  [...REVIEW_FUNCTIONS, "heldBecause", "generationFailureMessages", "analysisJobFailureMessage", "aiFailureText", "showFileRefusal", "refuseReferenceFiles", "isAcceptedReferenceFile",
     "referenceFileType", "imageCapacity", "readImagesFromFiles", "handlePresetImportFileChange"], stubs,
   "{ generationFailureMessages, analysisJobFailureMessage, aiFailureText, readImagesFromFiles, handlePresetImportFileChange }");
   const uploaded = async (read) => { shown.length = 0; await read(); return shown.join(" "); };

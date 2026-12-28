@@ -64,7 +64,7 @@ const daysLater = async (page, id, days) => {
 // This page's saves never leave it. A browser sends the last save of a closing page past every test hook, so it is done here.
 // waiting: they get no answer, not even a failure, whose dialog would close an open box or cover the page.
 const cutOff = (page, { waiting = false } = {}) => page.evaluate((hangs) => {
-  const real = window.fetch;
+  const real = window.realFetch = window.fetch;
   window.fetch = (url, options) => (options?.method !== "POST" || !String(url).includes("/api/quote-sessions") ? real(url, options)
     : hangs ? new Promise(() => {}) : Promise.reject(new TypeError("Synthetic: cut off")));
 }, waiting);
@@ -644,6 +644,10 @@ async function deleted() {
   same(await page.locator("#reopenQuoteButton").isVisible(), false, "Reopen is offered for a deleted quote");
   await refresh(page);
   check((await dialog(page)).includes("no longer in the Dashboard"), "a second refresh of a deleted quote", await dialog(page));
+  // The other tab was not refreshed: its next change is told so at once.
+  await untag(spare, "deck");
+  await spare.waitForFunction(() => !elements.excelGeneratingModal.hidden, null, { timeout: 15000 });
+  same([await dialog(spare), await spare.locator("#reopenQuoteButton").isVisible(), await spare.locator("#saveAsNewQuoteButton").isVisible()], [said, false, true], "a change on a deleted quote");
 
   // Back to Dashboard asks. Cancel stays, with the ways out on screen; the other button leaves, and the work goes.
   const back = async (each) => {
@@ -723,7 +727,14 @@ async function deleted() {
   if (await dialog(typed)) await close(typed);
   const typedSaid = await heard(typed).catch(() => "");
   check(typedSaid.startsWith('Not saved: You were typing "none" when this page was left'), "what was typed on a deleted quote", typedSaid);
-  // The change is refused in the words of row 73; Reopen finds out that the quote is gone, and from there it is as after a refresh.
+  // A server from before this page refuses the change without saying why: Reopen finds out that the quote is gone, and from
+  // there it is as after a refresh.
+  await unaware.route(SAVE_ROUTE, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const answer = await route.fetch();
+    const { quote_gone: _gone, ...body } = await answer.json();
+    return route.fulfill({ response: answer, json: body });
+  });
   await untag(unaware, "vinyl");
   await unaware.waitForFunction(() => !elements.excelGeneratingModal.hidden, null, { timeout: 15000 });
   await unaware.locator("#reopenQuoteButton").click();
@@ -753,8 +764,11 @@ async function deleted() {
   await unaware.locator("#confirmResetDraftButton").click({ timeout: 5000 }).catch(() => {});
   await unaware.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 15000 }).catch(() => check(false, "there is no way back to the Dashboard"));
   check((await tabRecords(spare)).some(([, id]) => id === closedId), "the closed tab's copy was not there to begin with");
+  // Nobody was told of the change this tab was closed with: it stays as long as one staff were told of.
   await daysLater(spare, closedId, 3);
-  same((await tabRecords(spare)).filter(([, id]) => id === closedId), [], "the copy of a deleted quote is kept for ever");
+  check((await keptOf(spare, closedId)).copies > 0, "the only copy of a change on a deleted quote is gone after three days");
+  await daysLater(spare, closedId, 40);
+  same(await keptOf(spare, closedId), { copies: 0, files: [] }, "the copy of a deleted quote is kept for ever");
 }
 
 // Days later, and after a release that saves another field: the copy still holds what staff changed, and nothing else.
@@ -1081,7 +1095,114 @@ async function excel() {
   check(out.signedOut, "Logout asks about an Excel run in another tab", out);
 }
 
-const parts = { refreshing, typing, closing, backAndForward, someoneElseSaves, closedAndSaved, deleted, later, offlineAndHidden, confirming, excel, copies };
+// The save before Re-Analyse never arrives, and someone else saves the quote: a page that holds nothing of staff's own opens
+// the quote as it is now, and says nothing of changes that would be lost.
+async function nothingNew() {
+  const { page, quoteId } = await start();
+  const [again, back, typed] = [await newTab(page), await newTab(page), await newTab(page)];
+  for (const each of [again, back, typed]) await changes.modify(each, quoteId, "basis");
+  const reAnalyse = async (each) => {
+    await each.locator("#analyseAgainButton").click();
+    await each.locator("#analysisConfirmStartButton").click();
+    await each.waitForFunction(() => !appIsBusy() && (!elements.excelGeneratingModal.hidden || stepMessagePopup.isOpen()), null, { timeout: 15000 });
+    return each.evaluate(() => (elements.excelGeneratingModal.hidden ? stepMessagePopup.list.innerText : ""));
+  };
+  for (const each of [page, again, back, typed]) {
+    await cutOff(each);
+    if (each === typed) await changes.typeSize(typed, "tile", "31");
+    if (each === typed) await heard(typed);
+    const lost = await reAnalyse(each);
+    check(lost.includes("Code: CONNECTION_LOST."), "the words of a lost save before Re-Analyse", lost);
+    // The next save goes out again.
+    await each.evaluate(() => { window.fetch = window.realFetch; });
+  }
+  await someoneElse(quoteId, "carpet");
+  await refresh(page);
+  same([await dialog(page), (await tags(page)).carpet], ["", "Exclude"], "a refresh with nothing new");
+  await reAnalyse(again);
+  same(await dialog(again), "Quote not saved: This quote changed in another tab or session. Reopen it to see the latest version, then try again. Code: BASIS_STALE.", "Re-Analyse again with nothing new");
+  await back.locator("#backToDashboardButton").click();
+  await back.waitForFunction(() => !appIsBusy() && (state.activeAppView === "dashboard" || !elements.excelGeneratingModal.hidden), null, { timeout: 30000 });
+  same([await back.evaluate(() => state.activeAppView), await dialog(back)], ["dashboard", ""], "Back with nothing new");
+  // A size typed there is staff's own.
+  await refresh(typed);
+  check((await dialog(typed)).includes("Reopen drops the changes on this page"), "a refresh with a change of their own", await dialog(typed));
+  same((await sizes(typed)).tile, "31", "the size typed before a lost save");
+}
+
+// What staff type stays, or they are told: a Re message over a refresh, a size the quote cannot take, a closed tab's change
+// that a Duplicate leaves out, and words typed on as "Quote not saved" opens.
+async function typingOn() {
+  const { page, quoteId } = await start();
+  await page.locator('#basisReviewSurface li[data-basis-key="tile"] .basis-line-tool').click();
+  await page.locator("#basisChatPrompt").fill("A darker tile, please");
+  await refresh(page);
+  const chat = page.locator("#basisChatPrompt");
+  same([await chat.isVisible(), await chat.inputValue(), await page.evaluate(() => state.basisChat.lineIndex)], [true, "A darker tile, please", LINES.indexOf("tile")],
+    "a Re message half typed before a refresh");
+
+  // Sent, but the page was left before it got there.
+  await page.route("**/api/jobs", () => {});
+  await page.locator("#basisChatSendButton").click();
+  await page.waitForFunction(() => state.activeJob?.type === "basis_chat" && state.activeJob.phase === "starting", null, { timeout: 15000 });
+  await refresh(page);
+  await page.unroute("**/api/jobs");
+  await page.waitForFunction(() => !state.activeJob, null, { timeout: 15000 });
+  const messages = await page.locator("#basisChatMessages .basis-chat-message").allInnerTexts();
+  same(messages.slice(-2).map((message) => message.split(/\n+/).at(-1)), ["A darker tile, please", "Your Re message was not sent, or its reply is no longer there. Send it again. Code: NOT_FOUND."], "a Re message that never got there");
+  await page.locator("#basisChatCloseButton").click();
+
+  const notice = () => page.evaluate(() => (stepMessagePopup.isOpen() ? stepMessagePopup.text : ""));
+  await (await run.basisControl(page, "tile", "[data-basis-quantity-edit]")).click();
+  const size = page.locator("#basisReviewSurface .basis-quantity-input").first();
+  await size.fill("7");
+  await page.evaluate(() => showQuoteNotSavedModal("Synthetic refusal."));
+  await page.keyboard.press("Escape");
+  same([await dialog(page), await size.isVisible() && await size.inputValue()], ["", "7"], "Escape over an open size box");
+  await size.fill("none");
+  await page.keyboard.press("Tab");
+  same([await notice(), (await sizes(page)).tile], ['"none" was not entered. Enter a quantity above 0 in sqm.', "5"], "a size the quote cannot take");
+
+  const closing = await newTab(page);
+  await changes.modify(closing, quoteId, "basis");
+  await cutOff(closing);
+  await untag(closing, "edge");
+  await closeTab(closing);
+  await changes.toDashboard(page);
+  await page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).first().click();
+  await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
+  await page.waitForFunction((id) => state.dashboardActiveSessionId !== id && !state.quoteSessionRestoreBusy && !appIsBusy(), quoteId, { timeout: 60000 });
+  check((await notice()).startsWith("Some changes to the quote you copied are not saved, so the copy does not have them."), "Duplicate with a closed tab's change", await notice());
+
+  const copyId = await page.evaluate(() => state.dashboardActiveSessionId);
+  await changes.modify(page, copyId, "customer");
+  await someoneElse(copyId, "carpet");
+  const title = page.locator("#projectTitleEditor");
+  await title.fill("");
+  await freshPace(page);
+  await title.pressSequentially("Synthetic", { delay: 20 });
+  await page.waitForFunction(() => !elements.excelGeneratingModal.hidden, null, { timeout: 15000 });
+  await page.waitForTimeout(200);
+  await page.keyboard.type(" title two", { delay: 20 });
+  same([(await title.innerText()).trim(), (await dialog(page)).includes(CHANGED_ELSEWHERE)], ["Synthetic title two", true], "typing on under the message");
+  // Tab goes to the message, and Escape closes nothing but the message.
+  await page.keyboard.press("Tab");
+  same(await page.evaluate(() => document.activeElement?.id), "saveAsNewQuoteButton", "Tab from the box to the message");
+  await title.focus();
+  await page.keyboard.press("Escape");
+  same([await dialog(page), (await title.innerText()).trim()], ["", "Synthetic title two"], "Escape while typing");
+
+  // The quote is deleted meanwhile, so its Re box cannot open again.
+  const gone = await newTab(page);
+  await changes.modify(gone, quoteId, "basis");
+  await gone.locator('#basisReviewSurface li[data-basis-key="tile"] .basis-line-tool').click();
+  await gone.locator("#basisChatPrompt").fill("A darker tile, please");
+  same((await run.api(page, "DELETE", "/api/quote-sessions/" + quoteId)).status, 200, "the quote was not deleted");
+  await refresh(gone);
+  check((await dialog(gone)).startsWith('Not saved: You were typing "A darker tile, please" in quote Ref'), "a Re message half typed on a deleted quote", await dialog(gone));
+}
+
+const parts = { nothingNew, typingOn, refreshing, typing, closing, backAndForward, someoneElseSaves, closedAndSaved, deleted, later, offlineAndHidden, confirming, excel, copies };
 const part = process.argv[2] || "refreshing";
 try {
   assert(parts[part], "unknown part", part);

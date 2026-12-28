@@ -59,7 +59,7 @@ async function check(mode) {
       return mode === 'ready';
     },
     setInitialValues: async () => { calls.push(['restore']); return true; },
-    dropSettledIdleCopies: async () => {}, refusedQuoteSave: { own: () => ({ unsent: null }) }, sayEntryNotKept() {},
+    dropSettledIdleCopies: async () => {}, refusedQuoteSave: { own: () => ({ unsent: null }) }, sayEntryNotKept() {}, halfTypedReMessage: { sayIfNotPutBack() {} },
     applyWorkspaceViewState() {}, showQuoteFlow: () => calls.push(['quote']),
     showDashboard: () => calls.push(['dashboard']), checkHealth() {},
     syncControlStates: () => calls.push(['persist']),
@@ -143,7 +143,7 @@ async function checkSaveCompletionBoundary() {
       commitActiveOutputEditor: () => null, quoteSessionDraftStateCanSave: () => true,
       currentQuoteSessionDraftState: () => ({ rows: ['synthetic-row'] }), sessionFileRecordsFromDraft: () => [],
       quoteSessionDraftComparisonKey: () => 'draft', refusedQuoteSave: { say() {} },
-      ownQuoteSaves: { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null },
+      ownQuoteSaves: { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false },
       draftFileContents: { holdsBackList: () => false, listIsConfirmed: () => confirmed },
       safeQuoteSessionId: value => value || '', ensureClientQuoteSessionId: () => c.state.quoteSessionId,
       quoteSessionDraftIsConfirmed: () => confirmed,

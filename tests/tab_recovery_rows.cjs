@@ -67,7 +67,7 @@ const cases = {
     ].map(extract).join("\n");
     const run = new Function("state", "quoteSessionDraftComparisonKey", `
       let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "", draft: "" };
-      const ownQuoteSaves = { page: "page-1" }, entryNotKept = null;
+      const ownQuoteSaves = { page: "page-1" }, halfTypedReMessage = { now: () => null }, entryNotKept = null;
       ${program}
       const draftKey = JSON.stringify({ quoteBasisSections: [], lineItems: [] });
       rememberRecoveryAcknowledgedDraft(state.quoteSessionId, state.pricingDraftVersion, draftKey);
@@ -324,7 +324,7 @@ const cases = {
         const currentGenerationContext = () => ({ session_id: state.quoteSessionId, run_id: "" });
         const validPricingLedgerReceipt = () => true, unchangedDraftLedgerMatches = () => true;
         const ensureClientQuoteSessionId = () => state.quoteSessionId;
-        const refuseQuoteSessionSave = () => null, refusedQuoteSave = { clear() {}, noteFiles() {}, say() {} }, ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null }, quoteSavePace = new (${quoteSavePaceSource})();
+        const refuseQuoteSessionSave = () => null, refusedQuoteSave = { clear() {}, noteFiles() {}, say() {} }, ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false }, quoteSavePace = new (${quoteSavePaceSource})();
         const quoteBasisIsTooLong = () => false, quoteSaveConflict = {};
         const currentQuoteSessionDraftState = () => ({ title: state.title, images: state.images.map((image) => image.session_file_key), logo: state.headerLogo?.session_file_key || "", ...state.rows });
         const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url).map((entry) => ({ ...entry }));

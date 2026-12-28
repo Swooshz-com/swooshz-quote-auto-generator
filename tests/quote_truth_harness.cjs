@@ -269,7 +269,7 @@ const cases = {
     const mark = { quantity: 1, unit: "lot", asked: true };
     const analysed = { id: "crew", tag: "Include", text: "Stage crew", quantity: 1, unit: "lot", quantity_estimate: mark };
     const state = { lineItems: [], analysisFindings: [] };
-    const app = page([...SIZE_RULES, "parseAskedQuantity", "askedQuantityText", "parseBasisFreeQuantity", "applyBasisFreeQuantity", "commitBasisQuantityEditor", "closeBasisQuantityEditor",
+    const app = page([...SIZE_RULES, "parseAskedQuantity", "askedQuantityText", "parseBasisFreeQuantity", "applyBasisFreeQuantity", "commitBasisQuantityEditor", "basisQuantityRefusal", "closeBasisQuantityEditor",
       "basisQuantityEditorHtml", "basisFreeQuantityRefusal", "analysedBasisLines", ...["askedSizeIsShown", "askedUnitIsOneSize", "basisSizeWasAsked"].filter((name) => functions.has(name))], {
       state, basisLineIsInformationalDimension: () => false, basisLineQuantityEditable: () => true, basisCatalogueQuantityItem: () => null, appIsBusy: () => false,
       cloneQuoteBasisSections: plain, quoteBasisFromSections: () => ({}), HeldOutput: { clearForBasisChange: () => false }, setDownloadFiles: nothing, markOutputRowsDirty: nothing,
