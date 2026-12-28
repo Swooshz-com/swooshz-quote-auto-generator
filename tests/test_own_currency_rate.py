@@ -15,6 +15,11 @@ OWN = "This quote is in SGD, the currency of its pricing reference, so its excha
 CHOOSE_FIRST = OWN + " For another currency, choose the currency first, then type its rate."
 SAVED_WITH = OWN + " It was saved with 1.35."
 FILES = " The files made before (Excel) may still have the prices at 1.35"
+AT_1 = "This quote is in USD at an exchange rate of 1: SGD 100 is charged as USD 100."
+STEPS = " If that is wrong, type the rate on the Customer step, press Next, then press Confirm Quotation Basis on the Quote Basis step and make the Excel again."
+ASKED = AT_1 + STEPS
+AT_CONFIRM = f"Check the exchange rate. {ASKED} If 1 is right, press Confirm Quotation Basis again. Code: NEEDS_INPUT."
+OLD = {"currency": "USD", "rate": 1, "prices": "ref-sgd"}  # as the page put 1 in the box, with no record of a typed rate
 CHECK = "Check the quote's commercial details first."
 UNUSED = "{} custom currency needs its three letters, such as JPY. Type them, or choose a currency from the list. This quote is still in SGD."
 GONE = "The pricing reference picked on Customer is no longer there{} Code: PRICING_REFERENCE_UNAVAILABLE."
@@ -293,6 +298,80 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
             for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
                 with self.subTest(text, life=life):
                     self.assertEqual([(step["window"], step["currency"]) for step in seen], [("", "SGD"), (why, "SGD"), ("", "SGD"), (why, "SGD")])
+
+    def test_a_quote_saved_at_a_rate_of_1_nobody_typed_says_so(self):
+        """When it is opened and after each refresh, and so does its copy."""
+        for name, saved, said in (
+            ("saved before", OLD, [ASKED]),
+            ("opened for reading", {**OLD, "viewOnly": True}, [AT_1]),
+            ("in SGD, its prices in USD", {"currency": "SGD", "rate": 1, "prices": "ref-usd", "own": "USD"}, ["This quote is in SGD at an exchange rate of 1: USD 100 is charged as SGD 100." + STEPS]),
+            ("1 is right", {**OLD, "meant": ["SGD USD"]}, []),
+            ("1 is right for another currency", {**OLD, "meant": ["SGD EUR"]}, [ASKED]),
+            ("another rate", {**OLD, "rate": 1.35}, []),
+            ("the reference's own currency", {"currency": "SGD", "rate": 1, "prices": "ref-sgd"}, []),
+            ("its pricing reference is gone: the page asks for one first", {**OLD, "gone": True}, []),
+            ("nobody knows what its prices are in", {"currency": "USD", "rate": 1, "gone": True}, []),
+        ):
+            for life, seen in self.walks(self.opened(["refresh", None], **saved)).items():
+                with self.subTest(name, life=life):
+                    self.assertEqual([step["said"] for step in seen], [said, said])
+            # Duplicate leaves staff on the Dashboard; the copy says it when they open it.
+            own, saved = saved.get("own", "SGD"), {key: value for key, value in saved.items() if key != "own"}
+            for life, seen in self.walks({life: {"life": life, "currency": own, "walk": [["duplicate", saved], ["reopen", None]]} for life in LIVES}).items():
+                with self.subTest(name + ", duplicated", life=life):
+                    self.assertEqual([[text for text in step["said"] if "exchange rate of 1" in text] for step in seen], [[], [ASKED] if name == "opened for reading" else said])
+
+    def test_a_1_staff_typed_is_not_asked_about_again(self):
+        """Not on the quote as it is opened, refreshed or confirmed, nor after another currency in between."""
+        cases = self.opened(["rate", "1"], ["confirm", {}], ["reopen", None], ["refresh", None], ["currency", "SGD"], ["reopen", None], ["currency", "USD"], ["rate", "1.35"], ["rate", "1"], ["reopen", None], ["confirm", {}], **OLD)
+        for life, seen in self.walks(cases).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["currency"], step["box"], step["said"]) for step in seen], [
+                    ("USD", "1", [ASKED]), *[("USD", "1", [])] * 4, *[("SGD", "1", [])] * 2, ("USD", "", []), ("USD", "1.35", []), *[("USD", "1", [])] * 3])
+                self.assertEqual([seen[step]["sent"]["went"] for step in (2, -1)], [True, True])
+
+    def test_a_1_typed_for_a_picked_reference_is_meant_for_that_one_only(self):
+        """The quote's own 1 is still asked about, until Next takes the picked one. Then Confirm only asks about the typed price."""
+        cases = self.opened(["pick", "ref-aud"], ["typedRate", "1"], ["confirm", {}], ["take", None], ["confirm", {}], ["confirm", {}], **OLD)
+        for life, seen in self.walks(cases).items():
+            with self.subTest(life=life):
+                self.assertEqual((seen[2]["sent"]["meant"], seen[3]["window"], seen[6]["sent"]["went"]), (["AUD USD"], AT_CONFIRM, True))
+
+    def test_only_a_whole_1_typed_for_another_currency_is_kept_as_meant(self):
+        walk = [["typedRate", "1"], ["custom", "12"], ["typedRate", "1"], ["currency", "USD"], ["typedRate", "1.35"], ["typedRate", "1"], ["typedRate", "0.75"]]
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual([step["sent"].get("meant") for step in seen if "sent" in step], [None, None, None, ["SGD USD"], None])
+
+    def test_confirm_asks_once_about_a_rate_of_1_nobody_typed(self):
+        """The next press goes on, and nobody is asked about that quote again. Another quote in the same tab is."""
+        cases = self.opened(["confirm", {}], ["confirm", {}], ["reopen", None], ["confirm", {}], ["open", OLD], ["confirm", {}], ["open", OLD], ["confirm", {}], ["rate", "1.35"], ["confirm", {}], **OLD)
+        for life, seen in self.walks(cases).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["sent"], step["window"]) for step in seen if "sent" in step], [
+                    ({"went": went, "running": went}, "" if went else AT_CONFIRM) for went in (False, True, True, False, False, True)])
+                self.assertEqual([step["said"] for step in seen if "sent" not in step], [[ASKED], [], [ASKED], [ASKED], []])
+
+    def test_confirm_does_not_ask_about_a_rate_of_1_from_an_unknown_currency(self):
+        """The quote kept no record of its prices, and its pricing reference was deleted meanwhile."""
+        for life, seen in self.walks(self.opened(["deleted", "ref-sgd"], ["confirm", {}], currency="USD", rate=1)).items():
+            with self.subTest(life=life):
+                self.assertNotIn("exchange rate", seen[-1]["window"])
+
+    def test_the_second_press_of_a_double_click_is_not_the_answer(self):
+        """It said for good that 1 is right, before anybody could read the question. Nor is a key held down."""
+        presses = [{"after": after} for after in (5000, 150, 900, 900, 1000)]
+        for life, seen in self.walks(self.opened(*[["confirm", press] for press in presses], **OLD)).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["sent"]["went"], step["window"]) for step in seen[1:]], [*[(False, AT_CONFIRM)] * 4, (True, "")])
+
+    def test_a_confirm_taken_up_again_after_a_refresh_asks_only_what_nobody_answered(self):
+        """One pressed in the page of the version before asks, and leaves nothing running; one staff answered goes on."""
+        resume = ["confirm", {"resume": True}]
+        for name, steps, went in (("not asked yet", [resume], False), ("answered", [["confirm", {}], ["confirm", {}], ["refresh", None], resume], True)):
+            for life, seen in self.walks(self.opened(*steps, **OLD)).items():
+                with self.subTest(name, life=life):
+                    self.assertEqual((seen[-1]["sent"], seen[-1]["window"]), ({"went": went, "running": went}, "" if went else AT_CONFIRM))
 
     def test_a_reference_that_went_to_another_currency_asks_for_its_rate(self):
         """An admin changed its currency from SGD, or from the quote's own USD, to EUR. The quote stays in USD: staff chose that."""

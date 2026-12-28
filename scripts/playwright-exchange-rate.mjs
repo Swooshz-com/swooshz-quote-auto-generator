@@ -1,15 +1,18 @@
 // The exchange rate of a quote in another currency than its pricing reference, from Customer to the Excel (#443 rows 23,
-// 16 and 9, #209 row 63). One line costs SGD 100. Synthetic data, no paid AI. Run one part: node scripts/playwright-exchange-rate.mjs new|picked.
+// 24, 16 and 9, #209 row 63). One line costs SGD 100. Synthetic data, no paid AI.
+// Run one part: node scripts/playwright-exchange-rate.mjs new|picked|old.
+import fs from "node:fs/promises";
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
 
-const PARTS = ["new", "picked"], part = PARTS.find((name) => name === process.argv[2]);
+const PARTS = ["new", "picked", "old"], part = PARTS.find((name) => name === process.argv[2]);
 assert(part, "say which part to run: " + PARTS.join(" or "));
 const run = new SyntheticQuoteRun("exchange-rate-" + part);
 const staff = new OutputStaff(run);
-const WALL = "nos. synthetic timber wall";
-const LINES = [{ id: "wall", section: "Synthetic Structures", text: WALL, quantity: 1, unit: "nos", keyword: "synthetic-structures-synthetic-timber-wall" }];
+const WALL = "nos. synthetic timber wall", DOOR = "Hidden storage door", PAINTED = DOOR + ", painted white";
+const LINES = [{ id: "wall", section: "Synthetic Structures", text: WALL, quantity: 1, unit: "nos", keyword: "synthetic-structures-synthetic-timber-wall" },
+  { id: "door", section: "Bespoke Works", text: DOOR, quantity: 1, unit: "nos" }].filter(({ id }) => part === "old" || id === "wall");
 const ITEM = { section: "Synthetic Structures", id: LINES[0].keyword, description: WALL, unit_hint: "nos", internal_cost: 100, gst_multiplier: 1, markup_multiplier: 1,
   sale_unit_price: 100, default_quantity: 1, default_quote_amount: 100, remarks: [], extra_values: [], aliases: [], match_terms: ["synthetic timber wall"], object_families: ["synthetic_timber_wall"] };
 // The app puts these on every quote.
@@ -17,6 +20,9 @@ const SERVICES = ["Lump sum for project management", "Waste disposal / Recycling
 const RATE_MISSING = "This step is blocked. Complete Customer details: Exchange rate above 0. Code: NEEDS_INPUT.";
 const RATE_IS_FOR_THE_PICKED = "Quote could not be saved. The exchange rate on the Customer step is for the pricing reference picked there. Press Next there to use that one, "
   + "or choose this quote's own pricing reference again and enter its rate.";
+const ASKED = "This quote is in USD at an exchange rate of 1: SGD 100 is charged as USD 100. If that is wrong, type the rate on the Customer step, press Next, "
+  + "then press Confirm Quotation Basis on the Quote Basis step and make the Excel again.";
+const AT_CONFIRM = `Check the exchange rate. ${ASKED} If 1 is right, press Confirm Quotation Basis again. Code: NEEDS_INPUT.`;
 
 const said = (page) => page.evaluate(() => (stepMessagePopup.isOpen() ? document.querySelector("#stepMessagePopupMessages").innerText.replace(/\s+/g, " ").trim() : ""));
 const box = (page) => page.locator("#quoteExchangeRate").inputValue();
@@ -89,6 +95,33 @@ async function lookAround(flow, label) {
   same([await picked(page), await basis.textContent()], [label, waits], "the picked pricing reference was lost on a refresh");
 }
 
+const savedQuote = async (page, id) => (await run.api(page, "GET", "/api/quote-sessions/" + id)).body.quote_session;
+const confirmAsks = async (flow, when, press = {}) => {
+  const { page } = flow;
+  if (await said(page)) await page.locator("#stepMessagePopupClose").click();
+  await run.openPanel(page, "basis");
+  await flow.idle();
+  await page.locator("#sideNextButton").click(press);
+  await page.waitForFunction(() => !appIsBusy() && (state.activeSidePanel === "output" || stepMessagePopup.isOpen()), null, { timeout: 60000 });
+  same([await page.evaluate(() => state.activeSidePanel), await said(page)], ["basis", AT_CONFIRM], "Confirm does not ask about a rate of 1 " + when);
+};
+const openSaying = async (flow, id, words, when) => {
+  await run.openDashboardQuote(flow.page, id);
+  same(await said(flow.page), words, "the opened quote does not say what it should " + when);
+};
+// A quote as the page of version 9dfb600 saved it: USD chosen and the rate left at the 1 it showed, one Output row with other
+// words, a quantity of 2 and USD 40 typed. It takes the place of a quote made here and has that one's id, files and analysis.
+async function asSavedBefore(page, id) {
+  const before = JSON.parse(await fs.readFile(new URL("../tests/fixtures/quote-saved-at-rate-1.json", import.meta.url), "utf8"));
+  const now = await savedQuote(page, id), { quoteDetails, images, selectedPresetValue, originalAnalysisSnapshot } = now.draft_state;
+  const customerStepCheckpoint = { ...now.draft_state.customerStepCheckpoint, ...before.draft_state.customerStepCheckpoint };
+  Object.assign(before.draft_state.quoteDetails.company, Object.fromEntries(Object.entries(quoteDetails.company).filter(([key]) => key.startsWith("logo"))));
+  before.draft_state.quoteDetails.commercial_snapshot.pricing_basis.digest = quoteDetails.commercial_snapshot.pricing_basis.digest;
+  const saved = await run.api(page, "POST", "/api/quote-sessions", { ...before, session_id: id, quote_company_profile: now.quote_company_profile,
+    expected_draft_version: now.draft_version, draft_state: { ...before.draft_state, images, selectedPresetValue, originalAnalysisSnapshot, customerStepCheckpoint } });
+  same(saved.status, 200, "the quote of the version before was not saved: " + JSON.stringify(saved.body));
+}
+
 const parts = {
   // A rate is asked for every other currency, and SGD 100 at 0.75 is USD 75 up to the Excel.
   async new(flow) {
@@ -121,6 +154,9 @@ const parts = {
     await rate(page, "1");
     await fromCustomerToOutput(flow);
     await check(flow, "EUR", [100], [100, 9, 109], "at a typed rate of 1");
+    const id = await flow.quoteId();
+    await staff.toDashboard(page);
+    await openSaying(flow, id, "", "with 1 typed");
   },
 
   // A finished quote in USD. Staff choose THB and pick another pricing reference: until the quote's own two currencies have a
@@ -170,6 +206,46 @@ const parts = {
     await rate(page, "26.5");
     await fromCustomerToOutput(flow);
     await check(flow, "THB", [2650], [2650, 238.5, 2888.5], "once its rate is typed");
+  },
+
+  // A quote saved before at a rate of 1 says so when it is opened, after a refresh and at Confirm. Staff follow the message
+  // on the quote; on a copy they say that 1 is right.
+  async old(flow) {
+    const { page } = flow;
+    await run.buildToBasis(page);
+    const id = await flow.quoteId();
+    await staff.toDashboard(page);
+    await asSavedBefore(page, id);
+    await page.reload();
+    await page.waitForFunction(() => !state.isBooting && !appIsBusy(), null, { timeout: 60000 });
+    const copy = await flow.duplicate(id);
+    assert(!(await said(page)).includes("exchange rate"), "Duplicate speaks of the rate before the copy is opened", await said(page));
+
+    await openSaying(flow, id, ASKED, "as the version before saved it");
+    await flow.refresh();
+    same(await said(page), ASKED, "a refresh does not say it again");
+    await confirmAsks(flow, "on the quote");
+    await run.openPanel(page, "customer");
+    await rate(page, "0.75");
+    await fromCustomerToOutput(flow);
+    await check(flow, "USD", [75, 80], [155, 13.95, 168.95], "after the message was followed", [WALL, PAINTED]);
+    await staff.toDashboard(page);
+    await openSaying(flow, id, "", "with its rate typed");
+    await staff.toDashboard(page);
+
+    // The second press of a double click is not an answer. A later press is, and the quote keeps it.
+    await run.moveTo(page, "203.0.113.22");
+    await openSaying(flow, copy, ASKED, "as a copy");
+    await confirmAsks(flow, "at a double click", { clickCount: 2 });
+    await flow.idle();
+    same((await savedQuote(page, copy)).draft_state.rateOfOneMeant, undefined, "a double click said that 1 is right");
+    await page.waitForFunction(() => Date.now() - state.rateOfOneAskedAt > 1000, null, { timeout: 30000 });
+    await staff.toOutput(page);
+    await check(flow, "USD", [100, 80], [180, 16.2, 196.2], "after staff said that 1 is right", [WALL, PAINTED]);
+    await staff.toDashboard(page);
+    await openSaying(flow, copy, "", "once staff said that 1 is right");
+    await run.openPanel(page, "basis");
+    await staff.toOutput(page);
   },
 };
 

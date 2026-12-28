@@ -4407,7 +4407,7 @@ const elements = {
   richTextEditors: [{ dataset: { richTextSource: "headerDetails" }, innerHTML: "<div><strong>Saved header</strong></div>" }],
 };
 const state = {
-  exchangeRateBoxKey: null, leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {}, rateOfOneMeant: [],
   quoteCommercialLifecycle: "RECOVERED",
   quoteCommercialTouched: { quoteCurrency: false, quoteExchangeRate: false, quoteTaxLabel: false, quoteTaxRate: false },
   quoteCommercialSnapshot: {
@@ -4499,7 +4499,7 @@ function syncQuoteCommercialContextPills() {}
 function pendingPricingReferenceSelectionChanged() { return false; }
 function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "ownCurrencyRateMessage",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage",
   "hasOwnValue", "hasMeaningfulQuoteDetailValue", "normalizeTaxLabel", "normalizeTaxRate", "taxRatePercentText", "commercialTaxRateOrNull",
   "normalizeCurrencyLabel", "isStandardCurrencyCode", "normalizedCustomCurrencyInput", "customCurrencyInputIsValid",
   "setQuoteCurrencyControls", "syncQuoteCurrencyCustomInput", "quoteCurrencyControlValue", "emptyQuoteCommercialTouched",
@@ -27222,7 +27222,7 @@ const elements = {
   quoteExchangeRate: {},
 };
 const state = {
-  exchangeRateBoxKey: null, leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {}, rateOfOneMeant: [],
   lineItems: [],
   outputRows: [{ description: "Generated row", amount: 100 }],
   outputRevision: 0,
@@ -27246,7 +27246,7 @@ function queueQuoteSessionDraftStateSave() { saved = true; }
 function pendingPricingReferenceSelectionChanged() { return false; }
 function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "revisionNumber",
   "markOutputRowsDirty",
   "emptyQuoteCommercialTouched",
@@ -27336,7 +27336,7 @@ const elements = {
   selectedPricingReferenceTax: { textContent: "" },
 };
 const state = {
-  exchangeRateBoxKey: null, leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {}, rateOfOneMeant: [],
   lineItems: [],
   pricingReferenceId: "sgd-ref",
   pricingReferenceSource: "bundled",
@@ -27372,7 +27372,7 @@ function linesValue(value) { return Array.isArray(value) ? value.join("\n") : St
 function pendingPricingReferenceSelectionChanged() { return false; }
 function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27557,7 +27557,7 @@ const elements = {
   selectedPricingReferenceTax: { textContent: "" },
 };
 const state = {
-  exchangeRateBoxKey: null, leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {}, rateOfOneMeant: [],
   pricingReferenceId: "koncept-eq",
   pricingReferenceSource: "local",
   pricingReferences: [
@@ -27597,7 +27597,7 @@ function setInputValue(element, value = "") { if (element) element.value = Strin
 function pendingPricingReferenceSelectionChanged() { return false; }
 function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27732,7 +27732,7 @@ const elements = {
   sideWorkspace: { setAttribute() {} },
 };
 const state = {
-  exchangeRateBoxKey: null, leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {}, rateOfOneMeant: [],
   activeSidePanel: "images",
   profileId: "",
   defaultPricingReferenceId: "",
@@ -27780,7 +27780,7 @@ function setInputValue(element, value = "") { if (element) element.value = Strin
 // No pricing reference is picked here; that is in tests/test_own_currency_rate.py.
 function pendingPricingReferenceSelectionChanged() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27986,7 +27986,7 @@ const elements = {
   dateLabel: { value: "" },
 };
 const state = {
-  exchangeRateBoxKey: null, leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {}, rateOfOneMeant: [],
   lineItems: [],
   pricingReferenceId: "sgd-ref",
   pricingReferenceSource: "bundled",
@@ -28036,7 +28036,7 @@ function pendingPricingReferenceSelectionChanged() { return false; }
 function pricingReferenceChoiceIsOwed() { return false; }
 function updateSidePanelNav() {}
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",

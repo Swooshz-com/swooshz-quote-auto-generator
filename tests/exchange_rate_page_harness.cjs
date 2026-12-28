@@ -45,6 +45,8 @@ const reference = (id) => ({ id, source: "local", label: id, currency: id.slice(
 const references = ["ref-sgd", "ref-sgd-other", "ref-aud", "ref-usd"].map(reference);
 const priceRecord = (id) => { const { currency, source, digest_sha256: digest } = references.find((entry) => entry.id === id); return { currency, source, id, digest }; };
 const changed = (target) => ["input", "change"].forEach((type) => handleQuoteDetailFieldChange({ type, target }));
+let clock = Date.now();
+Date.now = () => clock;
 const syntheticRow = () => normalizeOutputRow({ quantity: 1, unit: "nos", description: "Synthetic" });
 // A finished new quote with one line, 36 sqm at a typed price of 14.40, and its Excel.
 // own: a pricing reference of the server's, for a case the server answers.
@@ -64,6 +66,25 @@ const steps = {
   currency(code) { fields.quoteCurrency.value = code; changed(fields.quoteCurrency); },
   custom(text) { steps.currency("__CUSTOM__"); fields.quoteCurrencyCustom.value = text; changed(fields.quoteCurrencyCustom); },
   rate(text) { fields.quoteExchangeRate.value = text; changed(fields.quoteExchangeRate); },
+  // Letter by letter, as staff type it.
+  typedRate(text) {
+    for (let end = 1; end <= text.length; end += 1) { fields.quoteExchangeRate.value = text.slice(0, end); handleQuoteDetailFieldChange({ type: "input", target: fields.quoteExchangeRate }); }
+    handleQuoteDetailFieldChange({ type: "change", target: fields.quoteExchangeRate });
+    return { meant: currentQuoteSessionDraftState().rateOfOneMeant };
+  },
+  // Staff press Confirm Quotation Basis, this many ms after the last press. resume: a Confirm taken up again after a refresh.
+  // went: it sent the quote's rows to the server.
+  async confirm({ after = 5000, resume = false } = {}) {
+    clock += after;
+    let went = false;
+    missingDetailFields = () => []; // Quote Company is not part of these cases.
+    refreshLineItemsFromServer = async () => { went = true; return { ok: false, data: { page_unloading: true } }; };
+    if (resume) state.activeJob = normalizeActiveJob({ id: newClientOperationId(), type: "confirm_basis", phase: "running", startedAt: new Date(clock).toISOString() });
+    await confirmBasis(resume ? { resume, operation: state.activeJob } : {});
+    const running = Boolean(state.activeJob);
+    Object.assign(state, { activeJob: null, isPreparingOutput: false });
+    return { went, running };
+  },
   // Staff pick a pricing reference on Customer; take is Next taking the one they picked.
   pick(id) { fields.profileSelect.value = "local::" + id; handleProfileSelectionChange(); },
   take() { applyPendingPricingReferenceSelection(); },
@@ -112,7 +133,7 @@ const steps = {
   },
   reference(id) { state.quoteCommercialSnapshot = null; state.pricingReferenceSelectionIntent = { id, source: "local" }; applyPendingPricingReferenceSelection(); },
   // The quote as a page saved it in this currency at this rate, opened from the Dashboard. prices: the reference its own
-  // record of its prices names, if it has one. gone: its pricing reference was deleted since. currencyTyped: staff chose the currency.
+  // record of its prices names, if it has one. meant: the currencies it says a rate of 1 is right for. gone: its pricing reference was deleted since. currencyTyped: staff chose the currency.
   async open(saved) {
     const draft = savedQuote(saved), asSaved = JSON.stringify(draft);
     await applyQuoteSessionSnapshot(draft, { sessionId: "quote-synthetic", forceQuoteView: true, restoreFurthestPanel: true, serverDraftVersion: "", serverFiles: [], viewOnly: saved.viewOnly === true });
@@ -173,7 +194,7 @@ const steps = {
     saySavedQuoteDiffers();
   },
 };
-const savedQuote = ({ currency, rate, prices = "", gone = false, currencyTyped = true, payee = "" }) => {
+const savedQuote = ({ currency, rate, prices = "", gone = false, currencyTyped = true, payee = "", meant = null }) => {
   const details = { ...JSON.parse(JSON.stringify(collectQuoteDetails())), currency, exchange_rate: rate };
   delete details.commercial_snapshot;
   if (payee) details.quote_text.cheque_payee = payee; // as quotes of an early release hold it
@@ -181,7 +202,7 @@ const savedQuote = ({ currency, rate, prices = "", gone = false, currencyTyped =
   if (prices) details.commercial_snapshot = { ...quoteCommercialSnapshotForDetails(details, { lifecycle: state.quoteCommercialLifecycle }), pricing_basis: priceRecord(prices) };
   return JSON.parse(JSON.stringify({ version: QUOTE_SESSION_STATE_VERSION, quoteCommercialLifecycle: state.quoteCommercialLifecycle, pricingReferenceId: state.pricingReferenceId, pricingReferenceSource: "local",
     quoteDetails: details, outputRows: [{ ...state.outputRows[0], approved_quote_amount: quoteAmountValue(518.4, rate) }], lineItems: [], quoteBasisSections: [{ id: "floors", title: "Floors", lines: [{ id: "line-1", tag: "Include", text: "Synthetic carpet", quantity: 36, unit: "sqm" }] }], basisConfirmed: true, quoteSessionId: "quote-synthetic",
-    quoteCommercialTouched: { quoteCurrency: currencyTyped, quoteExchangeRate: true, quoteTaxLabel: false, quoteTaxRate: false }, outputRevision: 5, downloadFileRevision: 5, downloadFile: state.downloadFile }));
+    quoteCommercialTouched: { quoteCurrency: currencyTyped, quoteExchangeRate: true, quoteTaxLabel: false, quoteTaxRate: false }, outputRevision: 5, downloadFileRevision: 5, downloadFile: state.downloadFile, ...(meant ? { rateOfOneMeant: meant } : {}) }));
 };
 // The server's part of Duplicate; what the page makes of the copy it opens for that is its own.
 loadProfiles = async () => true;
