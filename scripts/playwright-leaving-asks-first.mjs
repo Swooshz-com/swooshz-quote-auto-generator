@@ -502,14 +502,14 @@ async function settingsEdits() {
     return { ok: changed && logout.asks(asked, OTHER_TAB, FINISH_THERE) && kept && alone.signedOut, detail: { changed, asked, kept, alone } };
   }, { expectedStarts: 0 });
 
-  // Settings covers the top bar, so Logout is reached by the keyboard. Once agreed, the browser does not ask again.
+  // Settings covers the top bar: no key acts on Logout behind it (#443 row 25), but voice control and screen readers still
+  // press it there. Once agreed, the browser does not ask again.
   await testCase("logoutAsksAboutUnsavedPricesInItsOwnWindow", async (page) => {
     const logout = new LogoutPage(page);
     const browserAsked = [];
     page.on("dialog", (dialog) => { browserAsked.push(dialog.type()); dialog.accept().catch(() => {}); });
     const press = async () => {
-      await page.locator("#topbarLogoutLink").focus();
-      await page.keyboard.press("Enter");
+      await page.locator("#topbarLogoutLink").evaluate((link) => link.click());
       await page.waitForFunction(() => typeof elements === "undefined" || !elements.resetDraftConfirmModal.hidden, null, { timeout: 15000 }).catch(() => {});
       return page.evaluate(() => (typeof elements === "undefined" || elements.resetDraftConfirmModal.hidden ? null : {
         title: elements.resetDraftConfirmTitle.textContent, loss: elements.resetDraftConfirmLoss.textContent, reason: elements.resetDraftConfirmDetail.textContent }));
