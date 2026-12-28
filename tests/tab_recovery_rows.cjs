@@ -580,12 +580,12 @@ const cases = {
       const [renderFiles, renderHeaderLogoPreview, syncControlStates] = [() => { server.drawn += 1; }, () => {}, () => {}];
       const getJson = (_url, { signal }) => { server.reads += 1; return server.answer(signal); };
       ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "fingerprintedServerFiles", "DraftFileContents"].map(extract).join("\n")}
-      return new DraftFileContents({ saveWaitMs: 200, readLimitMs: 10 });
+      return new DraftFileContents({ saveWaitMs: 200, readLimitMs: 10, askAgainMs: 1, onLateAnswer: () => { server.sent += 1; }, ...server.waits });
     `);
     const marked = (name, extra) => picture(name, { content_fingerprint: `mark of ${name}`, ...extra });
-    const open = (answer) => {
+    const open = (answer, waits = {}) => {
       const state = { quoteSessionId: key, pricingDraftVersion: "a".repeat(64), images: [marked("a"), marked("b")], headerLogo: null };
-      const server = { reads: 0, drawn: 0, answer };
+      const server = { reads: 0, drawn: 0, sent: 0, answer, waits };
       const contents = run(state, server, (value) => String(value || ""));
       contents.noteServerFiles(key, [picture("a"), picture("b")]);
       contents.followPictures(key);
@@ -615,6 +615,15 @@ const cases = {
       await done;
       return { coming, reads: server.reads, loaded: state.images.map((image) => image.data_url || ""), owed: contents.listIsOwed(), still: contents.picturesAreComing(), persisted: server.persisted, drawn: server.drawn > 0 };
     };
+    const failOnce = (failed) => { let count = 0; return (signal) => ((count += 1) === 1 ? failed(signal) : Promise.resolve(whole(["a", "b"]))); };
+    // A read that ran into its limit: the save that wanted a file added meanwhile has gone on without it.
+    const limited = open(failOnce(stopped), { saveWaitMs: 2 });
+    limited.state.images.push(marked("c", { data_url: "c" }));
+    await limited.contents.loadBeforeSave();
+    await limited.done;
+    const sentAfterLimit = { owed: limited.contents.listIsOwed(), sent: limited.server.sent, heldBack: limited.contents.holdsBackList() };
+    const endless = open(() => new Promise(() => {}));
+    const waitEnds = await Promise.race([endless.contents.picturesHere().then(() => true), new Promise((resolve) => { setTimeout(resolve, 2000, false); })]);
     let reads = 0;
     const slow = open((signal) => ((reads += 1) < 3 ? stopped(signal) : Promise.resolve(whole(["a", "b"]))));
     // A save with nothing owed does not wait for the pictures; one with a file change does.
@@ -640,7 +649,7 @@ const cases = {
     left.server.onFingerprint = () => left.contents.noteServerFiles("quote-synthetic-2", [picture("a"), picture("b")]);
     await left.done;
     const leftMeanwhile = { loaded: left.state.images.map((image) => image.data_url || ""), persisted: left.server.persisted, holds: left.contents.server.sessionId };
-    const results = { mayFollow, atOnce, waitsForOwed, prints, leftMeanwhile,
+    const results = { sentAfterLimit, waitEnds, lostOnce: await seen(open(failOnce(async () => ({ ok: false, data: { fetch_failed: true } })))), mayFollow, atOnce, waitsForOwed, prints, leftMeanwhile,
       read: await seen(open(async () => whole(["a", "b"]))),
       slow: await seen(slow),
       never: await seen(open(stopped)),

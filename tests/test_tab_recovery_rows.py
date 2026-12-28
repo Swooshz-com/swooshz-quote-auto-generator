@@ -37,7 +37,13 @@ class PicturesFollowTest(unittest.TestCase):
         self.assertEqual(result["slow"], {**here, "reads": 3})
         lost = {"coming": True, "loaded": ["", ""], "owed": False, "still": False, "persisted": 0, "drawn": True}
         self.assertEqual(result["never"], {**lost, "reads": 4})
-        self.assertEqual(result["refused"], {**lost, "reads": 1})
+        # One that the connection or the server failed is asked once more (PR 787 G2 L4).
+        self.assertEqual(result["lostOnce"], {**here, "reads": 2})
+        self.assertEqual(result["refused"], {**lost, "reads": 2})
+        # What waits for the pictures, such as a PDF whose pages are counted with theirs, does not wait for good.
+        self.assertEqual(result["waitEnds"], True)
+        # A file change held back is sent once the pictures are here, also when no save waits for this read (G2 L3).
+        self.assertEqual(result["sentAfterLimit"], {"owed": True, "sent": 1, "heldBack": False})
         # A picture taken out or added elsewhere is not this page's change, so no save sends this page's list over it.
         self.assertEqual(result["removedElsewhere"], {**lost, "reads": 1, "loaded": ["", "b"], "persisted": 1})
         self.assertEqual(result["addedElsewhere"], {**here, "reads": 1})

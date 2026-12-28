@@ -2590,14 +2590,18 @@ class PdfPageCount {
   }
 }
 
-// The pages of each PDF, as far as the page can count them in time.
+// The pages of each PDF, as far as the page can count them in time. Those counted stay known, so a PDF that another choice
+// added during this one's wait counts too.
 async function referencePdfPages(images) {
+  const pdfs = images.filter(isPdfReference);
   // Pages are counted in the contents, also of a PDF still on its way.
-  if (images.some((image) => isPdfReference(image) && !referenceFileHasPayload(image))) await draftFileContents.picturesHere();
+  if (pdfs.some((image) => !image.data_url)) await draftFileContents.picturesHere();
   const until = Date.now() + PdfPageCount.MAX_MS;
-  const pages = new Map();
-  for (const image of images.filter(isPdfReference)) pages.set(image, await PdfPageCount.of(image.data_url, until));
-  return pages;
+  state.referencePdfPages ||= new WeakMap();
+  for (const image of pdfs) {
+    if (!state.referencePdfPages.get(image)) state.referencePdfPages.set(image, await PdfPageCount.of(image.data_url, until));
+  }
+  return state.referencePdfPages;
 }
 
 // What staff chose, read whole, with the fingerprint of its content. A read that never ends fails at the limit, so
@@ -2654,17 +2658,19 @@ function imageDuplicateKey(image = {}) {
 function uniqueImageEntries(nextImages = [], existingImages = state.images) {
   const seen = new Set(existingImages.map(imageDuplicateKey).filter(Boolean));
   const unique = [];
-  let duplicateCount = 0;
+  const duplicates = [];
   nextImages.forEach((image) => {
     const key = imageDuplicateKey(image);
     if (key && seen.has(key)) {
-      duplicateCount += 1;
+      duplicates.push(image);
       return;
     }
     if (key) seen.add(key);
     unique.push(image);
   });
-  return { unique, duplicateCount };
+  // A file the quote names without its contents gets them from the same file chosen again.
+  if (duplicates.length && existingImages.some((image) => !image.data_url)) draftFileContents.takeChosen(duplicates);
+  return { unique, duplicateCount: duplicates.length };
 }
 
 function imageCapacity(existingImages = state.images) {
@@ -2755,6 +2761,11 @@ async function readImagesFromFiles(files) {
   }
   if (unique.some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
     refuseReferenceFiles(`PDF references can have up to ${MAX_REFERENCE_PDF_PAGES} pages in total across PDFs.`, "UPLOAD_LIMIT_EXCEEDED");
+    return;
+  }
+  // Files chosen during a wait may have taken the places that were free before it.
+  if (nextImages.length > MAX_REFERENCE_IMAGES) {
+    refuseReferenceFiles(`${unique.length} file${unique.length === 1 ? "" : "s"} skipped because the maximum is ${MAX_REFERENCE_IMAGES}.`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
   state.images = nextImages;
@@ -6101,10 +6112,12 @@ class DraftFileContents {
   // quote on a slow connection still gets its files after the save that asked for them. Each read stopped at its limit
   // gives the next one twice as long, up to eight times, so a server slower than the limit still answers one (PR 568 G2 L6).
   // The next quote starts at the first limit again.
+  // A read of pictures that follow their quote is asked once more after askAgainMs when the connection or the server failed.
   // onLateAnswer: the server's files came after the save that asked for them had gone on without its list.
-  constructor({ saveWaitMs = 8000, readLimitMs = 60000, onLateAnswer = () => {}, onNoAnswer = () => {} } = {}) {
+  constructor({ saveWaitMs = 8000, readLimitMs = 60000, askAgainMs = 2000, onLateAnswer = () => {}, onNoAnswer = () => {} } = {}) {
     this.saveWaitMs = saveWaitMs;
     this.readLimitMs = readLimitMs;
+    this.askAgainMs = askAgainMs;
     this.slowReads = { sessionId: "", count: 0 };
     this.onLateAnswer = onLateAnswer;
     this.onNoAnswer = onNoAnswer;
@@ -6297,9 +6310,24 @@ class DraftFileContents {
     return this.picturesFollow(safeQuoteSessionId(state.quoteSessionId || "")) && this.unloaded().length > 0;
   }
 
-  // Settles once the open quote's pictures are here, or could not be read.
+  // Settles once the open quote's pictures are here or could not be read, and at the latest when their first read has had
+  // its time: what waits for them holds back leaving the quote.
   async picturesHere() {
-    if (this.picturesAreComing()) await this.following.done;
+    if (!this.picturesAreComing()) return;
+    let timer = 0;
+    await Promise.race([this.following.done, new Promise((resolve) => { timer = window.setTimeout(resolve, this.readLimitMs); })]);
+    window.clearTimeout(timer);
+  }
+
+  // Sends a file change that was held back, once nothing holds it back any more.
+  sendHeldBack() {
+    if (!this.holdsBackList() && this.listIsOwed()) this.onLateAnswer();
+  }
+
+  // Files staff chose that the quote names already: one whose contents are not here has them now.
+  async takeChosen(files) {
+    await this.load(files);
+    this.sendHeldBack();
   }
 
   // Reads the contents of a quote opened without them, always anew: what an earlier opening asked no longer counts. A read
@@ -6324,6 +6352,8 @@ class DraftFileContents {
       persistSessionFiles(sessionFileRecordsFromDraft()).catch(() => {});
       renderFiles();
       syncControlStates();
+      // A save that gave up on an earlier read did not send the change.
+      this.sendHeldBack();
     });
   }
 
@@ -6376,7 +6406,7 @@ class DraftFileContents {
       // The first answer counts for both.
       if (answered) both.forEach((other) => { if (other?.sessionId === sessionId) other.settle(true); });
       if (late && !answered) this.onNoAnswer();
-      else if (late && !this.holdsBackList() && this.listIsOwed()) this.onLateAnswer();
+      else if (late) this.sendHeldBack();
     };
     this.askServer(sessionId, second).then(finish, () => finish(false));
     return reading;
@@ -6388,17 +6418,22 @@ class DraftFileContents {
       && this.holdsBackList() && this.listIsOwed();
   }
 
-  async askServer(sessionId, second = false) {
+  async askServer(sessionId, second = false, mayAskAgain = !second && this.picturesFollow(sessionId)) {
     const known = this.server;
+    const isOutOfDate = () => safeQuoteSessionId(state.quoteSessionId || "") !== sessionId || this.server !== known;
     this.readFailure = null;
     const slowReads = !second && this.slowReads.sessionId === sessionId ? this.slowReads.count : 0;
     const signal = AbortSignal.timeout(this.readLimitMs * 2 ** Math.min(slowReads, 3));
     const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`,
       { persistSession: false, sessionId, expectedStatus: 404, signal });
     if (!second) this.slowReads = { sessionId, count: signal.aborted ? slowReads + 1 : 0 };
+    if (mayAskAgain && !signal.aborted && (data?.fetch_failed === true || status >= 500)) {
+      await new Promise((resolve) => window.setTimeout(resolve, this.askAgainMs));
+      return isOutOfDate() ? false : this.askServer(sessionId, second, false);
+    }
     this.readFailure = { fetch_failed: data?.fetch_failed === true || signal.aborted, error_code: data?.error_code, error_reference: data?.error_reference };
     // Another quote was opened, or this one's files were saved or read again meanwhile: the answer is out of date.
-    if (safeQuoteSessionId(state.quoteSessionId || "") !== sessionId || this.server !== known) return false;
+    if (isOutOfDate()) return false;
     // Only the app's own "Not found" says the server has no such quote; a web proxy's 404 says nothing about it. Neither
     // is a list of its files, so a save after it still sends none.
     if (status === 404) return data?.error === "Not found";
@@ -6406,10 +6441,12 @@ class DraftFileContents {
   }
 }
 
-// A change held back is sent as soon as the server's files are here, not only with the next thing staff do. Not while the
-// app is busy: a running Excel or analysis is bound to the saved version, and Back to Dashboard sends the list itself.
-const draftFileContents = new DraftFileContents({ onLateAnswer: () => {
-  if (state.activeAppView === "quote" && state.pricingDraftVersion !== false && !appIsBusy()) queueQuoteSessionDraftStateSave();
+// A change held back is sent as soon as the server's files are here, not only with the next thing staff do. While the app
+// is busy it waits: a running Excel or analysis is bound to the saved version, and Back to Dashboard sends the list itself.
+const draftFileContents = new DraftFileContents({ onLateAnswer: function send() {
+  if (state.activeAppView !== "quote" || state.pricingDraftVersion === false || !draftFileContents.listIsOwed()) return;
+  if (appIsBusy()) window.setTimeout(send, 1000);
+  else queueQuoteSessionDraftStateSave();
 }, onNoAnswer: () => refusedQuoteSave.noteFiles() });
 
 // The reference files this page last wrote to the browser file store, for one recovery scope and
@@ -8011,6 +8048,8 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
   if (!ok || !session || safeQuoteSessionId(session.session_id || "") !== sessionId || !validQuoteDraftVersion(session.draft_version)) {
     // This copy is from before a save that may be there: going on from it could undo that one.
     if (own?.older) hold("CONNECTION_LOST");
+    // Pictures this browser lacks, as after a refresh while they were on their way, are asked for once more.
+    else if (state.activeAppView === "quote" && version !== "create") draftFileContents.followPictures(sessionId);
     return;
   }
   if (session.draft_version === version) {
@@ -26639,6 +26678,7 @@ class QuoteSaveConflict {
     state.quoteSessionRestoreBusy = true;
     setDashboardLoadingState(true, loading);
     let copied = null;
+    let filesMissing = 0;
     try {
       // Files this page names but could not load come from the saved quote; without its answer the copy would lack them.
       const filesKnown = await draftFileContents.loadFromServer();
@@ -26657,6 +26697,8 @@ class QuoteSaveConflict {
         copied = referencesRead || state.authenticationRecoveryRequested
           ? await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, newClientQuoteSessionId(), isCurrent)
           : { error: withErrorCode(COPY_REFERENCES_UNREAD_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE") };
+        // Gone with a quote deleted before its pictures were here: staff hear of it, as the copy lacks them (#429).
+        filesMissing = draftFileContents.unloaded().length;
       } else copied = { error: "" };
     } finally {
       // Also when the sign-in ended and the page could not go to the sign-in page yet, as with an unsent chat question.
@@ -26666,9 +26708,11 @@ class QuoteSaveConflict {
       }
     }
     if (!copied || !isCurrent()) return false;
+    const them = filesMissing === 1 ? "it" : "them";
+    const missing = filesMissing ? ` ${withErrorCode(`${filesMissing} file${filesMissing === 1 ? "" : "s"} could not be copied, because the other quote no longer has ${them}. Add ${them} again.`, "NOT_FOUND")}` : "";
     if (!copied.session) {
       // The work is on this page as the new quote, not yet saved: the next save tries again.
-      showQuoteNotSavedModal(copied.error || "Your work could not be saved as a new quote. Please try again.");
+      showQuoteNotSavedModal((copied.error || "Your work could not be saved as a new quote. Please try again.") + missing);
       return false;
     }
     // Staff go on in the new quote as it was saved, as Modify quote opens it.
@@ -26679,7 +26723,7 @@ class QuoteSaveConflict {
     showExcelGeneratingModal({
       eyebrow: "Quote workspace",
       title: "Saved as a new quote",
-      message: `Your work is saved as a new quote${reference ? `, Ref ${reference}` : ""}. The other quote was not changed.${copied.typedTaxStays ? ` ${COMMERCIAL_DETAILS_REASON}` : ""}`,
+      message: `Your work is saved as a new quote${reference ? `, Ref ${reference}` : ""}. The other quote was not changed.${copied.typedTaxStays ? ` ${COMMERCIAL_DETAILS_REASON}` : ""}${missing}`,
     });
     elements.excelGeneratingSpinner.hidden = true;
     elements.excelGeneratingActions.hidden = false;

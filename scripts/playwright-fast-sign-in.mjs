@@ -577,4 +577,168 @@ async function changing(checks) {
   checks.expect([(await pictures(page)).drawn, contents(await saved())], [[true, true, true], three], "the pictures after the next save");
 }
 
-await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made, kept, again, pictured, changing });
+const choose = (page, ...files) => page.locator("#imageInput").setInputFiles(files);
+const pdfFile = (name, pages) => ({ name, mimeType: "application/pdf", buffer: syntheticPdf(pages) });
+const pictureFile = async (checks, name, width) => ({ name, mimeType: "image/png", buffer: await checks.run.png(checks.page, width, 200) });
+const follows = (request) => request.method() === "GET" && !request.headers()["x-sqag-pictures"];
+const leave = async ({ page, flow }) => { await flow.idle(); await flow.toDashboard(); await opened(page); };
+const comesTrue = (page, test, value) => page.waitForFunction(test, value, { timeout: 20000 }).then(() => true, () => false);
+
+// Two files chosen one after the other while a PDF of the quote is on its way: places and pages count once it is here.
+async function limits(checks) {
+  const { page, flow, run } = checks;
+  const names = () => page.evaluate(() => state.images.map((image) => image.name));
+  const quoteOf = async (project, files) => {
+    await checks.priced({ customer: `Synthetic ${project} Pte Ltd`, project: "Synthetic Hall", projectNumber: project }, files);
+    await flow.idle();
+    const quote = Object.assign(new PicturedQuote(), { checks, id: await flow.quoteId() });
+    await leave(checks);
+    await quote.open();
+    await run.openPanel(page, "images");
+    return quote;
+  };
+  // expected: the files the quote then has. words: what the page says of the one it turned away.
+  const settle = async (quote, expected, words, message) => {
+    await quote.held.stop();
+    await comesTrue(page, () => !state.browserRecoveryFileOperations && !draftFileContents.unloaded().length);
+    checks.expect([await names(), words.test(await checks.said())], [expected, true], message);
+    await checks.closeMessage();
+    await leave(checks);
+    checks.expect((await checks.quote(quote.id)).draft_files.filter((file) => file.file_role === "reference").map((file) => file.name), expected, `saved: ${message}`);
+  };
+
+  const pages = await quoteOf("SQ-PAGES", [pdfFile("synthetic-one.pdf", 1)]);
+  const before = await names();
+  await choose(page, pdfFile("synthetic-sixty.pdf", 60));
+  await choose(page, pdfFile("synthetic-seventy.pdf", 70));
+  await page.waitForTimeout(500);
+  await settle(pages, [...before, "synthetic-sixty.pdf"], /up to 96 pages in total/, "two PDFs of 60 and 70 pages chosen while a PDF is on its way");
+
+  const side = [];
+  for (const width of [310, 320, 330, 340, 350]) side.push(await pictureFile(checks, `synthetic-p-${width}.png`, width));
+  const places = await quoteOf("SQ-PLACES", [pdfFile("synthetic-one.pdf", 1), ...side]);
+  const seven = await names();
+  await choose(page, pdfFile("synthetic-added.pdf", 2));
+  await choose(page, await pictureFile(checks, "synthetic-added.png", 360));
+  await comesTrue(page, () => state.images.length === 8);
+  checks.expect(seven.length, 7, "the files before");
+  await settle(places, [...seven, "synthetic-added.png"], /1 file skipped because the maximum is 8/, "a PDF and then a picture for the one free place");
+}
+
+// A quote deleted on another computer before its pictures were here: its copy has what can still be had, and staff read
+// what cannot. The same files chosen again are in the copy.
+async function copied(checks) {
+  const { page, run } = checks;
+  const quote = await PicturedQuote.make(checks);
+  const path = `${LIST}/${quote.id}`;
+  const fresh = await run.signedInPage({ address: "203.0.113.71" }); // a browser that never had the pictures
+  await opened(fresh);
+  const held = await new HeldAnswers(fresh, [path], { only: follows, unsent: [path] }).start();
+  await run.openDashboardQuote(fresh, quote.id, { picturesFollow: true });
+  await run.api(page, "DELETE", path);
+  await held.stop();
+  await run.openPanel(fresh, "customer");
+  await fresh.locator("#projectNumberEditor").fill("SQ-CHANGED");
+  await fresh.locator("#projectNumberEditor").press("Tab");
+  await fresh.getByRole("button", { name: "Save as a new quote" }).click();
+  await comesTrue(fresh, () => elements.excelGeneratingTitle.textContent === "Saved as a new quote" && !elements.excelGeneratingModal.hidden);
+  const message = await fresh.locator("#excelGeneratingMessage").textContent();
+  const copy = await fresh.evaluate(() => state.quoteSessionId);
+  const roles = async () => (await (await fresh.request.get(`${run.server.baseUrl}${LIST}/${copy}`)).json()).quote_session.draft_files.map((file) => file.file_role);
+  checks.expect([copy !== quote.id, await roles()], [true, ["quote_company_logo"]], "the copy of a quote deleted before its pictures were here");
+  if (!message.includes("4 files could not be copied, because the other quote no longer has them. Add them again. Code: NOT_FOUND.")) throw new Error(`FAULT the copy lost its pictures without a word: ${message}`);
+  await fresh.locator("#excelGeneratingCloseButton").click();
+  await run.openPanel(fresh, "images");
+  await choose(fresh, await pictureFile(checks, "synthetic-side-320.png", 320));
+  await comesTrue(fresh, () => !draftFileContents.listIsOwed() && state.images.some((image) => image.data_url));
+  checks.expect([(await pictures(fresh)).drawn, await roles()], [[false, true, false, false], ["reference", "quote_company_logo"]], "a missing picture chosen again");
+  await fresh.context().close();
+}
+
+// The connection fails while the pictures are on their way. Lost once, they are asked for again; and a file added meanwhile
+// is saved without another step once they are here: after a read that ran into its limit, and after an Excel.
+async function lost(checks) {
+  const { page, flow, run } = checks;
+  const quote = await PicturedQuote.make(checks);
+  const path = `**${LIST}/${quote.id}`;
+  const unavailable = await watchUnavailable(page);
+  // drop: which reads of the pictures get no answer (abort) or none for good (stall).
+  const during = async (drop, work) => {
+    let reads = 0;
+    const route = (one) => {
+      if (!follows(one.request())) return one.fallback();
+      reads += 1;
+      const how = drop(reads);
+      return how === "lost" ? one.abort("connectionreset") : how === "never" ? undefined : one.fallback();
+    };
+    await page.route(path, route);
+    await work();
+    await page.unroute(path, route);
+    return reads;
+  };
+  const allDrawn = (count) => comesTrue(page, (count) => document.querySelectorAll("#fileList img.file-thumb").length === count, count);
+  const saved = async () => (await checks.quote(quote.id)).draft_files.length;
+  const savedAlone = async (count) => { await comesTrue(page, () => !draftFileContents.listIsOwed()); await flow.idle(); return [await saved() === count, await unsaved(page)]; };
+
+  const once = await during((read) => (read === 1 ? "lost" : ""), async () => {
+    await run.openDashboardQuote(page, quote.id, { picturesFollow: true });
+    checks.expect([await allDrawn(4), await unavailable()], [true, false], "one lost connection while the pictures are on their way");
+  });
+  checks.expect(once, 2, "how often the pictures were asked for");
+  await leave(checks);
+
+  // A refresh in the middle, in a browser that has none of them yet, and the connection lost once more.
+  await quote.open();
+  await page.evaluate(() => new Promise((resolve) => { openSessionFileDb().then((db) => { const all = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite"); all.objectStore(QUOTE_SESSION_FILE_STORE_NAME).clear(); all.oncomplete = resolve; }); }));
+  await quote.held.stop();
+  await during((read) => (read === 1 ? "lost" : ""), async () => {
+    await page.reload();
+    await opened(page);
+    checks.expect(await allDrawn(4), true, "a refresh whose read of the quote is lost");
+  });
+  await leave(checks);
+
+  // The limits of a read, made short here; the first read never gets an answer.
+  const short = (on) => page.evaluate((on) => Object.assign(draftFileContents, on ? { readLimitMs: 4000, saveWaitMs: 1000 } : { readLimitMs: 60000, saveWaitMs: 8000 }), on);
+  await short(true);
+  await during((read) => (read === 1 ? "never" : ""), async () => {
+    await run.openDashboardQuote(page, quote.id, { picturesFollow: true });
+    await run.openPanel(page, "images");
+    await choose(page, await pictureFile(checks, "synthetic-late.png", 350));
+    await allDrawn(5);
+    checks.expect(await savedAlone(6), [true, [false, false, false]], "a file added before a read that ran into its limit");
+  });
+  checks.expect(await page.locator("#excelGeneratingModal").isHidden(), true, "Quote not saved is said of a file that is saved");
+  await leave(checks);
+
+  // The pictures come while an Excel is made: the file added before it is saved when the Excel is done.
+  const held = await quote.open().then(() => quote.held);
+  await run.openPanel(page, "images");
+  await choose(page, await pictureFile(checks, "synthetic-during.png", 360));
+  await run.openPanel(page, "output");
+  const started = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/jobs", WAIT);
+  let finish;
+  const made = new Promise((resolve) => { finish = resolve; });
+  const job = async (route) => { await made; return route.fallback(); };
+  await page.route("**/api/jobs/*", job);
+  await page.locator("#sideDownloadButton").click();
+  await started;
+  await held.stop();
+  await comesTrue(page, () => !draftFileContents.unloaded().length);
+  checks.expect(await page.evaluate(() => appIsBusy()), true, "the Excel is still being made");
+  finish();
+  await page.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
+  checks.expect(await savedAlone(7), [true, [false, false, false]], "a file added before an Excel, its pictures here while that is made");
+  await short(false);
+}
+
+// Whether the Upload step ever called a file unavailable from now on.
+async function watchUnavailable(page) {
+  await page.evaluate(() => {
+    window.everUnavailable = false;
+    new MutationObserver(() => { if (elements.fileList.textContent.includes("unavailable")) window.everUnavailable = true; }).observe(elements.fileList, { childList: true, subtree: true });
+  });
+  return () => page.evaluate(() => window.everUnavailable);
+}
+
+await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made, kept, again, pictured, changing, limits, copied, lost });
