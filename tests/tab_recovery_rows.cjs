@@ -579,7 +579,7 @@ const cases = {
       const sessionFileRecordsFromDraft = () => state.images.filter((image) => image.data_url);
       const [renderFiles, renderHeaderLogoPreview, syncControlStates] = [() => { server.drawn += 1; }, () => {}, () => {}];
       const getJson = (_url, { signal }) => { server.reads += 1; return server.answer(signal); };
-      ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
+      ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "fingerprintedServerFiles", "DraftFileContents"].map(extract).join("\n")}
       return new DraftFileContents({ saveWaitMs: 200, readLimitMs: 10 });
     `);
     const marked = (name, extra) => picture(name, { content_fingerprint: `mark of ${name}`, ...extra });

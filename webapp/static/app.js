@@ -6246,7 +6246,8 @@ class DraftFileContents {
       .filter(([, content]) => content);
     if (!found.length) return;
     await Promise.all(found.map(async ([file, content]) => {
-      Object.assign(file, await ensureContentFingerprint({ ...file, data_url: content.data_url }));
+      Object.assign(file, await ensureContentFingerprint({ ...file, data_url: content.data_url,
+        content_fingerprint: content.content_fingerprint || file.content_fingerprint }));
     }));
     renderFiles();
     renderHeaderLogoPreview();
@@ -6257,8 +6258,13 @@ class DraftFileContents {
   // not hold them all changes nothing, so a change that was owed still is.
   async takeServerFiles(session, sessionId) {
     const known = this.server;
-    const files = this.filesIn(session, sessionId);
+    let files = this.filesIn(session, sessionId);
     if (!files) return false;
+    // Pictures that follow a quote are fingerprinted by their own contents, as those that open with it are.
+    if (this.picturesFollow(sessionId)) {
+      files = await fingerprintedServerFiles(files);
+      if (this.server !== known) return false;
+    }
     await this.load(files);
     if (this.server !== known) return false;
     // Pictures that follow a quote change nothing but their contents: files changed elsewhere since are not this page's change.
