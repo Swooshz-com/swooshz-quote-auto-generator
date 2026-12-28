@@ -1309,6 +1309,11 @@ function setup(count, ordinary = 0, version = baseline) {
                     self.assertEqual(answer(kept, detail), receipt)
                     kept['line_items'][0]['quantity'] = kept['quote_basis_sections'][0]['lines'][0]['quantity'] = 11
                     self.assertEqual(answer(kept, detail), '')
+                    # A quote with no analysis kept: the receipt for its line's size proves the size typed in Output.
+                    unkept = copy.deepcopy(payload)
+                    unkept['line_items'][0]['deferred_pricing'] = answer(*request_for(words, on_line, on_line))
+                    unkept['quote_session'].pop('draft_state')
+                    self.assertRegex(answer(unkept, detail), granted)
                     # The row lost its receipt in an earlier release: the page asks with any, and the analysis' one proves it.
                     payload['line_items'][0]['deferred_pricing'] = '0' * 64
                     self.assertRegex(answer(payload, detail), granted)
