@@ -29520,7 +29520,8 @@ const takePricingReferenceTaxToGoOn = () => false;
 // The step message popup is a screen effect (its own browser test covers it).
 const stepMessagePopup = { show() {}, close() {} };
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; this keeps the plain dialog.
-const quoteSaveConflict = { held() { return false; }, askToLeave() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; }, noteSize() {} };
+const otherTabHoldsChangesOf = async () => false; // Covered by tests/test_leaving_the_page_browser.py (typingOn).
+const quoteSaveConflict = { held() { return false; }, holdsNoChange() { return false; }, askToLeave() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; }, noteSize() {} };
 const quoteSavePace = new (eval("(" + source.match(/^class QuoteSavePace \{[^]*?^\}/m)[0] + ")"))();
 // A refused save (#209 row 30) is covered by the rendered saved-changes test.
 const refusedQuoteSave = { hold() {}, joined(options) { return options; }, waitMs() { return 0; }, refused() {}, say() {}, clear() {}, noteFiles() {} };
