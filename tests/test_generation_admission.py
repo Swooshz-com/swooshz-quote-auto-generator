@@ -256,6 +256,26 @@ class GenerationAdmissionCases:
                     self.assertNotIn("files", body)
                     self.assertFalse(self.metadata(), "the run brought the deleted quote back")
 
+    def test_a_run_of_a_quote_that_is_gone_says_so_before_it_makes_a_file(self):
+        """Deleted before the run read it, or just after (#209). An earlier page reads the reason, as before."""
+        read_quote = s.read_pricing_ledger_record
+        for mode in self.modes:
+            for late in (False,) if mode == "file" else (False, True):
+                with self.subTest(mode=mode, late=late), self.case(mode):
+                    run = AdmissionRun(self, "late" if late else "early")
+
+                    def then_deleted(*args, **kwargs):
+                        found = read_quote(*args, **kwargs)
+                        self.assertTrue(self.storage.delete_quote_session(self.session_id))
+                        return found
+
+                    if not late:
+                        self.assertTrue(self.storage.delete_quote_session(self.session_id))
+                    with mock.patch.object(s, "read_pricing_ledger_record", side_effect=then_deleted if late else read_quote):
+                        body = run.start().finish()["result"]
+                    self.assertEqual((body["status"], body.get("reason_code"), body.get("quote_gone")), ("failed", "quote_draft_stale", True), body)
+                    self.assertFalse(run.rendering.is_set(), "a file was made for a deleted quote")
+
     # --- the invariant model, one row per case ------------------------------------------------------------------
     #
     # Each step is (command, run): admit / stage / finish / fail act on a run; save changes the quote's version.
@@ -536,7 +556,7 @@ const context = vm.createContext({
 vm.runInContext([
   constant("QUOTE_SAVE_CONFLICT_MESSAGE"), constant("QUOTE_SAVE_UNANSWERED_MESSAGE"), constant("QUOTE_GONE_MESSAGE"), constant("QUOTE_SAVE_UNVERIFIED_MESSAGE"), constant("GENERATION_SUPERSEDED_MESSAGE"),
   block("function requireQuoteDraftReopen("), block("function quoteHeldCode("), block("function quoteHeldMessage("), block("function showQuoteNotSavedModal("),
-  block("function generationFailureMessages("), block("class QuoteSaveConflict {"),
+  block("function heldBecause("), block("function generationFailureMessages("), block("class QuoteSaveConflict {"),
   "const quoteSaveConflict = new QuoteSaveConflict({ saveAsNewButton: elements.saveAsNewQuoteButton, reopenButton: elements.reopenQuoteButton });",
   "globalThis.run = (data, version) => generationFailureMessages(data, version, false);",
 ].join("\n"), context);

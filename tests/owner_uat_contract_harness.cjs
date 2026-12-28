@@ -106,7 +106,7 @@ if (input.mode==='reopen') {
   const vm = require('node:vm');
   const code = ['validQuoteDraftVersion', 'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'pricingSelectionRefusalReason', 'pricingSelectionIssue',
     'selectedCatalogueAuthorityMatches', 'pricingSelectionAcknowledgement', 'rememberPricingSelectionAcknowledgement', 'rememberSavedDraftAsAcknowledged',
-    'requireQuoteDraftReopen', 'settlePricingSelection', 'currentReinclusionRows', 'normalizeBasisTag', 'ownAnswer', 'pricedRowsAreComplete', 'pricedFromOldReference', 'refreshLineItemsFromServer', 'requestLineItemPrices', 'reinclusionRowsAtLineQuantity', 'includedBasisLines', 'dropUnusableReinclusions', 'refusedReinclusions', 'withoutReincludedSelection',
+    'requireQuoteDraftReopen', 'heldBecause', 'settlePricingSelection', 'currentReinclusionRows', 'normalizeBasisTag', 'ownAnswer', 'pricedRowsAreComplete', 'pricedFromOldReference', 'refreshLineItemsFromServer', 'requestLineItemPrices', 'reinclusionRowsAtLineQuantity', 'includedBasisLines', 'dropUnusableReinclusions', 'refusedReinclusions', 'withoutReincludedSelection',
     'saveQuoteSessionDraftState', 'queueQuoteSessionDraftStateSave', 'sendQueuedQuoteSave', 'mergedQuoteSessionSaveOptions',
     'clearQuoteSessionDraftSaveTimer', 'openBoxHoldsSave', 'resumeBlockedOutputDraftSave'].map(extract).join('\n')
     + '\n' + RECOVERY_ACK_STUB + '\n' + OWN_SAVES_STUB;

@@ -338,5 +338,23 @@ const cases = {
     // Nobody can press Confirm in a quote opened to read.
     assert.equal(reason(`take("b", "explicit_reselection");`, "", "state.quoteViewOnly = true;"), "Price every row first.");
   },
+  // Confirm, a change and an Excel run on a quote that was deleted meanwhile (#209) all name the deletion, and Reset Draft adds
+  // no other reason.
+  async deletedQuote() {
+    const words = {};
+    const press = { "Confirm after a change": `elements.clientName.value = "Another Client"; confirmBasis()`, "a change": `elements.clientName.value = "Another Client"; saveQuoteBeforeLeaving({})`,
+      "an Excel run": `generationFailureMessages(${JSON.stringify(refusals.run)}, state.pricingDraftVersion)`,
+      "Reset Draft": `settlePricingSelection({ status: 409, data: ${JSON.stringify(refusals.save.body)} }, state.pricingDraftVersion, {}); resetPricesNotGiven({ status: 409, data: ${JSON.stringify(refusals.save.body)} })` };
+    for (const [name, act] of Object.entries(press)) {
+      const page = openPage((url, body) => (url === "/api/quote-sessions" ? refusals.save
+        : /normalize/.test(url) ? { status: 200, body: { status: "normalized", line_items: body.line_items } } : null));
+      page.run(FINISHED);
+      const told = await page.run(act);
+      await page.wait();
+      page.run("quoteSaveConflict.report()");
+      words[name] = [page.json("dialogs").at(-1), Array.isArray(told) ? told.length : 0];
+    }
+    console.log(JSON.stringify(words));
+  },
 };
 cases[process.argv[2]]().catch((error) => { console.error(error); process.exitCode = 1; });

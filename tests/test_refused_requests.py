@@ -115,6 +115,15 @@ class RefusedRequestsTest(unittest.TestCase):
     def test_an_older_output_names_confirm_and_no_changed_reference(self):
         self.run_case("olderOutput", {})
 
+    def test_a_deleted_quote_is_never_called_changed(self):
+        # What the server answers of a quote that is gone: tests/test_quote_page_saves.py asks it on each storage.
+        gone = {**CONFLICT["conflict"]["body"], "quote_gone": True}
+        words = json.loads(self.run_case("deletedQuote", {"save": {"status": 409, "body": gone}, "run": {**gone, "status": "failed"}}))
+        for press, (said, others) in words.items():
+            with self.subTest(press=press):
+                self.assertRegex(said, r"^This quote is no longer in the Dashboard: it was deleted, or you can no longer open it\. .*Code: NOT_FOUND\.$")
+                self.assertEqual(others, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

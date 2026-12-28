@@ -27705,6 +27705,13 @@ class PricingSelectionConflict(Exception):
         self.public_ledger = public_ledger
 
 
+class QuoteGone(PricingSelectionConflict):
+    """The request names a version of a quote that is not there any more: it was deleted (#209)."""
+
+    def __init__(self) -> None:
+        super().__init__([], {})
+
+
 class BasisLinesUndecided(PricingSelectionConflict):
     """A Confirm refused because a Quote Basis line is undecided; nothing was saved (`webapp/basis_confirmation.py`)."""
 
@@ -27717,6 +27724,17 @@ def basis_lines_undecided_answer() -> dict[str, Any]:
     """
     return {"status": "conflict", "reason_code": "quote_draft_stale", "basis_undecided": True,
             "error_code": "NEEDS_INPUT", "errors": [BASIS_LINES_UNDECIDED_MESSAGE]}
+
+
+def quote_gone_mark(conflict: PricingSelectionConflict | None) -> dict[str, Any]:
+    """What a refusal says besides "the quote changed" when the quote is gone. A page opened before an update skips it."""
+    return {"quote_gone": True} if isinstance(conflict, QuoteGone) else {}
+
+
+def quote_draft_stale_answer(conflict: PricingSelectionConflict, page_saves: Any = None) -> dict[str, Any]:
+    """The refusal of a save of a quote that changed, or that is gone."""
+    return {"status": "conflict", "reason_code": "quote_draft_stale", "errors": [PRICING_SELECTION_STALE_MESSAGE],
+            **quote_gone_mark(conflict), **PAGE_SAVES.refusal(page_saves)}
 
 
 BASIS_CONFIRMATION = BasisConfirmation(BasisConfirmationRules(
@@ -27989,6 +28007,8 @@ class QuoteDraftPrecondition:
     @classmethod
     def from_version(cls, metadata: dict[str, Any], scope: str, expected_version: Any, page_saves: Any = None) -> QuoteDraftPrecondition:
         """page_saves: the saves this page sent from that version (PageSaves); the quote one of them wrote last counts as it."""
+        if not metadata and isinstance(expected_version, str) and expected_version:
+            raise QuoteGone()
         expected = normalized_quote_session_metadata(metadata)
         version = quote_session_draft_version(expected, scope)
         if version and PAGE_SAVES.wrote_last(expected, page_saves):
@@ -27999,6 +28019,8 @@ class QuoteDraftPrecondition:
         return cls(expected)
 
     def require_current(self, metadata: dict[str, Any]) -> None:
+        if self.expected and not metadata:
+            raise QuoteGone()
         if bool(metadata) != bool(self.expected) or normalized_quote_session_metadata(metadata) != self.expected:
             raise PricingSelectionConflict([], public_pricing_ledger(metadata))
 
@@ -28066,11 +28088,8 @@ class GenerationSuperseded(PricingSelectionConflict):
         super().__init__([], {})
 
 
-class GenerationQuoteGone(PricingSelectionConflict):
+class GenerationQuoteGone(QuoteGone):
     """The quote was deleted while this run was making its file."""
-
-    def __init__(self) -> None:
-        super().__init__([], {})
 
 
 @dataclass(frozen=True)
@@ -39251,7 +39270,7 @@ def generation_draft_conflict(job_id: str, conflict: PricingSelectionConflict | 
         }
     return {
         "job_id": job_id, "status": "failed", "reason_code": "quote_draft_stale",
-        "errors": [PRICING_SELECTION_STALE_MESSAGE],
+        "errors": [PRICING_SELECTION_STALE_MESSAGE], **quote_gone_mark(conflict),
     }
 
 
@@ -39866,9 +39885,9 @@ def _run_quote_job(
             draft_precondition = QuoteDraftPrecondition.from_version(
                 existing, pricing_ledger_scope_for_storage(quote_session_storage), payload["expected_draft_version"],
             )
-        except PricingSelectionConflict:
+        except PricingSelectionConflict as conflict:
             return finish_generation_forensics(
-                generation_run_id, generation_draft_conflict(job_id), auth_session,
+                generation_run_id, generation_draft_conflict(job_id, conflict), auth_session,
                 error_category="quote_draft_stale", validated_session_id=validated_session_id,
                 canonical_manifest=terminal_manifest("failed", "quote_draft_stale"),
             )
@@ -39889,9 +39908,9 @@ def _run_quote_job(
                 session_id, generation_run_id or job_id,
                 draft_precondition or QuoteDraftPrecondition(normalized_quote_session_metadata(existing)),
             )
-        except PricingSelectionConflict:
+        except PricingSelectionConflict as conflict:
             return finish_generation_forensics(
-                generation_run_id, generation_draft_conflict(job_id), auth_session,
+                generation_run_id, generation_draft_conflict(job_id, conflict), auth_session,
                 error_category="quote_draft_stale", validated_session_id=validated_session_id,
                 canonical_manifest=terminal_manifest("failed", "quote_draft_stale"),
             )
@@ -41285,14 +41304,11 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
             if persistence_review:
-                self.send_json(
-                    {
-                        "status": "blocked",
-                        "errors": [QUOTE_COMMERCIAL_REVIEW_MESSAGE],
-                        "quoteCommercialReview": persistence_review,
-                    },
-                    status=400,
-                )
+                self.refuse_quote_prices(payload, {
+                    "status": "blocked",
+                    "errors": [QUOTE_COMMERCIAL_REVIEW_MESSAGE],
+                    "quoteCommercialReview": persistence_review,
+                })
                 return
             rate_refusal = quote_exchange_rate_refusal(payload)
             if rate_refusal:
@@ -41319,10 +41335,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             except BasisLinesUndecided:
                 self.send_json(basis_lines_undecided_answer(), status=409)
                 return
-            except PricingSelectionConflict:
-                self.send_json({"status": "conflict", "reason_code": "quote_draft_stale",
-                                "errors": [PRICING_SELECTION_STALE_MESSAGE],
-                                **PAGE_SAVES.refusal(self.headers.get(PAGE_SAVES.HEADER))}, status=409)
+            except PricingSelectionConflict as exc:
+                self.send_json(quote_draft_stale_answer(exc, self.headers.get(PAGE_SAVES.HEADER)), status=409)
                 return
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
@@ -41779,6 +41793,23 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json(storage_access_error_payload(exc), status=exc.status)
             return None
 
+    def refuse_quote_prices(self, payload: dict[str, Any], answer: dict[str, Any]) -> None:
+        """Refuse a save for its pricing. Of a quote that is gone, that is what staff are told instead (#209)."""
+        session_id = safe_quote_session_id(quote_session_patch_payload(payload).get("session_id"), "")
+        if session_id and payload.get("expected_draft_version"):
+            storage = self.current_quote_session_storage()
+            if storage is None:
+                return
+            try:
+                existing, _editable = read_pricing_ledger_record(storage, session_id)
+            except SqagStorageAccessError as exc:
+                self.send_json(storage_access_error_payload(exc), status=exc.status)
+                return
+            if not existing:
+                self.send_json(quote_draft_stale_answer(QuoteGone(), self.headers.get(PAGE_SAVES.HEADER)), status=409)
+                return
+        self.send_json(answer, status=400)
+
     def handle_pricing_selections(self, payload: dict[str, Any], auth_session: dict[str, Any] | None) -> None:
         """Record explicit catalogue selections as server pricing grants (see apply_pricing_selections)."""
         allowed, error = self.require_permission("canGenerateQuote")
@@ -41798,23 +41829,23 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             payload = payload_with_one_price_list(payload, auth_session, for_review=True)
             commercial_review_block = quote_commercial_review_preflight(payload, auth_session=auth_session)
             if commercial_review_block:
-                self.send_json(commercial_review_block, status=400)
+                self.refuse_quote_prices(payload, commercial_review_block)
                 return
             payload = payload_with_one_price_list(payload, auth_session)
             pricing_reference_error = pricing_reference_authority_error(payload, auth_session=self.current_auth_session())
             if pricing_reference_error:
                 if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
                     log_database_pricing_reference_resolution_block(payload)
-                self.send_json(pricing_reference_authority_blocked_result(
+                self.refuse_quote_prices(payload, pricing_reference_authority_blocked_result(
                     payload, [pricing_reference_error], auth_session=self.current_auth_session(),
-                ), status=400)
+                ))
                 return
             resolved_payload = payload_with_database_pricing_reference_detail(payload, auth_session=self.current_auth_session())
             if resolved_payload is None:
                 log_database_pricing_reference_resolution_block(payload)
-                self.send_json(pricing_reference_authority_blocked_result(
+                self.refuse_quote_prices(payload, pricing_reference_authority_blocked_result(
                     payload, [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE], auth_session=self.current_auth_session(),
-                ), status=400)
+                ))
                 return
         except SqagStorageAccessError as exc:
             self.send_json(storage_access_error_payload(exc), status=exc.status)
@@ -41833,6 +41864,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 "errors": [PRICING_SELECTION_STALE_MESSAGE],
                 **pricing_selection_outcomes_answer(exc.refusals),
                 "pricing_ledger": exc.public_ledger,
+                **quote_gone_mark(exc),
             }, status=409)
             return
         except SqagStorageAccessError as exc:
@@ -41882,10 +41914,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             # Nothing was written and nothing failed: the browser sends its whole draft at the same version instead.
             self.send_json({"status": "unsaved", "reason_code": QUOTE_LINE_DECISIONS_UNSAVED_REASON})
             return
-        except PricingSelectionConflict:
-            self.send_json({"status": "conflict", "reason_code": "quote_draft_stale",
-                            "errors": [PRICING_SELECTION_STALE_MESSAGE],
-                            **PAGE_SAVES.refusal(self.headers.get(PAGE_SAVES.HEADER))}, status=409)
+        except PricingSelectionConflict as exc:
+            self.send_json(quote_draft_stale_answer(exc, self.headers.get(PAGE_SAVES.HEADER)), status=409)
             return
         except QuoteLineDecisionsReview as exc:
             self.send_json({"status": "blocked", "errors": [QUOTE_COMMERCIAL_REVIEW_MESSAGE], "quoteCommercialReview": exc.review}, status=400)

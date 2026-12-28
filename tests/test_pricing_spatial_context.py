@@ -658,7 +658,7 @@ function extract(start, end) {
   assert(first >= 0 && last > first);
   return app.slice(first, last);
 }
-eval(extract("function numberOrNull", "\nfunction ")
+eval(extract("function numberOrNull", "\nfunction ") + extract("function heldBecause", "\n}\n") + "\n}\n"
   + extract("function currentReinclusionRows", "// Saved drafts keep a line")
   + extract("function validQuoteDraftVersion", "function captureOriginalAnalysisSnapshot")
   + extract("function pricedRowsAreComplete", "async function applySessionData")

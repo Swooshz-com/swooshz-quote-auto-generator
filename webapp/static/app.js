@@ -15268,11 +15268,12 @@ async function applyOutputReferencePricing(button) {
     if (!restored && acknowledgement?.outcome !== "selected") {
       if (acknowledgement || selectionDraftKey) saveSessionState();
       const reason = FAILURE_CODE_MESSAGES.get(errorCodeFrom(data, ""));
-      const message = data.status === "conflict" ? PRICING_SELECTION_STALE_MESSAGE
+      const message = heldBecause(data) ? QUOTE_GONE_MESSAGE
+        : data.status === "conflict" ? PRICING_SELECTION_STALE_MESSAGE
         : state.pricingDraftVersion === false ? "Reference price could not be confirmed. Reopen the saved quote before trying again."
         : reason ? `Reference price could not be confirmed. ${reason}`
         : "Reference price could not be confirmed. Review this row before exporting.";
-      renderOutputValidationMessages([withErrorCode(message, data.status === "conflict" ? "BASIS_STALE"
+      renderOutputValidationMessages([withErrorCode(message, data.status === "conflict" ? heldBecause(data) || "BASIS_STALE"
         : errorCodeFrom(data, "PRICING_REFERENCE_UNAVAILABLE"))]);
       return "blocked";
     }
@@ -18887,7 +18888,7 @@ function settlePricingSelection(result, expectedVersion, sending) {
     || Boolean(serverQuoteCommercialReviewFromResponse(data)) || data?.reason_code === "exchange_rate_invalid");
   ownQuoteSaves.answered(sending, result);
   if (result.ok || (!refused && (status === 409 || data?.status === "conflict"))) {
-    Object.assign(state, { pricingDraftVersion: false, quoteSaveConflictAnnounced: false, quoteSaveUnanswered: result.ok ? "INTERNAL_ERROR" : "" });
+    Object.assign(state, { pricingDraftVersion: false, quoteSaveConflictAnnounced: false, quoteSaveUnanswered: result.ok ? "INTERNAL_ERROR" : heldBecause(data) });
     return false;
   }
   state.pricingDraftVersion = expectedVersion;
@@ -19396,9 +19397,9 @@ function noteCopiedRowsPutBack() {
   return true;
 }
 
-// Why the rows Reset Draft put back have no price. A quote changed elsewhere is said in the "Quote not saved" dialog.
+// Why the rows Reset Draft put back have no price. A quote changed or deleted elsewhere is said in the "Quote not saved" dialog.
 function resetPricesNotGiven(answer) {
-  if (!answer || (answer.data?.status === "conflict" && !state.quoteSaveUnanswered)) return [];
+  if (!answer || (answer.data?.status === "conflict" && (!state.quoteSaveUnanswered || state.quoteSaveUnanswered === "NOT_FOUND"))) return [];
   const notGiven = "The prices of the rows Reset Draft put back were not given.";
   if (state.quoteSaveUnanswered) return [withErrorCode(`${notGiven} The server did not answer. Reopen the quote, then press Reset Draft again.`, state.quoteSaveUnanswered)];
   if (answer.data?.fetch_failed || answer.status >= 500) return [failureMessage(`${notGiven} The server did not answer. Press Reset Draft again.`, answer.data)];
@@ -20386,7 +20387,7 @@ function refuseQuoteSessionSave(result, url, saveFailure = null, sent = {}) {
   // explicit save still compares that version before it can write.
   if (failure.draft_stale || (result.ok && !failure.fetch_failed)) {
     if (result.ok) failure.draft_reopen = true;
-    requireQuoteDraftReopen(result.ok ? "RESULT_NOT_READY" : "");
+    requireQuoteDraftReopen(result.ok ? "RESULT_NOT_READY" : failure.held_because);
   }
   if (result.ok) {
     failure.error_reference ||= newClientErrorReference();
@@ -20645,7 +20646,14 @@ function quoteSessionSaveFailureFrom(result = {}) {
     // The last one names staff's file, so it is never logged (logClientEvent).
     limit_message: result.status === 413 && typeof data.limit_message === "string" ? data.limit_message.trim() : "",
     quote_too_long: data.reason_code === "quote_too_long",
+    held_because: heldBecause(data),
   };
+}
+
+// Why a refused request holds the quote (requireQuoteDraftReopen): the server says when it has no such quote any more, also
+// when it was deleted while its Excel was made (reason_code). An older server never does, and Reopen then finds out.
+function heldBecause(data) {
+  return data?.quote_gone === true || data?.reason_code === "quote_gone" ? "NOT_FOUND" : "";
 }
 
 // The code of a save that did not go through: what this page found out about it, else what the server said.
@@ -24893,14 +24901,10 @@ function generationFailureMessages(data, submittedVersion, blocked = false) {
     return quoteSaveConflict.reportRun({ message, title: "Excel stopped" }) ? [] : [message];
   }
   if (data?.basis_undecided === true) return [withErrorCode(UNRESOLVED_BASIS_LINES_MESSAGE, "NEEDS_INPUT")];
-  if (data?.reason_code === "quote_gone") {
-    if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen("NOT_FOUND");
-    return quoteSaveConflict.report() ? [] : [withErrorCode(QUOTE_GONE_MESSAGE, "NOT_FOUND")];
-  }
-  if (data?.reason_code === "quote_draft_stale") {
-    if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen();
+  if (heldBecause(data) || data?.reason_code === "quote_draft_stale") {
+    if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen(heldBecause(data));
     // Said in the "Quote not saved" dialog when this page holds the work (#209).
-    return quoteSaveConflict.report() ? [] : [withErrorCode(QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE")];
+    return quoteSaveConflict.report() ? [] : [heldBecause(data) ? withErrorCode(QUOTE_GONE_MESSAGE, "NOT_FOUND") : withErrorCode(QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE")];
   }
   if (errorCodeFrom(data) === "IDEMPOTENCY_CONFLICT") {
     return [failureMessage("This was already sent once. Open the quote again from the Dashboard to see its result. If there is none, start it again.", data)];

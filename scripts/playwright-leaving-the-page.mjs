@@ -644,6 +644,10 @@ async function deleted() {
   same(await page.locator("#reopenQuoteButton").isVisible(), false, "Reopen is offered for a deleted quote");
   await refresh(page);
   check((await dialog(page)).includes("no longer in the Dashboard"), "a second refresh of a deleted quote", await dialog(page));
+  // The other tab was not refreshed: its next change is told so at once.
+  await untag(spare, "deck");
+  await spare.waitForFunction(() => !elements.excelGeneratingModal.hidden, null, { timeout: 15000 });
+  same([await dialog(spare), await spare.locator("#reopenQuoteButton").isVisible(), await spare.locator("#saveAsNewQuoteButton").isVisible()], [said, false, true], "a change on a deleted quote");
 
   // Back to Dashboard asks. Cancel stays, with the ways out on screen; the other button leaves, and the work goes.
   const back = async (each) => {
@@ -723,7 +727,14 @@ async function deleted() {
   if (await dialog(typed)) await close(typed);
   const typedSaid = await heard(typed).catch(() => "");
   check(typedSaid.startsWith('Not saved: You were typing "none" when this page was left'), "what was typed on a deleted quote", typedSaid);
-  // The change is refused in the words of row 73; Reopen finds out that the quote is gone, and from there it is as after a refresh.
+  // A server from before this page refuses the change without saying why: Reopen finds out that the quote is gone, and from
+  // there it is as after a refresh.
+  await unaware.route(SAVE_ROUTE, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const answer = await route.fetch();
+    const { quote_gone: _gone, ...body } = await answer.json();
+    return route.fulfill({ response: answer, json: body });
+  });
   await untag(unaware, "vinyl");
   await unaware.waitForFunction(() => !elements.excelGeneratingModal.hidden, null, { timeout: 15000 });
   await unaware.locator("#reopenQuoteButton").click();

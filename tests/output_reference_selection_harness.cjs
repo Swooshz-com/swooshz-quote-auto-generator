@@ -73,7 +73,7 @@ async function run(test = {}) {
     // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
     setRecoveryAcknowledgedDraft:()=>{},recoveryDraftFingerprint:()=>'',draftFileContents:{listIsOwed:()=>false},
     quoteSessionSaveFailureFrom:()=>({}),
-    PRICING_SELECTION_STALE_MESSAGE:'Synthetic stale selection',
+    PRICING_SELECTION_STALE_MESSAGE:'Synthetic stale selection',QUOTE_GONE_MESSAGE:'Synthetic quote gone',
     genericFailureMessage:()=> 'Synthetic safe failure',
     // Codes on messages have their own test (tests/test_error_codes.py); here a message is only its words.
     FAILURE_CODE_MESSAGES:new Map(),serverQuoteCommercialReviewFromResponse:()=>null,withErrorCode:text=>text,errorCodeFrom:()=> 'INTERNAL_ERROR',
@@ -111,6 +111,7 @@ async function run(test = {}) {
         data.quote_session.draft_version=savedVersion;
         data.quote_session.pricing_ledger={revision:7,rows:{'selected-row':7}};
       }
+      if(test.httpFailure===409) Object.assign(data,{status:'conflict',...(test.gone?{quote_gone:true}:{})});
       if(test.malformed==='session') data.quote_session.session_id='quote-other';
       if(test.malformed==='rows') data.line_items.push(clone(data.line_items[0]));
       if(test.malformed==='row-id') data.line_items[0].source_basis_line_id='different-row';
@@ -175,7 +176,7 @@ async function run(test = {}) {
     'currentReinclusionRows', 'withoutReincludedSelection', 'retainExcludedBasisPricingRows',
     'validQuoteDraftVersion', 'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'pricingSelectionRefusalReason',
     'selectedCatalogueAuthorityMatches', 'pricingSelectionAcknowledgement', 'rememberPricingSelectionAcknowledgement', 'rememberSavedDraftAsAcknowledged',
-    'requireQuoteDraftReopen', ...(source.includes('function settlePricingSelection(') ? ['settlePricingSelection'] : []),
+    'requireQuoteDraftReopen', ...(source.includes('function settlePricingSelection(') ? ['settlePricingSelection', 'heldBecause'] : []),
     'outputIsOlder', 'changeOutputRow', 'outputRowPlaces', 'outputRowLabel', 'refuseOutputReferencePricing', 'applyOutputReferencePricing',
   ].map(extract).join('\n'),c);
   const result=await c.applyOutputReferencePricing(button);
@@ -212,8 +213,9 @@ async function run(test = {}) {
   const unknown=test.lostAnswer||test.httpFailure===500;
   if(unknown) assert.equal(state.pricingDraftVersion,savedVersion,'An answer that never came leaves the quote open at its version');
   // Only a change elsewhere (409) is one: an answer the page cannot read says so (#445).
-  if(!test.changeAt && shouldSelect) assert.equal(state.quoteSaveUnanswered || '',test.malformed?'INTERNAL_ERROR':'',"Why this page may not save: 'another tab' only when it was one");
+  if(!test.changeAt && shouldSelect) assert.equal(state.quoteSaveUnanswered || '',test.malformed?'INTERNAL_ERROR':test.gone?'NOT_FOUND':'',"Why this page may not save: 'another tab' only when it was one");
   if(test.malformed || test.httpFailure===409) assert.equal(state.pricingDraftVersion,false,'A conflict or an answer the page cannot read requires a reopen');
+  if(test.httpFailure===409) assert.equal(JSON.stringify(messages.at(-1)),JSON.stringify([test.gone?'Synthetic quote gone':'Synthetic stale selection']),'A deleted quote is never called changed (#209)');
   if(test.malformed || (test.httpFailure && !answered) || test.lostAnswer || test.changeAt==='selection' || test.changeAt==='refresh') {
     assert.equal(checkpoints.length,0,'Unusable acknowledgement must not cache a draft');
   }
@@ -269,7 +271,7 @@ async function run(test = {}) {
   const cases=['catalog','manual','included','historical','none'].map(variant=>({variant}));
   cases.push({concurrentClick:true},{existingGrant:true},{normalizeFailure:true},{badNormalization:true},{detached:true},{disabled:true},{busy:true},...Object.keys(refusals).map(key=>({[key]:true})),{saveFailure:true},{throwRequest:true},{missingBaseline:true});
   for(const httpFailure of [401,403,409,500]) cases.push({httpFailure});
-  cases.push({lostAnswer:true});
+  cases.push({httpFailure:409,gone:true},{lostAnswer:true});
   for(const refused of ['unit_review_required','contradiction','not_in_catalogue','reference_changed','ineligible']) cases.push({refused});
   cases.push({unchanged:true,malformed:'same-version-unchanged'},{unchanged:true,refused:'ineligible'});
   for(const malformed of ['session','rows','row-id','outcome','authority','missing-authority','wrong-item','missing-price','version','ledger-empty','ledger-string','ledger-other','ledger-negative','ledger-fraction','ledger-boolean','ledger-unsafe','ledger-stale','ledger-global','same-version-advanced','same-version-other-row','new-version-unchanged']) cases.push({malformed});
