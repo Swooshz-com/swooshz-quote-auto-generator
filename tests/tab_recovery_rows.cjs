@@ -636,7 +636,8 @@ const cases = {
       slow: await seen(slow),
       never: await seen(open(stopped)),
       refused: await seen(open(async () => ({ ok: false, status: 503, data: {} }))),
-      elsewhere: await seen(open(async () => whole(["b"]))) };
+      removedElsewhere: await seen(open(async () => whole(["b"]))),
+      addedElsewhere: await seen(open(async () => whole(["a", "b", "c"]))) };
     clearInterval(awake);
     return results;
   },

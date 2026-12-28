@@ -36,8 +36,9 @@ class PicturesFollowTest(unittest.TestCase):
         lost = {"coming": True, "loaded": ["", ""], "owed": False, "still": False, "persisted": 0, "drawn": True}
         self.assertEqual(result["never"], {**lost, "reads": 4})
         self.assertEqual(result["refused"], {**lost, "reads": 1})
-        # A picture taken out elsewhere is not this page's change.
-        self.assertEqual(result["elsewhere"], {**lost, "reads": 1, "loaded": ["", "b"], "persisted": 1})
+        # A picture taken out or added elsewhere is not this page's change, so no save sends this page's list over it.
+        self.assertEqual(result["removedElsewhere"], {**lost, "reads": 1, "loaded": ["", "b"], "persisted": 1})
+        self.assertEqual(result["addedElsewhere"], {**here, "reads": 1})
 
 
 VERSION = "a" * 64
