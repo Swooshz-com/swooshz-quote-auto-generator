@@ -5700,6 +5700,8 @@ async function main() {
     await expectQuoteSessionDeleteButtonFocused(page);
     await page.locator("#confirmQuoteSessionDeleteButton").click();
     await page.waitForFunction(() => document.querySelectorAll(".dashboard-session-card").length === 0, null, { timeout: 15000 });
+    // Playwright empties a box with the Delete key, and no key reaches the page behind the loading window (#443 row 25).
+    await page.locator("#dashboardLoadingModal").waitFor({ state: "hidden", timeout: 15000 });
     await page.locator("#dashboardSearchInput").fill("");
     await currentDashboardCard.waitFor({ state: "visible", timeout: 15000 });
     await currentDashboardCard.click();
