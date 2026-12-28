@@ -405,7 +405,7 @@ class PicturedQuote {
     const path = `${LIST}/${id}`;
     this.held = await new HeldAnswers(page, [path], { unsent: unsent ? [path] : [], only: (request) => !request.headers()["x-sqag-pictures"] }).start();
     const first = page.waitForResponse((response) => new URL(response.url()).pathname === path && response.request().headers()["x-sqag-pictures"] === "later", WAIT);
-    await run.openDashboardQuote(page, id);
+    await run.openDashboardQuote(page, id, { picturesFollow: true });
     return (await (await first).json()).quote_session;
   }
 
@@ -485,7 +485,7 @@ async function changing(checks) {
   await quote.open();
   await flow.toDashboard();
   await opened(page);
-  await run.openDashboardQuote(page, other);
+  await run.openDashboardQuote(page, other, { picturesFollow: true });
   await drawn(page, 1);
   const shown = () => page.evaluate(() => [state.quoteSessionId, elements.clientName.value, state.images.map((image) => [image.name, image.data_url.length])]);
   const before = await shown();
@@ -498,7 +498,7 @@ async function changing(checks) {
   await quote.open();
   await flow.toDashboard();
   await opened(page);
-  await run.openDashboardQuote(page, quote.id);
+  await run.openDashboardQuote(page, quote.id, { picturesFollow: true });
   checks.expect((await pictures(page)).unavailable, false, "a quote opened twice calls its pictures unavailable");
   await quote.held.stop();
   await drawn(page, 4);
@@ -535,7 +535,7 @@ async function changing(checks) {
     ? route.fulfill({ status: 503, json: { status: "failed", errors: ["Synthetic"] } }) : route.fallback());
   const three = contents(await saved());
   await page.route(path, fail);
-  await run.openDashboardQuote(page, quote.id);
+  await run.openDashboardQuote(page, quote.id, { picturesFollow: true });
   await page.waitForFunction(() => elements.fileList.textContent.includes("unavailable"), null, { timeout: 15000 }).catch(() => {});
   checks.expect([await pictures(page), await unsaved(page)], [{ drawn: [false, false, false], unavailable: true }, [false, false, false]], "pictures that cannot be read");
   await page.unroute(path, fail);

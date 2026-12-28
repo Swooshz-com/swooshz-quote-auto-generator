@@ -24,7 +24,7 @@ function replaceOnce(before, after) {
 const local = (file) => JSON.stringify(pathToFileURL(path.join(root, 'scripts', file)).href);
 replaceOnce('const sourceRoot = fileURLToPath(new URL("..", import.meta.url));', 'const sourceRoot = process.cwd();');
 replaceOnce('import { signIn } from "./internal-password-browser-test.mjs";', `import { signIn } from ${local('internal-password-browser-test.mjs')};
-import { CLICK_COUNT_BUDGET, PRICE_CHECKS, blockButton, groupActions, installClickProbe, judgeClickCounts, judgeQuoteSizes, lineButton, linesIn, measureClicks, measureQuoteSizes, probeOpenQuote, quoteClickBudget, quoteSavePost } from ${local('lib/basis-click-probe.mjs')};`);
+import { CLICK_COUNT_BUDGET, PRICE_CHECKS, blockButton, groupActions, installClickProbe, judgeClickCounts, judgeQuoteSizes, lineButton, linesIn, measureClicks, measureQuoteSizes, picturesHere, probeOpenQuote, quoteClickBudget, quoteSavePost } from ${local('lib/basis-click-probe.mjs')};`);
 replaceOnce('import { SyntheticBrowserBoundary, freshBrowserRun } from "./synthetic-browser-boundary.mjs";',
   `import { SyntheticBrowserBoundary, freshBrowserRun } from ${local('synthetic-browser-boundary.mjs')};`);
 // Real-shaped fillers: lines with a possible catalogue match (Review), bespoke lines with no catalogue
@@ -145,7 +145,7 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
       await page.locator('#dashboardSessionsList [data-quote-session-id="' + sessionId + '"]').waitFor({ state: "attached", timeout: 30000 });
       assert(await page.evaluate((id) => modifyDashboardQuote(id), sessionId) === true, "the quote did not reopen");
       // Its pictures follow it, and the page renders once when they are here: that is not part of a click.
-      await page.evaluate(() => draftFileContents.picturesHere());
+      await picturesHere(page);
       assert(await page.evaluate(() => state.images.length > 0 && state.images.every(referenceFileHasPayload)), "the reopened quote's pictures did not arrive");
       await page.locator("#quoteBasisButton").click();
       await page.locator("#basisReviewSurface li[data-basis-key]").first().waitFor({ state: "visible", timeout: 30000 });

@@ -96,6 +96,8 @@ export function measureQuoteSizes(page) {
 // The small calls of one click or save that no size below covers: the view, the browser copy's own fields and
 // the fixed part of a line save, 800 to 1,250 characters.
 export const SMALL_CALLS_BYTES = 2 * 1024;
+// A quote opens before its pictures (#429). Settles once the page has them, or could not read them: it renders once more then.
+export const picturesHere = (page) => page.waitForFunction(() => !draftFileContents.picturesAreComing(), null, { timeout: 60000 });
 // A click checks each priced Output row four times: twice for the Excel button and twice for the PDF button. A
 // whole-quote save does too, for the dashboard's totals; a line save checks none.
 export const PRICE_CHECKS = 4;
@@ -414,6 +416,7 @@ export const clickFacts = (sample) => ({
 // have (see judgeQuoteSizes). `facts` is filled as it goes, so a probe that stops half way keeps what
 // it measured.
 export async function probeOpenQuote(page, { quotePosts, facts, check, draftLimit }) {
+  await picturesHere(page);
   // Any save that opening Quote Basis armed finishes before the first measured click.
   await page.waitForTimeout(CLICK_WINDOW_MS);
   await finishQuoteSaves(page);
