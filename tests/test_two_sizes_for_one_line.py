@@ -37,6 +37,13 @@ class TwoSizesForOneLineTest(unittest.TestCase):
     def stool(self, result):
         return next(line for line in self.drafts.basis_lines(result) if line.get("id") == "stool")
 
+    def taken(self, finding, line, typed):
+        """What the page's quantity box makes of each text typed on this line, and of the size the line shows."""
+        done = subprocess.run([existing.require_node(self), "tests/quote_truth_harness.cjs", "typedSizes"], cwd=existing.ROOT, text=True, encoding="utf-8",
+                              input=json.dumps({"findings": [finding], "line": line, "typed": typed}), capture_output=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        return json.loads(done.stdout)
+
     def test_a_second_size_asks_staff_and_loses_no_other_line(self):
         cases = {
             "the words count": ({"text": "6 nos bar stool in white"}, {}, 5, "nos", "5 nos and 6 nos"),
@@ -44,7 +51,7 @@ class TwoSizesForOneLineTest(unittest.TestCase):
             "only the row's words": ({}, {"description": "6 nos bar stool in white"}, 5, "nos", "5 nos and 6 nos"),
             "line and row": ({}, {"quantity": 6}, 5, "nos", "5 nos and 6 nos"),
             "line and row in other units": ({}, {"unit": "sqm"}, 5, "nos", "5 nos and 5 sqm"),
-            "words no number can be read from": ({"text": "5,5 nos bar stool in white"}, {}, 5, "nos", "5 nos and 5,5 nos"),
+            "only one says its unit": ({"unit": ""}, {"quantity": 6, "unit": "nos"}, 5, "nos", "5 nos and 6 nos"),
             "units outside the short list": ({"text": "3 lots graphic hire", "quantity": 3, "unit": "days"}, {}, 3, "days", "3 days and 3 lot"),
             "another unit and script": ({"text": "7 nos \u5427\u53f0\u6905", "unit": "\u5f20"}, {}, 5, "\u5f20", "5 \u5f20 and 7 nos"),
         }
@@ -74,10 +81,29 @@ class TwoSizesForOneLineTest(unittest.TestCase):
                 shown = re.search(r'white": (.+)\. Click', finding["text"]).group(1)
                 self.assertEqual(shown, f"1200 {unit} and 3 {unit}")
                 typed = [f"1200 {unit}", f"1,200 {unit}", f"3 {unit}"]
-                done = subprocess.run([existing.require_node(self), "tests/quote_truth_harness.cjs", "typedSizes"], cwd=existing.ROOT, text=True, encoding="utf-8",
-                                      input=json.dumps({"findings": [finding], "line": line, "typed": typed}), capture_output=True, timeout=60)
-                self.assertEqual(done.returncode, 0, done.stderr[-2000:])
-                self.assertEqual(json.loads(done.stdout), [{"quantity": quantity, "unit": unit} for quantity in (1200, 1200, 3, 1200)])
+                self.assertEqual(self.taken(finding, line, typed), [{"quantity": quantity, "unit": unit} for quantity in (1200, 1200, 3, 1200)])
+
+    def test_a_size_that_cannot_be_read_is_asked_for_and_not_shown(self):
+        # Analysis Findings showed "5,5 nos" as an answer, and the box refuses it on purpose (#445 row 61).
+        words = " If its words name another size, correct them with Re."
+        for size in ("5,5 nos", "0 nos"):
+            for name, line, row, more in (("the line's words", {"text": f"{size} bar stool in white"}, {}, words), ("the row's words", {}, {"description": f"{size} bar stool in white"}, ""),
+                                          ("a side of the item in its name", {"text": f"{size}: bar stool 2x3 and 6x3 and glass"}, {}, words)):
+                with self.subTest(size=size, where=name):
+                    result = self.draft(line, row)
+                    self.assertEqual(result["status"], "drafted", result.get("errors"))
+                    [finding], stool = result["analysis_findings"], self.stool(result)
+                    item = stool["text"].removeprefix(size).lstrip(": ")
+                    self.assertEqual(finding["text"], f'The AI gave no clear size for "{item}": check the files.{more} Click its quantity and type the right one with its unit.')
+                    self.assertEqual((float(stool["quantity"]), stool["unit"], webapp.basis_line_size_is_asked(stool)), (5, "nos", True))
+                    # The box takes the size the line shows, and neither the unreadable one nor a side in the item's own words.
+                    self.assertEqual(self.taken(finding, stool, [size, "6x3", "6 days"]), [None, None, {"quantity": 6, "unit": "days"}, {"quantity": 5, "unit": "nos"}])
+
+    def test_a_number_or_a_unit_alone_is_not_shown_as_a_size(self):
+        for line, row in (({}, {"quantity": None, "unit": "sqm"}), ({"unit": ""}, {"quantity": 6})):
+            with self.subTest(row=row):
+                self.assertEqual([finding["text"] for finding in self.draft(line, row)["analysis_findings"]],
+                                 ['The AI gave no clear size for "Bar stool in white": check the files. Click its quantity and type the right one with its unit.'])
 
     def test_one_size_said_twice_asks_nothing(self):
         for line, row in (({}, {}), ({"text": "5 nos bar stool in white"}, {}), ({"quantity": 1200, "unit": "sqm", "text": "1,200 sqm bar stool in white"}, {}),
