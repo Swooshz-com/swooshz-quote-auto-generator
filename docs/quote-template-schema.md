@@ -127,6 +127,10 @@ In both, words that would need type under 6 points at the width they print at in
 the table's font are broken over lines instead (`shrinks_whole`). Those 6 points
 are counted on the sheet, before the page is made to fit A4: on paper such a word
 is smaller by the page's zoom, as all its other text is.
+Any other number of the quote that its column has no room for (an amount, a unit
+price, a total, a line's number, the number of a term or note) prints whole in
+smaller type (`_keep_numbers_whole`) instead of as `###` or without its end; no
+column width is refused for it, and a number that fits keeps its own cell style.
 A line item taller than a later page is refused at render time too. Both refusals
 name the row and what to shorten, so staff can correct it
 (`scripts/quote_line_refusal.py`, [Error codes](error-codes.md)); a template

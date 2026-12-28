@@ -4211,6 +4211,13 @@ class TemplateStyleBook:
         _, _, _, align, _, wraps, shrinks = self._xfs[int(style_id or 0)]
         return align, wraps or shrinks
 
+    def shrunk(self, style_id: str) -> str:
+        """The same style, printed in smaller type where the cell's words are wider than the cell."""
+        key = (*self._xfs[int(style_id)][:5], False, True)
+        if key not in self._xfs:
+            self._xfs.append(key)
+        return str(self._xfs.index(key))
+
     def xml(self) -> bytes:
         root = ET.Element(f"{NS_MAIN}styleSheet")
         if self._num_fmts:
@@ -4297,6 +4304,7 @@ class TemplateQuoteRenderer:
         self.signing_moved = False
         self.table_rows: tuple[int, int] | None = None
         self.entries: list[dict[str, Any]] = []
+        self.number_cells: set[tuple[int, int]] = set()
         self.previous_band: str | None = None
 
     def _block(self, block_type: str) -> dict[str, Any] | None:
@@ -4320,6 +4328,41 @@ class TemplateQuoteRenderer:
 
     def _text_budget(self, first: int, last: int) -> float:
         return math.floor(self._width_units(first, last) * TEMPLATE_TEXT_EM_PER_WIDTH_UNIT + 1e-9)
+
+    def _number(self, row: int, col: int, value: Any, style: str) -> None:
+        """Write a number of the quote; `_keep_numbers_whole` sees to it that it prints whole."""
+        set_ooxml_cell(self.root, row, col, value, style)
+        self.number_cells.add((row, col))
+
+    def _keep_numbers_whole(self) -> None:
+        """Print a number that is wider than its room in smaller type: an amount would print as ###, and a number written as
+        text would lose its end. An amount has its own column; a text runs on to the next filled cell of its row."""
+        rows = {row for row, _ in self.number_cells}
+        filled: dict[int, dict[int, ET.Element]] = {row: {} for row in rows}
+        for cell in self.root.iter(f"{NS_MAIN}c"):
+            row, col = parse_cell_ref(cell.get("r"))
+            if row in rows and ooxml_cell_has_payload(cell):
+                filled[row][col] = cell
+        unit = quote_template.width_unit_points(self.template["theme"])
+        padding = quote_template.CELL_TEXT_PADDING_POINTS
+        for row, col in sorted(self.number_cells):
+            cell = filled[row].get(col)
+            if cell is None:
+                continue
+            font, size, bold = self.styles.text_shape(cell.get("s"))
+            value = cell.find(f"{NS_MAIN}v")
+            own = self._width_units(col, col) * unit
+            if value is not None:
+                words, room = f"{float(value.text):,.2f}", own - padding
+            else:
+                words = "".join(node.text or "" for node in cell.iter(f"{NS_MAIN}t"))
+                before = self._width_units(max((c for c in filled[row] if c < col), default=0) + 1, col - 1) * unit
+                after = self._width_units(col + 1, min((c for c in filled[row] if c > col), default=self.last_col + 1) - 1) * unit
+                align, _ = self.styles.text_flow(cell.get("s"))
+                spill = {"center": 2 * min(before, after), "right": before}.get(align, after)
+                room = own + spill - padding / (2 if spill else 1)
+            if sum(quote_template.text_em(letter, font, bold) for letter in words) * size > room:
+                cell.set("s", self.styles.shrunk(cell.get("s")))
 
     def _new_worksheet(self) -> ET.Element:
         root = ET.Element(f"{NS_MAIN}worksheet")
@@ -4658,22 +4701,22 @@ class TemplateQuoteRenderer:
             row = self._ensure_entry_page(row, quote_entry_keep_height(entries, index))
             if entry["kind"] == "section":
                 if "position" in columns:
-                    set_ooxml_cell(self.root, row, columns["position"]["col"], entry["number"], section_style("position", bold=True))
+                    self._number(row, columns["position"]["col"], entry["number"], section_style("position", bold=True))
                 set_ooxml_cell(self.root, row, description["col"], entry["section"], section_style("description", bold=True))
                 if entry.get("amount") is not None:
-                    set_ooxml_cell(self.root, row, amount_col, entry["amount"], section_price_style)
+                    self._number(row, amount_col, entry["amount"], section_price_style)
                 if entry.get("coverage"):
                     set_ooxml_cell(self.root, row + 1, amount_col, entry["coverage"], self._block_style(block))
                 row += 2
                 continue
             height = quote_entry_height(entry)
             if "position" in columns:
-                set_ooxml_cell(self.root, row, columns["position"]["col"], entry["number"], item_style("position"))
-            set_ooxml_cell(self.root, row, amount_col, entry["amount"], item_price_style)
+                self._number(row, columns["position"]["col"], entry["number"], item_style("position"))
+            self._number(row, amount_col, entry["amount"], item_price_style)
             for offset, (words, shrink) in enumerate(entry.get("unit_lines") or []):
                 set_ooxml_cell(self.root, row + offset, columns["unit"]["col"], words, item_style("unit", shrink=shrink))
             if "unit_price" in columns:
-                set_ooxml_cell(self.root, row, columns["unit_price"]["col"], entry["unit_price"], item_style("unit_price", num_fmt=TEMPLATE_AMOUNT_FORMAT))
+                self._number(row, columns["unit_price"]["col"], entry["unit_price"], item_style("unit_price", num_fmt=TEMPLATE_AMOUNT_FORMAT))
             for offset in range(height):
                 if quantity and offset < len(entry["quantity_lines"]):
                     words, shrink = entry["quantity_lines"][offset]
@@ -4711,6 +4754,7 @@ class TemplateQuoteRenderer:
             set_ooxml_formula(self.root, row, amount["col"], formula, self._block_style(
                 block, bold=True, horizontal="right", num_fmt=TEMPLATE_AMOUNT_FORMAT, top=top, bottom=bottom,
             ), cached)
+            self.number_cells.add((row, amount["col"]))
             if block["currency_col"]:
                 set_ooxml_cell(self.root, row, block["currency_col"], currency, self._block_style(block, bold=True, horizontal="center", top=top, bottom=bottom))
         return total_row, total_row + TOTAL_BLOCK_HEIGHT
@@ -4761,6 +4805,10 @@ class TemplateQuoteRenderer:
             name=name, has_heading=bool(heading), heading_style=heading_style, body_style=body_style,
             number_style=number_style, heading_font=self.styles.font(heading_style), body_font=self.styles.font(body_style),
             number_column=col, text_column=text_col, last_column=last, max_width=self._text_budget(text_col, last), page=self.page,
+        )
+        written = ((cell, *parse_cell_ref(cell.get("r"))) for cell in self.root.iter(f"{NS_MAIN}c"))
+        self.number_cells.update(
+            (row, at) for cell, row, at in written if at == col and start <= row <= last_row and cell.get("s") == number_style
         )
         self.manual_pagination = self.manual_pagination or moved
         self.optional_text_written = True
@@ -5040,6 +5088,7 @@ class TemplateQuoteRenderer:
     def write(self, path: Path) -> None:
         self._render_header()
         last_content_row = self._render_body()
+        self._keep_numbers_whole()
         manual = self.manual_pagination or last_content_row > self.page.first_page_end
         last_print_row = printable_last_row(self.root, last_content_row, manual, self.page)
         trim_layout_worksheet(self.root, last_print_row, self.last_col)

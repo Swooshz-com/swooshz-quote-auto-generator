@@ -1148,6 +1148,8 @@ the owner-approved CI lane.
   Logo and quantity-column tests check that a logo wider than its block and a
   quantity column too narrow for three digits are refused, that hidden columns
   give a company box no room, and that every accepted quantity column renders.
+  Number tests check that only a number its column has no room for is set to
+  shrink to fit; `tests.test_quote_pdf_pages` prints such numbers in columns 4 wide.
   Its LibreOffice PDF smoke prints Standard, the changed template, Standard at
   Calibri 9 and Standard at Arial 16 (an exact-width limit) at their largest
   accepted row counts on the expected number of A4 pages with all text inside the page; it skips locally
