@@ -54,9 +54,9 @@ class LongQuote:
     def item(self, number):
         return self.items[number % len(self.items)]
 
-    def ask(self, method, path, body=None):
+    def ask(self, method, path, body=None, **options):
         s.RATE_LIMIT_BUCKETS.clear()
-        status, raw = RouteBudget().call(self.fixture, method, path, body)
+        status, raw = RouteBudget().call(self.fixture, method, path, body, **options)
         return status, json.loads(raw)
 
     def call(self, method, path, body=None):

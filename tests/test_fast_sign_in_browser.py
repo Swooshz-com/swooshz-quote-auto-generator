@@ -19,6 +19,8 @@ class FastSignInBrowserTest(BrowserParts, unittest.TestCase):
     test_a_refresh_during_an_excel_leaves_the_new_file_on_the_dashboard = part("made")
     test_the_dashboard_waits_for_no_kept_quote_and_no_late_answer_changes_what_staff_do = part("kept")
     test_a_new_sign_in_leaves_a_saved_quote_at_once_and_saves_an_unsaved_one_first = part("again")
+    test_a_quote_opens_before_its_pictures_and_excel_re_and_analysis_do_not_wait = part("pictured")
+    test_what_staff_do_while_pictures_are_on_their_way_stays_and_so_do_the_pictures = part("changing")
 
 
 if __name__ == "__main__":

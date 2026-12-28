@@ -567,6 +567,77 @@ const cases = {
 
   // #209 rows 24 and 34, on a made-up clock with the app's own limits: the server never answers the read of the quote's
   // files. How long "Save as a new quote" and a save wait, what a press asks after that, and when staff are told.
+  // A quote opened before its pictures' contents (#429): when it may, and what the read behind it does.
+  async picturesFollow() {
+    const key = "quote-synthetic-1";
+    const awake = setInterval(() => {}, 1000); // a limit alone does not keep Node running
+    const picture = (name, extra = {}) => ({ session_file_key: name, name: `${name}.png`, type: "image/png", size: 5, ...extra });
+    const run = new Function("state", "server", "normalizedContentFingerprint", `
+      const window = globalThis;
+      const contentFingerprintFromDataUrl = async (value) => "fingerprint of " + value;
+      const persistSessionFiles = async (files) => { server.persisted = files.length; };
+      const sessionFileRecordsFromDraft = () => state.images.filter((image) => image.data_url);
+      const [renderFiles, renderHeaderLogoPreview, syncControlStates] = [() => { server.drawn += 1; }, () => {}, () => {}];
+      const getJson = (_url, { signal }) => { server.reads += 1; return server.answer(signal); };
+      ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
+      return new DraftFileContents({ saveWaitMs: 5, readLimitMs: 10 });
+    `);
+    const marked = (name, extra) => picture(name, { content_fingerprint: `mark of ${name}`, ...extra });
+    const open = (answer) => {
+      const state = { quoteSessionId: key, pricingDraftVersion: "a".repeat(64), images: [marked("a"), marked("b")], headerLogo: null };
+      const server = { reads: 0, drawn: 0, answer };
+      const contents = run(state, server, (value) => String(value || ""));
+      contents.noteServerFiles(key, [picture("a"), picture("b")]);
+      contents.followPictures(key);
+      return { state, server, contents, done: contents.following.done };
+    };
+    const { contents: rule } = open(() => new Promise(() => {}));
+    const logo = { session_file_key: "logo", file_role: "quote_company_logo", type: "image/png", size: 1, data_url: "logo" };
+    const may = (images, files) => rule.picturesMayFollow({ draft_state: { images }, draft_files: files });
+    const two = [marked("a"), marked("b")];
+    const mayFollow = {
+      same: may(two, [picture("a"), picture("b"), logo]),
+      "sent whole": may([], [picture("a", { data_url: "a" })]),
+      "no file list": may(two, null),
+      "another order": may(two, [picture("b"), picture("a")]),
+      "one the draft does not name": may(two, [picture("a"), picture("b"), picture("c")]),
+      "one the server lacks": may(two, [picture("a")]),
+      "another size": may(two, [picture("a"), picture("b", { size: 6 })]),
+      "another type": may(two, [picture("a"), picture("b", { type: "image/jpeg" })]),
+      "no fingerprint": may([marked("a"), picture("b")], [picture("a"), picture("b")]),
+      "no key": may([marked(""), marked("b")], [picture(""), picture("b")]),
+      "one key twice": may([marked("a"), marked("a")], [picture("a"), picture("a")]),
+    };
+    const whole = (names) => ({ ok: true, status: 200, data: { quote_session: { session_id: key, draft_files: names.map((name) => picture(name, { data_url: name })) } } });
+    const stopped = (signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve({ ok: false, data: { fetch_failed: true } })));
+    const seen = async ({ state, server, contents, done }) => {
+      const coming = contents.picturesAreComing();
+      await done;
+      return { coming, reads: server.reads, loaded: state.images.map((image) => image.data_url || ""), owed: contents.listIsOwed(), still: contents.picturesAreComing(), persisted: server.persisted, drawn: server.drawn > 0 };
+    };
+    let reads = 0;
+    const slow = open((signal) => ((reads += 1) < 3 ? stopped(signal) : Promise.resolve(whole(["a", "b"]))));
+    // A save with nothing owed does not wait for the pictures; one with a file change does.
+    let release;
+    const waiting = open(() => new Promise((resolve) => { release = () => resolve(whole(["a", "b"])); }));
+    let saved = false;
+    await waiting.contents.loadBeforeSave();
+    waiting.state.images.push(marked("c", { data_url: "c" }));
+    const owedSave = waiting.contents.loadBeforeSave().then(() => { saved = true; });
+    await Promise.resolve();
+    const waitsForOwed = !saved;
+    release();
+    await owedSave;
+    const results = { mayFollow, waitsForOwed,
+      read: await seen(open(async () => whole(["a", "b"]))),
+      slow: await seen(slow),
+      never: await seen(open(stopped)),
+      refused: await seen(open(async () => ({ ok: false, status: 503, data: {} }))),
+      elsewhere: await seen(open(async () => whole(["b"]))) };
+    clearInterval(awake);
+    return results;
+  },
+
   async stalledRead() {
     const file = (key, content = "") => ({ name: `${key}.png`, type: "image/png", session_file_key: key, data_url: content && `data:image/png;base64,${content}` });
     const id = "quote-synthetic-1";

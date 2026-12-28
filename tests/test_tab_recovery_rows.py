@@ -24,6 +24,22 @@ def run_case(test: unittest.TestCase, name: str, data=None):
     return json.loads(completed.stdout)
 
 
+class PicturesFollowTest(unittest.TestCase):
+    def test_a_quote_opens_before_its_pictures_only_when_nothing_waits_for_them(self):
+        result = run_case(self, "picturesFollow")
+        self.assertEqual([name for name, may in result["mayFollow"].items() if may], ["same", "sent whole", "no file list"])
+        self.assertTrue(result["waitsForOwed"])
+        here = {"coming": True, "loaded": ["a", "b"], "owed": False, "still": False, "persisted": 2, "drawn": True}
+        self.assertEqual(result["read"], {**here, "reads": 1})
+        # Each read stopped at its limit is followed by one with a longer limit, four in all.
+        self.assertEqual(result["slow"], {**here, "reads": 3})
+        lost = {"coming": True, "loaded": ["", ""], "owed": False, "still": False, "persisted": 0, "drawn": True}
+        self.assertEqual(result["never"], {**lost, "reads": 4})
+        self.assertEqual(result["refused"], {**lost, "reads": 1})
+        # A picture taken out elsewhere is not this page's change.
+        self.assertEqual(result["elsewhere"], {**lost, "reads": 1, "loaded": ["", "b"], "persisted": 1})
+
+
 VERSION = "a" * 64
 SECTIONS = [
     {"id": "synthetic-floors", "title": "Floors", "lines": [

@@ -2,7 +2,7 @@
 // back and their order read, never seconds. Each part is a run of its own on database storage, as live keeps quotes.
 // Synthetic data, mocked AI reply, loopback only, no paid AI.
 import { signIn } from "./internal-password-browser-test.mjs";
-import { FinishedQuoteChecks } from "./lib/finished-quote.mjs";
+import { DETAILS, DRAFT, FinishedQuoteChecks } from "./lib/finished-quote.mjs";
 import { LogoutPage } from "./lib/logout-page.mjs";
 
 const SESSION = "/api/session";
@@ -13,9 +13,9 @@ const WAIT = { timeout: 30000 };
 const ANOTHER_PERSON = ["alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password"];
 
 // The page's GET requests for these paths: which were asked, in order, and their answers held back until let go. unsent:
-// the paths whose question itself waits, so the server answers it as things are when it is let go.
+// the paths whose question itself waits, so the server answers it as things are when it is let go. only: which of them.
 class HeldAnswers {
-  constructor(page, paths, { unsent = [] } = {}) {
+  constructor(page, paths, { unsent = [], only = () => true } = {}) {
     this.page = page;
     this.asked = [];
     this.answered = [];
@@ -26,7 +26,7 @@ class HeldAnswers {
     }));
     this.route = async (route) => {
       const { pathname } = new URL(route.request().url());
-      if (route.request().method() !== "GET" || !this.waiting.has(pathname)) return route.fallback();
+      if (route.request().method() !== "GET" || !this.waiting.has(pathname) || !only(route.request())) return route.fallback();
       this.asked.push(pathname);
       if (unsent.includes(pathname)) await this.waiting.get(pathname).free;
       const response = await route.fetch().catch(() => null);
@@ -355,4 +355,159 @@ async function again(checks) {
     [33, "dashboard"], "a change that was not saved before the sign-in ended is lost");
 }
 
-await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made, kept, again });
+// The Upload step's files: name by name whether a picture is drawn, and whether any is called unavailable.
+const pictures = (page) => page.evaluate(() => ({
+  drawn: [...document.querySelectorAll("#fileList .file-item")].map((item) => Boolean(item.querySelector("img.file-thumb"))),
+  unavailable: elements.fileList.textContent.includes("unavailable"),
+}));
+const drawn = (page, count) => page.waitForFunction((count) => document.querySelectorAll("#fileList img.file-thumb").length === count, count, { timeout: 15000 }).catch(() => {});
+const unsaved = (page) => page.evaluate(() => [draftFileContents.listIsOwed(), quoteHasUnsentChange(), currentQuoteSessionIsRestoredFromDashboard() && restoredQuoteSessionHasChanged()]);
+const contents = (files) => files.map((file) => [file.session_file_key, file.data_url]);
+// A quote with four pictures and a logo, left for the Dashboard. The read of its pictures' contents is held on opening it.
+class PicturedQuote {
+  static async make(checks) {
+    const { page, flow, run } = checks;
+    const more = [];
+    for (const width of [320, 330, 340]) more.push({ name: `synthetic-side-${width}.png`, mimeType: "image/png", buffer: await run.png(page, width, 200) });
+    await checks.priced(DETAILS, more);
+    await flow.idle();
+    const quote = new PicturedQuote();
+    Object.assign(quote, { checks, id: await flow.quoteId() });
+    quote.files = (await checks.quote(quote.id)).draft_files;
+    await flow.toDashboard();
+    await opened(page);
+    return quote;
+  }
+
+  async open({ unsent = false } = {}) {
+    const { page, run } = this.checks;
+    const path = `${LIST}/${this.id}`;
+    this.held = await new HeldAnswers(page, [path], { unsent: unsent ? [path] : [], only: (request) => !request.headers()["x-sqag-pictures"] }).start();
+    const first = page.waitForResponse((response) => new URL(response.url()).pathname === path && response.request().headers()["x-sqag-pictures"] === "later", WAIT);
+    await run.openDashboardQuote(page, this.id);
+    return (await (await first).json()).quote_session;
+  }
+
+  // What this page sends from now on: every save and every job.
+  watch() {
+    const sent = [];
+    this.checks.page.on("request", (request) => {
+      if (request.method() === "POST" && /\/api\/(jobs|quote-sessions)$/.test(new URL(request.url()).pathname)) sent.push(request.postDataJSON());
+    });
+    return sent;
+  }
+}
+
+// A quote opens at once and its pictures follow. Meanwhile the Excel, a Re and an analysis go on without the contents,
+// nothing is called unavailable, and nothing counts as changed.
+async function pictured(checks) {
+  const { page, flow } = checks;
+  const quote = await PicturedQuote.make(checks);
+  const first = await quote.open();
+  checks.expect(first.draft_files.map((file) => [file.file_role, "data_url" in file]), [...Array(4).fill(["reference", false]), ["quote_company_logo", true]], "the first answer brings the pictures' contents");
+  checks.expect([await pictures(page), await unsaved(page)], [{ drawn: [false, false, false, false], unavailable: false }, [false, false, false]], "the quote while its pictures are on their way");
+  const sent = quote.watch();
+  const byName = (type) => sent.filter((body) => body.type === type).map((body) => body.payload.images.map((image) => [Boolean(image.session_file_key), image.data_url || ""]));
+  const named = [Array(4).fill([true, ""])];
+  await flow.excel();
+  checks.expect(byName("generate"), named, "the Excel while the pictures are on their way");
+  await flow.revise("vinyl", "Make it thicker", { text: "sqm synthetic vinyl floor finish, thicker", tag: null, quantity: 8, unit: "sqm" });
+  checks.expect(byName("basis_chat"), named, "a Re while the pictures are on their way");
+  await flow.analyseAgain(DRAFT);
+  checks.expect(byName("draft"), named, "an analysis while the pictures are on their way");
+  checks.expect(sent.filter((body) => "draft_files" in body).length, 0, "a save while the pictures are on their way sends a file list");
+  checks.expect((await pictures(page)).unavailable, false, "a picture on its way is called unavailable");
+  await quote.held.stop();
+  await drawn(page, 4);
+  await flow.idle();
+  checks.expect([await pictures(page), await unsaved(page)], [{ drawn: [true, true, true, true], unavailable: false }, [false, false, false]], "the quote once its pictures are here");
+  checks.expect(await page.evaluate(() => state.images.map((image) => [image.session_file_key, image.data_url])), contents(quote.files.slice(0, 4)), "the pictures on the page");
+  checks.expect(contents((await checks.quote(quote.id)).draft_files), contents(quote.files), "the server's files afterwards");
+}
+
+// What staff do while the pictures are on their way stays, and so do the pictures: a file added, one taken out, another
+// quote opened, a picture taken out on another computer, and a read that fails.
+async function changing(checks) {
+  const { page, flow, run } = checks;
+  await checks.priced({ customer: "Synthetic Other Pte Ltd", project: "Synthetic Hall", projectNumber: "SQ-OTHER" });
+  const other = await flow.quoteId();
+  await flow.toDashboard();
+  await opened(page);
+  const quote = await PicturedQuote.make(checks);
+  const saved = async () => (await checks.quote(quote.id)).draft_files;
+  const back = async () => { await flow.idle(); await flow.toDashboard(); await opened(page); };
+
+  await quote.open();
+  await run.openPanel(page, "images");
+  await page.locator("#imageInput").setInputFiles({ name: "synthetic-added.png", mimeType: "image/png", buffer: await run.png(page, 350, 200) });
+  await page.locator("#fileList .file-item").nth(4).waitFor({ state: "visible" });
+  checks.expect(await pictures(page), { drawn: [false, false, false, false, true], unavailable: false }, "a file added while the pictures are on their way");
+  await quote.held.stop();
+  await drawn(page, 5);
+  await back();
+  const five = await saved();
+  checks.expect([five.length, contents(five).filter(([key]) => quote.files.some((file) => file.session_file_key === key))], [6, contents(quote.files)], "the files saved with one more");
+
+  await quote.open();
+  await run.openPanel(page, "images");
+  await page.locator('#fileList [data-remove-image="1"]').click();
+  await quote.held.stop();
+  await drawn(page, 4);
+  await back();
+  checks.expect(contents(await saved()), contents(five.filter((file, index) => index !== 1)), "the files saved with one less");
+
+  // Another quote is opened while the first one's pictures are on their way.
+  await quote.open();
+  await flow.toDashboard();
+  await opened(page);
+  await run.openDashboardQuote(page, other);
+  await drawn(page, 1);
+  const shown = () => page.evaluate(() => [state.quoteSessionId, elements.clientName.value, state.images.map((image) => [image.name, image.data_url.length])]);
+  const before = await shown();
+  await quote.held.stop();
+  await page.waitForTimeout(1500);
+  checks.expect([await shown(), await unsaved(page)], [before, [false, false, false]], "late pictures changed another quote");
+  // And the first one again at once, before its earlier read ended.
+  await flow.toDashboard();
+  await opened(page);
+  await quote.open();
+  await flow.toDashboard();
+  await opened(page);
+  await run.openDashboardQuote(page, quote.id);
+  checks.expect((await pictures(page)).unavailable, false, "a quote opened twice calls its pictures unavailable");
+  await quote.held.stop();
+  await drawn(page, 4);
+  checks.expect((await pictures(page)).drawn, Array(4).fill(true), "the pictures of a quote opened twice");
+  await back();
+
+  // One taken out on another computer meanwhile is not this page's change.
+  await quote.open({ unsent: true });
+  const second = await flow.secondBrowser(quote.id);
+  await run.openPanel(second.page, "images");
+  await second.page.locator('#fileList [data-remove-image="0"]').click();
+  await second.idle();
+  await second.page.context().close();
+  const sent = quote.watch();
+  await quote.held.stop();
+  await drawn(page, 3);
+  await page.waitForTimeout(1500);
+  checks.expect([await pictures(page), await unsaved(page), sent.length], [{ drawn: [false, true, true, true], unavailable: true }, [false, false, false], 0], "a picture taken out on another computer");
+  await back();
+
+  // Contents that cannot be read: today's words, and nothing of the quote is lost.
+  const path = `**${LIST}/${quote.id}`;
+  const fail = (route) => (route.request().method() === "GET" && !route.request().headers()["x-sqag-pictures"]
+    ? route.fulfill({ status: 503, json: { status: "failed", errors: ["Synthetic"] } }) : route.fallback());
+  const three = contents(await saved());
+  await page.route(path, fail);
+  await run.openDashboardQuote(page, quote.id);
+  await page.waitForFunction(() => elements.fileList.textContent.includes("unavailable"), null, { timeout: 15000 }).catch(() => {});
+  checks.expect([await pictures(page), await unsaved(page)], [{ drawn: [false, false, false], unavailable: true }, [false, false, false]], "pictures that cannot be read");
+  await page.unroute(path, fail);
+  await checks.changeProjectNumber();
+  await flow.idle();
+  await drawn(page, 3);
+  checks.expect([(await pictures(page)).drawn, contents(await saved())], [[true, true, true], three], "the pictures after the next save");
+}
+
+await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made, kept, again, pictured, changing });
