@@ -117,12 +117,12 @@ const cases = {
     box = await openBox(page, "crew");
     // The page clears the message as soon as the browser has shown it.
     await box.evaluate((input) => input.addEventListener("invalid", () => { input.dataset.said = input.validationMessage; }));
-    for (const refused of ["3", "6x3", "6 1/2 sqm", "1 lot and 3 days"]) {
+    for (const refused of ["3", "6x3", "6 1/2 sqm", "1 lot and 3 days", "3 and a half days"]) {
       await box.fill(refused);
       await box.evaluate((input) => { delete input.dataset.said; });
       await box.press("Enter");
       same(await box.evaluate((input) => [input.isConnected, input.value, input.dataset.said]),
-        [true, refused, "Enter the quantity with its unit, for example 6 nos or 3 days."], "a number alone or two sizes were taken");
+        [true, refused, "Enter one number with its unit, for example 6.5 sqm or 3 days."], "a number alone or two sizes were taken");
     }
     await box.press("Escape");
 

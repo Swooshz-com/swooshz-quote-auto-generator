@@ -11,6 +11,7 @@ function page(names, stubs = {}, constants = []) {
   const context = vm.createContext({ console, ...stubs });
   const missing = names.filter((name) => !functions.has(name));
   assert.deepStrictEqual(missing, [], "app.js no longer defines them");
+  if (names.includes("askedUnitIsOneSize")) constants = [...constants, "ANSWER_NUMBER_WORDS"];
   const declared = constants.map((name) => source.match(new RegExp(`^const ${name} = [^]*?;$`, "m"))[0].replace("const ", "var "));
   vm.runInContext([...declared, ...names.map((name) => functions.get(name))].join("\n"), context);
   return context;
@@ -205,6 +206,8 @@ const cases = {
       ["2 m3", 2, "m3"], ["4 pcs", 4, "nos"], ["6 man-days", 6, "man-days"], ["5 \u5f20", 5, "\u5f20"], ["2 box(es)", 2, "box(es)"],
       ["3 A1 sheets", 3, "A1 sheets"], ["3 ft2", 3, "ft2"], ["3ft2", 3, "ft2"], ["3 20ft containers", 3, "20ft containers"], ["3 sets of 4", 3, "sets of 4"], ["3m2", 3, "sqm"], ["3 ft\u00b2", 3, "ft\u00b2"],
       ["2 2.4m panels", 2, "2.4m panels"], ["6 2x3m panels", 6, "2x3m panels"], ["3 boxes", 3, "boxes"], ["3 max loads", 3, "max loads"],
+      ["3 half-days", 3, "half-days"], ["2 dozen chairs", 2, "dozen chairs"], ["3 one-way trips", 3, "one-way trips"], ["2 table and chair sets", 2, "table and chair sets"],
+      ["1 lot supply and install", 1, "lot supply and install"], ["5 kg", 5, "kg"], ["5kg", 5, "kg"], ["2 tents", 2, "tents"], ["2 phone booths", 2, "phone booths"], ["2 grade-one panels", 2, "grade-one panels"],
       ["1,200 cartons", 1200, "cartons"], ["1,200,000.5 sqm", 1200000.5, "sqm"], ["3 4x4 trucks", 3, "4x4 trucks"], ["3 days - rush", 3, "days - rush"]]) {
       assert.deepStrictEqual(read(text), { quantity, unit }, text);
     }
@@ -215,8 +218,13 @@ const cases = {
       "3 nos + 2", "6,5 sqm", "3 / 2 nos", "10x", "2 x 3 nos", "6 x3", "6 x3 nos", "6x3 nos", "6mx3 nos", "6 mx3 nos", "6\u00d73", "6 \u00d73 nos", "6\u00bd sqm", "6 \u00bd sqm",
       "6 1\u20442 sqm", "6-7 nos", "6 - 7 nos", "6 to 7 nos", "6 nos (2 days)", "6m by 3m", "6 m2 x 3", "6m2 3 nos", "2 3days", "2 3x nos", "1e3 nos", "6 1e3 nos",
       "6 nos/2", "3 nos, 2 days", "1 lot + 3days", "2 box 20ft", "6 sets of 4 days", "6 sets of 4 of 2", "6 m length 3", "6 .5 sqm", "6. sqm", "6m-3", "\uff16 nos", "6 nos \uff13", "6 %",
-      "6 nos @ 5", "6 and 3", "6 + 3", "6 to 8 m", "6 or 8 nos", "6*3", "6 * 3 nos", "6 nos \u00d7 3", "1,5 sqm", "6,5", "\uff16x\uff13", "6 nos 3", "6 nos3", "6 sqm3", "1 lot & 3 days", "3 pcs @ day rate", "3 nos + spares", "6 m * wide", "50% nos"];
+      "6 nos @ 5", "6 and 3", "6 + 3", "6 to 8 m", "6 or 8 nos", "6*3", "6 * 3 nos", "6 nos \u00d7 3", "1,5 sqm", "6,5", "\uff16x\uff13", "6 nos 3", "6 nos3", "6 sqm3", "1 lot & 3 days", "3 pcs @ day rate", "3 nos + spares", "6 m * wide", "50% nos",
+      // The same with the fraction, the second size or the thousands in words.
+      "3 and a half days", "6 and a half sqm", "1 lot and three days", "6 by three m", "3 days and a half", "6 to eight nos", "1 lot or three days", "6 point five sqm",
+      "3 days and half", "2 and three quarter days", "2 crew for three days", "2 men three days", "5k flyers", "1.2k cartons", "1.5k sqm", "2 thousand nos"];
     assert.deepStrictEqual(wrong.filter((text) => read(text) !== null), []);
+    // A size in such words goes in where the line shows it.
+    assert.deepStrictEqual(plain(app.parseAskedQuantity("3 half days", { id: "line", quantity: "3", unit: "half days" })), { quantity: 3, unit: "half days" });
     // Nor by the finding: each size it names is one answer, both together are none, and the item's own words are no size.
     state.analysisFindings.push({ asked_line_id: "both", text: 'The AI gave more than one size for "Frame: 2x3 and 6x3 and glass": 1 lot and 3 days and 2 pack 6. Click its quantity and type the right one with its unit.' });
     assert.deepStrictEqual(["1 lot and 3 days", "3 days and 2 pack 6", "1 lot and 3 days and 2 pack 6", "2x3", "6x3"].filter((text) => read(text, "lot", "both") !== null), []);
@@ -263,7 +271,7 @@ const cases = {
     start(analysed);
     type(undefined, { report: false });
     assert.deepStrictEqual(size(), [1, "lot", true], "leaving the box says nothing");
-    for (const two of ["6 1/2 sqm", "6x3", "1 lot and 3 days"]) assert.match(type(two), /with its unit/, two);
+    for (const refused of ["3", "6 1/2 sqm", "6x3", "1 lot and 3 days", "3 and a half days"]) assert.strictEqual(type(refused), "Enter one number with its unit, for example 6.5 sqm or 3 days.", refused);
     assert.deepStrictEqual(size(), [1, "lot", true], "two sizes are no answer");
     type();
     assert.deepStrictEqual(size(), [1, "lot", false], "Enter on the size shown is the answer");
@@ -277,7 +285,7 @@ const cases = {
       assert.strictEqual(shownInBox(), `${quantity} ${unit}`, "the box opens with the answer and its unit");
       assert.deepStrictEqual(size(), [quantity, unit, false], text);
     }
-    for (const two of ["6m x 6m", "6x3", "1 lot and 3 days"]) assert.match(type(two), /with its unit/, two);
+    for (const two of ["6m x 6m", "6x3", "1 lot and 3 days"]) assert.match(type(two), /^Enter one number with its unit/, two);
     type();
     assert.deepStrictEqual(size(), [2, "crews", false], "Enter on it again changes nothing");
     // Any other line keeps the unit it came with, as before.
