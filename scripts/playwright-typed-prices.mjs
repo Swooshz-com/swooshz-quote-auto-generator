@@ -306,7 +306,7 @@ const parts = {
     same(await findings(page), [], "a finding names a typed price that the list price replaced");
     await confirmAgain(flow, listed, "after a list price was chosen and Reset Draft on Quote Basis");
 
-    // The same in the Output of before, in a quote opened again before the Confirm after its analysis.
+    // The same in the Output of before, in a quote opened again before the Confirm after its analysis, and in its copy.
     await run.moveTo(page, "203.0.113.16");
     await staff.typeInOutput(page, "vinyl", "unit_price_override", "11");
     await flow.analyseAgain(cannedDraft(LINES));
@@ -316,11 +316,12 @@ const parts = {
     await flow.decideLine("vinyl", "Include");
     await run.openPanel(page, "output");
     await chooseListPrice(page, "vinyl");
+    await run.openDashboardQuote(page, await staff.duplicate(page, id));
     await resetBasis(page);
-    await confirmAgain(flow, listed, "after a list price was chosen in the Output of before, and Reset Draft");
-    await checkServices("after Reset Draft");
+    await confirmAgain(flow, listed, "after a list price was chosen in the Output of before, a copy was made, and Reset Draft in it");
+    await checkServices("after Reset Draft in a copy");
     await checkExcel(flow, { amounts: { carpet: 144, vinyl: 104, door: 1000, chair: "Included", counter: LATER[1] }, totals: [2268, 204.12, 2472.12], currency: "SGD",
-      services: [[services[0][0], 900], [services[1][0], 120]] }, "after Reset Draft");
+      services: [[services[0][0], 900], [services[1][0], 120]] }, "after Reset Draft in a copy");
   },
 };
 

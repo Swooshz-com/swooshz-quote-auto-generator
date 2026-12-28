@@ -18929,15 +18929,19 @@ function typedPricesAfterAnalysisFindings(givenOf) {
 // The rows of the last analysis with a price staff gave, where staff have chosen the line's list price since (rowsNow: the
 // quote's rows): by line, with that list price. The later choice holds, also when Reset Draft goes back to the analysis
 // (#445). A price from the reference as it was before a change does not count on the row: the next Confirm asks for today's.
-function listPricesChosenSince(rows, rowsNow) {
+// So it does in a copy, whose rows hold no list price: its notes say which line held one (copiedCatalogueMatches).
+function listPricesChosenSince(rows, rowsNow, copiedMatches = []) {
   const nowOf = firstRowOfEachLine(rowsNow);
+  const heldInSource = new Set(copiedMatches.filter((note) => note.match).map((note) => note.source_basis_line_id));
   return new Map(rows.flatMap((row) => {
-    const chosen = staffPriceOf(row) && nowOf.get(HeldOutput.idOf(row));
-    if (chosen?.pricing_authority?.variant !== "catalog") return [];
+    const [id, chosen] = [HeldOutput.idOf(row), staffPriceOf(row) && nowOf.get(HeldOutput.idOf(row))];
+    if (!chosen) return [];
     const [now, own] = [chosen, row].map(pricingAuthorityContext);
-    if (now.pricing_keyword !== own.pricing_keyword || now.unit !== own.unit) return [];
-    return [[HeldOutput.idOf(row), normalizeLineItem({ ...row, price_mode: "Priced", display_price: "", unit_price_override: "", status: "",
-      pricing_authority: { ...chosen.pricing_authority, context: own } })]];
+    const atListPrice = (authority) => ({ ...row, price_mode: "Priced", display_price: "", unit_price_override: "", status: "", pricing_authority: authority });
+    if (now.unit !== own.unit) return [];
+    if (heldInSource.has(id) && !now.pricing_keyword && !staffPriceOf(chosen)) return [[id, copiedQuotePricingRow(atListPrice({ variant: "catalog" }))]];
+    return chosen.pricing_authority?.variant === "catalog" && now.pricing_keyword === own.pricing_keyword
+      ? [[id, normalizeLineItem(atListPrice({ ...chosen.pricing_authority, context: own }))]] : [];
   }));
 }
 
@@ -19584,7 +19588,7 @@ function resetQuoteBasisToOriginal() {
     ...state.quoteBasisSections.flatMap((section) => (section.lines || []).filter(lostPrice)
       .flatMap((line) => [line.id, line.source_line_item_id].filter(Boolean)))]);
   const analysed = Array.isArray(snapshot.line_items) ? snapshot.line_items.map(normalizeLineItem) : [];
-  const listPriceChosen = listPricesChosenSince(analysed, state.lineItems);
+  const listPriceChosen = listPricesChosenSince(analysed, state.lineItems, snapshot.copied_matches);
   state.lineItems = withoutEndedPrices(analysed.map((row) => listPriceChosen.get(HeldOutput.idOf(row)) || row), state.quoteBasisSections, ended);
   // Reset returns the standard rows to Confirm like every other line (owner, INT-SQAG-202611200003).
   applyStandardServiceRows(undecidedStandardServiceRows());
