@@ -16061,11 +16061,6 @@ function basisSizeWasAsked(line = {}) {
   return basisQuantityIsAsked(line) || analysedBasisLines(state.originalAnalysisSnapshot).get(line.id)?.quantity_estimate?.asked === true;
 }
 
-// The words that are numbers in an answer: those Re reads (REVISE_NUMBER_WORDS in webapp/server.py; tests/test_quote_truth.py
-// holds the two lists together), the fractions and the "k" of "5k".
-const ANSWER_NUMBER_WORDS = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
-  + "eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand half quarter k").split(" ");
-
 // An answer holds one number, in digits, at its front: no other number in digits or words, and no fraction in words, unless it
 // is part of the unit, since the quote prints the whole answer and charges its first number.
 // Part of the unit is a square or cubic length ("ft2"), a first word that is a code or the size of what the next words count
@@ -16073,7 +16068,10 @@ const ANSWER_NUMBER_WORDS = ("zero one two three four five six seven eight nine 
 // word ("half-days"). A sign to reckon with and an x of its own stand between two numbers.
 function askedUnitIsOneSize(unit, apart) {
   const words = unit.replace(/(?<=\S)\s+of\s+\d+$/i, "").split(/\s+/);
-  const inWords = ANSWER_NUMBER_WORDS.join("|");
+  // The words that are numbers here: those Re reads (REVISE_NUMBER_WORDS in webapp/server.py; tests/test_quote_truth.py holds
+  // the two lists together), the fractions and the "k" of "5k".
+  const inWords = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    + "eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand half quarter k").replaceAll(" ", "|");
   const number = new RegExp(`\\p{N}|(?<![\\p{L}-])(?:${inWords})(?:-(?:${inWords}))*(?![\\p{L}-])`, "iu");
   const between = /[+*\u00d7=@%]|^x$/i;
   const area = /^(?:[cdkm]?m|ft)[23\u00b2\u00b3]$/i;

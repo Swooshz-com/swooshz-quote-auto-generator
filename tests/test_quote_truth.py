@@ -47,7 +47,7 @@ class PageSaysWhatHoldsTest(unittest.TestCase):
     def test_the_box_knows_the_number_words_that_re_knows(self):
         # app.js and webapp/server.py each hold their list: a word added to one is missing in the other until this passes again.
         source = (ROOT / "webapp/static/app.js").read_text(encoding="utf-8")
-        [words] = re.findall(r'^const ANSWER_NUMBER_WORDS = \("([^;]*)"\)\.split\(" "\);$', source, re.M)
+        [words] = re.findall(r'^  const inWords = \("([^;]*)"\)\.replaceAll\(" ", "\|"\);$', source, re.M)
         self.assertEqual(set(re.sub(r'"\s*\+\s*"', "", words).split()), {*webapp.REVISE_NUMBER_WORDS, "half", "quarter", "k"})
 
     def test_the_quantity_box_takes_enter_on_the_size_shown_and_a_corrected_unit(self):

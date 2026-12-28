@@ -11,7 +11,6 @@ function page(names, stubs = {}, constants = []) {
   const context = vm.createContext({ console, ...stubs });
   const missing = names.filter((name) => !functions.has(name));
   assert.deepStrictEqual(missing, [], "app.js no longer defines them");
-  if (names.includes("askedUnitIsOneSize")) constants = [...constants, "ANSWER_NUMBER_WORDS"];
   const declared = constants.map((name) => source.match(new RegExp(`^const ${name} = [^]*?;$`, "m"))[0].replace("const ", "var "));
   vm.runInContext([...declared, ...names.map((name) => functions.get(name))].join("\n"), context);
   return context;
