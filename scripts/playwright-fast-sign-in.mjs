@@ -199,6 +199,26 @@ async function another(checks) {
   await signIn(page, run.server.baseUrl, ...ANOTHER_PERSON);
   await opened(page);
   checks.expect([(await dashboard(page)).quotes, (await seen()).words], [0, false], "the next person at this computer sees the first one's quotes");
+
+  // The first person's sign-in ran out with a quote open, so no sign-out cleared this browser. What they left is gone before
+  // the page has the next person's profiles or list to show.
+  await signOut(page);
+  await signIn(page, run.server.baseUrl);
+  await opened(page);
+  await run.openDashboardQuote(page, id);
+  await flow.idle();
+  const left = () => page.evaluate((id) => Object.keys(localStorage).filter((key) => localStorage.getItem(key).includes(id)).length, id);
+  checks.expect(await left() > 0, true, "the first person's open quote is not kept in this browser"); // so there is something to clear
+  await page.context().clearCookies();
+  const next = await new HeldAnswers(page, [PROFILES, LIST]).start();
+  await signIn(page, run.server.baseUrl, ...ANOTHER_PERSON);
+  await page.waitForFunction(() => typeof state !== "undefined" && state.staffEmail, null, WAIT);
+  await page.waitForTimeout(500);
+  checks.expect([await left(), next.answered], [0, []], "the first person's work is still here once the next one is known");
+  await next.stop();
+  await opened(page);
+  checks.expect([await dashboard(page).then(({ quotes }) => quotes), await page.evaluate(() => state.quoteSessionId || ""), (await seen()).words], [0, "", false],
+    "the next person sees what the first one left open");
 }
 
 // The session has ended: the page moves to the sign-in once, on the session's answer alone, with no message over it.
