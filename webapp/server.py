@@ -34462,10 +34462,17 @@ def saved_rich_text(value: str) -> str:
 
 
 def draft_rich_text(draft: Any) -> dict[str, Any]:
-    """The formatted texts of a saved draft; changing what this returns changes the draft."""
+    """The formatted texts of a saved draft."""
     details = draft.get("quoteDetails") if isinstance(draft, dict) else None
     texts = details.get("rich_text") if isinstance(details, dict) else None
     return texts if isinstance(texts, dict) else {}
+
+
+def draft_with_rich_text(draft: Any, changed: dict[str, str]) -> Any:
+    """This draft with these formatted texts in place of its own; the draft itself stays as it is."""
+    if not changed:
+        return draft
+    return {**draft, "quoteDetails": {**draft["quoteDetails"], "rich_text": {**draft_rich_text(draft), **changed}}}
 
 
 # The formatted texts whose lines a draft also keeps as a list, by its name in quote_text.
@@ -34508,18 +34515,15 @@ def draft_with_listed_lines(draft: Any) -> Any:
     lists = draft["quoteDetails"].get("quote_text") if texts else None
     if not isinstance(lists, dict):
         return draft
-    draft = copy.deepcopy(draft)
-    draft_rich_text(draft).update({key: rich_text_parted_as_listed(texts[key], lists.get(name))
-                                   for key, name in RICH_TEXT_LISTS.items() if isinstance(texts.get(key), str)})
-    return draft
+    return draft_with_rich_text(draft, {key: rich_text_parted_as_listed(texts[key], lists.get(name))
+                                        for key, name in RICH_TEXT_LISTS.items() if isinstance(texts.get(key), str)})
 
 
 def draft_with_lines_of(page: Any, draft: Any) -> Any:
     """A saved draft with the page's own line breaks in each formatted text that differs in nothing else."""
-    held, draft = draft_rich_text(page), copy.deepcopy(draft)
-    texts = draft_rich_text(draft)
-    texts.update({key: held[key] for key, text in one_line_texts(texts).items() if key in held and one_line_texts(held)[key] == text})
-    return draft
+    held = draft_rich_text(page)
+    held_words, words = one_line_texts(held), one_line_texts(draft_rich_text(draft))
+    return draft_with_rich_text(draft, {key: held[key] for key in held.keys() & words.keys() if held_words[key] == words[key]})
 
 
 def one_line_texts(texts: dict[str, Any]) -> dict[str, Any]:
@@ -36686,7 +36690,7 @@ class QuotePublicationReadView:
         if include_draft_state or include_draft_version:
             public["draft_version"] = quote_session_draft_version(normalized, pricing_ledger_scope_for_storage(self.storage))
         if include_draft_state:
-            public["draft_state"] = draft_with_listed_lines(copy.deepcopy(normalized["draft_state"]))
+            public["draft_state"] = copy.deepcopy(draft_with_listed_lines(normalized["draft_state"]))
             public["draft_files"] = copy.deepcopy(draft_files or []) if isinstance(self.storage, DatabaseSqagStorage) else read_quote_session_draft_files(normalized["session_id"], normalized)
         has_stale = False
         has_available = False

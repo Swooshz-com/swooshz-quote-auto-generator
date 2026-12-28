@@ -110,10 +110,14 @@ class QuoteFlow:
         return draft
 
     def save(self, flow, draft, *, page="cd" * 16, **patch):
+        saved = flow.metadata()
         session = {"session_id": flow.session_id, "commercials": dict(kept.TOTALS), "status": {"quote_generated": True},
+                   "quote_company_profile": saved["quote_company_profile"], "pricing_reference": saved["pricing_reference"],
                    "draft_state": copy.deepcopy(draft), **patch}
-        return s.save_quote_session_from_browser(
-            {"quote_session": session, "expected_draft_version": flow.draft_version(), "_page_saves": f"{page}:3-3"}, flow.storage)
+        # With the profile and pricing reference the page has: without them no Excel counts as current, whatever else is saved.
+        return s.save_quote_session_from_browser({
+            **s.quote_session_authority_payload(saved), "quote_session": session, "expected_draft_version": flow.draft_version(),
+            "_page_saves": f"{page}:3-3"}, flow.storage)
 
     def stands(self, flow):
         """Whether the quote still has its total and its Excel, as the page is told and as the link gives it."""
@@ -152,6 +156,17 @@ class EarlierQuoteTest(QuoteFlow, unittest.TestCase):
                         self.assertEqual(self.stands(flow), KEPT)
                         self.assertEqual(flow.metadata(), before)
 
+    def test_a_change_beside_the_quote_leaves_its_excel(self):
+        """What staff type for the AI is saved, and the lines that come back or that an open page still holds with it."""
+        for opened in ("after the update", "before the update"):
+            with self.subTest(opened), self.earlier_quote() as flow:
+                late = opened == "before the update"
+                draft = copy.deepcopy(EARLIER["draft"]) if late else self.opened_page(flow, EARLIER["draft"]["quoteDetails"]["company"]["logo_data_url"])
+                draft["knownDetails"] = "The stand is on a corner."
+                self.save(flow, draft, page=EARLIER["page"] if late else "cd" * 16)
+                self.assertEqual(flow.metadata()["draft_state"]["knownDetails"], "The stand is on a corner.")
+                self.assertEqual(self.stands(flow), KEPT)
+
     def test_what_staff_change_is_saved(self):
         def lines_put_back(details):
             details["rich_text"]["clientAddress"] = "10 Synthetic Street\nUnit 02-03\nSingapore 000010"
@@ -176,16 +191,8 @@ class EarlierQuoteTest(QuoteFlow, unittest.TestCase):
             self.assertEqual({**opened, "paymentTerms": "", "standardNotes": ""}, {**stored, "paymentTerms": "", "standardNotes": ""})
             self.assertEqual(flow.metadata()["draft_state"]["quoteDetails"]["rich_text"], stored, "opening it wrote to it")
 
-    def opened(self, text, terms):
-        with self.quote() as flow:
-            draft = flow.payload["quote_session"]["draft_state"]
-            draft["quoteDetails"].update(rich_text={"paymentTerms": text}, quote_text={"payment_terms": terms})
-            metadata = {**flow.metadata(), "draft_state": s.quote_session_draft_state({"draft_state": draft})}
-            details = s.saved_quote_answer(metadata, flow.storage), s.QuotePublicationReadView(flow.storage, metadata=metadata).project_saved(include_draft_state=True)
-            return details[1]["draft_state"]["quoteDetails"]["rich_text"]["paymentTerms"]
-
     def test_only_a_text_that_is_the_listed_terms_put_together_is_parted(self):
-        for name, text, terms, opened in (
+        cases = (
             ("plain", "First term Second term", ["First term", "Second term"], "First term\nSecond term"),
             ("in one block", "<div>First term Second &amp; last</div>", ["First term", "Second & last"], "<div>First term\nSecond &amp; last</div>"),
             ("across bold", "First <b>term Second</b> term", ["First term", "Second term"], "First <b>term\nSecond</b> term"),
@@ -200,9 +207,15 @@ class EarlierQuoteTest(QuoteFlow, unittest.TestCase):
             ("a list of something else", "First term Second term", ["First term", 2], None),
             ("a text for a list", "First term Second term", "First term Second term", None),
             ("lines of its own already", "<div>First term</div><div>Second term</div>", ["First term", "Second term"], None),
-        ):
-            with self.subTest(name):
-                self.assertEqual(self.opened(text, terms), text if opened is None else opened)
+        )
+        with self.quote() as flow:
+            draft = flow.payload["quote_session"]["draft_state"]
+            for name, text, terms, opened in cases:
+                with self.subTest(name):
+                    draft["quoteDetails"].update(rich_text={"paymentTerms": text}, quote_text={"payment_terms": terms})
+                    stored = {**flow.metadata(), "draft_state": s.quote_session_draft_state({"draft_state": draft})}
+                    shown = s.QuotePublicationReadView(flow.storage, metadata=stored).project_saved(include_draft_state=True)
+                    self.assertEqual(shown["draft_state"]["quoteDetails"]["rich_text"]["paymentTerms"], text if opened is None else opened)
 
 
 class ExcelTest(QuoteFlow, unittest.TestCase):
