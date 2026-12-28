@@ -14752,6 +14752,11 @@ function pricingSelectionReviewMessage(row, rows) {
   return Object.prototype.hasOwnProperty.call(messages, issues[0].reason) ? messages[issues[0].reason] : "";
 }
 
+// The row left to price later at the size it has now. The server proves it from the quote's analysis, whatever the receipt.
+function rowPricedLater(row, receipt) {
+  return { ...row, pricing_authority: buildPricingAuthority("none", row), deferred_pricing: receipt };
+}
+
 function outputPricingIsDeferred(row) {
   return row?.pricing_authority?.variant === "none"
     && /^[0-9a-f]{64}$/.test(row.deferred_pricing || "")
@@ -15154,6 +15159,8 @@ function commitOutputEditor(editor, { commit = true } = {}) {
   }
   // Consume before rerender, so synchronous focusout/change cannot replay.
   delete nextRow.deferred_pricing;
+  // A row left to price later stays so at another size (#209); other words ask for a price.
+  if (["quantity", "unit"].includes(field) && outputPricingIsDeferred(currentRow)) nextRow = rowPricedLater(nextRow, currentRow.deferred_pricing);
   revokeOutputEditor();
   changeOutputRow(index, preserveOutputRowIdentity(currentRow, recalculateOutputRow(nextRow)));
   markOutputRowsDirty();
@@ -15792,19 +15799,30 @@ function basisUnmatchedOffer(line, row, section) {
   const unit = normalizeUnit(line.unit);
   if (!(quantity > 0) || !unit) return "";
   if (canonicalPricingAuthorityText(row.section) !== canonicalPricingAuthorityText(section.title)
-    || cleanCustomerQuoteLineText(line.text) !== row.description
+    || !sameWordsButTheirSize(line.text, row.description, unit)
     || quantity !== numberOrNull(row.quantity) || unit !== normalizeUnit(row.unit)) return "";
   // The receipt is for the pricing reference the quote was analysed with, also after an admin changed it: at Confirm the
   // server checks the line against it as it is then (#209). Another reference takes none.
   const analysed = analysisPricingReference(state.originalAnalysisSnapshot);
   const now = pricingReferenceAuthorityBasis(currentPricingReference());
   if (!analysed || !now || analysed.source !== now.source || analysed.id !== now.id) return "";
-  const receipt = row.unmatched_pricing_offer || row.deferred_pricing || "";
-  if (!/^[0-9a-f]{64}$/.test(receipt)) return "";
+  // A row that lost its receipt when staff typed another size, as in an earlier release, has the analysis' one again.
   const ids = new Set([line.id, line.source_line_item_id].filter(Boolean));
+  const [analysisRow] = basisPricingIndex ? indexedBasisEntries(basisPricingIndex.snapshotRows, ids)
+    : (state.originalAnalysisSnapshot?.line_items || []).filter((item) => ids.has(item?.source_basis_line_id));
+  const receipt = row.unmatched_pricing_offer || row.deferred_pricing || analysisRow?.unmatched_pricing_offer || analysisRow?.deferred_pricing || "";
+  if (!/^[0-9a-f]{64}$/.test(receipt)) return "";
+  // At any size staff typed since: the server checks the line at the size it has now (`project_deferred_pricing`).
   const original = originalBasisLineForPricing(line, section, ids);
-  return original && original.text === line.text && numberOrNull(original.quantity) === quantity
-    && normalizeUnit(original.unit) === unit ? receipt : "";
+  return original && sameWordsButTheirSize(original.text, line.text, unit) ? receipt : "";
+}
+
+// Whether two texts are one line's words: the same, or one is the other without the size it begins with, which goes out
+// once staff type it, in a row before or after its line ("6 nos bar stool" at 6 nos; server.py `same_words_but_their_size`).
+function sameWordsButTheirSize(first, second, unit) {
+  const forms = (text) => [text, normalizedLineTextQuantityParts(text).text, normalizedLineTextQuantityParts(text, leadingNumber(text), unit).text].map(cleanCustomerQuoteLineText);
+  const [firstForms, secondForms] = [first, second].map(forms);
+  return secondForms.includes(firstForms[0]) || firstForms.includes(secondForms[0]);
 }
 
 // The lines of a quote that hold their catalogue price, noted for its copy (which has no price until its own Confirm)
@@ -16245,6 +16263,8 @@ function applyBasisFreeQuantity(sectionId, lineIndex, value) {
       ...normalizeLineItem({ ...(unitChanged ? rest : previous), quantity: parsed.quantity, unit: parsed.unit }),
       ...(!unitChanged && previous.reincluded_catalog_selection ? { reincluded_catalog_selection: previous.reincluded_catalog_selection } : {}),
     };
+    // A row without a price has none in the new unit either, and can still be priced later.
+    if (unitChanged && pricing_authority?.variant === "none") nextRow.pricing_authority = buildPricingAuthority("none", nextRow);
     state.lineItems = state.lineItems.map((row) => (row === previous ? nextRow : row));
   }
   const outputsCleared = HeldOutput.clearForBasisChange();
@@ -24427,6 +24447,13 @@ class HeldOutput {
     return changed;
   }
 
+  // Whether a new analysis gave the line's row other words since the last Confirm, not only another size of them. A receipt
+  // to price it later is for its words as they are now, so staff ticked it anew: the older row's question is not about it.
+  static isAnotherItem(built, confirmed) {
+    const [now, before] = [built, confirmed].map((row) => HeldOutput.fields(row).description);
+    return !sameWordsButTheirSize(before, now, built.unit);
+  }
+
   // What staff typed in this row and what its line changed since; null for a row that is not one staff could have typed in.
   typedIn(row) {
     const own = this.ownOf(row);
@@ -24556,6 +24583,7 @@ class HeldOutput {
     // For another item, the change in Quote Basis has already settled which price its row keeps.
     const source = changed.has("pricing_keyword") ? built : own;
     const next = { ...source, ...kept, ...order };
+    const words = (entry) => JSON.stringify({ ...pricingAuthorityContext(entry), unit: "" });
     const authority = typedPriceAuthority(heldPriceAuthority(source), next, { unitChanged: source === own && unitChanged });
     const asBuilt = JSON.stringify(pricingAuthorityContext(built)) === JSON.stringify(pricingAuthorityContext({ ...built, ...kept }));
     let row;
@@ -24568,10 +24596,16 @@ class HeldOutput {
       row = copiedOutputRow({ ...built, ...kept }, { price_mode: "Included", pricing_authority: { variant: "historical" } });
     } else if (asBuilt) {
       row = copiedOutputRow({ ...built, ...kept }, built);
-      if (built.deferred_pricing && numberOrNull(row.quantity) === numberOrNull(built.quantity)) row = normalizeOutputRow({ ...row, deferred_pricing: built.deferred_pricing });
     } else {
       row = copiedOutputRow(priceTyped ? { ...built, ...kept } : next,
         { price_mode: "Priced", pricing_authority: { variant: own.pricing_authority?.variant === "none" ? "none" : "historical" } });
+    }
+    // Left to price later, and only its size is typed: it stays so (#209). A row that asks for a price goes on asking while
+    // it is for the same item: nothing saved tells one that an earlier release made ask from one whose typed price ended
+    // with its unit.
+    const leftForLater = outputPricingIsDeferred(own) || (!authority && row.price_mode !== "Included" && HeldOutput.isAnotherItem(built, confirmed));
+    if (outputPricingIsDeferred(built) && leftForLater && words(row) === words(built)) {
+      row = normalizeOutputRow(rowPricedLater(row, built.deferred_pricing));
     }
     const [mine, now] = [own, row].map(HeldOutput.fields);
     return {
@@ -24582,9 +24616,10 @@ class HeldOutput {
     };
   }
 
-  // The row as this Confirm gives it, for Reset Draft on Output: a price staff typed is not the basis' own.
+  // The row as this Confirm gives it, for Reset Draft on Output: a price staff typed is not the basis' own. A row left to
+  // price later is taken with its own receipt, which the next Confirm goes by.
   confirmedRow(built, confirmed, { changed, priceTyped, unitChanged }) {
-    if (!changed.size) return built.pricing_authority?.variant === "catalog" ? built : confirmed;
+    if (!changed.size) return built.pricing_authority?.variant === "catalog" || outputPricingIsDeferred(built) ? built : confirmed;
     return priceTyped && !unitChanged && !changed.has("pricing_keyword") ? copiedOutputRow(built, confirmed) : built;
   }
 }

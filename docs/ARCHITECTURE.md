@@ -210,6 +210,36 @@ brief and produces the XLSX with the quote template the server picked from its p
 The server starts it through `scripts/start_generate_quote.py`, which lets Python keep the
 compiled builder between runs.
 
+### A line left to price later at a typed size
+
+A line the analysis found no item for can be "Price to be discussed". Staff may type another size for it, on
+Quote Basis or in Output, and it stays so. Only the server grants that (`project_deferred_pricing`): it signs a
+receipt for one user, quote, pricing reference and list, line, section, words and size, and everything else in a
+request is only what the page says. The page decides no more than whether to ask.
+
+| State of the row | Who may keep it "Price to be discussed" | What proves it | Checked at the row's size now | Otherwise |
+| --- | --- | --- | --- | --- |
+| At the size of its receipt | Staff, by the tick that took the offer | That receipt | All below | "Unit price is required" |
+| At another size typed on Quote Basis | The same tick, or a new one | The analysis' own receipt, for the size and words the quote's kept analysis has | All below | The same |
+| At another size typed in Output | The same tick | The receipt for its line's size, or the analysis' own | All below | The same |
+| Its receipt lost at such a size in an earlier release | Staff: one tick if the size was typed on Quote Basis, Reset Draft on Output if there | The analysis' own receipt | All below | The same, also after Confirm |
+| Other words or another section, never offered, or a receipt that is forged, of another quote, line, user or reference | Nobody | Nothing does | | The same |
+| Another item under the same line id, from a new analysis | Staff, by a tick of the new line; what was typed in the older Output is not about it | The new analysis' receipt | All below | The same |
+| A typed price that ended with its unit | Nobody until staff type a price or press Reset Draft on Output | The page does not ask | | The same, also after Confirm, a sort, a refresh, in a second window and in a copy |
+
+- **All below:** the pricing reference as it is now does not list the item, also in the unit just typed; the line is
+  ticked, has no question open about its size and no item chosen; the row has a size and no price; line and row have the
+  same section and words. The new receipt is for the size the row has now and proves no other.
+- **Words:** a size the words begin with leaves them once staff type it ("6 nos bar stool" at 6 nos), so the words of the
+  row, its line and the analysis are the same, whole or without that size (`same_words_but_their_size`).
+- **Not widened:** an offer, a copy's offer and a quote without staff (the quote service) need the row at the line's own
+  size.
+- **No row stops asking by itself:** a row in Output that asks for a price is never put back to "Price to be discussed" by
+  a Confirm. After a refresh nothing saved tells one that an earlier release made ask from one whose typed price ended with
+  its unit, so both go on asking. Only a new analysis that gives the line other words ends the question,
+  as staff then tick the new item.
+- A saved quote is not rewritten: it changes when staff next confirm it.
+
 The external quotation API remains disabled. Staff access and persisted quote
 data are governed by the existing server and storage boundaries.
 

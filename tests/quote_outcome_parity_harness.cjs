@@ -14,6 +14,7 @@ const needed = [
   "numberOrNull", "normalizeUnit", "cleanCustomerQuoteLineText", "canonicalPricingAuthorityText",
   "bracketedCatalogReferenceParts", "isInformationalDimensionText", "basisLineIsInformationalDimension",
   "indexedBasisEntries", "originalBasisLineForPricing", "outputIsOlder", "basisPricingRow", "basisAnalysisReferenceIsCurrentForPass",
+  "formatQuantityNumber", "leadingNumber", "leadingQuantityPrefix", "normalizeQuantityPrefixUnit", "normalizedLineTextQuantityParts", "quantityUnitAliases", "sameWordsButTheirSize", "startsWithQuantityUnit", "stripLeadingQuantityCountFromLineText",
   "basisUnmatchedOffer", "copiedCatalogueMatchHolds", "basisPricingGroup", "pricingReferenceLineText", "outputCatalogDescription",
 ];
 const missing = needed.filter((name) => !functions.has(name));

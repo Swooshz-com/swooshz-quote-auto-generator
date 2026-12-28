@@ -1,4 +1,5 @@
-"""A size the AI left open, an emptied Output and an admin's copy, in the real page through to the Excel (#445, #446)."""
+"""A size the AI left open, an emptied Output, an admin's copy and sizes typed on lines left to price later, in the real
+page through to the Excel (#445, #446, #209)."""
 import json
 import os
 import subprocess
@@ -26,6 +27,7 @@ class QuoteTruthBrowserTest(unittest.TestCase):
         self.assertEqual(evidence['earlierPage'], {'refused': 'quote_draft_stale'})
         self.assertIn('choose one on the Quote Company step', evidence['copyNotice'])
         self.assertEqual(len(evidence['emptied']), 3)
+        self.assertEqual(evidence['later'], {'crew': ['4 days', 'Price to be discussed'], 'posts': ['1300 sets', 'Price to be discussed']})
 
 
 if __name__ == '__main__':

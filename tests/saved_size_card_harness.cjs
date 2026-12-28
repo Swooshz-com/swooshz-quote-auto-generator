@@ -51,7 +51,7 @@ hydrateProfileLogoFingerprints = async ({ profiles, companyProfiles }) => ({ pro
  "clearAiFailureBanner", "renderQuoteDashboard", "scrollDashboardSessionIntoView", "renderMessages", "setDashboardLoadingState", "renderFiles", "renderProfileOptions", "renderPresetOptions",
  "showQuoteFlow", "setSidePanel", "renderQuoteCommercialReviewState", "logClientEvent", "clearPricingReviewMessages", "forgetQuoteErrors", "saveWorkspaceViewState", "saySavedQuoteDiffers",
  "waitForUiPaint", "showQuoteNotSavedModal"].forEach((name) => { globalThis[name] = () => {}; });
-let basisHtml = "";
+let basisHtml = "", olderRows = [];
 updateQuoteBasisCard = () => { basisHtml = renderQuoteBasisMessage(state.quoteBasis, state.draftSource || "restored"); };
 postJson = async (url, body) => JSON.parse(await http("POST", url, body));
 getJson = async (url) => JSON.parse(await http("GET", url));
@@ -74,6 +74,10 @@ const steps = {
     setWorkflowStage("basis_review");
     return look();
   },
+  // Staff press Re-Analyse, and this is its answer. Until the next Confirm the quote opened again shows the rows of before
+  // it: renderPricingMatches, left out here, puts them back from the last ones it drew (olderOutput).
+  async reanalysed(draft) { olderRows = JSON.parse(JSON.stringify(state.outputRows)); applyAnalysedDraft(draft); captureOriginalAnalysisSnapshot(draft); setWorkflowStage("basis_review"); return look(); },
+  async olderOutput() { state.outputRows = olderRows.map((row) => normalizeRestoredPricingRow(row, normalizeOutputRow)); return { older: outputIsOlder() }; },
   async save() { const failure = {}; const saved = await saveCurrentQuoteSession({ includeDraftState: true, saveFailure: failure }); return { saved: Boolean(saved), status: failure.failure?.status || 200 }; },
   // Another browser: nothing of this page is left, only the saved quote.
   async open(id) {
@@ -119,6 +123,33 @@ const steps = {
     state.lineItems = state.lineItems.map((row) => (row.source_basis_line_id !== id ? row
       : normalizeLineItem({ ...row, unit_price_override: price, pricing_authority: buildPricingAuthority("manual", row, { reference, price }) })));
     return state.lineItems.find((row) => row.source_basis_line_id === id).pricing_authority;
+  },
+  // Staff type in a cell of Output: what the row then holds, and what Output still asks for.
+  async output([id, field, value]) {
+    const row = state.outputRows.find((entry) => entry.source_basis_line_id === id);
+    const editor = { dataset: { outputEditorField: field }, value, isConnected: true, setAttribute() {}, setCustomValidity() {}, closest: () => null };
+    activeOutputEditor = { editor, row, revision: state.outputRevision, denomination: outputPriceDenomination(row), staged: false };
+    const done = commitOutputEditor(editor), now = state.outputRows.find((entry) => entry.source_basis_line_id === id);
+    return { done, size: [Number(now.quantity), now.unit], later: outputPricingIsDeferred(now), errors: outputRowsValid().errors };
+  },
+  // Staff choose another order for Output's rows.
+  async sort(mode) { state.outputSortMode = mode; state.outputRows = sortOutputRows(state.outputRows); return { errors: outputRowsValid().errors }; },
+  // Staff press Reset Draft on Output.
+  async reset() { await resetOutputDraft(); return { later: Object.fromEntries(state.outputRows.map((row) => [row.source_basis_line_id, [Number(row.quantity), outputPricingIsDeferred(row)]])), errors: outputRowsValid().errors }; },
+  // The quote as an earlier release left it at "???": the row lost its price-later receipts (where: "output", "unit" if its
+  // unit was typed there, or "basis").
+  async lost([id, where]) {
+    const without = (rows) => rows.map((row) => { if (row.source_basis_line_id !== id) return row; const { deferred_pricing, unmatched_pricing_offer, ...rest } = row; return rest; });
+    state.lineItems = without(state.lineItems);
+    state.outputRows = without(state.outputRows);
+    if (where === "unit") state.outputRows = state.outputRows.map((row) => (row.source_basis_line_id === id ? { ...row, pricing_authority: buildPricingAuthority("historical", row) } : row));
+    if (where === "basis") state.originalOutputRows = without(state.originalOutputRows);
+    return { later: state.outputRows.filter((row) => row.source_basis_line_id === id).map(outputPricingIsDeferred), errors: outputRowsValid().errors };
+  },
+  // The answer Download Excel got: what Output asks for then.
+  async answered(result) {
+    state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+    return { status: adoptGenerationOutputRows(result).status, errors: outputRowsValid().errors };
   },
   // What Download Excel sends.
   async request() { return buildPayload(); },
