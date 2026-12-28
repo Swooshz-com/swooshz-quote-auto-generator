@@ -27194,6 +27194,9 @@ class PageSaves:
     # In the saved quote: {"at": the updated_at of the last page save, "pages": [[page, number], ...], the last one last}.
     # Left out of the draft version and of every answer.
     FIELD = "page_saves"
+    # In that record too, once a release that keeps the line breaks of formatted texts wrote it. An earlier release writes
+    # the record without it, so it says of the last save whether its line breaks are in the quote. Goes with joined_its_lines.
+    LINES_KEPT = "lines_kept"
     MAX_NAMED = 50
     MAX_KEPT = 50
 
@@ -27214,7 +27217,8 @@ class PageSaves:
             and type(item[1]) is int and item[1] > 0 for item in pages
         ):
             return {}
-        return {"at": value["at"] if isinstance(value.get("at"), str) else "", "pages": [list(item) for item in pages[-self.MAX_KEPT:]]}
+        kept = {"at": value["at"] if isinstance(value.get("at"), str) else "", "pages": [list(item) for item in pages[-self.MAX_KEPT:]]}
+        return {**kept, self.LINES_KEPT: True} if value.get(self.LINES_KEPT) is True else kept
 
     def stamp(self, metadata: dict[str, Any], now: str, payload: dict[str, Any]) -> None:
         """Every write of a quote's draft: its time, and which page's save it is, if one."""
@@ -27225,7 +27229,7 @@ class PageSaves:
             page, _first, number = named[-1]
             pages = [item for item in pages if item[0] != page] + [[page, number]]
         if pages:
-            metadata[self.FIELD] = {"at": now if named else "", "pages": pages[-self.MAX_KEPT:]}
+            metadata[self.FIELD] = {"at": now if named else "", "pages": pages[-self.MAX_KEPT:], self.LINES_KEPT: True}
         else:
             metadata.pop(self.FIELD, None)
 
@@ -27244,10 +27248,11 @@ class PageSaves:
         page, number = self.last_save(metadata)
         return any(page == name and first <= number <= last for name, first, last in self.named(header))
 
-    def is_last_page(self, metadata: dict[str, Any], header: Any) -> bool:
-        """Whether the page that sends this save also wrote the quote last. Its own id is the last one it names."""
+    def joined_its_lines(self, metadata: dict[str, Any], header: Any) -> bool:
+        """Whether the page that sends this save also wrote the quote last, on a release that lost its line breaks: a page
+        left open over the update, or over a way back and forward again. Its own id is the last one it names."""
         named = self.named(header)
-        return bool(named) and self.last_save(metadata)[0] == named[-1][0]
+        return bool(named) and self.last_save(metadata)[0] == named[-1][0] and self.LINES_KEPT not in self.kept(metadata)
 
     def arrived(self, metadata: dict[str, Any], header: Any) -> bool:
         """Whether the last named save was written to this quote, whoever wrote it since."""
@@ -28349,9 +28354,10 @@ def save_would_only_take_away(existing: dict[str, Any], payload: dict[str, Any],
         return False
     saved = draft_with_listed_lines(existing.get("draft_state"))
     proof = (existing.get("publication") or {}).get("proof") or {}
-    if proof and "rich_text_digest" not in proof and PAGE_SAVES.is_last_page(existing, payload.get(PAGE_SAVES.PAYLOAD_KEY)):
+    if proof and "rich_text_digest" not in proof and PAGE_SAVES.joined_its_lines(existing, payload.get(PAGE_SAVES.PAYLOAD_KEY)):
         # A page left open over the update that began to keep line breaks still holds the breaks its last save lost. Remove
-        # this once no page from before that update (30 December 2026's release is the last one without it) can be open.
+        # this once no page from before that update (30 December 2026's release is the last one without it) can be open:
+        # row 110 of #209.
         saved = draft_with_lines_of(draft, saved)
     if not quote_draft_as_staff_left_it(draft, saved, in_review=in_review):
         return False

@@ -181,6 +181,44 @@ class EarlierQuoteTest(QuoteFlow, unittest.TestCase):
                 self.save(flow, draft)
                 self.assertEqual(flow.metadata()["draft_state"]["quoteDetails"]["rich_text"], draft["quoteDetails"]["rich_text"])
 
+    def test_each_break_change_of_one_page_is_saved(self):
+        """One after another from one page: also on a page left open over the update, once it has saved something."""
+        one, two, three = "10 Synthetic Street Unit 02-03 Singapore 000010", "10 Synthetic Street\nUnit 02-03 Singapore 000010", "10 Synthetic Street\nUnit 02-03\nSingapore 000010"
+        for name, late, beside, addresses in (
+            ("a second break", False, False, (two, three)),
+            ("a break taken out again", False, False, (three, two)),
+            ("the only break taken out and put back", False, False, (two, one, two)),
+            ("after a change beside the quote", False, True, (two, three, one)),
+            ("on a page left open over the update", True, True, (two, one, three)),
+        ):
+            with self.subTest(name), self.earlier_quote() as flow:
+                page = EARLIER["page"] if late else "cd" * 16
+                draft = copy.deepcopy(EARLIER["draft"]) if late else self.opened_page(flow, EARLIER["draft"]["quoteDetails"]["company"]["logo_data_url"])
+                if beside:
+                    draft["knownDetails"] = "The stand is on a corner."
+                    self.save(flow, draft, page=page)
+                for address in addresses:
+                    draft["quoteDetails"]["rich_text"]["clientAddress"] = address
+                    self.save(flow, draft, page=page)
+                    self.assertEqual(flow.metadata()["draft_state"]["quoteDetails"]["rich_text"]["clientAddress"], address)
+                    self.assertEqual(self.stands(flow), KEPT)
+
+    def test_an_earlier_release_that_saves_it_joins_the_lines_again(self):
+        """Back to b0bbdb2, which writes the save record without what it does not know, and forward: the open page's quote stays."""
+        with self.earlier_quote() as flow:
+            stored = flow.metadata()
+            draft = copy.deepcopy(EARLIER["draft"])
+            draft["knownDetails"] = "The stand is on a corner."
+            self.save(flow, draft, page=EARLIER["page"])
+            joined = flow.metadata()
+            joined["draft_state"]["quoteDetails"]["rich_text"] = stored["draft_state"]["quoteDetails"]["rich_text"]
+            joined["page_saves"] = {key: joined["page_saves"][key] for key in stored["page_saves"]}
+            with contextlib.closing(sqlite3.connect(flow.root / "db.sqlite3")) as database, database:
+                database.execute("update sqag_quote_sessions set metadata_json = ? where session_id = ?", (json.dumps(joined), flow.session_id))
+            self.save(flow, draft, page=EARLIER["page"])
+            self.assertEqual(flow.metadata(), joined)
+            self.assertEqual(self.stands(flow), KEPT)
+
     def test_its_separate_terms_and_notes_come_back_when_it_is_opened(self):
         with self.earlier_quote() as flow:
             stored = flow.metadata()["draft_state"]["quoteDetails"]["rich_text"]
