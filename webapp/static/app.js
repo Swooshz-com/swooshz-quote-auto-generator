@@ -8048,8 +8048,6 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
   if (!ok || !session || safeQuoteSessionId(session.session_id || "") !== sessionId || !validQuoteDraftVersion(session.draft_version)) {
     // This copy is from before a save that may be there: going on from it could undo that one.
     if (own?.older) hold("CONNECTION_LOST");
-    // Pictures this browser lacks, as after a refresh while they were on their way, are asked for once more.
-    else if (state.activeAppView === "quote" && version !== "create") draftFileContents.followPictures(sessionId);
     return;
   }
   if (session.draft_version === version) {

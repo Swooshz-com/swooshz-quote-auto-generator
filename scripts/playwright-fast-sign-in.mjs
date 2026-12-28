@@ -687,17 +687,6 @@ async function lost(checks) {
   checks.expect(once, 2, "how often the pictures were asked for");
   await leave(checks);
 
-  // A refresh in the middle, in a browser that has none of them yet, and the connection lost once more.
-  await quote.open();
-  await page.evaluate(() => new Promise((resolve) => { openSessionFileDb().then((db) => { const all = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite"); all.objectStore(QUOTE_SESSION_FILE_STORE_NAME).clear(); all.oncomplete = resolve; }); }));
-  await quote.held.stop();
-  await during((read) => (read === 1 ? "lost" : ""), async () => {
-    await page.reload();
-    await opened(page);
-    checks.expect(await allDrawn(4), true, "a refresh whose read of the quote is lost");
-  });
-  await leave(checks);
-
   // The limits of a read, made short here; the first read never gets an answer.
   const short = (on) => page.evaluate((on) => Object.assign(draftFileContents, on ? { readLimitMs: 4000, saveWaitMs: 1000 } : { readLimitMs: 60000, saveWaitMs: 8000 }), on);
   await short(true);
