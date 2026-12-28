@@ -26216,17 +26216,19 @@ function showQuoteNotSavedModal(message, title = "Quote not saved", notice) {
   notice?.shown?.();
 }
 
-// The keyboard is in a box staff type in. A message then opens over the page and leaves it there: every letter still goes
+// The keyboard is in a box staff type in, not one that just closed (the browser moves it a moment later). A message then opens over the page and leaves it there: every letter still goes
 // into the box, and no space or Enter closes the message unread.
 function staffAreTyping() {
-  return Boolean(document.activeElement?.matches?.("textarea, [contenteditable='true'], input:not([type='button'], [type='checkbox'], [type='file'], [type='radio'], [type='submit'])"));
+  const box = document.activeElement;
+  return Boolean(box?.getClientRects?.().length && box.matches("textarea, [contenteditable='true'], input:not([type='button'], [type='checkbox'], [type='file'], [type='radio'], [type='submit'])"));
 }
 
-// Tab then goes to the message's buttons, and Escape closes the message only, not the box with what was typed.
+// Tab then goes to the message's buttons, and Escape closes the message only, not the box with what was typed. Another box
+// that opened over the message has its own keys.
 function handleMessageKeysWhileTyping(event) {
   const { excelGeneratingModal, saveAsNewQuoteButton, excelGeneratingCloseButton } = elements;
   if (!["Tab", "Escape"].includes(event.key) || excelGeneratingModal.hidden || elements.excelGeneratingActions.hidden
-    || excelGeneratingModal.contains(document.activeElement) || !staffAreTyping()) return;
+    || otherBoxIsOpen() || excelGeneratingModal.contains(document.activeElement) || !staffAreTyping()) return;
   event.preventDefault();
   event.stopPropagation();
   if (event.key === "Tab") focusActionButton([saveAsNewQuoteButton, excelGeneratingCloseButton].find(buttonCanAcceptClick));
