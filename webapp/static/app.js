@@ -140,6 +140,9 @@ const ANALYSIS_CREDIT_COSTS = {
   [ANALYSIS_MODE_HIGH_QUALITY]: 3,
 };
 const ANALYSIS_WAIT_ESTIMATE = "This will take about 10 to 15 mins.";
+// The banner's words from the press until the server has taken the job: with large files that takes a while.
+const ANALYSIS_SENDING_MESSAGE = "Sending your files.";
+const FILE_BEING_READ_MESSAGE = "A file is still being read.";
 const PRICING_REFERENCE_SETTINGS_MODE_MANAGE = "manage";
 const PRICING_REFERENCE_SETTINGS_MODE_IMPORT = "import";
 const FINAL_JOB_STATUSES = new Set(["completed", "degraded", "needs_review", "blocked", "failed"]);
@@ -2247,7 +2250,7 @@ function showFileRefusal(message, code) {
 
 // The same beside the upload.
 function refuseReferenceFiles(message, code) {
-  setImageUploadStatus(message);
+  sayUploadResult(message);
   showFileRefusal(message, code);
 }
 
@@ -2617,22 +2620,15 @@ async function readChosenFile(file) {
   }
 }
 
-async function filesToImageEntries(files, limit = MAX_REFERENCE_IMAGES) {
-  return Promise.all(
-    Array.from(files)
-      .filter(isAcceptedReferenceFile)
-      .slice(0, limit)
-      .map(async (file) => {
-        const { dataUrl, contentFingerprint } = await readChosenFile(file);
-        return {
-          name: file.name,
-          type: referenceFileType({ name: file.name, type: file.type, data_url: dataUrl }),
-          size: file.size,
-          content_fingerprint: contentFingerprint,
-          data_url: dataUrl,
-        };
-      })
-  );
+async function referenceFileEntry(file) {
+  const { dataUrl, contentFingerprint } = await readChosenFile(file);
+  return {
+    name: file.name,
+    type: referenceFileType({ name: file.name, type: file.type, data_url: dataUrl }),
+    size: file.size,
+    content_fingerprint: contentFingerprint,
+    data_url: dataUrl,
+  };
 }
 
 function imageDuplicateKey(image = {}) {
@@ -2666,8 +2662,33 @@ function imageCapacity(existingImages = state.images) {
   return Math.max(0, MAX_REFERENCE_IMAGES - existingImages.length);
 }
 
+// The line under the upload box: what was said last, and that a file is being read for as long as one is. The reads are
+// counted here because state.browserRecoveryFileOperations counts a logo too.
+const uploadLine = { reads: 0, said: "" };
+
+function showUploadLine() {
+  if (!elements.imageUploadStatus) return;
+  elements.imageUploadStatus.textContent = [uploadLine.said, uploadLine.reads ? FILE_BEING_READ_MESSAGE : ""].filter(Boolean).join(" ");
+}
+
 function setImageUploadStatus(message = "") {
-  if (elements.imageUploadStatus) elements.imageUploadStatus.textContent = message;
+  uploadLine.said = message;
+  showUploadLine();
+}
+
+// What became of the files chosen. While reads overlap each adds its own, so none hides what another left out.
+function sayUploadResult(message) {
+  setImageUploadStatus(uploadLine.reads ? [uploadLine.said, message].filter(Boolean).join(" ") : message);
+}
+
+async function withReferenceFileRead(read) {
+  if (!uploadLine.reads) uploadLine.said = "";
+  uploadLine.reads += 1;
+  showUploadLine();
+  try { return await read(); } finally {
+    uploadLine.reads -= 1;
+    showUploadLine();
+  }
 }
 
 async function addImagesFromFiles(files) {
@@ -2697,59 +2718,75 @@ async function waitForDraftFileReads(loading, until = Infinity) {
   return unreadFileMessage;
 }
 
+function referenceFileIsTooLarge(file) {
+  const limit = referenceFileType(file) === "application/pdf" ? MAX_REFERENCE_PDF_MIB : MAX_REFERENCE_IMAGE_MIB;
+  return file.size > limit * 1024 * 1024;
+}
+
 // Returns whether a file was added.
 async function readImagesFromFiles(files) {
-  const referenceFiles = Array.from(files).filter(isAcceptedReferenceFile);
-  const refusedTypeMessage = referenceFiles.length < Array.from(files).length ? ` ${ACCEPTED_REFERENCE_FILES_MESSAGE}` : "";
+  const chosen = Array.from(files);
+  const referenceFiles = chosen.filter(isAcceptedReferenceFile);
   renderMessages([], "", { source: "file" });
   if (!referenceFiles.length) {
-    if (Array.from(files).length) refuseReferenceFiles(ACCEPTED_REFERENCE_FILES_MESSAGE, "UNSUPPORTED_MEDIA");
+    if (chosen.length) refuseReferenceFiles(ACCEPTED_REFERENCE_FILES_MESSAGE, "UNSUPPORTED_MEDIA");
     return;
   }
-  const capacity = imageCapacity();
-  if (!capacity) {
+  if (!imageCapacity()) {
     refuseReferenceFiles(`Maximum ${MAX_REFERENCE_IMAGES} reference files reached. Remove one before adding more.`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
-  const overflowCount = Math.max(0, referenceFiles.length - capacity);
-  const oversizedFile = referenceFiles.slice(0, capacity).find((file) => {
-    const limit = referenceFileType(file) === "application/pdf" ? MAX_REFERENCE_PDF_MIB : MAX_REFERENCE_IMAGE_MIB;
-    return file.size > limit * 1024 * 1024;
+  const withinSize = referenceFiles.filter((file) => !referenceFileIsTooLarge(file));
+  const toRead = withinSize.slice(0, MAX_REFERENCE_IMAGES);
+  const add = () => addReferenceFiles(toRead, {
+    tooLarge: referenceFiles.length - withinSize.length,
+    tooMany: withinSize.length - toRead.length,
+    wrongType: chosen.length > referenceFiles.length,
   });
-  if (oversizedFile) {
-    refuseReferenceFiles(`Choose files up to ${MAX_REFERENCE_IMAGE_MIB} MiB each.`, "UPLOAD_LIMIT_EXCEEDED");
-    return;
-  }
-  let images;
-  try {
-    images = await filesToImageEntries(referenceFiles, capacity);
-  } catch {
-    const message = "The selected file could not be securely verified. Please try adding it again.";
-    unreadFileMessage = withErrorCode(message, "FILE_UNREADABLE");
-    refuseReferenceFiles(message, "FILE_UNREADABLE");
-    return;
-  }
-  if (!images.length) return;
+  return toRead.length ? withReferenceFileRead(add) : add();
+}
+
+// Reads these files and adds those the quote has room for. leftOut: what of the same choice is not read at all. Returns
+// whether a file was added.
+async function addReferenceFiles(files, leftOut) {
+  // One that cannot be read is left out alone.
+  const read = await Promise.all(files.map((file) => referenceFileEntry(file).catch(() => null)));
+  const images = read.filter(Boolean);
   // Only adding a PDF can be refused: a quote saved before the limit keeps the pages it has.
   const pdfPages = images.some(isPdfReference) ? await referencePdfPages([...state.images, ...images]) : new Map();
+  // Nothing is waited for from here on: other files may have been added during the reads, so the free places count now.
   const { unique, duplicateCount } = uniqueImageEntries(images);
+  const added = unique.slice(0, imageCapacity());
+  const overflowCount = unique.length - added.length + leftOut.tooMany;
+  const unreadable = read.length - images.length;
+  const unreadableMessage = "The selected file could not be securely verified. Please try adding it again.";
+  if (unreadable) unreadFileMessage = withErrorCode(unreadableMessage, "FILE_UNREADABLE");
   const duplicateMessage = duplicateCount ? ` ${duplicateCount} duplicate file${duplicateCount === 1 ? "" : "s"} skipped.` : "";
   const overflowMessage = overflowCount ? ` ${overflowCount} file${overflowCount === 1 ? "" : "s"} skipped because the maximum is ${MAX_REFERENCE_IMAGES}.` : "";
+  // Beside files that are taken, how many are not comes first: the sentence alone does not say that one was left out.
+  const refused = (count, sentence, counted) => (count ? `${counted ? ` ${count} file${count === 1 ? "" : "s"} skipped.` : ""} ${sentence}` : "");
+  const leftOutMessage = (counted) => overflowMessage + refused(leftOut.tooLarge, `Choose files up to ${MAX_REFERENCE_IMAGE_MIB} MiB each.`, counted)
+    + refused(unreadable, unreadableMessage, counted) + (leftOut.wrongType ? ` ${ACCEPTED_REFERENCE_FILES_MESSAGE}` : "");
+  const leftOutCode = leftOut.wrongType ? "UNSUPPORTED_MEDIA" : unreadable ? "FILE_UNREADABLE" : "UPLOAD_LIMIT_EXCEEDED";
+  if (!images.length) {
+    refuseReferenceFiles(leftOutMessage(false).trim(), leftOutCode);
+    return;
+  }
   const sayLeftOut = () => {
-    if (refusedTypeMessage || overflowMessage) showFileRefusal(`${overflowMessage}${refusedTypeMessage}`, refusedTypeMessage ? "UNSUPPORTED_MEDIA" : "UPLOAD_LIMIT_EXCEEDED");
+    if (leftOutMessage(true)) showFileRefusal(leftOutMessage(true).trim(), leftOutCode);
   };
-  if (!unique.length) {
+  if (!added.length) {
     sayLeftOut();
-    setImageUploadStatus(`${duplicateMessage}${overflowMessage}${refusedTypeMessage}`.trim());
+    sayUploadResult(`${duplicateMessage}${leftOutMessage(true)}`.trim());
     return;
   }
-  const nextImages = [...state.images, ...unique];
+  const nextImages = [...state.images, ...added];
   if (nextImages.reduce((total, image) => total + (Number(image.size) || 0), 0) > MAX_REFERENCE_TOTAL_MIB * 1024 * 1024) {
-    refuseReferenceFiles(`Choose up to ${MAX_REFERENCE_TOTAL_MIB} MiB of reference files in total.`, "UPLOAD_LIMIT_EXCEEDED");
+    refuseReferenceFiles(`Choose up to ${MAX_REFERENCE_TOTAL_MIB} MiB of reference files in total.${leftOutMessage(false)}`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
-  if (unique.some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
-    refuseReferenceFiles(`PDF references can have up to ${MAX_REFERENCE_PDF_PAGES} pages in total across PDFs.`, "UPLOAD_LIMIT_EXCEEDED");
+  if (added.some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
+    refuseReferenceFiles(`PDF references can have up to ${MAX_REFERENCE_PDF_PAGES} pages in total across PDFs.${leftOutMessage(false)}`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
   state.images = nextImages;
@@ -2757,7 +2794,7 @@ async function readImagesFromFiles(files) {
   if (!quoteHasDerivedResults()) setWorkflowStage("ready_to_analyze");
   const generator = currentGenerator();
   sayLeftOut();
-  setImageUploadStatus(`${unique.length} new ${generator.imageNoun}${unique.length === 1 ? "" : "s"} added.${duplicateMessage}${overflowMessage}${refusedTypeMessage}`);
+  sayUploadResult(`${added.length} new ${generator.imageNoun}${added.length === 1 ? "" : "s"} added.${duplicateMessage}${leftOutMessage(true)}`);
   keepQuoteChange();
   return true;
 }
@@ -9029,6 +9066,10 @@ function resetImagesDraft() {
   state.images = [];
   if (elements.imageInput) elements.imageInput.value = "";
   setImageUploadStatus("");
+  // The booth size goes with the text it came from, else the next analysis is sent the old one.
+  setInputValue(elements.knownDetails, "");
+  state.knownDetailsSize = { proposal: null, decision: null };
+  state.boothDimensions = { ...DEFAULT_BOOTH_DIMENSIONS };
   clearGeneratedQuoteState();
   renderFiles();
   setWorkflowStage("needs_images");
@@ -23790,7 +23831,7 @@ function jobAnswerIsComplete(jobId) {
 // How the job is doing, asked again up to a limit while the answer cannot be read or the server fails. At the limit
 // `unanswered` is true: the job may still be running. startUnconfirmed: the answer to its start was lost, so a job the
 // server does not know yet is asked for again too.
-async function readJob(jobId, { onStatus, startUnconfirmed = false } = {}) {
+async function readJob(jobId, { startUnconfirmed = false } = {}) {
   const maxFetchFailures = 4;
   const url = `/api/jobs/${encodeURIComponent(jobId)}`;
   for (let fetchFailures = 1; ; fetchFailures += 1) {
@@ -23810,7 +23851,6 @@ async function readJob(jobId, { onStatus, startUnconfirmed = false } = {}) {
       }
       return { ok, data, unanswered, unknown };
     }
-    if (typeof onStatus === "function") onStatus({ status: "retrying", fetch_failures: fetchFailures });
     await delay(Math.min(1000 * fetchFailures, 4000));
   }
 }
@@ -23820,12 +23860,11 @@ const JOB_ASKED_OFTEN_MS = 15000;
 const JOB_WAIT_AT_FIRST_MS = 250;
 const JOB_WAIT_MS = 900;
 
-async function pollJob(jobId, onStatus) {
+async function pollJob(jobId) {
   const startedAt = Date.now();
   while (jobId) {
-    const answer = await readJob(jobId, { onStatus });
+    const answer = await readJob(jobId);
     if (!answer.ok) return answer;
-    if (typeof onStatus === "function") onStatus(answer.data);
     if (FINAL_JOB_STATUSES.has(answer.data.status)) return answer;
     await delay(Date.now() - startedAt < JOB_ASKED_OFTEN_MS ? JOB_WAIT_AT_FIRST_MS : JOB_WAIT_MS);
   }
@@ -24005,8 +24044,24 @@ function syncControlStates() {
   refusedQuoteSave.say();
 }
 
+// A file staff chose belongs to the analysis, so none starts, or is paid for, while the page still reads one. False when
+// it must not start: the sign-in ended, a file could not be read (said here), or the page is busy, as with an earlier
+// press that waits here already.
+async function filesAreReadForAnalysis() {
+  if (appIsBusy()) return false;
+  const unreadFile = await waitForDraftFileReads({ title: FILE_BEING_READ_MESSAGE, message: "The analysis can start when it has been read." });
+  if (state.authenticationRecoveryRequested) {
+    await recoverRequiredAuthentication(401, { status: "auth_required" });
+    return false;
+  }
+  if (appIsBusy()) return false;
+  if (unreadFile) renderMessages([unreadFile], "error");
+  return !unreadFile;
+}
+
 async function handleDraftBasis(options = {}) {
   if (state.isAnalysisRunning) return;
+  if (state.browserRecoveryFileOperations && !await filesAreReadForAnalysis()) return;
   const analysisMode = normalizeAnalysisMode(options.analysisMode || state.pendingAnalysisMode);
   if (keptDraftJobForPage(analysisMode)) { await resumeSavedJob(); return; }
   // Keep the operator's standard row decisions before a clarification or failed analysis clears the basis.
@@ -24058,7 +24113,7 @@ async function handleDraftBasis(options = {}) {
   state.aiFailed = false;
   clearAiFailureBanner();
   setWorkflowStage("analyzing");
-  showAiRunningBanner(runningMessage, analysisRequestedAt);
+  showAiRunningBanner(ANALYSIS_SENDING_MESSAGE, analysisRequestedAt);
   clearBasisReviewSurface();
   setSidePanel("basis", { force: true });
   if (typedTaxToCheck) askToCheckTypedCommercials();
@@ -24115,9 +24170,9 @@ async function handleDraftBasis(options = {}) {
     syncControlStates();
     return;
   }
-  const startedAt = started.data.created_at || analysisRequestedAt;
-  state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", startedAt, generationRunId: startedRunId };
-  showAiRunningBanner(runningMessage, startedAt);
+  // startedAt stays the time of the press: the clock never goes back, now or after a refresh.
+  state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", generationRunId: startedRunId };
+  showAiRunningBanner(runningMessage, analysisRequestedAt);
   saveSessionState();
 
   const startedJob = state.activeJob;
@@ -25182,7 +25237,6 @@ async function ensureSavedServerJobStarted(activeJob) {
       ...activeJob,
       id: started.data.job_id || activeJob.id,
       phase: "running",
-      startedAt: started.data.created_at || activeJob.startedAt,
       ...(isDraft ? { generationRunId: safeGenerationRunId(started.data.generation_run_id || "") } : {}),
     };
     saveSessionState();
@@ -25302,7 +25356,8 @@ async function resumeSavedJob() {
     state.isAnalysisRunning = true;
     state.isGenerating = false;
     setWorkflowStage("analyzing");
-    showAiRunningBanner(ANALYSIS_WAIT_ESTIMATE, activeJobStartedAt(activeJob));
+    const sending = activeJob.phase === "starting";
+    showAiRunningBanner(sending ? ANALYSIS_SENDING_MESSAGE : ANALYSIS_WAIT_ESTIMATE, activeJobStartedAt(activeJob));
     clearBasisReviewSurface();
     setSidePanel("basis", { force: true });
     syncControlStates();
@@ -25327,14 +25382,9 @@ async function resumeSavedJob() {
       return;
     }
     const resumedJob = state.activeJob || activeJob;
+    if (sending) showAiRunningBanner(ANALYSIS_WAIT_ESTIMATE, activeJobStartedAt(resumedJob));
 
-    const polled = await pollJob(resumedJob.id, (job) => {
-      if (job.created_at && !state.activeJob?.startedAt) {
-        state.activeJob = { ...state.activeJob, startedAt: job.created_at };
-        showAiRunningBanner(ANALYSIS_WAIT_ESTIMATE, job.created_at);
-        saveSessionState();
-      }
-    });
+    const polled = await pollJob(resumedJob.id);
     await completeDraftJob(resumedJob, polled, quoteCommercialSnapshot);
     return;
   }
@@ -25461,7 +25511,8 @@ async function checkHealth() {
   }
 }
 
-function requestStartAnalysis(mode = "standard") {
+async function requestStartAnalysis(mode = "standard") {
+  if (state.browserRecoveryFileOperations && !await filesAreReadForAnalysis()) return;
   // An answer typed over in the questions counts as a change (#209).
   readClarificationAnswers();
   // Checking a kept analysis again asks nothing: it starts nothing new, so its own mode stands.
@@ -26921,7 +26972,7 @@ class Logout {
     }
     const until = Date.now() + Logout.SAVE_LIMIT_MS;
     const unreadFile = await waitForDraftFileReads(Logout.SAVING, until);
-    if (state.browserRecoveryFileOperations) return "A file is still being read.";
+    if (state.browserRecoveryFileOperations) return FILE_BEING_READ_MESSAGE;
     if (commitActiveOutputEditor() === "blocked") {
       return activeOutputEditor?.editor.validationMessage || elements.quoteCurrency?.validationMessage
         || quoteSessionDraftSynchronizationFailureMessage();
