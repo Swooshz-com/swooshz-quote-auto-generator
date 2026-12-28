@@ -578,36 +578,6 @@ try {
   assert.equal(await focusId(page), "qtNewButton");
   expectedFailures = [];
 
-  step("another admin took the name first: the page says so and keeps the changes; two that share a name stay usable");
-  await startChangedCopy(page, "Twin");
-  const twin = (await otherAdmin("POST", API, { definition: { ...(await page.evaluate(() => quoteTemplatesSettings.template("standard").definition)), name: "TWIN" } })).template;
-  expectedFailures = [409];
-  await page.locator("#qtSaveButton").click();
-  await page.locator("#qtNameError").getByText("Another template already has this name.", { exact: true }).waitFor();
-  assert.ok(await page.locator("#qtSaveError").isHidden(), "the name says it, not a second message");
-  assert.deepEqual([await focusId(page), await page.locator("#qtNameInput").inputValue(), (await editorState(page)).editing], ["qtNameInput", "Twin", true]);
-  await listReady(page);
-  await page.locator("#qtNameInput").fill("Twin two");
-  await page.locator("#qtSaveButton").click();
-  await page.locator("#qtListStatus").getByText('"Twin two" is ready').waitFor();
-  expectedFailures = [];
-  const twinTwo = await page.evaluate(() => quoteTemplatesSettings.savedTemplates().find((template) => template.name === "Twin two").id);
-  // Two saved under one name before the server refused that: each saves again as it is.
-  sql("update sqag_quote_templates set name = 'TWIN' where template_id = ?", twinTwo);
-  await page.locator("#settingsPricingTab").click();
-  await openTemplates(page);
-  await listReady(page);
-  await page.locator("#qtList .qt-row", { has: page.locator(`#qtMore-${twinTwo}`) }).getByRole("button", { name: "Edit TWIN", exact: true }).click();
-  await page.locator("#qtSaveButton").click();
-  await page.locator("#qtListStatus").getByText('"TWIN" is ready').waitFor();
-  assert.deepEqual(await page.evaluate((ids) => ids.map((id) => quoteTemplatesSettings.template(id)).map(({ name, save_number }) => [name, save_number]), [twin.id, twinTwo]),
-    [["TWIN", 1], ["TWIN", 2]]);
-  await otherAdmin("DELETE", `${API}/${twin.id}?save_number=1`);
-  await otherAdmin("DELETE", `${API}/${twinTwo}?save_number=2`);
-  await page.locator("#settingsPricingTab").click();
-  await openTemplates(page);
-  await listReady(page);
-
   step("a failed preview and a failed save show the support code, and the code stays");
   await startChangedCopy(page, "Fails");
   const failure = { status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Failed."], error_code: "INTERNAL_ERROR", error_reference: "ERR-1234ABCD" }) };
@@ -885,6 +855,18 @@ try {
     /^\d+ pricing references? uses? it\. (It|They) will switch to the workspace default \(Standard\)\. It is the workspace default, so Standard becomes the default\. Quotes already made keep their layout\.$/);
   await page.locator("#qtDeleteCancel").click();
 
+  step("two templates saved under one name before the server refused that: each saves again as it is");
+  const [first, second] = await page.evaluate(() => ["Synthetic 8", "Synthetic 9"].map((name) => quoteTemplatesSettings.savedTemplates().find((template) => template.name === name).id));
+  sql("update sqag_quote_templates set name = 'SYNTHETIC 8' where template_id = ?", second);
+  await page.locator("#settingsPricingTab").click();
+  await openTemplates(page);
+  await listReady(page);
+  await page.getByRole("button", { name: "Edit SYNTHETIC 8", exact: true }).click();
+  await page.locator("#qtSaveButton").click();
+  await page.locator("#qtListStatus").getByText('"SYNTHETIC 8" is ready').waitFor();
+  assert.deepEqual(await page.evaluate((ids) => ids.map((id) => quoteTemplatesSettings.template(id)).map(({ name, save_number }) => [name, save_number]), [first, second]),
+    [["Synthetic 8", 1], ["SYNTHETIC 8", 2]]);
+
   step("the last free place is taken meanwhile: the draft stays, and Save works once a place is free");
   const answers = []; // the server's answer to each new template the page sends
   page.on("response", (response) => { if (response.request().method() === "POST" && response.url() === base + API) answers.push(response.status()); });
@@ -918,7 +900,11 @@ try {
   await startChangedCopy(page, "Same name");
   const same = (await otherAdmin("POST", API, { definition: { ...definition, name: "Same name" } })).template;
   assert.deepEqual(await pressSave(), [409]);
+  // The server's own refusal, which names the name and not the limit, shows where the page's own check does.
+  await page.locator("#qtNameError").getByText("Another template already has this name.", { exact: true }).waitFor();
+  assert.ok(await page.locator("#qtSaveError").isHidden(), "the name says it, not a second message");
   await listReady(page);
+  assert.deepEqual([await focusId(page), await page.locator("#qtNameInput").inputValue(), (await editorState(page)).editing], ["qtNameInput", "Same name", true]);
   assert.deepEqual(await pressSave(), [], "a name that is taken is never sent");
   assert.equal(await page.locator("#qtNameError").innerText(), "Another template already has this name.");
   assert.deepEqual([await focusId(page), (await editorState(page)).editing], ["qtNameInput", true]);
