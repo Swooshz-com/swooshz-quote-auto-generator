@@ -355,6 +355,97 @@ class ActivityRecordRefusalTest(unittest.TestCase):
                             self.assertNotIn(PRIVATE, json.dumps(answer))
                 broken.clear()
 
+    # A save the database takes back at its commit.
+
+    @contextlib.contextmanager
+    def failing_commit(self, table):
+        """The database itself refuses the first commit after a write to the table."""
+        connect, wrote, refused = s.sqlite_storage_connection, [], []
+
+        def decide(action, name, *_names):
+            if action in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE) and name == table:
+                wrote.append(name)
+            if action == sqlite3.SQLITE_TRANSACTION and name == "COMMIT" and wrote and not refused:
+                refused.append(name)
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        @contextlib.contextmanager
+        def watched(url):
+            with connect(url) as connection:
+                connection.set_authorizer(decide)
+                yield connection
+
+        with mock.patch.object(s, "sqlite_storage_connection", watched):
+            yield
+        self.assertEqual(refused, ["COMMIT"])
+
+    def settings_saves(self):
+        """Each settings save by name: its table, and a request made from what is stored now."""
+        call = self.backend.call
+        profile = {"id": "synthetic-profile", "display_name": "Synthetic profile", "company": {"name": "Synthetic company"}}
+        self.assertEqual(call("POST", REFERENCE_ROUTE, {**pricing_reference(10), "source": "company"})[0], 200)
+        status, body = call("POST", PROFILE_ROUTE, {**profile, "operation": "create"})
+        self.assertEqual(status, 200, body)
+        self.profile_id = profile["id"] = body["profile"]["id"]
+
+        def change_profile(**change):
+            [[stored]] = self.sql(f"select payload_json from sqag_profiles where profile_id = '{profile['id']}'")
+            return PROFILE_ROUTE, {**profile, "revision": json.loads(stored)["_revision"], **change}
+
+        def reference():
+            opened = call("GET", f"{REFERENCE_ROUTE}/{REFERENCE_ID}?source=company")[1]
+            return REFERENCE_ROUTE, {**pricing_reference(20), "source": "company", "update_existing": True,
+                                     "editing_reference_id": REFERENCE_ID, "save_revision": opened["save_revision"]}
+
+        return {
+            "profile": ("sqag_profiles", lambda: change_profile(operation="update", display_name="Synthetic new name")),
+            "profile access": ("sqag_profiles", lambda: change_profile(operation="access", access={
+                "version": 1, "owner_user_id": "synthetic-owner", "visibility": "shared"})),
+            "pricing reference": ("sqag_pricing_references", reference),
+            "template choice": ("sqag_pricing_references", lambda: (
+                TEMPLATE_ROUTE, {"source": "company", "quote_template_id": "standard"})),
+        }
+
+    def test_a_settings_save_that_fails_at_its_commit_is_answered_and_not_stored(self):
+        """Every settings save says so in the same words (#306, row 73). Two of them store in their own way for each
+        place the files can be kept."""
+        for files, saves in (("object", None), ("database", ("profile", "pricing reference"))):
+            with self.app() as backend, mock.patch.dict(os.environ, {"SQAG_ARTIFACT_STORAGE_MODE": files}):
+                requests = self.settings_saves()
+                for save in saves or requests:
+                    with self.subTest(files=files, save=save):
+                        table, request = requests[save]
+                        route, body = request()
+                        stored = self.sql(f"select * from {table}")
+                        with self.failing_commit(table):
+                            status, answer = backend.call("POST", route, body)
+                        self.assertEqual(
+                            (status, answer["status"], answer["errors"], answer["error_code"]),
+                            (503, "failed", [s.QUOTE_ARTIFACT_STORAGE_UNAVAILABLE_MESSAGE], "CAPACITY_UNAVAILABLE"), answer)
+                        self.assertEqual(self.sql(f"select * from {table}"), stored)
+                        [entry] = [e for e in self.logged("server_error") if e["error_reference"] == answer["error_reference"]]
+                        self.assertEqual(entry["error_type"], "DatabaseError")
+                        # The same request goes through once the database takes it.
+                        status, answer = backend.call("POST", route, body)
+                        self.assertEqual((status, answer["status"]), (200, "saved"), answer)
+
+    def test_a_profile_save_that_fails_at_its_commit_without_a_file_store_is_the_same_refusal(self):
+        """The storage itself: a hosted app without a file store refuses a settings save before it gets here."""
+        with self.app() as backend, mock.patch.dict(os.environ, {"SQAG_ARTIFACT_STORAGE_MODE": "local"}):
+            with self.failing_commit("sqag_profiles"), self.assertRaises(s.SqagStorageAccessError) as refused:
+                backend.fixture.storage.save_profile({"id": "synthetic-profile", "label": "Synthetic profile"})
+            self.assertEqual((refused.exception.status, refused.exception.reason), (503, "object_artifact_storage_unavailable"))
+            self.assertEqual(self.sql("select count(*) from sqag_profiles where profile_id = 'synthetic-profile'"), [(0,)])
+
+    def test_a_fault_in_our_own_code_is_not_called_a_storage_fault(self):
+        with self.app() as backend:
+            self.settings_saves()
+            with mock.patch.object(s.DatabaseSqagStorage, "_execute_upsert_payload", side_effect=KeyError(PRIVATE)), \
+                    self.assertRaises(KeyError):
+                backend.fixture.storage.change_profile_access(
+                    self.profile_id, {"version": 1, "owner_user_id": None, "visibility": "shared"}, revision=1)
+
 
 if __name__ == "__main__":
     unittest.main()
