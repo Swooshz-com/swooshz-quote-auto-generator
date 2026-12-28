@@ -784,9 +784,8 @@ def other_object_is_only_the_place(line_text: Any, item: dict[str, Any], evidenc
     """Whether the other listed object in a line only says where this item stands, as in "arm light over the counter".
 
     The words in front of the place word have to name this item in full and, read as a line of their own, fit it. An object
-    that takes words from both sides ("print on foam board") is no place: it is another item, also where the line leaves out
-    some of its name. So is one that has this item's name and more of the line's words, as "wall over 3m high" has of
-    "wall over 3m": the line means the longer item."""
+    that takes words from both sides ("print on foam board") is no place: it is another item. So is one that the line names only
+    in part but by this item's name and more, as "wall over 3m" does "wall over 3m high": the line means the longer item."""
     bracketed = evidence.read(bracketed_catalog_reference_parts, line_text)
     text = bracketed[1] if bracketed else line_text
     placed = evidence.read(catalog_place_parts, text)
@@ -799,14 +798,8 @@ def other_object_is_only_the_place(line_text: Any, item: dict[str, Any], evidenc
     said = evidence.detail_evidence(whole, whole)
     if not all(family <= primary or family <= place for family in said.named - own):
         return False
-    for words, families in said.partly_named.items():
-        # Neither the place word nor one such as "with" makes two objects one.
-        things = (words - CATALOG_INFERENCE_STOP_WORDS) & (primary | place)
-        joined = not (things <= primary or things <= place)
-        longer = not words <= primary and any(family <= words for family in own)
-        if (joined or longer) and not families <= own:
-            return False
-    return True
+    longer = (families - own for words, families in said.partly_named.items() if not words <= primary and any(family <= words for family in own))
+    return not any(longer)
 
 
 def names_several_catalog_items(line_text: Any, item: dict[str, Any], catalog_items: list[dict[str, Any]] | CatalogEvidence) -> bool:

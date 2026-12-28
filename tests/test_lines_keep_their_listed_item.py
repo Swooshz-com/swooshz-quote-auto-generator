@@ -311,9 +311,11 @@ class PlaceWordTest(unittest.TestCase):
                 ("Foam board", "print", True), ("Print on foam board", "arm", True),
                 # The other item takes words from both sides, so it is what the line is about, not where it stands.
                 ("Vinyl print on mounted canvas", "vinyl", True), ("Vinyl print on foam board", "vinyl", True),
-                # So it is when the line leaves out some of that item's name, whichever words the two share.
-                ("Vinyl print on foam", "vinyl", True), ("Vinyl print on canvas", "vinyl", True), ("LED arm light on track", "arm", True), ("LED arm light on rail", "arm", True),
-                ("Partition wall above 4m tall", "wall", True), ("LED arm light with bracket above the counter", "arm", False),
+                # So it is when it has this item's name and more, and the line leaves out the rest of it.
+                ("Vinyl print on foam", "vinyl", True), ("Vinyl print on canvas", "vinyl", True), ("LED arm light on track", "arm", True),
+                ("Partition wall above 4m tall", "wall", True),
+                # An ordinary word that both names hold does not make them one.
+                ("LED arm light on rail", "arm", False), ("LED arm light with bracket above the counter", "arm", False),
                 ("LED arm light above the counter", "arm", False), ("LED arm light above the door", "arm", False)):
             with self.subTest(words=words, item=item_id):
                 self.assertEqual(quote_engine.catalog_line_contradicts_item(words, lookup[item_id], catalog_items=evidence), refused)

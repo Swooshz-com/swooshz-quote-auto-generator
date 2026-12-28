@@ -32338,6 +32338,8 @@ eval([
             "basisPillTitle",
             "catalogBackedBasisDisplayParts",
             "basisLineTextHtml",
+            "listPriceText",
+            "possibleMatchTexts",
             "basisPossibleMatchesHtml",
             "comparableCatalogueReferenceKey",
             "basisCatalogueQuantityItem",

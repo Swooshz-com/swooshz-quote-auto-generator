@@ -27081,8 +27081,9 @@ class ItemsNamedByTheReply:
 
     def meant(self, entry: dict[str, Any], line_id: str) -> list[Any]:
         """The id of the item a line or row names, the ids of all it may mean, or none."""
-        named, measured = self.catalog_lookup.get(clean_text(entry.get("pricing_keyword"))), self.source_units.get(line_id)
-        if not named:
+        keyword, measured = clean_text(entry.get("pricing_keyword")), self.source_units.get(line_id)
+        named = self.catalog_lookup.get(keyword)
+        if not named or named["id"] != keyword:  # The lookup also knows ids of an older form, which name no item in a reply.
             return [entry.get("pricing_keyword")]
 
         def fits(item: dict[str, Any]) -> bool:
