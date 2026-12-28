@@ -16,8 +16,8 @@ collection, and for modifiers and other settings that a file keeps twice, once f
 rendering: those for rendering count. Loose points, loose edges and lines without thickness are not drawn, so they
 are not measured; nor is what is hidden from the camera, a Shadow Catcher or in a collection set to Indirect Only.
 Drawn is the one list of all this, taken from what Blender itself lists when it draws; the .glb is written from
-that list and nothing else, and the note parts_missing says when something drawn is not in it, or may have another
-size.
+that list and nothing else, and the note parts_missing says when something drawn is not in it, may have another
+size, or is measured though the file's own render shows a hole there (Holdout).
 
 The file's own scene is never resized: sizes and the .glb are turned into metres on the way out.
 
@@ -195,8 +195,8 @@ def clean_scene(source, view_layer):
 
 
 def copy_layer_settings(source, target):
-    """The new view layer excludes the same collections as the source one, and hides the same from the camera (a new view
-    layer includes and shows all)."""
+    """The new view layer excludes the same collections as the source one, hides the same from the camera and cuts out the
+    same as holes (a new view layer includes and shows all)."""
     matching = {child.collection.name_full: child for child in target.children}
     for child in source.children:
         match = matching.get(child.collection.name_full)
@@ -204,6 +204,7 @@ def copy_layer_settings(source, target):
             continue
         match.exclude = child.exclude  # set before the children: Blender copies a parent's value down to them
         match.indirect_only = child.indirect_only
+        match.holdout = child.holdout
         copy_layer_settings(child, match)
 
 
@@ -352,8 +353,9 @@ class Drawn:
         self.triangles = 0
         self.boxes = {}  # object name: the box of what it draws, the copies it places included
         self.nodes = []  # what the .glb holds, in Blender's order
+        self._holes = self._cut_out()
         # Something drawn has no faces to export (hair, points, smoke), was a copy too many, may not be counted with the
-        # part it belongs to, or is another size in the pictures.
+        # part it belongs to, is another size in the pictures or a hole in them.
         self.missing = any(may_stand_unlisted(obj) or stands_on_some_particles(obj) for obj in bpy.data.objects)
         moving = {material for material in bpy.data.materials if moves_the_surface(material)}
         self._path = []  # what is being listed: one of the scene's own objects, then what in it places the next ones
@@ -385,6 +387,7 @@ class Drawn:
             node.shaped = obj.type == "MESH"
             if moving and any(slot.material and slot.material.original in moving for slot in obj.material_slots):
                 self.missing = True
+            self.missing = self.missing or self._is_a_hole(obj, source)
             place = instance.matrix_world.copy()
             placed = [place @ corner for corner in corners[shape]]
             box = (tuple(min(c[i] for c in placed) for i in range(3)),
@@ -436,13 +439,28 @@ class Drawn:
         """Whether a camera sees it in a render, as Cycles asks (object.cpp): of a copy, the thing and the scene's own object
         that places it, and only the latter for Indirect Only. What it does not see, a picture shows at most in a mirror,
         through glass or by its shadow; of a Shadow Catcher, the shadow on it."""
-        if not (obj.visible_camera and source.visible_camera):
-            return False
-        if not (obj.is_shadow_catcher or source.is_shadow_catcher or source.original in self._indirect):
+        if (obj.visible_camera and source.visible_camera
+                and not (obj.is_shadow_catcher or source.is_shadow_catcher or source.original in self._indirect)):
             return True
-        if self._engine != "CYCLES" and obj.type in SHAPES:
-            self.missing = True  # the other engines do not know these two settings: the file's own render shows it
+        # Of all this EEVEE asks only whether the camera sees the thing itself, and Workbench nothing. What the file's own
+        # render shows all the same is noted.
+        hidden = self._engine == "CYCLES" or self._engine == "BLENDER_EEVEE" and not obj.visible_camera
+        self.missing = self.missing or not hidden and obj.type in SHAPES
         return False
+
+    def _cut_out(self):
+        """The scene's own objects of which, and of whose copies, the file's own render shows a hole (Holdout): Cycles goes
+        by their own setting and by that of a collection they are in, EEVEE only by the latter (draw_resource.hh). Workbench
+        knows no holes."""
+        if self._engine == "CYCLES":
+            return {obj for obj in bpy.data.objects if obj.holdout_get()}
+        if self._engine == "BLENDER_EEVEE":
+            return held_out(bpy.context.view_layer.layer_collection)
+        return set()
+
+    def _is_a_hole(self, obj, source):
+        """Whether the file's own render shows a hole there. EEVEE also asks a thing for its own setting, a copy too."""
+        return source.original in self._holes or self._engine == "BLENDER_EEVEE" and obj.is_holdout
 
     def _keep(self, node):
         self._path.append(node)
@@ -528,6 +546,12 @@ class Drawn:
         return [{"name": plain(obj.name), "type": obj.type, "size": box_size(self.boxes[obj.name], metres),
                  "properties": properties(obj)}
                 for obj in sorted(scene.objects, key=lambda item: item.name) if obj.name in self.boxes]
+
+
+def held_out(layer):
+    """The objects right in a collection of the view layer that is set to Holdout: it does not reach into those below it."""
+    found = set(layer.collection.objects) if layer.holdout and not layer.exclude else set()
+    return found.union(*(held_out(child) for child in layer.children))
 
 
 def by_name(thing):
