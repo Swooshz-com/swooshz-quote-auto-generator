@@ -10913,13 +10913,16 @@ function standardServiceOwnRow(row, rows) {
 }
 
 // A standard row as the quote's rows until now (before) have it. The AI is never sent these rows, so nothing else keeps what
-// staff did there (#445): a price they typed stays with the quantity and unit it is for, and a row that asks for a price
-// goes on asking, never Included without a word.
+// staff did there (#445): a price they typed stays with the words, quantity and unit it is for, words stay with Included
+// too, and a row that asks for a price goes on asking, never Included without a word.
 function standardServiceRowNow(row, before) {
   const own = standardServiceOwnRow(row, before);
   const held = own && heldPriceAuthority(own);
   const asks = own?.price_mode === "Priced" && (!held || ["none", "historical"].includes(held.variant));
-  return held?.variant === "manual" || asks ? { ...row, quantity: own.quantity, unit: own.unit, held, priced: true } : row;
+  const priced = held?.variant === "manual" || asks;
+  if (!priced && held?.variant !== "included") return row;
+  const worded = { ...row, title: own.section || row.title, text: own.description || row.text };
+  return priced ? { ...worded, quantity: own.quantity, unit: own.unit, held, priced } : worded;
 }
 
 function standardServiceLineItem({ held, priced = false, ...row }) {
@@ -18923,6 +18926,29 @@ function typedPricesAfterAnalysisFindings(givenOf) {
   ].filter(([rows]) => rows.length).map(([rows, text]) => ({ id: TYPED_PRICES_FINDING, text: text(), rows }));
 }
 
+// The rows of the last analysis with a price staff gave, where staff have chosen the line's list price since (rowsNow: the
+// quote's rows): by line, with that list price. The later choice holds, also when Reset Draft goes back to the analysis
+// (#445). A price from the reference as it was before a change does not count on the row: the next Confirm asks for today's.
+function listPricesChosenSince(rows, rowsNow) {
+  const nowOf = firstRowOfEachLine(rowsNow);
+  return new Map(rows.flatMap((row) => {
+    const chosen = staffPriceOf(row) && nowOf.get(HeldOutput.idOf(row));
+    if (chosen?.pricing_authority?.variant !== "catalog") return [];
+    const [now, own] = [chosen, row].map(pricingAuthorityContext);
+    if (now.pricing_keyword !== own.pricing_keyword || now.unit !== own.unit) return [];
+    return [[HeldOutput.idOf(row), normalizeLineItem({ ...row, price_mode: "Priced", display_price: "", unit_price_override: "", status: "",
+      pricing_authority: { ...chosen.pricing_authority, context: own } })]];
+  }));
+}
+
+// The notes of the last analysis without the prices of these lines, written anew for the quote's rows as they are now.
+function findingsWithoutPricesOf(findings, lines) {
+  if (!lines.size) return findings;
+  const named = typedPriceFindings(findings).flatMap((finding) => finding.rows || []).filter((given) => !lines.has(HeldOutput.idOf(given)));
+  return [...findings.filter((finding) => finding?.id !== TYPED_PRICES_FINDING),
+    ...typedPricesAfterAnalysisFindings(new Map(named.map((given) => [HeldOutput.idOf(given), given])))];
+}
+
 function validQuoteDraftVersion(version) {
   return typeof version === "string" && /^[a-f0-9]{64}$/.test(version);
 }
@@ -19557,13 +19583,15 @@ function resetQuoteBasisToOriginal() {
   const ended = new Set([...deleted, ...(snapshot.copied_matches || []).map((note) => note.source_basis_line_id),
     ...state.quoteBasisSections.flatMap((section) => (section.lines || []).filter(lostPrice)
       .flatMap((line) => [line.id, line.source_line_item_id].filter(Boolean)))]);
-  state.lineItems = withoutEndedPrices(Array.isArray(snapshot.line_items) ? snapshot.line_items.map(normalizeLineItem) : [], state.quoteBasisSections, ended);
+  const analysed = Array.isArray(snapshot.line_items) ? snapshot.line_items.map(normalizeLineItem) : [];
+  const listPriceChosen = listPricesChosenSince(analysed, state.lineItems);
+  state.lineItems = withoutEndedPrices(analysed.map((row) => listPriceChosen.get(HeldOutput.idOf(row)) || row), state.quoteBasisSections, ended);
   // Reset returns the standard rows to Confirm like every other line (owner, INT-SQAG-202611200003).
   applyStandardServiceRows(undecidedStandardServiceRows());
   state.boothDimensions = normalizeBoothDimensions(snapshot.boothDimensions || state.boothDimensions);
   state.lastAnalysisMode = normalizeAnalysisMode(snapshot.analysis_mode || state.lastAnalysisMode);
   state.outputErrors = [];
-  state.analysisFindings = Array.isArray(snapshot.analysis_findings) ? snapshot.analysis_findings : [];
+  state.analysisFindings = findingsWithoutPricesOf(Array.isArray(snapshot.analysis_findings) ? snapshot.analysis_findings : [], listPriceChosen);
   state.blockingClarificationQuestions = [];
   state.clarificationFileSignature = "";
   state.basisConfirmed = false;
