@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { AI_CAP_MAX_USD, AiBudget, AiCapError, loadBudget, reportedUsd, saveBudget } from "../scripts/lib/ai-budget.mjs";
 import { derivedReasons, ManifestError, REASON_CODES, targetsDocument, validateManifest, walkTargets } from "../scripts/lib/live-cases.mjs";
-import { assertNoWriteAttempted, basisPageChecks, browserGuard, comparedFiles, compareWithPassA, DB_GUARD_MAX_AGE_MS, exportFacts, goneFromLive, loadRunInputs, needsDbGuard, parseArgs, readDbGuard, quoteSaveWaitMs, readPassAFiles, savedAck, saveStub, showAllSessions, UsageError } from "../scripts/rehearsal-check.mjs";
+import { assertNoWriteAttempted, basisPageChecks, browserGuard, comparedFiles, compareWithPassA, DB_GUARD_MAX_AGE_MS, exportFacts, goneFromLive, loadRunInputs, needsDbGuard, parseArgs, requireCompared, readDbGuard, quoteSaveWaitMs, readPassAFiles, savedAck, saveStub, showAllSessions, UsageError } from "../scripts/rehearsal-check.mjs";
 // The ids-first listing (#390 run 2, hold 3) through namespaces, so the rest of
 // this file still loads where those exports do not exist.
 import * as liveCases from "../scripts/lib/live-cases.mjs";
@@ -457,6 +457,8 @@ test("an Excel-only quote (the default) is checked on its XLSX and never fails o
   });
   const stale = { exports: { xlsx: { ...available(1, 900), stale: true }, pdf: available(2, 50) } };
   assert.equal(exportFacts(stale).xlsx.available, false);
+  // A file that is not offered keeps its recorded hash and size: two results can be compared without a file.
+  assert.deepEqual(exportFacts(readbackOf(unoffered(1, 900))).xlsx, { available: false, availability: "unverified", sha256: hex(1), size_bytes: 900 });
   assert.equal(exportFacts(stale).pdf.available, true);
   assert.deepEqual(exportFacts({}), { xlsx: { available: false, availability: "not_recorded" }, pdf: { available: false, availability: "not_recorded" } });
 });
@@ -468,7 +470,7 @@ const offered = (n, size) => ({ exists: true, missing: false, stale: false, avai
 const unoffered = (n, size) => ({ ...offered(n, size), exists: null, missing: null, availability: "unverified" });
 const notMade = { filename: null, exists: false, missing: false, stale: false, availability: "not_recorded" };
 const readbackOf = (xlsx, pdf = notMade, { saved = SAVED, generated = true } = {}) => ({ updated_at: saved, status: { quote_generated: generated }, exports: { xlsx, pdf } });
-const passAOf = (...copies) => new Map(copies.map((copy, index) => [id(index + 1), { updated_at: copy.updated_at, files: exportFacts(copy) }]));
+const passAOf = (...copies) => new Map(copies.map((copy, index) => [id(index + 1), { updated_at: copy.updated_at, generated: copy.status.quote_generated, files: exportFacts(copy) }]));
 const compared = (copy, live) => compareWithPassA(id(1), live, exportFacts(live), passAOf(copy)).pass_a;
 
 test("Pass B compares live's recorded hashes with Pass A's, unless the quote changed after the copy", () => {
@@ -486,25 +488,31 @@ test("Pass B compares live's recorded hashes with Pass A's, unless the quote cha
 test("Pass B never calls a quote with no file on either side the same", () => {
   const draft = readbackOf(notMade, notMade, { generated: false });
   assert.equal(compared(draft, draft), "no file on either side");
-  // Withdrawn before the copy was taken: offered on neither side.
-  assert.equal(compared(readbackOf(unoffered(1, 900)), readbackOf(unoffered(1, 900))), "no file on either side");
-  // A file on one side only is a difference.
-  assert.throws(() => compared(draft, readbackOf(offered(1, 900))), /xlsx file differs/);
+  // A file on one side only is a difference, offered or only recorded.
+  for (const file of [offered(1, 900), unoffered(1, 900)]) {
+    assert.throws(() => compared(draft, readbackOf(file)), /xlsx file differs/);
+    assert.throws(() => compared(readbackOf(file), draft), /xlsx file differs/);
+  }
 });
 
-test("Pass B goes on when a file is only withdrawn, and stops when its record is not Pass A's", () => {
-  const copy = readbackOf(offered(1, 900), offered(2, 40));
-  assert.equal(compared(copy, readbackOf(unoffered(1, 900), unoffered(2, 40))), "file withdrawn");
+test("Pass B compares the record of a withdrawn file, and stops when it is not Pass A's", () => {
+  const files = readbackOf(offered(1, 900), offered(2, 40));
+  const withdrawn = readbackOf(unoffered(1, 900), unoffered(2, 40));
+  assert.equal(compared(files, withdrawn), "same record");
+  // Withdrawn before the copy was taken, as every picked quote on live was on 28 Dec 2026: offered on neither side.
+  assert.equal(compared(withdrawn, withdrawn), "same record");
   // Withdrawn on the copy and offered again on live: the settings were put back.
-  assert.equal(compared(readbackOf(unoffered(1, 900)), readbackOf(offered(1, 900))), "file withdrawn");
+  assert.equal(compared(withdrawn, files), "same record");
   for (const [name, live] of Object.entries({
     "another file is recorded": readbackOf(unoffered(9, 900), unoffered(2, 40)),
     "another size is recorded": readbackOf(unoffered(1, 900), unoffered(2, 41)),
-    // The app calls the quote generated only while its stored file is the one it names.
-    "the stored file is gone": readbackOf(unoffered(1, 900), unoffered(2, 40), { generated: false }),
-    "one file is offered and the other is not": readbackOf(offered(1, 900), unoffered(2, 40)),
+    "a record is gone": readbackOf(unoffered(1, 900)),
     "the record holds no hash": readbackOf({ ...unoffered(1, 900), sha256: undefined }, unoffered(2, 40)),
-  })) assert.throws(() => compared(copy, live), /file differs/, name);
+    // The app calls the quote generated only while it finds a stored file that the quote names.
+    "no stored file is found": readbackOf(unoffered(1, 900), unoffered(2, 40), { generated: false }),
+  })) for (const copy of [files, withdrawn]) assert.throws(() => compared(copy, live), /file differs|no longer counts/, `${name}, ${copy === files ? "offered" : "withdrawn"} on the copy`);
+  assert.throws(() => compared(files, readbackOf(offered(1, 900), unoffered(2, 40))), /pdf file differs/, "one file is offered and the other is not");
+  assert.throws(() => compared(withdrawn, readbackOf(offered(9, 900), offered(2, 40))), /xlsx file differs/, "another file is offered");
 });
 
 test("a picked quote that is missing from live's list goes on only when live says it is gone", async () => {
@@ -526,17 +534,31 @@ test("a picked quote that is missing from live's list goes on only when live say
 test("Pass B names every picked quote it did not compare, with the reason, and counts both", () => {
   const walked = (quote, pass_a, status = "pass") => ({ name: "quote", status, detail: { id: quote, pass_a } });
   const targets = { name: "walk targets", status: "pass", detail: { gone: [id(6)] } };
-  const steps = [targets, walked(id(1), "same files"), walked(id(2), "changed since"), walked(id(3), "no file on either side"), walked(id(4), "file withdrawn"), walked(id(8), "same files")];
+  const steps = [targets, walked(id(1), "same files"), walked(id(2), "changed since"), walked(id(3), "no file on either side"), walked(id(4), "same record"), walked(id(8), "same files")];
   assert.deepEqual(comparedFiles([1, 2, 3, 4, 5, 6].map(id), { steps }), {
-    compared: 1,
+    compared: 2,
+    compared_by_record: [id(4)],
     not_compared: [
-      { id: id(2), reason: "changed since" }, { id: id(3), reason: "no file on either side" }, { id: id(4), reason: "file withdrawn" },
+      { id: id(2), reason: "changed since" }, { id: id(3), reason: "no file on either side" },
       { id: id(5), reason: "check not finished" }, { id: id(6), reason: "no longer on live" },
     ],
   });
   // A manifest that picks no quote is judged by the newest ones it walked.
-  assert.deepEqual(comparedFiles([], { steps, targets: [id(8)] }), { compared: 1, not_compared: [] });
+  assert.deepEqual(comparedFiles([], { steps, targets: [id(8)] }), { compared: 1, compared_by_record: [], not_compared: [] });
   assert.equal(comparedFiles([], { steps: [], targets: [] }).compared, 0);
+});
+
+test("Pass B ends as a pass only when it compared something and no picked quote is gone", () => {
+  const facts = (pass_a, gone = []) => comparedFiles([id(1), id(2)], { steps: [
+    { name: "walk targets", status: "pass", detail: { gone } }, { name: "quote 1", status: "pass", detail: { id: id(1), pass_a } },
+    ...(gone.length ? [] : [{ name: "quote 2", status: "pass", detail: { id: id(2), pass_a: "changed since" } }]),
+  ] });
+  for (const pass_a of ["same files", "same record"]) {
+    assert.equal(requireCompared(facts(pass_a)).compared, 1);
+    // Deleted by staff or lost by the release: the app answers the same, so a person has to say which.
+    assert.throws(() => requireCompared(facts(pass_a, [id(2)])), (error) => /1 picked quote.* no longer on live/.test(error.message) && error.stepFacts.not_compared[0].id === id(2), pass_a);
+  }
+  assert.throws(() => requireCompared(facts("no file on either side")), (error) => /Nothing was compared/.test(error.message) && error.stepFacts.compared === 0);
 });
 
 test("Pass B takes only a passing Pass A walk that downloaded the files", async () => {

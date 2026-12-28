@@ -765,7 +765,10 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      > 4. That run spends at most US$<cap> on AI, any repeat of it included.
      > 5. It puts live back to the version before if the live check, that run
      >    or your own test on live fails. These known failures do not count:
-     >    <each, with its task>.
+     >    <each, with its task>. One exception: if the live check fails only
+     >    because a picked quote is gone from live, or because it had nothing to
+     >    compare, live stays when staff say they deleted that quote, or when
+     >    the agent finds the quotes in order by hand. If not, it goes back.
      > 6. The live run signs in as two people: your saved admin sign-in and the
      >    test staff sign-in.
      >
@@ -865,20 +868,20 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    downloaded and checked on the copy, unless the quote was saved again after
    the copy was taken. It does not start when a picked quote is missing from
    Pass A's result. Its last line says how many picked quotes it compared
-   (`compared`), and `not_compared` names each other one with the reason:
+   (`compared`). `compared_by_record` names those of them whose files the copy
+   or live does not offer, because their company profile or pricing reference
+   was saved again: the hash and size in the app's record are the same on both
+   sides. That proves the record, not each stored file. `not_compared` names
+   each other quote with the reason:
    - `changed since`: staff saved it after the copy was taken.
-   - `no file on either side`: neither the copy nor live offers a file of it.
-   - `file withdrawn`: its company profile or pricing reference was saved, so
-     the app no longer offers the file (or offered none on the copy). Where
-     Pass A had the file, live's record of it still has the same hash.
-   - `no longer on live`: the app answers that it has no such quote. Ask staff
-     who deleted it. If nobody did, the release lost it: roll back.
+   - `no file on either side`: no file of it is recorded on the copy or on live.
+   - `no longer on live`: the app answers that it has no such quote. It says the
+     same for a quote staff deleted and for a stored one it cannot read.
    - `check not finished`: the walk stopped first.
 
-   Before live is kept, compare each of these by hand: its recorded hashes with
-   the ones of the first Pass A, or what changed. A file that differs, or that
-   is gone for any other reason, still stops the check. A run that compared
-   none ends as failed, with `files compared with Pass A` as its last step; see
+   A file or a record that differs, or that is gone for another reason, stops the
+   check. A run that misses a picked quote, or that compared none, goes on to its
+   end and then fails on its last step, `files compared with Pass A`: see
    8.5. Every channel it opens is read-only: the browser and
    its own API requests send only reads and the sign-in form, refuse
    anything else before it is sent, and list both in the result. It never
@@ -913,11 +916,18 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    release as failed. Exit 2 refused before any effect and exit 1 failed
    part way: live may still run the candidate, so pin the previous image by
    hand and deploy at once. When `files compared with Pass A` is the only step
-   of Pass B that failed, nothing is wrong yet, but nothing was shown to be
-   right either: compare the picked quotes by hand before you run the rollback.
-   All in order: record what was compared, and keep the candidate without the
-   rollback command, which rolls back every failed result. Anything that
-   differs, or that you cannot compare: run it. A failed identity check also means pinning the
+   of Pass B that failed, a person decides before the rollback is run:
+   - `no longer on live`: ask staff who deleted the quote. Somebody did: in
+     order. Nobody did, or you cannot find out: the release lost it.
+   - Nothing compared: look at each quote in `not_compared`. `changed since` is
+     in order when staff say they saved it after the copy was taken; the
+     recorded hashes and sizes are in both results, in the `files` of its
+     `reopens read-only` step. `no file on either side` is in order when it is a
+     draft: Pass A has `generated` false.
+
+   All in order: record who said what and what was compared, and keep the
+   candidate without the rollback command, which rolls back every failed result.
+   Anything else: run it. A failed identity check also means pinning the
    previous image and deploying again.
    - **What staff see after a rollback** (seen on 25 Dec 2026 on the version
      before): a quote analysed on the newer version and not yet confirmed opens,

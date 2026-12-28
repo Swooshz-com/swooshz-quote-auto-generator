@@ -41,10 +41,11 @@
 // host) may pass --download-files: it fetches each available export and checks
 // its bytes against the recorded hash. Pass B on live downloads nothing: it
 // compares each quote's recorded export hashes with Pass A's (--expect-files).
-// Its last line says how many picked quotes it compared and names each one it
-// did not, with the reason: changed since the copy, no file on either side, a
-// file withdrawn when its settings were saved, or no longer on live. A file that
-// differs stops it, and a run that compared nothing fails. --targets-out and
+// Its last line says how many picked quotes it compared, names those of them
+// compared by their record alone (their files are not offered), and names each
+// one it did not compare, with the reason. A file or a record that differs stops
+// it; it fails at its end when a picked quote is no longer on live, or when it
+// compared nothing. --targets-out and
 // --download-files are refused on any host that does not say rehearsal.
 // --click-budget (Pass A only) runs the Quote Basis click probe
 // (scripts/lib/basis-click-probe.mjs, the CI click-budget job's) on the largest
@@ -1046,60 +1047,61 @@ export async function basisPageChecks(page) {
 }
 
 // An export is checked only when the quote has it now: Excel-only quotes (the
-// default) have no PDF, and that is recorded, never a failure.
+// default) have no PDF, and that is recorded, never a failure. A file the app
+// does not offer keeps the hash and size its record holds, so that two results
+// can still be compared.
 export function exportFacts(readback) {
   const facts = {};
   for (const kind of ["xlsx", "pdf"]) {
     const record = readback?.exports?.[kind];
-    const available = record?.exists === true && record?.stale === false && /^[0-9a-f]{64}$/i.test(String(record?.sha256 || ""));
-    facts[kind] = available
-      ? { available: true, sha256: String(record.sha256).toLowerCase(), size_bytes: Number(record.size_bytes) }
-      : { available: false, availability: String(record?.availability || "not_recorded") };
+    const sha256 = String(record?.sha256 || "").toLowerCase();
+    const recorded = /^[0-9a-f]{64}$/.test(sha256) ? { sha256, size_bytes: Number(record.size_bytes) } : null;
+    const available = record?.exists === true && record?.stale === false && recorded !== null;
+    facts[kind] = available ? { available, ...recorded } : { available, availability: String(record?.availability || "not_recorded"), ...recorded };
   }
   return facts;
 }
 
-// A file the app no longer offers only because its company profile or pricing reference was saved again: the quote still
-// counts as generated, which the app says only while its stored file is the one it names (project_saved, webapp/server.py).
-// Its record stays in the answer. With another file of the quote still offered, that reason does not hold.
-function withdrawnRecord(readback, files, kind) {
+// Whether a file is no longer offered only because its company profile or pricing reference was saved again. The app then
+// still counts the quote as generated, which it does while it finds a stored file that the quote names (project_saved,
+// webapp/server.py): one of the two is enough, so this proves the record and never each stored file. With another file of
+// the quote still offered, that reason does not hold.
+function onlyWithdrawn(readback, files, kind) {
   const record = readback?.exports?.[kind];
-  const withdrawn = record?.availability === "unverified" && record.stale === false && readback.status?.quote_generated === true
+  return record?.availability === "unverified" && record.stale === false && readback.status?.quote_generated === true
     && !Object.values(files).some((file) => file.available);
-  return withdrawn ? { sha256: String(record.sha256 || "").toLowerCase(), size_bytes: Number(record.size_bytes) } : null;
 }
 
 const SAME_FILES = "same files";
+const SAME_RECORD = "same record";
+const GONE = "no longer on live";
 
 // Pass B: the recorded hashes on live must equal what Pass A downloaded from the
-// copy. Anything it had nothing to compare with is said in words, never as the same.
+// copy. Of a file that one side does not offer only the record is compared, and
+// that is said in words. A quote with no record on either side is never the same.
 export function compareWithPassA(id, readback, files, expected) {
   const before = expected.get(id);
   if (!before) return { pass_a: "not walked" };
   if (String(before.updated_at ?? "") !== String(readback?.updated_at ?? "")) return { pass_a: "changed since" };
   let same = 0;
-  let withdrawn = 0;
+  let byRecord = 0;
   for (const kind of ["xlsx", "pdf"]) {
-    const was = before.files?.[kind];
+    const was = before.files?.[kind] ?? {};
     const now = files[kind];
-    if (!was?.available && !now.available) continue;
-    // Withdrawn on the copy already, and offered on live since its settings were put back: Pass A had no file to check.
-    if (now.available && was?.availability === "unverified") {
-      withdrawn += 1;
-      continue;
-    }
-    const record = now.available ? now : withdrawnRecord(readback, files, kind);
-    assert(was?.available && record && was.sha256 === record.sha256 && was.size_bytes === record.size_bytes,
+    if (!was.available && !now.available && !was.sha256 && !now.sha256) continue;
+    assert(was.sha256 && was.sha256 === now.sha256 && was.size_bytes === now.size_bytes && (now.available || !was.available || onlyWithdrawn(readback, files, kind)),
       `The ${kind} file differs from the one Pass A checked on the copy.`);
-    if (now.available) same += 1;
-    else withdrawn += 1;
+    if (was.available && now.available) same += 1;
+    else byRecord += 1;
   }
-  if (withdrawn) return { pass_a: "file withdrawn" };
-  return { pass_a: same ? SAME_FILES : "no file on either side" };
+  assert(before.generated !== true || readback.status?.quote_generated === true, "The quote no longer counts as generated, as it did on the copy: no stored file that it names was found.");
+  if (same) return { pass_a: SAME_FILES };
+  return { pass_a: byRecord ? SAME_RECORD : "no file on either side" };
 }
 
 // The picked quotes that are not in live's list. Only Pass B may go on without one, and only when the app itself answers
-// that it has no such quote: staff may have deleted it since the copy. It is then named as not compared.
+// that it has no such quote. Staff may have deleted it since the copy, or the release lost it: the app answers the same for
+// a stored quote it cannot read. So it is named, the walk goes on, and the run fails at its end (requireCompared).
 export async function goneFromLive(run, picked, list) {
   const missing = picked.filter((id) => !list.some((session) => session.session_id === id));
   for (const id of missing) {
@@ -1113,17 +1115,28 @@ export async function goneFromLive(run, picked, list) {
   return missing;
 }
 
-// How many of the picked quotes this Pass B compared with Pass A's files, and each one it did not, with the reason: those
-// are compared by hand before live is kept. A manifest that picks no quote is judged by the newest ones it walked.
+// How many of the picked quotes this Pass B compared with Pass A's, which of them by their record alone, and each one it did
+// not, with the reason. A manifest that picks no quote is judged by the newest ones it walked.
 export function comparedFiles(picked, result) {
   const found = new Map();
   for (const { status, detail } of result.steps) {
-    for (const id of detail?.gone ?? []) found.set(id, "no longer on live");
+    for (const id of detail?.gone ?? []) found.set(id, GONE);
     if (status === "pass" && detail?.pass_a) found.set(detail.id, detail.pass_a);
   }
   const ids = picked.length ? picked : result.targets ?? [];
-  const notCompared = ids.filter((id) => found.get(id) !== SAME_FILES).map((id) => ({ id, reason: found.get(id) ?? "check not finished" }));
-  return { compared: ids.length - notCompared.length, not_compared: notCompared };
+  const notCompared = ids.filter((id) => ![SAME_FILES, SAME_RECORD].includes(found.get(id))).map((id) => ({ id, reason: found.get(id) ?? "check not finished" }));
+  return { compared: ids.length - notCompared.length, compared_by_record: ids.filter((id) => found.get(id) === SAME_RECORD), not_compared: notCompared };
+}
+
+// A run that compared nothing, or that misses a picked quote, never ends as a pass: a person decides (runbook step 8.5).
+export function requireCompared(facts) {
+  const gone = facts.not_compared.filter(({ reason }) => reason === GONE).length;
+  const failures = [
+    ...(gone ? [`${gone} picked quote(s) no longer on live: ask staff who deleted them.`] : []),
+    ...(facts.compared ? [] : ["Nothing was compared with Pass A: compare the picked quotes by hand."]),
+  ];
+  if (failures.length) throw Object.assign(new Error(failures.join(" ")), { stepFacts: facts });
+  return facts;
 }
 
 async function walkQuote(run, sessionId) {
@@ -1411,14 +1424,8 @@ async function liveReadonly(run) {
   if (run.options.manifestIds) await liveWalk(run, run.options.manifestIds);
   await run.step("served app.js", () => capturedAppJs(run));
   await run.step("no write attempted", () => assertNoWriteAttempted(run.readOnly));
-  // Last, so a run that compared nothing still holds every other fact; it never ends as a clean pass.
-  if (run.options.expectedFiles) {
-    await run.step("files compared with Pass A", () => {
-      const facts = comparedFiles(run.options.manifestIds.ids, run.result);
-      if (!facts.compared) throw Object.assign(new Error("No file was compared with Pass A's. Compare the picked quotes by hand before live is kept."), { stepFacts: facts });
-      return facts;
-    });
-  }
+  // Last, so a run that fails here still holds every other fact.
+  if (run.options.expectedFiles) await run.step("files compared with Pass A", () => requireCompared(comparedFiles(run.options.manifestIds.ids, run.result)));
 }
 
 export async function runChecks(options, playwright) {
@@ -1506,7 +1513,7 @@ export async function readPassAFiles(file) {
   const expected = new Map();
   for (const step of result.steps || []) {
     if (/^quote [0-9]+ reopens read-only$/.test(step?.name) && step.status === "pass" && step.detail?.id) {
-      expected.set(step.detail.id, { updated_at: step.detail.updated_at ?? null, files: step.detail.files || {} });
+      expected.set(step.detail.id, { updated_at: step.detail.updated_at ?? null, generated: step.detail.generated, files: step.detail.files || {} });
     }
   }
   if (!expected.size) throw new UsageError("--expect-files holds no reopened quote");
