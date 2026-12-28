@@ -20872,7 +20872,7 @@ eval([
   "quoteOutputProgressForNavigation",
   "normalizeBasisLines",
   "normalizeQuoteBasisSections",
-  "hasOpenClarificationQuestion", "basisConfirmBlockReason",
+  "hasOpenClarificationQuestion", "askedQuantityReason", "basisQuantityIsAsked", "basisConfirmBlockReason",
   "hasSubmittedQuoteBasis",
   "hasCompletedQuoteBasis",
   "sidePanelBlockReason",
@@ -23064,6 +23064,7 @@ eval([
   "companyProfilePresets",
   "presetOptionValue",
   "selectedPreset",
+  "emptyQuoteCompanyFields",
   "loadSelectedPreset",
 ].map(extractFunction).join("\n"));
 
@@ -23512,6 +23513,8 @@ async function postJson(url, payload) {
 }
 
 function holdOpenedCompanyProfile() {}
+function emptyQuoteCompanyFields() {}
+const COMPANY_PROFILE_FIELDS = eval(source.match(/^const COMPANY_PROFILE_FIELDS = (\[[^]*?^\]);/m)[1]);
 eval([
   "safeId",
   "safeProfileId",
@@ -23538,6 +23541,7 @@ eval([
   "finishProfileSave",
   "saveNamedCompanyProfile",
   "confirmProfileNameSave",
+  "companyProfileHasContent",
   "normalizeImportedCompanyProfile",
   "handlePresetImportFileChange",
 ].map(extractFunction).join("\n"));
@@ -23714,6 +23718,7 @@ function persistLastProfilePresetSelection(value) { persistedSelection = value; 
 function appIsBusy() { return false; }
 function genericFailureMessages(value) { return value?.errors || ["Failed."]; }
 let importDefaultsApplied = null;
+function emptyQuoteCompanyFields() {}
 function applyQuoteDetails(defaults) {
   if (!state.importing) throw new Error("Import defaults should not apply for a normal save.");
   importDefaultsApplied = defaults;
@@ -32287,7 +32292,7 @@ eval([
   "basisOutputLineCount",
   "unresolvedConfirmLines",
   "quoteOutputProgressForNavigation",
-  "hasOpenClarificationQuestion", "basisConfirmBlockReason",
+  "hasOpenClarificationQuestion", "askedQuantityReason", "basisQuantityIsAsked", "basisConfirmBlockReason",
   "outputComparableText",
   "basisTagLabel",
   "hasPricingReferenceDescription",

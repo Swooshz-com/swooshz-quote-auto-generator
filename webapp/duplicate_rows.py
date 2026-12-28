@@ -16,6 +16,7 @@ they stand (`duplicateLinesNote` in webapp/static/app.js) and no saved note can 
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable, Hashable, Iterable
 
@@ -23,7 +24,13 @@ from typing import Any, Callable, Hashable, Iterable
 # Below the AI's own predicted-size confidence (60), so a flagged line reads as one to check.
 DUPLICATE_CONFIDENCE_CAP = 50
 EXCLUDED_TAGS = frozenset({"exclude"})
-WORD_RE = re.compile(r"[a-z0-9]+(?:\.[0-9]+)?")
+WORD_RE = re.compile(r"(?:[a-z0-9]|[^\x00-\x7f])+(?:\.[0-9]+)?")
+
+
+def line_words(text: str) -> frozenset[str]:
+    """The words of a line in any script: runs of letters, their marks and digits (`duplicateLineGroups` in app.js)."""
+    letters = "".join(char if char.isascii() or unicodedata.category(char)[0] in "LMN" else " " for char in text.casefold())
+    return frozenset(WORD_RE.findall(letters))
 
 
 @dataclass(frozen=True)
@@ -36,7 +43,7 @@ class DraftLine:
 
     def identity(self) -> tuple[str, frozenset[str], Hashable]:
         # Plain words, with no stop list or synonyms: lines are alike only when their own words are.
-        return self.catalog_id, frozenset(WORD_RE.findall(self.text.casefold())), self.measure
+        return self.catalog_id, line_words(self.text), self.measure
 
 
 class DuplicateRowCheck:
@@ -59,7 +66,7 @@ class DuplicateRowCheck:
                 text = line.get("text") if isinstance(line.get("text"), str) else ""
                 tag = line.get("tag") if isinstance(line.get("tag"), str) else ""
                 # Informational lines have no row; excluded lines are already out of the quote.
-                if row is None or not WORD_RE.search(text.casefold()) or tag.casefold() in EXCLUDED_TAGS:
+                if row is None or not line_words(text) or tag.casefold() in EXCLUDED_TAGS:
                     continue
                 keyword = row.get("pricing_keyword")
                 unit = row.get("unit") if isinstance(row.get("unit"), str) else ""

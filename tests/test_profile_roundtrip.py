@@ -48,18 +48,19 @@ for (const phase of ['empty', 'basis', 'output']) {
       downloadFile:phase === 'output' ? {url:'/synthetic.xlsx'} : null,
       pdfFile:phase === 'output' ? {url:'/synthetic.pdf'} : null};
     const before = JSON.parse(JSON.stringify(state));
-    let applied = 0, downloadsUpdated = 0;
+    let applied = 0, emptied = 0, downloadsUpdated = 0;
     const context = {state,applyQuoteDetails(value, options) {
       assert.deepStrictEqual(value, defaults);
       assert.deepStrictEqual(JSON.parse(JSON.stringify(options)),{includeLogo:true,clearLogo:true,partial:true});
+      assert.strictEqual(emptied, 1, 'the former company was not emptied first');
       applied++;
-    },updateDownloadButton(){downloadsUpdated++;},
+    },emptyQuoteCompanyFields(){emptied++;},updateDownloadButton(){downloadsUpdated++;},
       clearGeneratedQuoteState(){throw Error('Profile import discarded the quote');},
       setWorkflowStage(){throw Error('Profile import changed the quote workflow');}};
     vm.createContext(context);
     vm.runInContext(functions,context);
     context.applySavedCompanyProfileProfile({defaults});
-    assert.strictEqual(applied,Object.keys(defaults).length ? 1 : 0);
+    assert.deepStrictEqual([emptied, applied],Object.keys(defaults).length ? [1, 1] : [0, 0]);
     assert.strictEqual(state.outputRevision,phase === 'output' ? 4 : 3);
     assert.strictEqual(downloadsUpdated,phase === 'output' ? 1 : 0);
     assert.strictEqual(context.downloadFileIsFresh(),false);

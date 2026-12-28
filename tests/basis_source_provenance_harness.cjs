@@ -16,11 +16,15 @@ if (input.response_rows) {
  const output=outputRowsAlignedToBasis(input.response_rows.map(outputRowFromLineItem));
  result={output:output.map(r=>({id:r.source_basis_line_id,quantity:r.quantity,unit:r.unit,authority:outputPriceAuthority(r)?.variant||null,quoted:outputCellDisplayValue(r,'quoted_unit_price'),amount:outputCellDisplayValue(r,'amount')}))};
 } else {
-applyPossiblePricingMatch(section.id,index,0);
+if (input.typed_size) {
+ // Staff type the size the line asks for, in its own box; the pick made before stays.
+ appIsBusy=()=>false;updateBasisLines=()=>{};HeldOutput.clearForBasisChange=()=>false;
+ if (!applyBasisFreeQuantity(section.id,index,input.typed_size)) throw new Error('the size was not taken');
+} else applyPossiblePricingMatch(section.id,index,0);
 const selected=state.quoteBasisSections.find(s=>s.id===section.id).lines[index];
 const pending=pendingPricingSelections();
-result={before,selected,pending,sections:state.quoteBasisSections,source_rows_unchanged:JSON.stringify(state.lineItems)===JSON.stringify(input.request.line_items)};
+result={before,selected,pending,sections:state.quoteBasisSections,line_items:state.lineItems,source_rows_unchanged:JSON.stringify(state.lineItems)===JSON.stringify(input.request.line_items)};
 }
 `,ctx);
-if (!input.response_rows) { assert.equal(ctx.result.selected.tag,'Include');assert.equal(ctx.result.selected.custom_pricing,undefined);assert.equal(ctx.result.pending.length,1);assert.equal(ctx.result.source_rows_unchanged,true); }
+if (!input.response_rows) { assert.equal(ctx.result.selected.tag,'Include');assert.equal(ctx.result.selected.custom_pricing,undefined);assert.equal(ctx.result.pending.length,1);if (!input.typed_size) assert.equal(ctx.result.source_rows_unchanged,true); }
 console.log(JSON.stringify(ctx.result));
