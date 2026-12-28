@@ -28141,15 +28141,24 @@ class QuoteTemplateDraft {
 
   // Puts a new page column at position `at` (1-based). Everything from there on moves one column right, and a
   // block, table column or totals part that runs across `at` widens by one, so every block keeps its columns.
+  // Returns a note when the client details' indented lines could not keep theirs, else "".
   insertGridColumn(at) {
     this.t.grid.columns.splice(at - 1, 0, { width: QT_INSERTED_COLUMN_WIDTH, hidden: false });
     const shift = (part) => {
       if (part.col >= at) part.col += 1;
       else if (part.col + part.span - 1 >= at) part.span += 1;
     };
+    let note = "";
     this.t.blocks.forEach((block) => {
-      // Indented client lines keep their page column.
-      if (block.type === "client_details" && block.col < at && at <= block.col + block.indent_cols && block.indent_cols < QT_RULES.indentMax) block.indent_cols += 1;
+      // Indented client lines keep their page column, as far in as they can be set.
+      if (block.type === "client_details" && block.col < at && at <= block.col + block.indent_cols) {
+        if (block.indent_cols < QT_RULES.indentMax) {
+          block.indent_cols += 1;
+        } else if (block.fields.some((field) => field === "attention" || field === "client_title")) {
+          note = `The attention name and title in Client details now start in column ${qtLetter(block.col + block.indent_cols)}, one column further left. `
+            + `They can be set in by at most ${QT_RULES.indentMax} columns.`;
+        }
+      }
       shift(block);
       if (block.type === "item_table") block.columns.forEach(shift);
       if (block.type === "totals") {
@@ -28157,11 +28166,13 @@ class QuoteTemplateDraft {
         if (block.currency_col >= at) block.currency_col += 1;
       }
     });
+    return note;
   }
 
   // Adds the next kind of column the table lacks beside its neighbour in the usual order (a unit column after
   // the quantity). When the page column there is taken, a new page column goes in and the rest of the page
-  // moves one column right. A full page uses the table's first free page column; a note says why when it cannot.
+  // moves one column right. A full page uses the table's first free page column; a note says why when it cannot,
+  // or what else moved.
   addTableColumn(table) {
     const key = this.nextTableKey(table);
     if (!key || table.columns.length >= QT_RULES.maxTableColumns) return "Every kind of column is already in the table.";
@@ -28174,9 +28185,10 @@ class QuoteTemplateDraft {
     const at = before ? beside : after.col;
     const free = this.freeTableCells(table);
     let col = free.includes(beside) && !this.t.grid.columns[beside - 1].hidden ? beside : 0;
+    let note = "";
     if (!col && this.t.grid.columns.length < QT_RULES.gridMax) {
       const tableEnd = table.col + table.span;
-      this.insertGridColumn(at);
+      note = this.insertGridColumn(at);
       // The table takes in the new page column also when it lands just before its first or after its last column.
       if (table.col === at + 1) { table.col = at; table.span += 1; } else if (at === tableEnd) table.span += 1;
       col = at;
@@ -28187,7 +28199,7 @@ class QuoteTemplateDraft {
     const next = table.columns.findIndex((column) => column.col > col);
     table.columns.splice(next < 0 ? table.columns.length : next, 0, { key, label: QT_RULES.defaultLabel[key], col, span: 1, align, item_align: align });
     this.fitTotals();
-    return "";
+    return note;
   }
 
   // Every quote needs the description and amount columns, so those cannot be removed.
