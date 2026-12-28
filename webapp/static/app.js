@@ -24320,6 +24320,13 @@ class HeldOutput {
     return changed;
   }
 
+  // Whether a new analysis gave the line's row other words since the last Confirm, not only another size of them. A receipt
+  // to price it later is for its words as they are now, so staff ticked it anew: the older row's question is not about it.
+  static isAnotherItem(built, confirmed) {
+    const [now, before] = [built, confirmed].map((row) => HeldOutput.fields(row).description);
+    return !sameWordsButTheirSize(before, now, built.unit);
+  }
+
   // What staff typed in this row and what its line changed since; null for a row that is not one staff could have typed in.
   typedIn(row) {
     const own = this.ownOf(row);
@@ -24466,9 +24473,11 @@ class HeldOutput {
       row = copiedOutputRow(priceTyped ? { ...built, ...kept } : next,
         { price_mode: "Priced", pricing_authority: { variant: own.pricing_authority?.variant === "none" ? "none" : "historical" } });
     }
-    // Left to price later, and only its size is typed: it stays so (#209). A row that asks for a price goes on asking, as
-    // nothing saved tells one that an earlier release made ask from one whose typed price ended with its unit.
-    if (outputPricingIsDeferred(built) && outputPricingIsDeferred(own) && words(row) === words(built)) {
+    // Left to price later, and only its size is typed: it stays so (#209). A row that asks for a price goes on asking while
+    // it is for the same item: nothing saved tells one that an earlier release made ask from one whose typed price ended
+    // with its unit.
+    const leftForLater = outputPricingIsDeferred(own) || (!authority && row.price_mode !== "Included" && HeldOutput.isAnotherItem(built, confirmed));
+    if (outputPricingIsDeferred(built) && leftForLater && words(row) === words(built)) {
       row = normalizeOutputRow(rowPricedLater(row, built.deferred_pricing));
     }
     const [mine, now] = [own, row].map(HeldOutput.fields);
@@ -24480,9 +24489,10 @@ class HeldOutput {
     };
   }
 
-  // The row as this Confirm gives it, for Reset Draft on Output: a price staff typed is not the basis' own.
+  // The row as this Confirm gives it, for Reset Draft on Output: a price staff typed is not the basis' own. A row left to
+  // price later is taken with its own receipt, which the next Confirm goes by.
   confirmedRow(built, confirmed, { changed, priceTyped, unitChanged }) {
-    if (!changed.size) return built.pricing_authority?.variant === "catalog" ? built : confirmed;
+    if (!changed.size) return built.pricing_authority?.variant === "catalog" || outputPricingIsDeferred(built) ? built : confirmed;
     return priceTyped && !unitChanged && !changed.has("pricing_keyword") ? copiedOutputRow(built, confirmed) : built;
   }
 }

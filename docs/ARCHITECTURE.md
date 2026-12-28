@@ -223,6 +223,7 @@ request is only what the page says. The page decides no more than whether to ask
 | At another size typed in Output | The same tick | The receipt for its line's size, or the analysis' own | All below | The same |
 | Its receipt lost at such a size in an earlier release | Staff: one tick if the size was typed on Quote Basis, Reset Draft on Output if there | The analysis' own receipt | All below | The same, also after Confirm |
 | Other words or another section, never offered, or a receipt that is forged, of another quote, line, user or reference | Nobody | Nothing does | | The same |
+| Another item under the same line id, from a new analysis | Staff, by a tick of the new line; what was typed in the older Output is not about it | The new analysis' receipt | All below | The same |
 | A typed price that ended with its unit | Nobody until staff type a price or press Reset Draft on Output | The page does not ask | | The same, also after Confirm, a sort, a refresh, in a second window and in a copy |
 
 - **All below:** the pricing reference as it is now does not list the item, also in the unit just typed; the line is
@@ -234,7 +235,8 @@ request is only what the page says. The page decides no more than whether to ask
   size.
 - **No row stops asking by itself:** a row in Output that asks for a price is never put back to "Price to be discussed" by
   a Confirm. After a refresh nothing saved tells one that an earlier release made ask from one whose typed price ended with
-  its unit, so both go on asking.
+  its unit, so both go on asking. Only a new analysis that gives the line other words ends the question,
+  as staff then tick the new item.
 - A saved quote is not rewritten: it changes when staff next confirm it.
 
 The external quotation API remains disabled. Staff access and persisted quote

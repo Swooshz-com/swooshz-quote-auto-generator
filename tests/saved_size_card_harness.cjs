@@ -51,7 +51,7 @@ hydrateProfileLogoFingerprints = async ({ profiles, companyProfiles }) => ({ pro
  "clearAiFailureBanner", "renderQuoteDashboard", "scrollDashboardSessionIntoView", "renderMessages", "setDashboardLoadingState", "renderFiles", "renderProfileOptions", "renderPresetOptions",
  "showQuoteFlow", "setSidePanel", "renderQuoteCommercialReviewState", "logClientEvent", "clearPricingReviewMessages", "forgetQuoteErrors", "saveWorkspaceViewState", "saySavedQuoteDiffers",
  "waitForUiPaint", "showQuoteNotSavedModal"].forEach((name) => { globalThis[name] = () => {}; });
-let basisHtml = "";
+let basisHtml = "", olderRows = [];
 updateQuoteBasisCard = () => { basisHtml = renderQuoteBasisMessage(state.quoteBasis, state.draftSource || "restored"); };
 postJson = async (url, body) => JSON.parse(await http("POST", url, body));
 getJson = async (url) => JSON.parse(await http("GET", url));
@@ -74,6 +74,10 @@ const steps = {
     setWorkflowStage("basis_review");
     return look();
   },
+  // Staff press Re-Analyse, and this is its answer. Until the next Confirm the quote opened again shows the rows of before
+  // it: renderPricingMatches, left out here, puts them back from the last ones it drew (olderOutput).
+  async reanalysed(draft) { olderRows = JSON.parse(JSON.stringify(state.outputRows)); applyAnalysedDraft(draft); captureOriginalAnalysisSnapshot(draft); setWorkflowStage("basis_review"); return look(); },
+  async olderOutput() { state.outputRows = olderRows.map((row) => normalizeRestoredPricingRow(row, normalizeOutputRow)); return { older: outputIsOlder() }; },
   async save() { const failure = {}; const saved = await saveCurrentQuoteSession({ includeDraftState: true, saveFailure: failure }); return { saved: Boolean(saved), status: failure.failure?.status || 200 }; },
   // Another browser: nothing of this page is left, only the saved quote.
   async open(id) {

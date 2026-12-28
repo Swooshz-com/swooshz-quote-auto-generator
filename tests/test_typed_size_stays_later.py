@@ -170,6 +170,27 @@ class TypedSizeStaysLaterTest(unittest.TestCase):
                 self.assertEqual(shown[-4]["later"]["crew"], [9, True])
                 self.assert_later(shown, crew="3 lot")
 
+    def test_a_line_a_new_analysis_gave_other_words_is_left_for_later_by_its_own_tick(self):
+        # The quote is analysed again, its lines are ticked, and it is opened again: Output still shows the older rows. What staff
+        # type there is for the older item, so it says nothing of the new line under the same id.
+        name, confirm, request = "quote-typed-size-reanalysed", ["confirm", None], ["request", None]
+        older = {"canopy": ("brochure stand", 5, "nos", None), "posts": ("curved lounge edging", 2, "nos", None), "arch": ("carved timber sign", 1, "nos", None),
+                 "vase": ("glass vase", 4, "nos", None), "lamp": ("paper lamp", 6, "nos", None), "swing": ("rope swing", 4, "nos", None)}
+        newer = {**older, "swing": ("rope swing", 4, "sets", None), "canopy": ("lockable glass showcase", 5, "nos", None), "posts": ("folding stool", 2, "nos", None), "arch": ("neon slogan", 3, "nos", None)}
+        first, second = (self.quotes.analysis(name, KNOWN, more=lines) for lines in (older, newer))
+        typed = (["output", ["canopy", "unit_price_override", "95"]], ["output", ["posts", "quantity", "7"]], ["output", ["arch", "unit_price_override", "9"]], ["output", ["arch", "unit", "sets"]],
+                 ["output", ["lamp", "unit_price_override", "9"]], ["output", ["lamp", "unit", "sets"]], ["output", ["swing", "unit", "lot"]])
+        # The first Output: each row but the swing priced, and the vase's price ended with its unit, before the tick that leaves it for later.
+        priced = (*(["output", [line, "unit_price_override", "80"]] for line in newer if line != "swing"), ["output", ["vase", "unit", "sets"]])
+        shown = self.quotes.page(self.backend, ["analysed", [name, first]], ["tick", None], confirm, *priced, ["save", None], ["reanalysed", second], ["tick", None], ["save", None],
+                                 ["open", name], ["olderOutput", None], *typed, confirm, request, ["save", None], ["open", name], confirm, request, ["reset", None], known=KNOWN)
+        for end, then in ((-5, "at once"), (-1, "opened again")):
+            with self.subTest(then=then):
+                billed, confirmed = self.quotes.billed(shown[:end][-1], status="needs_confirmation"), shown[:end][-2]
+                self.assertEqual({line: confirmed["later"][line] for line in newer}, {"canopy": [5, True], "posts": [2, True], "arch": [3, True], "vase": [4, True], "lamp": [6, False], "swing": [4, True]})
+                self.assertEqual(len(confirmed["errors"]), 1, "the lamp, whose words are the same and whose price ended after its tick, goes on asking")
+        self.assertEqual(({line for line, (_, later) in shown[-1]["later"].items() if line in newer and later}, shown[-1]["errors"]), (set(newer) - {"lamp"}, []), "Reset Draft on Output, where the lamp has its first price again")
+
     def test_a_unit_the_price_list_has_the_item_in_is_asked_for_its_price(self):
         # "synthetic carpet tile" is listed by the sqm: the server, which decides, stops the Excel, and Output asks for the price from then on.
         lines = {**LINES, "tile": ("synthetic carpet tile", 3, "nos", None)}
