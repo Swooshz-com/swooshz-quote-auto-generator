@@ -7,8 +7,8 @@ booth.3ds, booth.glb, empty.blend, hostile.blend, linked.blend, hungry.blend, vi
 big_facts.blend, copies.blend, copies_cm.blend, kept.blend, outlined.blend, instancers.blend,
 nested_instancers.blend, undrawn.blend, two_on_corners.blend, in_order.blend, posed.blend, linked_shapes.blend, bent_texts.blend,
 collection_placed_whole.blend, kept_twice.blend, edited.blend, hidden_from_camera.blend, only_a_shadow.blend,
-only_a_shadow_eevee.blend, only_eevee_shows.blend, only_workbench_shows.blend, holes.blend, holes_workbench.blend, hole_eevee.blend, one placed_<what>.blend for each of PLACED and one
-missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by
+only_a_shadow_eevee.blend, only_eevee_shows.blend, only_workbench_shows.blend, holes.blend, holes_workbench.blend,
+hole_eevee.blend, one placed_<what>.blend for each of PLACED and one missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by
 absolute path. hostile.blend carries three scripts that would write into CANARY if they ever ran: a registered text block, a Python driver and a Freestyle style module,
 plus a compositor File Output node aimed there. hungry.blend is a small file whose subdivided objects need
 several times the helper's 4 GiB memory cap once Blender evaluates them. visibility.blend is the booth plus

@@ -45,11 +45,10 @@ pictures, sees a file. Other engines ask less: EEVEE only whether a thing itself
 it, and Workbench nothing. In a file that renders with one of them such things are left out as well, and it is noted
 `parts_missing` when its own render shows them.
 
-A thing set to Holdout is measured and exported as any other, but its own render shows a hole there, and so do the helper's
-pictures: the file is noted `parts_missing`. Cycles goes by the setting of the scene's own object and by that of a collection
-it stands in, so of a placed copy by those of what places it. EEVEE goes by the setting of the thing itself, in a copy too,
-and by the collection of what places it. A file that renders with Workbench, which knows no Holdout, gets no note, though the
-pictures show the hole.
+A thing set to Holdout is measured and exported as any other, but the helper's pictures show a hole there: the file is noted
+`parts_missing`, whatever engine it renders with. Cycles, which makes the pictures, goes by the setting of the scene's own
+object and by that of a collection it stands in, so of a placed copy by those of what places it. EEVEE also goes by the
+setting of the copied thing itself: a file that renders with it is noted for that too, as its own render shows the hole.
 
 Some settings are in a file twice, once for working in it and once for rendering: whether a modifier is on, how fine
 Subdivision is, how many steps a Screw takes, how smooth a curve or metaball is, how many particles show. The sizes and

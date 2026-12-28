@@ -842,13 +842,10 @@ class DrawnTests(unittest.TestCase):
                                         show_particles=any(modifier.type == "PARTICLE_SYSTEM" for modifier in thing.modifiers),
                                         persistent_id=((placed[1] if placed else ()) + (unused,) * 8)[:8])
                   for thing, metres, *placed in instances]
-        objects = [*dict.fromkeys(thing.original for row in instances for thing in (row[0], *row[2:3])), *unlisted]
-        cut_out = layer("cut out", holdout=True, objects=[thing for thing in objects if thing.in_holdout_collection])
         self.convert.bpy.context = types.SimpleNamespace(
-            evaluated_depsgraph_get=lambda: types.SimpleNamespace(object_instances=listed),
-            view_layer=types.SimpleNamespace(layer_collection=layer("all", layer("more", cut_out), objects=objects)))
+            evaluated_depsgraph_get=lambda: types.SimpleNamespace(object_instances=listed))
         self.convert.bpy.data = types.SimpleNamespace(
-            objects=objects,
+            objects=[*dict.fromkeys(thing.original for row in instances for thing in (row[0], *row[2:3])), *unlisted],
             materials=materials,
             meshes=types.SimpleNamespace(new_from_object=lambda obj: f"mesh of {obj.name}"))
         return self.convert.Drawn(engine)
@@ -1367,9 +1364,9 @@ def opened(mode="OBJECT", **things):
     return modes, convert.load("blend", "a file")[3]
 
 
-def layer(name, *children, exclude=False, indirect_only=False, holdout=False, objects=()):
+def layer(name, *children, exclude=False, indirect_only=False, holdout=False):
     """What a view layer keeps of a collection and of those in it."""
-    return types.SimpleNamespace(collection=types.SimpleNamespace(name_full=name, objects=objects), children=children,
+    return types.SimpleNamespace(collection=types.SimpleNamespace(name_full=name), children=children,
                                  exclude=exclude, indirect_only=indirect_only, holdout=holdout)
 
 
@@ -1395,13 +1392,6 @@ class RenderSettingsTests(unittest.TestCase):
         lights, spare = new.children
         self.assertEqual([(each.exclude, each.indirect_only, each.holdout) for each in (lights, *lights.children, spare)],
                          [(False, False, False), (False, True, False), (False, False, True), (True, False, False)])
-
-    def test_a_holdout_reaches_the_things_right_in_its_collection_only(self):
-        # As Blender has it. A collection left out of the view layer sets nothing for a thing that another one shows.
-        top = layer("all", layer("cut", layer("below", objects={"lid"}), holdout=True, objects={"box"}),
-                    layer("group", layer("deep", holdout=True, objects={"pin"}), objects={"cup"}),
-                    layer("spare", holdout=True, exclude=True, objects={"cup"}), objects={"mat"})
-        self.assertEqual(load_convert().held_out(top), {"box", "pin"})
 
     def assert_noted_when_keyed(self, changed):
         """Blender works out a key frame again after the helper has set the setting: sizes and pictures may still differ."""

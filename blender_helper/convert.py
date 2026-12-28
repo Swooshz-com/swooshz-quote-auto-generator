@@ -17,7 +17,7 @@ rendering: those for rendering count. Loose points, loose edges and lines withou
 are not measured; nor is what is hidden from the camera, a Shadow Catcher or in a collection set to Indirect Only.
 Drawn is the one list of all this, taken from what Blender itself lists when it draws; the .glb is written from
 that list and nothing else, and the note parts_missing says when something drawn is not in it, may have another
-size, or is measured though the file's own render shows a hole there (Holdout).
+size, or is measured though the pictures or the file's own render show a hole there (Holdout).
 
 The file's own scene is never resized: sizes and the .glb are turned into metres on the way out.
 
@@ -347,13 +347,15 @@ class Drawn:
 
     def __init__(self, engine):
         self._engine = engine  # what the file itself renders with
-        # The scene's own objects in a collection set to Indirect Only; Cycles shows the hole of a holdout all the same.
-        self._indirect = {obj for obj in bpy.data.objects if obj.indirect_only_get() and not obj.holdout_get()}
+        # The scene's own objects of which, and of whose copies, the pictures show a hole (Holdout), as Cycles makes them:
+        # those set so, or in a collection that is.
+        self._holes = {obj for obj in bpy.data.objects if obj.holdout_get()}
+        # Those in a collection set to Indirect Only; Cycles shows the hole of a holdout all the same.
+        self._indirect = {obj for obj in bpy.data.objects if obj.indirect_only_get()} - self._holes
         self.box = None
         self.triangles = 0
         self.boxes = {}  # object name: the box of what it draws, the copies it places included
         self.nodes = []  # what the .glb holds, in Blender's order
-        self._holes = self._cut_out()
         # Something drawn has no faces to export (hair, points, smoke), was a copy too many, may not be counted with the
         # part it belongs to, is another size in the pictures or a hole in them.
         self.missing = any(may_stand_unlisted(obj) or stands_on_some_particles(obj) for obj in bpy.data.objects)
@@ -448,18 +450,8 @@ class Drawn:
         self.missing = self.missing or not hidden and obj.type in SHAPES
         return False
 
-    def _cut_out(self):
-        """The scene's own objects of which, and of whose copies, the file's own render shows a hole (Holdout): Cycles goes
-        by their own setting and by that of a collection they are in, EEVEE only by the latter (draw_resource.hh). Workbench
-        knows no holes."""
-        if self._engine == "CYCLES":
-            return {obj for obj in bpy.data.objects if obj.holdout_get()}
-        if self._engine == "BLENDER_EEVEE":
-            return held_out(bpy.context.view_layer.layer_collection)
-        return set()
-
     def _is_a_hole(self, obj, source):
-        """Whether the file's own render shows a hole there. EEVEE also asks a thing for its own setting, a copy too."""
+        """Whether the pictures or the file's own render show a hole there: EEVEE also asks a copy for its own setting."""
         return source.original in self._holes or self._engine == "BLENDER_EEVEE" and obj.is_holdout
 
     def _keep(self, node):
@@ -546,12 +538,6 @@ class Drawn:
         return [{"name": plain(obj.name), "type": obj.type, "size": box_size(self.boxes[obj.name], metres),
                  "properties": properties(obj)}
                 for obj in sorted(scene.objects, key=lambda item: item.name) if obj.name in self.boxes]
-
-
-def held_out(layer):
-    """The objects right in a collection of the view layer that is set to Holdout: it does not reach into those below it."""
-    found = set(layer.collection.objects) if layer.holdout and not layer.exclude else set()
-    return found.union(*(held_out(child) for child in layer.children))
 
 
 def by_name(thing):
