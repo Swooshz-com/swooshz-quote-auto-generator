@@ -230,6 +230,7 @@ for (const step of input.steps) {
     const section = state.quoteBasisSections.find((item) => item.lines.some((line) => line.id === step.basis_quantity.id));
     if (!applyBasisFreeQuantity(section.id, section.lines.findIndex((line) => line.id === step.basis_quantity.id), step.basis_quantity.value)) throw new Error("the quantity was not taken");
   }
+  if (step.price_list_changed) reference.digest_sha256 = "sha256:" + "b".repeat(64); // an admin saved the pricing reference anew
   if (step.currency) committedOutputCurrency = step.currency; // the quote's own, as Customer sets it
   if (step.edit) editOutput(step.edit);
   if (step.delete_row) { // The row's own Delete, answered with yes
@@ -239,7 +240,13 @@ for (const step of input.steps) {
   if (step.use_reference) { // Use reference price, as the server answers it: the row at its catalogue item's price
     const index = state.outputRows.findIndex((row) => row.source_basis_line_id === step.use_reference), row = state.outputRows[index];
     const item = outputReferenceCatalogItem(row, reference);
-    changeOutputRow(index, normalizeOutputRow({ ...row, pricing_authority: buildPricingAuthority("catalog", row, { price: item.sale_unit_price, reference, catalogItem: item }) }));
+    const line = outputIsOlder() ? HeldOutput.lineItemOf(row) : null; // of an older Output, the quote's own line takes it too
+    const atListPrice = (entry) => {
+      const next = { ...entry, pricing_keyword: item.id, price_mode: "Priced" };
+      return normalizeOutputRow({ ...next, pricing_authority: buildPricingAuthority("catalog", next, { price: item.sale_unit_price, reference, catalogItem: item }) });
+    };
+    changeOutputRow(index, atListPrice(row));
+    if (line) state.lineItems = state.lineItems.map((entry) => (entry === line ? outputRowsToLineItems([atListPrice(outputRowFromLineItem(line))])[0] : entry));
   }
   if (step.included !== undefined) applyOutputIncludedAction({ dataset: { outputRow: String(step.included) } });
   const errorsAfterStep = [...state.outputErrors];
