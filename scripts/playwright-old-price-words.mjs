@@ -1,5 +1,6 @@
-// A line whose words were changed with Re to ones its price list item does not have, then X'd and ticked back in: the message
-// that its old price was not put back names the words that do not fit, for one line and for five, and shortens as they are X'd or changed.
+// A saved quote whose lines an earlier Re gave words their price list items do not have, X'd and ticked back in: the message that
+// the old price was not put back names the words that do not fit, for one line and for five,
+// and shortens as they are X'd or changed.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { QuoteFlow, cannedDraft } from "./lib/quote-flow-steps.mjs";
 import fs from "node:fs/promises";
@@ -13,20 +14,22 @@ const [floors, seats, arches] = ["Synthetic Floors", "Synthetic Seats", "Synthet
 const PLATFORM = "sqm 100mm raised platform with aluminum edging";
 const DECK = "sqm 200mm raised platform with aluminum edging";
 const STOOL = "nos. bar stool, white";
+const TABLE = "nos. round table, 80cm, glass top";
 const CARPET = "sqm carpet tile, grey";
 const ARCH = "nos. entrance arch panel";
 const catalogueItems = [item("platform", floors, PLATFORM, "sqm", 40), item("deck", floors, DECK, "sqm", 55), item("carpet", floors, CARPET, "sqm", 15),
-  item("stool", seats, STOOL, "nos", 25), item("arch", arches, ARCH, "nos", 90, ["arch_panel"]), item("garden-arch", arches, "nos. garden arch", "nos", 70, ["arch"])];
+  item("stool", seats, STOOL, "nos", 25), item("table", seats, TABLE, "nos", 45), item("arch", arches, ARCH, "nos", 90, ["arch_panel"]), item("garden-arch", arches, "nos. garden arch", "nos", 70, ["arch"])];
 const line = (id, section, text, quantity, unit) => ({ id, section, text, quantity, unit, keyword: id });
 const lines = [line("platform", floors, PLATFORM, 36, "sqm"), line("deck", floors, DECK, 20, "sqm"), line("carpet", floors, CARPET, 12, "sqm"),
-  line("stool", seats, STOOL, 4, "nos"), line("arch", arches, ARCH, 2, "nos")];
-// The words Re writes behind each item's name. The arch clashes by a word of its own name, which stands
+  line("stool", seats, STOOL, 4, "nos"), line("table", seats, TABLE, 1, "nos"), line("arch", arches, ARCH, 2, "nos")];
+// The words an earlier Re left behind each item's name (an analysis gives no item to a line that clashes with it). The arch clashes by a word of its own name, which stands
 // for another item too: no word to name.
 const DETAILS = {
   platform: "Full floor coverage beneath carpet and turf finishes with wooden edging",
   deck: "Stage with <b>wooden</b> edging",
   carpet: "Blue, for the lounge",
   stool: "Black seat with red legs",
+  table: "Square, for the lounge",
   arch: "Arch over main entrance",
 };
 const DECISION = "Rows need a decision. ";
@@ -38,8 +41,25 @@ const WITHOUT_WORDS = (name) => `The old price could not be restored for "${name
 const result = {};
 try {
   await run.start(cannedDraft(lines), { catalogueItems });
+  const maker = await run.signedInPage();
+  await run.buildToBasis(maker);
+  await run.tickOpenLines(maker);
+  const making = new QuoteFlow(run, maker);
+  await making.confirmPricing();
+  const quoteId = await making.quoteId();
+  await making.toDashboard();
+  await maker.context().close();
+  const record = await run.record(quoteId);
+  for (const saved of record.draft_state.quoteBasisSections.flatMap((section) => section.lines)) {
+    if (DETAILS[saved.id]) saved.text = `[ ${lines.find(({ id }) => id === saved.id).text} ] - ${DETAILS[saved.id]}`;
+  }
+  delete record.draft_state.quoteBasis; // The same words by heading; the page rebuilds it from the lines.
+  await fs.writeFile(run.recordPath(quoteId), JSON.stringify(record, null, 2));
+  await run.restartServer();
+
   const page = await run.signedInPage();
   page.setDefaultTimeout(15000);
+  await run.openDashboardQuote(page, quoteId);
   const flow = new QuoteFlow(run, page);
   const popup = page.locator("#stepMessagePopup");
   const said = async () => (await popup.isVisible() ? (await page.locator("#stepMessagePopupMessages").innerText()).replace(/\s+/g, " ").trim() : "");
@@ -65,12 +85,6 @@ try {
   };
   const priceOf = (id) => page.evaluate((rowId) => effectiveOutputUnitPrice(state.outputRows.find((row) => row.source_basis_line_id === rowId)), id);
 
-  await run.buildToBasis(page);
-  await run.tickOpenLines(page);
-  await flow.confirmPricing();
-  for (const { id, text } of lines) await flow.revise(id, "change the details", { tag: null, quantity: null, unit: null, text: `[ ${text} ] - ${DETAILS[id]}` });
-  await flow.confirmPricing();
-
   // 1. The owner's steps on one line, then Confirm again as the message says.
   await tickedBackIn(["platform"]);
   result.one = await refused();
@@ -79,11 +93,10 @@ try {
   assert(await priceOf("platform") === null && await priceOf("deck") === 55, "Confirm again did not ask for the price of the refused line alone");
 
   // 2. Every line at once; each has its own words, and the one without any keeps the other sentence.
-  await tickedBackIn(["deck", "carpet", "stool", "arch"]);
-  const parts = { deck: `"<b>wooden</b>" does not fit "${DECK}"`, carpet: `"Blue" does not fit "${CARPET}"`, stool: `"Black" and "red" do not fit "${STOOL}"` };
-  const listed = (ids) => ids.map((id) => parts[id]).join(", ");
+  await tickedBackIn(["deck", "carpet", "stool", "table", "arch"]);
+  const parts = { deck: `"<b>wooden</b>" does not fit "${DECK}"`, carpet: `"Blue" does not fit "${CARPET}"`, stool: `"Black" and "red" do not fit "${STOOL}"`, table: `"Square" does not fit "${TABLE}"` };
   result.many = await refused();
-  assert(result.many === `${DECISION}${listed(["deck", "carpet", "stool"])}, so their old prices were not put back. ${MORE} ${WITHOUT_WORDS(ARCH)}${CODE}`,
+  assert(result.many === `${DECISION}${parts.deck}, ${parts.carpet}, ${parts.stool}, and ${parts.table}, so their old prices were not put back. ${MORE} ${WITHOUT_WORDS(ARCH)}${CODE}`,
     "the message does not give each line its own words", result.many);
   assert(await page.locator("#stepMessagePopupMessages b, #stepMessagePopupMessages strong b").count() === 0, "a word of the line reached the page as markup");
   await page.setViewportSize({ width: 375, height: 812 });
@@ -94,6 +107,9 @@ try {
   // 3. It follows the lines that are still in.
   await run.tag(page, "arch", "Exclude");
   await run.tag(page, "carpet", "Exclude");
+  await run.tag(page, "table", "Exclude");
+  result.two = await said();
+  assert(result.two === `${DECISION}${parts.deck}, and ${parts.stool}, so their old prices were not put back. ${MORE}${CODE}`, "the message does not join two lines", result.two);
   await run.tag(page, "deck", "Exclude");
   result.left = await said();
   assert(result.left === `${DECISION}${parts.stool}, so its old price was not put back. ${ONE}${CODE}`, "the message does not follow the lines left", result.left);

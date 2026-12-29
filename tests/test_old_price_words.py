@@ -20,7 +20,8 @@ PLATFORM = item("platform", "sqm 100mm raised platform with aluminum edging", "s
 STOOL = item("stool", "nos. bar stool, white")
 WALL = item("wall", "Partition wall", "sqm", ["partition"])
 ARCH = item("arch", "nos. entrance arch panel", families=["arch_panel"])
-LISTED = [PLATFORM, item("wooden", "sqm 100mm raised platform with wooden edging", "sqm"), STOOL, WALL, ARCH,
+GLASS = item("glass", "sqm 玻璃", "sqm")
+LISTED = [PLATFORM, GLASS, item("wood", "sqm 木板", "sqm"), item("wooden", "sqm 100mm raised platform with wooden edging", "sqm"), STOOL, WALL, ARCH,
           item("garden-arch", "nos. garden arch", families=["arch"]), item("screen", "nos. LED screen on stand", families=["mobile_stand"])]
 
 
@@ -44,6 +45,8 @@ class OldPriceWordsTest(unittest.TestCase):
             ("[ nos. bar stool, white ] - Red seat, red legs", STOOL, ["Red"]),
             # Words that only another item's whole name makes clash: the last of them does.
             ("[ Partition wall ] - On a mobile stand", WALL, ["stand"]),
+            # Beside words in another script, which the check does not read.
+            ("[ nos. bar stool, white ] - 黑色 black 高脚椅", STOOL, ["black"]),
             # A line that says the item's name in its own words, without the brackets.
             ("Partition wall with mobile stand, 3m wide", WALL, ["stand"]),
         ):
@@ -53,6 +56,8 @@ class OldPriceWordsTest(unittest.TestCase):
     def test_a_word_of_the_items_own_name_is_never_named(self):
         # "arch" is refused here because it stands for another item, although this one is an arch too.
         self.assertEqual(self.words("[ nos. entrance arch panel ] - Arch over main entrance", ARCH), [])
+        # Two items named only in another script: the check reads neither name, so it cannot tell them apart, whatever the detail.
+        self.assertEqual(self.words("[ sqm 玻璃 ] - white", GLASS), [])
         # The brackets name another item: no word of the detail is at fault.
         self.assertEqual(self.words("[ nos. garden arch ] - White", STOOL), [])
 

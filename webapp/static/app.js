@@ -24865,10 +24865,9 @@ function refusedReinclusionsMessage(refused, clashes) {
 }
 
 function clashingWordsMessage(clashes) {
-  const said = namedInMessage(clashes, ({ item, words }) => {
-    const quoted = words.map((word) => shortRowWords({ description: word }));
-    return `${[quoted.slice(0, -1).join(", "), quoted.at(-1)].filter(Boolean).join(" and ")} ${quoted.length === 1 ? "does" : "do"} not fit "${item}"`;
-  });
+  const joined = (parts, and) => [parts.slice(0, -1).join(", "), parts.at(-1)].filter(Boolean).join(and);
+  const said = joined(clashes.map(({ item, words }) => (
+    `${joined(words.map((word) => shortRowWords({ description: word })), " and ")} ${words.length === 1 ? "does" : "do"} not fit "${item}"`)), ", and ");
   return clashes.length === 1
     ? `${said}, so its old price was not put back. Change the line with Re, exclude it, or confirm again and enter its price in Output.`
     : `${said}, so their old prices were not put back. Change the lines with Re, exclude them, or confirm again and enter their prices in Output.`;
