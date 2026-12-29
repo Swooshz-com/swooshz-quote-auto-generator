@@ -189,6 +189,8 @@ from webapp.quote_engine import (
     infer_unit_prefix,
     item_section_values,
     legacy_pricing_catalog_id_aliases,
+    names_several_catalog_items,
+    other_script_words,
     line_has_exclusion_scope,
     line_matches_catalog_description,
     normalize_catalog_section,
@@ -5424,7 +5426,8 @@ def words_after_catalog_name(name_words: list[str], reference: str, detail: str)
 def words_around_catalog_name(reference: str, detail: str) -> str:
     """The words around the first catalogue name behind a size, "(72 sqm) grey" of "(72 sqm) synthetic carpet tile grey".
     The size is no part of the name, also where the name starts with the unit its number counts. Only the name goes, as
-    the words left are read as evidence for or against the match. "" where they say no more than the size, or no size is there."""
+    the words left are read as evidence for or against the match. "" where they say no more than the size. Behind other words,
+    as in "Black bar stool" or "Supply of bar stools, white", the name stays: without it they need not read as words."""
     name_key = comparable_catalog_description_key_without_leading_unit(reference)
     own_marks = re.escape(re.search(r"[^\w\s]*$", reference).group())  # "(grey)", "ht."
     unit = r"\W+".join(map(re.escape, comparable_catalog_description_key(reference).removesuffix(name_key).split()))
@@ -5436,7 +5439,7 @@ def words_around_catalog_name(reference: str, detail: str) -> str:
         if counted or states_only_a_size(before) or re.search(r"\x00(?:\s*w/)?\W*$", with_sizes_replaced(before, "\x00"), re.IGNORECASE):
             break
     else:
-        return ""
+        return detail
     before = re.sub(r"[^\w()\[\]{}\"'\u201d\u2019\u00b2+&]+$", "", before)
     if re.search(r"[+&(\[{]$", before):
         after = re.sub(r"^[\s:;,.\-/]+", "", after)
@@ -5453,7 +5456,7 @@ def catalog_usage_detail(reference: str, detail: str, keeps_match: Callable[[str
     """The words of detail that are not the catalogue name reference, shown after it. They are read again as evidence for
     the match, which keeps_match judges. Words found around a name behind a size are kept only where they keep the match
     the name alone makes, or else the whole detail where that keeps it. Where words cut after the name refuse it, the name
-    stays in them: a refused line still says what it is."""
+    stays in them: a refused line still says what it is. Words in front of the name stay with the name in them too (#446)."""
     words, cut = catalog_words_beside_name(reference, detail)
     if not cut or not keeps_match or not words:
         return "" if cut == "around" and not keeps_match else words
@@ -5465,11 +5468,6 @@ def catalog_usage_detail(reference: str, detail: str, keeps_match: Callable[[str
     if keeps(words):
         return words
     return "" if cut == "around" and not keeps(whole) else whole
-
-
-def other_script_words(text: str) -> str:
-    """The letters and digits of text that comparable_catalog_description_key leaves out: those of any other script."""
-    return "".join(char for char in text.casefold() if not char.isascii() and (char.isalpha() or char.isdecimal()))
 
 
 def catalog_words_beside_name(reference: str, detail: str) -> tuple[str, str]:
@@ -12898,7 +12896,7 @@ def safe_auth_session_for_async(session: dict[str, Any] | None) -> dict[str, Any
 
 
 QUOTE_TEMPLATE_REFUSAL_REASONS = frozenset({
-    "template_limit_reached", "template_save_conflict", "template_not_found", "template_builtin",
+    "template_limit_reached", "template_name_taken", "template_save_conflict", "template_not_found", "template_builtin",
 })
 
 
@@ -14037,6 +14035,19 @@ class DatabaseSqagStorage:
             reason="object_artifact_storage_unavailable",
         )
 
+    @contextlib.contextmanager
+    def _storage_save(self):
+        """Around one save. A storage failure, at the commit too, becomes the refusal staff get; a refusal by rule and
+        a fault that is not the storage's pass as they are. A `with` block, so the log's place list names the save."""
+        try:
+            yield
+        except SqagStorageAccessError:
+            raise
+        except Exception as exc:
+            if not self._expected_storage_failure(exc):
+                raise
+            raise self._storage_unavailable_error(exc) from exc
+
     def _object_lifecycle_identity(
         self,
         owner_type: str,
@@ -14247,7 +14258,8 @@ class DatabaseSqagStorage:
             existing["_revision"] = existing.get("_revision", 0) + 1
             self._execute_upsert_payload(connection, "sqag_profiles", "profile_id", profile_id, existing)
             return self._public_access_profile(existing)
-        return self._run_storage_transaction(change)
+        with self._storage_save():
+            return self._run_storage_transaction(change)
 
     def list_profiles(self, company_profiles: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         """The profiles this person may read. A caller that has their `list_company_profiles` hands it over."""
@@ -14360,7 +14372,8 @@ class DatabaseSqagStorage:
                     stored,
                 )
 
-            self._run_storage_transaction(persist_plain_profile)
+            with self._storage_save():
+                self._run_storage_transaction(persist_plain_profile)
             return self._public_access_profile(stored)
 
         if artifact_mode == 'object':
@@ -14411,19 +14424,13 @@ class DatabaseSqagStorage:
                     stored,
                 )
 
-            try:
+            with self._storage_save():
                 _result, object_plan = self._run_object_lifecycle_save(
                     'profile',
                     profile_id,
                     prepare_object_profile,
                     persist_object_profile,
                 )
-            except SqagStorageAccessError:
-                raise
-            except Exception as exc:
-                if not self._expected_storage_failure(exc):
-                    raise
-                raise self._storage_unavailable_error(exc) from exc
             if object_plan is not None:
                 self._finalize_object_artifact_batch(object_plan)
             return self._public_access_profile(stored)
@@ -14460,14 +14467,8 @@ class DatabaseSqagStorage:
                 stored,
             )
 
-        try:
+        with self._storage_save():
             self._run_storage_transaction(persist_profile)
-        except SqagStorageAccessError:
-            raise
-        except Exception as exc:
-            if not self._expected_storage_failure(exc):
-                raise
-            raise self._storage_unavailable_error(exc) from exc
         return self._public_access_profile(stored)
 
     def delete_profile(self, profile_id: str, *, revision=None) -> bool:
@@ -14734,19 +14735,13 @@ class DatabaseSqagStorage:
                     stored,
                 )
 
-            try:
+            with self._storage_save():
                 _result, object_plan = self._run_object_lifecycle_save(
                     'pricing_reference',
                     reference_id,
                     prepare_object_pricing,
                     persist_object_pricing,
                 )
-            except SqagStorageAccessError:
-                raise
-            except Exception as exc:
-                if not self._expected_storage_failure(exc):
-                    raise
-                raise self._storage_unavailable_error(exc) from exc
             if object_plan is not None:
                 self._finalize_object_artifact_batch(object_plan)
             return saved_company_pricing_reference(stored)
@@ -14774,14 +14769,8 @@ class DatabaseSqagStorage:
                 stored,
             )
 
-        try:
+        with self._storage_save():
             self._run_storage_transaction(persist_pricing)
-        except SqagStorageAccessError:
-            raise
-        except Exception as exc:
-            if not self._expected_storage_failure(exc):
-                raise
-            raise self._storage_unavailable_error(exc) from exc
         return saved_company_pricing_reference(stored)
 
     def _require_opened_pricing_reference(self, connection: Any, reference_id: str, save_revision: str | None) -> None:
@@ -14931,14 +14920,8 @@ class DatabaseSqagStorage:
             return choice
 
         store.ensure_ready()
-        try:
+        with self._storage_save():
             return self._run_storage_transaction(change)
-        except SqagStorageAccessError:
-            raise
-        except Exception as exc:
-            if not self._expected_storage_failure(exc):
-                raise
-            raise self._storage_unavailable_error(exc) from exc
 
     @staticmethod
     def _company_pricing_reference_detail(reference: dict[str, Any]) -> dict[str, Any]:
@@ -20291,8 +20274,8 @@ def quote_template_summary(record: dict[str, Any], default_id: str) -> dict[str,
 class QuoteTemplateStore:
     """Saved quote templates of one workspace.
 
-    Owns the template limit (checked inside the insert transaction under a workspace lock),
-    the single default per workspace and the save number that guards every overwrite and
+    Owns the template limit and the names, one each (both checked inside the save's transaction
+    under a workspace lock), the single default per workspace and the save number that guards every overwrite and
     delete. Who may call which method is decided by the HTTP handler's role check.
     """
 
@@ -20434,12 +20417,26 @@ class QuoteTemplateStore:
             status=409, reason="template_save_conflict",
         )
 
+    def _refuse_taken_name(self, connection: Any, name: str, saved: dict[str, Any] | None = None) -> None:
+        """Refuse a name another template in the list has, capitals ignored. `saved` is the template being saved
+        again: it keeps the name it has, also where an earlier version let two share one."""
+        if saved is not None and saved["name"].lower() == name.lower():
+            return
+        rows = connection.execute(
+            "select name from sqag_quote_templates where workspace_id = ?", (self.workspace_id,),
+        ).fetchall()
+        if name.lower() in {row["name"].lower() for row in rows} | {standard_quote_template_record()["name"].lower()}:
+            raise SqagStorageAccessError(
+                "Another template already has this name.", status=409, reason="template_name_taken",
+            )
+
     def create(self, definition: Any) -> dict[str, Any]:
         checked, canonical, fingerprint = self._checked(definition)
         self.ensure_ready()
 
         def insert(connection: Any) -> dict[str, Any]:
             self._lock_workspace(connection)
+            self._refuse_taken_name(connection, checked["name"])
             count = connection.execute(
                 "select count(*) as saved from sqag_quote_templates where workspace_id = ?", (self.workspace_id,),
             ).fetchone()["saved"]
@@ -20472,6 +20469,9 @@ class QuoteTemplateStore:
 
         def overwrite(connection: Any) -> dict[str, Any]:
             self._lock_workspace(connection)
+            before = self._row(connection, template_id)
+            if before is not None and before["save_number"] == save_number:
+                self._refuse_taken_name(connection, checked["name"], before)
             changed = connection.execute(
                 "update sqag_quote_templates set name = ?, definition_json = ?, fingerprint = ?, "
                 "save_number = save_number + 1, updated_at = ? "
@@ -23198,6 +23198,8 @@ def normalize_line_items(
                 elif not pricing_keyword:
                     inference_raw = raw
                     catalog_item = infer_catalog_item_for_line_item(inference_raw, catalog_lookup)
+                    if catalog_item and names_several_catalog_items(original_description, catalog_item, catalog_evidence):
+                        catalog_item = None  # Nobody named the one of the two that is meant.
                     if catalog_item:
                         pricing_keyword = clean_text(catalog_item.get("id"))
                         if bracketed_reference_matches_catalog_item(raw.get("description"), catalog_item):
@@ -25019,6 +25021,54 @@ def revise_worded_numbers(text: Any) -> set[Decimal]:
     return numbers
 
 
+# A time of day: hours and minutes with a colon, or an hour with am, pm or o'clock.
+REVISE_CLOCK_RE = re.compile(
+    r"(?<![\w.,:])(?P<hour>\d{1,2}|" + "|".join(word for word, value in REVISE_NUMBER_WORDS.items() if 1 <= value <= 12)
+    + r")(?:(?P<mark>[:.])(?P<minute>[0-5]\d))?(?P<said>\s*(?:(?P<half>[ap])\.?m\b\.?|o['\u2019]?clock\b))?(?![\d:])", re.IGNORECASE)
+# A saved line holds 22:00 as "22 00" (`clean_customer_quote_line_text`).
+REVISE_SAVED_CLOCK_RE = re.compile(r"(?<![\w.,:])(\d{1,2}) ([0-5]\d)(?![\w.,:])")
+# How many sentences the wording is to be split into. No other count of words or places is taken for wording: staff may
+# ask for that size ("put in 5 acrylic words", "add a 4th panel").
+REVISE_SENTENCES_RE = re.compile(
+    r"\binto\s+(?:\d+|" + "|".join(REVISE_NUMBER_WORDS) + r")\s+sentences?\b(?!\s+of\b)", re.IGNORECASE)
+
+
+def revise_clock_times(text: Any) -> list[tuple[int, int, int]]:
+    """Each time of day in the text: the minute of the day, and where it starts and ends."""
+    cleaned, times = clean_multiline(text), []
+    for match in REVISE_CLOCK_RE.finditer(cleaned):
+        hour = REVISE_NUMBER_WORDS.get(match["hour"].lower())
+        hour = int(match["hour"]) if hour is None else hour
+        if hour > 24 or not (match["said"] or match["mark"] == ":"):
+            continue
+        if match["half"] and hour <= 12:
+            hour = hour % 12 + (12 if match["half"].lower() == "p" else 0)
+        times.append((hour % 24 * 60 + int(match["minute"] or 0), match.start(), match.end()))
+    return times
+
+
+def revise_without_times(text: Any, said: set[int]) -> str:
+    """The text without the times of day in `said`, however it writes them (22:00 is 10 pm)."""
+    cleaned = clean_multiline(text)
+    for minute, start, end in reversed(revise_clock_times(cleaned)):
+        if minute in said:
+            cleaned = f"{cleaned[:start]};{cleaned[end:]}"
+    return cleaned
+
+
+def revise_sentence_count(text: str) -> int:
+    return sum(bool(part.strip()) for part in re.split(r"[.!?](?:\s|$)", text))
+
+
+def revise_size_request(message: str, times: set[int], sentences: float) -> str:
+    """A message without the numbers that are no size: these times of day, and a split into up to so many sentences."""
+    def cut(match: re.Match[str]) -> str:
+        numbers = {*revise_line_numbers(match.group()), *revise_worded_numbers(match.group())}
+        return ";" if all(number <= sentences for number in numbers) else match.group()
+
+    return REVISE_SENTENCES_RE.sub(cut, revise_without_times(message, times))
+
+
 def revise_note_size(
     payload: dict[str, Any], current_line: dict[str, Any], replacement_line: dict[str, Any], quantity: Decimal | None, unit: str,
 ) -> tuple[Decimal | None, str]:
@@ -25029,25 +25079,42 @@ def revise_note_size(
     only changes words. So a size counts when staff typed its number and no other unit with it, and the number did not
     go into the new words. A new unit for the size the note has counts when staff named that unit and no other number.
     A note's first size comes with no new words, and the size its words already hold counts only when staff write it
-    out and change nothing else.
+    out and change nothing else. A time of day or a split into sentences in their message is no size (`revise_size_request`).
     """
     sized = not is_unsized_note_line(current_line)
     current_quantity = revise_line_quantity_number(current_line.get("quantity")) if sized else None
     current_unit = normalize_pricing_unit(current_line.get("unit")) or "nos"
-    messages = revise_operator_messages(payload)
-    asked = {number for message in messages for number in (*revise_line_numbers(message), *revise_worded_numbers(message))}
     old_text, new_text = (clean_text(line.get("text")).lower() for line in (current_line, replacement_line))
-    old_sizes, new_sizes = revise_sizes_in(old_text), revise_sizes_in(new_text)
+    said = revise_operator_messages(payload)
+    # A time on the line is wording, however the line writes it. Its hour is then no size there either: "make it 10, access
+    # from 22:00" is not met by "from 10 pm", nor "make it 10" by a time that the note had and keeps. One that is not on
+    # the line may be a size typed that way ("10:50").
+    times = {time[0] for message in said for time in revise_clock_times(message)}
+    timed_lines = [REVISE_SAVED_CLOCK_RE.sub(r"\1:\2", text) for text in (old_text, new_text)]
+    old_times, new_times = ({time[0] for time in revise_clock_times(text)} for text in timed_lines)
+    shown = times & (old_times | new_times) | old_times & new_times
+    old_words, new_words = (revise_without_times(text, shown) for text in timed_lines)
+    # So is a split into sentences that the new words show. On a note about sentences a count of them is what it bills.
+    any_split, split = (0, 0) if "sentence" in old_text else (math.inf, revise_sentence_count(new_text))
+    messages, unmet = ([revise_size_request(message, *no_size) for message in said] for no_size in ((times, any_split), (shown, split)))
+    typed_numbers, asked = ({number for message in texts for number in (*revise_line_numbers(message), *revise_worded_numbers(message))}
+                            for texts in (said, unmet))
+    old_sizes, new_sizes = revise_sizes_in(old_words), revise_sizes_in(new_words)
     tag = replacement_line.get("tag")
 
     def keep_size() -> tuple[None, str]:
         """The reply changes words or the tag only. A number staff gave that is nowhere on the line then is a size the
         reply left out, and so is a new size at the start of a sized note's words. A line staff exclude bills nothing."""
-        held = {number for number, _unit in (*old_sizes, *new_sizes)} | {current_quantity}
-        held |= revise_worded_numbers(old_text) | revise_worded_numbers(new_text)
+        def held(*texts: str) -> set[Decimal | None]:
+            sizes = {number for text in texts for number, _unit in revise_sizes_in(text)}
+            return sizes.union({current_quantity}, *map(revise_worded_numbers, texts))
+
+        # Beside a time or a split any other number may be the size, and its like may stand on the line already ("two
+        # rows"): the reply then shows every number as staff typed it.
+        left_out = asked - held(old_words, new_words) or asked - {current_quantity} and typed_numbers - held(old_text, new_text)
         own_size, new_size = leading_quantity_prefix(old_text), leading_quantity_prefix(new_text)
         resized = sized and own_size and new_size and any(own_size[key] != new_size[key] for key in ("quantity", "unit"))
-        if (asked - held or resized) and (tag is None or normalize_basis_tag(tag) != "Exclude"):
+        if (left_out or resized) and (tag is None or normalize_basis_tag(tag) != "Exclude"):
             revise_line_refused("note_size_unconfirmed")
         return None, ""
 
@@ -25081,14 +25148,13 @@ def revise_note_size(
     revise_line_refused("note_size_unconfirmed")
 
 
+def revise_line_stated_texts(payload: dict[str, Any], current_line: dict[str, Any]) -> list[str]:
+    """The words that state numbers for a reply. Of the conversation only what staff typed, never the AI's questions (#430 R3)."""
+    return [clean_multiline(current_line.get("text")), *revise_operator_messages(payload), known_details_text(payload)]
+
+
 def revise_line_stated_numbers(payload: dict[str, Any], current_line: dict[str, Any]) -> set[Decimal]:
-    basis_chat = payload.get("basis_chat") if isinstance(payload.get("basis_chat"), dict) else {}
-    stated = set(revise_line_numbers(current_line.get("text")))
-    stated.update(revise_line_numbers(basis_chat.get("question")))
-    # Only the operator's own earlier turns state numbers, never the AI's questions (#430 R3).
-    for turn in revise_conversation_turns(payload):
-        stated.update(revise_line_numbers(turn.get("operator")))
-    stated.update(revise_line_numbers(known_details_text(payload)))
+    stated = {number for text in revise_line_stated_texts(payload, current_line) for number in revise_line_numbers(text)}
     current_quantity = revise_line_quantity_number(current_line.get("quantity"))
     if current_quantity is not None:
         stated.add(current_quantity)
@@ -25105,9 +25171,11 @@ def revise_line_numbers_are_stated(
     current_line: dict[str, Any],
     replacement: dict[str, Any],
 ) -> bool:
-    """Every number the reply proposes was stated by someone, or is an area from two stated sizes."""
+    """Every number the reply proposes was stated by someone, or is an area from two stated sizes. A stated time of day may
+    be written another way."""
     stated = revise_line_stated_numbers(payload, current_line)
-    text_numbers = revise_line_numbers(replacement.get("text"))
+    times = {time[0] for text in revise_line_stated_texts(payload, current_line) for time in revise_clock_times(text)}
+    text_numbers = revise_line_numbers(revise_without_times(replacement.get("text"), times))
     if any(number not in stated for number in text_numbers):
         return False
     quantity = revise_line_quantity_number(replacement.get("quantity"))
@@ -25343,13 +25411,14 @@ def raw_basis_chat_target(
     return sections, section_index, line_index, admitted
 
 
-def possible_pricing_match_from_item(item: dict[str, Any], score: int) -> dict[str, Any]:
-    """A price list item as one of the matches a line offers staff."""
+def possible_pricing_match_from_item(item: dict[str, Any], score: int, catalog_evidence: CatalogEvidence) -> dict[str, Any]:
+    """A price list item as one of the matches a line offers staff, with its price where the list has its name twice."""
     match = {
         "pricing_keyword": clean_text(item.get("id")),
         "description": clean_customer_quote_line_text(item.get("pricing_reference_description") or item.get("catalog_description") or item.get("description")),
         "section": normalize_catalog_section(item.get("section")),
         "unit": catalog_item_unit_hint(item),
+        "catalog_unit_price": item.get("sale_unit_price") if catalog_evidence.ids_of_the_same_name(item) else None,
         "score": score,
     }
     reference_section = clean_basis_section_title(item.get("reference_section"))
@@ -25401,10 +25470,11 @@ def quote_basis_sections_with_catalog_exact_lines(
     unmatched_candidates: set[str] | None = None,
     similar_rows_are_unmatched: bool = False,
     line_words: BasisLineWords | None = None,
-    offered_items: Mapping[str, str] | None = None,
+    offered_items: Mapping[str, list[str]] | None = None,
 ) -> list[dict[str, Any]]:
-    """The lines as the draft shows them, each with its item or its possible matches. offered_items, {line id: item id}, are
-    items the server itself took off their lines: each comes first among its line's matches, whatever the line's words are."""
+    """The lines as the draft shows them, each with its item or its possible matches. offered_items, {line id: item ids}, are
+    items the server itself took off their lines, or could not choose between: they come first among the line's matches,
+    whatever the line's words are."""
     line_words = line_words or BasisLineWords()
     invalid_pricing_keyword_flag = "_invalid_pricing_keyword"
     invalid_pricing_keyword_value_flag = "_invalid_pricing_keyword_value"
@@ -25616,7 +25686,14 @@ def quote_basis_sections_with_catalog_exact_lines(
             return None
         if provider_result:
             return None
-        return best_catalog_item_for_basis_line(line, section, exact_catalog_items)
+        return the_only_item_so_named(line, best_catalog_item_for_basis_line(line, section, exact_catalog_items))
+
+    def the_only_item_so_named(line: dict[str, Any], found: dict[str, Any] | None) -> dict[str, Any] | None:
+        """The item found by a line's words alone, unless they name another item too: then staff choose between the two (#446)."""
+        if found and names_several_catalog_items(line.get("text"), found, catalog_evidence):
+            mark_line_custom_for_manual_pricing(line)
+            return None
+        return found
 
     # Candidate eligibility uses the same evidence as Confirm. Stable IDs prevent repeated text
     # from borrowing another row's measured unit or detail; missing rows use the basis itself.
@@ -25645,8 +25722,9 @@ def quote_basis_sections_with_catalog_exact_lines(
         if is_default_dimension_basis_line(line) or clean_text(line.get("pricing_keyword")):
             return []
         scored = rank_possible_catalog_items_for_line(line, section, exact_catalog_items)
-        if offered := exact_catalog_items_by_id.get((offered_items or {}).get(basis_line_id_of(line), "")):
-            scored.insert(0, (max([1, *(score for score, _item in scored)]), offered))
+        first = max([1, *(score for score, _item in scored)])
+        scored[:0] = [(first, exact_catalog_items_by_id[item_id]) for item_id in (offered_items or {}).get(basis_line_id_of(line), ())
+                      if item_id in exact_catalog_items_by_id]
         matches: list[dict[str, Any]] = []
         seen: set[str] = set()
         for score, item in scored:
@@ -25654,7 +25732,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             if not item_id or item_id in seen or possible_match_compatibility(line, item):
                 continue
             seen.add(item_id)
-            matches.append(possible_pricing_match_from_item(item, score))
+            matches.append(possible_pricing_match_from_item(item, score, catalog_evidence))
         return matches
 
     def attach_possible_pricing_matches(sections: list[dict[str, Any]]) -> None:
@@ -26027,7 +26105,7 @@ def quote_basis_sections_with_catalog_exact_lines(
                 ),
                 None,
             )
-            if match:
+            if match := the_only_item_so_named(line, match):
                 apply_catalog_item_metadata(
                     line,
                     match,
@@ -27043,17 +27121,72 @@ def provider_measured_rows(raw_rows: list[Any], raw_sections: list[dict[str, Any
         for line_id, line in lines.items() if line_id not in with_row)]
 
 
-def without_items_counted_otherwise(
-    entries: list[Any], id_key: str, source_units: Mapping[str, str], catalog_lookup: Mapping[str, dict[str, Any]],
-) -> list[Any]:
-    """An AI reply's lines or rows without each listed item that is counted in another unit than the AI measured (#446): a
-    panel sold by the piece is not the match of 72 sqm, and its price never held at Confirm. The line keeps its words and
-    size. A size with no unit is left to the check each line has."""
-    def counted_otherwise(entry: dict[str, Any]) -> bool:
-        item = catalog_lookup.get(clean_text(entry.get("pricing_keyword")))
-        measured, unit = source_units.get(safe_resource_id(entry.get(id_key), "")), catalog_item_unit_hint(item)
-        return bool(item and measured and unit and not pricing_units_share_quantity_basis(measured, unit))
-    return [{**entry, "pricing_keyword": ""} if isinstance(entry, dict) and counted_otherwise(entry) else entry for entry in entries]
+class ItemsNamedByTheReply:
+    """Which listed item each line and row of an AI reply is, before anything is priced (#446).
+
+    The item the AI names by its id is the one, unless that item is counted in another unit than the AI measured: a panel sold
+    by the piece is not the match of 72 sqm, and its price never held at Confirm. Then the one item of the same name that is
+    counted in the measured unit is meant. Two items of one name are open to staff, who are offered both, where the list tells
+    them apart by their price alone, so that the AI's id is a guess, and where a line and its row name one each. An entry
+    without its item keeps its words and size. A size with no unit is left to the check each line has."""
+
+    def __init__(self, source_units: Mapping[str, str], catalog_lookup: Mapping[str, dict[str, Any]], lines: Iterable[Any], rows: Iterable[Any]):
+        self.source_units, self.catalog_lookup = source_units, catalog_lookup
+        self.evidence = CatalogEvidence(list(catalog_lookup.values()))
+        self.choices: dict[str, list[str]] = {}  # {line id: the ids of the items of one name that staff choose from}
+        meant: dict[str, list[list[Any]]] = {}
+        for entry, id_key in (*((line, "id") for line in lines), *((row, "source_basis_line_id") for row in rows)):
+            if isinstance(entry, dict) and (line_id := safe_resource_id(entry.get(id_key), "")):
+                meant.setdefault(line_id, []).append(self.meant(entry, line_id))
+        for line_id, each in meant.items():
+            if choice := next((ids for ids in each if len(ids) > 1), None) or self.disagreement(each):
+                self.choices[line_id] = choice
+
+    @staticmethod
+    def shown(item: dict[str, Any]) -> list[Any]:
+        """What a person wrote of an item, as the AI is shown it. Search words that staff never see do not tell two apart."""
+        remarks = [remark[:MAX_PROMPT_CATALOG_DESCRIPTION_CHARS] for remark in item["remarks"][:MAX_PROMPT_CATALOG_ALIASES]]
+        return [item["section"], item["unit_hint"], item["pricing_reference_description"], remarks]
+
+    def disagreement(self, each: list[list[Any]]) -> list[str]:
+        """The items of one name, sold at two prices or in two units, that a line and its rows name between them."""
+        ids = list(dict.fromkeys(item_id for named in each for item_id in named if item_id in self.catalog_lookup))
+        for item_id in ids:
+            alike = self.evidence.ids_of_the_same_name(self.catalog_lookup[item_id])
+            both = [other for other in ids if other == item_id or other in alike]
+            sold = {(item.get("sale_unit_price"), catalog_item_unit_hint(item)) for item in map(self.catalog_lookup.get, both)}
+            if len(sold) > 1:
+                return both
+        return []
+
+    def meant(self, entry: dict[str, Any], line_id: str) -> list[Any]:
+        """The id of the item a line or row names, the ids of all it may mean, or none."""
+        keyword, measured = clean_text(entry.get("pricing_keyword")), self.source_units.get(line_id)
+        named = self.catalog_lookup.get(keyword)
+        if not named or named["id"] != keyword:  # The lookup also knows ids of an older form, which name no item in a reply.
+            return [entry.get("pricing_keyword")]
+
+        def fits(item: dict[str, Any]) -> bool:
+            unit = catalog_item_unit_hint(item)
+            return not (measured and unit) or pricing_units_share_quantity_basis(measured, unit)
+
+        alike = [item for item_id in sorted(self.evidence.ids_of_the_same_name(named))
+                 if fits(item := self.catalog_lookup[item_id]) and item.get("sale_unit_price") is not None]
+        if fits(named):
+            alike = [item for item in alike if self.shown(item) == self.shown(named)
+                     and item.get("sale_unit_price") != named.get("sale_unit_price")]
+            alike.insert(0, named)
+        return [item["id"] for item in alike]
+
+    def settled(self, entries: list[Any], id_key: str) -> list[Any]:
+        """These lines or rows, each with the item it is, or none."""
+        def item_id(entry: dict[str, Any]) -> Any:
+            line_id = safe_resource_id(entry.get(id_key), "")
+            meant = self.meant(entry, line_id)
+            return meant[0] if len(meant) == 1 and meant[0] not in self.choices.get(line_id, ()) else ""
+
+        return [{**entry, "pricing_keyword": item_id(entry)}
+                if isinstance(entry, dict) and "pricing_keyword" in entry else entry for entry in entries]
 
 
 def pricing_analysis_source_units(raw_rows: Any) -> dict[str, str]:
@@ -27206,6 +27339,9 @@ class PageSaves:
     # In the saved quote: {"at": the updated_at of the last page save, "pages": [[page, number], ...], the last one last}.
     # Left out of the draft version and of every answer.
     FIELD = "page_saves"
+    # In that record too, once a release that keeps the line breaks of formatted texts wrote it. An earlier release writes
+    # the record without it, so it says of the last save whether its line breaks are in the quote. Goes with joined_its_lines.
+    LINES_KEPT = "lines_kept"
     MAX_NAMED = 50
     MAX_KEPT = 50
 
@@ -27226,7 +27362,8 @@ class PageSaves:
             and type(item[1]) is int and item[1] > 0 for item in pages
         ):
             return {}
-        return {"at": value["at"] if isinstance(value.get("at"), str) else "", "pages": [list(item) for item in pages[-self.MAX_KEPT:]]}
+        kept = {"at": value["at"] if isinstance(value.get("at"), str) else "", "pages": [list(item) for item in pages[-self.MAX_KEPT:]]}
+        return {**kept, self.LINES_KEPT: True} if value.get(self.LINES_KEPT) is True else kept
 
     def stamp(self, metadata: dict[str, Any], now: str, payload: dict[str, Any]) -> None:
         """Every write of a quote's draft: its time, and which page's save it is, if one."""
@@ -27237,7 +27374,7 @@ class PageSaves:
             page, _first, number = named[-1]
             pages = [item for item in pages if item[0] != page] + [[page, number]]
         if pages:
-            metadata[self.FIELD] = {"at": now if named else "", "pages": pages[-self.MAX_KEPT:]}
+            metadata[self.FIELD] = {"at": now if named else "", "pages": pages[-self.MAX_KEPT:], self.LINES_KEPT: True}
         else:
             metadata.pop(self.FIELD, None)
 
@@ -27246,13 +27383,21 @@ class PageSaves:
         kept = self.kept(metadata)
         return {**metadata, self.FIELD: {**kept, "at": ""}} if kept else metadata
 
+    def last_save(self, metadata: dict[str, Any]) -> tuple[str, int]:
+        """The page and number of the save that is the last thing written to this quote, or ("", 0) when it is no page's."""
+        kept = self.kept(metadata)
+        return tuple(kept["pages"][-1]) if kept and kept["at"] and kept["at"] == metadata.get("updated_at") else ("", 0)
+
     def wrote_last(self, metadata: dict[str, Any], header: Any) -> bool:
         """Whether one of the named saves is the last thing written to this quote."""
-        kept = self.kept(metadata)
-        if not kept or not kept["at"] or kept["at"] != metadata.get("updated_at"):
-            return False
-        page, number = kept["pages"][-1]
+        page, number = self.last_save(metadata)
         return any(page == name and first <= number <= last for name, first, last in self.named(header))
+
+    def joined_its_lines(self, metadata: dict[str, Any], header: Any) -> bool:
+        """Whether the page that sends this save also wrote the quote last, on a release that lost its line breaks: a page
+        left open over the update, or over a way back and forward again. Its own id is the last one it names."""
+        named = self.named(header)
+        return bool(named) and self.last_save(metadata)[0] == named[-1][0] and self.LINES_KEPT not in self.kept(metadata)
 
     def arrived(self, metadata: dict[str, Any], header: Any) -> bool:
         """Whether the last named save was written to this quote, whoever wrote it since."""
@@ -27769,9 +27914,21 @@ def quote_draft_stale_answer(conflict: PricingSelectionConflict, page_saves: Any
             **quote_gone_mark(conflict), **PAGE_SAVES.refusal(page_saves)}
 
 
+# What the page's trim() takes off the ends of a line; str.strip() takes others.
+PAGE_TRIM_CHARACTERS = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+
+
+def basis_text_lines(value: Any) -> list[str]:
+    """The lines of a Quote Basis an old quote keeps as plain text, cut only where the page cuts them (app.js `splitLines`).
+
+    str.splitlines() also cuts at characters such as U+2028, so a Confirm was refused for a line the page never showed."""
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n").replace("\\n", "\n")
+    return [line for line in (part.strip(PAGE_TRIM_CHARACTERS) for part in text.split("\n")) if line]
+
+
 BASIS_CONFIRMATION = BasisConfirmation(BasisConfirmationRules(
     read_lines=normalize_basis_lines,
-    split_text=multiline_list,
+    split_text=basis_text_lines,
     tag=normalize_basis_tag,
     is_booth_fact=is_informational_dimension_basis_line,
     size_is_asked=basis_line_size_is_asked,
@@ -28353,7 +28510,14 @@ def save_would_only_take_away(existing: dict[str, Any], payload: dict[str, Any],
     finished = (existing.get("status") or {}).get("quote_generated") is True
     if not finished and not (in_review and (existing.get("commercials") or {}).get("grand_total") is not None):
         return False
-    if not quote_draft_as_staff_left_it(draft, existing.get("draft_state"), in_review=in_review):
+    saved = draft_with_listed_lines(existing.get("draft_state"))
+    proof = (existing.get("publication") or {}).get("proof") or {}
+    if proof and "rich_text_digest" not in proof and PAGE_SAVES.joined_its_lines(existing, payload.get(PAGE_SAVES.PAYLOAD_KEY)):
+        # A page left open over the update that began to keep line breaks still holds the breaks its last save lost. Remove
+        # this once no page from before that update (30 December 2026's release is the last one without it) can be open:
+        # row 110 of #209.
+        saved = draft_with_lines_of(draft, saved)
+    if not quote_draft_as_staff_left_it(draft, saved, in_review=in_review):
         return False
     # The names the Dashboard lists are saved beside the draft, cut to a length and then trimmed.
     listed = existing.get("customer_summary") or {}
@@ -29707,19 +29871,22 @@ def states_only_a_size(value: str) -> bool:
 # joins two of them. A name is only read here, so they take more ways of writing than the readers that write a line's words anew.
 # A number may follow a full stop ("max.72 sqm"), but not the "sqm." that the text cleaner makes of "m 2." in "8 m 2.4m".
 NAMED_SIDE = r"(?:w(?:ide|idth)?|d(?:eep|epth)?|l(?:ong|ength)?)"
-NAMED_WORD_END = rf"(?:(?![a-z\d%])|(?=x\W*(?:(?:{NAMED_SIDE}|h(?:t|eight)?)\W*)?\d))"  # The "m" of "8mx9mxH4m" ends before the "x".
+NAMED_HIGH = r"(?:h(?:t|igh|eight)?|tall)"
+NAMED_TIMES = r"(?:x|by|[\u00d7\u2715*])"
+NAMED_WORD_END = rf"(?:(?![a-z\d%])|(?=x\W*(?:(?:{NAMED_SIDE}|{NAMED_HIGH})\W*)?\d))"  # The "m" of "8mx9mxH4m" ends before the "x".
 NAMED_NUMBER_RE = re.compile(
     rf"(?:(?<![a-wyz\d])(?P<before>{NAMED_SIDE})\W*|(?P<code>[a-wyz]))?(?:{BOOTH_SIZE_NUMBER_START}|(?<=[a-z]\.)(?<!sqm\.))(?P<number>{BOOTH_SIZE_NUMBER})"
     r"(?:[\s+\-()]*(?P<square>s(?:q(?:uare|r)?)?[\s.\-]*)?"
     r"(?P<unit>mm|millimet(?:re|er)s?|cm|centimet(?:re|er)s?|m(?:s|tr?s?|et(?:re|er)s?)?|f(?:t|eet|oot)?|['\u2019\u2032])"
-    rf"(?P<squared>\^?2|\s+\^?2(?!\.\d|\s*\w)|[\s.]*sq(?:uared)?)?(?=(?:{NAMED_SIDE}|h)?{NAMED_WORD_END}))?"
+    rf"(?P<squared>\^?2|\s+\^?2(?!\.\d|\s*\w)|[\s.]*sq(?:uared)?)?(?=(?:{NAMED_SIDE}|{NAMED_HIGH})?{NAMED_WORD_END}))?"
     # "10m x 4m H" gives a height, "6m x 6m high gloss" does not. "10kg" and "10%" measure something else.
-    rf"(?:(?:[\s(\[]*|-)(?P<side>{NAMED_SIDE}){NAMED_WORD_END}(?:(?!/)|(?<=[mt][wdl]))|(?P<other>(?!{NAMED_WORD_END}).|[\s(\[]*h(?:igh|eight)?(?=[)\],;]|\s*(?:$|x\b))))?")
+    rf"(?:(?:[\s(\[]*|-)(?P<side>{NAMED_SIDE}){NAMED_WORD_END}(?:(?!/)|(?<=[mt][wdl]))|(?P<other>[\s(\[]*(?P<high>(?:in\s+)?{NAMED_HIGH})"
+    rf"(?=[)\],;]|\.?\s*(?:$|x\b|{NAMED_TIMES}\W*(?:{NAMED_SIDE}\W*)?\d))|(?!{NAMED_WORD_END}).))?")
 NAMED_JOINER_RE = re.compile(
-    r"\W*(?:(?P<x>x|by|[\u00d7\u2715*])|(?P<slash>/)"
+    rf"\W*(?:(?P<x>{NAMED_TIMES})|(?P<slash>/)"
     r"|(?P<list>[,;&+~\-\u2010-\u2015\u2212]|or|(?:(?:up\s*)?to|and)(?:\W*max)?|(?:un)?till?|max(?:imum)?))\W*")
-# Right in front of a number: "H.4m", "Height: 4m", "x H 4m". The letter before a bracket names a hall: "Hall H (8m x 9m)".
-NAMED_HEIGHT_RE = re.compile(r"(?<![a-wyz\d])h(?:[\s.:=]*|(?:t|eight)[\s.:=(]*)$")
+# Right in front of a number: "H.4m", "Height: 4m", "x H 4m", "(H) 4m". The letter before a bracket names a hall: "Hall H (8m x 9m)".
+NAMED_HEIGHT_RE = re.compile(r"(?<![a-wyz\d])h(?:(?:(?<=\(h)\))?[\s.:=]*|(?:t|eight)[\s.:=()]*)$")
 
 
 def named_joiner(text: str, start: int, end: int) -> str:
@@ -29727,12 +29894,12 @@ def named_joiner(text: str, start: int, end: int) -> str:
     return joiner.lastgroup if joiner else ""
 
 
-def named_numbers(text: str, doubtful_heights_too: bool) -> tuple[list[re.Match[str]], list[str]]:
+def named_numbers(text: str, doubtful: tuple[str, ...]) -> tuple[list[re.Match[str]], list[str]]:
     """The numbers of text, an item's name, and what joins each to the next ("x", "slash", "list" or ""), without a height
     that would hide the two sides (#385 row 52).
 
     One between them is sure: "8mW x 4mH x 9mD". One in front is not, as "H 4m x 8m x 9m" is written like "Hall H 6m x 6m" and
-    "4m in height 6m x 6m". It is left out with doubtful_heights_too only."""
+    "4m in height 6m x 6m". A doubtful one is left out only where its place, "between" or "front", is in doubtful."""
     numbers = list(NAMED_NUMBER_RE.finditer(text))
     joiners = [named_joiner(text, one.end(), two.start()) for one, two in itertools.pairwise(numbers)]
 
@@ -29745,20 +29912,23 @@ def named_numbers(text: str, doubtful_heights_too: bool) -> tuple[list[re.Match[
         word = NAMED_HEIGHT_RE.search(text, start, height.start())
         in_front = word or height["code"] == "h"
         # A side with a name of its own is no height: "Hall H W8m x D9m".
-        if height["side"] or height["before"] or not (in_front or (height["other"] or "").lstrip(" ([").startswith("h")):
+        if height["side"] or height["before"] or not (in_front or height["high"] or height["other"] == "h"):
             continue
         between, sure = "", False
         if place:
             before = numbers[place - 1]
-            by_x = joiners[place] == "x" == named_joiner(text, start, word.start() if word else height.start())
-            # Both are sides, or none has a unit until the last: "8 x 4H x 9m". One of "10m x 4mH x 3 nos" is a count, and
-            # "8 x 9 x 4H x 3 nos" has its two sides already.
-            if by_x and "x" not in joiners[max(place - 2, 0):place - 1] and measured(after) >= measured(before) and (measured(before) or not height["unit"]):
+            end = word.start() if word else height.start()
+            joined, third = named_joiner(text, start, end), "x" in joiners[max(place - 2, 0):place - 1]
+            # Both are sides, or the first has no unit: "8 x 4H x 9m", "6 x 3mH x 6m". One of "10m x 4mH x 3 nos" is a count, as are
+            # the 2 of "2 x 4mH x 8m" and the 3 of "8 x 9 x 4H x 3 nos", which has its two sides already.
+            if joiners[place] == "x" == joined and measured(after) >= measured(before) and (measured(after) or not third) and (
+                    not height["unit"] or all(measured(side) or booth_length_in_metres(side["number"], "m") > 2 for side in (before, after))):
                 between = "x"
             elif all(side["side"] or side["before"] for side in (before, after)):
                 between = "list"
-            sure = between and measured(before)  # The 2 of "2 x H 6 x 6m" may be a count.
-        if sure or doubtful_heights_too and (between or in_front):
+            # The first 2 of "2 x H 6 x 6m" and "2 x 8m x 4mH x 9m" may be a count, and "10W lamp, package H 6m x 6m deep" names a package.
+            sure = between and measured(before) and not third and (joined or not re.search(r"\w", text[start:end]))
+        if sure or between and "between" in doubtful or in_front and "front" in doubtful:
             del numbers[place]
             joiners[max(place - 1, 0):place + 1] = [between] if place else []
     return numbers, joiners
@@ -29768,9 +29938,10 @@ def booth_sizes_in(name: str) -> list[float]:
     """Every size that name, a price list item's, gives, each by itself in sqm.
 
     Where a height is doubtful, the name gives the sizes with it and without: staff see a price that comes off without need, but
-    not one that stays at the wrong size."""
+    not one that stays at the wrong size. "Hall H 6 x 3mH x 6m" has one between its sides, and none in front."""
     text = clean_customer_quote_line_text(unicodedata.normalize("NFKC", name)).lower()
-    return list(dict.fromkeys(size for doubtful_too in (True, False) for size in sizes_of_named_numbers(*named_numbers(text, doubtful_too))))
+    return list(dict.fromkeys(size for doubtful in (("between", "front"), ("between",), ())
+                              for size in sizes_of_named_numbers(*named_numbers(text, doubtful))))
 
 
 def sizes_of_named_numbers(numbers: list[re.Match[str]], joiners: list[str]) -> list[float]:
@@ -30830,10 +31001,9 @@ def normalize_ai_draft(
     measured_rows = provider_measured_rows(raw_line_items, raw_sections, line_words)
     source_units = pricing_analysis_source_units(measured_rows)
     replied_rows = raw_line_items
-    raw_sections = [{**section, "lines": without_items_counted_otherwise(section.get("lines") or [], "id", source_units, catalog_lookup)}
-                    for section in raw_sections]
-    raw_line_items, measured_rows = (without_items_counted_otherwise(rows, "source_basis_line_id", source_units, catalog_lookup)
-                                     for rows in (raw_line_items, measured_rows))
+    named_items = ItemsNamedByTheReply(source_units, catalog_lookup, basis_lines_of({"quote_basis_sections": raw_sections}), raw_line_items)
+    raw_sections = [{**section, "lines": named_items.settled(section.get("lines") or [], "id")} for section in raw_sections]
+    raw_line_items, measured_rows = (named_items.settled(rows, "source_basis_line_id") for rows in (raw_line_items, measured_rows))
     trusted_input_authorities: dict[str, dict[str, Any]] = {}
     if has_payload_context and isinstance(payload.get("line_items"), list):
         trusted_input_items = normalize_line_items(
@@ -30910,6 +31080,8 @@ def normalize_ai_draft(
         "project": dimensions,
         "_ai_named_lines": sorted(line_words.ai_named_lines),
     }
+    if named_items.choices:
+        result["_same_name_items"] = named_items.choices
     if asked_findings:
         result["_asked_quantity_findings"] = asked_findings
     if duplicate_findings:
@@ -30918,7 +31090,7 @@ def normalize_ai_draft(
     if staff_rescale:
         result["_staff_booth_rescale"] = {
             **staff_rescale_of_final_draft(staff_rescale, sections),
-            "passed_items": [possible_pricing_match_from_item(catalog_lookup[item_id], 1) for item_id in passed_items]}
+            "passed_items": [possible_pricing_match_from_item(catalog_lookup[item_id], 1, named_items.evidence) for item_id in passed_items]}
     if staff_dimensions:
         result["_staff_booth_size"] = staff_dimensions
     elif staff_problem:
@@ -32689,7 +32861,8 @@ def finalized_remote_draft_result(
         provider_result=source.strip().lower() != "local",
         source_units=source_units,
         line_words=line_words,
-        offered_items=(ai_basis.get("_staff_booth_rescale") or {}).get("other_size_items"),
+        offered_items={**(ai_basis.get("_same_name_items") or {}), **{
+            line_id: [item_id] for line_id, item_id in ((ai_basis.get("_staff_booth_rescale") or {}).get("other_size_items") or {}).items()}},
     )
     line_items = line_items_with_resolved_basis_catalog(
         line_items,
@@ -34455,6 +34628,85 @@ def _quote_session_draft_key(name: str) -> tuple[str, bool]:
     )
 
 
+def saved_rich_text(value: str) -> str:
+    """A formatted text as a draft keeps it: its line breaks stay, as they print, and other white space is one space (#209)."""
+    lines = [clean_text(line) for line in re.split(r"\r\n|\r|\n", value)]
+    text = "\n".join(lines).strip("\n")
+    if len(text) > SAVED_DRAFT_TEXT_MAX_CHARS:
+        # Without its empty lines it is as long as on one line, so it is cut at the same word.
+        text = "\n".join(line for line in lines if line)
+    return text[:SAVED_DRAFT_TEXT_MAX_CHARS].strip()
+
+
+def draft_rich_text(draft: Any) -> dict[str, Any]:
+    """The formatted texts of a saved draft."""
+    details = draft.get("quoteDetails") if isinstance(draft, dict) else None
+    texts = details.get("rich_text") if isinstance(details, dict) else None
+    return texts if isinstance(texts, dict) else {}
+
+
+def draft_with_rich_text(draft: Any, changed: dict[str, str]) -> Any:
+    """This draft with these formatted texts in place of its own; the draft itself stays as it is."""
+    if not changed:
+        return draft
+    return {**draft, "quoteDetails": {**draft["quoteDetails"], "rich_text": {**draft_rich_text(draft), **changed}}}
+
+
+# The formatted texts whose lines a draft also keeps as a list, by its name in quote_text.
+RICH_TEXT_LISTS = {"paymentTerms": "payment_terms", "standardNotes": "standard_notes"}
+
+
+def rich_text_parted_as_listed(text: str, items: Any) -> str:
+    """The text with a line break between every two of these items, when it is just these items put together."""
+    if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+        return text
+    # Each word that shows, and the white space before it; None where a tag or a line break parts it from the last one.
+    words: list[str] = []
+    spaces: list[tuple[int, int] | None] = []
+    space, parted, in_word = None, True, False
+    for token in re.finditer(r"<!--.*?-->|</?([A-Za-z][A-Za-z0-9]*)\b[^>]*>|&[^;\s<]+;|.", text, flags=re.DOTALL):
+        shown = "" if token[1] or token[0].startswith("<!--") else html.unescape(token[0])
+        if (token[1] or "").lower() in {"br", "div", "p"} or shown == "\n":
+            parted, in_word = True, False
+        elif shown.isspace():
+            space, in_word = space or token.span(), False
+        elif shown and in_word:
+            words[-1] += shown
+        elif shown:
+            words.append(shown)
+            spaces.append(None if parted else space)
+            space, parted, in_word = None, False, True
+    listed = [item.split() for item in items if item.strip()]
+    if words != [word for item in listed for word in item]:
+        return text
+    starts = itertools.accumulate(len(item) for item in listed[:-1])
+    for start, end in reversed([spaces[index] for index in starts if spaces[index]]):
+        text = f"{text[:start]}\n{text[end:]}"
+    return text
+
+
+def draft_with_listed_lines(draft: Any) -> Any:
+    """A saved draft as a page opens it. Up to 30 December 2026 a save put a formatted text on one line and kept its list:
+    the list parts it again. Nothing is written to the quote."""
+    texts = draft_rich_text(draft)
+    lists = draft["quoteDetails"].get("quote_text") if texts else None
+    if not isinstance(lists, dict):
+        return draft
+    return draft_with_rich_text(draft, {key: rich_text_parted_as_listed(texts[key], lists.get(name))
+                                        for key, name in RICH_TEXT_LISTS.items() if isinstance(texts.get(key), str)})
+
+
+def draft_with_lines_of(page: Any, draft: Any) -> Any:
+    """A saved draft with the page's own line breaks in each formatted text that differs in nothing else."""
+    held = draft_rich_text(page)
+    held_words, words = one_line_texts(held), one_line_texts(draft_rich_text(draft))
+    return draft_with_rich_text(draft, {key: held[key] for key in held.keys() & words.keys() if held_words[key] == words[key]})
+
+
+def one_line_texts(texts: dict[str, Any]) -> dict[str, Any]:
+    return {key: clean_text(text) if isinstance(text, str) else text for key, text in texts.items()}
+
+
 def quote_session_draft_state_value(value: Any, depth: int = 0, *, per_row: bool = False) -> Any:
     """A draft value as it is saved and compared. per_row: a list with an entry a row or line, never cut."""
     if depth > 8:
@@ -34499,6 +34751,9 @@ def quote_session_draft_state_value(value: Any, depth: int = 0, *, per_row: bool
                 continue
             sanitized[key] = quote_session_draft_state_value(
                 raw_value, depth + 1, per_row=key in QUOTE_DRAFT_PER_ROW_LISTS)
+            if key == "rich_text" and isinstance(sanitized[key], dict):
+                sanitized[key].update({name: saved_rich_text(raw_value[name]) for name in RICH_TEXT_DETAIL_KEYS & sanitized[key].keys()
+                                       if isinstance(raw_value.get(name), str)})
         return sanitized
     return dashboard_safe_text(value, SAVED_DRAFT_TEXT_MAX_CHARS)
 
@@ -34646,6 +34901,10 @@ def quote_session_freshness_draft_state(draft_state: Any) -> dict[str, Any]:
     company = details.get("company")
     if isinstance(company, dict):
         company.pop("logo_session_file_key", None)
+    if isinstance(details.get("rich_text"), dict):
+        # On one line, as in every proof so far, so a quote finished on another release stays finished on this one, and the
+        # other way round. Where the lines break is in the proof by itself (quote_session_rich_text_digest).
+        details["rich_text"] = one_line_texts(details["rich_text"])
     snapshot = sanitized.get("quoteCommercialSnapshot")
     if not isinstance(snapshot, dict):
         snapshot = embedded_snapshot if isinstance(embedded_snapshot, dict) else {}
@@ -34712,6 +34971,10 @@ def quote_session_commercial_state(patch: dict[str, Any]) -> dict[str, Any]:
         "schema": QUOTE_SESSION_COMMERCIAL_STATE_SCHEMA,
         "commercial": quote_session_freshness_draft_state(draft_state),
     }
+
+
+def quote_session_rich_text_digest(draft_state: dict[str, Any]) -> str:
+    return quote_session_safe_digest({"rich_text": draft_rich_text(draft_state)})
 
 
 def quote_session_publication_freshness_proof(patch: dict[str, Any]) -> dict[str, Any]:
@@ -34938,6 +35201,9 @@ def quote_session_current_v2_publication_proof(
         or not hmac.compare_digest(committed_digest, candidate_digest)
     ):
         return None
+    # A proof from before line breaks were kept has no such digest and says nothing of them.
+    if "rich_text_digest" in proof and proof["rich_text_digest"] != quote_session_rich_text_digest(draft_state):
+        return None
     try:
         expected_artifacts = quote_publication_artifact_proof(
             metadata.get("exports"),
@@ -35150,6 +35416,7 @@ def quote_session_publication_proof(
         "commercial_state_schema": QUOTE_SESSION_COMMERCIAL_STATE_SCHEMA,
         "commercial_state_digest": freshness["commercial_state_digest"],
         "output_revision": freshness["output_revision"],
+        "rich_text_digest": quote_session_rich_text_digest(quote_session_draft_state(patch)),
         "publication": {
             "id": safe_publication,
             "run_id": safe_reference(run_id, "run-"),
@@ -36600,7 +36867,7 @@ class QuotePublicationReadView:
         if include_draft_state or include_draft_version:
             public["draft_version"] = quote_session_draft_version(normalized, pricing_ledger_scope_for_storage(self.storage))
         if include_draft_state:
-            public["draft_state"] = copy.deepcopy(normalized["draft_state"])
+            public["draft_state"] = copy.deepcopy(draft_with_listed_lines(normalized["draft_state"]))
             public["draft_files"] = copy.deepcopy(draft_files or []) if isinstance(self.storage, DatabaseSqagStorage) else read_quote_session_draft_files(normalized["session_id"], normalized)
         has_stale = False
         has_available = False
@@ -43549,6 +43816,11 @@ def main() -> int:
         error_reference = new_error_reference()
         write_local_log("forensic_reconciliation_failed", unexpected_error_log_details(error_reference, exc))
         if configured_app_mode() == "deploy":
+            safe_stderr(
+                "Refusing deploy mode because runs left unfinished before this start could not be checked and closed. "
+                "Check the database connection and that it stores new records, then start again. "
+                f"Reference {error_reference}.\n"
+            )
             return 2
     quote_api, on_stop_signal = {}, contextlib.nullcontext()
     if quote_api_enabled:

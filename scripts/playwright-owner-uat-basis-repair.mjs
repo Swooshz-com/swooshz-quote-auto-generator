@@ -563,6 +563,9 @@ try {
   }
   const unresolved = await page.evaluate(() => ({ reason: basisConfirmBlockReason(), lines: unresolvedConfirmLines(state.quoteBasisSections), pending: state.quoteBasisSections.flatMap((section) => (section.lines || []).filter((line) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line)).map((line) => ({ section: section.id, id: line.id, tag: line.tag, text: line.text, keyword: line.pricing_keyword }))) }));
   assert(!unresolved.reason, "basis still blocked after resolving every line", unresolved);
+  const stepTitle = () => page.locator("#sideDrawerTitle").innerText();
+  const basisTitle = await stepTitle();
+  assert(basisTitle === "Quote Basis", "the step before Confirm is not titled Quote Basis", basisTitle);
 
   // U2: Confirm Quotation Basis must show its preparing state before slow network work completes.
   const selectionResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/quote-sessions/pricing-selections");
@@ -579,6 +582,8 @@ try {
   const preparingTitle = await page.locator("#excelGeneratingTitle").innerText();
   const confirmEvents = await page.evaluate(() => ({ events: window.__ownerUatEvents, profile: window.__ownerUatProfile }));
   await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 90000 });
+  const outputTitle = await stepTitle();
+  assert(outputTitle === "Output", "the step after Confirm is not titled Output", outputTitle);
   await page.waitForFunction(() => !state.isPreparingOutput && !appIsBusy(), null, { timeout: 90000 });
   const selectionHttpResponse = await selectionResponse;
   const selectionBody = await selectionHttpResponse.json();

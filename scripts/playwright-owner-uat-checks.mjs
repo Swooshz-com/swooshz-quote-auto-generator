@@ -284,7 +284,7 @@ async function verifyDelayedGenerationAdmission(page,cell,editor,index,outputDir
   await page.evaluate(()=>clearQuoteSessionDraftSaveTimer());
   let releaseSave,signalSave;
   const gate=new Promise(resolve=>releaseSave=resolve),entered=new Promise(resolve=>signalSave=resolve);
-  const pauseSave=async route=>{if(route.request().method()==='POST'){signalSave();await gate;}await route.continue();};
+  const passing=[];const pauseSave=route=>{const pass=(async()=>{if(route.request().method()==='POST'){signalSave();await gate;}await route.continue();})();passing.push(pass);return pass;};
   let jobs=0;const observe=request=>{if(request.method()==='POST' && new URL(request.url()).pathname==='/api/jobs')jobs++;};
   await page.route('**/api/quote-sessions',pauseSave);page.on('request',observe);
   try {
@@ -318,7 +318,8 @@ async function verifyDelayedGenerationAdmission(page,cell,editor,index,outputDir
     assert.equal(jobs,1,'Resolved editor positive control dispatches exactly one real generation job');
     const evidence={busyOpeningRefused:true,focusTrail,invalidRetained:'1.005',negativeJobs:0,positiveJobs:jobs,revisionPreserved:true};
     await fs.writeFile(path.join(outputDir,'fxui-delayed-generation-proof.json'),JSON.stringify(evidence,null,2));return evidence;
-  } finally {releaseSave();await page.unroute('**/api/quote-sessions',pauseSave);page.off('request',observe);}
+  // A held save goes on before its handler is taken off: else that breaks the save, and its error hides the check that failed.
+  } finally {releaseSave();await Promise.allSettled(passing);await page.unroute('**/api/quote-sessions',pauseSave);page.off('request',observe);}
 }
 
 

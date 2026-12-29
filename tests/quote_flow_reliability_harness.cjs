@@ -26,7 +26,7 @@ async function generationOutputCases() {
     + '\n' + source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = .*;$/m)[0]
     + '\n' + source.match(/^const DUPLICATE_[A-Z_]+_MESSAGE = .*;$/gm).join('\n')
     // Where a blocked step speaks is covered by the rendered step-messages test.
-    + '\nvar blockedStepMessage = { say() {}, refresh() {}, forget() {} };'
+    + '\nvar blockedStepMessage = { say() {}, uncover() {}, refresh() {}, forget() {} };'
     // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
     + '\nvar quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };'
     + '\nvar draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() { return false; }, listIsOwed() { return false; }, listToSend(files) { return files; }, async load() {},'
@@ -351,7 +351,7 @@ function fixture(names) {
     appIsBusy: () => state.isPreparingOutput,
     nextStepBlockReason: () => "",
     // Where a blocked step speaks is covered by the rendered step-messages test.
-    blockedStepMessage: { say: (reasonNow) => { calls.push({ blocked: reasonNow() }); }, refresh() {}, forget() {} },
+    blockedStepMessage: { say: (reasonNow) => { calls.push({ blocked: reasonNow() }); }, uncover() {}, refresh() {}, forget() {} },
     missingDetailFields: () => [],
     QUOTE_COMMERCIAL_REVIEW_REASONS: new Set(), quoteSessionSaveFailureCode: () => "INTERNAL_ERROR", analysisToRunAgain: () => "", isPlainObject: (value) => !!value && typeof value === "object" && !Array.isArray(value),
     safeQuoteSessionErrorReference: (failure) => failure?.error_reference || "",

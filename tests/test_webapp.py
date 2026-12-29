@@ -20028,7 +20028,7 @@ eval([
   "ensureContentFingerprint",
   "referenceFileType",
   "readChosenFile",
-  "filesToImageEntries",
+  "referenceFileEntry",
   "referenceFileDependencyKey",
   "referenceFilesDependencySignature",
   "referenceFileSignatureIsStrong",
@@ -20062,7 +20062,7 @@ eval([
   assert.strictEqual(normalizedContentFingerprint(fingerprintA.toUpperCase()), fingerprintA);
   assert.strictEqual(normalizedContentFingerprint("not-a-digest"), "");
 
-  const ingested = await filesToImageEntries([{
+  const ingested = await referenceFileEntry({
     name: "render.png",
     type: "image/png",
     size: Buffer.from(payloadA, "base64").length,
@@ -20071,9 +20071,8 @@ eval([
       const bytes = Buffer.from(payloadA, "base64");
       return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     },
-  }]);
-  assert.strictEqual(ingested.length, 1);
-  assert.strictEqual(ingested[0].content_fingerprint, fingerprintA);
+  });
+  assert.strictEqual(ingested.content_fingerprint, fingerprintA);
 
   const baseImage = {
     name: "render.png",
@@ -21653,8 +21652,11 @@ assert.strictEqual(rowNeedsManualInput(manualDisplayZeroRow), false);
         self.assertLess(panel_index, job_index)
         self.assertLess(sync_index, job_index)
         self.assertIn("const analysisRequestedAt = new Date().toISOString()", draft_body)
-        self.assertIn("started.data.created_at || analysisRequestedAt", draft_body)
-        self.assertIn('state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", startedAt, generationRunId: startedRunId }', draft_body)
+        # The clock runs from the press, also after the server took the job; tests.test_upload_reads_browser walks it.
+        self.assertIn("showAiRunningBanner(ANALYSIS_SENDING_MESSAGE, analysisRequestedAt)", draft_body)
+        self.assertIn("showAiRunningBanner(runningMessage, analysisRequestedAt)", draft_body)
+        self.assertNotIn("started.data.created_at", draft_body)
+        self.assertIn('state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", generationRunId: startedRunId }', draft_body)
         self.assertIn("const hasFeedback = Boolean(state.pendingFeedback.trim())", draft_body)
         self.assertIn("includeDraftContext: hasFeedback", draft_body)
         self.assertIn("const includeDraftContext = options.includeDraftContext !== false", js)
@@ -22668,10 +22670,15 @@ eval([
   extractFunction("scrollDashboardSessionIntoView"),
   extractFunction("setDashboardSelection"),
   extractFunction("handleDashboardSelectModeButton"),
+  extractFunction("onPhoneScreen"),
   extractFunction("handleDashboardSessionAction"),
   extractFunction("handleDashboardOutsideSelectionClick"),
   extractFunction("handleDashboardListArrowKey"),
 ].join("\n"));
+const FINGER_REACH_PX = Number(source.match(/^const FINGER_REACH_PX = (\d+);$/m)[1]);
+const jumpAt = source.indexOf("class PageJump {");
+const PageJump = eval("(" + source.slice(jumpAt, source.indexOf("\n}\n", jumpAt) + 2) + ")");
+const dashboardPanelJump = new PageJump();
 
 const originalDateNow = Date.now;
 Date.now = () => Date.parse("2026-06-24T12:00:00Z");
@@ -22812,6 +22819,45 @@ handleDashboardSessionAction({ target: activeCard });
 assert.strictEqual(state.dashboardSelectionMode, false);
 assert.deepStrictEqual(state.dashboardSelectedSessionIds, []);
 assert.strictEqual(state.dashboardActiveSessionId, "");
+// On a phone every tap on a quote chooses it and goes to its panel, until ticking is started another way.
+const panelMoves = [];
+let panelTop = 900;
+elements.dashboardSidePanel = {
+  scrollIntoView(options) { panelMoves.push(options); panelTop = 0; },
+  getBoundingClientRect: () => ({ top: panelTop }),
+};
+globalThis.matchMedia = (query) => ({ matches: query === "(max-width: 640px)" });
+for (let tap = 0; tap < 2; tap += 1) handleDashboardSessionAction({ target: activeCard });
+assert.deepStrictEqual(panelMoves, [{ block: "start" }, { block: "start" }]);
+// The second tap of a double tap meets the panel's buttons: it is told by its own time, also on a page that is slow to it.
+const wentAt = dashboardPanelJump.wentAt;
+assert.ok(wentAt > 0);
+for (const [press, second] of [[{ detail: 1, timeStamp: wentAt - 40 }, true], [{ detail: 2, timeStamp: wentAt + 250 }, true],
+  [{ detail: 1, timeStamp: wentAt + 900 }, false], [{ detail: 0, timeStamp: wentAt + 1 }, false]]) {
+  const calls = [];
+  dashboardPanelJump.guard(() => calls.push("pressed"))({ ...press, preventDefault: () => calls.push("stopped") });
+  assert.deepStrictEqual(calls, [second ? "stopped" : "pressed"], JSON.stringify(press));
+}
+// The panel was in its place already: nothing came under the finger, so every press counts.
+const inPlace = new PageJump();
+inPlace.go(elements.dashboardSidePanel, "start");
+assert.strictEqual(inPlace.isSecondTap({ detail: 1, timeStamp: performance.now() }), false);
+// It came without a scroll: a press counts at once, unless what came lies in a finger's reach of the press that asked for it.
+for (const [asked, second] of [[{ clientX: 60, clientY: 70 }, true], [{ clientX: 60, clientY: 140 }, false], [{ clientX: 300, clientY: 70 }, false]]) {
+  const came = new PageJump();
+  came.askedBy(asked);
+  came.go({ scrollIntoView() {}, getBoundingClientRect: () => ({ left: 0, right: 100, top: 80, bottom: 110 }) }, "nearest");
+  assert.strictEqual(came.isSecondTap({ detail: 1, timeStamp: performance.now() }), second, JSON.stringify(asked));
+  assert.strictEqual(came.isSecondTap({ detail: 0, timeStamp: performance.now() }), false);
+}
+panelMoves.pop();
+assert.strictEqual(state.dashboardSelectionMode, false);
+assert.strictEqual(state.dashboardActiveSessionId, "quote-first");
+handleDashboardSelectModeButton();
+handleDashboardSessionAction({ target: activeCard });
+assert.strictEqual(panelMoves.length, 2);
+assert.deepStrictEqual(state.dashboardSelectedSessionIds, []);
+delete globalThis.matchMedia;
 state.dashboardSelectionMode = true;
 state.dashboardSelectedSessionIds = ["quote-first"];
 state.dashboardActiveSessionId = "quote-first";
@@ -25164,8 +25210,11 @@ function extractFunction(name) {
 const SIDE_PANEL_SEQUENCE = ["images", "customer", "quote_company", "basis", "output"];
 let checkpointValid = true;
 function customerStepCheckpointIsCurrent() { return checkpointValid; }
+// These quotes have no line at all; the rule for undecided lines runs in tests/quote_truth_harness.cjs (opens).
+const normalizeQuoteBasisSections = () => [];
 eval([
   "furthestQuoteSessionSidePanel",
+  "openingQuoteSessionSidePanel", "undecidedLines",
   "restoredQuoteSessionSidePanel",
   "checkpointGatedSidePanel",
 ].map(extractFunction).join("\n"));
@@ -29453,6 +29502,7 @@ const normalizeAnalysisMode = value => value || "standard";
 let imageUploadStatus = "";
 const setImageUploadStatus = message => { imageUploadStatus = message; };
 const analysisRunningMessage = () => "Synthetic analysis";
+const ANALYSIS_SENDING_MESSAGE = "Synthetic sending";
 const currentGenerator = () => ({ imageNoun: "image" });
 const missingDetailFields = () => [];
 const newClientJobId = () => "job-synthetic-stable";
@@ -32326,7 +32376,7 @@ eval([
   "basisOrderValue",
   "quoteBasisOutputEntries",
   "basisOutputLineCount",
-  "unresolvedConfirmLines",
+  "unresolvedConfirmLines", "undecidedLines",
   "quoteOutputProgressForNavigation",
   "hasOpenClarificationQuestion", "askedQuantityReason", "basisQuantityIsAsked", "basisConfirmBlockReason",
   "outputComparableText",
@@ -32357,6 +32407,7 @@ eval([
             "basisLinePillLabel",
             "basisQuantityText",
             "basisQuantityDisplayLabel",
+            "basisQuantityClass",
             "basisConfidenceLabel",
             "basisTotalLineCount",
             "basisTotalLineLabel",
@@ -32367,6 +32418,8 @@ eval([
             "basisPillTitle",
             "catalogBackedBasisDisplayParts",
             "basisLineTextHtml",
+            "listPriceText",
+            "possibleMatchTexts",
             "basisPossibleMatchesHtml",
             "comparableCatalogueReferenceKey",
             "basisCatalogueQuantityItem",
@@ -33206,6 +33259,7 @@ function setDownloadFiles(files = []) { state.downloadFiles = files; }
 function updateQuoteBasisCard(source) { state.updatedSource = source; }
 function setSidePanel(panelName, options = {}) { state.sidePanel = panelName; state.sidePanelOptions = options; }
 function resetBasisChatProposal() { state.basisChat.proposal = null; }
+const basisAnswerJump = { go() {} };
 function invalidateBasisChatAuthority() { state.activeJob = null; state.basisChat.proposal = null; state.basisChat.authorityOwner = null; state.basisChat.busyOwnerId = null; state.basisChat.completionNotice = null; }
 function closeBasisChatOverlay() { state.overlayClosed = true; }
 function syncControlStates() { state.synced = true; }
@@ -44373,7 +44427,9 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             ("excluded", "Counter-height stool", {"tag": "Exclude"}, "ineligible"),
             ("custom", "Counter-height stool", {"custom_pricing": True}, "ineligible"),
             ("different-keyword", "Counter-height stool", {"keyword": "synthetic-counter-unit"}, "ineligible"),
-            ("ambiguous-reference", "Counter-height stool", {"ambiguous": True}, "contradiction"),
+            # Two items share the name: the one staff pick is the one (#446 row 62).
+            ("shared-name", "Counter-height stool", {"ambiguous": True}, ""),
+            ("shared-name-conflict", "Counter unit", {"ambiguous": True}, "contradiction"),
             ("conflicting-colour", "Black stool", {"colour": True}, "contradiction"),
         ]
         for label, description, options, expected in cases:
