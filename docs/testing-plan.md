@@ -1808,8 +1808,8 @@ screen readers, and the dots stay still with reduced motion (B10); a read with n
 30 seconds shows the error, not yet at 29, and opening again asks again (B11); on two tablets and two phones, upright and on
 their side, by touch alone, one tap on the bell shows the latest note on a panel that fits the screen, Full changelog and
 Back to latest answer a tap; where the page is dimmed (screens up to 880 px) the bell and the X are at least 44 px, and a
-tap beside the panel closes it and presses nothing under it, on the Dashboard and on Upload (on the tablet it lands on New
-Quote and on the drop box for images; a phone's sheet may leave no control in sight); on a wider screen the page is not
+tap beside the panel closes it and presses nothing under it, on the Dashboard and on Upload (on the tablet it always
+lands on a control of the page; a phone's sheet may leave none in sight); on a wider screen the page is not
 dimmed, and one tap on New Quote closes the panel and opens a new quote (B12). This browser remembers the newest date it
 has shown in local storage (`swooshz_whats_new_seen_v1`), so another browser shows the dot again.
 
