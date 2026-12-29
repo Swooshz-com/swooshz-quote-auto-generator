@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 for (const key of Object.keys(process.env)) {
   if (/(API_KEY|TOKEN|SECRET|CREDENTIAL)/i.test(key)) process.env[key] = "";
@@ -963,8 +964,8 @@ try {
       const after = await page.evaluate(() => ({ rows: state.outputRows, reset: state.originalOutputRows, fx: collectQuoteExchangeRate() }));
       assert(after.rows.length === 2 && JSON.stringify(after.rows.map((row) => row.source_basis_line_id)) === JSON.stringify(before.rows.map((row) => row.source_basis_line_id)),
         "Output selection/reopen rebuilt the basis or reordered the subset");
-      assert(JSON.stringify(after.reset) === JSON.stringify(before.reset) && after.fx === before.fx
-        && JSON.stringify(after.rows.find((row) => row.source_basis_line_id === "u1-graphic")) === JSON.stringify(before.rows.find((row) => row.source_basis_line_id === "u1-graphic")),
+      const manual = (rows) => rows.find((row) => row.source_basis_line_id === "u1-graphic");
+      assert(isDeepStrictEqual(after.reset, before.reset) && after.fx === before.fx && isDeepStrictEqual(manual(after.rows), manual(before.rows)),
         "Output selection changed reset rows, manual pricing or FX");
       const copiedDownload = page.waitForEvent("download", { timeout: 90000 });
       await page.locator("#sideDownloadButton").click();
