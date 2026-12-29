@@ -172,8 +172,11 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      from 80% of the plan's 500 GB, warn the owner before going on.
    - Each release adds a plain-words entry to `webapp/whats_new.json` before
      it deploys: at the top, merged before the image is built, dated the day
-     of the release, saying what changed for staff, with no run ids,
-     infrastructure, security details or private data. The date may be written
+     of the release, naming every change staff can notice: each a short row
+     (80 characters) under its place in the app, with its full note and what it
+     was before where they help (240 each); what staff must check or do goes
+     under "Check these first". No run ids, infrastructure, security details or
+     private data. The date may be written
      up to 31 days ahead, so the version tested is the one that goes live;
      staff see the entry, with its date, as soon as that version runs. Staff
      read it from the bell in the top bar (What's new). The agent drafts it;
@@ -190,7 +193,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
      The last one refuses a candidate whose newest entry is not dated after
      the release live runs (the commit its pin names, by Singapore date), or
-     is not newer than the newest entry live already has, and says which. When
+     is not newer than the newest entry live already has, and says which. Of
+     live's notes it reads only the dates, whatever format that release has. When
      the commit live runs lost its notes file, it refuses too and says what to
      compare by hand. It
      fetches the pin itself and names the fetch to run for a commit this
@@ -752,7 +756,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      > staff member made opens view only, on the copy and on live. The agent's
      > UAT passed: <evidence link>. Please check only these: <the gaps list>.
      > Please approve the wording of this release's What's New note, or say
-     > what to change: <the entry's title and points>.
+     > what to change: <the entry's rows and notes, by place>.
      > Please decide fix before live or later for each of these failures:
      > <each non-blocking failure, with its task and slice where planned>. It
      > stays up until <hand-off time + 24 hours> unless you extend it.

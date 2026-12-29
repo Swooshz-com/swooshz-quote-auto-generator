@@ -218,8 +218,10 @@ const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "ste
   "customerNextBlockReason",
   "checkpointGatedSidePanel", "advanceCustomerStep", "sidePanelBlockReason", "setSidePanel",
   "activeSidePanelIndex", "nextStepBlockReason", "updateSidePanelNav", "appIsBusy", "appBusyTitle", "quoteOutputProgressForNavigation",
-  "commitActiveOutputEditor", "readPricingReferencesBeforeChoice", "goToNextSidePanel", "goToPreviousSidePanel", "furthestQuoteSessionSidePanel", "restoredQuoteSessionSidePanel"];
+  "commitActiveOutputEditor", "readPricingReferencesBeforeChoice", "goToNextSidePanel", "goToPreviousSidePanel", "furthestQuoteSessionSidePanel", "openingQuoteSessionSidePanel", "undecidedLines", "restoredQuoteSessionSidePanel"];
 const WAITING_STAGES = ["analyzing", "generating"];
+// No quote here holds a line; the rule for undecided lines runs in quote_truth_harness.cjs (opens).
+const normalizeQuoteBasisSections = () => [];
 let recoveryAcknowledgedDraft = {sessionId: "", version: "", fingerprint: ""};
 eval(functions.map(extract).join("\n"));
 function fresh() {

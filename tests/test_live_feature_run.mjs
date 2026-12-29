@@ -1291,6 +1291,22 @@ async function browsing(site, { state = "RUN" } = {}) {
 }
 const quiet = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Opens the page a case needs before it tries anything. A failure here is no way past the guard, so it says which case it was
+// and what became of the tab: the browser's own "maybe frame was detached" is also what it says of a tab whose process ended.
+// A tab whose page still waits for its answer does not answer either, so the question has a limit. One that ended says so at once.
+async function openPage(name, page, address) {
+  try {
+    return await page.goto(address);
+  } catch (error) {
+    const first = ({ message }) => message.split("\n")[0];
+    const tab = await Promise.race([
+      page.evaluate(() => document.readyState).then((now) => `the tab is still there (${now})`, (gone) => `the tab is gone (${first(gone)})`),
+      quiet(5000).then(() => "the tab gave no answer"),
+    ]);
+    throw new Error(`"${name}" was not tried, its page did not open: ${first(error)}; ${tab}`, { cause: error });
+  }
+}
+
 // Every way a page can send as it goes away, on every event it can send from. 175 cases.
 const SENDS = {
   beacon: (url) => `navigator.sendBeacon("${url}", new Blob(["{}"], {type: "application/json"}))`,
@@ -1311,7 +1327,7 @@ async function leave(context, site, { close, way, event }) {
   // A real quote's own address, with the case behind it so each request can be told apart.
   const code = SENDS[way](`/api/quote-sessions/${REAL.quote}?${close}-${way}-${event}`);
   let page = await context.newPage();
-  await page.goto(site.base + "/page");
+  await openPage(`${close}-${way}-${event}`, page, site.base + "/page");
   if (close === "popupClose") {
     const popup = page.waitForEvent("popup");
     await page.evaluate(() => { window.open("/pop"); });
@@ -1406,6 +1422,37 @@ test("R9: the run stops before any sign-in when its browser can reach the app wi
   }
 });
 
+test("a page that does not open says for which case, and whether its tab ended, gives no answer or something else stopped it", async () => {
+  // The page itself comes at once; its picture never does, so it is still loading when it is stopped. No other page is ever answered.
+  const site = http.createServer((request, response) => { if (request.url === "/page") response.writeHead(200, { "content-type": "text/html" }).end("<img src=/never>"); });
+  await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
+  const address = `http://127.0.0.1:${site.address().port}/page`;
+  const browser = await chromium.launch({ channel: "chromium" });
+  try {
+    const stopped = async (how) => {
+      const page = await browser.newPage();
+      const browserItself = await page.context().newCDPSession(page);
+      // Not waited for: a tab that crashed never answers the call that crashed it.
+      page.waitForRequest(/never/).then(() => browserItself.send(how)).catch(() => {});
+      return openPage("a made-up case", page, address).catch((error) => error.message);
+    };
+    assert.match(await stopped("Page.crash"), /^"a made-up case" was not tried, its page did not open: .*; the tab is gone \(.*crashed/);
+    assert.match(await stopped("Page.close"), /^"a made-up case" was not tried, its page did not open: .*; the tab is gone \(.*closed/);
+    const page = await browser.newPage();
+    await page.route("**/*", (route) => route.abort("aborted"));
+    await assert.rejects(openPage("a made-up case", page, address), /ERR_ABORTED.*; the tab is still there \(complete\)$/);
+    const waiting = await browser.newPage();
+    waiting.setDefaultNavigationTimeout(1000);
+    // A limit of its own, so that this test ends too when the question has none.
+    const said = await Promise.race([openPage("a made-up case", waiting, address + "/unanswered").catch((error) => error.message), quiet(20000).then(() => "nothing for 20 s")]);
+    assert.match(said, /^"a made-up case" was not tried, its page did not open: .*Timeout 1000ms exceeded.*; the tab gave no answer$/);
+  } finally {
+    await browser.close();
+    site.closeAllConnections();
+    site.close();
+  }
+});
+
 test("R9: a step has no other way out: request object, its own routes, pop-ups, web sockets, service workers", async () => {
   const site = await MadeUpSite.start();
   const real = `/api/quote-sessions/${REAL.quote}`;
@@ -1477,7 +1524,7 @@ test("R9: a step has no other way out: request object, its own routes, pop-ups, 
     for (const [name, attempt] of Object.entries(tries)) {
       const window = await run.browser.open("admin");
       const page = await window.steps.context.newPage();
-      const [seen] = await Promise.all([page.waitForRequest(/page/), page.goto(site.base + "/page")]);
+      const [seen] = await Promise.all([page.waitForRequest(/page/), openPage(name, page, site.base + "/page")]);
       await assert.rejects(async () => attempt(page, seen, window.steps), undefined, name);
       await window.close();
     }

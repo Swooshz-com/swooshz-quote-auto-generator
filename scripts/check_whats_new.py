@@ -2,13 +2,14 @@
 """Check the staff release notes file (`webapp/whats_new.json`) with the same reader the app uses.
 
 Prints one line: the file is fine (and how many entries it has), or the first rule it breaks, by
-entry and point number, without quoting the entry. Exits 0 when fine, 1 when not.
+entry, place and change number, without quoting the entry. Exits 0 when fine, 1 when not.
 `tests/test_whats_new.py` runs this on the repository's own file, so CI refuses a bad entry.
 
 `--release <candidate commit>` is the release preflight (docs/internal-uat-coolify-deploy.md, step 1). It reads the
 file as the candidate commit holds it, and also refuses it unless the newest entry is dated after the release live
 runs and is newer than the newest entry live already has: an entry may be dated ahead of its release, so the day alone
-does not show that the candidate has one of its own. Live's release is the source commit named by the image pin on
+does not show that the candidate has one of its own. Of live's own notes only the dates are read, so they may be in the
+format of an earlier release. Live's release is the source commit named by the image pin on
 origin's `deployment/internal` branch; its date is that commit's day in Singapore, where entries are dated. It fetches
 that branch itself, so an old copy of the pin is never trusted; everything else comes from local Git. Anything it cannot
 fetch or read is refused, never passed.
@@ -38,7 +39,8 @@ if str(ROOT) not in sys.path:
 
 from scripts.live_rollback import BRANCH, COMMIT_RE, COMPOSE, SOURCE_LINE  # noqa: E402
 from webapp.whats_new import (  # noqa: E402
-    DEFAULT_PATH, SINGAPORE, WhatsNewEntry, WhatsNewError, WhatsNewSource, parse_whats_new, singapore_today, within_size,
+    DEFAULT_PATH, SINGAPORE, WhatsNewEntry, WhatsNewError, WhatsNewSource, newest_date, parse_whats_new, singapore_today,
+    within_size,
 )
 
 NOTES = DEFAULT_PATH.relative_to(ROOT).as_posix()
@@ -141,18 +143,18 @@ class ReleaseNotes:
         raw = self._git(f"{NOTES} in the candidate", "Put the file back before building.", "show", f"{commit}:{NOTES}")
         return parse_whats_new(within_size(raw), singapore_today())
 
-    def live_entries(self, commit: str) -> tuple[WhatsNewEntry, ...]:
-        """The notes staff can already read; none only where live's history never held the file."""
+    def live_newest_date(self, commit: str) -> str:
+        """The date of the newest note staff can already read; "" only where live's history never held the file."""
         what, advice = "the notes of the commit live runs", f"Run: git fetch origin {commit}"
         if not self._git(what, advice, "ls-tree", "--full-tree", "--name-only", commit, "--", NOTES):
             if self.ever_had_notes("the commit live runs", commit):
                 raise WhatsNewError(f"the commit live runs no longer has {NOTES}, but its history does, so staff may already "
                                     "have read this candidate's newest entry. Compare it by hand with the last notes in "
                                     "that history, and ask the owner before building.")
-            return ()
+            return ""
         raw = self._git(what, advice, "show", f"{commit}:{NOTES}")
         try:
-            return parse_whats_new(within_size(raw), singapore_today())
+            return newest_date(within_size(raw))
         except WhatsNewError as exc:
             raise WhatsNewError(f"in {what}: {exc}") from None
 
@@ -201,11 +203,11 @@ def release_line(notes: ReleaseNotes, commit: str) -> str:
                 "so staff have no What's New panel.")
     if not entries or dt.date.fromisoformat(entries[0].date) <= live:
         raise WhatsNewError(f"no entry is dated after the release live runs ({live}). Add one to {NOTES} before building.")
-    live_entries = notes.live_entries(live_commit)
+    live_newest = notes.live_newest_date(live_commit)
     # Both dates are YYYY-MM-DD, checked by the reader, so text order is date order.
-    if live_entries and entries[0].date <= live_entries[0].date:
+    if entries[0].date <= live_newest:
         raise WhatsNewError(f"the newest entry ({entries[0].date}) is not newer than the newest one live already has "
-                            f"({live_entries[0].date}). Add one to {NOTES} before building.")
+                            f"({live_newest}). Add one to {NOTES} before building.")
     return f"{counted(entries)}, the newest ({entries[0].date}) after the release live runs ({live})."
 
 

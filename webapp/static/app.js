@@ -140,6 +140,9 @@ const ANALYSIS_CREDIT_COSTS = {
   [ANALYSIS_MODE_HIGH_QUALITY]: 3,
 };
 const ANALYSIS_WAIT_ESTIMATE = "This will take about 10 to 15 mins.";
+// The banner's words from the press until the server has taken the job: with large files that takes a while.
+const ANALYSIS_SENDING_MESSAGE = "Sending your files.";
+const FILE_BEING_READ_MESSAGE = "A file is still being read.";
 const PRICING_REFERENCE_SETTINGS_MODE_MANAGE = "manage";
 const PRICING_REFERENCE_SETTINGS_MODE_IMPORT = "import";
 const FINAL_JOB_STATUSES = new Set(["completed", "degraded", "needs_review", "blocked", "failed"]);
@@ -541,6 +544,7 @@ const elements = {
   whatsNewPanel: qs("#whatsNewPanel"),
   whatsNewTitle: qs("#whatsNewTitle"),
   whatsNewSummary: qs("#whatsNewSummary"),
+  whatsNewNotice: qs("#whatsNewNotice"),
   whatsNewBody: qs("#whatsNewBody"),
   whatsNewFooter: qs("#whatsNewFooter"),
   whatsNewViewButton: qs("#whatsNewViewButton"),
@@ -2115,10 +2119,30 @@ function showDraftRefused(data = {}) {
   else showAiFailureBanner(analysisJobFailureMessage(answer));
 }
 
+// A finger is wider than a point: a phone gives a tap to a button up to 16 px beside it. What a second press must not meet
+// stands this far from the first, with some room to spare.
+const FINGER_REACH_PX = 24;
+
 // Why a step was refused, in the step message popup on whichever step staff are, on every press (#250). `reasonNow`
 // gives the reason as it is now and "" once it is gone, so the message follows its cause and closes with it.
 class BlockedStepMessage {
   static SOURCE = "blocked_step";
+  // The box of each detail that missingCustomerFields and missingQuoteCompanyFields name, as they stand on the page.
+  static BOXES = {
+    "Quote Pricing Reference": "#profileSelect", "Exchange rate above 0": "#quoteExchangeRate", "Client name": "#clientNameEditor",
+    "Client address": "#clientAddressEditor", "Attention person": "#clientAttentionEditor", "Attention title": "#clientTitleEditor",
+    "Quote date": "#quoteDate", "Quotation Title": "#projectTitleEditor", "Show name": "#showName", "Project number": "#projectNumberEditor",
+    "Header logo": "#headerLogoPreview", "Header details": "#headerDetailsEditor", "Quotation Company": "#quoteCompanyNameEditor",
+    "Company signatory": "#companySignatoryEditor", "Signatory title": "#companyTitleEditor", "Acceptance text": "#acceptanceTextEditor",
+    "Person label": "#personLabelEditor", "Stamp label": "#stampLabelEditor",
+  };
+
+  // The boxes a text names that staff can see, from the top of the page down. A longer name, such as "Header logo in PNG
+  // or JPEG", holds the name of its box.
+  static boxesNamedIn(text) {
+    return Object.entries(BlockedStepMessage.BOXES).filter(([name]) => text.includes(name))
+      .map(([, box]) => document.querySelector(box)).filter((box) => box?.getClientRects().length);
+  }
 
   constructor(popup) {
     this.popup = popup;
@@ -2133,6 +2157,26 @@ class BlockedStepMessage {
     this.options = options;
     const reason = reasonNow();
     if (reason) this.show(reason);
+  }
+
+  // On a phone the message covers the page from side to side: where it lies over the first box it names, or that box is
+  // out of the window, the box goes to the top. The room this needs below the last box stays until the step changes, so
+  // neither the button staff pressed nor the box they type in moves under them.
+  uncover() {
+    if (!onPhoneScreen() || !this.popup.isOpen() || this.popup.source !== BlockedStepMessage.SOURCE) return;
+    const [box] = BlockedStepMessage.boxesNamedIn(this.popup.text);
+    if (!box) return;
+    const place = box.getBoundingClientRect();
+    if (place.top >= 0 && place.bottom <= this.popup.popup.getBoundingClientRect().top) return;
+    const pressed = elements.sideNextButton.getBoundingClientRect();
+    document.querySelector(".workspace-pane-scroll").classList.add("has-message-room");
+    box.scrollIntoView({ block: "start" });
+    // Back stands above Next. After an earlier refusal the room is there already and the page moves less, so Back can come
+    // to lie where Next was pressed: then the page goes on until Back is out of a finger's reach, and a second press leaves
+    // no step.
+    const back = elements.sideBackButton.getBoundingClientRect();
+    const clear = pressed.bottom + FINGER_REACH_PX;
+    if (back.top < clear && back.bottom > pressed.top) window.scrollBy(0, back.top - clear);
   }
 
   // The page changed: the message keeps up with its reason while it is open. One staff closed stays closed.
@@ -2160,9 +2204,52 @@ class BlockedStepMessage {
   }
 }
 
+// The width at which the stylesheet lays the page out for a phone.
+function onPhoneScreen() {
+  return Boolean(globalThis.matchMedia?.("(max-width: 640px)").matches);
+}
+
+// The page goes by itself to something staff asked for. A button of it can then lie where they pressed, and the second tap
+// of a double tap would press what nobody has seen yet: `guard` leaves such a press out.
+class PageJump {
+  static SEEN_AFTER_MS = 700;
+
+  constructor() {
+    this.wentAt = -Infinity;
+    this.asked = null;
+  }
+
+  // The press that asked for it: what comes can also lie there without a scroll.
+  askedBy({ clientX, clientY }) {
+    this.asked = { x: clientX, y: clientY };
+  }
+
+  go(element, block) {
+    const { top } = element.getBoundingClientRect();
+    element.scrollIntoView({ block });
+    const place = element.getBoundingClientRect();
+    if (place.top !== top || this.reachesInto(place)) this.wentAt = performance.now();
+  }
+
+  reachesInto({ left, right, top, bottom }) {
+    return Boolean(this.asked) && this.asked.x > left - FINGER_REACH_PX && this.asked.x < right + FINGER_REACH_PX
+      && this.asked.y > top - FINGER_REACH_PX && this.asked.y < bottom + FINGER_REACH_PX;
+  }
+
+  // Judged by the press's own time, as a slow page gets to it later. A key or a screen reader's press (detail 0) counts.
+  isSecondTap(event) {
+    return event.detail > 0 && event.timeStamp - this.wentAt < PageJump.SEEN_AFTER_MS;
+  }
+
+  guard(action) {
+    return (event) => (this.isSecondTap(event) ? event.preventDefault() : action(event));
+  }
+}
+
 function showBlockedAction(reasonNow, options = {}) {
   blockedStepMessage.say(reasonNow, options);
   if (options.details !== false && missingDetailFields().length) setDetailsDrawer(true);
+  blockedStepMessage.uncover();
 }
 
 function clearAiFailureBanner() {
@@ -2240,14 +2327,18 @@ function pictureLogoDataUrl(dataUrl = "") {
 const ACCEPTED_REFERENCE_FILE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
 const ACCEPTED_REFERENCE_FILES_MESSAGE = "Add JPG, PNG, WebP or PDF files only.";
 
+// The last file that was not taken, as staff were told of it: an analysis that waited for its read does not start.
+let refusedFileMessage = "";
+
 // A file staff chose that was not taken, in Upload, the company profile or Settings: said in the popup.
 function showFileRefusal(message, code) {
-  renderMessages([withErrorCode(message, code)], "error", { source: "file", anyView: true });
+  refusedFileMessage = withErrorCode(message, code);
+  renderMessages([refusedFileMessage], "error", { source: "file", anyView: true });
 }
 
 // The same beside the upload.
 function refuseReferenceFiles(message, code) {
-  setImageUploadStatus(message);
+  sayUploadResult(message);
   showFileRefusal(message, code);
 }
 
@@ -2617,22 +2708,15 @@ async function readChosenFile(file) {
   }
 }
 
-async function filesToImageEntries(files, limit = MAX_REFERENCE_IMAGES) {
-  return Promise.all(
-    Array.from(files)
-      .filter(isAcceptedReferenceFile)
-      .slice(0, limit)
-      .map(async (file) => {
-        const { dataUrl, contentFingerprint } = await readChosenFile(file);
-        return {
-          name: file.name,
-          type: referenceFileType({ name: file.name, type: file.type, data_url: dataUrl }),
-          size: file.size,
-          content_fingerprint: contentFingerprint,
-          data_url: dataUrl,
-        };
-      })
-  );
+async function referenceFileEntry(file) {
+  const { dataUrl, contentFingerprint } = await readChosenFile(file);
+  return {
+    name: file.name,
+    type: referenceFileType({ name: file.name, type: file.type, data_url: dataUrl }),
+    size: file.size,
+    content_fingerprint: contentFingerprint,
+    data_url: dataUrl,
+  };
 }
 
 function imageDuplicateKey(image = {}) {
@@ -2666,8 +2750,33 @@ function imageCapacity(existingImages = state.images) {
   return Math.max(0, MAX_REFERENCE_IMAGES - existingImages.length);
 }
 
+// The line under the upload box: what was said last, and that a file is being read for as long as one is. The reads are
+// counted here because state.browserRecoveryFileOperations counts a logo too.
+const uploadLine = { reads: 0, said: "" };
+
+function showUploadLine() {
+  if (!elements.imageUploadStatus) return;
+  elements.imageUploadStatus.textContent = [uploadLine.said, uploadLine.reads ? FILE_BEING_READ_MESSAGE : ""].filter(Boolean).join(" ");
+}
+
 function setImageUploadStatus(message = "") {
-  if (elements.imageUploadStatus) elements.imageUploadStatus.textContent = message;
+  uploadLine.said = message;
+  showUploadLine();
+}
+
+// What became of the files chosen. While reads overlap each adds its own, so none hides what another left out.
+function sayUploadResult(message) {
+  setImageUploadStatus(uploadLine.reads ? [uploadLine.said, message].filter(Boolean).join(" ") : message);
+}
+
+async function withReferenceFileRead(read) {
+  if (!uploadLine.reads) uploadLine.said = "";
+  uploadLine.reads += 1;
+  showUploadLine();
+  try { return await read(); } finally {
+    uploadLine.reads -= 1;
+    showUploadLine();
+  }
 }
 
 async function addImagesFromFiles(files) {
@@ -2697,59 +2806,75 @@ async function waitForDraftFileReads(loading, until = Infinity) {
   return unreadFileMessage;
 }
 
+function referenceFileIsTooLarge(file) {
+  const limit = referenceFileType(file) === "application/pdf" ? MAX_REFERENCE_PDF_MIB : MAX_REFERENCE_IMAGE_MIB;
+  return file.size > limit * 1024 * 1024;
+}
+
 // Returns whether a file was added.
 async function readImagesFromFiles(files) {
-  const referenceFiles = Array.from(files).filter(isAcceptedReferenceFile);
-  const refusedTypeMessage = referenceFiles.length < Array.from(files).length ? ` ${ACCEPTED_REFERENCE_FILES_MESSAGE}` : "";
+  const chosen = Array.from(files);
+  const referenceFiles = chosen.filter(isAcceptedReferenceFile);
   renderMessages([], "", { source: "file" });
   if (!referenceFiles.length) {
-    if (Array.from(files).length) refuseReferenceFiles(ACCEPTED_REFERENCE_FILES_MESSAGE, "UNSUPPORTED_MEDIA");
+    if (chosen.length) refuseReferenceFiles(ACCEPTED_REFERENCE_FILES_MESSAGE, "UNSUPPORTED_MEDIA");
     return;
   }
-  const capacity = imageCapacity();
-  if (!capacity) {
+  if (!imageCapacity()) {
     refuseReferenceFiles(`Maximum ${MAX_REFERENCE_IMAGES} reference files reached. Remove one before adding more.`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
-  const overflowCount = Math.max(0, referenceFiles.length - capacity);
-  const oversizedFile = referenceFiles.slice(0, capacity).find((file) => {
-    const limit = referenceFileType(file) === "application/pdf" ? MAX_REFERENCE_PDF_MIB : MAX_REFERENCE_IMAGE_MIB;
-    return file.size > limit * 1024 * 1024;
+  const withinSize = referenceFiles.filter((file) => !referenceFileIsTooLarge(file));
+  const toRead = withinSize.slice(0, MAX_REFERENCE_IMAGES);
+  const add = () => addReferenceFiles(toRead, {
+    tooLarge: referenceFiles.length - withinSize.length,
+    tooMany: withinSize.length - toRead.length,
+    wrongType: chosen.length > referenceFiles.length,
   });
-  if (oversizedFile) {
-    refuseReferenceFiles(`Choose files up to ${MAX_REFERENCE_IMAGE_MIB} MiB each.`, "UPLOAD_LIMIT_EXCEEDED");
-    return;
-  }
-  let images;
-  try {
-    images = await filesToImageEntries(referenceFiles, capacity);
-  } catch {
-    const message = "The selected file could not be securely verified. Please try adding it again.";
-    unreadFileMessage = withErrorCode(message, "FILE_UNREADABLE");
-    refuseReferenceFiles(message, "FILE_UNREADABLE");
-    return;
-  }
-  if (!images.length) return;
+  return toRead.length ? withReferenceFileRead(add) : add();
+}
+
+// Reads these files and adds those the quote has room for. leftOut: what of the same choice is not read at all. Returns
+// whether a file was added.
+async function addReferenceFiles(files, leftOut) {
+  // One that cannot be read is left out alone.
+  const read = await Promise.all(files.map((file) => referenceFileEntry(file).catch(() => null)));
+  const images = read.filter(Boolean);
   // Only adding a PDF can be refused: a quote saved before the limit keeps the pages it has.
   const pdfPages = images.some(isPdfReference) ? await referencePdfPages([...state.images, ...images]) : new Map();
+  // Nothing is waited for from here on: other files may have been added during the reads, so the free places count now.
   const { unique, duplicateCount } = uniqueImageEntries(images);
+  const added = unique.slice(0, imageCapacity());
+  const overflowCount = unique.length - added.length + leftOut.tooMany;
+  const unreadable = read.length - images.length;
+  const unreadableMessage = "The selected file could not be securely verified. Please try adding it again.";
+  if (unreadable) unreadFileMessage = withErrorCode(unreadableMessage, "FILE_UNREADABLE");
   const duplicateMessage = duplicateCount ? ` ${duplicateCount} duplicate file${duplicateCount === 1 ? "" : "s"} skipped.` : "";
   const overflowMessage = overflowCount ? ` ${overflowCount} file${overflowCount === 1 ? "" : "s"} skipped because the maximum is ${MAX_REFERENCE_IMAGES}.` : "";
+  // Beside files that are taken, how many are not comes first: the sentence alone does not say that one was left out.
+  const refused = (count, sentence, counted) => (count ? `${counted ? ` ${count} file${count === 1 ? "" : "s"} skipped.` : ""} ${sentence}` : "");
+  const leftOutMessage = (counted) => overflowMessage + refused(leftOut.tooLarge, `Choose files up to ${MAX_REFERENCE_IMAGE_MIB} MiB each.`, counted)
+    + refused(unreadable, unreadableMessage, counted) + (leftOut.wrongType ? ` ${ACCEPTED_REFERENCE_FILES_MESSAGE}` : "");
+  const leftOutCode = leftOut.wrongType ? "UNSUPPORTED_MEDIA" : unreadable ? "FILE_UNREADABLE" : "UPLOAD_LIMIT_EXCEEDED";
+  if (!images.length) {
+    refuseReferenceFiles(leftOutMessage(false).trim(), leftOutCode);
+    return;
+  }
   const sayLeftOut = () => {
-    if (refusedTypeMessage || overflowMessage) showFileRefusal(`${overflowMessage}${refusedTypeMessage}`, refusedTypeMessage ? "UNSUPPORTED_MEDIA" : "UPLOAD_LIMIT_EXCEEDED");
+    if (leftOutMessage(true)) showFileRefusal(leftOutMessage(true).trim(), leftOutCode);
   };
-  if (!unique.length) {
+  if (!added.length) {
     sayLeftOut();
-    setImageUploadStatus(`${duplicateMessage}${overflowMessage}${refusedTypeMessage}`.trim());
+    sayUploadResult(`${duplicateMessage}${leftOutMessage(true)}`.trim());
     return;
   }
-  const nextImages = [...state.images, ...unique];
+  const nextImages = [...state.images, ...added];
   if (nextImages.reduce((total, image) => total + (Number(image.size) || 0), 0) > MAX_REFERENCE_TOTAL_MIB * 1024 * 1024) {
-    refuseReferenceFiles(`Choose up to ${MAX_REFERENCE_TOTAL_MIB} MiB of reference files in total.`, "UPLOAD_LIMIT_EXCEEDED");
+    refuseReferenceFiles(`Choose up to ${MAX_REFERENCE_TOTAL_MIB} MiB of reference files in total.${leftOutMessage(false)}`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
-  if (unique.some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
-    refuseReferenceFiles(`PDF references can have up to ${MAX_REFERENCE_PDF_PAGES} pages in total across PDFs.`, "UPLOAD_LIMIT_EXCEEDED");
+  if (added.some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
+    refuseReferenceFiles(`PDF references can have up to ${MAX_REFERENCE_PDF_PAGES} pages in total across PDFs.${leftOutMessage(false)}`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
   state.images = nextImages;
@@ -2757,7 +2882,7 @@ async function readImagesFromFiles(files) {
   if (!quoteHasDerivedResults()) setWorkflowStage("ready_to_analyze");
   const generator = currentGenerator();
   sayLeftOut();
-  setImageUploadStatus(`${unique.length} new ${generator.imageNoun}${unique.length === 1 ? "" : "s"} added.${duplicateMessage}${overflowMessage}${refusedTypeMessage}`);
+  sayUploadResult(`${added.length} new ${generator.imageNoun}${added.length === 1 ? "" : "s"} added.${duplicateMessage}${leftOutMessage(true)}`);
   keepQuoteChange();
   return true;
 }
@@ -2770,7 +2895,8 @@ function removeImageAt(index) {
     if (!quoteHasDerivedResults()) setWorkflowStage("needs_images");
     setImageUploadStatus("");
   } else {
-    setImageUploadStatus(`${state.images.length} reference file${state.images.length === 1 ? "" : "s"} loaded.`);
+    // Not while files are read: the count would stand before what is said of them, and be old by then.
+    setImageUploadStatus(uploadLine.reads ? "" : `${state.images.length} reference file${state.images.length === 1 ? "" : "s"} loaded.`);
   }
   keepQuoteChange();
 }
@@ -4470,6 +4596,11 @@ function updateQuoteDateFormatButtons() {
     button.classList.toggle("is-selected", Boolean(state.quoteDateFormat[command]));
     button.setAttribute("aria-pressed", String(Boolean(state.quoteDateFormat[command])));
   });
+  // The box shows its format, as the formatted boxes beside it do.
+  const { bold, italic, underline } = state.quoteDateFormat;
+  Object.assign(elements.quoteDate?.style || {}, {
+    fontWeight: bold ? "700" : "", fontStyle: italic ? "italic" : "", textDecorationLine: underline ? "underline" : "",
+  });
 }
 
 function applyDefaultQuoteDate() {
@@ -4804,6 +4935,8 @@ function wireRichTextEditors() {
       syncControlStates();
       qs(`#${editor.dataset.richTextSource}`)?.dispatchEvent(new Event("input"));
     });
+    // Left, a one-line box shows its first words again, as a plain box does.
+    editor.addEventListener("blur", () => { editor.scrollLeft = 0; });
     editor.addEventListener("keydown", (event) => {
       if (!(event.ctrlKey || event.metaKey)) return;
       const key = event.key.toLowerCase();
@@ -7276,10 +7409,20 @@ function furthestQuoteSessionSidePanel(saved = {}) {
   return SIDE_PANEL_SEQUENCE[Math.max(0, furthestIndex)] || "images";
 }
 
+// Where a saved quote opens: the furthest step its work has reached. An older quote can be confirmed with lines nobody
+// decided, and so can a copy of one: Quote Basis, where they are, comes before its Output (#334, INT-SQAG-202612170006).
+// A quote saved without any line has none to decide. Read only when a quote opens, as reading every line takes time.
+function openingQuoteSessionSidePanel(saved = {}) {
+  const panel = furthestQuoteSessionSidePanel(saved);
+  if (panel !== "output") return panel;
+  const sections = normalizeQuoteBasisSections(saved.quoteBasisSections?.length ? saved.quoteBasisSections : saved.quoteBasis || {});
+  return undecidedLines(sections).length ? "basis" : panel;
+}
+
 // After a refresh the step staff were on stays the open one, unless the quote, changed elsewhere meanwhile, does not go that
 // far any more: then the last step up to there that is not blocked opens (#250). Upload never is.
 function keptOrFurthestSidePanel(saved, openPanel) {
-  const furthest = SIDE_PANEL_SEQUENCE.indexOf(furthestQuoteSessionSidePanel(saved));
+  const furthest = SIDE_PANEL_SEQUENCE.indexOf(openingQuoteSessionSidePanel(saved));
   let index = SIDE_PANEL_SEQUENCE.indexOf(openPanel);
   if (["basis", "output"].includes(openPanel)) index = Math.min(index, furthest);
   while (sidePanelBlockReason(SIDE_PANEL_SEQUENCE[index])) index -= 1;
@@ -7288,10 +7431,10 @@ function keptOrFurthestSidePanel(saved, openPanel) {
 
 function restoredQuoteSessionSidePanel(saved = {}, options = {}) {
   const panel = SIDE_PANEL_SEQUENCE.includes(options.openPanel) ? keptOrFurthestSidePanel(saved, options.openPanel)
-    : options.restoreFurthestPanel === true ? furthestQuoteSessionSidePanel(saved)
+    : options.restoreFurthestPanel === true ? openingQuoteSessionSidePanel(saved)
     : SIDE_PANEL_SEQUENCE.includes(saved.activeSidePanel)
     ? saved.activeSidePanel
-    : furthestQuoteSessionSidePanel(saved);
+    : openingQuoteSessionSidePanel(saved);
   return options.viewOnly === true ? panel : checkpointGatedSidePanel(panel);
 }
 
@@ -9029,6 +9172,10 @@ function resetImagesDraft() {
   state.images = [];
   if (elements.imageInput) elements.imageInput.value = "";
   setImageUploadStatus("");
+  // The booth size goes with the text it came from, else the next analysis is sent the old one.
+  setInputValue(elements.knownDetails, "");
+  state.knownDetailsSize = { proposal: null, decision: null };
+  state.boothDimensions = { ...DEFAULT_BOOTH_DIMENSIONS };
   clearGeneratedQuoteState();
   renderFiles();
   setWorkflowStage("needs_images");
@@ -10913,13 +11060,16 @@ function standardServiceOwnRow(row, rows) {
 }
 
 // A standard row as the quote's rows until now (before) have it. The AI is never sent these rows, so nothing else keeps what
-// staff did there (#445): a price they typed stays with the quantity and unit it is for, and a row that asks for a price
-// goes on asking, never Included without a word.
+// staff did there (#445): their words, section, quantity and unit stay, with a price they typed and with Included, and a row
+// that asks for a price goes on asking, never Included without a word.
 function standardServiceRowNow(row, before) {
   const own = standardServiceOwnRow(row, before);
   const held = own && heldPriceAuthority(own);
   const asks = own?.price_mode === "Priced" && (!held || ["none", "historical"].includes(held.variant));
-  return held?.variant === "manual" || asks ? { ...row, quantity: own.quantity, unit: own.unit, held, priced: true } : row;
+  const priced = held?.variant === "manual" || asks;
+  if (!priced && held?.variant !== "included") return row;
+  const kept = { ...row, title: own.section || row.title, text: own.description || row.text, quantity: own.quantity, unit: own.unit };
+  return priced ? { ...kept, held, priced } : kept;
 }
 
 function standardServiceLineItem({ held, priced = false, ...row }) {
@@ -10944,7 +11094,8 @@ function standardServiceLineItem({ held, priced = false, ...row }) {
 // lines offering the same service, and their pricing rows, are dropped so neither row is duplicated. onScreen: the lines
 // as staff have them, by id, when they apply a booth size. One of those is no suggestion: it stays whatever its words now
 // say (#446). A standard row there stays as it is, its line too: a size does not change it, and a line written here from
-// what was typed in Output would count as a change staff made on Quote Basis, which ends what they typed (#445).
+// what was typed in Output would count as a change staff made on Quote Basis, which ends what they typed (#445). So would
+// another title over it: its section keeps the one it has there.
 // before: the rows the quote has until now, for what staff did on a standard row.
 function withStandardServiceRows(sections = [], lineItems = [], decisions = null, onScreen = new Map(), before = lineItems) {
   if (!decisions) return { sections, lineItems };
@@ -10960,9 +11111,10 @@ function withStandardServiceRows(sections = [], lineItems = [], decisions = null
     return lines.length ? [{ ...section, lines }] : [];
   });
   const standardRows = STANDARD_SERVICE_ROWS.map((row) => standardServiceRowNow(row, before));
+  const titleOnScreen = (id) => onScreen.has(id) && sections.find((section) => section?.id === id)?.title;
   const standardSections = standardRows.map((row) => ({
     id: row.id,
-    title: row.title,
+    title: titleOnScreen(row.id) || row.title,
     lines: [{ ...(onScreen.get(row.id) || { id: row.id, text: row.text, quantity: row.quantity, unit: row.unit, confidence: 100 }), tag: decisions[row.id] || "Confirm" }],
   }));
   return {
@@ -15528,7 +15680,12 @@ function quoteBasisIsEmpty(sections = state.quoteBasisSections) {
 }
 
 function unresolvedConfirmLines(sections = state.quoteBasisSections) {
-  return basisSections(sections)
+  return undecidedLines(basisSections(sections));
+}
+
+// Of sections already read once: read again, a line's own words, such as "Extra: socket", would become its decision.
+function undecidedLines(sections) {
+  return sections
     .flatMap((section) => (section.lines || [])
       .filter((line) => !basisLineIsInformationalDimension(line))
       .filter((line) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line))
@@ -15638,6 +15795,11 @@ function basisQuantityDisplayLabel(line = {}) {
   let unit = normalizeUnit(line.unit || "").replace(/\s+length$/i, "").trim();
   if (/^nos?\.?$/i.test(unit)) unit = "nos.";
   return `${quantityText}${unit ? ` ${unit}` : " (unit needed)"}`;
+}
+
+// "7 (unit needed)" is wider than its column and takes a second line; a quantity with its unit keeps to one.
+function basisQuantityClass(name, label) {
+  return label.endsWith("(unit needed)") ? `${name} is-unit-needed` : name;
 }
 
 function basisChatLineContext(line = {}) {
@@ -16014,14 +16176,28 @@ function basisLineTextHtml(line = {}) {
   `;
 }
 
+function listPriceText(price, unit) {
+  return `${formatAmount(price)} ${selectedPricingReferenceCurrency()}${unit ? ` per ${unit}` : ""}`;
+}
+
+// The words of each offer: the item's name and, only while two of them read alike, its list price and then its section.
+function possibleMatchTexts(matches) {
+  const details = [(match) => (numberOrNull(match.catalog_unit_price) === null ? match.unit : listPriceText(match.catalog_unit_price, match.unit)), (match) => match.section];
+  return details.reduce((texts, detailOf) => texts.map((text, index) => {
+    const alike = texts.some((other, at) => at !== index && other.toLowerCase() === text.toLowerCase());
+    return [text, alike ? detailOf(matches[index]) : ""].filter(Boolean).join(", ");
+  }), matches.map((match) => match.description));
+}
+
 function basisPossibleMatchesHtml(section, line, index) {
   const matches = normalizePossiblePricingMatches(line.possible_pricing_matches || []);
   if (!matches.length || normalizeBasisTag(line.tag) === "Exclude" || !basisLineAcceptsAsAiProposal(line)) return "";
+  const texts = possibleMatchTexts(matches);
   return `
     <span class="basis-line-possible-matches" aria-label="Possible pricing reference matches">
       ${matches.map((match, matchIndex) => `
         <button class="basis-line-possible-match" type="button" data-basis-section="${escapeHtml(section.id)}" data-basis-line-index="${index}" data-basis-possible-match-index="${matchIndex}" title="Use this pricing reference match">
-          <strong>Possible match:</strong> ${escapeHtml(match.description)}
+          <strong>Possible match:</strong> ${escapeHtml(texts[matchIndex])}
         </button>
       `).join("")}
     </span>
@@ -16463,12 +16639,12 @@ function renderBasisLine(section, line, index) {
       <span class="basis-line-meta">
         <span class="basis-line-pill"${pillTitleAttribute}>${escapeHtml(pillLabel)}</span>
         <span class="basis-confidence-pill" title="AI confidence">${escapeHtml(confidenceLabel)}</span>
-        <span class="basis-quantity-text">${basisLineQuantityEditable(line) ? basisQuantityEditButtonHtml(section, line, index, quantityLabel) : escapeHtml(quantityLabel)}</span>
+        <span class="${basisQuantityClass("basis-quantity-text", quantityLabel)}">${basisLineQuantityEditable(line) ? basisQuantityEditButtonHtml(section, line, index, quantityLabel) : escapeHtml(quantityLabel)}</span>
       </span>
       <span class="basis-line-text"${lineTitleAttribute}>
         ${basisLineTextHtml(line)}${basisPossibleMatchesHtml(section, line, index)}
         ${deferredPricing ? "<small>Price to be discussed</small>" : ""}
-        ${catalogueQuantityItem ? `<small>Catalogue price ${escapeHtml(formatAmount(catalogueQuantityItem.price))} ${escapeHtml(selectedPricingReferenceCurrency())} per ${escapeHtml(catalogueQuantityItem.unit)}.</small>` : ""}
+        ${catalogueQuantityItem ? `<small>Catalogue price ${escapeHtml(listPriceText(catalogueQuantityItem.price, catalogueQuantityItem.unit))}.</small>` : ""}
       </span>
       <span class="basis-line-actions">
         ${primaryAction}
@@ -18119,6 +18295,9 @@ function clearBasisChatOperation(operation, token) {
   return true;
 }
 
+// The answer's Discard and Apply can come to lie where Send was pressed: Re scrolls to them in a low window, and grows for them.
+const basisAnswerJump = new PageJump();
+
 function setBasisChatProposal(proposal, authoritativeLineage, token) {
   let admitted;
   try {
@@ -18145,6 +18324,7 @@ function setBasisChatProposal(proposal, authoritativeLineage, token) {
   elements.basisChatApplyButton.disabled = false;
   elements.basisChatKeepButton.disabled = false;
   appendBasisChatMessage("assistant", "I drafted a proposed update below. Review it, then apply or discard.");
+  basisAnswerJump.go(elements.basisChatProposalActions, "nearest");
   saveSessionState();
   return true;
 }
@@ -18234,7 +18414,7 @@ function openBasisChatOverlay(scope = "line", options = {}) {
         <span class="basis-confidence-pill" title="AI confidence">${escapeHtml(confidenceLabel)}</span>
       </span>
       <span class="basis-chat-selected-body">
-        <span class="basis-chat-selected-quantity">${escapeHtml(displayQuantityLabel)}</span>
+        <span class="${basisQuantityClass("basis-chat-selected-quantity", displayQuantityLabel)}">${escapeHtml(displayQuantityLabel)}</span>
         <span class="basis-chat-selected-text">${escapeHtml(line.text || state.basisChat.line)}</span>
       </span>
     </span>
@@ -18923,6 +19103,33 @@ function typedPricesAfterAnalysisFindings(givenOf) {
   ].filter(([rows]) => rows.length).map(([rows, text]) => ({ id: TYPED_PRICES_FINDING, text: text(), rows }));
 }
 
+// The rows of the last analysis with a price staff gave, where staff have chosen the line's list price since (rowsNow: the
+// quote's rows): by line, with that list price. The later choice holds, also when Reset Draft goes back to the analysis
+// (#445). A price from the reference as it was before a change does not count on the row: the next Confirm asks for today's.
+// So it does in a copy, whose rows hold no list price: its notes say which line held one (copiedCatalogueMatches).
+function listPricesChosenSince(rows, rowsNow, copiedMatches = []) {
+  const nowOf = firstRowOfEachLine(rowsNow);
+  const heldInSource = new Set(copiedMatches.filter((note) => note.match).map((note) => note.source_basis_line_id));
+  return new Map(rows.flatMap((row) => {
+    const [id, chosen] = [HeldOutput.idOf(row), staffPriceOf(row) && nowOf.get(HeldOutput.idOf(row))];
+    if (!chosen) return [];
+    const [now, own] = [chosen, row].map(pricingAuthorityContext);
+    const atListPrice = (authority) => ({ ...row, price_mode: "Priced", display_price: "", unit_price_override: "", status: "", pricing_authority: authority });
+    if (now.unit !== own.unit) return [];
+    if (heldInSource.has(id) && !now.pricing_keyword && !staffPriceOf(chosen)) return [[id, copiedQuotePricingRow(atListPrice({ variant: "catalog" }))]];
+    return chosen.pricing_authority?.variant === "catalog" && now.pricing_keyword === own.pricing_keyword
+      ? [[id, normalizeLineItem(atListPrice({ ...chosen.pricing_authority, context: own }))]] : [];
+  }));
+}
+
+// The notes of the last analysis without the prices of these lines, written anew for the quote's rows as they are now.
+function findingsWithoutPricesOf(findings, lines) {
+  if (!lines.size) return findings;
+  const named = typedPriceFindings(findings).flatMap((finding) => finding.rows || []).filter((given) => !lines.has(HeldOutput.idOf(given)));
+  return [...findings.filter((finding) => finding?.id !== TYPED_PRICES_FINDING),
+    ...typedPricesAfterAnalysisFindings(new Map(named.map((given) => [HeldOutput.idOf(given), given])))];
+}
+
 function validQuoteDraftVersion(version) {
   return typeof version === "string" && /^[a-f0-9]{64}$/.test(version);
 }
@@ -19497,7 +19704,10 @@ function readClarificationAnswers(form = qs("#clarificationForm")) {
 
 async function handleClarificationSubmit(event) {
   event.preventDefault();
-  readClarificationAnswers(event.currentTarget);
+  // Pressed again while the first press waits for a file: this one changes nothing that the first still sends.
+  if (appIsBusy()) return;
+  if (state.browserRecoveryFileOperations && !await filesAreReadForAnalysis()) return;
+  readClarificationAnswers();
   if ((state.blockingClarificationQuestions || []).some((question) => !String(question.answer || "").trim())) {
     renderClarificationQuestions();
     return;
@@ -19557,13 +19767,15 @@ function resetQuoteBasisToOriginal() {
   const ended = new Set([...deleted, ...(snapshot.copied_matches || []).map((note) => note.source_basis_line_id),
     ...state.quoteBasisSections.flatMap((section) => (section.lines || []).filter(lostPrice)
       .flatMap((line) => [line.id, line.source_line_item_id].filter(Boolean)))]);
-  state.lineItems = withoutEndedPrices(Array.isArray(snapshot.line_items) ? snapshot.line_items.map(normalizeLineItem) : [], state.quoteBasisSections, ended);
+  const analysed = Array.isArray(snapshot.line_items) ? snapshot.line_items.map(normalizeLineItem) : [];
+  const listPriceChosen = listPricesChosenSince(analysed, state.lineItems, snapshot.copied_matches);
+  state.lineItems = withoutEndedPrices(analysed.map((row) => listPriceChosen.get(HeldOutput.idOf(row)) || row), state.quoteBasisSections, ended);
   // Reset returns the standard rows to Confirm like every other line (owner, INT-SQAG-202611200003).
   applyStandardServiceRows(undecidedStandardServiceRows());
   state.boothDimensions = normalizeBoothDimensions(snapshot.boothDimensions || state.boothDimensions);
   state.lastAnalysisMode = normalizeAnalysisMode(snapshot.analysis_mode || state.lastAnalysisMode);
   state.outputErrors = [];
-  state.analysisFindings = Array.isArray(snapshot.analysis_findings) ? snapshot.analysis_findings : [];
+  state.analysisFindings = findingsWithoutPricesOf(Array.isArray(snapshot.analysis_findings) ? snapshot.analysis_findings : [], listPriceChosen);
   state.blockingClarificationQuestions = [];
   state.clarificationFileSignature = "";
   state.basisConfirmed = false;
@@ -23516,6 +23728,9 @@ function handleDashboardSelectModeButton() {
   setDashboardSelection("", { mode: "visible" });
 }
 
+// On a phone the panel with a quote's figures and buttons lies below the whole list: a tap on a quote goes to it.
+const dashboardPanelJump = new PageJump();
+
 function handleDashboardSessionAction(event) {
   const selectInput = event.target?.closest?.("[data-dashboard-select]");
   if (selectInput && elements.dashboardSessionsList?.contains(selectInput)) {
@@ -23534,8 +23749,11 @@ function handleDashboardSessionAction(event) {
   if (!card || !elements.dashboardSessionsList?.contains(card)) return;
   const safeSessionId = safeQuoteSessionId(card.dataset.quoteSessionId || "");
   const activeId = safeQuoteSessionId(state.dashboardActiveSessionId || "");
-  const mode = (state.dashboardSelectionMode || (safeSessionId && safeSessionId === activeId)) ? "toggle" : "single";
+  const phone = onPhoneScreen();
+  const mode = (state.dashboardSelectionMode || (!phone && safeSessionId && safeSessionId === activeId)) ? "toggle" : "single";
   setDashboardSelection(safeSessionId, { mode });
+  // Ticking several starts with a tick box or Select.
+  if (phone && mode === "single") dashboardPanelJump.go(elements.dashboardSidePanel, "start");
 }
 
 function handleDashboardOutsideSelectionClick(event) {
@@ -23790,7 +24008,7 @@ function jobAnswerIsComplete(jobId) {
 // How the job is doing, asked again up to a limit while the answer cannot be read or the server fails. At the limit
 // `unanswered` is true: the job may still be running. startUnconfirmed: the answer to its start was lost, so a job the
 // server does not know yet is asked for again too.
-async function readJob(jobId, { onStatus, startUnconfirmed = false } = {}) {
+async function readJob(jobId, { startUnconfirmed = false } = {}) {
   const maxFetchFailures = 4;
   const url = `/api/jobs/${encodeURIComponent(jobId)}`;
   for (let fetchFailures = 1; ; fetchFailures += 1) {
@@ -23810,7 +24028,6 @@ async function readJob(jobId, { onStatus, startUnconfirmed = false } = {}) {
       }
       return { ok, data, unanswered, unknown };
     }
-    if (typeof onStatus === "function") onStatus({ status: "retrying", fetch_failures: fetchFailures });
     await delay(Math.min(1000 * fetchFailures, 4000));
   }
 }
@@ -23820,12 +24037,11 @@ const JOB_ASKED_OFTEN_MS = 15000;
 const JOB_WAIT_AT_FIRST_MS = 250;
 const JOB_WAIT_MS = 900;
 
-async function pollJob(jobId, onStatus) {
+async function pollJob(jobId) {
   const startedAt = Date.now();
   while (jobId) {
-    const answer = await readJob(jobId, { onStatus });
+    const answer = await readJob(jobId);
     if (!answer.ok) return answer;
-    if (typeof onStatus === "function") onStatus(answer.data);
     if (FINAL_JOB_STATUSES.has(answer.data.status)) return answer;
     await delay(Date.now() - startedAt < JOB_ASKED_OFTEN_MS ? JOB_WAIT_AT_FIRST_MS : JOB_WAIT_MS);
   }
@@ -24005,8 +24221,26 @@ function syncControlStates() {
   refusedQuoteSave.say();
 }
 
+// A file staff chose belongs to the analysis, so none starts, or is paid for, while the page still reads one. False when
+// it must not start: the sign-in ended, a file was not taken during the wait (unreadable, over a limit: staff see that
+// first and press again to go on without it), or the page is busy, as with an earlier press that waits here already.
+async function filesAreReadForAnalysis() {
+  if (appIsBusy()) return false;
+  refusedFileMessage = "";
+  await waitForDraftFileReads({ title: FILE_BEING_READ_MESSAGE, message: "The analysis can start when it has been read." });
+  if (state.authenticationRecoveryRequested) {
+    await recoverRequiredAuthentication(401, { status: "auth_required" });
+    return false;
+  }
+  if (appIsBusy()) return false;
+  // Said again, because a file chosen after it cleared the popup.
+  if (refusedFileMessage) renderMessages([refusedFileMessage], "error", { source: "file", anyView: true });
+  return !refusedFileMessage;
+}
+
 async function handleDraftBasis(options = {}) {
   if (state.isAnalysisRunning) return;
+  if (state.browserRecoveryFileOperations && !await filesAreReadForAnalysis()) return;
   const analysisMode = normalizeAnalysisMode(options.analysisMode || state.pendingAnalysisMode);
   if (keptDraftJobForPage(analysisMode)) { await resumeSavedJob(); return; }
   // Keep the operator's standard row decisions before a clarification or failed analysis clears the basis.
@@ -24058,7 +24292,7 @@ async function handleDraftBasis(options = {}) {
   state.aiFailed = false;
   clearAiFailureBanner();
   setWorkflowStage("analyzing");
-  showAiRunningBanner(runningMessage, analysisRequestedAt);
+  showAiRunningBanner(ANALYSIS_SENDING_MESSAGE, analysisRequestedAt);
   clearBasisReviewSurface();
   setSidePanel("basis", { force: true });
   if (typedTaxToCheck) askToCheckTypedCommercials();
@@ -24115,9 +24349,9 @@ async function handleDraftBasis(options = {}) {
     syncControlStates();
     return;
   }
-  const startedAt = started.data.created_at || analysisRequestedAt;
-  state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", startedAt, generationRunId: startedRunId };
-  showAiRunningBanner(runningMessage, startedAt);
+  // startedAt stays the time of the press: the clock never goes back, now or after a refresh.
+  state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", generationRunId: startedRunId };
+  showAiRunningBanner(runningMessage, analysisRequestedAt);
   saveSessionState();
 
   const startedJob = state.activeJob;
@@ -25182,7 +25416,6 @@ async function ensureSavedServerJobStarted(activeJob) {
       ...activeJob,
       id: started.data.job_id || activeJob.id,
       phase: "running",
-      startedAt: started.data.created_at || activeJob.startedAt,
       ...(isDraft ? { generationRunId: safeGenerationRunId(started.data.generation_run_id || "") } : {}),
     };
     saveSessionState();
@@ -25302,7 +25535,8 @@ async function resumeSavedJob() {
     state.isAnalysisRunning = true;
     state.isGenerating = false;
     setWorkflowStage("analyzing");
-    showAiRunningBanner(ANALYSIS_WAIT_ESTIMATE, activeJobStartedAt(activeJob));
+    const sending = activeJob.phase === "starting";
+    showAiRunningBanner(sending ? ANALYSIS_SENDING_MESSAGE : ANALYSIS_WAIT_ESTIMATE, activeJobStartedAt(activeJob));
     clearBasisReviewSurface();
     setSidePanel("basis", { force: true });
     syncControlStates();
@@ -25327,14 +25561,9 @@ async function resumeSavedJob() {
       return;
     }
     const resumedJob = state.activeJob || activeJob;
+    if (sending) showAiRunningBanner(ANALYSIS_WAIT_ESTIMATE, activeJobStartedAt(resumedJob));
 
-    const polled = await pollJob(resumedJob.id, (job) => {
-      if (job.created_at && !state.activeJob?.startedAt) {
-        state.activeJob = { ...state.activeJob, startedAt: job.created_at };
-        showAiRunningBanner(ANALYSIS_WAIT_ESTIMATE, job.created_at);
-        saveSessionState();
-      }
-    });
+    const polled = await pollJob(resumedJob.id);
     await completeDraftJob(resumedJob, polled, quoteCommercialSnapshot);
     return;
   }
@@ -25461,7 +25690,8 @@ async function checkHealth() {
   }
 }
 
-function requestStartAnalysis(mode = "standard") {
+async function requestStartAnalysis(mode = "standard") {
+  if (state.browserRecoveryFileOperations && !await filesAreReadForAnalysis()) return;
   // An answer typed over in the questions counts as a change (#209).
   readClarificationAnswers();
   // Checking a kept analysis again asks nothing: it starts nothing new, so its own mode stands.
@@ -25658,6 +25888,7 @@ function sidePanelBlockReason(panelName) {
 }
 
 function resetQuoteFlowScroll() {
+  document.querySelector(".workspace-pane-scroll")?.classList.remove("has-message-room");
   const scrollTargets = [elements.sideWorkspace, document.querySelector(".workspace-pane-scroll")].filter(Boolean);
   scrollTargets.forEach((target) => {
     if (typeof target.scrollTo === "function") {
@@ -25986,35 +26217,56 @@ const resetDraftConfirm = new ResetDraftConfirm({
   confirmButton: elements.confirmResetDraftButton,
 });
 
-// What's new (#198): the bell in the top bar opens the staff release notes, newest first, from /api/whats-new (served
-// only after sign-in). This browser remembers the newest date it has shown (owner, INT-SQAG-202612130004), so the dot
-// shows only when a newer note arrives; the first visit marks only the newest note New. A list the server refuses, or
-// one that is not in the expected shape, shows "Updates could not be loaded" in the same layout as "No updates yet",
-// never part of a list. While a read has nothing to show yet, that same box says "Loading updates" with the typing dots
-// (owner, INT-SQAG-202612160004); a read with no whole answer by READ_LIMIT_MS is given up and shows the error.
+// What's new (#198): the bell in the top bar opens the staff release notes from /api/whats-new (served only after
+// sign-in). The panel is folds only (owner, INT-SQAG-202612300001): one for each place in the app, all closed when an
+// update opens; a press on a place shows its changes, a press on a change its full note. The first read brings the
+// newest update and one line for every update; an older update is read when its line is pressed, then kept.
+// This browser remembers the newest date it has shown (owner, INT-SQAG-202612130004), so the dot shows only when a newer
+// update arrives; the first visit marks only the newest one New. An answer the server refuses, or one that is not in the
+// expected shape, shows "Updates could not be loaded" in the same layout as "No updates yet", never part of an update.
+// While a read has nothing to show yet, that same box says "Loading updates" with the typing dots (owner,
+// INT-SQAG-202612160004); a read with no whole answer by READ_LIMIT_MS is given up and shows the error.
 // Note text is set with textContent only, so it never becomes markup.
 class WhatsNewPanel {
   static SEEN_STORAGE_KEY = "swooshz_whats_new_seen_v1";
   static DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
   static REFERENCE = /^ERR-[0-9A-F]{4,}$/;
-  static OLDER_ROWS = 2;
   static READ_LIMIT_MS = 30000;
   static MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  // The icon of each place the notes can name (PLACES in webapp/whats_new.py), as the paths it is drawn with.
+  static PLACE_ICONS = {
+    start: ["M6 21V4", "M6 5h11l-2 4 2 4H6"],
+    everywhere: ["M13 3 5 13.5h6L10 21l8-10.5h-6L13 3z"],
+    dashboard: ["M4 5h7v7H4z", "M13 5h7v4h-7z", "M13 11h7v8h-7z", "M4 14h7v5H4z"],
+    upload: ["M5 19h14V5H5v14Z", "m7.8 16 3.2-3.3 2.5 2.5 1.8-1.8 3 3.6", "M8.5 8.5h.01"],
+    customer: ["M7 4h10l2 2v16H7V4Z", "M10 11h6", "M10 15h6", "M10 19h4"],
+    company: ["M6 20V5h8l4 4v11H6Z", "M14 5v4h4", "M9 13h6", "M9 17h6"],
+    basis: ["M5 4h14v16H5V4Z", "M8 9h8", "M8 13h8", "m8 17 2 2 4-5"],
+    output: ["M7 3h7l5 5v13H7V3Z", "M14 3v5h5", "M10 13h6", "M10 17h6"],
+    settings: ["M4 5h16", "M4 12h16", "M4 19h16", "M9 3v4", "M15 10v4", "M8 17v4"],
+  };
+  static DOWN = ["m6 9 6 6 6-6"];
+  static RIGHT = ["m9 6 6 6-6 6"];
 
   // storage returns the browser's local storage; reaching it can throw (blocked storage), so every use is guarded.
   constructor(nodes, { storage = () => window.localStorage, request = (url, signal) => fetch(url, { headers: { Accept: "application/json" }, signal }) } = {}) {
     this.nodes = nodes;
     this.storage = storage;
     this.request = request;
-    this.status = "idle"; // idle (not asked yet), loading, ready or error
-    this.entries = [];
-    this.errorReference = "";
-    this.errorCode = "";
+    this.first = { status: "idle" }; // the first read: idle (not asked yet), loading, ready or error
+    this.latest = null;
+    this.updates = []; // one line for every update, newest first: its date and number of changes
+    this.older = new Map(); // date -> the read of that older update, in the same states
     this.loading = null;
-    this.view = "latest";
+    this.view = "latest"; // latest, list (one line for each update) or older (one of them)
+    this.date = "";
     this.baseline = "";
     // A seen date this page wrote, kept for when storage refuses it.
     this.seenHere = "";
+  }
+
+  get status() {
+    return this.first.status;
   }
 
   bind() {
@@ -26023,13 +26275,14 @@ class WhatsNewPanel {
     button.addEventListener("click", () => (this.isOpen() ? this.close() : this.open()));
     closeButton?.addEventListener("click", () => this.close({ focusButton: true }));
     backdrop?.addEventListener("click", () => this.close({ focusButton: true }));
-    viewButton?.addEventListener("click", () => this.showView(this.view === "full" ? "latest" : "full"));
+    viewButton?.addEventListener("click", () => this.showView(this.view === "list" ? "latest" : "list"));
     body?.addEventListener("click", (event) => {
-      const row = event.target.closest?.("[data-whats-new-date]");
-      if (row) this.showView("full", row.dataset.whatsNewDate);
+      const pressed = event.target.closest?.("button");
+      if (pressed?.dataset.whatsNewDate) this.showUpdate(pressed.dataset.whatsNewDate);
+      else if (pressed?.hasAttribute("aria-controls")) WhatsNewPanel.toggle(pressed);
     });
     // A click anywhere else closes the panel and still does what it was for. The click's path, not its target, says
-    // where it was: a row pressed in the panel is already replaced by the time the click reaches the page.
+    // where it was: a line pressed in the panel is already replaced by the time the click reaches the page.
     document.addEventListener("click", (event) => {
       if (this.isOpen() && this.nodes.anchor && !event.composedPath().includes(this.nodes.anchor)) this.close();
     });
@@ -26046,54 +26299,88 @@ class WhatsNewPanel {
   load() {
     if (!this.loading) {
       // Notes already shown stay while they are read again.
-      if (this.status !== "ready") this.status = "loading";
-      this.loading = this.fetchEntries().finally(() => { this.loading = null; });
+      if (this.status !== "ready") this.first = { status: "loading" };
+      this.loading = this.fetchFirst().finally(() => { this.loading = null; });
     }
     return this.loading;
   }
 
-  async fetchEntries() {
-    let entries = null;
+  async fetchFirst() {
+    this.first = await this.fetchNotes("/api/whats-new", WhatsNewPanel.validFirst);
+    this.latest = this.first.value?.latest || null;
+    this.updates = this.first.value?.updates || [];
+    this.syncDot();
+    if (this.isOpen()) this.render();
+  }
+
+  async fetchOlder(date) {
+    this.older.set(date, { status: "loading" });
+    this.older.set(date, await this.fetchNotes(`/api/whats-new?date=${date}`, (data) => {
+      const update = WhatsNewPanel.validUpdate(data?.update);
+      return update?.date === date ? update : null;
+    }));
+    if (this.isOpen() && this.view === "older" && this.date === date) this.render();
+  }
+
+  // One read and how it ended: ready with its value, or error with the support reference and code to show.
+  async fetchNotes(url, valid) {
+    let value = null;
     let reference = "";
     let code = "CONNECTION_LOST";
     const limit = new AbortController();
     const timer = window.setTimeout(() => limit.abort(), WhatsNewPanel.READ_LIMIT_MS);
     try {
-      const response = await this.request("/api/whats-new", limit.signal);
+      const response = await this.request(url, limit.signal);
       const data = await response.json().catch((error) => {
         if (!replyWasCut(error)) return null;
         throw error;
       });
       code = errorCodeFrom(data);
-      if (response.ok) entries = WhatsNewPanel.validEntries(data);
+      if (response.ok) value = valid(data);
       else if (WhatsNewPanel.REFERENCE.test(data?.error_reference || "")) reference = data.error_reference;
     } catch {
-      entries = null;
+      value = null;
     } finally {
       window.clearTimeout(timer);
     }
-    this.status = entries ? "ready" : "error";
-    this.entries = entries || [];
-    this.errorReference = entries ? "" : reference;
-    this.errorCode = entries ? "" : code;
-    this.syncDot();
-    if (this.isOpen()) this.render();
+    return value ? { status: "ready", value } : { status: "error", reference, code };
   }
 
-  // The whole list or nothing: one entry out of shape refuses it all.
-  static validEntries(data) {
-    if (!data || !Array.isArray(data.entries)) return null;
-    const entries = data.entries.map((entry) => {
-      if (!entry || typeof entry.title !== "string" || !entry.title.trim() || !WhatsNewPanel.DATE.test(entry.date)
-        || !Array.isArray(entry.points) || entry.points.some((point) => typeof point !== "string")) return null;
-      return { date: entry.date, title: entry.title, points: [...entry.points] };
+  // The whole answer or nothing: one part out of shape refuses it all.
+  static validFirst(data) {
+    if (!data || !Array.isArray(data.updates)) return null;
+    const updates = data.updates.map((line) => (line && WhatsNewPanel.isDate(line.date) && Number.isInteger(line.changes) && line.changes > 0
+      ? { date: line.date, changes: line.changes } : null));
+    if (updates.includes(null)) return null;
+    if (!updates.length) return data.latest === null ? { latest: null, updates } : null;
+    const latest = WhatsNewPanel.validUpdate(data.latest);
+    return latest?.date === updates[0].date ? { latest, updates } : null;
+  }
+
+  static validUpdate(update) {
+    if (!update || !WhatsNewPanel.isDate(update.date) || !Array.isArray(update.places) || !update.places.length) return null;
+    const isText = (value) => typeof value === "string" && Boolean(value.trim());
+    const places = update.places.map((place) => {
+      if (!place || !Object.hasOwn(WhatsNewPanel.PLACE_ICONS, place.id) || !isText(place.name)
+        || !Array.isArray(place.changes) || !place.changes.length) return null;
+      const changes = place.changes.map((change) => (change && isText(change.text) && typeof change.note === "string" && typeof change.before === "string"
+        ? { text: change.text, note: change.note, before: change.before } : null));
+      return changes.includes(null) ? null : { id: place.id, name: place.name, changes };
     });
-    return entries.includes(null) ? null : entries;
+    return places.includes(null) ? null : { date: update.date, places };
+  }
+
+  static isDate(value) {
+    return typeof value === "string" && WhatsNewPanel.DATE.test(value);
   }
 
   static formatDate(date) {
     const [year, month, day] = date.split("-").map(Number);
     return `${day} ${WhatsNewPanel.MONTHS[month - 1]} ${year}`;
+  }
+
+  static countText(count) {
+    return count === 1 ? "1 change" : `${count} changes`;
   }
 
   readSeen() {
@@ -26131,7 +26418,7 @@ class WhatsNewPanel {
   }
 
   newest() {
-    return this.status === "ready" ? this.entries[0]?.date || "" : "";
+    return this.status === "ready" ? this.updates[0]?.date || "" : "";
   }
 
   syncDot() {
@@ -26156,7 +26443,7 @@ class WhatsNewPanel {
     panel.hidden = false;
     if (backdrop) backdrop.hidden = false;
     button?.setAttribute("aria-expanded", "true");
-    // Try again when the list could not be read before; the old error gives way to "Loading updates".
+    // Try again when the notes could not be read before; the old error gives way to "Loading updates".
     if (this.status !== "ready") void this.load();
     this.render();
     closeButton?.focus();
@@ -26172,126 +26459,195 @@ class WhatsNewPanel {
     return true;
   }
 
+  // The control pressed is gone or renamed, so the focus goes to the top of the panel; back from an update to the list,
+  // to the line it was opened from.
   showView(view, date = "") {
+    const { body, closeButton } = this.nodes;
+    const from = this.view === "older" && view === "list" ? this.date : "";
     this.view = view;
+    this.date = date;
     this.render();
-    const { body, viewButton } = this.nodes;
-    const card = date ? [...body.querySelectorAll("[data-whats-new-entry]")].find((node) => node.dataset.whatsNewEntry === date) : null;
-    if (card) card.scrollIntoView({ block: "nearest" });
-    else body.scrollTop = 0;
-    // The row pressed is gone; the panel keeps the focus.
-    viewButton?.focus();
+    const line = from ? [...body.querySelectorAll("[data-whats-new-date]")].find((node) => node.dataset.whatsNewDate === from) : null;
+    if (!line) body.scrollTop = 0;
+    (line || closeButton)?.focus();
   }
 
-  newCount() {
-    if (!this.baseline) return this.entries.length ? 1 : 0;
-    return this.entries.filter((entry) => entry.date > this.baseline).length;
+  showUpdate(date) {
+    if (date === this.latest?.date) return this.showView("latest");
+    // Asked for when it is pressed, once: kept when it came, asked again after an error.
+    if (!["loading", "ready"].includes(this.older.get(date)?.status)) void this.fetchOlder(date);
+    return this.showView("older", date);
+  }
+
+  static toggle(button) {
+    const content = document.getElementById(button.getAttribute("aria-controls"));
+    content.hidden = !content.hidden;
+    button.setAttribute("aria-expanded", String(!content.hidden));
+  }
+
+  isNew(date) {
+    return this.baseline ? date > this.baseline : date === this.updates[0]?.date;
   }
 
   render() {
-    const { title, summary, body, footer, viewLabel, backMark, forwardMark } = this.nodes;
+    const { title, summary, notice, body, footer, viewLabel, backMark, forwardMark } = this.nodes;
     if (!title || !body) return;
-    const ready = this.status === "ready" && this.entries.length > 0;
+    const ready = this.status === "ready" && this.updates.length > 0;
     let heading = "What's new";
     let help = "";
+    let box = null;
     let content = [];
-    if (this.status === "loading") {
-      content = [this.notice("Loading updates", WhatsNewPanel.typingDots())];
-    } else if (this.status === "error") {
-      const detail = withErrorCode("Close this and try again in a moment. Your quotes are not affected."
-        + (this.errorReference ? ` Reference: ${this.errorReference}.` : ""), this.errorCode);
-      content = [this.notice("Updates could not be loaded.", detail)];
-    } else if (this.status === "ready" && !ready) {
-      content = [this.notice("No updates yet", "Changes show here after each update to the app.")];
-    } else if (ready && this.view === "full") {
-      const fresh = this.newCount();
-      heading = "Full changelog";
-      help = "Every update, newest first.";
-      content = this.entries.map((entry, index) => this.card(entry, index < fresh));
-    } else if (ready) {
-      const fresh = this.newCount();
-      const shown = Math.max(fresh, 1);
-      heading = `Updated ${WhatsNewPanel.formatDate(this.entries[0].date)}`;
-      if (fresh) help = fresh === 1 ? "1 update since your last visit." : `${fresh} updates since your last visit.`;
-      content = [
-        ...this.entries.slice(0, shown).map((entry) => this.card(entry, fresh > 0)),
-        ...this.entries.slice(shown, shown + WhatsNewPanel.OLDER_ROWS).map((entry) => this.row(entry)),
-      ];
+    if (!ready) {
+      box = this.status === "ready" ? this.notice("No updates yet", "Changes show here after each update to the app.")
+        : this.waitingNotice(this.first);
+    } else if (this.view === "list") {
+      heading = "Older updates";
+      help = "One line for each. Press one to read it.";
+      content = this.updates.map((line) => this.line(line));
+    } else {
+      const read = this.view === "older" ? this.older.get(this.date) : { status: "ready", value: this.latest };
+      const { date, changes } = this.view === "older" ? this.updates.find((line) => line.date === this.date) : this.updates[0];
+      heading = `Updated ${WhatsNewPanel.formatDate(date)}`;
+      help = WhatsNewPanel.countText(changes);
+      if (read.status === "ready") content = read.value.places.map((place) => this.place(place));
+      else box = this.waitingNotice(read);
     }
     title.textContent = heading;
     if (summary) {
       summary.textContent = help;
       summary.hidden = !help;
     }
+    notice?.replaceChildren(...(box ? [box] : []));
     body.replaceChildren(...content);
-    if (footer) footer.hidden = !ready;
-    const full = this.view === "full";
-    if (viewLabel) viewLabel.textContent = full ? "Back to latest" : "Full changelog";
-    if (backMark) backMark.hidden = !full;
-    if (forwardMark) forwardMark.hidden = full;
+    // With one update there is no older one to go to.
+    if (footer) footer.hidden = !ready || this.updates.length < 2;
+    const list = this.view === "list";
+    if (viewLabel) viewLabel.textContent = list ? "Back to the latest" : "Older updates";
+    if (backMark) backMark.toggleAttribute("hidden", !list);
+    if (forwardMark) forwardMark.toggleAttribute("hidden", list);
     if (ready) {
-      this.writeSeen(this.entries[0].date);
+      this.writeSeen(this.updates[0].date);
       this.syncDot();
     }
   }
 
-  // The revision assistant's typing dots. The body is a live region, so the heading beside them is what is announced.
+  // A read that has not come yet, or failed.
+  waitingNotice({ status, reference, code }) {
+    if (status !== "error") return this.notice("Loading updates", WhatsNewPanel.typingDots());
+    return this.notice("Updates could not be loaded.", withErrorCode("Close this and try again in a moment. Your quotes are not affected."
+      + (reference ? ` Reference: ${reference}.` : ""), code));
+  }
+
+  // The revision assistant's typing dots. The notice is a live region, so the heading beside them is what is announced.
   static typingDots() {
-    const dots = document.createElement("span");
-    dots.className = "basis-chat-typing-dots";
+    const dots = WhatsNewPanel.node("span", "basis-chat-typing-dots");
     dots.setAttribute("aria-hidden", "true");
     dots.append(...Array.from({ length: 3 }, () => document.createElement("i")));
     return dots;
   }
 
-  // detail is the line under the heading: text, or an element.
-  notice(heading, detail) {
-    const box = document.createElement("div");
-    box.className = "whats-new-empty";
-    const strong = document.createElement("strong");
-    strong.textContent = heading;
-    box.append(strong, detail);
-    return box;
+  static node(tag, className, ...content) {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.append(...content);
+    return node;
   }
 
-  card(entry, isNew) {
-    const article = document.createElement("article");
-    article.className = isNew ? "whats-new-entry is-new" : "whats-new-entry";
-    article.dataset.whatsNewEntry = entry.date;
-    const meta = document.createElement("div");
-    meta.className = "whats-new-entry-meta";
-    if (isNew) {
-      const badge = document.createElement("span");
-      badge.className = "whats-new-badge";
-      badge.textContent = "New";
-      meta.append(badge);
-    }
-    const time = document.createElement("time");
-    time.dateTime = entry.date;
-    time.textContent = WhatsNewPanel.formatDate(entry.date);
-    meta.append(time);
-    const heading = document.createElement("h4");
-    heading.textContent = entry.title;
-    const list = document.createElement("ul");
-    entry.points.forEach((point) => {
-      const item = document.createElement("li");
-      item.textContent = point;
-      list.append(item);
-    });
-    article.append(meta, heading, list);
-    return article;
-  }
-
-  row(entry) {
+  static button(className, ...content) {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "whats-new-row";
-    button.dataset.whatsNewDate = entry.date;
-    const name = document.createElement("span");
-    name.textContent = entry.title;
-    const when = document.createElement("span");
-    when.textContent = WhatsNewPanel.formatDate(entry.date);
-    button.append(name, when);
+    button.className = className;
+    button.append(...content);
+    return button;
+  }
+
+  static icon(paths, className = "") {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", className);
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    svg.append(...paths.map((shape) => {
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", shape);
+      return path;
+    }));
+    return svg;
+  }
+
+  // detail is the line under the heading: text, or an element.
+  notice(heading, detail) {
+    const strong = document.createElement("strong");
+    strong.textContent = heading;
+    return WhatsNewPanel.node("div", "whats-new-empty", strong, detail);
+  }
+
+  // A button that shows and hides content, closed to begin with.
+  static fold(button, content, id) {
+    content.id = id;
+    content.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+    button.setAttribute("aria-controls", id);
+  }
+
+  place({ id, name, changes }) {
+    const label = WhatsNewPanel.node("span", "whats-new-place-name");
+    label.textContent = name;
+    const count = WhatsNewPanel.node("small", "whats-new-place-count");
+    count.textContent = String(changes.length);
+    const unit = WhatsNewPanel.node("span", "sr-only");
+    unit.textContent = changes.length === 1 ? " change" : " changes";
+    count.append(unit);
+    const button = WhatsNewPanel.button("whats-new-place-button", WhatsNewPanel.icon(WhatsNewPanel.PLACE_ICONS[id], "whats-new-place-icon"),
+      label, count, WhatsNewPanel.icon(WhatsNewPanel.DOWN, "whats-new-chevron"));
+    button.id = `whatsNewPlace-${id}`;
+    const list = WhatsNewPanel.node("ul", "whats-new-changes", ...changes.map((change, index) => this.change(change, `whatsNewNote-${id}-${index + 1}`)));
+    const region = WhatsNewPanel.node("div", "whats-new-place-changes", list);
+    region.setAttribute("role", "region");
+    region.setAttribute("aria-labelledby", button.id);
+    WhatsNewPanel.fold(button, region, `whatsNewChanges-${id}`);
+    const place = WhatsNewPanel.node("div", "whats-new-place", WhatsNewPanel.node("h4", "whats-new-place-heading", button), region);
+    place.dataset.whatsNewPlace = id;
+    return place;
+  }
+
+  change({ text, note, before }, id) {
+    const label = document.createElement("span");
+    label.textContent = text;
+    // Nothing more to read: plain text, no button.
+    if (!note && !before) return WhatsNewPanel.node("li", "whats-new-change", WhatsNewPanel.node("div", "whats-new-change-row", label));
+    const more = WhatsNewPanel.node("div", "whats-new-note");
+    if (note) {
+      const line = document.createElement("p");
+      line.textContent = note;
+      more.append(line);
+    }
+    if (before) {
+      const line = WhatsNewPanel.node("p", "whats-new-before");
+      const word = document.createElement("b");
+      word.textContent = "Before:";
+      line.append(word, document.createTextNode(` ${before}`));
+      more.append(line);
+    }
+    const button = WhatsNewPanel.button("whats-new-change-row", label, WhatsNewPanel.icon(WhatsNewPanel.DOWN, "whats-new-chevron"));
+    WhatsNewPanel.fold(button, more, id);
+    return WhatsNewPanel.node("li", "whats-new-change", button, more);
+  }
+
+  line({ date, changes }) {
+    const when = document.createElement("time");
+    when.dateTime = date;
+    when.textContent = WhatsNewPanel.formatDate(date);
+    const parts = [when];
+    if (this.isNew(date)) {
+      const badge = WhatsNewPanel.node("span", "whats-new-badge");
+      badge.textContent = "New";
+      parts.push(badge);
+    }
+    const count = document.createElement("small");
+    count.textContent = WhatsNewPanel.countText(changes);
+    const button = WhatsNewPanel.button("whats-new-update", ...parts, count, WhatsNewPanel.icon(WhatsNewPanel.RIGHT));
+    button.dataset.whatsNewDate = date;
     return button;
   }
 }
@@ -26302,6 +26658,7 @@ const whatsNewPanel = new WhatsNewPanel({
   panel: elements.whatsNewPanel,
   title: elements.whatsNewTitle,
   summary: elements.whatsNewSummary,
+  notice: elements.whatsNewNotice,
   body: elements.whatsNewBody,
   footer: elements.whatsNewFooter,
   viewButton: elements.whatsNewViewButton,
@@ -26921,7 +27278,7 @@ class Logout {
     }
     const until = Date.now() + Logout.SAVE_LIMIT_MS;
     const unreadFile = await waitForDraftFileReads(Logout.SAVING, until);
-    if (state.browserRecoveryFileOperations) return "A file is still being read.";
+    if (state.browserRecoveryFileOperations) return FILE_BEING_READ_MESSAGE;
     if (commitActiveOutputEditor() === "blocked") {
       return activeOutputEditor?.editor.validationMessage || elements.quoteCurrency?.validationMessage
         || quoteSessionDraftSynchronizationFailureMessage();
@@ -27336,7 +27693,7 @@ function wireEvents() {
   elements.dashboardSessionsList?.addEventListener("click", handleDashboardSessionAction);
   elements.dashboardSessionsList?.addEventListener("keydown", handleDashboardSessionKeydown);
   document.addEventListener("click", handleDashboardOutsideSelectionClick);
-  elements.dashboardSidePanel?.addEventListener("click", handleDashboardSidePanelAction);
+  elements.dashboardSidePanel?.addEventListener("click", dashboardPanelJump.guard(handleDashboardSidePanelAction));
   elements.dashboardSelectModeButton?.addEventListener("click", handleDashboardSelectModeButton);
   elements.backToDashboardButton?.addEventListener("click", () => returnToDashboard());
   elements.dashboardStatusFilter?.addEventListener("change", () => {
@@ -27616,8 +27973,9 @@ function wireEvents() {
     input.addEventListener("change", handleQuoteDetailFieldChange);
   });
   elements.basisChatForm.addEventListener("submit", handleBasisChatSubmit);
-  elements.basisChatApplyButton.addEventListener("click", applyBasisChatProposal);
-  elements.basisChatKeepButton.addEventListener("click", keepCurrentBasis);
+  elements.basisChatSendButton.addEventListener("click", (event) => basisAnswerJump.askedBy(event));
+  elements.basisChatApplyButton.addEventListener("click", basisAnswerJump.guard(applyBasisChatProposal));
+  elements.basisChatKeepButton.addEventListener("click", basisAnswerJump.guard(keepCurrentBasis));
   elements.basisChatCloseButton.addEventListener("click", closeBasisChatOverlay);
   elements.basisChatOverlay.addEventListener("click", (event) => {
     if (event.target.closest("[data-basis-chat-close]")) {
@@ -28141,15 +28499,24 @@ class QuoteTemplateDraft {
 
   // Puts a new page column at position `at` (1-based). Everything from there on moves one column right, and a
   // block, table column or totals part that runs across `at` widens by one, so every block keeps its columns.
+  // Returns a note when the client details' indented lines could not keep theirs, else "".
   insertGridColumn(at) {
     this.t.grid.columns.splice(at - 1, 0, { width: QT_INSERTED_COLUMN_WIDTH, hidden: false });
     const shift = (part) => {
       if (part.col >= at) part.col += 1;
       else if (part.col + part.span - 1 >= at) part.span += 1;
     };
+    let note = "";
     this.t.blocks.forEach((block) => {
-      // Indented client lines keep their page column.
-      if (block.type === "client_details" && block.col < at && at <= block.col + block.indent_cols && block.indent_cols < QT_RULES.indentMax) block.indent_cols += 1;
+      // Indented client lines keep their page column, as far in as they can be set.
+      if (block.type === "client_details" && block.col < at && at <= block.col + block.indent_cols) {
+        if (block.indent_cols < QT_RULES.indentMax) {
+          block.indent_cols += 1;
+        } else if (block.fields.some((field) => field === "attention" || field === "client_title")) {
+          note = `The attention name and title in Client details now start in column ${qtLetter(block.col + block.indent_cols)}, one column further left. `
+            + `They can be set in by at most ${QT_RULES.indentMax} columns.`;
+        }
+      }
       shift(block);
       if (block.type === "item_table") block.columns.forEach(shift);
       if (block.type === "totals") {
@@ -28157,11 +28524,13 @@ class QuoteTemplateDraft {
         if (block.currency_col >= at) block.currency_col += 1;
       }
     });
+    return note;
   }
 
   // Adds the next kind of column the table lacks beside its neighbour in the usual order (a unit column after
   // the quantity). When the page column there is taken, a new page column goes in and the rest of the page
-  // moves one column right. A full page uses the table's first free page column; a note says why when it cannot.
+  // moves one column right. A full page uses the table's first free page column; a note says why when it cannot,
+  // or what else moved.
   addTableColumn(table) {
     const key = this.nextTableKey(table);
     if (!key || table.columns.length >= QT_RULES.maxTableColumns) return "Every kind of column is already in the table.";
@@ -28174,9 +28543,10 @@ class QuoteTemplateDraft {
     const at = before ? beside : after.col;
     const free = this.freeTableCells(table);
     let col = free.includes(beside) && !this.t.grid.columns[beside - 1].hidden ? beside : 0;
+    let note = "";
     if (!col && this.t.grid.columns.length < QT_RULES.gridMax) {
       const tableEnd = table.col + table.span;
-      this.insertGridColumn(at);
+      note = this.insertGridColumn(at);
       // The table takes in the new page column also when it lands just before its first or after its last column.
       if (table.col === at + 1) { table.col = at; table.span += 1; } else if (at === tableEnd) table.span += 1;
       col = at;
@@ -28187,7 +28557,7 @@ class QuoteTemplateDraft {
     const next = table.columns.findIndex((column) => column.col > col);
     table.columns.splice(next < 0 ? table.columns.length : next, 0, { key, label: QT_RULES.defaultLabel[key], col, span: 1, align, item_align: align });
     this.fitTotals();
-    return "";
+    return note;
   }
 
   // Every quote needs the description and amount columns, so those cannot be removed.
@@ -28478,6 +28848,7 @@ function qtPlacements(t, keyOf) {
 }
 
 const QT_DISCARD_NOTE = "Your unsaved changes will be lost.";
+const QT_NAME_TAKEN = "Another template already has this name.";
 
 class QuoteTemplatesSettings {
   constructor({ api, permissions, onChoicesChanged }) {
@@ -28486,6 +28857,7 @@ class QuoteTemplatesSettings {
     this.onChoicesChanged = onChoicesChanged;
     this.list = { status: "idle", templates: [], defaultId: "standard", limit: 10, savedCount: 0, errorText: "" };
     this.listRequest = 0;
+    this.rowToFocus = null;
     this.editor = null;
     this.selectedKey = null;
     this.selectedCol = null;
@@ -28605,7 +28977,8 @@ class QuoteTemplatesSettings {
     if (this.el("settingsPricingSection")) this.el("settingsPricingSection").hidden = section !== "pricing";
     if (this.el("settingsTemplatesSection")) this.el("settingsTemplatesSection").hidden = section !== "templates";
     if (this.el("settingsPricingFooter")) this.el("settingsPricingFooter").hidden = section !== "pricing";
-    if (section === "templates" && !this.editor && this.list.status !== "loading") this.loadList();
+    // Also with a template still open: a pricing reference may have been tagged meanwhile, which its Cancel then shows.
+    if (section === "templates" && this.list.status !== "loading") this.loadList();
     this.syncChrome();
   }
 
@@ -28762,8 +29135,10 @@ class QuoteTemplatesSettings {
     return `You have ${this.list.limit} saved templates, the most a workspace can keep. Delete one to add or copy another.`;
   }
 
+  // A template keeps the name it has, also where two were saved under one name before the server refused that.
   nameTaken(name, exceptId) {
     const lower = name.toLowerCase();
+    if (String(this.template(exceptId)?.name ?? "").toLowerCase() === lower) return false;
     return this.list.templates.some((template) => template.id !== exceptId && String(template.name).toLowerCase() === lower);
   }
 
@@ -28806,6 +29181,8 @@ class QuoteTemplatesSettings {
     });
     this.renderList();
     if (focusNew) this.el("qtNewButton")?.focus();
+    else if (this.rowToFocus && !this.editor && this.sectionActive() && document.activeElement === document.body) this.focusRow(this.rowToFocus);
+    this.rowToFocus = null;
   }
 
   renderList() {
@@ -29029,6 +29406,7 @@ class QuoteTemplatesSettings {
     this.renderList();
     this.scrollBodyTop();
     this.focusRow(rowId);
+    this.rowToFocus = this.list.status === "loading" ? rowId || "new" : null; // its row, or New template, is back once the list is
   }
 
   nameProblem(name, exceptId) {
@@ -29036,8 +29414,14 @@ class QuoteTemplatesSettings {
     if (problem === "empty") return "Give the template a name.";
     if (problem === "hidden") return "The name has a hidden character. Retype it.";
     if (problem === "long") return `Keep the name to ${QT_RULES.nameMax} characters or fewer.`;
-    if (this.nameTaken(name.trim(), exceptId)) return "Another template already has this name.";
+    if (this.nameTaken(name.trim(), exceptId)) return QT_NAME_TAKEN;
     return "";
+  }
+
+  refuseName(problem) {
+    this.setNotice(this.el("qtNameError"), problem);
+    this.flashNote(`Not saved: ${problem.charAt(0).toLowerCase()}${problem.slice(1)}`);
+    this.el("qtNameInput").focus();
   }
 
   setSaveBusy(busy) {
@@ -29090,9 +29474,7 @@ class QuoteTemplatesSettings {
     }
     const nameProblem = this.nameProblem(name, editor.id);
     if (nameProblem) {
-      this.setNotice(this.el("qtNameError"), nameProblem);
-      this.flashNote(`Not saved: ${nameProblem.charAt(0).toLowerCase()}${nameProblem.slice(1)}`);
-      this.el("qtNameInput").focus();
+      this.refuseName(nameProblem);
       return;
     }
     const problems = editor.draft.problems();
@@ -29123,7 +29505,9 @@ class QuoteTemplatesSettings {
       return;
     }
     if (!ok && !stored) {
-      this.showSaveError(this.saveFailureText(status, data));
+      // Another admin took the name after this page read the list.
+      if (data?.reason === "template_name_taken") this.refuseName(QT_NAME_TAKEN);
+      else this.showSaveError(this.saveFailureText(status, data));
       // The list behind the editor is out of date, so "All templates" shows what is saved now.
       if (status === 409 || status === 404) this.loadList();
       return;

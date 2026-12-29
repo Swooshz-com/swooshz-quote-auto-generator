@@ -80,23 +80,20 @@ class QuoteTemplateStoreContract:
                 self.assertEqual(store.list(), [])  # reading never depends on the limit setting
                 self.assert_storage_error(503, "quote_template_limit_invalid", lambda: store.create(definition("X")))
 
-    def test_concurrent_creates_at_the_last_free_slot_store_exactly_one(self):
+    def two_saves_at_once(self, limit, first_name, second_name):
+        """How two creates that overlap end, as {"First": ..., "Second": ...}."""
         # The second save starts while the first is between counting and saving. Without the workspace lock it counts too,
         # sees the same free slot, and both save. With the lock it is turned away at once, waits for the first to end, then
         # asks again and counts afresh. Each waits for the other's step, never for a time, so a slow machine changes nothing.
-        limit = 3
-        store = self.store(limit=limit)
-        for index in range(limit - 1):
-            store.create(definition(f"Kept {index}"))
         second_tried, first_ended = threading.Event(), threading.Event()
         lock_taken_at_once, outcomes = self.lock_taken_at_once, {}
 
-        def save(name, store_class, ended):
+        def save(which, name, store_class, ended):
             try:
                 store_class(self.storage(), limit).create(definition(name))
-                outcomes[name] = "saved"
+                outcomes[which] = "saved"
             except s.SqagStorageAccessError as exc:
-                outcomes[name] = exc.reason
+                outcomes[which] = exc.reason
             finally:
                 ended.set()
 
@@ -122,11 +119,53 @@ class QuoteTemplateStoreContract:
                 first_ended.wait()
                 return limit
 
-        second = threading.Thread(target=save, args=("Second", SecondSave, second_tried))
-        save("First", FirstSave, first_ended)
+        second = threading.Thread(target=save, args=("Second", second_name, SecondSave, second_tried))
+        save("First", first_name, FirstSave, first_ended)
         second.join()
-        self.assertEqual(outcomes, {"First": "saved", "Second": "template_limit_reached"})
+        return outcomes
+
+    def test_concurrent_creates_at_the_last_free_slot_store_exactly_one(self):
+        limit = 3
+        store = self.store(limit=limit)
+        for index in range(limit - 1):
+            store.create(definition(f"Kept {index}"))
+        self.assertEqual(self.two_saves_at_once(limit, "First", "Second"), {"First": "saved", "Second": "template_limit_reached"})
         self.assertEqual(len(store.list()), limit)
+
+    def test_two_admins_saving_one_name_at_once_store_it_once(self):
+        """Both saves were kept, and the list then had two templates that could not be told apart (#167)."""
+        self.assertEqual(self.two_saves_at_once(10, "Twin", "twin"), {"First": "saved", "Second": "template_name_taken"})
+        self.assertEqual([record["name"] for record in self.store().list()], ["Twin"])
+
+    def test_a_name_another_template_has_is_refused_whatever_its_capitals(self):
+        store = self.store()
+        blue, red = store.create(definition("Plain Blue")), store.create(definition("Red \u00c9t\u00e9"))
+        # The built-in Standard is in the same list, so its name is taken too.
+        for name in ("Plain Blue", "PLAIN blue", "  plain blue ", "red \u00e9T\u00c9", "Red E\u0301te\u0301", "standard"):
+            with self.subTest(name=name):
+                self.assert_storage_error(409, "template_name_taken", lambda: store.create(definition(name)))
+        self.assert_storage_error(409, "template_name_taken", lambda: store.update(red["id"], definition("plain BLUE"), 1))
+        self.assertEqual([(item["name"], item["save_number"]) for item in store.list()], [("Plain Blue", 1), ("Red \u00c9t\u00e9", 1)])
+        # A template keeps its own name, also with other capitals, and the same name is free in another workspace.
+        self.assertEqual(store.update(blue["id"], definition("Plain Blue"), 1)["save_number"], 2)
+        self.assertEqual(store.update(blue["id"], definition("plain blue"), 2)["name"], "plain blue")
+        self.assertEqual(self.store("workspace-other").create(definition("Plain Blue"))["name"], "Plain Blue")
+        # An older version is told that the template changed, not that its name is taken; a deleted name is free again.
+        self.assert_storage_error(409, "template_save_conflict", lambda: store.update(blue["id"], definition("Red \u00c9t\u00e9"), 1))
+        store.delete(red["id"], 1)
+        self.assertEqual(store.create(definition("red \u00e9t\u00e9"))["save_number"], 1)
+
+    def test_two_templates_that_already_share_a_name_stay_usable(self):
+        store = self.store()
+        first, second = store.create(definition("Twin")), store.create(definition("Other"))
+        with self.storage().connection() as connection:  # as an earlier version kept them
+            connection.execute("update sqag_quote_templates set name = 'Twin' where template_id = ?", (second["id"],))
+            connection.commit()
+        self.assertEqual(store.update(second["id"], definition("twin"), 1)["save_number"], 2)
+        self.assertEqual(store.set_default(first["id"]), first["id"])
+        self.assertEqual(store.update(first["id"], definition("Told apart"), 1)["name"], "Told apart")
+        store.delete(second["id"], 2)
+        self.assertEqual([record["name"] for record in store.list()], ["Told apart"])
 
     def test_stale_save_number_never_overwrites_and_concurrent_updates_keep_one(self):
         store = self.store()
