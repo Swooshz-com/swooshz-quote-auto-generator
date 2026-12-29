@@ -791,7 +791,6 @@ try {
   await shot(page, "manage-template-not-saved", ".pricing-reference-settings-panel");
   await page.locator("#pricingReferenceCloseButton").click();
 
-  step("at the limit New template is off and the limit message shows; delete one");
   const standard = await (await context.request.get(base + "/api/settings/quote-templates")).json();
   const definition = standard.templates.find((template) => template.builtin).definition;
   for (let n = 2; n <= 10; n += 1) {
@@ -800,30 +799,6 @@ try {
     });
     assert.equal(saved.status(), 200);
   }
-  await page.locator("#settingsButton").click();
-  await page.locator("#settingsTemplatesTab").click();
-  await page.locator("#qtCounter").getByText("10 of 10 saved").waitFor();
-  assert.ok(await page.locator("#qtLimitMessage").isVisible());
-  assert.ok(await page.locator("#qtNewButton").isDisabled());
-  assert.ok(await page.getByRole("button", { name: "Make a copy", exact: true }).isDisabled());
-  await shot(page, "list-limit", ".pricing-reference-settings-panel");
-  await page.getByRole("button", { name: "More actions for Synthetic 10" }).click();
-  await page.getByRole("menuitem", { name: "Delete" }).click();
-  await page.locator("#qtDeleteModal").waitFor({ state: "visible" });
-  assert.equal(await page.locator("#qtDeleteTitle").innerText(), 'Delete "Synthetic 10"?');
-  await shot(page, "delete-confirm");
-  await page.locator("#qtDeleteConfirm").click();
-  await page.locator("#qtListStatus").getByText("Deleted.").waitFor();
-  assert.equal(await page.locator("#qtCounter").innerText(), "9 of 10 saved");
-  assert.ok(await page.locator("#qtLimitMessage").isHidden());
-  assert.ok(await page.locator("#qtNewButton").isEnabled());
-  // Deleting the default: profiles that follow it move on without a note, so the dialog does not promise one.
-  await page.getByRole("button", { name: "More actions for Standard copy" }).click();
-  await page.getByRole("menuitem", { name: "Delete" }).click();
-  assert.match(await page.locator("#qtDeleteDetail").innerText(),
-    /^\d+ pricing references? uses? it\. (It|They) will switch to the workspace default \(Standard\)\. It is the workspace default, so Standard becomes the default\. Quotes already made keep their layout\.$/);
-  await page.locator("#qtDeleteCancel").click();
-
   step("the wheel and the page area's own scroll bars move only the page area; Totals and the title moved print where the editor shows them");
   {
     // Headless browsers hide scroll bars, so this step has a browser that draws them.
@@ -838,7 +813,7 @@ try {
       await editor.waitForFunction(() => typeof state !== "undefined" && !state.isBooting);
       await openTemplates(editor);
       // A template that is there already: the server takes 20 new ones a minute, and the steps around this one need them.
-      await editor.getByRole("button", { name: "Edit Synthetic 9", exact: true }).click();
+      await editor.getByRole("button", { name: "Edit Synthetic 7", exact: true }).click();
       await editor.locator("#qtEditorView").waitFor({ state: "visible" });
       // The Settings window widens for the editor.
       await editor.locator(".pricing-reference-settings-panel.is-wide").evaluate((panel) => Promise.all(panel.getAnimations().map((animation) => animation.finished)));
@@ -917,8 +892,8 @@ try {
       };
       await asMoved("moved");
       await editor.locator("#qtSaveButton").click();
-      await editor.locator("#qtListStatus").getByText('"Synthetic 9" is ready to tag to a pricing reference in Pricing Reference > Manage.').waitFor();
-      await editor.getByRole("button", { name: "Edit Synthetic 9", exact: true }).click();
+      await editor.locator("#qtListStatus").getByText('"Synthetic 7" is ready to tag to a pricing reference in Pricing Reference > Manage.').waitFor();
+      await editor.getByRole("button", { name: "Edit Synthetic 7", exact: true }).click();
       await editor.locator("#qtEditorView").waitFor({ state: "visible" });
       await asMoved("opened again");
       const sample = editor.waitForEvent("download", { timeout: 60000 });
@@ -936,6 +911,31 @@ try {
       await drawing.close();
     }
   }
+
+  step("at the limit New template is off and the limit message shows; delete one");
+  await page.locator("#settingsButton").click();
+  await page.locator("#settingsTemplatesTab").click();
+  await page.locator("#qtCounter").getByText("10 of 10 saved").waitFor();
+  assert.ok(await page.locator("#qtLimitMessage").isVisible());
+  assert.ok(await page.locator("#qtNewButton").isDisabled());
+  assert.ok(await page.getByRole("button", { name: "Make a copy", exact: true }).isDisabled());
+  await shot(page, "list-limit", ".pricing-reference-settings-panel");
+  await page.getByRole("button", { name: "More actions for Synthetic 10" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await page.locator("#qtDeleteModal").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#qtDeleteTitle").innerText(), 'Delete "Synthetic 10"?');
+  await shot(page, "delete-confirm");
+  await page.locator("#qtDeleteConfirm").click();
+  await page.locator("#qtListStatus").getByText("Deleted.").waitFor();
+  assert.equal(await page.locator("#qtCounter").innerText(), "9 of 10 saved");
+  assert.ok(await page.locator("#qtLimitMessage").isHidden());
+  assert.ok(await page.locator("#qtNewButton").isEnabled());
+  // Deleting the default: profiles that follow it move on without a note, so the dialog does not promise one.
+  await page.getByRole("button", { name: "More actions for Standard copy" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  assert.match(await page.locator("#qtDeleteDetail").innerText(),
+    /^\d+ pricing references? uses? it\. (It|They) will switch to the workspace default \(Standard\)\. It is the workspace default, so Standard becomes the default\. Quotes already made keep their layout\.$/);
+  await page.locator("#qtDeleteCancel").click();
 
   step("the last free place is taken meanwhile: the draft stays, and Save works once a place is free");
   const answers = []; // the server's answer to each new template the page sends
