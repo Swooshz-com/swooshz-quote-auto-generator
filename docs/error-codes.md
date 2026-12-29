@@ -116,6 +116,14 @@ A page takes only the reasons it knows and holds the quote at any other. So `sel
 `unit_missing`, and `selection_reasons` beside it has `unit_missing` by row id. A page opened before an update then says
 "This item needs pricing review." A new reason goes the same way.
 
+A line ticked back in is refused as a whole Confirm instead, on Quote Basis (NEEDS_INPUT), with the same reasons. For
+`contradiction`, `clashing_words` beside `selections` has by row id the item and the words of the line that do not fit it,
+and the message names them. The words come from asking the check that refused the line again, one word at a time
+(`words_that_contradict_item` in `webapp/quote_engine.py`), never from a list. They are the customer's text: they are in
+the answer and on the page only, never in a log. A line none can be named for is left out, and the message is the one
+without words, as it is for the other reasons. A word that only joins others, or is the item's own in another form, is never
+named. One limit on the time covers all lines of a Confirm; a line not done by then has no words either.
+
 ## Inventory of visible failures
 
 "Before" is what main showed at 962fa15: **coded** (code plus message), **message only**, **unmapped** (nothing, or raw
@@ -211,6 +219,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `- file unavailable` | 1 | Information; nothing failed |
 | `... ... deleted. The other ... could not be confirmed as deleted` | 1 | Its code is added where it is shown |
 | `... ... not deleted.` | 1 | Its code is added where it is shown |
+| `... ... not fit "..."` | 1 | Its code is added where it is shown |
 | `... because the quote list could not be read. ...` | 1 | Its code is added where it is shown |
 | `... cannot sit beside the item table or totals. Move it below another block.` | 1 | A field to correct, marked where it is |
 | `... could not be confirmed as deleted. ... no longer in the list: ....` | 1 | Its code is added where it is shown |
@@ -218,6 +227,8 @@ state beside a message that has its code, or a text whose code is added where it
 | `... sits beside the block above it, so it cannot come first below the top section. Move it down.` | 1 | A field to correct, marked where it is |
 | `... this quote's pricing reference is no longer available. ... This clears the Quote Basis and Output, so analyse again after it.` | 1 | Its code is added where it is shown |
 | `... unavailable` | 1 | A title, step state or short label; the message beside it has the code |
+| `..., so its old price was not put back. Change the line with Re, exclude it, or confirm again and enter its price in Output.` | 1 | Its code is added where it is shown |
+| `..., so their old prices were not put back. Change the lines with Re, exclude them, or confirm again and enter their prices in Output.` | 1 | Its code is added where it is shown |
 | `<div class="basis-empty-state basis-empty-state-error"> <strong>AI analysis did not complete</strong> <p>...</p> </div>` | 2 | A title, step state or short label; the message beside it has the code |
 | `<p class="basis-chat-proposal-summary">This is no longer the same catalogue item, so its catalogue price will not be kept.</p>` | 1 | Information; nothing failed |
 | `A newer version of this pricing reference was saved after you opened it, and it could not be loaded. Your changes are still here. Press Save to try again.` | 1 | Its code is added where it is shown |

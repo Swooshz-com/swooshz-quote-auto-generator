@@ -2,6 +2,7 @@
 
 Text cells, rich text and drawings are read back from the written workbook. All data is made up."""
 import copy
+import itertools
 import tempfile
 import unittest
 import zipfile
@@ -92,6 +93,25 @@ class AddressLinesTest(unittest.TestCase):
         brief = self.brief(6)
         brief["rich_text"] = {"clientAddress": "".join(f"<div><b>{line}</b></div>" for line in address(6))}
         self.assertEqual(top_section(brief).rows_of(*address(6)), list(range(7, 13)))
+
+    def test_an_address_given_as_one_text_is_read_as_lines(self):
+        """The app sends a list; a brief written by hand may hold one text, which printed one letter on each row (#167)."""
+        for layout in (None, STANDARD_RAW):
+            for text, lines in (("1 Example Road\nUnit 2\r\nExample City", ["1 Example Road", "Unit 2", "Example City"]),
+                                ("1 Example Road", ["1 Example Road"]), ("", [""]), (None, [""])):
+                with self.subTest(layout="bundled" if layout is None else "Standard", text=text), tempfile.TemporaryDirectory() as folder:
+                    found = []
+                    for value in (text, lines):
+                        path = Path(folder) / "quotation.xlsx"
+                        brief = synthetic_brief()
+                        brief["client"]["address"] = value
+                        if layout is None:
+                            quote.write_quote_layout_xlsx(BUNDLED_LAYOUT, path, brief, synthetic_lines(2))
+                        else:
+                            quote.write_template_quote_xlsx(copy.deepcopy(layout), path, brief, synthetic_lines(2))
+                        found.append(workbook_summary(path)["cells"])
+                        found.append([row for row in quote.build_quote_rows(brief, synthetic_lines(2)) if any(row)])
+                    self.assertEqual(found[:2], found[2:])
 
     def test_blank_lines_typed_after_the_address_move_nothing_down(self):
         brief = self.brief(4)
@@ -252,6 +272,61 @@ class HiddenColumnTest(unittest.TestCase):
         hidden = top_section(synthetic_brief(), self.layout(1)).starts()
         self.assertEqual((usual["Synthetic Client"], usual["Sam Example"]), (1, 2))
         self.assertEqual((hidden["Synthetic Client"], hidden["Sam Example"]), (2, 2))
+
+    def text_block_layout(self, block, hidden):
+        """A layout whose `block` starts at column A across `len(hidden)` columns; the item table stands on columns of its own."""
+        layout = copy.deepcopy(STANDARD_RAW)
+        layout["grid"]["columns"] = [{"width": 14, "hidden": bool(number <= len(hidden) and hidden[number - 1])} for number in (1, 2, 3)]
+        layout["grid"]["columns"] += [{"width": width} for width in (10, 34, 12, 10)]
+        layout["page"].update(first_page_rows=36, page_rows=36)
+        layout["header"]["rows"] = 13
+        logo = next(block for block in layout["blocks"] if block["type"] == "logo")
+        logo.update(row=1, rows=2, col=5, span=1)
+        layout["blocks"] = [
+            logo,
+            {"type": "item_table", "area": "body", "col": 4, "span": 4, "currency_row": False, "columns": [
+                {"key": "description", "label": "Service", "col": 5, "span": 1, "align": "left"},
+                {"key": "amount", "label": "Estimate", "col": 6, "span": 1, "align": "right"},
+            ]},
+            {"type": "totals", "area": "body", "col": 4, "span": 4, "label_col": 5, "currency_col": 7},
+            {**block, "col": 1, "span": len(hidden)},
+        ]
+        return layout
+
+    def test_every_text_starts_in_a_column_that_prints_whichever_columns_are_hidden(self):
+        """With the columns of a block's text hidden, a quote with terms, notes or a free text could not be made at all, and the
+        terms' numbers were lost, while the template editor said "Ready to save" (#167)."""
+        free = {"type": "free_text", "heading": "Extras", "lines": ["Lights"]}
+        client = {"type": "client_details", "area": "header", "row": 1, "rows": 9, "address_rows": 4,
+                  "fields": ["client_name", "client_address", "attention", "client_title"]}
+        blocks = {
+            "free text at the top": ({**free, "area": "header", "row": 1, "rows": 2}, 1, ["Extras", "Lights"]),
+            "free text": ({**free, "area": "body"}, 2, ["Extras", "Lights"]),
+            "terms": ({"type": "terms", "area": "body"}, 2, ["Terms", "1.00", "Deposit", "2.00", "Balance"]),
+            "notes": ({"type": "notes", "area": "body"}, 2, ["Notes", "1.00", "Valid"]),
+            "signature": ({"type": "signature", "area": "body", "line_chars": 5}, 1, ["Maker", "Signer", "Boss"]),
+            "acceptance": ({"type": "acceptance", "area": "body", "line_chars": 5}, 1, ["Agreed", "Person", "Stamp"]),
+            "quote details": ({"type": "quote_details", "area": "header", "row": 1, "rows": 2,
+                               "fields": ["project_title", "project_number"]}, 1, ["Synthetic Booth", "SYN-001"]),
+            **{f"client details, indent {indent}": ({**client, "indent_cols": indent}, indent + 1,
+                                                    ["Synthetic Client", "Unit 2", "Attention:", "Sam Example", "Manager"])
+               for indent in range(3)},
+        }
+        brief = synthetic_brief(payment_terms=["Deposit", "Balance"], standard_notes=["Valid"])
+        brief["company"]["name"] = brief["acceptance"]["company_name"] = "Maker"
+        brief["signature"].update(company_signatory="Signer", company_title="Boss")
+        brief["acceptance"]["text"] = "Agreed"
+        for name, (block, fewest, texts) in blocks.items():
+            for span in range(fewest, 4):
+                for hidden in itertools.product((False, True), repeat=span):
+                    if all(hidden):
+                        continue  # refused: such a block would not print at all
+                    with self.subTest(block=name, hidden=hidden):
+                        section = top_section(brief, self.text_block_layout(block, hidden))
+                        self.assertEqual({text for (_, col), text in section.cells.items() if col in section.hidden}, set())
+                        printed = "\n".join(section.printed())
+                        for text in texts:
+                            self.assertIn(text, printed)
 
 
 if __name__ == "__main__":

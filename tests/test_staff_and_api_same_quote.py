@@ -36,6 +36,7 @@ LINES = {"panels": ("Workspace printed graphics", "workspace-row", 12.5, "sqm", 
          "platform": ("Synthetic raised platform", None, 36, "sqm", ("Synthetic raised platform", "36 sqm", LATER)),
          "sign": ("[ Hanging ring sign ] - fabric, two sided", None, 1, "lot", ("Hanging ring sign - fabric, two sided", "1 lot", LATER)),
          "stools": ("Bar stools, white seat", None, 4, "nos", ("Bar stools, white seat", "4 nos", LATER))}
+ROW_ITEMS = {}  # {line id: the item its row names}, where that is not the line's own
 
 
 def large_picture():
@@ -75,7 +76,7 @@ class StaffAndApiSameQuoteTest(unittest.TestCase):
         lines = [{"id": line_id, "tag": "Confirm", "text": words, "confidence_pct": 95, "quantity": quantity, "unit": unit,
                   "pricing_keyword": item} for line_id, (words, item, quantity, unit, _) in LINES.items()]
         rows = [{"source_basis_line_id": line["id"], "section": "Graphics", "description": line["text"], "quantity": line["quantity"],
-                 "unit": line["unit"], "pricing_keyword": line["pricing_keyword"] or "", "price_mode": "Priced", "display_price": None}
+                 "unit": line["unit"], "pricing_keyword": ROW_ITEMS.get(line["id"], line["pricing_keyword"]) or "", "price_mode": "Priced", "display_price": None}
                 for line in lines]
         reply = {"project": {"booth_width": 6, "booth_depth": 6}, "analysis_findings": [], "line_items": rows,
                  "quote_basis_sections": [{"id": "graphics", "title": "Graphics", "lines": lines}]}

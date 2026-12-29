@@ -93,8 +93,8 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
             walk = [["currency", "USD"], ["rate", "0.74"], ["tax", "8"], [step, None]]
             for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
                 with self.subTest(step, life=life):
-                    # 518.40 x 0.74 = 383.616.
-                    self.assertEqual({key: seen[-1][key] for key in ("currency", "rate", "tax", "total", "said")}, {"currency": "USD", "rate": 0.74, "tax": "8", "total": 383.62, "said": []})
+                    # 14.40 x 0.74 = 10.656, shown as 10.66; 36 x 10.66 = 383.76.
+                    self.assertEqual({key: seen[-1][key] for key in ("currency", "rate", "tax", "total", "said")}, {"currency": "USD", "rate": 0.74, "tax": "8", "total": 383.76, "said": []})
 
     def test_reset_draft_on_quote_company_takes_the_old_cheque_payee_with_it(self):
         """No box shows it: an early release saved it with the company's other texts."""
@@ -484,8 +484,8 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
             ("another currency", self.opened(currency="USD", rate=1.35), {"box": "1.35", "rate": 1.35, "total": 699.84, "excel": True, "said": []}),
             # 518.40 x 12000; a number field drops "12,000", so the rate was gone.
             ("a rate in thousands", self.opened(currency="IDR", rate=12000), {"box": "12000", "rate": 12000, "total": 6220800, "excel": True, "said": []}),
-            # 518.40 x 0.73915 = 383.17536; at the four decimals once shown, 0.7392, it was 383.20.
-            ("a rate with five decimals", self.opened(currency="USD", rate=0.73915), {"box": "0.73915", "rate": 0.73915, "total": 383.18, "excel": True, "said": []}),
+            # 14.40 x 0.73915 = 10.64376, shown as 10.64; 36 x 10.64 = 383.04.
+            ("a rate with five decimals", self.opened(currency="USD", rate=0.73915), {"box": "0.73915", "rate": 0.73915, "total": 383.04, "excel": True, "said": []}),
         ):
             for life, seen in self.walks(cases).items():
                 with self.subTest(name, life=life):

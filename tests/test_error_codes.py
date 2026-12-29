@@ -131,6 +131,8 @@ class NewFailureNeedsACodeTest(unittest.TestCase):
             "error": 'elements.x.textContent = "Error while copying the synthetic quote.";',
             "problem": 'elements.x.textContent = "There was a problem with the synthetic quote.";',
             "not found": 'elements.x.textContent = "The synthetic quote was not found.";',
+            "not fit": 'elements.x.textContent = `${words} ${one ? "does" : "do"} not fit "${name}"`;',
+            "not put back": 'elements.x.textContent = "The synthetic price was not put back.";',
             "beside a coded text": 'withErrorCode("A"); elements.x.textContent = "The synthetic copy could not be kept.";',
             "an error's own words": "elements.x.textContent = error.message;",
             "the server's own words": 'elements.x.textContent = data.errors.join(" ");',
@@ -381,11 +383,12 @@ console.log(JSON.stringify(input.map(([name, args]) => page[name](...args))));
   const out = [];
   const run = async (files, images = []) => {
     const shown = [];
-    const stubs = { state: { images }, setImageUploadStatus: (text) => text && shown.push(["step", text]),
+    const stubs = { state: { images }, sayUploadResult: (text) => text && shown.push(["step", text]),
       renderMessages: (messages, tone) => messages.length && shown.push([tone, ...messages]) };
     await load(["ERROR_CODES", "MAX_REFERENCE_IMAGES", "MAX_REFERENCE_IMAGE_MIB", "MAX_REFERENCE_PDF_MIB", "ACCEPTED_REFERENCE_FILE_TYPES",
       "ACCEPTED_REFERENCE_FILES_MESSAGE"], ["withErrorCode", "showFileRefusal", "refuseReferenceFiles", "isAcceptedReferenceFile",
-      "referenceFileType", "imageCapacity", "readImagesFromFiles"], stubs, "readImagesFromFiles")(files);
+      "referenceFileType", "isPdfReference", "imageDuplicateKey", "uniqueImageEntries", "imageCapacity", "referenceFileIsTooLarge", "addReferenceFiles", "readImagesFromFiles"],
+      stubs, "readImagesFromFiles")(files);
     out.push(shown);
   };
   await run([{ name: "notes.txt", type: "text/plain", size: 10 }]);
@@ -452,8 +455,8 @@ class CutReplyTest(unittest.TestCase):
         for match in re.finditer(r"\.(json|text)\(\)", source):
             name = re.findall(r"\n\s*(?:async )?(?:function )?([A-Za-z_]\w*)\([^)\n]*\) \{\n", source[:match.start()])[-1]
             readers.setdefault(name, []).append(match.group(1))
-        self.assertEqual(sorted(readers), ["checkHealth", "fetchEntries", "jsonFromResponse"], readers)
-        self.assertIn("replyWasCut(error)", source[source.index("  async fetchEntries() {"):][:1200])
+        self.assertEqual(sorted(readers), ["checkHealth", "fetchNotes", "jsonFromResponse"], readers)
+        self.assertIn("replyWasCut(error)", source[source.index("  async fetchNotes(url, valid) {"):][:1200])
 
 
 class SavedFileRefusalTest(unittest.TestCase):

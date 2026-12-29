@@ -1075,6 +1075,45 @@ class QuantityColumnTest(unittest.TestCase):
         self.assertEqual((accepted, refused), (34, 20))
 
 
+class NumberRoomTest(unittest.TestCase):
+    """A number that its column has no room for is set to shrink to fit; every other cell keeps its own style (#167)."""
+
+    def shrunk(self, narrow=None, **brief):
+        """What the cells set to shrink hold in a Standard quote whose column `narrow` is 4 wide."""
+        definition = copy.deepcopy(STANDARD_RAW)
+        columns = definition["grid"]["columns"]
+        if narrow:
+            columns[3]["width"] += columns[narrow - 1]["width"] - 4  # an empty column, so the page keeps its size
+            columns[narrow - 1]["width"] = 4
+        tmp, path = render(definition, synthetic_brief(**brief), synthetic_lines(3))
+        with tmp, zipfile.ZipFile(path) as archive:
+            styles = ET.fromstring(archive.read("xl/styles.xml"))
+            sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        shrinks = {
+            str(index) for index, xf in enumerate(styles.find(f"{M}cellXfs"))
+            if xf.find(f"{M}alignment").get("shrinkToFit") == "1"
+        }
+        return {
+            "".join(node.text or "" for node in cell.iter() if node.tag in {f"{M}v", f"{M}t"})
+            for cell in sheet.iter(f"{M}c") if cell.get("s") in shrinks and len(cell)
+        }
+
+    def test_only_the_numbers_without_room_shrink(self):
+        terms = [f"Term {number}" for number in range(1, 11)]
+        self.assertEqual(self.shrunk(payment_terms=terms), set(), "Standard has room for all of them")
+        self.assertEqual(self.shrunk(1, payment_terms=terms), {"10.00"}, "the tenth is the first term's number too wide")
+        amount = next(
+            column["col"] for block in STANDARD_RAW["blocks"] if block["type"] == "item_table"
+            for column in block["columns"] if column["key"] == "amount"
+        )
+        amounts = {float(text) for text in self.shrunk(amount)}
+        self.assertEqual(amounts, {300.0, 420.0, 480.0, 1200.0, 108.0, 1308.0}, "the lines, their total, the tax and the total with it")
+
+    def test_a_long_terms_heading_keeps_its_line_breaks(self):
+        terms = [f"Term {number}" for number in range(1, 11)]
+        self.assertEqual(self.shrunk(1, payment_terms=terms, terms_heading="Terms of payment " * 20), {"10.00"})
+
+
 def compact_template(font, size):
     """The custom layout with a 74-unit grid, which prints at 100 % for every allowed font up to 13 pt."""
     definition = custom_template()

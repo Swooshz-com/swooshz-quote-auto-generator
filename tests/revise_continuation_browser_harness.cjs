@@ -81,6 +81,7 @@ function startElapsedTimer() {}
 function stopElapsedTimer() {}
 function removeBasisChatTyping() {}
 function resetBasisChatProposal() { state.basisChat.proposal = null; }
+const basisAnswerJump = { go() {} };
 function canStartAnalysis() { return true; }
 function buildPayload() { return { quote_session: { session_id: state.quoteSessionId } }; }
 async function delay() {}

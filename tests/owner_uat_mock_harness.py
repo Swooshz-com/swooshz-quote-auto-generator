@@ -139,13 +139,24 @@ def serve(storage: str) -> int:
 
     # While this file is beside the scenario, quotes are saved as before the PDF page limit: for quotes that hold more.
     page_limit, before_page_limit = webapp.MAX_DRAFT_PDF_PAGES, scenario_path.parent / 'before-pdf-page-limit'
-    # And while this one is, amounts are multiplied as binary numbers, as in quotes saved before scripts/commercial_amounts.py.
-    exact_cents, before_exact_cents = {name: getattr(webapp, name) for name in ('row_basis_amount', 'row_quote_amount', 'tax_cents')}, scenario_path.parent / 'before-exact-cents'
-    binary_cents = {name: lambda value, multiplier, _saved=None: webapp.round_commercial_cents(value * multiplier) for name in exact_cents}
+    # And while one of these is, amounts are worked out as in quotes saved before a rule of scripts/commercial_amounts.py: as
+    # binary numbers, or a line at an exchange rate converted whole.
+    def binary(value, multiplier, _saved=None):
+        return webapp.round_commercial_cents(value * multiplier)
+    amounts = {name: getattr(webapp, name) for name in ('row_basis_amount', 'converted_line_amount', 'tax_cents')}
+    earlier_amounts = {
+        'before-exact-cents': {'row_basis_amount': binary, 'tax_cents': binary,
+                               'converted_line_amount': lambda *, rate, basis_amount, **_numbers: binary(basis_amount, rate)},
+        'before-converted-lines': {'converted_line_amount': lambda *, rate, basis_amount, saved=None, **_numbers:
+                                   webapp.round_commercial_cents(basis_amount, rate, saved)},
+    }
     class OwnerUatHandler(HarnessHandler):
         def do_POST(self):
             webapp.MAX_DRAFT_PDF_PAGES = sys.maxsize if before_page_limit.exists() else page_limit
-            vars(webapp).update(binary_cents if before_exact_cents.exists() else exact_cents)
+            vars(webapp).update(amounts)
+            for flag, earlier in earlier_amounts.items():
+                if (scenario_path.parent / flag).exists():
+                    vars(webapp).update(earlier)
             super().do_POST()
 
     clock = HarnessClock()

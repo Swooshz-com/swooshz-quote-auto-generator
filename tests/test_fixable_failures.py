@@ -351,7 +351,7 @@ console.log(JSON.stringify(input.map((code) => page.genericFailureMessage({ erro
   const shown = [];
   const state = { images: [], pricingReferences: references(2), quoteCommercialReview: null };
   const stubs = { state, isPlainObject: (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value),
-    quoteSaveConflict: {}, requireQuoteDraftReopen() {}, setImageUploadStatus() {}, clearPendingProfilePack() {}, updatePresetButtons() {}, syncControlStates() {},
+    quoteSaveConflict: {}, requireQuoteDraftReopen() {}, sayUploadResult() {}, clearPendingProfilePack() {}, updatePresetButtons() {}, syncControlStates() {},
     elements: { importPresetFile: { files: [{ name: "profile.json" }], value: "x" } }, fileToText: async () => "{ broken", renderPresetStatus() {},
     normalizeImportedCompanyProfile: (data) => data, renderMessages: (messages) => shown.push(...messages) };
   const page = load([...REVIEW_CONSTANTS, "NO_QUOTE_BASIS_MESSAGE", "MAX_REFERENCE_IMAGES", "MAX_REFERENCE_IMAGE_MIB", "MAX_REFERENCE_PDF_MIB",

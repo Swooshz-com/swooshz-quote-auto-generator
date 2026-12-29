@@ -172,8 +172,11 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      from 80% of the plan's 500 GB, warn the owner before going on.
    - Each release adds a plain-words entry to `webapp/whats_new.json` before
      it deploys: at the top, merged before the image is built, dated the day
-     of the release, saying what changed for staff, with no run ids,
-     infrastructure, security details or private data. The date may be written
+     of the release, naming every change staff can notice: each a short row
+     (80 characters) under its place in the app, with its full note and what it
+     was before where they help (240 each); what staff must check or do goes
+     under "Check these first". No run ids, infrastructure, security details or
+     private data. The date may be written
      up to 31 days ahead, so the version tested is the one that goes live;
      staff see the entry, with its date, as soon as that version runs. Staff
      read it from the bell in the top bar (What's new). The agent drafts it;
@@ -190,7 +193,10 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
      The last one refuses a candidate whose newest entry is not dated after
      the release live runs (the commit its pin names, by Singapore date), or
-     is not newer than the newest entry live already has, and says which. It
+     is not newer than the newest entry live already has, and says which. Of
+     live's notes it reads only the dates, whatever format that release has. When
+     the commit live runs lost its notes file, it refuses too and says what to
+     compare by hand. It
      fetches the pin itself and names the fetch to run for a commit this
      computer does not have. The file holds one entry per date, so a second
      release on the day of live's commit, or on or before the date of live's
@@ -536,15 +542,20 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      prints.
    - On the branch, read the one `workspace_id` in
      `public.sqag_quote_sessions` (an opaque id; read nothing else).
-   - Generate this run's copy password straight into the laptop credential
-     store as `SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD` with `toolkit env`.
-     It is the copy's sign-in for the checks and for the UAT in 8.2, never
-     the owner's live password, and never pasted into the chat.
+   - This run's copy password is made on the copy app and stays there. When
+     the agent sets the copy service's values below, its script makes the
+     password (the map's generated rule) and writes it straight to
+     `SQAG_INTERNAL_ADMIN_LOGIN_PASSWORD` of `quote-rehearsal-copy` in Coolify,
+     without printing it. It is the copy's sign-in for the checks and for the
+     UAT in 8.2, never the owner's live password. No agent sees it, and it is
+     never written in a chat or a file: a check's script reads it from Coolify
+     into the one command that needs it, and the owner reads it in Coolify
+     (8.2). Not `toolkit env`: that takes a value from the owner only.
    - In Coolify, create the service `quote-rehearsal-copy` from
      `deploy/rehearsal/compose-live-copy.yaml` with the host
      `quote-rehearsal-copy.<server-ip>.sslip.io`. Set its values as for
      `quote-rehearsal` in step 3, with `REHEARSAL_IMAGE_ID` the candidate,
-     `SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD` as the admin password and the
+     this run's copy password as the admin password and the
      map's `live_copy` run values: the workspace id, the owner's own sign-in
      email (twice) and `[]` for the identity bindings, or the one row the
      owner supplies. Give it the test staff sign-in now, before the first
@@ -568,7 +579,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      $copy = "https://quote-rehearsal-copy.<server-ip>.sslip.io"
      $copyGuard = "$out\db-url-set-copy.json"
      $env:SQAG_REHEARSAL_LOGIN_EMAIL = "<the owner's own sign-in email>"
-     $env:SQAG_REHEARSAL_LOGIN_PASSWORD = <SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD from the credential store>
+     $env:SQAG_REHEARSAL_LOGIN_PASSWORD = <SQAG_INTERNAL_ADMIN_LOGIN_PASSWORD of quote-rehearsal-copy, read from Coolify by the script that starts this command, never shown>
      node scripts\rehearsal-check.mjs --profile live-readonly --base-url $copy --manifest deploy\rehearsal\live-cases.json --targets-out "$out\walk-targets.json" --targets-only --result "$out\copy-ids.json" --db-guard $copyGuard
      ```
 
@@ -693,7 +704,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    extends it. AI calls made during UAT use live's key and cost the same as
    on live. Changes made during UAT stay on the copy and are deleted with it.
    - **Agent UAT.** The agent signs in to the copy in a browser as the owner
-     would (the owner's email and `SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD`)
+     would (the owner's email and the copy's password, which the script that
+     signs the browser in reads from Coolify and never shows)
      and goes through every line of the [release UAT checklist](internal-uat.md)
      on the copy, plus this release's own UAT steps. A line that needs nothing of
      live's data counts here too when it was recorded on the first test app (step
@@ -732,16 +744,19 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - **Hand-off message**, from the acting thread to the owner:
 
      > The test app is ready for your UAT: https://quote-rehearsal-copy.<server-ip>.sslip.io.
-     > Sign in with your own email and the password in the credential store
-     > under SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD (not your live
-     > password). It runs candidate <short> on a copy of live data taken at
+     > Sign in with your own email and this copy's own password (not your live
+     > password). To see it, open Coolify, then the project and environment live
+     > is in, then the service quote-rehearsal-copy, then Environment Variables,
+     > and press the eye beside SQAG_INTERNAL_ADMIN_LOGIN_PASSWORD. Only look,
+     > change nothing there, and check the service's name first: live and the
+     > first test app are on the same page. It runs candidate <short> on a copy of live data taken at
      > <recorded time>; what you change there stays on the copy. On this copy
      > only, a quote of yours that you reopen keeps Quote Basis locked until
      > you press Next in Customer; live does not do this. A quote another
      > staff member made opens view only, on the copy and on live. The agent's
      > UAT passed: <evidence link>. Please check only these: <the gaps list>.
      > Please approve the wording of this release's What's New note, or say
-     > what to change: <the entry's title and points>.
+     > what to change: <the entry's rows and notes, by place>.
      > Please decide fix before live or later for each of these failures:
      > <each non-blocking failure, with its task and slice where planned>. It
      > stays up until <hand-off time + 24 hours> unless you extend it.
@@ -754,7 +769,10 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      > 4. That run spends at most US$<cap> on AI, any repeat of it included.
      > 5. It puts live back to the version before if the live check, that run
      >    or your own test on live fails. These known failures do not count:
-     >    <each, with its task>.
+     >    <each, with its task>. One exception: if the live check fails only
+     >    because a picked quote is gone from live, or because it had nothing to
+     >    compare, live stays when staff say they deleted that quote, or when
+     >    the agent finds the quotes in order by hand. If not, it goes back.
      > 6. The live run signs in as two people: your saved admin sign-in and the
      >    test staff sign-in.
      >
@@ -779,7 +797,10 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      run does not start unless both say the same. For a test app the comment
      says the word `server-ip` where its host has the server's address
      (`quote-rehearsal-copy.server-ip.sslip.io`); only the file, which stays on
-     this computer, has the real host. Any address in the file would fit that word,
+     this computer, has the real host. The rule is the same for every host: a
+     part with a digit in it is written `server-ip`, and so are eight hex letters,
+     whole or in pairs, and a line that shows one is refused, however the address is written. Any
+     address in the file would fit that word,
      so compare the file's host with the app's address in Coolify before the run.
      The comment holds the line
      once, and it ends within 24 hours of that comment. No script writes either
@@ -850,10 +871,22 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    quote's recorded XLSX and PDF hashes and sizes on live with what Pass A
    downloaded and checked on the copy, unless the quote was saved again after
    the copy was taken. It does not start when a picked quote is missing from
-   Pass A's result. Its last line and its `not_compared` name each picked quote
-   it could not compare, normally one staff saved since: before live is kept,
-   compare that quote's recorded hashes with the ones of the first Pass A by
-   hand, or look at what changed. Every channel it opens is read-only: the browser and
+   Pass A's result. Its last line says how many picked quotes it compared
+   (`compared`). `compared_by_record` names those of them whose files the copy
+   or live does not offer, because their company profile or pricing reference
+   was saved again: the hash and size in the app's record are the same on both
+   sides. That proves the record, not each stored file. `not_compared` names
+   each other quote with the reason:
+   - `changed since`: staff saved it after the copy was taken.
+   - `no file on either side`: no file of it is recorded on the copy or on live.
+   - `no longer on live`: the app answers that it has no such quote. It says the
+     same for a quote staff deleted and for a stored one it cannot read.
+   - `check not finished`: the walk stopped first.
+
+   A file or a record that differs, or that is gone for another reason, stops the
+   check. A run that misses a picked quote, or that compared none, goes on to its
+   end and then fails on its last step, `files compared with Pass A`: see
+   8.5. Every channel it opens is read-only: the browser and
    its own API requests send only reads and the sign-in form, refuse
    anything else before it is sent, and list both in the result. It never
    runs the click probe: a click on live would save. Then run
@@ -886,7 +919,19 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    deploying it: run Pass B again on the previous image and record the
    release as failed. Exit 2 refused before any effect and exit 1 failed
    part way: live may still run the candidate, so pin the previous image by
-   hand and deploy at once. A failed identity check also means pinning the
+   hand and deploy at once. When `files compared with Pass A` is the only step
+   of Pass B that failed, a person decides before the rollback is run:
+   - `no longer on live`: ask staff who deleted the quote. Somebody did: in
+     order. Nobody did, or you cannot find out: the release lost it.
+   - Nothing compared: look at each quote in `not_compared`. `changed since` is
+     in order when staff say they saved it after the copy was taken; the
+     recorded hashes and sizes are in both results, in the `files` of its
+     `reopens read-only` step. `no file on either side` is in order when it is a
+     draft: Pass A has `generated` false.
+
+   All in order: record who said what and what was compared, and keep the
+   candidate without the rollback command, which rolls back every failed result.
+   Anything else: run it. A failed identity check also means pinning the
    previous image and deploying again.
    - **What staff see after a rollback** (seen on 25 Dec 2026 on the version
      before): a quote analysed on the newer version and not yet confirmed opens,
@@ -1007,9 +1052,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      Coolify and the `rehearsal-<short>` and `rehearsal-copy-<short>` Neon
      branches. The bucket itself stays. Never delete anything whose name does
      not say rehearsal.
-   - Drop the run's generated secrets and remove
-     `SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD` from the credential store
-     with `toolkit env`.
+   - Drop the run's generated secrets. The copy's password went with the
+     `quote-rehearsal-copy` service.
    - Store the build record, the preflight outputs, the guard results, every
      check result, the copy reports, the UAT results and AI ledgers of the copy
      and of live, and any rollback record in the evidence store, then remove

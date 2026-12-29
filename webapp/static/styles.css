@@ -291,9 +291,10 @@ button {
   background: transparent;
 }
 
+/* Where the title row is short of room its box is narrower than 40 px: the logo gets smaller with it, never cut. */
 .brand-mark img {
   display: block;
-  width: 40px;
+  width: 100%;
   height: 40px;
   object-fit: contain;
 }
@@ -452,27 +453,36 @@ button {
 }
 
 .topbar-action.whats-new-icon-only:focus-visible,
-.whats-new-row:focus-visible,
-.whats-new-full-link:focus-visible,
-.whats-new-close:focus-visible {
+.whats-new-close:focus-visible,
+.whats-new-view:focus-visible {
   outline: 2px solid var(--green);
   outline-offset: 2px;
 }
 
-/* The panel: anchored under the bell on desktop. */
+/* These fill the scrolling body from side to side, which would cut a ring drawn outside them. */
+.whats-new-place-button:focus-visible,
+.whats-new-change-row:focus-visible,
+.whats-new-update:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: -2px;
+}
+
+/* The panel: anchored under the bell on desktop. Its body is the only part that scrolls. */
 .whats-new-panel {
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
   z-index: 60;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  width: 400px;
-  max-height: min(560px, calc(100dvh - var(--topbar-height) - 24px));
+  display: flex;
+  flex-direction: column;
+  width: 420px;
+  max-height: min(700px, calc(100dvh - var(--topbar-height) - 24px));
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--paper);
   box-shadow: var(--shadow-lg);
+  font-size: 14px;
+  line-height: 1.45;
   text-align: left;
 }
 
@@ -480,7 +490,7 @@ button {
   display: none;
 }
 
-/* Where the top bar wraps (881 to 1260 px) the bell can sit far enough left that a 400 px panel under it would run
+/* Where the top bar wraps (881 to 1260 px) the bell can sit far enough left that a 420 px panel under it would run
    off the screen, and the bar is taller than one row. There the panel hangs from the top bar itself: under its
    bottom edge, lined up with its 29 px right padding, and no taller than the screen left below it (100% is the top
    bar's own height here). */
@@ -491,41 +501,42 @@ button {
 
   .whats-new-panel {
     right: 29px;
-    max-height: min(560px, calc(100dvh - 100% - 24px));
+    max-height: min(700px, calc(100dvh - 100% - 24px));
   }
+}
+
+.whats-new-panel svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .whats-new-header {
   display: flex;
+  flex: none;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 16px 12px;
+  padding: 16px;
   border-bottom: 1px solid var(--line-subtle);
-}
-
-.whats-new-eyebrow {
-  display: block;
-  margin-bottom: 4px;
-  color: var(--green-dark);
-  font-size: 12px;
-  font-weight: 850;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
 }
 
 .whats-new-header h3 {
   margin: 0;
   color: var(--ink);
   font-size: 18px;
-  font-weight: 700;
+  font-weight: 750;
+  line-height: 1.3;
 }
 
 .whats-new-header p {
-  margin: 4px 0 0;
+  margin: 2px 0 0;
   color: var(--muted);
-  font-size: 14px;
-  line-height: 1.45;
 }
 
 .whats-new-close {
@@ -534,49 +545,174 @@ button {
   place-items: center;
   width: 34px;
   height: 34px;
+  padding: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  background: rgba(246, 248, 251, 0.72);
+  background: #f6f8fb;
   color: var(--muted);
-  font-size: 18px;
-  font-weight: 900;
-  cursor: pointer;
+}
+
+.whats-new-notice {
+  flex: none;
+  padding: 12px 16px;
+}
+
+.whats-new-notice:empty {
+  display: none;
 }
 
 .whats-new-body {
-  display: grid;
-  align-content: start;
-  gap: 8px;
-  padding: 12px 16px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
 }
 
-.whats-new-entry {
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--paper);
+/* One place in the app: a fold with its icon, name and number of changes. "Check these first" stands out in amber. */
+.whats-new-place {
+  border-bottom: 1px solid var(--line-subtle);
 }
 
-.whats-new-entry.is-new {
-  border-color: #97d4cb;
-  background: linear-gradient(180deg, #f0faf8, #ffffff);
+.whats-new-place-heading {
+  margin: 0;
+  font: inherit;
 }
 
-.whats-new-entry-meta {
+.whats-new-place-button {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 4px;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 0 16px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  text-align: left;
+}
+
+.whats-new-place-name {
+  flex: 1;
+}
+
+.whats-new-panel .whats-new-place-icon {
+  width: 20px;
+  height: 20px;
+  color: var(--green);
+}
+
+.whats-new-place[data-whats-new-place="start"] .whats-new-place-icon {
+  color: var(--amber);
+}
+
+.whats-new-place-count {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.whats-new-panel .whats-new-chevron {
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+  transition: transform var(--duration-base) var(--ease-out);
+}
+
+[aria-expanded="true"] > .whats-new-chevron {
+  transform: rotate(180deg);
+}
+
+.whats-new-place-changes {
+  padding: 0 16px 8px 48px;
+}
+
+.whats-new-changes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* One change: a short row that opens to its full note, or plain text where there is no more to say. */
+.whats-new-change + .whats-new-change {
+  border-top: 1px solid var(--line-subtle);
+}
+
+.whats-new-change-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 11px 4px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  text-align: left;
+}
+
+.whats-new-change-row > span {
+  flex: 1;
+  text-wrap: pretty;
+}
+
+.whats-new-change-row > .whats-new-chevron {
+  margin-top: 2px;
+}
+
+.whats-new-change-row[aria-expanded="true"] {
+  font-weight: 650;
+}
+
+.whats-new-note {
+  padding: 0 26px 13px 4px;
+  color: var(--ink-secondary);
+  line-height: 1.5;
+}
+
+.whats-new-note p {
+  margin: 0;
+}
+
+.whats-new-note p + p {
+  margin-top: 6px;
+}
+
+.whats-new-note .whats-new-before {
+  color: var(--muted);
+}
+
+.whats-new-before b {
+  font-weight: 650;
+}
+
+/* Older updates: one line for each. */
+.whats-new-update {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--line-subtle);
+  background: none;
+  color: var(--ink);
+  text-align: left;
+}
+
+.whats-new-update time {
+  flex: 1;
+  font-weight: 650;
+}
+
+.whats-new-update small {
   color: var(--muted);
   font-size: 13px;
 }
 
 .whats-new-badge {
-  display: inline-flex;
-  align-items: center;
-  min-height: 22px;
-  padding: 0 8px;
+  padding: 2px 8px;
   border-radius: var(--radius-pill);
   background: var(--green-soft);
   color: var(--green-dark);
@@ -584,56 +720,8 @@ button {
   font-weight: 800;
 }
 
-.whats-new-entry h4 {
-  margin: 0;
-  color: var(--ink);
-  font-size: 15px;
-  font-weight: 800;
-}
-
-.whats-new-entry ul {
-  margin: 8px 0 0;
-  padding-left: 18px;
-  color: var(--ink-secondary);
-  font-size: 14px;
-  line-height: 1.45;
-}
-
-.whats-new-entry li + li {
-  margin-top: 4px;
-}
-
-.whats-new-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  min-height: 44px;
-  padding: 8px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--paper);
-  color: var(--ink);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 700;
-  text-align: left;
-  cursor: pointer;
-}
-
-.whats-new-row:hover {
-  background: #f4f8fc;
-}
-
-.whats-new-row span:last-child {
-  flex: none;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 400;
-}
-
 .whats-new-footer {
+  flex: none;
   padding: 12px 16px;
   border-top: 1px solid var(--line-subtle);
 }
@@ -642,21 +730,25 @@ button {
   display: none;
 }
 
-.whats-new-full-link {
+.whats-new-view {
   display: flex;
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 12px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
   background: var(--paper);
   color: var(--green-dark);
-  font: inherit;
-  font-size: 14px;
   font-weight: 750;
-  cursor: pointer;
+}
+
+.whats-new-place-button:hover,
+button.whats-new-change-row:hover,
+.whats-new-update:hover,
+.whats-new-view:hover {
+  background: #f4f8fc;
 }
 
 /* "No updates yet", "Updates could not be loaded" (owner, 13 Dec) and "Loading updates" (16 Dec) share this look. */
@@ -5833,6 +5925,12 @@ select:focus {
   white-space: nowrap;
 }
 
+/* "7 (unit needed)" is wider than the column: it takes a second line instead of running over the confidence mark. */
+.basis-line-meta .basis-quantity-text.is-unit-needed,
+.basis-chat-selected-line .basis-chat-selected-quantity.is-unit-needed {
+  white-space: normal;
+}
+
 .basis-confidence-pill {
   border: 1px solid #d5e3f5;
   background: #f1f6ff;
@@ -6546,7 +6644,8 @@ td input {
   height: min(760px, calc(100vh - 112px));
   max-height: calc(100vh - 112px);
   margin: 0;
-  overflow: hidden;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
   border: 1px solid rgba(210, 220, 232, 0.92);
   border-radius: var(--radius-lg);
   background: rgba(255, 255, 255, 0.96);
@@ -8337,6 +8436,7 @@ body.privacy-page {
 
 .pricing-reference-row-remove {
   min-height: 30px;
+  white-space: nowrap;
   padding: 0 9px;
   border-color: #fecaca;
   background: #fff7f7;
@@ -9220,7 +9320,7 @@ body.privacy-page {
     inset: 0;
     z-index: 59;
     display: block;
-    background: rgba(15, 26, 42, 0.28);
+    background: rgba(15, 26, 42, 0.38);
   }
 
   .topbar-controls {
@@ -9245,21 +9345,20 @@ body.privacy-page {
 
   .whats-new-panel {
     position: fixed;
-    top: 12px;
-    right: 10px;
-    left: 10px;
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
     width: auto;
-    max-height: calc(100dvh - 24px);
+    height: 88dvh;
+    max-height: none;
+    border-width: 1px 0 0;
+    border-radius: 20px 20px 0 0;
   }
 
   .whats-new-close {
     width: 44px;
     height: 44px;
-  }
-
-  .whats-new-row,
-  .whats-new-full-link {
-    min-height: 44px;
   }
 }
 
@@ -9750,7 +9849,7 @@ body.privacy-page {
 .qt-editor-top h4 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qt-name-field { flex: 0 1 300px; }
 .qt-editor-main { display: grid; grid-template-columns: minmax(0, 1fr) 296px; align-items: start; gap: 16px; }
-.qt-canvas { display: grid; gap: 12px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--line-subtle); }
+.qt-canvas { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--line-subtle); }
 .qt-canvas-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .qt-canvas-hint { color: var(--ink-secondary); font-size: 13px; font-weight: 600; line-height: 1.45; }
 .qt-hint-narrow { display: none; }
@@ -9921,6 +10020,10 @@ button.qt-problem:hover { text-decoration: underline; }
   .qt-zoom button { min-width: 44px; min-height: 44px; }
   .qt-ruler { height: calc(44px / var(--qt-z)); }
   .qt-stepper { grid-template-columns: 44px minmax(0, 1fr) 44px; height: 44px; }
+  /* Beside each other only where the number, the colour code or the choice still has room between its buttons. */
+  .qt-pair { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .qt-tcol-bottom { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .qt-tcol-bottom > :last-child { grid-column: 1 / -1; }
   .qt-color { grid-template-columns: 44px minmax(0, 1fr); }
   .qt-scope input.qt-swatch { width: 44px; height: 44px; }
   .qt-chip { min-height: 44px; }
@@ -9940,4 +10043,65 @@ button.qt-problem:hover { text-decoration: underline; }
 }
 @media (prefers-reduced-motion: reduce) {
   .pricing-reference-settings-panel, .qt-row { transition: none; }
+}
+
+/* ============================================================
+   PHONES (640 px and below): what was cut off or out of sight
+   ============================================================ */
+@media (max-width: 640px) {
+  /* All five steps stand in the bar, so nothing has to be swiped into view. */
+  .command-rail {
+    justify-content: space-between;
+    gap: 4px;
+  }
+
+  .rail-button {
+    padding-inline: 4px;
+  }
+
+  /* Output's rows stand in two frames instead of four: a price being typed, an amount and a long word fit on one line. */
+  #outputSidePanel {
+    padding: 0;
+    border: 0;
+  }
+
+  .output-table-wrap {
+    margin-inline: 0;
+    border-width: 0;
+  }
+
+  /* Output's end: Back in a row of its own, both files side by side below it, so that every word can be read. */
+  .workspace-pane-footer.is-output-step #sideBackButton {
+    grid-column: 1 / -1;
+  }
+
+  .workspace-pane-footer.is-output-step .workspace-download-button {
+    grid-column: span 2;
+    padding-inline: 8px;
+  }
+
+  /* The Dashboard's Selected session is as high as its figures; it lies in the page, which scrolls. */
+  .dashboard-content-grid:has(#dashboardSelectedSessionPanel:not([hidden])) .dashboard-selected-card:not(:has(.dashboard-selected-items)) {
+    max-height: none;
+  }
+
+  /* While a message lies over the page (BlockedStepMessage.uncover): room to bring the last box to the top, under its label. */
+  .workspace-pane-scroll.has-message-room {
+    padding-bottom: 144px;
+  }
+
+  .workspace-pane-scroll.has-message-room :is(input, select, .rich-text-editor, .header-logo-preview) {
+    scroll-margin-top: 44px;
+  }
+
+  /* B, I and U stand below a one-line box, as they do for Quote date, not over the words being typed. */
+  .rich-text-field:has(.rich-text-editor.is-single-line) .rich-text-toolbar {
+    top: calc(100% + 6px);
+    right: 0;
+    bottom: auto;
+  }
+
+  .rich-text-field:has(.rich-text-editor.is-single-line):focus-within .rich-text-editor {
+    padding-right: 12px;
+  }
 }

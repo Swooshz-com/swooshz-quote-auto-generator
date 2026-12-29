@@ -159,6 +159,8 @@ class QuoteTemplatePermissionsTest(unittest.TestCase):
             # (refusal, method, route, body, status, reason, message)
             ("at the limit", "POST", base, {"definition": definition("One too many")}, 409, "template_limit_reached",
              "This workspace already has 2 quote templates, the most it can keep. Delete one before adding another."),
+            ("a name another template has", "POST", f"{base}/{saved['id']}", {"definition": definition("FIRST"), "save_number": 1},
+             409, "template_name_taken", "Another template already has this name."),
             ("old save number", "POST", f"{base}/{saved['id']}", {"definition": definition("Stale"), "save_number": 7},
              409, "template_save_conflict", "This template changed since it was opened. Reload it before trying again."),
             ("old save number on delete", "DELETE", f"{base}/{saved['id']}?save_number=7", None,

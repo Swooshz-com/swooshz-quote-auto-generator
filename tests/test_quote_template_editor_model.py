@@ -205,6 +205,29 @@ class QuoteTemplateEditorModelTest(unittest.TestCase):
         self.assertEqual([p["text"] for p in hidden_result["problems"]],
                          ["The unit column heading has a hidden character. Retype it."])
 
+    def test_a_new_page_column_says_when_the_contact_lines_could_not_keep_their_place(self):
+        """The indent goes to 3 columns. A page column put inside one of 3 moved the contact's name and title one column to
+        the left, and nothing said so."""
+        add_quantity = [["removeTableColumn", TABLE, "quantity"],
+                        ["setTableColumnCol", TABLE, {"type": "item_table", "column": "description"}, 2], ["addTableColumn", TABLE]]
+
+        def added(indent, fields=None):
+            """Adds a page column B with the contact's lines `indent` columns in; what the editor says and where they start."""
+            definition = json.loads(json.dumps(self.standard))
+            client = next(block for block in definition["blocks"] if block["type"] == "client_details")
+            client.update({"span": 4, "indent_cols": indent, **({"fields": fields} if fields else {})})
+            result = self.run_scenarios([{"name": "one", "ops": add_quantity}], definition)["one"]
+            self.assertEqual((result["problems"], len(result["definition"]["grid"]["columns"])), ([], 10))
+            client = next(block for block in result["definition"]["blocks"] if block["type"] == "client_details")
+            return result["returned"][-1], client["col"] + client["indent_cols"]
+
+        moved = ("The attention name and title in Client details now start in column D, one column further left. "
+                 "They can be set in by at most 3 columns.")
+        self.assertEqual(added(3), (moved, 4))
+        self.assertEqual(added(3, ["client_name", "client_address"]), ("", 4))  # nothing stands there
+        # Room for one more: the lines stay on their own page column, now one further along.
+        self.assertEqual([added(indent) for indent in (0, 1, 2)], [("", 1), ("", 3), ("", 4)])
+
     def test_required_columns_cannot_be_removed(self):
         results = self.run_scenarios([
             {"name": "description", "ops": [["removeTableColumn", TABLE, "description"]]},

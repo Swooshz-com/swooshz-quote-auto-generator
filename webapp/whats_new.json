@@ -1,24 +1,327 @@
 {
-  "schema": "sqag-whats-new/v1",
+  "schema": "sqag-whats-new/v2",
   "entries": [
     {
       "date": "2026-12-30",
-      "title": "Exchange rate fix, safer saving and better copies",
-      "points": [
-        "Customer: a quote in its pricing reference's own currency now always has an exchange rate of 1. If one was saved with another rate, a message says so when you open it: check the prices in any Excel or PDF you already sent.",
-        "Booth size update: Apply now names the lines it resized and the ones to check, under Analysis Findings. In any quote where you already pressed Apply, check each sqm line: a wall may be charged at the new floor size.",
-        "Duplicate Quote: with the pricing reference unchanged, a copy of a finished quote opens at Output with the same rows and prices. It still has the old client and quote date: change them on Customer before you make its Excel or PDF.",
-        "On a saved quote, ticks, sizes and files now save by themselves. A tick on a finished quote puts its Excel and PDF out of date: to try things out, duplicate it first. Logout saves first, and asks if it cannot. Each tab keeps its own quote.",
-        "Output: change a line in Quote Basis and Confirm again, and what you typed in Output now stays. A message names any row where the change replaced it. \"Total excl. 2 lines\" means 2 lines left to price later are not in that total.",
-        "If a quote's pricing reference changed, choose it on Customer if asked, and Confirm brings in the new prices. The layout now follows it too, not your profile: a new Excel can look different. An older quote's total can be 1 cent higher."
+      "places": [
+        {
+          "place": "start",
+          "changes": [
+            {
+              "text": "Every tick, size and file on a saved quote now saves by itself.",
+              "note": "So even one tick on a finished quote puts its Excel and PDF out of date. To try things out, press Duplicate Quote on the Dashboard first.",
+              "before": "A change could be lost if you closed the tab before the next step."
+            },
+            {
+              "text": "Pressed Apply on a booth size before? Check each sqm line.",
+              "note": "A wall may be charged at the new floor size. Apply now resizes only the lines it reads as the whole floor, and Analysis Findings names each line it resized and the ones to check."
+            },
+            {
+              "text": "A quote in its pricing reference's own currency now always has a rate of 1.",
+              "note": "If one was saved with another rate, a message says so when you open it: check the prices in any Excel or PDF you already sent."
+            },
+            {
+              "text": "Every row of a long quote is kept.",
+              "note": "Rows already cut do not come back: check any older quote that had more than 200 rows.",
+              "before": "A quote was cut to its first 200 rows when it was saved, without a word."
+            },
+            {
+              "text": "The layout follows the pricing reference now, not the company profile.",
+              "note": "A new Excel or PDF can look different. Until an admin picks a template for a pricing reference, its quotes use the workspace default. The Quote template choice is gone from Quote Company."
+            },
+            {
+              "text": "If a quote's pricing reference changed, a message gives the steps.",
+              "note": "Choose it on Customer, press Next, and Confirm Quotation Basis brings in the new prices. Prices you typed stay. If the pricing reference was deleted, choose another one: the quote must then be analysed again."
+            }
+          ]
+        },
+        {
+          "place": "everywhere",
+          "changes": [
+            {
+              "text": "Less waiting for the Dashboard list, opening a quote, saving, Excel and PDF.",
+              "note": "You notice it most with many finished quotes, or with pictures."
+            },
+            {
+              "text": "Download Excel on an unchanged quote gives you the file already made.",
+              "note": "You get a new one after a change to the quote, its company profile or its quote template, and at the first press after an app update."
+            },
+            {
+              "text": "Ticks and Confirm Quotation Basis are quicker on long quotes.",
+              "note": "A tick or X usually saves only that line."
+            },
+            {
+              "text": "Each browser tab keeps its own quote, also after a refresh.",
+              "before": "One tab could bring up the other tab's quote or lose its files."
+            },
+            {
+              "text": "If the quote was changed in another tab, you choose what to do.",
+              "note": "Your next change brings up \"Quote not saved\" with two choices: Reopen, or Save as a new quote. The other version is never overwritten."
+            },
+            {
+              "text": "Leaving an unsaved new quote or an unsent Re message asks first.",
+              "note": "The app asks \"Leave and lose this work?\".",
+              "before": "Your files and Known details were gone without a word."
+            },
+            {
+              "text": "Closed the tab of an unsaved new quote? It comes back.",
+              "note": "Press New Quote in the same browser: it opens again with its files and Known details, for up to 30 days unless you log out."
+            },
+            {
+              "text": "A finished quote stays finished until somebody really changes something.",
+              "note": "A refused download, a Re-Analyse that failed, or Sort by in Output does not count as a change."
+            },
+            {
+              "text": "Logout saves your quote first.",
+              "note": "It asks \"Log out and lose this work?\" only when something cannot be saved or is still running.",
+              "before": "It signed you out at once, and work not saved yet was gone."
+            },
+            {
+              "text": "Logging out in one window closes the quote in your other windows.",
+              "note": "In the same browser. A window with something half typed or unsaved in Settings stays open until another person signs in."
+            },
+            {
+              "text": "A failed sign-in says why.",
+              "note": "Wrong email or password, a form left open too long, or too many tries.",
+              "before": "It only asked you to try again."
+            },
+            {
+              "text": "Step messages show in one box at the bottom right.",
+              "note": "Errors are red and stay until you close them or fix the cause. Warnings fade by themselves."
+            },
+            {
+              "text": "Pressing a greyed button now says what is missing.",
+              "note": "On Next, Confirm Quotation Basis, Download Excel and View PDF.",
+              "before": "The press often did nothing."
+            },
+            {
+              "text": "Errors you can fix say what is wrong and what to do.",
+              "note": "Each ends with a short code you can give to support."
+            },
+            {
+              "text": "Reset Draft asks first on every step.",
+              "before": "One wrong click cleared the step."
+            }
+          ]
+        },
+        {
+          "place": "dashboard",
+          "changes": [
+            {
+              "text": "A copy of a finished quote opens at Output, ready to use.",
+              "note": "With the pricing reference unchanged, it has the same rows, words and prices.",
+              "before": "It opened at Customer without its list prices."
+            },
+            {
+              "text": "A copy still has the old client and quote date.",
+              "note": "Change them on Customer and press Next, before you make its Excel or PDF."
+            },
+            {
+              "text": "Admins: a copy of another person's finished quote is a full copy too.",
+              "note": "The original stays as it is. If its company profile is not in your list, choose one on Quote Company first."
+            },
+            {
+              "text": "The bell shows what is new.",
+              "note": "A dot shows until this browser has opened the newest update."
+            },
+            {
+              "text": "AI spend no longer shows on any screen."
+            }
+          ]
+        },
+        {
+          "place": "upload",
+          "changes": [
+            {
+              "text": "A failed Re-Analyse leaves your quote as it was.",
+              "note": "You can go on with the lines, prices and Output you had.",
+              "before": "Quote Basis could be left empty."
+            },
+            {
+              "text": "If the connection drops during an analysis, the app looks for that result first.",
+              "note": "For 30 minutes it does not start a second paid analysis while your files and details stay the same."
+            },
+            {
+              "text": "GIFs, and PDFs with more than 96 pages in total, are refused as you add them."
+            },
+            {
+              "text": "A damaged picture or a PDF with a password is named before the analysis.",
+              "note": "The message says which file, and what to do."
+            },
+            {
+              "text": "If your files show no booth, the app says so.",
+              "note": "It asks for the booth render images, and tells you that this analysis was still charged.",
+              "before": "It only said \"Failed\"."
+            },
+            {
+              "text": "Pictures go to the AI without hidden details.",
+              "note": "Such as the place where a photo was taken. A PDF can still go as the file itself. Your own file stays as you uploaded it."
+            }
+          ]
+        },
+        {
+          "place": "customer",
+          "changes": [
+            {
+              "text": "If the pricing reference's tax changed, you see both taxes.",
+              "note": "On a quote that already has lines, with where to change it. No total changes by itself."
+            },
+            {
+              "text": "An exchange rate that is 0, below 0 or empty is refused.",
+              "before": "The app quietly used 1 on a new quote."
+            },
+            {
+              "text": "Each currency keeps the rate you typed while the quote is open.",
+              "note": "A currency you choose for the first time can still show the last one's rate, so check it."
+            }
+          ]
+        },
+        {
+          "place": "company",
+          "changes": [
+            {
+              "text": "Loading a company profile starts clean.",
+              "before": "The former company's terms, notes, signatory or logo could stay in the quote and its Excel."
+            },
+            {
+              "text": "If somebody else changed the same profile, you see their version first.",
+              "note": "Your save is stopped, and the newest version loads with your changes back on top. Check it, then save again. The same for pricing references (admins)."
+            }
+          ]
+        },
+        {
+          "place": "basis",
+          "changes": [
+            {
+              "text": "Items the AI reads no longer go missing.",
+              "note": "Each line also keeps the item's name, through to the Excel. For analyses made after the update; still compare the lines with the pictures."
+            },
+            {
+              "text": "\"Possible duplicate\" warns you when lines read the same.",
+              "note": "With the same quantity. Nothing is removed for you: X all but one, or keep them."
+            },
+            {
+              "text": "An item with two different sizes comes in as Est.",
+              "note": "Analysis Findings names both sizes. Click the quantity and type the right one with its unit.",
+              "before": "The whole analysis failed."
+            },
+            {
+              "text": "A new booth size also changes the size in the words of the floor lines.",
+              "note": "Such as \"6m x 6m\". A line you had ticked asks for one more tick if its quantity changed."
+            },
+            {
+              "text": "An item made for a certain booth size asks for its price again.",
+              "note": "When the size you Apply takes the booth past the size in its name, such as \"up to 72 sqm\". A price you typed stays."
+            },
+            {
+              "text": "Assumptions show \"Note\" and stay out of the quote.",
+              "note": "To charge for one, click \"Note\", type a quantity with its unit, such as \"2 nos\", and tick the line."
+            },
+            {
+              "text": "Confirm with open lines takes you to the first undecided line.",
+              "before": "It could jump past some of them."
+            },
+            {
+              "text": "Re answers you, asks back, or shows the new line.",
+              "note": "Nothing changes until you press Apply.",
+              "before": "A simple request such as \"change to 30\" could end in an error."
+            },
+            {
+              "text": "Re remembers its own question.",
+              "note": "So a short answer such as \"5 m wide\" works. Answer within 10 minutes."
+            },
+            {
+              "text": "If the connection drops, Re keeps the reply.",
+              "note": "Press Re on that line within 10 minutes to read it. Your message is not sent twice."
+            }
+          ]
+        },
+        {
+          "place": "output",
+          "changes": [
+            {
+              "text": "What you typed in Output stays when you confirm Quote Basis again.",
+              "note": "If a change in Quote Basis replaced something you typed, a message names the row."
+            },
+            {
+              "text": "A row you deleted in Output stays out.",
+              "note": "Until you change or tick its line in Quote Basis."
+            },
+            {
+              "text": "The quantity you typed is the one charged.",
+              "note": "In Output and in the Excel.",
+              "before": "A size at the start of an item's name, such as \"2 nos stool set\", could replace it."
+            },
+            {
+              "text": "A price you typed, or Included, stays through a Re-Analyse.",
+              "note": "Where the analysis writes the line as before. Analysis Findings names the prices it could not keep."
+            },
+            {
+              "text": "\"Price to be discussed\" stays when you change the quantity.",
+              "note": "Unless the pricing reference has the item in that unit.",
+              "before": "It asked for a price and Download Excel was refused."
+            },
+            {
+              "text": "The total says when it is not complete.",
+              "note": "\"Total excl. 2 lines\" means 2 lines left to price later are not in it. The Excel and PDF do not say so."
+            },
+            {
+              "text": "Exactly half a cent now always rounds up.",
+              "note": "On the screen, in the Excel and PDF, and for tax. An older quote's total can be 1 cent higher."
+            },
+            {
+              "text": "Every address line and a long client name now print whole.",
+              "before": "An address line after the fourth was left out."
+            },
+            {
+              "text": "The PDF has the same pages as the Excel.",
+              "before": "The last rows could spill onto an extra, nearly empty page."
+            }
+          ]
+        },
+        {
+          "place": "settings",
+          "changes": [
+            {
+              "text": "Admins: choose the quote template for each pricing reference.",
+              "note": "In Pricing Reference, Manage. It saves as soon as you pick it. \"Default\" follows the workspace default."
+            },
+            {
+              "text": "Admins: Quote date and Project title are two blocks now.",
+              "note": "In the template editor you can place them apart, and drag the lower blocks up and down."
+            },
+            {
+              "text": "Admins: Remarks stay under Remarks on an import.",
+              "note": "Remarks moved earlier stay in the description until an admin takes them out.",
+              "before": "A remark such as \"Prices exclude our 20% margin\" could reach the customer's Excel."
+            },
+            {
+              "text": "Admins: in Review Rows, each edit, Remove and Undo acts on its own row.",
+              "before": "After you changed a row's section, the next edit could hit another row."
+            }
+          ]
+        }
       ]
     },
     {
       "date": "2026-12-28",
-      "title": "Faster Dashboard, Excel and long quotes",
-      "points": [
-        "You now wait less for the Dashboard list, a finished quote, an Excel and a PDF, most of all with many finished quotes or with pictures. Confirm Quotation Basis on a long quote is quicker too.",
-        "Download Excel on a quote that has not changed now gives you the file already made. Change the quote, its company profile, pricing reference or quote template, and you get a new one. So does the first press after an app update."
+      "places": [
+        {
+          "place": "everywhere",
+          "changes": [
+            {
+              "text": "You now wait less for the Dashboard list, a finished quote, an Excel and a PDF.",
+              "note": "Most of all with many finished quotes or with pictures."
+            },
+            {
+              "text": "Confirm Quotation Basis on a long quote is quicker too."
+            },
+            {
+              "text": "Download Excel on an unchanged quote now gives you the file already made.",
+              "note": "Change the quote, its company profile, pricing reference or quote template, and you get a new one. So does the first press after an app update."
+            }
+          ]
+        }
       ]
     }
   ]
