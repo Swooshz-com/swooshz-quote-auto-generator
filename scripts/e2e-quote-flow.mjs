@@ -446,8 +446,9 @@ const scenarios = {
         const shown = await flow.page.locator("#quoteTaxRate").inputValue();
         assert(shown === expected, message, { shown, expected });
       };
-      const copyOf = async (quoteId) => {
+      const copyOf = async (quoteId, onceOpen = async () => {}) => {
         const copyId = await flow.duplicate(quoteId);
+        await onceOpen();
         await flow.run.openDashboardQuote(flow.page, copyId);
         await flow.nextToOutput();
       };
@@ -507,7 +508,7 @@ const scenarios = {
       await flow.checkQuote(typed, ["xlsx"]);
       const typedId = await flow.quoteId();
       await flow.toDashboard();
-      await Promise.all([checkTax(), copyOf(typedId)]);
+      await copyOf(typedId, checkTax);
       await flow.checkOutput(typed);
       await flow.toDashboard();
 
