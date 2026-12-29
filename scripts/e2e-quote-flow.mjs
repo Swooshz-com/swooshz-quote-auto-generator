@@ -1145,7 +1145,7 @@ const scenarios = {
   // letters. Another browser gives that profile another logo and other details; the first quote, opened again in either
   // browser, keeps its own, and so do the Excel and the PDF made then (#197).
   "company-profile-saved-again": {
-    seconds: 60,
+    seconds: 32, // 23 in its first CI run, with room for a slow one
     draft: cannedDraft([carpet(36), spotlight(5)]),
     async steps(flow) {
       const { page, run } = flow;
