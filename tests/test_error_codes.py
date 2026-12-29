@@ -453,7 +453,7 @@ class CutReplyTest(unittest.TestCase):
             name = re.findall(r"\n\s*(?:async )?(?:function )?([A-Za-z_]\w*)\([^)\n]*\) \{\n", source[:match.start()])[-1]
             readers.setdefault(name, []).append(match.group(1))
         self.assertEqual(sorted(readers), ["checkHealth", "fetchNotes", "jsonFromResponse"], readers)
-        self.assertIn("replyWasCut(error)", source[source.index("  async fetchEntries() {"):][:1200])
+        self.assertIn("replyWasCut(error)", source[source.index("  async fetchNotes(url, valid) {"):][:1200])
 
 
 class SavedFileRefusalTest(unittest.TestCase):

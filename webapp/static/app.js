@@ -26331,7 +26331,7 @@ class WhatsNewPanel {
     return button;
   }
 
-  static icon(paths, className) {
+  static icon(paths, className = "") {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("class", className);
     svg.setAttribute("viewBox", "0 0 24 24");
@@ -26416,7 +26416,7 @@ class WhatsNewPanel {
     }
     const count = document.createElement("small");
     count.textContent = WhatsNewPanel.countText(changes);
-    const button = WhatsNewPanel.button("whats-new-update", ...parts, count, WhatsNewPanel.icon(WhatsNewPanel.RIGHT, "whats-new-chevron"));
+    const button = WhatsNewPanel.button("whats-new-update", ...parts, count, WhatsNewPanel.icon(WhatsNewPanel.RIGHT));
     button.dataset.whatsNewDate = date;
     return button;
   }
