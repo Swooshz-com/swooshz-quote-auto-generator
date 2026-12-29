@@ -32341,6 +32341,8 @@ eval([
             "basisPillTitle",
             "catalogBackedBasisDisplayParts",
             "basisLineTextHtml",
+            "listPriceText",
+            "possibleMatchTexts",
             "basisPossibleMatchesHtml",
             "comparableCatalogueReferenceKey",
             "basisCatalogueQuantityItem",
@@ -44347,7 +44349,9 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             ("excluded", "Counter-height stool", {"tag": "Exclude"}, "ineligible"),
             ("custom", "Counter-height stool", {"custom_pricing": True}, "ineligible"),
             ("different-keyword", "Counter-height stool", {"keyword": "synthetic-counter-unit"}, "ineligible"),
-            ("ambiguous-reference", "Counter-height stool", {"ambiguous": True}, "contradiction"),
+            # Two items share the name: the one staff pick is the one (#446 row 62).
+            ("shared-name", "Counter-height stool", {"ambiguous": True}, ""),
+            ("shared-name-conflict", "Counter unit", {"ambiguous": True}, "contradiction"),
             ("conflicting-colour", "Black stool", {"colour": True}, "contradiction"),
         ]
         for label, description, options, expected in cases:

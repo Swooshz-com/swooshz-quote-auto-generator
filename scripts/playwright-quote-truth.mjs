@@ -1,8 +1,9 @@
 // A line the AI gave two sizes for, as staff meet it: the finding names both, a tick alone does not let Confirm through,
 // and the size staff type reaches the Excel with its own unit (#446). A page opened before the update shows the finding
 // too, and the server refuses its Confirm. Then an Output a Quote Basis change emptied says what to press, and an admin who
-// copies a quote made with another person's company profile is told to choose one (#445). Last, lines left to price later
-// stay so at the sizes staff type on Quote Basis and in Output (#209). Synthetic data, no paid AI.
+// copies a quote made with another person's company profile is told to choose one (#445). Lines left to price later
+// stay so at the sizes staff type on Quote Basis and in Output (#209). Last, a line that two listed items of one name fit
+// offers both, each with its price, and the one staff pick is the price of the Excel (#446). Synthetic data, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { spawnSync } from "node:child_process";
@@ -20,15 +21,18 @@ const lines = [
   { id: "posts", section: "Bespoke Works", text: POSTS, quantity: 1200, unit: "", keyword: "" },
 ];
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+// Two listed items of one name, which only their prices tell apart.
+const RUNNERS = [["runner-plain", 10], ["runner-heavy", 24]].map(([id, price]) => (
+  { id, section: "Synthetic Floors", description: "Woven floor runner", unit_hint: "sqm", internal_cost: price, gst_multiplier: 1, markup_multiplier: 1, sale_unit_price: price }));
 // complete_quantities: the harness runs the server's own sizing step, which marks these lines.
-const scenario = { complete_quantities: true, raw: {
+const scenarioOf = (lines) => ({ complete_quantities: true, raw: {
   analysis_findings: [], blocking_clarification_questions: [], project: { booth_width: 6, booth_depth: 6 },
   quote_basis_sections: [...new Set(lines.map((line) => line.section))].map((title) => ({ id: slug(title), title,
     lines: lines.filter((line) => line.section === title).map(({ id, text, quantity, unit, keyword }) => (
       { id, tag: "Include", text, quantity, unit, confidence_pct: 95, pricing_keyword: keyword })) })),
   line_items: lines.map(({ id, section, text, quantity, unit, keyword, row }) => (
     { source_basis_line_id: id, section, description: text, quantity, unit, pricing_keyword: keyword, ...row })),
-} };
+} });
 const TWO_SIZES = `The AI gave more than one size for "${CREW}": 1 lot and 3 days. Click its quantity and type the right one with its unit.`;
 const NO_UNIT = `The AI gave no unit for "${POSTS}": 1200. Click its quantity and type the right one with its unit.`;
 const asks = (text) => `The size of "${text}" is not clear from the files. Click its quantity and type the right one with its unit.`;
@@ -191,6 +195,26 @@ const cases = {
     await page.context().close();
   },
 
+  // Staff can tell the two buttons apart, and the price of the one they press is on Quote Basis, in Output and in the Excel.
+  async oneName() {
+    await run.setScenario(scenarioOf([lines[0], { id: "runner", section: "Synthetic Floors", text: "Woven floor runner, grey", quantity: 30, unit: "sqm", keyword: "runner-heavy" }]));
+    const page = await run.signedInPage({ operator: true, address: "198.51.100.85" });
+    await run.buildToBasis(page);
+    const offers = page.locator('#basisReviewSurface li[data-basis-key="runner"] .basis-line-possible-match');
+    const shown = (await offers.allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim());
+    same(shown, ["Possible match: Woven floor runner, 24.00 SGD per sqm", "Possible match: Woven floor runner, 10.00 SGD per sqm"], "the two offers do not say what each costs");
+    await picture(page, "one-name");
+    await offers.nth(1).click();
+    await idle(page);
+    same(await offers.count(), 0, "the offers stay once one is picked");
+    same(await page.evaluate(() => state.quoteBasisSections.flatMap((section) => section.lines).filter((line) => line.id === "runner")
+      .map((line) => [line.pricing_keyword, Number(line.catalog_unit_price)])), [["runner-plain", 10]], "Quote Basis does not hold the picked item at its price");
+    await toOutput(page);
+    same(await page.evaluate(() => state.outputRows.filter((row) => row.source_basis_line_id === "runner").map((row) => effectiveOutputUnitPrice(row))), [10], "Output has another price");
+    result.oneName = { shown, excel: (await excelRows(page, "one-name.xlsx")).find(([text]) => text.includes("runner")) };
+    await page.context().close();
+  },
+
   async earlierPage() {
     const page = await pageFromBeforeTheUpdate();
     await run.buildToBasis(page);
@@ -221,7 +245,7 @@ const cases = {
 };
 
 try {
-  await run.start(scenario, { storage: "sqlite" });
+  await run.start(scenarioOf(lines), { storage: "sqlite", catalogueItems: RUNNERS });
   await run.seedDatabase();
   // Staff's own company profile, which only they can use.
   const staff = await run.signedInPage({ operator: true, address: "198.51.100.81" });
@@ -236,6 +260,7 @@ try {
   await cases.copyWithoutProfile(sourceId);
   await cases.emptied(staff);
   await cases.later();
+  await cases.oneName();
   run.finish(result);
 } catch (error) {
   run.fail(error);

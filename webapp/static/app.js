@@ -16065,14 +16065,28 @@ function basisLineTextHtml(line = {}) {
   `;
 }
 
+function listPriceText(price, unit) {
+  return `${formatAmount(price)} ${selectedPricingReferenceCurrency()}${unit ? ` per ${unit}` : ""}`;
+}
+
+// The words of each offer: the item's name and, only while two of them read alike, its list price and then its section.
+function possibleMatchTexts(matches) {
+  const details = [(match) => (numberOrNull(match.catalog_unit_price) === null ? match.unit : listPriceText(match.catalog_unit_price, match.unit)), (match) => match.section];
+  return details.reduce((texts, detailOf) => texts.map((text, index) => {
+    const alike = texts.some((other, at) => at !== index && other.toLowerCase() === text.toLowerCase());
+    return [text, alike ? detailOf(matches[index]) : ""].filter(Boolean).join(", ");
+  }), matches.map((match) => match.description));
+}
+
 function basisPossibleMatchesHtml(section, line, index) {
   const matches = normalizePossiblePricingMatches(line.possible_pricing_matches || []);
   if (!matches.length || normalizeBasisTag(line.tag) === "Exclude" || !basisLineAcceptsAsAiProposal(line)) return "";
+  const texts = possibleMatchTexts(matches);
   return `
     <span class="basis-line-possible-matches" aria-label="Possible pricing reference matches">
       ${matches.map((match, matchIndex) => `
         <button class="basis-line-possible-match" type="button" data-basis-section="${escapeHtml(section.id)}" data-basis-line-index="${index}" data-basis-possible-match-index="${matchIndex}" title="Use this pricing reference match">
-          <strong>Possible match:</strong> ${escapeHtml(match.description)}
+          <strong>Possible match:</strong> ${escapeHtml(texts[matchIndex])}
         </button>
       `).join("")}
     </span>
@@ -16519,7 +16533,7 @@ function renderBasisLine(section, line, index) {
       <span class="basis-line-text"${lineTitleAttribute}>
         ${basisLineTextHtml(line)}${basisPossibleMatchesHtml(section, line, index)}
         ${deferredPricing ? "<small>Price to be discussed</small>" : ""}
-        ${catalogueQuantityItem ? `<small>Catalogue price ${escapeHtml(formatAmount(catalogueQuantityItem.price))} ${escapeHtml(selectedPricingReferenceCurrency())} per ${escapeHtml(catalogueQuantityItem.unit)}.</small>` : ""}
+        ${catalogueQuantityItem ? `<small>Catalogue price ${escapeHtml(listPriceText(catalogueQuantityItem.price, catalogueQuantityItem.unit))}.</small>` : ""}
       </span>
       <span class="basis-line-actions">
         ${primaryAction}

@@ -216,6 +216,14 @@ for (const step of input.steps) {
   }
   if (step.decide_size) await decideKnownDetailsSize(step.decide_size); // The same card's own buttons, for an adopted draft that has one
   if (step.tag) setTag(step.tag.id, step.tag.tag);
+  if (step.pick) { // A possible match of a line, by the item it stands for
+    const section = state.quoteBasisSections.find((item) => item.lines.some((line) => line.id === step.pick.id));
+    const lineIndex = section.lines.findIndex((line) => line.id === step.pick.id);
+    applyPossiblePricingMatch(section.id, lineIndex, section.lines[lineIndex].possible_pricing_matches.findIndex((match) => match.pricing_keyword === step.pick.item));
+  }
+  // The words on each line's offers, as Quote Basis shows them.
+  const offers = Object.fromEntries(state.quoteBasisSections.flatMap((section) => section.lines.map((line, index) => [line.id,
+    [...basisPossibleMatchesHtml(section, line, index).matchAll(/<button[^>]*>([^]*?)<\\/button>/g)].map(([, words]) => words.replace(/<[^>]*>/g, "").replace(/\\s+/g, " ").trim())])));
   if (step.reset) resetQuoteBasisToOriginal();
   if (step.restore !== undefined) state.standardServiceRows = normalizeStandardServiceDecisions(step.restore);
   if (step.confirmed) { // Output after a Confirm: the rows staff type in are the quote's own, without a row for an X'd line.
@@ -250,7 +258,7 @@ for (const step of input.steps) {
   }
   if (step.included !== undefined) applyOutputIncludedAction({ dataset: { outputRow: String(step.included) } });
   const errorsAfterStep = [...state.outputErrors];
-  steps.push({ ...view(), said: [...said], output: step.output ? { errors_after_step: errorsAfterStep, ...outputView() } : undefined });
+  steps.push({ ...view(), offers, said: [...said], output: step.output ? { errors_after_step: errorsAfterStep, ...outputView() } : undefined });
 }
 return { steps, rows: STANDARD_SERVICE_ROWS };
 })().then(finish);

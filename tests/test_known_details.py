@@ -1362,8 +1362,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 self.assertEqual(webapp.catalog_usage_detail(reference, text, keeps_match=ANY_MATCH), words)
         for text, words in (
                 ("Grey 8m x 12m synthetic carpet tile, loop", "Grey 8m x 12m, loop"), ("Grey, 96 sqm synthetic carpet tile, loop", "Grey, 96 sqm, loop"),
-                # With no size right in front of the name the line shows the name only, as before.
-                ("Supply of synthetic carpet tile, loop", ""), ("Size 8m x 12m of synthetic carpet tile, loop", "")):
+                # With no size right in front of the name, the words before it stay with the name in them (#446 row 59).
+                *((text, text) for text in ("Supply of synthetic carpet tile, loop", "Size 8m x 12m of synthetic carpet tile, loop"))):
             with self.subTest(text=text):
                 self.assertEqual(webapp.catalog_usage_detail("synthetic carpet tile", text, keeps_match=ANY_MATCH), words)
         self.assertEqual(webapp.catalog_usage_detail("nos bar stool", "12nos bar stool", keeps_match=ANY_MATCH), "")
@@ -1433,8 +1433,9 @@ class KnownDetailsDraftTest(unittest.TestCase):
                  "needle punch carpet on raised platform, 96 sqm", None),
                 ("needle punch carpet on raised platform, 8m x 9m", "needle punch carpet",
                  "Needle punch carpet on raised platform, 8m x 9m", "Needle punch carpet on raised platform, 96 sqm", None),
-                ("8m x 9m needle punch carpet on raised platform", "needle punch carpet", "[ needle punch carpet ]",
-                 "[ needle punch carpet ]", 14.40)):
+                ("8m x 9m needle punch carpet on raised platform", "needle punch carpet",
+                 "[ needle punch carpet ] - 8m x 9m needle punch carpet on raised platform",
+                 "[ needle punch carpet ] - Needle punch carpet on raised platform", 14.40)):
             with self.subTest(text=text, row_text=row_text):
                 reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=96)}, carpet_quantity=72)
                 reply["quote_basis_sections"][0]["lines"][0].update(text=text, pricing_keyword="npc")
@@ -1599,7 +1600,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
         name = "[ needle punch carpet ]"
         for text, before, after in (
                 ("8m x 9m D needle punch carpet, grey loop", f"{name} - 8m x 9m D, grey loop", f"{name} - Grey loop"),
-                ("8m x 9m D of needle punch carpet, grey loop", name, f"{name} - Grey loop"),
+                ("8m x 9m D of needle punch carpet, grey loop", f"{name} - 8m x 9m D of needle punch carpet, grey loop", f"{name} - Grey loop"),
                 ("8m x 9m w/ needle punch carpet, grey loop", f"{name} - 8m x 9m w, grey loop", f"{name} - (96 sqm) w, grey loop"),
                 ("8m x 9m D w/ needle punch carpet, grey loop", f"{name} - 8m x 9m D w, grey loop", f"{name} - (96 sqm) w, grey loop"),
                 # PR 695 G2 M2: words that stay between the size and the name hid the ones behind it.
@@ -1704,9 +1705,11 @@ class KnownDetailsDraftTest(unittest.TestCase):
             (f"8m x 9m D {floor}", "", f"8m x 9m D {floor}", VINYL, floor),
             (f"8m x 9m deep {floor}, grey loop", VINYL, f"8m x 9m deep {floor}, grey loop", VINYL, f"{floor}, grey loop"),
             ("72 sqm [72 sqm] - 8m x 9m grey carpet", CARPET, "72 sqm [72 sqm] - 8m x 9m grey carpet", CARPET, "grey carpet"),
-            # The draft leaves this one in the AI's section, not in its item's.
             ("8m x 9m sqm synthetic carpet tile with ramp at 2 sides", CARPET, "8m x 9m sqm synthetic carpet tile with ramp at 2 sides", CARPET,
-             "synthetic carpet tile with ramp at 2 sides"),
+             "[ sqm synthetic carpet tile ] - Synthetic carpet tile with ramp at 2 sides"),
+            # The draft leaves this one in the AI's section, not in its item's.
+            ("8m x 9m sqm synthetic carpet tile with ramp, 2 sides", CARPET, "8m x 9m sqm synthetic carpet tile with ramp, 2 sides", CARPET,
+             "synthetic carpet tile with ramp, 2 sides"),
             # Like nothing listed.
             (f"8m x 9m {sculpture}", VINYL, f"8m x 9m {sculpture}", "", sculpture),
             # A line the draft matched stays matched beside them.
