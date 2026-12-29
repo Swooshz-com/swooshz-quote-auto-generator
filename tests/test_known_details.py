@@ -2313,6 +2313,18 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 # L1 of the same review: what is no height, also where a third side would show it.
                 *((f"lot {said}", [36]) for said in ("mesh 6m x 6m", "mesh 6m x 6m x 4m", "cloth 6m x 6m", "cloth 6m x 6m x 4m", "Hall H 36 m2", "Hall H 36 m2 x 3 nos", "Hall H (6m x 6m x 4m)")),
                 *((f"lot Hall H {said}", [72]) for said in ("8mW x 9mD", "8mW x 9mD x 4m", "W8m x D9m x 4m", "72 sqm (H) x 2 days")), ("lot Hall H 36 or 72 sqm", [36, 72]), ("nos. wall 8m x 4mH, 9m roll", []),
+                # Row 55: the other ways to write a height, read by the same rule.
+                *((f"lot frame {said}", [72]) for said in (
+                    "8m x 4m tall x 9m", "8m x 4m ht x 9m", "8m x 4m ht. x 9m", "8m by 4m high by 9m", "8m \u00d7 4m high \u00d7 9m", "8m * 4m high * 9m", "8m x 4m in height x 9m",
+                    "8m x 4m high x9m", "8m x 4mhigh x 9m", "8m by 4m high by D 9m", "8m (W) x (H) 4m x 9m (D)")),
+                *((f"lot {said}", [32, 72]) for said in ("frame (H) 4m x 8m x 9m", "frame (Ht) 4m x 8m x 9m", "package 3 H.4m x 8m x 9m")),
+                ("lot package 6m x 6m high by a supplier", [36]), ("lot package 6m x 6m tall truss", [36]), ("lot Hall (type H) 6m x 6m x 4m", [36]), ("nos. backdrop 10m x 4m tall", []), ("nos. backdrop 10m x 4m ht", []),
+                # Row 56: a count in front of the sides, or a unit on some of the numbers only. A 1 or 2 without a unit is a count, and so is a last number without one.
+                ("lot truss 2 x 8m x 4mH x 9m", [16, 72]), ("lot truss 2 x 8 x 4H x 9m", [16, 72]), ("lot truss 6 x 3 mH x 6 m", [36]), ("lot truss 6 x 3mH x 6m", [36]), ("lot truss 3 x 3 mH x 3 m", [9]),
+                ("lot truss 2 x 3 m x 3 mH x 3 m", [6, 9]), ("lot truss 8 x 4mH x 9", [72]), ("nos. wall 2 x 4 mH x 8 m", []), ("nos. wall 8 x 4mH x 2 nos", []), ("nos. wall 8m x 4mH x 9 nos", []),
+                ("lot frame 8 x 9 x 4mH x 3 nos", [72]), ("lot Hall H 6 x 3mH x 6m", [36]), ("lot frame 2 x 8m x H 4m x 9m", [16, 72, 36]), ("lot truss 6 x 3mH x 2m", [12]), ("lot frame 8m wide 4mH 9m deep", [72]),
+                # Row 57: a height with words in front of its letter is never sure.
+                ("lot 10W lamp, package H 6m x 6m deep", [36]), ("lot 2m long table, package H 6m x 6m wide", [12, 36]),
                 # One behind the sides hides nothing, and its unit is theirs.
                 ("lot plan 20 x 20 x 8 ft high x 2 nos", [37.16]), ("lot plan 10 x 10 x 8 ft high x 2 nos", [9.29]),
                 # Third review, L6: feet, also with the unit on one side only.
