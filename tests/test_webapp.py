@@ -3597,6 +3597,10 @@ class WebappServerTest(unittest.TestCase):
     def test_owned_quote_currency_source_fx_and_included_controls(self):
         cases = (
             ("catalog", False, 14.4, 43.2, 86.4, 2),
+            # 14.40 x 1.37 = 19.728, shown as 19.73, and 1.01 x 1.37 = 1.3837, shown as 1.38: three of each (#334).
+            ("catalog", False, 14.4, 43.2, 59.19, 1.37),
+            ("manual", False, 1.01, 3.03, 4.14, 1.37),
+            # Saved when the whole line was converted: 43.20 x 1.37 = 59.184 and 3.03 x 1.37 = 4.1511. They stay.
             ("catalog", False, 14.4, 43.2, 59.18, 1.37),
             ("manual", False, 1.01, 3.03, 4.15, 1.37),
             ("included", False, 0, 0, 0, 2),
@@ -3615,6 +3619,13 @@ class WebappServerTest(unittest.TestCase):
                     self.assertEqual(row["pricing_authority"]["variant"], variant)
                     self.assertEqual(row["approved_quote_amount"], approved)
                     self.assertEqual(webapp.quote_session_commercials(payload, payload["quote_session"])["subtotal"], approved)
+
+    def test_owned_quote_currency_an_amount_no_rule_gave_is_refused(self):
+        for approved in (59.17, 59.2):
+            with self.subTest(approved=approved):
+                payload = self.owned_quote_currency_pricing_payload(variant="catalog", tagged=False, override=False, price=14.4,
+                                                                    basis=43.2, approved=approved, exchange_rate=1.37)
+                self.assertEqual(webapp.quote_commercial_state_errors(payload), [webapp.QUOTE_COMMERCIAL_REVIEW_MESSAGE])
 
     def test_owned_quote_keeps_a_line_saved_before_half_cents_rounded_up(self):
         # Two numbers that make an exact half cent, the amount the old sum saved, and the amount saved since (#390).
@@ -4487,7 +4498,7 @@ function applyPricingAuthorityProjection(row = {}, authority = null) {
   const quantity = numberOrNull(row.quantity);
   if (quantity !== null && quantity > 0) {
     row.pricing_basis_amount = roundCommercialCents(quantity * price);
-    row.approved_quote_amount = quoteAmountValue(row.pricing_basis_amount);
+    row.approved_quote_amount = outputRowQuoteAmount(row, { unitPrice: price });
   }
   return row;
 }
@@ -4508,7 +4519,7 @@ eval([
   "quoteCommercialReviewRequired",
   "collectRichTextDetails", "collectQuoteDetails", "setInputValue", "collectTaxDetails", "collectQuoteCurrency",
   "collectQuoteExchangeRate", "syncQuoteExchangeRateField", "quoteCommercialTaxText", "quoteExchangeRateText",
-  "quoteFxMultiplier", "outputRowFxMultiplier", "quoteAmountValue", "roundCommercialCents", "formatAmount", "pricingAuthorityNumber", "unitPriceEditKind", "numberOrNull", "orderNumber",
+  "quoteFxMultiplier", "outputRowFxMultiplier", "convertedLineAmount", "outputRowQuoteAmount", "quoteUnitPriceValue", "roundCommercialCents", "formatAmount", "pricingAuthorityNumber", "unitPriceEditKind", "numberOrNull", "orderNumber",
   "quoteCommercialStateIsOwned", "effectiveOutputUnitPrice", "synchronizeOwnedOutputRowPrice", "recalculateOutputRow", "normalizeOutputRow", "outputPriceAuthority", "outputPriceDenomination", "outputCellDisplayValue",
   "outputPricingIsDeferred", "includedRowIsRefused", "rowNeedsManualInput", "matchSummaryStats", "outputRowsToLineItems", "pricingSelectionReviewMessage", "outputRowsValid", "dashboardCommercialsFromState",
   "applyQuoteDetails", "applyPricingReferenceCommercialDefaults", "sortOutputRows", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
@@ -21392,14 +21403,14 @@ assert.strictEqual(
         self.assertIn("formatOutputTotalValue", js)
         self.assertIn("quoteFxMultiplier", js)
         self.assertIn("outputRowFxMultiplier", js)
-        self.assertIn("quoteAmountValue", js)
+        self.assertIn("convertedLineAmount", js)
         self.assertIn("+ ???", js)
         self.assertNotIn('? "???"', summary_body)
         self.assertIn('data-output-edit-field="${field}"', js)
         self.assertIn('renderOutputPriceCells(row, index)', table_body)
         self.assertIn("catalog_unit_price", js)
         self.assertIn("effectiveOutputUnitPrice", js)
-        self.assertIn("quoteAmountValue(row.amount, outputRowFxMultiplier(row), row.approved_quote_amount)", js)
+        self.assertIn("outputRowQuoteAmount(row, { basisAmount: row.amount, unitPrice: price })", js)
         self.assertIn("outputPriceAuthority(row)", js)
         self.assertIn("Unit price must be a number or Included.", js)
         self.assertNotIn('renderOutputEditCell(row, index, "price_mode")', table_body)
@@ -21482,7 +21493,9 @@ function collectQuoteExchangeRate() {
 }
 eval(extractFunction("quoteFxMultiplier"));
 eval(extractFunction("outputRowFxMultiplier"));
-eval(extractFunction("quoteAmountValue"));
+eval(extractFunction("convertedLineAmount"));
+eval(extractFunction("outputRowQuoteAmount"));
+eval(extractFunction("quoteUnitPriceValue"));
 eval(extractFunction("formatSubtotalValue"));
 let taxLabel = "GST";
 let taxRate = 0.09;
@@ -25427,6 +25440,7 @@ function quoteBasisPersistenceProjection() {
   return { quote_basis: state.quoteBasis, quote_basis_sections: state.quoteBasisSections };
 }
 function saveWorkspaceViewState() {}
+function rowsAtQuoteRate(rows) { return rows; }
 const BASIS_CHAT_FROZEN_RECORDS = new WeakMap(); const quoteSaveConflict = { noteSize() {} }; const WAITING_STAGES = ["analyzing", "generating"];
 
 eval([
@@ -26194,6 +26208,7 @@ assert.strictEqual(sanitizeRichTextHtml("<blink>Plain <em>x</em></blink>"), "Pla
 
         script = r"""
 function applyPricingAuthorityProjection(row){return row;}
+function quoteFxMultiplier(){return 1;}
 function currentPricingReference(){return state.pricingReferences[0];}
 const fs = require("fs");
 const assert = require("assert");
@@ -26318,7 +26333,7 @@ eval([
   "pricingAuthorityNumber",
   "unitPriceEditKind",
   "effectiveOutputUnitPrice",
-  "roundCommercialCents",
+  "roundCommercialCents", "convertedLineAmount",
   "synchronizeOwnedOutputRowPrice",
   "recalculateOutputRow",
   "normalizeLineItem",
@@ -26862,7 +26877,7 @@ eval([
   "formatAmount",
   "quoteFxMultiplier", "outputRowFxMultiplier",
   "roundCommercialCents",
-  "quoteAmountValue",
+  "convertedLineAmount", "outputRowQuoteAmount", "quoteUnitPriceValue",
   "recalculateOutputRow",
   "outputPriceAuthority", "outputPriceDenomination", "outputCellDisplayValue",
   "outputPricingIsDeferred",
@@ -27268,6 +27283,7 @@ let saved = false;
 let setDownloadFilesCalls = 0;
 function setDownloadFiles() { setDownloadFilesCalls += 1; }
 function syncQuoteExchangeRateField() {}
+function settleQuoteRate() {}
 function invalidateGeneratedExportsForPresentationChange() {}
 function updateOutputHeader() {}
 function updateDownloadButton() {}
@@ -27383,6 +27399,7 @@ function currentPricingReference() {
   return state.pricingReferences.find((reference) => reference.id === state.pricingReferenceId && reference.source === state.pricingReferenceSource) || null;
 }
 function syncPricingReferenceContextPills() {}
+function settleQuoteRate() {}
 function updatePricingReferenceDeleteButton() {}
 function updateOutputHeader() {}
 function syncControlStates() {}
@@ -28036,6 +28053,7 @@ function currentPricingReference() {
   return state.pricingReferences.find((reference) => reference.id === state.pricingReferenceId && reference.source === state.pricingReferenceSource) || null;
 }
 function syncPricingReferenceContextPills() {}
+function settleQuoteRate() {}
 function updatePricingReferenceDeleteButton() {}
 function updateOutputHeader() {}
 function syncControlStates() {}
@@ -28192,6 +28210,8 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
+const SavedLineAmounts = eval("(" + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0] + ")");
+function quoteFxMultiplier() { return 1; }
 
 function extractFunction(name, isAsync = false) {
   const marker = `${isAsync ? "async " : ""}function ${name}(`;
@@ -28459,6 +28479,8 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
+const SavedLineAmounts = eval("(" + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0] + ")");
+function quoteFxMultiplier() { return 1; }
 
 function extractFunction(name) {
   const marker = `function ${name}(`;
@@ -28784,6 +28806,8 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
+const SavedLineAmounts = eval("(" + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0] + ")");
+function quoteFxMultiplier() { return 1; }
 
 function extractFunction(name) {
   const marker = `function ${name}(`;
@@ -29265,6 +29289,11 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
+const SavedLineAmounts = eval("(" + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0] + ")");
+// These quotes have no exchange rate.
+const quoteFxMultiplier = () => 1;
+const numberOrNull = eval("(" + source.match(/^function numberOrNull\([^]*?^\}/m)[0] + ")");
+const rowsAtQuoteRate = rows => rows;
 const scenario = JSON.parse(process.argv[1]);
 function extractFunction(name) {
   let start = source.indexOf(`function ${name}(`);
@@ -33881,7 +33910,7 @@ eval([
   "formatAmount",
   "quoteFxMultiplier", "outputRowFxMultiplier",
   "roundCommercialCents",
-  "quoteAmountValue",
+  "convertedLineAmount", "outputRowQuoteAmount", "quoteUnitPriceValue",
   "synchronizeOwnedOutputRowPrice",
   "recalculateOutputRow",
   "normalizeOutputRow",
@@ -34101,7 +34130,7 @@ eval([
   "formatAmount",
   "quoteFxMultiplier", "outputRowFxMultiplier",
   "roundCommercialCents",
-  "quoteAmountValue",
+  "convertedLineAmount", "outputRowQuoteAmount", "quoteUnitPriceValue",
   "synchronizeOwnedOutputRowPrice",
   "recalculateOutputRow",
   "normalizeOutputRow",
@@ -44110,7 +44139,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 fresh.update({"quote_currency": "USD", "quote_exchange_rate": 0.7391})
                 [converted] = webapp.normalize_line_items_for_quote_basis_review(fresh)
                 self.assertEqual(converted["pricing_basis_amount"], 28.80)
-                self.assertEqual(converted["approved_quote_amount"], 21.29)  # 28.80 x 0.7391 = 21.28608
+                self.assertEqual(converted["approved_quote_amount"], 21.28)  # 14.40 x 0.7391 = 10.64304, so 2 x 10.64
                 repeated = {**fresh, "line_items": [converted]}
                 self.assertEqual(webapp.normalize_line_items_for_quote_basis_review(repeated), [converted])
 
@@ -48254,7 +48283,7 @@ function normalizeUnit(value = "") {
 }
 function normalizeCurrencyLabel(value = "") { return String(value || "").trim().toUpperCase(); }
 function numberOrNull(value) { const number = Number(value); return Number.isFinite(number) ? number : null; }
-function quoteAmountValue(value) { return roundCommercialCents(value); }
+function outputRowQuoteAmount(row, { basisAmount }) { return roundCommercialCents(basisAmount); }
 function quoteFxMultiplier() { return 1; }
 function collectQuoteCurrency() { return "SGD"; }
 const PricingReferenceMemory = eval("(" + /\nclass PricingReferenceMemory [\s\S]*?\n}\n/.exec(source)[0].trim() + ")");
