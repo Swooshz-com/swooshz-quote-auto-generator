@@ -1006,6 +1006,101 @@ const scenarios = {
     },
   },
 
+  // In a quote with an exchange rate an amount is its quantity times the unit price shown (#334). One saved while the whole
+  // line was converted keeps its amounts: in the page left open over the update, opened afterwards, in its files, after Confirm
+  // with nothing changed and in a duplicate. A line staff change takes the rule, and so do all lines once the rate changes,
+  // also where the earlier way gives the changed line the amount it had.
+  "converted-amounts": {
+    seconds: 75,
+    draft: cannedDraft([carpet(5), partition(8.7), chair(21)]),
+    async steps(flow) {
+      // At 0.7391537: 14.40 is 10.64, 40.25 is 29.75 and 6.00 is 4.43. Their lines are 72.00, 350.18 and 126.00 or 132.00 in SGD.
+      const quote = ([carpets, partitions, chairs], [subtotal, tax, total], { sqm = 5, chairCount = 22, prices = ["10.64", "29.75", "4.43"] } = {}) => ({
+        rows: [
+          [FLOORS, "sqm synthetic carpet tile", `${sqm} sqm`, prices[0], carpets],
+          [STRUCTURES, "m length synthetic double side partition", "8.7 m length", prices[1], partitions],
+          [RENTALS, "nos. synthetic cafe chair", `${chairCount} nos`, prices[2], chairs],
+          MANAGEMENT, WASTE,
+        ], subtotal, tax, total, currency: "USD", listPrices: ["14.40", "40.25", "6.00"], details: DETAILS, pages: 2,
+      });
+      const typeRate = async (rate) => {
+        await flow.page.locator("#quoteExchangeRate").fill(rate);
+        await flow.page.locator("#quoteExchangeRate").press("Tab");
+      };
+      const changeRate = async (rate) => {
+        await flow.run.openPanel(flow.page, "customer");
+        await typeRate(rate);
+        await flow.idle();
+        await flow.run.openPanel(flow.page, "output");
+      };
+      const changeQuantity = async (lineId, quantity) => {
+        await flow.run.openPanel(flow.page, "basis");
+        await flow.typeQuantity(lineId, quantity);
+        await flow.confirmPricing();
+      };
+
+      // Converted whole: 72.00 x 0.7391537 = 53.2191, 350.18 x 0.7391537 = 258.8368, 126.00 x 0.7391537 = 93.1334.
+      await flow.run.beforeConvertedLines(true, flow.page);
+      await flow.run.buildToBasis(flow.page, { details: DETAILS, atCustomer: async () => {
+        await flow.page.locator("#quoteCurrency").selectOption("USD");
+        await typeRate("0.7391537");
+      } });
+      await flow.run.tickOpenLines(flow.page);
+      await flow.confirmPricing();
+      await flow.checkOutput(quote(["53.22", "258.84", "93.13"], ["405.19", "36.47", "441.66"], { chairCount: 21 }));
+
+      // The update. The page left open works on as before, and the server takes what it saves: 132.00 x 0.7391537 = 97.5683.
+      await flow.run.beforeConvertedLines(false);
+      const saved = quote(["53.22", "258.84", "97.57"], ["409.63", "36.87", "446.50"]);
+      await changeQuantity("chair", "22");
+      await flow.checkQuote(saved, ["xlsx"]);
+      const id = await flow.quoteId();
+      await flow.toDashboard();
+
+      await flow.openBrowser();
+      await flow.checkCard(id, saved);
+      same(await flow.savesOf(async () => {
+        await flow.run.openDashboardQuote(flow.page, id);
+        await flow.run.openPanel(flow.page, "output");
+      }), [], "opening the quote saved it");
+      await flow.checkQuote(saved);
+      await flow.run.openPanel(flow.page, "basis");
+      await flow.confirmPricing();
+      await flow.checkQuote(saved, ["xlsx"]);
+      await flow.toDashboard();
+      await flow.checkCard(id, saved);
+
+      // In a duplicate too. 6 x 10.64 = 63.84, and back at 5 it is 53.20; the lines beside it stay.
+      const copyId = await flow.duplicate(id);
+      await flow.checkCard(copyId, saved);
+      await flow.run.openDashboardQuote(flow.page, copyId);
+      await flow.checkQuote(saved, ["xlsx"]);
+      await changeQuantity("carpet", "6");
+      await flow.checkOutput(quote(["63.84", "258.84", "97.57"], ["420.25", "37.82", "458.07"], { sqm: 6 }));
+      await changeQuantity("carpet", "5");
+      await flow.checkQuote(quote(["53.20", "258.84", "97.57"], ["409.61", "36.86", "446.47"]), ["xlsx"]);
+      await flow.toDashboard();
+
+      // Another rate: 6.00 x 0.7392 = 4.4352, so 22 x 4.44 = 97.68, though 132.00 x 0.7392 is the 97.57 it was; 8.7 x 29.75 =
+      // 258.825. Back at the first rate every line follows the rule: 22 x 4.43 = 97.46.
+      await flow.run.openDashboardQuote(flow.page, id);
+      await changeRate("0.7392");
+      await flow.checkOutput(quote(["53.20", "258.83", "97.68"], ["409.71", "36.87", "446.58"], { prices: ["10.64", "29.75", "4.44"] }));
+      await changeRate("0.7391537");
+      const now = quote(["53.20", "258.83", "97.46"], ["409.49", "36.85", "446.34"]);
+      await flow.checkQuote(now);
+
+      // 901 x 4.43 = 3,991.43 and 900 x 4.43 = 3,987.00, though 5,400.00 x 0.7391537 is 3,991.43 too.
+      await changeQuantity("chair", "901");
+      await flow.checkOutput(quote(["53.20", "258.83", "3,991.43"], ["4,303.46", "387.31", "4,690.77"], { chairCount: 901 }));
+      await changeQuantity("chair", "900");
+      const fewer = quote(["53.20", "258.83", "3,987.00"], ["4,299.03", "386.91", "4,685.94"], { chairCount: 900 });
+      await flow.checkQuote(fewer);
+      await flow.toDashboard();
+      await flow.checkCard(id, fewer);
+    },
+  },
+
   // A quote from before PDFs had a page limit holds 97 pages (#384). Staff can still refresh, change the price, the logo
   // and the photos, make the Excel and duplicate it; only adding a PDF is refused. A logo, a photo and a duplicate send the
   // files again, the long PDF with them. A price alone need not: the server said at the refresh that it holds them all.
