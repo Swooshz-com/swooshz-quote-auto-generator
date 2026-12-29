@@ -817,7 +817,8 @@ try {
   }
 
   // B12. Touch only: every press is a tap, as on a real tablet or phone. The panel is under the top bar on a wide screen and a
-  // sheet over a dimmed page on a narrow one; each tap does what it says and nothing under the panel is pressed.
+  // sheet over a dimmed page on a narrow one, up to 880 px. There a tap beside the panel only closes it; on a wide screen the
+  // page stays in use, so the tap also presses what it lands on.
   for (const [index, [device, width, height]] of [["tablet", 1024, 768], ["tablet", 768, 1024], ["phone", 375, 812], ["phone", 412, 915]].entries()) {
     served = { entries: [LATEST, ...OLDER] };
     const page = await freshPage({ address: `198.51.100.${120 + index}`, device: { viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } });
@@ -857,18 +858,39 @@ try {
     seen = await view(page);
     assert(seen.open && seen.title === "Updated 10 Dec 2026", `B12 ${device} ${width}: a tap on Back to latest does not go back`, seen);
     await tapClose();
-    // Beside the panel, over the Dashboard's own controls: the tap closes the panel and presses nothing there.
-    await tapOpen(width);
-    const pressed = await page.evaluate(() => { window.pressedBeside = []; document.addEventListener("click", (event) => window.pressedBeside.push(event.target.closest("button, a, [data-quote-session-id]")?.id || ""), true); return state.activeAppView; });
-    await page.touchscreen.tap(12, height - 12);
-    await shown(false);
-    const beside = await page.evaluate(() => ({ view: state.activeAppView, controls: window.pressedBeside.filter(Boolean) }));
-    assert(beside.view === pressed && !beside.controls.length, `B12 ${device} ${width}: a tap beside the panel pressed something under it`, beside);
+    // A tap on a control in sight beside the open panel, under the dimmed page. A phone's sheet may leave only a strip of the
+    // page without one; the tap then lands on that strip.
+    const tapBeside = async (where) => {
+      await tapOpen(where);
+      const before = await page.evaluate(() => {
+        window.pressedBeside = [];
+        window.besideListener ||= document.addEventListener("click", (event) => { const control = event.target.closest("button, a, label, input"); if (control) window.pressedBeside.push(control.id || control.textContent.trim()); }, true) || true;
+        const tenths = [5, 1, 2, 3, 4, 6, 7, 8, 9];
+        for (const control of document.querySelectorAll("button:enabled, a[href], label")) {
+          const { left, top, width: w, height: h } = control.getBoundingClientRect();
+          for (const at of w && h ? tenths.flatMap((down) => tenths.map((across) => ({ x: left + w * across / 10, y: top + h * down / 10 }))) : []) {
+            const under = document.elementsFromPoint(at.x, at.y);
+            if (under[0]?.id === "whatsNewBackdrop" && control.contains(under[1])) return { view: state.activeAppView, control: control.id || control.textContent.trim(), at };
+          }
+        }
+        return { view: state.activeAppView, control: "", at: { x: innerWidth / 2, y: innerHeight - 4 } };
+      });
+      assert(before.control || device === "phone", `B12 ${device} ${where}: no control is in sight beside the panel to tap on`, before);
+      await page.touchscreen.tap(before.at.x, before.at.y);
+      await shown(false);
+      const after = await page.evaluate(() => ({ view: state.activeAppView, pressed: window.pressedBeside }));
+      assert(after.view === before.view && !after.pressed.length, `B12 ${device} ${where}: a tap beside the panel pressed ${before.control || "something"} under it`, after);
+    };
+    const narrow = width <= 880;
+    if (narrow) await tapBeside(`${width}, Dashboard`);
+    else await tapOpen(width);
+    // On a wide screen the panel is still open here, and this one tap closes it too.
     await page.locator("#newQuoteButton").tap();
+    await shown(false);
     await page.locator("#imageIntake").waitFor({ state: "visible" });
     await page.waitForFunction(() => !appIsBusy(), null, { timeout: 20000 });
-    await tapOpen(`${width}, Upload`);
-    await tapClose();
+    if (narrow) await tapBeside(`${width}, Upload`);
+    else { await tapOpen(`${width}, Upload`); await tapClose(); }
     await page.setViewportSize({ width: height, height: width });
     await tapOpen(`${height}, on its side`);
     await tapClose();
