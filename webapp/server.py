@@ -187,6 +187,7 @@ from webapp.quote_engine import (
     comparable_catalog_description_key_without_leading_unit,
     infer_catalog_item_for_line_item,
     infer_unit_prefix,
+    without_leading_unit,
     item_section_values,
     legacy_pricing_catalog_id_aliases,
     items_a_line_may_mean,
@@ -214,7 +215,6 @@ from webapp.quote_engine import (
     score_possible_catalog_item_for_line,
     section_matches_item,
     unresolved_detail_contradicts_selected_reference,
-    without_leading_unit,
 )
 
 
