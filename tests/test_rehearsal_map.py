@@ -288,8 +288,19 @@ class RehearsalMapTests(unittest.TestCase):
         for rid in ("coolify-copy-service", "neon-data-branch"):
             self.assertIn("step 9", resources[rid]["delete"])
             self.assertIn("after the live deploy", resources[rid]["delete"])
-        uat = resources["uat-login-password"]
-        self.assertEqual((uat["kind"], uat["lifetime"], uat["name"]), ("credential_store_entry", "per_run", "SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD"))
+
+    def test_the_copys_password_is_made_on_the_copy_app_and_never_in_the_credential_store(self) -> None:
+        # toolkit env takes a value from the owner only, so a run cannot save one there (#260 row 47).
+        uat = next(r for r in self.data["resources"] if r["id"] == "uat-login-password")
+        self.assertEqual((uat["kind"], uat["lifetime"]), ("generated_secrets", "per_run"))
+        for text in (uat["name"], uat["created_by"], self.data["live_copy"]["run_values"]["SQAG_INTERNAL_ADMIN_LOGIN_PASSWORD"]):
+            self.assertIn("quote-rehearsal-copy", text)
+        runbook = (ROOT / "docs" / "internal-uat-coolify-deploy.md").read_text(encoding="utf-8")
+        for text in (runbook, json.dumps(self.data)):
+            self.assertNotIn("SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD", text)
+        data = copy.deepcopy(self.data)
+        next(r for r in data["resources"] if r["id"] == "uat-login-password")["kind"] = "credential_store_entry"
+        self.assertTrue(any("only the owner can save a value in the credential store" in e for e in self.check_with(data)))
 
     def test_data_branch_resets_its_own_passwords_and_stays_a_rehearsal_branch(self) -> None:
         for needle, _step in checker.DATA_BRANCH_CREATE_STEPS:

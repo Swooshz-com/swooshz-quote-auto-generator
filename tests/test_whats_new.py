@@ -398,16 +398,35 @@ class ReleaseEntryTest(unittest.TestCase):
 
     def test_a_live_commit_without_an_entry_leaves_only_the_day_rule(self):
         for name, live in (
-            ("no entries yet", {"entries": []}),
-            ("no notes file", {"files": {"app.txt": b"live\n"}}),
+            ("no entries yet", lambda: self.commit("2026-12-01T18:00:00+00:00", entries=[])),
+            ("never had the notes file", lambda: self.release_without_the_panel("2026-12-01T18:00:00+00:00")),
         ):
             with self.subTest(name):
-                if "files" in live:
-                    self.git("rm", "-q", "webapp/whats_new.json")
-                self.pin(self.commit("2026-12-01T18:00:00+00:00", **live))
+                self.pin(live())
                 for day, code in (("2026-12-02", 1), ("2026-12-03", 0)):
                     candidate = self.commit("2026-12-05T00:00:00+00:00", entries=[entry(day)])
                     self.assertEqual(self.check(candidate)[0], code)
+
+    def test_a_live_commit_that_lost_its_notes_file_is_refused(self):
+        # The entry is dated ahead, so the day alone would pass a candidate that carries only what staff already read.
+        read = [entry("2026-12-04"), entry("2026-11-20")]
+        had = self.commit("2026-12-01T18:00:00+00:00", entries=read, files={"app.txt": b"live\n"})
+        candidate = self.commit("2026-12-05T00:00:00+00:00", files={"app.txt": b"next\n"})
+        self.pin(had)
+        self.assertEqual(self.check(candidate)[0], 1)
+        self.git("checkout", "-q", "-b", "live", had)
+        self.git("rm", "-q", "webapp/whats_new.json")
+        deleted = self.commit("2026-12-02T00:00:00+00:00")
+        self.release_without_the_panel("2026-11-01T00:00:00+00:00")
+        self.git("merge", "-q", "--allow-unrelated-histories", "-s", "ours", "-m", "synthetic", had, date="2026-12-02T00:00:00+00:00")
+        dropped = self.git("rev-parse", "HEAD")
+        for name, live in (("deleted", deleted), ("dropped in a merge", dropped)):
+            with self.subTest(name):
+                self.pin(live)
+                self.assertEqual(self.check(candidate), (
+                    1, "Release notes refused: the commit live runs no longer has webapp/whats_new.json, but its history "
+                       "does, so staff may already have read this candidate's newest entry. Compare it by hand with the "
+                       "last notes in that history, and ask the owner before building."))
 
     def test_lives_notes_that_cannot_be_read_are_named_as_lives(self):
         candidate = self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-04")])

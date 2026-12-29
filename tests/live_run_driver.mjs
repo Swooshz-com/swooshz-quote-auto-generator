@@ -27,7 +27,7 @@ export async function drive({ command, baseUrl, work, env, address, steps, list,
   const ok = { schema: "sqag-live-run-ok/v1", record: "12345", release_commit: RELEASE, host: new URL(baseUrl).host, roles: "admin+staff", ai_cap_usd: cap, high_quality: false, expires_at: stamp(new Date(now.getTime() + 3600000)) };
   const file = path.join(work, "ok.json");
   fs.writeFileSync(file, JSON.stringify(ok));
-  const line = `LIVE-RUN-OK v1 release=${RELEASE} host=${ok.host} roles=admin+staff ai_cap_usd=${cap} high_quality=no expires=${ok.expires_at}`;
+  const line = `LIVE-RUN-OK v1 release=${RELEASE} host=server-ip:${new URL(baseUrl).port} roles=admin+staff ai_cap_usd=${cap} high_quality=no expires=${ok.expires_at}`;
   const argv = command === "clean" ? ["clean", "--run", list] : ["run", "--ok", file, ...(steps ? ["--steps", steps] : [])];
   return liveFeatureRun([...argv, "--allow-loopback-http"], {
     ...parts, env: { ...env }, chromium: asClient(address), print, logs: path.join(work, "live-run"), ledgers: path.join(work, "ledgers"),
