@@ -1201,7 +1201,9 @@ price before switching quote currency. At an exchange rate a line is its quantit
 price shown (1.01 at FX1.37 shows 1.38, so three give 4.14), worked out by `converted_line_amount`
 and its copy on the page. A line saved while the whole line was converted (4.15) keeps its amount
 until its quantity, its price or the rate changes, also on a page left open over the update, after
-Confirm with nothing changed, in a duplicate and in its files. The Dashboard card counts with the
+Confirm with nothing changed, in a duplicate and in its files. A changed line takes the rule also where
+converting it whole gives the amount it had: the page keeps the numbers an opened quote was saved with
+(`SavedLineAmounts`), the server and the Excel compare those of the row (`saved_line_amount`). The Dashboard card counts with the
 whole rate and shows four decimals of it. An exact half cent rounds up (40.5 x 2,946.45 is
 119,331.23), the same in the server, on the page, in the Excel's own formulas and in
 the PDF, tax included; a line saved a cent low before that rule keeps its amount, also

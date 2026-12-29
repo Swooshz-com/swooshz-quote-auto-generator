@@ -25393,6 +25393,7 @@ function quoteBasisPersistenceProjection() {
   return { quote_basis: state.quoteBasis, quote_basis_sections: state.quoteBasisSections };
 }
 function saveWorkspaceViewState() {}
+function rowsAtQuoteRate(rows) { return rows; }
 const BASIS_CHAT_FROZEN_RECORDS = new WeakMap(); const quoteSaveConflict = { noteSize() {} }; const WAITING_STAGES = ["analyzing", "generating"];
 
 eval([
@@ -27235,6 +27236,7 @@ let saved = false;
 let setDownloadFilesCalls = 0;
 function setDownloadFiles() { setDownloadFilesCalls += 1; }
 function syncQuoteExchangeRateField() {}
+function settleQuoteRate() {}
 function invalidateGeneratedExportsForPresentationChange() {}
 function updateOutputHeader() {}
 function updateDownloadButton() {}
@@ -27350,6 +27352,7 @@ function currentPricingReference() {
   return state.pricingReferences.find((reference) => reference.id === state.pricingReferenceId && reference.source === state.pricingReferenceSource) || null;
 }
 function syncPricingReferenceContextPills() {}
+function settleQuoteRate() {}
 function updatePricingReferenceDeleteButton() {}
 function updateOutputHeader() {}
 function syncControlStates() {}
@@ -28003,6 +28006,7 @@ function currentPricingReference() {
   return state.pricingReferences.find((reference) => reference.id === state.pricingReferenceId && reference.source === state.pricingReferenceSource) || null;
 }
 function syncPricingReferenceContextPills() {}
+function settleQuoteRate() {}
 function updatePricingReferenceDeleteButton() {}
 function updateOutputHeader() {}
 function syncControlStates() {}
@@ -28159,6 +28163,8 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
+const SavedLineAmounts = eval("(" + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0] + ")");
+function quoteFxMultiplier() { return 1; }
 
 function extractFunction(name, isAsync = false) {
   const marker = `${isAsync ? "async " : ""}function ${name}(`;
@@ -28425,6 +28431,8 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
+const SavedLineAmounts = eval("(" + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0] + ")");
+function quoteFxMultiplier() { return 1; }
 
 function extractFunction(name) {
   const marker = `function ${name}(`;
@@ -28749,6 +28757,8 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
+const SavedLineAmounts = eval("(" + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0] + ")");
+function quoteFxMultiplier() { return 1; }
 
 function extractFunction(name) {
   const marker = `function ${name}(`;

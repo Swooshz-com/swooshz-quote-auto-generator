@@ -35,6 +35,7 @@ const ANALYSIS_MODE_STANDARD = "standard";
 const EMPTY_BASIS = {};
 // These quotes have no Output rows, so none is held.
 const HeldOutput = { besideOutput: (held) => held };
+const rowsAtQuoteRate = (rows) => rows;
 const PRICING_REFERENCE_SOURCES = new Set(["company", "local", "bundled"]);
 const controls = [];
 let state = {};

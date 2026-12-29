@@ -77,7 +77,7 @@ from webapp.stored_quote_reads import (
 
 from scripts import pricing_reference_cleanup, pricing_reference_enrichment
 from scripts import quote_line_refusal, quote_template
-from scripts.commercial_amounts import converted_line_amount, tax_cents
+from scripts.commercial_amounts import converted_line_amount, saved_line_amount, tax_cents
 from webapp.forensics import (
     GENERATION_MANIFEST_COPIES_BYTES,
     MAX_GENERATION_MANIFEST_BYTES,
@@ -5048,8 +5048,9 @@ def quote_commercial_payload(payload: dict[str, Any]) -> dict[str, Any]:
                     quantity=quantity, unit_price=effective, rate=row_exchange_rate, basis_amount=basis_amount)
             elif raw_override is not None:
                 row["approved_quote_amount"] = (
-                    converted_line_amount(quantity=quantity, unit_price=effective, rate=row_exchange_rate,
-                                          basis_amount=basis_amount, saved=parse_float_or_none(row["approved_quote_amount"]))
+                    converted_line_amount(
+                        quantity=quantity, unit_price=effective, rate=row_exchange_rate, basis_amount=basis_amount,
+                        saved=saved_line_amount(raw_row, quantity=quantity, unit_price=effective, basis_amount=basis_amount))
                     if row_exchange_rate is not None and basis_amount is not None
                     else None
                 )
@@ -22942,7 +22943,8 @@ def normalize_owned_line_item(
         if normalized_exchange_rate is not None:
             item["approved_quote_amount"] = converted_line_amount(
                 quantity=quantity, unit_price=effective, rate=normalized_exchange_rate,
-                basis_amount=item["pricing_basis_amount"], saved=parse_float_or_none(raw.get("approved_quote_amount")),
+                basis_amount=item["pricing_basis_amount"],
+                saved=saved_line_amount(raw, quantity=quantity, unit_price=effective, basis_amount=item["pricing_basis_amount"]),
             )
     return item
 
@@ -23288,8 +23290,7 @@ def normalize_line_items(
             item["status"] = "quantity-review"
             item.pop("catalog_unit_price", None)
         raw_match_status = clean_text(raw.get("status")).lower()
-        saved_basis_amount, saved_quote_amount = (
-            parse_float_or_none(raw.get(key)) for key in ("pricing_basis_amount", "approved_quote_amount"))
+        saved_basis_amount = parse_float_or_none(raw.get("pricing_basis_amount"))
         if provider_result and not catalog_item and price_mode != "Included":
             item["status"] = "unmatched"
         elif (
@@ -23325,7 +23326,8 @@ def normalize_line_items(
                     item["pricing_basis_amount"] = basis_amount
                     exchange_rate = quote_exchange_rate_from_payload(payload) or 1
                     item["approved_quote_amount"] = converted_line_amount(
-                        quantity=quantity, unit_price=effective, rate=exchange_rate, basis_amount=basis_amount, saved=saved_quote_amount)
+                        quantity=quantity, unit_price=effective, rate=exchange_rate, basis_amount=basis_amount,
+                        saved=saved_line_amount(raw, quantity=quantity, unit_price=effective, basis_amount=basis_amount))
                 basis_currency = authority_currency
                 basis_source = authority_source
                 basis_id = authority_id
@@ -23355,7 +23357,8 @@ def normalize_line_items(
             item["pricing_basis_amount"] = basis_amount
             exchange_rate = quote_exchange_rate_from_payload(payload) or 1
             item["approved_quote_amount"] = converted_line_amount(
-                quantity=quantity, unit_price=unit_price_override, rate=exchange_rate, basis_amount=basis_amount, saved=saved_quote_amount)
+                quantity=quantity, unit_price=unit_price_override, rate=exchange_rate, basis_amount=basis_amount,
+                saved=saved_line_amount(raw, quantity=quantity, unit_price=unit_price_override, basis_amount=basis_amount))
             item["pricing_basis_currency"] = authority_currency
             item["pricing_reference_source"] = authority_source
             item["pricing_reference_id"] = authority_id
@@ -23463,7 +23466,8 @@ def normalize_line_items(
             if quantity is not None and quantity > 0:
                 item["pricing_basis_amount"] = row_basis_amount(quantity, trusted_price, saved_basis_amount)
                 item["approved_quote_amount"] = converted_line_amount(
-                    quantity=quantity, unit_price=trusted_price, basis_amount=item["pricing_basis_amount"], saved=saved_quote_amount,
+                    quantity=quantity, unit_price=trusted_price, basis_amount=item["pricing_basis_amount"],
+                    saved=saved_line_amount(raw, quantity=quantity, unit_price=trusted_price, basis_amount=item["pricing_basis_amount"]),
                     rate=pricing_authority_exchange_rate(normalized_authority, quote_exchange_rate_from_payload(payload) or 1),
                 )
         elif authority_supplied:
@@ -26811,7 +26815,8 @@ def line_items_aligned_to_quote_basis(
                         quantity=current_quantity, unit_price=trusted_price,
                         rate=pricing_authority_exchange_rate(next_item.get("pricing_authority"), exchange_rate or 1),
                         basis_amount=next_item["pricing_basis_amount"],
-                        saved=parse_float_or_none(next_item.get("approved_quote_amount")),
+                        saved=saved_line_amount(existing, quantity=current_quantity, unit_price=trusted_price,
+                                                basis_amount=next_item["pricing_basis_amount"]),
                     )
                 else:
                     next_item.pop("pricing_basis_amount", None)

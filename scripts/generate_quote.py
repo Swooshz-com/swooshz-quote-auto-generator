@@ -38,12 +38,12 @@ from xml.etree import ElementTree as ET
 
 if __package__:
     from . import quote_template
-    from .commercial_amounts import converted_line_amount, round_commercial_cents, tax_cents, tax_rate_text
+    from .commercial_amounts import converted_line_amount, quote_amount_number, round_commercial_cents, saved_line_amount, tax_cents, tax_rate_text
     from .quote_line_refusal import EXIT_CODE as LINE_REFUSED_EXIT
     from .quote_line_refusal import LINE_TOO_TALL, QUANTITY_TOO_LONG, TOP_SECTION_TOO_TALL, QuoteLineRefusal, number_text
 else:
     import quote_template
-    from commercial_amounts import converted_line_amount, round_commercial_cents, tax_cents, tax_rate_text
+    from commercial_amounts import converted_line_amount, quote_amount_number, round_commercial_cents, saved_line_amount, tax_cents, tax_rate_text
     from quote_line_refusal import EXIT_CODE as LINE_REFUSED_EXIT
     from quote_line_refusal import LINE_TOO_TALL, QUANTITY_TOO_LONG, TOP_SECTION_TOO_TALL, QuoteLineRefusal, number_text
 
@@ -234,7 +234,7 @@ class QuoteLine:
     pricing_authority: dict[str, Any] | None = None
     diagnostic_row_id: str = ""
     source_basis_line_id: str = ""
-    # The amount in the quote's currency that the quote was saved with, see converted_line_amount.
+    # The amount in the quote's currency that the quote was saved with, see saved_line_amount.
     saved_quote_amount: float | None = None
 
 
@@ -1079,26 +1079,25 @@ def prepare_lines(
                 amount = round_commercial_cents(quantity_num or 0.0, match.sale_unit_price if match else 0.0, saved_amount)
                 if status == "ambiguous" and allow_ambiguous:
                     status = "matched-from-ambiguous"
-        prepared.append(
-            QuoteLine(
-                section=clean_text(item.get("section")),
-                quantity=quantity_num,
-                unit=normalized_unit,
-                description=clean_text(item.get("description")),
-                pricing_keyword=query,
-                display_price=display_price,
-                price_mode=price_mode,
-                unit_price_override=unit_price_override_num,
-                matched_price=match if amount is not None else None,
-                amount=amount,
-                match_status=status,
-                match_candidates=candidates,
-                pricing_authority=authority,
-                diagnostic_row_id=str(item.get("diagnostic_row_id") or ""),
-                source_basis_line_id=str(item.get("source_basis_line_id") or ""),
-                saved_quote_amount=quote_amount_number(item.get("approved_quote_amount")),
-            )
+        line = QuoteLine(
+            section=clean_text(item.get("section")),
+            quantity=quantity_num,
+            unit=normalized_unit,
+            description=clean_text(item.get("description")),
+            pricing_keyword=query,
+            display_price=display_price,
+            price_mode=price_mode,
+            unit_price_override=unit_price_override_num,
+            matched_price=match if amount is not None else None,
+            amount=amount,
+            match_status=status,
+            match_candidates=candidates,
+            pricing_authority=authority,
+            diagnostic_row_id=str(item.get("diagnostic_row_id") or ""),
+            source_basis_line_id=str(item.get("source_basis_line_id") or ""),
         )
+        line.saved_quote_amount = saved_line_amount(item, quantity=line.quantity, unit_price=line_unit_price(line), basis_amount=line.amount)
+        prepared.append(line)
     return prepared
 
 
@@ -1460,20 +1459,6 @@ def quote_total_including_tax_label(brief: dict[str, Any]) -> str:
 def quote_exchange_rate(brief: dict[str, Any]) -> float:
     rate = as_float(brief.get("exchange_rate"), 1.0)
     return rate if rate > 0 else 1.0
-
-
-def quote_amount_number(value: Any) -> float | None:
-    if value in (None, ""):
-        return None
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    cleaned = str(value).replace(",", "").strip()
-    try:
-        return float(cleaned)
-    except ValueError:
-        return None
 
 
 def quote_amount(value: Any, exchange_rate: float = 1.0) -> float | None:
