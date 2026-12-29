@@ -77,7 +77,7 @@ from webapp.stored_quote_reads import (
 
 from scripts import pricing_reference_cleanup, pricing_reference_enrichment
 from scripts import quote_line_refusal, quote_template
-from scripts.commercial_amounts import tax_cents
+from scripts.commercial_amounts import converted_line_amount, saved_line_amount, tax_cents
 from webapp.forensics import (
     GENERATION_MANIFEST_COPIES_BYTES,
     MAX_GENERATION_MANIFEST_BYTES,
@@ -206,13 +206,13 @@ from webapp.quote_engine import (
     remembers_short_text,
     round_commercial_cents,
     row_basis_amount,
-    row_quote_amount,
     safe_catalog_item_id,
     safe_section_id,
     score_catalog_item_for_line,
     score_possible_catalog_item_for_line,
     section_matches_item,
     unresolved_detail_contradicts_selected_reference,
+    words_that_contradict_item,
 )
 
 
@@ -5036,8 +5036,9 @@ def quote_commercial_payload(payload: dict[str, Any]) -> dict[str, Any]:
         raw_override = parse_float_or_none(raw_row.get("unit_price_override"))
         basis_amount = parse_float_or_none(row.get("pricing_basis_amount"))
         replaced_amount = parse_float_or_none(row.get("approved_quote_amount"))
-        if state.get("replaced_exchange_rate") and basis_amount is not None and replaced_amount is not None and replaced_amount == row_quote_amount(
-            basis_amount, pricing_authority_exchange_rate(manual_authority, state["replaced_exchange_rate"]), replaced_amount,
+        if state.get("replaced_exchange_rate") and basis_amount is not None and replaced_amount is not None and replaced_amount == converted_line_amount(
+            quantity=quantity, unit_price=effective, basis_amount=basis_amount, saved=replaced_amount,
+            rate=pricing_authority_exchange_rate(manual_authority, state["replaced_exchange_rate"]),
         ):
             # Worked out at the rate that does not count, so it is worked out again below. Any other amount is left to review.
             row["approved_quote_amount"] = None
@@ -5046,10 +5047,13 @@ def quote_commercial_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 basis_amount = row_basis_amount(quantity, effective, parse_float_or_none(raw_row.get("pricing_basis_amount")))
                 row["pricing_basis_amount"] = basis_amount
             if parse_float_or_none(row.get("approved_quote_amount")) is None and row_exchange_rate is not None and basis_amount is not None:
-                row["approved_quote_amount"] = row_quote_amount(basis_amount, row_exchange_rate)
+                row["approved_quote_amount"] = converted_line_amount(
+                    quantity=quantity, unit_price=effective, rate=row_exchange_rate, basis_amount=basis_amount)
             elif raw_override is not None:
                 row["approved_quote_amount"] = (
-                    row_quote_amount(basis_amount, row_exchange_rate, parse_float_or_none(row["approved_quote_amount"]))
+                    converted_line_amount(
+                        quantity=quantity, unit_price=effective, rate=row_exchange_rate, basis_amount=basis_amount,
+                        saved=saved_line_amount(raw_row, quantity=quantity, unit_price=effective, basis_amount=basis_amount))
                     if row_exchange_rate is not None and basis_amount is not None
                     else None
                 )
@@ -5215,8 +5219,9 @@ def quote_commercial_state_errors(
             break
         approved_amount = parse_float_or_none(captured_row.get("approved_quote_amount"))
         if approved_amount is not None and expected_basis is not None and exchange_rate is not None and exchange_rate > 0:
-            expected_amount = row_quote_amount(
-                expected_basis, pricing_authority_exchange_rate(authority, exchange_rate), approved_amount,
+            expected_amount = converted_line_amount(
+                quantity=quantity, unit_price=effective, rate=pricing_authority_exchange_rate(authority, exchange_rate),
+                basis_amount=expected_basis, saved=approved_amount,
             )
             if round_commercial_cents(approved_amount) != expected_amount:
                 errors.append(QUOTE_COMMERCIAL_REVIEW_MESSAGE)
@@ -22937,8 +22942,10 @@ def normalize_owned_line_item(
     if effective is not None and effective >= 0 and quantity is not None and quantity > 0:
         item["pricing_basis_amount"] = row_basis_amount(quantity, effective, parse_float_or_none(raw.get("pricing_basis_amount")))
         if normalized_exchange_rate is not None:
-            item["approved_quote_amount"] = row_quote_amount(
-                item["pricing_basis_amount"], normalized_exchange_rate, parse_float_or_none(raw.get("approved_quote_amount")),
+            item["approved_quote_amount"] = converted_line_amount(
+                quantity=quantity, unit_price=effective, rate=normalized_exchange_rate,
+                basis_amount=item["pricing_basis_amount"],
+                saved=saved_line_amount(raw, quantity=quantity, unit_price=effective, basis_amount=item["pricing_basis_amount"]),
             )
     return item
 
@@ -23286,8 +23293,7 @@ def normalize_line_items(
             item["status"] = "quantity-review"
             item.pop("catalog_unit_price", None)
         raw_match_status = clean_text(raw.get("status")).lower()
-        saved_basis_amount, saved_quote_amount = (
-            parse_float_or_none(raw.get(key)) for key in ("pricing_basis_amount", "approved_quote_amount"))
+        saved_basis_amount = parse_float_or_none(raw.get("pricing_basis_amount"))
         if provider_result and not catalog_item and price_mode != "Included":
             item["status"] = "unmatched"
         elif (
@@ -23322,7 +23328,9 @@ def normalize_line_items(
                     basis_amount = row_basis_amount(quantity, effective, saved_basis_amount)
                     item["pricing_basis_amount"] = basis_amount
                     exchange_rate = quote_exchange_rate_from_payload(payload) or 1
-                    item["approved_quote_amount"] = row_quote_amount(basis_amount, exchange_rate, saved_quote_amount) if basis_amount is not None else None
+                    item["approved_quote_amount"] = converted_line_amount(
+                        quantity=quantity, unit_price=effective, rate=exchange_rate, basis_amount=basis_amount,
+                        saved=saved_line_amount(raw, quantity=quantity, unit_price=effective, basis_amount=basis_amount))
                 basis_currency = authority_currency
                 basis_source = authority_source
                 basis_id = authority_id
@@ -23351,7 +23359,9 @@ def normalize_line_items(
             basis_amount = row_basis_amount(quantity, unit_price_override, saved_basis_amount)
             item["pricing_basis_amount"] = basis_amount
             exchange_rate = quote_exchange_rate_from_payload(payload) or 1
-            item["approved_quote_amount"] = row_quote_amount(basis_amount, exchange_rate, saved_quote_amount)
+            item["approved_quote_amount"] = converted_line_amount(
+                quantity=quantity, unit_price=unit_price_override, rate=exchange_rate, basis_amount=basis_amount,
+                saved=saved_line_amount(raw, quantity=quantity, unit_price=unit_price_override, basis_amount=basis_amount))
             item["pricing_basis_currency"] = authority_currency
             item["pricing_reference_source"] = authority_source
             item["pricing_reference_id"] = authority_id
@@ -23458,9 +23468,10 @@ def normalize_line_items(
                 item["catalog_unit_price"] = trusted_price
             if quantity is not None and quantity > 0:
                 item["pricing_basis_amount"] = row_basis_amount(quantity, trusted_price, saved_basis_amount)
-                item["approved_quote_amount"] = row_quote_amount(
-                    item["pricing_basis_amount"], pricing_authority_exchange_rate(
-                        normalized_authority, quote_exchange_rate_from_payload(payload) or 1), saved_quote_amount,
+                item["approved_quote_amount"] = converted_line_amount(
+                    quantity=quantity, unit_price=trusted_price, basis_amount=item["pricing_basis_amount"],
+                    saved=saved_line_amount(raw, quantity=quantity, unit_price=trusted_price, basis_amount=item["pricing_basis_amount"]),
+                    rate=pricing_authority_exchange_rate(normalized_authority, quote_exchange_rate_from_payload(payload) or 1),
                 )
         elif authority_supplied:
             item["status"] = "unmatched"
@@ -26879,10 +26890,12 @@ def line_items_aligned_to_quote_basis(
                 if current_quantity is not None and current_quantity > 0:
                     next_item["pricing_basis_amount"] = row_basis_amount(
                         current_quantity, trusted_price, parse_float_or_none(next_item.get("pricing_basis_amount")))
-                    next_item["approved_quote_amount"] = row_quote_amount(
-                        next_item["pricing_basis_amount"], pricing_authority_exchange_rate(
-                            next_item.get("pricing_authority"), exchange_rate or 1),
-                        parse_float_or_none(next_item.get("approved_quote_amount")),
+                    next_item["approved_quote_amount"] = converted_line_amount(
+                        quantity=current_quantity, unit_price=trusted_price,
+                        rate=pricing_authority_exchange_rate(next_item.get("pricing_authority"), exchange_rate or 1),
+                        basis_amount=next_item["pricing_basis_amount"],
+                        saved=saved_line_amount(existing, quantity=current_quantity, unit_price=trusted_price,
+                                                basis_amount=next_item["pricing_basis_amount"]),
                     )
                 else:
                     next_item.pop("pricing_basis_amount", None)
@@ -27851,8 +27864,9 @@ def line_items_with_confirmed_basis_selections(
             "catalog", next_item, price=price, reference_authority=authority, catalog_item=catalog_item,
         )
         next_item["pricing_basis_amount"] = row_basis_amount(quantity, price)
-        next_item["approved_quote_amount"] = row_quote_amount(
-            next_item["pricing_basis_amount"], quote_exchange_rate_from_payload(payload) or 1,
+        next_item["approved_quote_amount"] = converted_line_amount(
+            quantity=quantity, unit_price=price, rate=quote_exchange_rate_from_payload(payload) or 1,
+            basis_amount=next_item["pricing_basis_amount"],
         )
         for key in ("category_order", "item_order"):
             value = catalogue_order_number(catalog_item.get(key))
@@ -27863,10 +27877,11 @@ def line_items_with_confirmed_basis_selections(
 
 
 class PricingSelectionConflict(Exception):
-    def __init__(self, refusals: list[dict[str, str]], public_ledger: dict[str, Any]):
+    def __init__(self, refusals: list[dict[str, str]], public_ledger: dict[str, Any], clashing_words: dict[str, dict[str, Any]] | None = None):
         super().__init__("Pricing selection is stale.")
         self.refusals = refusals
         self.public_ledger = public_ledger
+        self.clashing_words = clashing_words or {}
 
 
 class QuoteGone(PricingSelectionConflict):
@@ -28123,6 +28138,63 @@ def pricing_selection_outcomes_answer(outcomes: list[dict[str, str]]) -> dict[st
     }
 
 
+def pricing_selection_contradiction(
+    line: dict[str, Any], row: dict[str, Any], catalog_item: dict[str, Any], catalog_evidence: CatalogEvidence,
+) -> tuple[Any, Callable[[str], bool]] | None:
+    """The wording of a line or its row that does not match the item, with the check that refused it; None when both match."""
+    checks = (
+        (line.get("text"), lambda text: catalog_line_contradicts_item(text, catalog_item, catalog_items=catalog_evidence)),
+        (row.get("description"), lambda text: unresolved_detail_contradicts_selected_reference(
+            text, line.get("text"), catalog_item, catalog_items=catalog_evidence)),
+    )
+    return next(((text, contradicts) for text, contradicts in checks if clean_text(text) and contradicts(text)), None)
+
+
+# How long one Confirm looks for the words of all its refused lines together: the quote is locked meanwhile.
+CLASHING_WORDS_MAX_SECONDS = 1.0
+
+
+class ClashingWordsTimeUp(Exception):
+    """The time for a quote's refused lines is up."""
+
+
+def refused_reinclusion_words(
+    refusals: list[dict[str, str]], selections: list[dict[str, Any]], draft: dict[str, Any], lookup: dict[str, dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """By row id, the item and the words of the line that do not fit it, for each line refused as a contradiction that has any.
+
+    A line whose words are not all found when the time is up has none, and neither has any after it.
+    """
+    until = time.monotonic() + CLASHING_WORDS_MAX_SECONDS
+    views = pricing_ledger_draft_rows(draft)
+    items = {request["source_basis_line_id"]: lookup.get(request["catalog_item_id"]) for request in selections}
+    catalog_evidence = CatalogEvidence(list(lookup.values()))
+
+    def words_of(view: dict[str, Any], item: dict[str, Any]) -> list[str]:
+        contradiction = pricing_selection_contradiction(view["line"], view["row"], item, catalog_evidence)
+        if not contradiction:
+            return []
+        text, contradicts = contradiction
+
+        def contradicts_in_time(wording: str) -> bool:
+            if time.monotonic() > until:
+                raise ClashingWordsTimeUp
+            return contradicts(wording)
+
+        return words_that_contradict_item(text, item, contradicts_in_time, joining=catalog_evidence.joining_words)
+
+    named = {}
+    for row_id in (refusal["source_basis_line_id"] for refusal in refusals if refusal["reason"] == "contradiction"):
+        item = items[row_id]
+        try:
+            words = words_of(views[row_id], item)
+        except ClashingWordsTimeUp:
+            break
+        if words:
+            named[row_id] = {"item": clean_customer_quote_line_text(catalog_reference_values(item)[0]), "words": words}
+    return named
+
+
 def pricing_selection_compatibility_refusal(
     line: dict[str, Any],
     row: dict[str, Any],
@@ -28140,11 +28212,7 @@ def pricing_selection_compatibility_refusal(
         differs = any(pricing_unit_quantity_basis(unit) and not pricing_units_share_quantity_basis(unit, catalog_unit)
                       for unit in (measured, row.get("unit"), line.get("unit")))
         return "unit_review_required" if differs or pricing_unit_quantity_basis(measured) else PRICING_UNIT_MISSING
-    if (clean_text(line.get("text")) and catalog_line_contradicts_item(line.get("text"), catalog_item, catalog_items=catalog_evidence)) or (
-        clean_text(row.get("description")) and unresolved_detail_contradicts_selected_reference(
-            row.get("description"), line.get("text"), catalog_item, catalog_items=catalog_evidence)):
-        return "contradiction"
-    return ""
+    return "contradiction" if pricing_selection_contradiction(line, row, catalog_item, catalog_evidence) else ""
 
 
 def write_quote_session_pricing_ledger(storage: Any, session_id: str, expected: dict[str, Any], ledger: dict[str, Any]) -> None:
@@ -28843,7 +28911,8 @@ def apply_pricing_selections(
             rejected = [outcome for request, outcome in zip(selections, outcomes)
                         if request.get("reinclude") and outcome["status"] == "refused"]
             if rejected:
-                raise PricingSelectionConflict(rejected, public_pricing_ledger(existing))
+                raise PricingSelectionConflict(rejected, public_pricing_ledger(existing),
+                                               refused_reinclusion_words(rejected, selections, draft, lookup))
             staged = PricingSelectionDraft(
                 precondition.expected, ledger,
                 frozenset(request["source_basis_line_id"] for request in selections if request.get("reinclude")),
@@ -34395,7 +34464,10 @@ def quote_session_commercials(
         details = commercial_state.get("details") if isinstance(commercial_state.get("details"), dict) else {}
         tax = details.get("tax") if isinstance(details.get("tax"), dict) else {}
         currency = clean_text(details.get("currency")).upper()
-        exchange_rate = dashboard_safe_exchange_rate(details.get("exchange_rate"))
+        # The amounts count with the whole rate, as the page and the Excel do; only the answer's own rate has four decimals.
+        exchange_rate = parse_float_or_none(details.get("exchange_rate"))
+        if exchange_rate is not None and exchange_rate <= 0:
+            exchange_rate = None
         tax_rate = parse_float_or_none(tax.get("rate"))
         if tax_rate is not None and tax_rate > 1:
             tax_rate /= 100
@@ -34439,7 +34511,8 @@ def quote_session_commercials(
             ) if isinstance(row.get("pricing_authority"), dict) and row["pricing_authority"].get("variant") == "manual" else None
             row_exchange_rate = pricing_authority_exchange_rate(manual_authority, exchange_rate)
             quote_amount = (
-                row_quote_amount(base_amount, row_exchange_rate, parse_float_or_none(row.get("approved_quote_amount")))
+                converted_line_amount(quantity=quantity, unit_price=effective, rate=row_exchange_rate,
+                                      basis_amount=base_amount, saved=parse_float_or_none(row.get("approved_quote_amount")))
                 if row_exchange_rate is not None and base_amount is not None else None
             )
             if quote_amount is None:
@@ -34464,7 +34537,7 @@ def quote_session_commercials(
             "currency": currency,
             "tax_label": tax_label if tax_label in {"GST", "VAT"} else "",
             "tax_rate": tax_rate if tax_rate is not None and 0 <= tax_rate <= 1 else None,
-            "exchange_rate": exchange_rate,
+            "exchange_rate": dashboard_safe_exchange_rate(exchange_rate),
             "subtotal": subtotal_value,
             "tax_amount": tax_amount,
             "grand_total": grand_total,
@@ -42314,6 +42387,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 "status": "conflict",
                 "errors": [PRICING_SELECTION_STALE_MESSAGE],
                 **pricing_selection_outcomes_answer(exc.refusals),
+                # Beside the reasons, so a page opened before an update reads the answer as before.
+                **({"clashing_words": exc.clashing_words} if exc.clashing_words else {}),
                 "pricing_ledger": exc.public_ledger,
                 **quote_gone_mark(exc),
             }, status=409)

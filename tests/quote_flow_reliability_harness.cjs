@@ -32,6 +32,7 @@ async function generationOutputCases() {
     + '\nvar draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() { return false; }, listIsOwed() { return false; }, listToSend(files) { return files; }, async load() {},'
     + ' noteCopy(...copy) { this.copy = copy; }, copySourceFor() { return ""; } };';
   const productionSource = constants + '\n' + functions.join('\n') + '\n' + source.match(/^class HeldOutput \{[^]*?^\}/m)[0]
+    + '\n' + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0]
     + '\n' + source.match(/^class PricingReferenceMemory \{[^]*?^\}/m)[0];
   function productionContext() {
     const c = vm.createContext({ console, Set, Map });
