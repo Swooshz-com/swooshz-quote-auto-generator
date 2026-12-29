@@ -223,6 +223,71 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
             with self.subTest(life=life):
                 self.assertEqual((seen[-1]["list"], [text for step in seen for text in step["said"] if "no longer there" in text]), ("ref-aud", []))
 
+    def assert_asked_for(self, walk, currency):
+        """The box ends empty for this currency, no rate counts, and Next waits."""
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual((seen[-1]["currency"], seen[-1]["box"], seen[-1]["rate"], seen[-1]["next"]), (currency, "", None, True))
+
+    def test_reset_draft_puts_no_1_in_the_box_for_another_currency_than_the_prices(self):
+        """The quote's pricing reference went to AUD, so Reset Draft goes to AUD while the prices are still in SGD."""
+        self.assert_asked_for([["open", {"currency": "SGD", "rate": 1, "prices": "ref-sgd"}], ["wentTo", "AUD"], ["customerReset", None], ["pick", "ref-sgd-other"], ["take", None], ["currency", "AUD"]], "AUD")
+
+    def test_a_refresh_does_not_take_the_box_for_other_prices(self):
+        """The 1 of SGD prices in SGD, after the quote's pricing reference went to USD. Nor does opening the quote again."""
+        for again in (["refresh", {}], ["refresh", {"unread": True}], ["reopen", {"changed": True}]):
+            with self.subTest(again=again):
+                self.assert_asked_for([["currency", "USD"], ["wentTo", "USD"], ["currency", "SGD"], again, ["pick", "ref-sgd"], ["take", None]], "SGD")
+
+    def test_a_quote_saved_by_a_page_that_did_not_keep_the_currencies_of_its_rate_opens_as_before(self):
+        """Its rate counts for the two currencies it has when it is opened. A 1 is asked about, as in the quotes of the page before."""
+        for step, options in (("refresh", {}), ("reopen", {"changed": True})):
+            walk = [["currency", "USD"], ["wentTo", "USD"], ["currency", "SGD"], [step, {**options, "without": "exchangeRateIsFor"}], ["pick", "ref-sgd"], ["take", None]]
+            for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
+                with self.subTest(step, life=life):
+                    self.assertEqual((seen[-1]["currency"], seen[-1]["box"], seen[-1]["rate"], seen[-1]["asks"]), ("SGD", "1", 1, True))
+
+    def test_a_rate_stays_beside_a_deleted_pricing_reference_and_is_not_for_the_next_one(self):
+        """The quote kept no record of its prices, so with the pricing reference goes what currency they are in."""
+        for again in ([], [["refresh", "ref-sgd"]]):
+            walk = [["deleted", "ref-sgd"], *again, ["pick", "ref-aud"], ["take", None]]
+            for life, seen in self.walks(self.opened(*walk, currency="USD", rate=1.35)).items():
+                with self.subTest(refresh=bool(again), life=life):
+                    self.assertEqual([step["box"] for step in seen], ["1.35"] * (len(walk) - 1) + [""] * 2)
+
+    def test_an_old_quote_opened_before_the_pricing_references_are_read_keeps_its_rate(self):
+        for rate in (1, 1.35):
+            again = ["reopen", {"unread": True, "without": "exchangeRateIsFor"}]
+            for life, seen in self.walks(self.opened(again, currency="USD", rate=rate)).items():
+                with self.subTest(rate=rate, life=life):
+                    self.assertEqual((seen[-1]["box"], seen[-1]["rate"]), (str(rate), rate))
+
+    def test_a_refresh_keeps_the_rates_of_the_quote_and_of_the_picked_reference_apart(self):
+        steps = [["pick", "ref-aud"], ["rate", "22"], ["refresh", None], ["pick", "ref-sgd"]]
+        for life, seen in self.walks(self.opened(*steps, currency="USD", rate=1.35)).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["box"], step["rate"]) for step in seen[-3:]], [("22", 1.35), ("22", 1.35), ("1.35", 1.35)])
+
+    def test_the_1_of_a_reference_that_went_to_the_quotes_currency_is_not_the_rate_of_the_prices_before(self):
+        """The quote kept no record of its prices. Opened again it is in its reference's currency, and 1.35 was typed for the SGD prices."""
+        for again in ("refresh", "reopen"):
+            steps = [[again, {"moved": "USD"}], ["pick", "ref-sgd-other"], ["take", None], ["currency", "USD"]]
+            for life, seen in self.walks(self.opened(*steps, currency="USD", rate=1.35)).items():
+                with self.subTest(again=again, life=life):
+                    self.assertEqual([(step["currency"], step["box"], step["rate"]) for step in (seen[1], seen[-1])], [("USD", "1", 1), ("USD", "1.35", 1.35)])
+
+    def test_reset_draft_puts_no_1_in_the_box_of_a_quote_whose_prices_nobody_knows(self):
+        steps = [["customerReset", None], ["currency", "USD"], ["currency", "SGD"], ["pick", "ref-aud"], ["take", None]]
+        for life, seen in self.walks(self.opened(["deleted", "ref-sgd"], *steps, currency="SGD", rate=1)).items():
+            with self.subTest(life=life):
+                self.assertEqual((seen[-1]["currency"], seen[-1]["box"], seen[-1]["rate"], seen[-1]["next"]), ("SGD", "", None, True))
+
+    def test_a_1_from_before_the_first_pricing_reference_is_not_a_rate(self):
+        """The box starts at 1. Staff chose USD and SGD again, and then a pricing reference in AUD."""
+        for refresh in ([], [["refresh", None]]):
+            with self.subTest(refresh=bool(refresh)):
+                self.assert_asked_for([["startAgain", None], ["currency", "USD"], ["currency", "SGD"], *refresh, ["pick", "ref-aud"], ["take", None]], "SGD")
+
     def test_reset_draft_on_customer_drops_the_picked_reference(self):
         """It cleared the currency and the rate, and Next then took the picked one all the same."""
         for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [["pick", "ref-aud"], ["currency", "USD"], ["rate", "0.9"], ["customerReset", None], ["take", None]]} for life in LIVES}).items():
@@ -365,18 +430,27 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
                     ({"went": went, "running": went}, "" if went else AT_CONFIRM) for went in (False, True, True, False, False, True)])
                 self.assertEqual([step["said"] for step in seen if "sent" not in step], [[ASKED], [], [ASKED], [ASKED], []])
 
-    def test_confirm_does_not_ask_about_a_rate_of_1_from_an_unknown_currency(self):
-        """The quote kept no record of its prices, and its pricing reference was deleted meanwhile."""
-        for life, seen in self.walks(self.opened(["deleted", "ref-sgd"], ["confirm", {}], currency="USD", rate=1)).items():
-            with self.subTest(life=life):
-                self.assertNotIn("exchange rate", seen[-1]["window"])
-
     def test_the_second_press_of_a_double_click_is_not_the_answer(self):
         """It said for good that 1 is right, before anybody could read the question. Nor is a key held down."""
         presses = [{"after": after} for after in (5000, 150, 900, 900, 1000)]
         for life, seen in self.walks(self.opened(*[["confirm", press] for press in presses], **OLD)).items():
             with self.subTest(life=life):
                 self.assertEqual([(step["sent"]["went"], step["window"]) for step in seen[1:]], [*[(False, AT_CONFIRM)] * 4, (True, "")])
+
+    def test_a_double_click_on_a_page_that_is_slow_to_answer_is_not_the_answer(self):
+        """The page gets to the second press seconds later, or still has to show the question then. What counts is when staff pressed."""
+        presses = [{"late": 1500}, {"after": 150, "late": 4000, "draws": 3000}, {"after": 6000}, {"after": 5000}]
+        for life, seen in self.walks(self.opened(*[["confirm", press] for press in presses], **OLD)).items():
+            with self.subTest(life=life):
+                self.assertEqual([(step["sent"]["went"], step["window"]) for step in seen[1:]], [(False, AT_CONFIRM)] * 3 + [(True, "")])
+
+    def test_a_press_without_a_time_of_the_pages_clock_still_answers(self):
+        """None, zero, or a date's: it counts from when the page got to it, so nobody is asked for ever."""
+        for time in (None, 0, "soon", 1798502179000):
+            presses = [{"time": time}, {"after": 150, "time": time}, {"after": 1500, "time": time}]
+            for life, seen in self.walks(self.opened(*[["confirm", press] for press in presses], **OLD)).items():
+                with self.subTest(time=time, life=life):
+                    self.assertEqual([step["sent"]["went"] for step in seen[1:]], [False, False, True])
 
     def test_a_confirm_taken_up_again_after_a_refresh_asks_only_what_nobody_answered(self):
         """One pressed in the page of the version before asks, and leaves nothing running; one staff answered goes on."""

@@ -425,7 +425,7 @@ const state = {
   leftExchangeRates: {},
   // Each two currencies, as "SGD USD", staff said a rate of 1 is right for: typed, or answered at Confirm. Saved with the quote.
   rateOfOneMeant: [],
-  // When Confirm last asked about the rate of 1 of this quote.
+  // When Confirm last asked about the rate of 1 of this quote, by the page's clock (performance.now).
   rateOfOneAskedAt: 0,
   // The rate the opened quote was saved with in its reference's own currency, where it is 1 (CU-03). Kept in this tab only.
   replacedExchangeRate: null,
@@ -4223,6 +4223,15 @@ function exchangeRatesByKey() {
   return !key ? state.leftExchangeRates : { ...state.leftExchangeRates, [key]: elements.quoteExchangeRate?.value || "" };
 }
 
+const EXCHANGE_RATE_KEY = /^[A-Z]{3} [A-Z]{3}$/;
+
+// The two currencies the quote's own rate is for, saved beside it: its pricing reference may be in another currency when it is
+// opened. "" while the currency of its prices is not known.
+function savedExchangeRateKey() {
+  const key = exchangeRateKey() === shownExchangeRateKey() ? state.exchangeRateBoxKey : exchangeRateKey();
+  return EXCHANGE_RATE_KEY.test(key) ? key : "";
+}
+
 // The rate the quote's money is worked out with, also while the box shows the one for two other currencies. null: nobody
 // typed one yet, and it is never taken as 1.
 function collectQuoteExchangeRate() {
@@ -4245,9 +4254,12 @@ function syncQuoteExchangeRateField() {
   const key = shownExchangeRateKey(), last = state.exchangeRateBoxKey;
   if (last !== null && last !== key) {
     const [pricesIn, currency] = key.split(" "), [pricesWereIn, currencyWas] = last.split(" "), { value } = elements.quoteExchangeRate;
+    // What the prices are in is not known just now, as while the pricing references are not read: the box is for the ones before.
+    if (!pricesIn && currency === currencyWas) return;
     state.leftExchangeRates = exchangeRatesByKey();
-    // Nobody knows what the prices were in, or are in now: the rate may be a real one, so it stays and staff are asked to check it.
-    const stays = currency === currencyWas && !(pricesIn && pricesWereIn);
+    // Nobody knows what the prices were in: the rate may be a real one, so it stays and staff are asked to check it. The 1 of a
+    // quote that was never saved is only what the box starts with.
+    const stays = currency === currencyWas && !pricesWereIn && (state.quoteSessionDraftSaveStarted || exchangeRateNumber(value) !== 1);
     elements.quoteExchangeRate.value = state.leftExchangeRates[key] ?? (stays ? value : "");
   }
   state.exchangeRateBoxKey = key;
@@ -4389,12 +4401,17 @@ function setRateOfOneMeant(key, meant) {
 
 const RATE_OF_ONE_READ_MS = 1000;
 
+// When staff pressed, by the page's clock (performance.now). A slow page gets to a press later than that. A press that names
+// no time of that clock counts from now, so it can always answer.
+function pressedAt(event) {
+  const now = performance.now(), at = Number(event?.timeStamp);
+  return at > 0 && at <= now ? at : now;
+}
+
 // Whether this press of Confirm answers the question of the press before. One that comes sooner is the second press of a
 // double click, or a key held down: nobody has read the question yet.
-function rateOfOneIsAnswered() {
-  const askedAt = state.rateOfOneAskedAt;
-  state.rateOfOneAskedAt = Date.now();
-  if (!askedAt || state.rateOfOneAskedAt - askedAt < RATE_OF_ONE_READ_MS) return false;
+function rateOfOneIsAnswered(press) {
+  if (!state.rateOfOneAskedAt || pressedAt(press) - state.rateOfOneAskedAt < RATE_OF_ONE_READ_MS) return false;
   setRateOfOneMeant(exchangeRateKey(), true);
   return true;
 }
@@ -4453,7 +4470,8 @@ function resetQuoteCommercialFieldsToSelectedPricingReference(options = {}) {
   if (elements.taxLabel) elements.taxLabel.value = normalizeTaxLabel(tax.label || DEFAULT_TAX_LABEL);
   setInputValue(elements.taxRate, taxRatePercentText(tax.rate ?? DEFAULT_TAX_RATE));
   setQuoteCurrencyControls(currency);
-  setInputValue(elements.quoteExchangeRate, "1");
+  // The 1 a quote starts with before it has prices. For any others syncQuoteExchangeRateField puts it in, where the rate is 1.
+  setInputValue(elements.quoteExchangeRate, quotePricesCurrency() || state.quoteSessionDraftSaveStarted ? "" : "1");
   Object.assign(state, { exchangeRateBoxKey: null, leftExchangeRates: {} });
   setInputValue(elements.quoteTaxLabel, normalizeTaxLabel(tax.label || DEFAULT_TAX_LABEL));
   setInputValue(elements.quoteTaxRate, taxRatePercentText(tax.rate ?? DEFAULT_TAX_RATE));
@@ -5112,7 +5130,7 @@ function applyQuoteDetails(details = {}, options = {}) {
     const savedExchangeRate = Number(hasOwnValue(details, "exchange_rate") || ownedCommercial ? details.exchange_rate : 1);
     setInputValue(elements.quoteExchangeRate, Number.isFinite(savedExchangeRate) && savedExchangeRate > 0 ? String(savedExchangeRate) : "");
   }
-  if (!partial) Object.assign(state, { exchangeRateBoxKey: null, leftExchangeRates: {}, rateOfOneMeant: [] });
+  if (!partial) Object.assign(state, { exchangeRateBoxKey: options.exchangeRateIsFor ?? null, leftExchangeRates: options.leftExchangeRates ?? {}, rateOfOneMeant: [] });
   syncQuoteExchangeRateField();
   syncQuoteCommercialContextPills();
   if (shouldApply(quoteText, "terms_heading", partial)) setInputValue(elements.termsHeading, quoteText.terms_heading);
@@ -6685,6 +6703,7 @@ function buildSessionSnapshot() {
     boothDimensions: state.boothDimensions,
     knownDetailsSize: state.knownDetailsSize,
     leftExchangeRates: exchangeRatesByKey(),
+    exchangeRateIsFor: savedExchangeRateKey(),
     rateOfOneMeant: state.rateOfOneMeant,
     pickedPricingReference: state.pricingReferenceSelectionIntent,
     originalAnalysisSnapshot: state.originalAnalysisSnapshot,
@@ -7727,7 +7746,11 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     quoteDetailsWithFallbackDefaults(selectedPreset()?.details || {}, savedQuoteDetails, { preserveSavedState: true }),
     { preserveMissingLogo: true, serverFiles: options.serverFiles }
   );
-  applyQuoteDetails(restoredQuoteDetails, { includeLogo: true, clearLogo: true, keepUnloadedLogo: true });
+  applyQuoteDetails(restoredQuoteDetails, { includeLogo: true, clearLogo: true, keepUnloadedLogo: true,
+    // Only this tab's own copy holds the rates put away. A quote saved by a page from before exchangeRateIsFor has none: its
+    // rate counts for the two currencies it has now.
+    leftExchangeRates: isOwnedBrowserSnapshot && isPlainObject(savedState.leftExchangeRates) ? { ...savedState.leftExchangeRates } : {},
+    exchangeRateIsFor: EXCHANGE_RATE_KEY.test(savedState.exchangeRateIsFor) ? savedState.exchangeRateIsFor : null });
   state.images = await restoreSessionImages(restoredState.images, options.serverFiles ?? null);
   draftFileContents.noteServerFiles(targetSessionId, options.serverFiles ?? null);
   const restoredBasis = typeof canonicalQuoteBasis === "function"
@@ -7819,7 +7842,6 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     -1
   );
   if (Array.isArray(restoredState.rateOfOneMeant)) state.rateOfOneMeant = restoredState.rateOfOneMeant.filter((key) => typeof key === "string");
-  if (isOwnedBrowserSnapshot && isPlainObject(savedState.leftExchangeRates)) state.leftExchangeRates = { ...savedState.leftExchangeRates };
   // Saved with a rate other than 1 in its reference's currency: Output shows its prices at 1 now, so a file made before is
   // no longer this quote's. The file and the saved quote stay as they are until staff save or download again. A quote opened
   // for reading keeps offering its file, so this tab's copy of it, at 1 by then, holds the saved rate for the message.
@@ -20561,6 +20583,7 @@ function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot = b
     ...(snapshot.knownDetailsSize?.proposal || snapshot.knownDetailsSize?.decision ? { knownDetailsSize: snapshot.knownDetailsSize } : {}),
     // What staff said of a rate of 1, sent only when they did.
     ...(snapshot.rateOfOneMeant?.length ? { rateOfOneMeant: snapshot.rateOfOneMeant } : {}),
+    ...(snapshot.exchangeRateIsFor ? { exchangeRateIsFor: snapshot.exchangeRateIsFor } : {}),
     originalAnalysisSnapshot: snapshot.originalAnalysisSnapshot,
     ...(snapshot.standardServiceRows ? { standardServiceRows: snapshot.standardServiceRows } : {}),
     basisConfirmed: snapshot.basisConfirmed,
@@ -24823,9 +24846,10 @@ async function confirmBasis(options = {}) {
     syncControlStates();
     return;
   }
-  if (untypedRateOfOneMessage() && !rateOfOneIsAnswered()) {
+  if (untypedRateOfOneMessage() && !rateOfOneIsAnswered(options.press)) {
     showBlockedBasisAction(askRateOfOneMessage, "Check the exchange rate.", "NEEDS_INPUT");
     syncControlStates();
+    state.rateOfOneAskedAt = performance.now();
     if (restoredOperation) clearActiveJob();
     return;
   }
@@ -26801,7 +26825,7 @@ async function goToNextSidePanel(options = {}) {
   const index = activeSidePanelIndex();
   const step = state.activeSidePanel;
   // Confirm after a failed analysis says that failure, not that the placeholder line it left needs a decision (#250).
-  if (step === "basis" && analysisToRunAgain() && !state.quoteViewOnly) return confirmBasis();
+  if (step === "basis" && analysisToRunAgain() && !state.quoteViewOnly) return confirmBasis({ press: options });
   if (state.quoteViewOnly && !nextStepBlockReason(step)) return setSidePanel(SIDE_PANEL_SEQUENCE[Math.min(index + 1, SIDE_PANEL_SEQUENCE.length - 1)], { notify: true });
   if (nextStepBlockReason(step)) {
     elements.sideNextButton.blur();
@@ -26834,7 +26858,7 @@ async function goToNextSidePanel(options = {}) {
     return;
   }
   if (state.activeSidePanel === "basis") {
-    await confirmBasis();
+    await confirmBasis({ press: options });
     return;
   }
   if (state.activeSidePanel === "output") return;

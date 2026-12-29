@@ -45,8 +45,10 @@ const reference = (id) => ({ id, source: "local", label: id, currency: id.slice(
 const references = ["ref-sgd", "ref-sgd-other", "ref-aud", "ref-usd"].map(reference);
 const priceRecord = (id) => { const { currency, source, digest_sha256: digest } = references.find((entry) => entry.id === id); return { currency, source, id, digest }; };
 const changed = (target) => ["input", "change"].forEach((type) => handleQuoteDetailFieldChange({ type, target }));
-let clock = Date.now();
-Date.now = () => clock;
+const opened = Date.now();
+let clock = 60000, pressed = clock; // since the page opened, as its own clock and the time of a press are
+Date.now = () => opened + clock;
+performance = { now: () => clock };
 const syntheticRow = () => normalizeOutputRow({ quantity: 1, unit: "nos", description: "Synthetic" });
 // A finished new quote with one line, 36 sqm at a typed price of 14.40, and its Excel.
 // own: a pricing reference of the server's, for a case the server answers.
@@ -62,6 +64,7 @@ const newQuote = (life, currency, own) => {
   row.pricing_authority = buildPricingAuthority("manual", row, { price: 14.4 });
   state.outputRows = [normalizeOutputRow(row)];
 };
+const movedReferences = (currency) => state.pricingReferences.map((entry) => (currency && entry.id === state.pricingReferenceId ? { ...entry, currency, digest_sha256: "sha256:" + "e".repeat(64) } : entry));
 const steps = {
   currency(code) { fields.quoteCurrency.value = code; changed(fields.quoteCurrency); },
   custom(text) { steps.currency("__CUSTOM__"); fields.quoteCurrencyCustom.value = text; changed(fields.quoteCurrencyCustom); },
@@ -73,14 +76,25 @@ const steps = {
     return { meant: currentQuoteSessionDraftState().rateOfOneMeant };
   },
   // Staff press Confirm Quotation Basis, this many ms after the last press. resume: a Confirm taken up again after a refresh.
-  // went: it sent the quote's rows to the server.
-  async confirm({ after = 5000, resume = false } = {}) {
-    clock += after;
+  // went: it sent the quote's rows to the server. late: the page gets to the press this many ms later. draws: and needs this many ms to show
+  // what it says. time: the press names this time.
+  async confirm({ after = 5000, late = 0, draws = 0, resume = false, time } = {}) {
+    pressed += after;
+    const press = { timeStamp: time === undefined ? pressed : time };
+    clock = Math.max(clock, pressed + late);
     let went = false;
     missingDetailFields = () => []; // Quote Company is not part of these cases.
     refreshLineItemsFromServer = async () => { went = true; return { ok: false, data: { page_unloading: true } }; };
-    if (resume) state.activeJob = normalizeActiveJob({ id: newClientOperationId(), type: "confirm_basis", phase: "running", startedAt: new Date(clock).toISOString() });
-    await confirmBasis(resume ? { resume, operation: state.activeJob } : {});
+    if (resume) state.activeJob = normalizeActiveJob({ id: newClientOperationId(), type: "confirm_basis", phase: "running", startedAt: new Date().toISOString() });
+    if (resume) await confirmBasis({ resume, operation: state.activeJob });
+    else {
+      const page = { nextStepBlockReason, quoteDependencyChangesForNext, showBlockedBasisAction }, { activeSidePanel } = state;
+      showBlockedBasisAction = (...words) => { page.showBlockedBasisAction(...words); clock += draws; };
+      nextStepBlockReason = () => ""; quoteDependencyChangesForNext = () => []; state.activeSidePanel = "basis";
+      await goToNextSidePanel(press);
+      ({ nextStepBlockReason, quoteDependencyChangesForNext, showBlockedBasisAction } = page);
+      state.activeSidePanel = activeSidePanel;
+    }
     const running = Boolean(state.activeJob);
     Object.assign(state, { activeJob: null, isPreparingOutput: false });
     return { went, running };
@@ -154,12 +168,16 @@ const steps = {
     saySavedQuoteDiffers();
     if (JSON.stringify(draft) !== asSaved) throw new Error("opening the quote changed what is saved");
   },
-  // The quote as this page would save it now, opened from the Dashboard.
-  async reopen() {
+  // The quote as this page would save it now, opened from the Dashboard. changed: with the pricing references as they are now.
+  // without: the quote was saved by a page that did not keep this yet. unread and moved: as at refresh.
+  async reopen(options) {
+    const { changed = false, without = "", unread = false, moved = "" } = options || {}, pricingReferences = changed || moved ? movedReferences(moved) : references;
     const draft = JSON.parse(JSON.stringify({ ...currentQuoteSessionDraftState(), quoteSessionId: "quote-synthetic" }));
-    Object.assign(state, JSON.parse(emptyPage), { browserRecoveryScope: "synthetic", pricingReferences: references });
+    delete draft[without];
+    Object.assign(state, JSON.parse(emptyPage), { browserRecoveryScope: "synthetic", pricingReferences: unread ? [] : pricingReferences });
     committedOutputCurrency = "";
     await applyQuoteSessionSnapshot(draft, { sessionId: "quote-synthetic", forceQuoteView: true, restoreFurthestPanel: true, serverDraftVersion: "", serverFiles: [] });
+    if (unread) { state.pricingReferences = pricingReferences; renderProfileOptions(); }
     saySavedQuoteDiffers();
   },
   async duplicate(saved) {
@@ -193,18 +211,22 @@ const steps = {
   // An admin changed the currency of the quote's pricing reference: staff owe a choice.
   wentTo(currency) {
     const before = state.pricingReferences.find((entry) => entry.id === state.pricingReferenceId);
-    state.pricingReferences = state.pricingReferences.map((entry) => (entry === before ? { ...before, currency, digest_sha256: "sha256:" + "e".repeat(64) } : entry));
+    state.pricingReferences = movedReferences(currency);
     if (!quoteCommercialReviewRequired()) setQuoteCommercialReview("pricing_reference_digest_mismatch", before.id, before.source);
     renderProfileOptions();
   },
   // And they choose it again.
   changedReference(currency) { steps.wentTo(currency); steps.pick(state.pricingReferenceId); steps.take(); },
   // The tab is refreshed: the page starts again with nothing but the tab's own copy of the quote. deleted: this reference is gone by then.
-  async refresh(deleted) {
-    const copy = JSON.parse(JSON.stringify(buildSessionSnapshot())), pricingReferences = state.pricingReferences.filter((entry) => entry.id !== deleted);
-    Object.assign(state, JSON.parse(emptyPage), { browserRecoveryScope: "synthetic", pricingReferences });
+  // without: the copy is of a page that did not keep this yet. unread: the page reads the pricing references only later.
+  // moved: an admin changed the currency of the quote's pricing reference to this one meanwhile.
+  async refresh(deleted, { without = "", unread = false, moved = "" } = deleted?.constructor === Object ? deleted : {}) {
+    const copy = JSON.parse(JSON.stringify(buildSessionSnapshot())), pricingReferences = movedReferences(moved).filter((entry) => entry.id !== deleted);
+    delete copy[without];
+    Object.assign(state, JSON.parse(emptyPage), { browserRecoveryScope: "synthetic", pricingReferences: unread ? [] : pricingReferences });
     committedOutputCurrency = "";
     await applyQuoteSessionSnapshot(copy, {});
+    if (unread) { state.pricingReferences = pricingReferences; renderProfileOptions(); }
     saySavedQuoteDiffers();
   },
 };
@@ -225,7 +247,7 @@ saveDraftAsNewQuote = async (draft, files, sourceId, targetId) => {
   return { session: { session_id: targetId } };
 };
 ["renderQuoteDashboard", "scrollDashboardSessionIntoView", "setDashboardLoadingState"].forEach((name) => { globalThis[name] = () => {}; });
-const shown = () => { const messages = said; said = []; return { recorded: state.quoteCommercialSnapshot?.presence.exchange_rate, currency: collectQuoteCurrency(), tax: fields.quoteTaxRate.value, payee: collectQuoteDetails().quote_text.cheque_payee, next: missingCustomerFields().includes("Exchange rate above 0"), box: fields.quoteExchangeRate.value, rate: collectQuoteDetails().exchange_rate, list: shownPricingReferenceValue().replace("local::", ""), total: matchSummaryStats(state.outputRows).total, taxed: Number((matchSummaryStats(state.outputRows).total * (1 + collectTaxDetails().rate)).toFixed(2)), price: outputCellDisplayValue(state.outputRows[0] || {}, "quoted_unit_price"), uncounted: uncountedTypedPricesMessage(), excel: downloadFileIsFresh(), said: messages, window: stepMessagePopup.isOpen() ? stepMessagePopup.text : "" }; };
+const shown = () => { const messages = said; said = []; return { asks: Boolean(untypedRateOfOneMessage()), recorded: state.quoteCommercialSnapshot?.presence.exchange_rate, currency: collectQuoteCurrency(), tax: fields.quoteTaxRate.value, payee: collectQuoteDetails().quote_text.cheque_payee, next: missingCustomerFields().includes("Exchange rate above 0"), box: fields.quoteExchangeRate.value, rate: collectQuoteDetails().exchange_rate, list: shownPricingReferenceValue().replace("local::", ""), total: matchSummaryStats(state.outputRows).total, taxed: Number((matchSummaryStats(state.outputRows).total * (1 + collectTaxDetails().rate)).toFixed(2)), price: outputCellDisplayValue(state.outputRows[0] || {}, "quoted_unit_price"), uncounted: uncountedTypedPricesMessage(), excel: downloadFileIsFresh(), said: messages, window: stepMessagePopup.isOpen() ? stepMessagePopup.text : "" }; };
 (async () => {
   const results = {};
   for (const [name, { life, currency, walk, reference: own }] of Object.entries(JSON.parse(input))) {
