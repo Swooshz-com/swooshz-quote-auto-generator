@@ -116,6 +116,13 @@ A page takes only the reasons it knows and holds the quote at any other. So `sel
 `unit_missing`, and `selection_reasons` beside it has `unit_missing` by row id. A page opened before an update then says
 "This item needs pricing review." A new reason goes the same way.
 
+A line ticked back in is refused as a whole Confirm instead, on Quote Basis (NEEDS_INPUT), with the same reasons. For
+`contradiction`, `clashing_words` beside `selections` has by row id the item and the words of the line that do not fit it,
+and the message names them. The words come from asking the check that refused the line again, one word at a time
+(`words_that_contradict_item` in `webapp/quote_engine.py`), never from a list. They are the customer's text: they are in
+the answer and on the page only, never in a log. A line none can be named for is left out, and the message is the one
+without words, as it is for the other reasons.
+
 ## Inventory of visible failures
 
 "Before" is what main showed at 962fa15: **coded** (code plus message), **message only**, **unmapped** (nothing, or raw

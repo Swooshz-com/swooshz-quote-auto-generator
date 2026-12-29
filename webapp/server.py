@@ -211,6 +211,7 @@ from webapp.quote_engine import (
     score_possible_catalog_item_for_line,
     section_matches_item,
     unresolved_detail_contradicts_selected_reference,
+    words_that_contradict_item,
 )
 
 
@@ -27718,10 +27719,11 @@ def line_items_with_confirmed_basis_selections(
 
 
 class PricingSelectionConflict(Exception):
-    def __init__(self, refusals: list[dict[str, str]], public_ledger: dict[str, Any]):
+    def __init__(self, refusals: list[dict[str, str]], public_ledger: dict[str, Any], clashing_words: dict[str, dict[str, Any]] | None = None):
         super().__init__("Pricing selection is stale.")
         self.refusals = refusals
         self.public_ledger = public_ledger
+        self.clashing_words = clashing_words or {}
 
 
 class QuoteGone(PricingSelectionConflict):
@@ -27966,6 +27968,35 @@ def pricing_selection_outcomes_answer(outcomes: list[dict[str, str]]) -> dict[st
     }
 
 
+def pricing_selection_contradiction(
+    line: dict[str, Any], row: dict[str, Any], catalog_item: dict[str, Any], catalog_evidence: CatalogEvidence,
+) -> tuple[Any, Callable[[str], bool]] | None:
+    """The wording of a line or its row that does not match the item, with the check that refused it; None when both match."""
+    checks = (
+        (line.get("text"), lambda text: catalog_line_contradicts_item(text, catalog_item, catalog_items=catalog_evidence)),
+        (row.get("description"), lambda text: unresolved_detail_contradicts_selected_reference(
+            text, line.get("text"), catalog_item, catalog_items=catalog_evidence)),
+    )
+    return next(((text, contradicts) for text, contradicts in checks if clean_text(text) and contradicts(text)), None)
+
+
+def refused_reinclusion_words(
+    refusals: list[dict[str, str]], selections: list[dict[str, Any]], draft: dict[str, Any], lookup: dict[str, dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """By row id, the item and the words of the line that do not fit it, for each line refused as a contradiction that has any."""
+    views = pricing_ledger_draft_rows(draft)
+    items = {request["source_basis_line_id"]: lookup.get(request["catalog_item_id"]) for request in selections}
+    catalog_evidence = CatalogEvidence(list(lookup.values()))
+    named = {}
+    for row_id in (refusal["source_basis_line_id"] for refusal in refusals if refusal["reason"] == "contradiction"):
+        item = items[row_id]
+        contradiction = pricing_selection_contradiction(views[row_id]["line"], views[row_id]["row"], item, catalog_evidence)
+        words = words_that_contradict_item(contradiction[0], item, contradiction[1]) if contradiction else []
+        if words:
+            named[row_id] = {"item": clean_customer_quote_line_text(catalog_reference_values(item)[0]), "words": words}
+    return named
+
+
 def pricing_selection_compatibility_refusal(
     line: dict[str, Any],
     row: dict[str, Any],
@@ -27983,11 +28014,7 @@ def pricing_selection_compatibility_refusal(
         differs = any(pricing_unit_quantity_basis(unit) and not pricing_units_share_quantity_basis(unit, catalog_unit)
                       for unit in (measured, row.get("unit"), line.get("unit")))
         return "unit_review_required" if differs or pricing_unit_quantity_basis(measured) else PRICING_UNIT_MISSING
-    if (clean_text(line.get("text")) and catalog_line_contradicts_item(line.get("text"), catalog_item, catalog_items=catalog_evidence)) or (
-        clean_text(row.get("description")) and unresolved_detail_contradicts_selected_reference(
-            row.get("description"), line.get("text"), catalog_item, catalog_items=catalog_evidence)):
-        return "contradiction"
-    return ""
+    return "contradiction" if pricing_selection_contradiction(line, row, catalog_item, catalog_evidence) else ""
 
 
 def write_quote_session_pricing_ledger(storage: Any, session_id: str, expected: dict[str, Any], ledger: dict[str, Any]) -> None:
@@ -28679,7 +28706,8 @@ def apply_pricing_selections(
             rejected = [outcome for request, outcome in zip(selections, outcomes)
                         if request.get("reinclude") and outcome["status"] == "refused"]
             if rejected:
-                raise PricingSelectionConflict(rejected, public_pricing_ledger(existing))
+                raise PricingSelectionConflict(rejected, public_pricing_ledger(existing),
+                                               refused_reinclusion_words(rejected, selections, draft, lookup))
             staged = PricingSelectionDraft(
                 precondition.expected, ledger,
                 frozenset(request["source_basis_line_id"] for request in selections if request.get("reinclude")),
@@ -42047,6 +42075,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 "status": "conflict",
                 "errors": [PRICING_SELECTION_STALE_MESSAGE],
                 **pricing_selection_outcomes_answer(exc.refusals),
+                # Beside the reasons, so a page opened before an update reads the answer as before.
+                **({"clashing_words": exc.clashing_words} if exc.clashing_words else {}),
                 "pricing_ledger": exc.public_ledger,
                 **quote_gone_mark(exc),
             }, status=409)

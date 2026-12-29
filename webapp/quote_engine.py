@@ -775,6 +775,41 @@ def unresolved_detail_contradicts_selected_reference(
     return catalog_line_contradicts_item(detail, item, catalog_items=evidence)
 
 
+# A longer wording is refused without naming its words: each word asks the check again on all the words before it.
+CLASHING_WORDS_MAX_LINE_WORDS = 100
+
+
+def words_that_contradict_item(text: Any, item: dict[str, Any], contradicts: Callable[[str], bool]) -> list[str]:
+    """The words of a refused wording that do not fit the item, in their order; [] when none can be named.
+
+    The wording starts with only the words of the item's own name, and its other words go back in one at a time: one that
+    makes `contradicts`, the check that refused the wording, refuse it again does not fit and stays out.
+    """
+    bracketed = bracketed_catalog_reference_parts(text)
+    reference, detail = bracketed or ("", clean_text(text))
+    words = detail.split()
+    if len(words) > CLASHING_WORDS_MAX_LINE_WORDS:
+        return []
+
+    def refused(positions: set[int]) -> bool:
+        said = " ".join(words[position] for position in sorted(positions))
+        return contradicts(f"[ {reference} ] - {said}" if reference and said else f"[ {reference} ]" if reference else said)
+
+    own_words = {word for name in catalog_reference_values(item) for word in comparable_catalog_description_key(name).split()}
+    others = [position for position, word in enumerate(words) if set(comparable_catalog_description_key(word).split()) - own_words]
+    fitting = set(range(len(words))) - set(others)
+    if refused(fitting):
+        return []
+    clashing: dict[str, str] = {}
+    for position in others:
+        if refused(fitting | {position}):
+            word = re.sub(r"^[\s,.;:()\"']+|[\s,.;:()\"']+$", "", words[position])
+            clashing.setdefault(word.casefold(), word)
+        else:
+            fitting.add(position)
+    return list(clashing.values())
+
+
 def explicit_catalog_keyword_has_usable_overlap(
     line_text: Any,
     item: dict[str, Any],

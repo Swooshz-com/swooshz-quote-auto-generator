@@ -1,0 +1,121 @@
+// A line whose words were changed with Re to ones its price list item does not have, then X'd and ticked back in: the message
+// that its old price was not put back names the words that do not fit, for one line and for five, and shortens as they are X'd or changed.
+import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { QuoteFlow, cannedDraft } from "./lib/quote-flow-steps.mjs";
+import fs from "node:fs/promises";
+import path from "node:path";
+
+const run = new SyntheticQuoteRun("old-price-words");
+const item = (id, section, description, unit, price, families = []) => ({ section, id, description, unit_hint: unit, sale_unit_price: price, internal_cost: price / 1.2,
+  default_quantity: 1, default_quote_amount: price, gst_multiplier: 1, markup_multiplier: 1.2, remarks: [], extra_values: [], aliases: [],
+  match_terms: [], object_families: families, visual_references: [] });
+const [floors, seats, arches] = ["Synthetic Floors", "Synthetic Seats", "Synthetic Arches"];
+const PLATFORM = "sqm 100mm raised platform with aluminum edging";
+const DECK = "sqm 200mm raised platform with aluminum edging";
+const STOOL = "nos. bar stool, white";
+const CARPET = "sqm carpet tile, grey";
+const ARCH = "nos. entrance arch panel";
+const catalogueItems = [item("platform", floors, PLATFORM, "sqm", 40), item("deck", floors, DECK, "sqm", 55), item("carpet", floors, CARPET, "sqm", 15),
+  item("stool", seats, STOOL, "nos", 25), item("arch", arches, ARCH, "nos", 90, ["arch_panel"]), item("garden-arch", arches, "nos. garden arch", "nos", 70, ["arch"])];
+const line = (id, section, text, quantity, unit) => ({ id, section, text, quantity, unit, keyword: id });
+const lines = [line("platform", floors, PLATFORM, 36, "sqm"), line("deck", floors, DECK, 20, "sqm"), line("carpet", floors, CARPET, 12, "sqm"),
+  line("stool", seats, STOOL, 4, "nos"), line("arch", arches, ARCH, 2, "nos")];
+// The words Re writes behind each item's name. The arch clashes by a word of its own name, which stands
+// for another item too: no word to name.
+const DETAILS = {
+  platform: "Full floor coverage beneath carpet and turf finishes with wooden edging",
+  deck: "Stage with <b>wooden</b> edging",
+  carpet: "Blue, for the lounge",
+  stool: "Black seat with red legs",
+  arch: "Arch over main entrance",
+};
+const DECISION = "Rows need a decision. ";
+const CODE = " Code: NEEDS_INPUT.";
+const ONE = "Change the line with Re, exclude it, or confirm again and enter its price in Output.";
+const MORE = "Change the lines with Re, exclude them, or confirm again and enter their prices in Output.";
+const WITHOUT_WORDS = (name) => `The old price could not be restored for "${name}". Exclude the line, or confirm again and enter its price in Output.`;
+
+const result = {};
+try {
+  await run.start(cannedDraft(lines), { catalogueItems });
+  const page = await run.signedInPage();
+  page.setDefaultTimeout(15000);
+  const flow = new QuoteFlow(run, page);
+  const popup = page.locator("#stepMessagePopup");
+  const said = async () => (await popup.isVisible() ? (await page.locator("#stepMessagePopupMessages").innerText()).replace(/\s+/g, " ").trim() : "");
+  const tickedBackIn = async (ids) => {
+    await run.openPanel(page, "basis");
+    for (const id of ids) await run.tag(page, id, "Exclude");
+    await page.waitForFunction((all) => all.every((id) => basisLineIsSavedExcluded({ id })), ids, { timeout: 30000 });
+    for (const id of ids) await run.tag(page, id, "Include");
+    await flow.idle();
+  };
+  const refused = async () => {
+    const answer = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/quote-sessions/pricing-selections");
+    await run.confirm(page);
+    const response = await answer;
+    await popup.waitFor({ state: "visible", timeout: 30000 });
+    await flow.idle();
+    assert(response.status() === 409, "the clashing line was not refused", response.status());
+    // What a page opened before an update reads is as it was: the words stand in a part of their own.
+    const { selections } = await response.json();
+    assert(selections.every((entry) => Object.keys(entry).sort().join() === "reason,source_basis_line_id,status" && entry.reason === "contradiction"),
+      "the refusal an older page reads changed", selections);
+    return said();
+  };
+  const priceOf = (id) => page.evaluate((rowId) => effectiveOutputUnitPrice(state.outputRows.find((row) => row.source_basis_line_id === rowId)), id);
+
+  await run.buildToBasis(page);
+  await run.tickOpenLines(page);
+  await flow.confirmPricing();
+  for (const { id, text } of lines) await flow.revise(id, "change the details", { tag: null, quantity: null, unit: null, text: `[ ${text} ] - ${DETAILS[id]}` });
+  await flow.confirmPricing();
+
+  // 1. The owner's steps on one line, then Confirm again as the message says.
+  await tickedBackIn(["platform"]);
+  result.one = await refused();
+  assert(result.one === `${DECISION}"wooden" does not fit "${PLATFORM}", so its old price was not put back. ${ONE}${CODE}`, "the message does not name the word", result.one);
+  await flow.confirmPricing();
+  assert(await priceOf("platform") === null && await priceOf("deck") === 55, "Confirm again did not ask for the price of the refused line alone");
+
+  // 2. Every line at once; each has its own words, and the one without any keeps the other sentence.
+  await tickedBackIn(["deck", "carpet", "stool", "arch"]);
+  const parts = { deck: `"<b>wooden</b>" does not fit "${DECK}"`, carpet: `"Blue" does not fit "${CARPET}"`, stool: `"Black" and "red" do not fit "${STOOL}"` };
+  const listed = (ids) => ids.map((id) => parts[id]).join(", ");
+  result.many = await refused();
+  assert(result.many === `${DECISION}${listed(["deck", "carpet", "stool"])}, so their old prices were not put back. ${MORE} ${WITHOUT_WORDS(ARCH)}${CODE}`,
+    "the message does not give each line its own words", result.many);
+  assert(await page.locator("#stepMessagePopupMessages b, #stepMessagePopupMessages strong b").count() === 0, "a word of the line reached the page as markup");
+  await page.setViewportSize({ width: 375, height: 812 });
+  const box = await page.locator("#stepMessagePopupMessages").evaluate((element) => ({ wide: element.scrollWidth - element.clientWidth, right: element.getBoundingClientRect().right }));
+  assert(box.wide <= 1 && box.right <= 375, "the message is cut off on a phone", box);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+
+  // 3. It follows the lines that are still in.
+  await run.tag(page, "arch", "Exclude");
+  await run.tag(page, "carpet", "Exclude");
+  await run.tag(page, "deck", "Exclude");
+  result.left = await said();
+  assert(result.left === `${DECISION}${parts.stool}, so its old price was not put back. ${ONE}${CODE}`, "the message does not follow the lines left", result.left);
+  // Changed with Re as it says, the line no longer has those words. The message lies over Send until staff close it; Enter sends too.
+  await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ tag: null, quantity: null, unit: null, text: `[ ${STOOL} ] - Seat with backrest` }));
+  await page.locator('#basisReviewSurface li[data-basis-key="stool"] .basis-line-tool').click();
+  await page.locator("#basisChatPrompt").fill("white again");
+  await page.locator("#basisChatPrompt").press("Enter");
+  await page.locator("#basisChatApplyButton:not([disabled])").click({ timeout: 15000 });
+  await page.locator("#basisChatOverlay").waitFor({ state: "hidden", timeout: 15000 });
+  await flow.idle();
+  assert(await said() === "", "the message still names words the line no longer has", await said());
+
+  // The words are the customer's: none of them in a log.
+  const logged = [];
+  for (const entry of await fs.readdir(run.dirs.logs, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile()) logged.push(await fs.readFile(path.join(entry.parentPath, entry.name), "utf8"));
+  }
+  assert(!/wooden|does not fit/i.test(logged.join("\n") + run.serverErr), "a log holds the words of a line");
+  run.finish(result);
+} catch (error) {
+  run.fail(error);
+} finally {
+  await run.close();
+}
