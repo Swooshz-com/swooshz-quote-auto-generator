@@ -23168,6 +23168,8 @@ async function openSavedCopy(operation) {
       // Its own Confirm too: a line changed on Quote Basis since, as in another tab, is for staff to confirm.
       const waits = draftHasOutput(source) && source.basisConfirmed === true && state.basisConfirmed === true
         && copyWaitsForPrices(source.outputRows, state.outputRows);
+      // As when the copy is made: its lines keep the amounts its source was saved with (saveDraftAsNewQuote).
+      if (waits) state.savedLineAmounts = SavedLineAmounts.ofDraft(source, quoteFxMultiplier());
       made = waits ? await priceDuplicatedOutput(session, operationIsCurrent, targetSessionId, source.outputRows, state.outputRows) : { session };
       if (!made) return false;
       // Refused because the save this page sent before it was loaded again got there first: the copy is as that one left it.

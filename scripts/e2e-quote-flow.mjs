@@ -1074,6 +1074,17 @@ const scenarios = {
       await flow.checkCard(id, saved);
 
       // In a duplicate too. 6 x 10.64 = 63.84, and back at 5 it is 53.20; the lines beside it stay.
+      // Also when the page is loaded again before the copy has its prices.
+      const prices = "**/api/quote-sessions/pricing-selections";
+      const asked = new Promise((resolve) => { flow.page.route(prices, resolve, { times: 1 }); });
+      await flow.page.locator(`#dashboardSessionsList [data-quote-session-id="${id}"]`).click();
+      await flow.page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
+      await asked;
+      await flow.refresh();
+      await flow.idle();
+      assert(await flow.quoteId() !== id, "the copy did not open after the refresh");
+      await flow.checkOutput(saved);
+      await flow.toDashboard();
       const copyId = await flow.duplicate(id);
       await flow.checkOutput(saved);
       await flow.toDashboard();
