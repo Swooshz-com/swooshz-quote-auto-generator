@@ -970,10 +970,12 @@ test("a Duplicate refused by the request limit is tried again against the quote 
     openQuote: async (id) => { app.shown = id; },
     duplicate: async () => {
       made += 1;
-      if (made > 1) return `copy ${made}`;
+      if (made > 1) return (app.shown = `copy ${made}`);
       app.shown = "refused copy";
       throw new Error("the new quote was not made");
     },
+    step: async () => "output",
+    quoteId: async () => app.shown,
     server: async (id) => ({ exports: { xlsx: { exists: id === OWN.quote } } }),
     excel: async () => {},
     closeReady: async () => {},
@@ -986,7 +988,8 @@ test("a Duplicate refused by the request limit is tried again against the quote 
 
 test("a copy with other rows fails in words that say where, holds no word of the quote, and leaves both copies for the steps after it", async () => {
   const rows = (shown) => [{ description: "Planted words", shown }, { description: "Other planted words", shown: 3 }];
-  const app = { rows: async () => rows(app.shown === OWN.quote ? 12.5 : null), openQuote: async (id) => { app.shown = id; }, home: async () => {}, duplicate: async () => `copy ${(app.made = (app.made ?? 0) + 1)}` };
+  const app = { rows: async () => rows(app.shown === OWN.quote ? 12.5 : null), openQuote: async (id) => { app.shown = id; }, home: async () => {}, step: async () => "output", quoteId: async () => app.shown,
+    duplicate: async () => (app.shown = `copy ${(app.made = (app.made ?? 0) + 1)}`) };
   const kit = { have: {}, need: () => OWN.quote };
   await assert.rejects(CORE_STEPS.find(({ lines }) => lines.includes("DB-11")).run(kit, app), { message: 'the copy has other rows: {"rows":[2,2],"changed":{"shown":1}}' });
   assert.deepEqual(kit.have.copies, ["copy 1", "copy 2"]);
