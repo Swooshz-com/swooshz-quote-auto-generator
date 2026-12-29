@@ -86,11 +86,6 @@ def row_basis_amount(quantity: float, unit_price: float, saved: float | None = N
     return round_commercial_cents(quantity, unit_price, saved)
 
 
-def row_quote_amount(basis_amount: float, exchange_rate: float, saved: float | None = None) -> float | None:
-    """Convert an already rounded line using the caller's validated rate; `saved` as for `row_basis_amount`."""
-    return round_commercial_cents(basis_amount, exchange_rate, saved)
-
-
 def quote_commercial_historical_effective_unit_price(
     row: dict[str, Any],
     *,

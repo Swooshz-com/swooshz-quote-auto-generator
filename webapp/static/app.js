@@ -357,6 +357,8 @@ const state = {
   // The quote whose last Excel or PDF stopped at its rows (outputRowsValid). Page state, not saved.
   excelStoppedFor: "",
   heldOutput: null,
+  // SavedLineAmounts, null where no quote was opened. Page state, not saved: the saved rows say it again.
+  savedLineAmounts: null,
   outputSortMode: "pricing_reference",
   analysisFindings: [],
   blockingClarificationQuestions: [],
@@ -3887,7 +3889,7 @@ function applyPricingAuthorityProjection(row = {}, authority = null) {
   const quantity = numberOrNull(row.quantity);
   if (quantity !== null && quantity > 0) {
     row.pricing_basis_amount = roundCommercialCents(quantity, price, row.pricing_basis_amount);
-    row.approved_quote_amount = quoteAmountValue(row.pricing_basis_amount, outputRowFxMultiplier(row), row.approved_quote_amount);
+    row.approved_quote_amount = outputRowQuoteAmount(row, { unitPrice: price });
   }
   return row;
 }
@@ -6719,11 +6721,11 @@ function buildSessionSnapshot() {
     workflowStage: quoteWorkflowStage(),
     quoteBasis: persistedBasis.quote_basis,
     quoteBasisSections: persistedBasis.quote_basis_sections,
-    lineItems: currentReinclusionRows(),
-    outputRows: state.outputRows,
-    originalOutputRows: state.originalOutputRows,
+    lineItems: rowsAtQuoteRate(currentReinclusionRows()),
+    outputRows: rowsAtQuoteRate(state.outputRows),
+    originalOutputRows: rowsAtQuoteRate(state.originalOutputRows),
     outputErrors: state.outputErrors,
-    ...(state.heldOutput ? { heldOutput: state.heldOutput } : {}),
+    ...(state.heldOutput ? { heldOutput: heldOutputAtQuoteRate(state.heldOutput) } : {}),
     outputSortMode: state.outputSortMode,
     analysisFindings: state.analysisFindings,
     blockingClarificationQuestions: state.blockingClarificationQuestions,
@@ -7797,6 +7799,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     ? canonicalQuoteBasisForPersistence(restoredBasis, restoredSections)
     : restoredBasis;
   state.quoteBasisSections = restoredSections;
+  state.savedLineAmounts = SavedLineAmounts.ofDraft(restoredState, quoteFxMultiplier());
   state.lineItems = Array.isArray(restoredState.lineItems)
     ? restoredState.lineItems.map((row) => normalizeRestoredPricingRow(row, normalizeLineItem))
     : [];
@@ -13029,6 +13032,7 @@ function clearGeneratedQuoteState() {
   state.outputRows = [];
   state.originalOutputRows = [];
   state.heldOutput = null;
+  state.savedLineAmounts = null;
   state.outputErrors = [];
   state.outputRevision = 0;
   state.analysisFindings = [];
@@ -13942,11 +13946,76 @@ function outputRowFxMultiplier(row = {}) {
     ? 1 : quoteFxMultiplier();
 }
 
-function quoteAmountValue(value, multiplier = quoteFxMultiplier(), saved = null) {
-  const numeric = numberOrNull(value);
-  if (numeric === null) return null;
-  const fx = quoteFxMultiplier(multiplier);
-  return roundCommercialCents(numeric, fx, saved);
+// The page's copy of converted_line_amount (scripts/commercial_amounts.py): a line in the quote's currency is its quantity
+// times the unit price as the quote shows it. basisAmount is the line in its price list's currency. saved is the amount the
+// quote holds for these same numbers (SavedLineAmounts): where an earlier release got it by converting the whole line, it stays.
+function convertedLineAmount({ quantity, unitPrice, rate, basisAmount, saved = null }) {
+  const [count, price, basis] = [quantity, unitPrice, basisAmount].map(numberOrNull);
+  if (basis === null) return null;
+  const earlier = roundCommercialCents(basis, rate, saved);
+  const kept = saved !== null && saved !== "" && Number(saved) === earlier;
+  if (earlier === null || count === null || price === null || Number(rate) === 1 || kept) return earlier;
+  return roundCommercialCents(count, roundCommercialCents(price, rate));
+}
+
+// The amounts a quote was saved with in its own currency, and the exchange rate they are for (#334). Its customer may have
+// them, so a line keeps its amount, but only while its quantity, its unit price and the rate are the ones it was saved with.
+class SavedLineAmounts {
+  constructor(rate, rows = []) {
+    this.rate = rate;
+    this.lines = new Set(rows.filter(Boolean).map((row) => SavedLineAmounts.key(
+      row, numberOrNull(row.effective_unit_price) ?? numberOrNull(row.unit_price_override) ?? numberOrNull(row.pricing_authority?.price),
+    )));
+  }
+
+  // Every row a saved quote holds, with those of an Output held back since a new analysis.
+  static ofDraft(draft, rate) {
+    const lists = ["lineItems", "outputRows", "originalOutputRows"].map((list) => draft[list]);
+    return new SavedLineAmounts(rate, [...lists, draft.heldOutput?.rows, draft.heldOutput?.confirmedRows].filter(Array.isArray).flat());
+  }
+
+  static key(row, unitPrice) {
+    return JSON.stringify([String(row.source_basis_line_id || ""), numberOrNull(row.quantity), unitPrice, numberOrNull(row.approved_quote_amount)]);
+  }
+
+  // The amount the row was saved with, or null once one of its numbers is another.
+  of(row, unitPrice, rate) {
+    return rate === this.rate && this.lines.has(SavedLineAmounts.key(row, numberOrNull(unitPrice))) ? row.approved_quote_amount : null;
+  }
+}
+
+function outputRowQuoteAmount(row = {}, { basisAmount = row.pricing_basis_amount, unitPrice = effectiveOutputUnitPrice(row) } = {}) {
+  const rate = outputRowFxMultiplier(row);
+  return convertedLineAmount({ quantity: row.quantity, unitPrice, rate, basisAmount, saved: state.savedLineAmounts?.of(row, unitPrice, rate) });
+}
+
+// The rows with their amounts at the rate as it is now. Rows hold those of the rate they were last worked out at, and a rate
+// being typed can be saved before staff are done with it.
+function rowsAtQuoteRate(rows) {
+  if (!Array.isArray(rows) || state.savedLineAmounts?.rate === quoteFxMultiplier()) return rows;
+  return rows.map((row) => {
+    const unitPrice = row?.approved_quote_amount == null || row.price_mode === "Included" ? null : effectiveOutputUnitPrice(row);
+    const amount = unitPrice === null ? null : outputRowQuoteAmount(row, { unitPrice });
+    return amount === null || amount === row.approved_quote_amount ? row : preserveOutputRowIdentity(row, { ...row, approved_quote_amount: amount });
+  });
+}
+
+function heldOutputAtQuoteRate(held) {
+  return held && { ...held, rows: rowsAtQuoteRate(held.rows), confirmedRows: rowsAtQuoteRate(held.confirmedRows) };
+}
+
+// Staff are done with the rate: another one than the saved amounts are for ends them, also when the old rate comes back.
+function settleQuoteRate() {
+  const rate = quoteFxMultiplier();
+  if (Number.isNaN(rate) || rate === state.savedLineAmounts?.rate) return;
+  ["lineItems", "outputRows", "originalOutputRows"].forEach((list) => { state[list] = rowsAtQuoteRate(state[list]); });
+  state.heldOutput = heldOutputAtQuoteRate(state.heldOutput);
+  state.savedLineAmounts = new SavedLineAmounts(rate);
+}
+
+function quoteUnitPriceValue(price, row = {}) {
+  const numeric = numberOrNull(price);
+  return numeric === null ? null : roundCommercialCents(numeric, outputRowFxMultiplier(row));
 }
 
 function recalculateOutputRow(row = {}) {
@@ -13981,7 +14050,8 @@ function synchronizeOwnedOutputRowPrice(row = {}, value = row.unit_price_overrid
   }
   if (quantity !== null && quantity > 0) {
     next.pricing_basis_amount = roundCommercialCents(quantity, unitPrice);
-    next.approved_quote_amount = quoteAmountValue(next.pricing_basis_amount, outputRowFxMultiplier(next));
+    // A price staff type, also the same one again, makes the line anew.
+    next.approved_quote_amount = convertedLineAmount({ quantity, unitPrice, rate: outputRowFxMultiplier(next), basisAmount: next.pricing_basis_amount });
   } else {
     next.pricing_basis_amount = null;
     next.approved_quote_amount = null;
@@ -14321,7 +14391,7 @@ function outputRowFromLineItem(item = {}) {
     ? roundCommercialCents(quantity, capturedUnitPrice)
     : null;
   const capturedApprovedAmount = capturedBasisAmount !== null
-    ? (typeof quoteAmountValue === "function" ? quoteAmountValue(capturedBasisAmount) : capturedBasisAmount)
+    ? convertedLineAmount({ quantity, unitPrice: capturedUnitPrice, rate: quoteFxMultiplier(), basisAmount: capturedBasisAmount })
     : null;
   return normalizeOutputRow({
     section: normalized.section,
@@ -14387,6 +14457,7 @@ function outputRowFromPricingMatch(row = {}) {
     && ["matched", "matched-from-ambiguous"].includes(status)
     && numberOrNull(unitPrice) !== null;
   const capturedUnitPrice = canCaptureCurrentCatalogPrice ? numberOrNull(unitPrice) : null;
+  const capturedBasisAmount = capturedUnitPrice !== null && quantity !== null && quantity > 0 ? roundCommercialCents(quantity, capturedUnitPrice) : null;
   const referenceDescription = pricingReferenceLineText(row.pricing_reference_description || row.catalog_description || "");
   return normalizeOutputRow({
     section: row.section,
@@ -14407,8 +14478,8 @@ function outputRowFromPricingMatch(row = {}) {
     status: row.status,
     ...(capturedUnitPrice !== null ? {
       effective_unit_price: capturedUnitPrice,
-      pricing_basis_amount: quantity !== null && quantity > 0 ? roundCommercialCents(quantity, capturedUnitPrice) : null,
-      approved_quote_amount: quantity !== null && quantity > 0 ? quoteAmountValue(roundCommercialCents(quantity, capturedUnitPrice)) : null,
+      pricing_basis_amount: capturedBasisAmount,
+      approved_quote_amount: convertedLineAmount({ quantity, unitPrice: capturedUnitPrice, rate: quoteFxMultiplier(), basisAmount: capturedBasisAmount }),
     } : {}),
   });
 }
@@ -14539,8 +14610,8 @@ function outputCellDisplayValue(row = {}, field = "") {
     // An Included row shows the word in the amount column too; its amount stays 0 in every total (owner, INT-SQAG-202611200003).
     if (authority.variant === "included") return "Included";
     if (field === "unit_price_override") return outputPriceDenomination(row) === "quote" ? "Inactive" : formatAmount(price);
-    if (field === "quoted_unit_price") return formatAmount(quoteAmountValue(price, outputRowFxMultiplier(row)));
-    return formatAmount(quoteAmountValue(row.amount, outputRowFxMultiplier(row), row.approved_quote_amount)) || "???";
+    if (field === "quoted_unit_price") return formatAmount(quoteUnitPriceValue(price, row));
+    return formatAmount(outputRowQuoteAmount(row, { basisAmount: row.amount, unitPrice: price })) || "???";
   }
   return String(row[field] ?? "").trim() || "???";
 }
@@ -14798,7 +14869,7 @@ function outputRowsAreTheLines() {
 }
 
 function quoteLineItems() {
-  return outputRowsAreTheLines() ? outputRowsToLineItems() : state.lineItems;
+  return rowsAtQuoteRate(outputRowsAreTheLines() ? outputRowsToLineItems() : state.lineItems);
 }
 
 // Staff changed a row of Output, or deleted it (no row given). Rows of an older Output stay out of the quote's lines:
@@ -14869,7 +14940,7 @@ function outputRowsToLineItems(rows = state.outputRows) {
         next.pricing_basis_amount = roundCommercialCents(quantity, historicalEffectivePrice);
       }
       if (next.approved_quote_amount == null && next.pricing_basis_amount != null) {
-        next.approved_quote_amount = quoteAmountValue(next.pricing_basis_amount, outputRowFxMultiplier(next));
+        next.approved_quote_amount = outputRowQuoteAmount(next, { unitPrice: historicalEffectivePrice });
       }
     }
     if (next.price_mode === "Included") {
@@ -15089,7 +15160,7 @@ function matchSummaryStats(rows = []) {
   );
   const totalPending = needsManualInput > 0 || commercialIncomplete || (safeRows.length > 0 && safeRows.every(outputPricingIsDeferred));
   const total = safeRows.reduce((sum, row) => {
-    const amount = quoteAmountValue(row.amount, outputRowFxMultiplier(row), row.approved_quote_amount);
+    const amount = outputRowQuoteAmount(row, { basisAmount: row.amount });
     return Number.isFinite(amount) ? sum + amount : sum;
   }, 0);
   return { sections, pricedRows, needsManualInput, total: roundCommercialCents(total), totalPending };
@@ -21655,7 +21726,10 @@ function handleQuoteDetailFieldChange(event = {}) {
   // A rate being typed is left alone until staff are done with it.
   const rateField = event.target === elements.quoteExchangeRate;
   const typedRate = rateField ? Number(elements.quoteExchangeRate.value) : 1;
-  if (!rateField || event.type === "change") syncQuoteExchangeRateField();
+  if (!rateField || event.type === "change") {
+    syncQuoteExchangeRateField();
+    settleQuoteRate();
+  }
   if (event.type === "change" && typedRate !== 1 && quoteIsInReferenceCurrency()) {
     renderMessages([`${ownCurrencyRateMessage()} For another currency, choose the currency first, then type its rate.`], "warn");
   }
@@ -22906,6 +22980,8 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
     sessionId: targetSessionId, forceQuoteView: false, createDraft: true,
   });
   if (!restored) return { error: withErrorCode("This quote session was saved with an incompatible draft format.", "STATE_CONFLICT") };
+  // Its lines are its source's, so they keep the amounts the source was saved with.
+  state.savedLineAmounts = SavedLineAmounts.ofDraft(source, quoteFxMultiplier());
   draftFileContents.noteCopy(targetSessionId, sourceSessionId);
   await draftFileContents.load(draftFiles);
   // Target normalisation demotes copied claims. A new target grant comes only from Confirm's selection request:

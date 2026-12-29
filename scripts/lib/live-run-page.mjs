@@ -393,7 +393,7 @@ export class AppPage extends QuoteFlow {
   rows() {
     return this.page.evaluate(() => state.outputRows.map((row) => {
       const price = effectiveOutputUnitPrice(row);
-      return { id: row.source_basis_line_id ?? "", section: row.section, description: row.description, listed: row.catalog_description ?? "", quantity: Number(row.quantity), unit: row.unit, mode: row.price_mode, shown: price === null ? null : Number(quoteAmountValue(price, outputRowFxMultiplier(row))) };
+      return { id: row.source_basis_line_id ?? "", section: row.section, description: row.description, listed: row.catalog_description ?? "", quantity: Number(row.quantity), unit: row.unit, mode: row.price_mode, shown: price === null ? null : quoteUnitPriceValue(price, row) };
     }));
   }
 

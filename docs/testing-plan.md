@@ -1202,15 +1202,22 @@ The explicit Quote-currency override action stages an empty transient replacemen
 only a valid cent-exact commit changes authority. Escape cancels. Catalogue no-op
 and cancellation preserve authority and revision. Invalid editors block saves,
 navigation and generation before effects. Resolve tagged overrides through Reference
-price before switching quote currency. Preserve line-first FX rounding (1.01 x 3
-at FX1.37 gives 4.15, while displayed unit is 1.38). An exact half cent rounds up (40.5 x 2,946.45 is
+price before switching quote currency. At an exchange rate a line is its quantity times the unit
+price shown (1.01 at FX1.37 shows 1.38, so three give 4.14), worked out by `converted_line_amount`
+and its copy on the page. A line saved while the whole line was converted (4.15) keeps its amount
+until its quantity, its price or the rate changes, also on a page left open over the update, after
+Confirm with nothing changed, in a duplicate and in its files. A changed line takes the rule also where
+converting it whole gives the amount it had: the page keeps the numbers an opened quote was saved with
+(`SavedLineAmounts`), the server and the Excel compare those of the row (`saved_line_amount`). The Dashboard card counts with the
+whole rate and shows four decimals of it. An exact half cent rounds up (40.5 x 2,946.45 is
 119,331.23), the same in the server, on the page, in the Excel's own formulas and in
 the PDF, tax included; a line saved a cent low before that rule keeps its amount, also
 after Confirm on Quote Basis, in a duplicate and in a new file at an exchange rate. A pricing
 reference's unit price, cost times markup, rounds the same way (1.15 x 1.3 is 1.50); one saved
 earlier keeps its stored prices, which the Excel uses too, until an admin saves a change to it. Run
 `tests.test_commercial_amounts`, the LibreOffice recalculation below and
-`npm run playwright:e2e-quote-flow -- --only half-cents`.
+`npm run playwright:e2e-quote-flow -- --only half-cents`; for a quote with an exchange rate also
+`tests.test_reopened_quote_money` and the scenario `converted-amounts`.
 A new manual authority records `price_currency` only when it matches that quote
 currency. Its value is not multiplied by FX again. Catalog prices and legacy
 manual authorities without that field retain reference-currency conversion.
@@ -1236,7 +1243,7 @@ regressions and require complete exact-head CI, including native output.
 FXUI-R01 through R11 are bound by the owner contract suite: explicit reference and
 quote denominations, catalogue no-op/cancel, immutable C17 predecessor readback,
 transient staging, exact precision, previous-currency admission,
-line-first rounding, rendered event/sort/mobile behavior, deferred save ordering,
+amounts from the unit price shown, rendered event/sort/mobile behavior, deferred save ordering,
 and authority/current-publication protection. The immutable synthetic predecessor
 in `tests/fixtures/fxui-c17-predecessor.json` was produced by C17 main
 `eda4dd086b8e570632321a0b8e9f595ec6903a5b`, SHA256

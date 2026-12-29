@@ -18,8 +18,8 @@ from tests.test_quote_template_render import cached_formula_values, custom_templ
 webapp = existing.webapp
 
 
-# Carpet 14.40 a sqm, 3 then 5 sqm; rigging 30.80 a point, 2 points; GST 9%. Each line's amount is its own amount times
-# the rate, rounded to cents; the rate column is the unit price times the rate, rounded to cents.
+# Carpet 14.40 a sqm, 3 then 5 sqm; rigging 30.80 a point, 2 points; GST 9%. The rate column is the unit price times the
+# exchange rate, rounded to cents, and each line's amount is its quantity times that.
 # 3 x 14.40 + 2 x 30.80 = 43.20 + 61.60 = 104.80; GST 9.432, so 9.43; together 114.23.
 # At 5 sqm: 72.00 + 61.60 = 133.60; GST 12.024, so 12.02; together 145.62.
 AT_ONE = (1, {"first": (104.80, 9.43, 114.23), "changed": (133.60, 12.02, 145.62)},
@@ -28,12 +28,17 @@ AT_ONE = (1, {"first": (104.80, 9.43, 114.23), "changed": (133.60, 12.02, 145.62
 CASES = (
     ("SGD", 1, *AT_ONE),
     ("SGD", 1.3499, *AT_ONE),
-    # 43.20 x 1.3499 = 58.31568, so 58.32; 61.60 x 1.3499 = 83.15384, so 83.15; 58.32 + 83.15 = 141.47;
-    # GST 12.7323, so 12.73; together 154.20.
-    # At 5 sqm: 72.00 x 1.3499 = 97.1928, so 97.19; 97.19 + 83.15 = 180.34; GST 16.2306, so 16.23; together 196.57.
     # Rates: 14.40 x 1.3499 = 19.43856, so 19.44; 30.80 x 1.3499 = 41.57692, so 41.58.
-    ("USD", 1.3499, 1.3499, {"first": (141.47, 12.73, 154.20), "changed": (180.34, 16.23, 196.57)},
-     [("sqm synthetic carpet tile", "5", "sqm", 19.44, 97.19), ("nos. synthetic rigging point", "2", "nos", 41.58, 83.15)]),
+    # 3 x 19.44 = 58.32; 2 x 41.58 = 83.16; together 141.48; GST 12.7332, so 12.73; together 154.21.
+    # At 5 sqm: 97.20; 97.20 + 83.16 = 180.36; GST 16.2324, so 16.23; together 196.59.
+    ("USD", 1.3499, 1.3499, {"first": (141.48, 12.73, 154.21), "changed": (180.36, 16.23, 196.59)},
+     [("sqm synthetic carpet tile", "5", "sqm", 19.44, 97.20), ("nos. synthetic rigging point", "2", "nos", 41.58, 83.16)]),
+    # The rate counts with all its decimals; the Dashboard shows four of them.
+    # Rates: 14.40 x 0.73915 = 10.64376, so 10.64; 30.80 x 0.73915 = 22.76582, so 22.77.
+    # 3 x 10.64 = 31.92; 2 x 22.77 = 45.54; together 77.46; GST 6.9714, so 6.97; together 84.43.
+    # At 5 sqm: 53.20; 53.20 + 45.54 = 98.74; GST 8.8866, so 8.89; together 107.63.
+    ("USD", 0.73915, 0.7391, {"first": (77.46, 6.97, 84.43), "changed": (98.74, 8.89, 107.63)},
+     [("sqm synthetic carpet tile", "5", "sqm", 10.64, 53.20), ("nos. synthetic rigging point", "2", "nos", 22.77, 45.54)]),
 )
 
 
