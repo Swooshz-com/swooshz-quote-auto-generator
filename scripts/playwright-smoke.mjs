@@ -1674,16 +1674,14 @@ async function verifyPricingReferenceSelectionCommitsOnCustomerNext(page) {
   await page.locator("#imageIntake.is-active").waitFor({ state: "visible", timeout: 15000 });
   await page.locator('button[data-side-panel="customer"]').click();
   await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
-  const resetAfterLeaving = {
+  const keptAfterLeaving = {
     value: await page.locator("#profileSelect").inputValue(),
     currency: await page.locator("#customerDetailsPanel [data-reference-basis-currency]").innerText(),
     tax: await page.locator("#customerDetailsPanel [data-reference-basis-tax]").innerText(),
   };
-  if (resetAfterLeaving.value !== applied.value || resetAfterLeaving.currency !== applied.currency || resetAfterLeaving.tax !== applied.tax) {
-    throw new Error("Leaving Customer without Next did not restore the applied pricing reference: " + JSON.stringify(resetAfterLeaving));
+  if (keptAfterLeaving.value !== pendingValue || keptAfterLeaving.currency !== "USD" || keptAfterLeaving.tax !== "VAT 20%") {
+    throw new Error("Leaving Customer without Next lost the pricing reference staff picked: " + JSON.stringify(keptAfterLeaving));
   }
-
-  await page.locator("#profileSelect").selectOption(pendingValue);
 
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });

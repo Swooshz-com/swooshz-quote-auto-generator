@@ -792,8 +792,10 @@ const scenarios = {
       // the other currency is there again when they choose that one again (#260).
       const inCurrency = (currency) => onCustomer(() => flow.page.locator("#quoteCurrency").selectOption(currency));
       const priced = (price, subtotal, total, currency) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", price, subtotal], MANAGEMENT, WASTE], subtotal, total, currency });
-      await inCurrency("AUD");
-      await onCustomer(() => type("#quoteExchangeRate", "3"));
+      await onCustomer(async () => {
+        await flow.page.locator("#quoteCurrency").selectOption("AUD");
+        await type("#quoteExchangeRate", "3");
+      });
       await flow.checkOutput(priced("43.20", "1,555.20", "1,695.17", "AUD"));
       await inCurrency("SGD");
       await flow.checkQuote({ ...priced("14.40", "518.40", "565.06", "SGD"), tax: "46.66", details: DETAILS, pages: 2 });

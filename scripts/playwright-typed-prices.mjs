@@ -86,13 +86,13 @@ async function referenceChanged(flow, id, change) {
 }
 
 // The same while the quote is open: Next takes the reference as it is now, and Output shows its rows before Confirm.
-async function referenceChangedInOpenQuote(flow, id, change, atNext = null) {
+async function referenceChangedInOpenQuote(flow, id, change, atNext = null, rate = "") {
   await run.openDashboardQuote(flow.page, id);
   await flow.idle();
   await flow.changeReference(change);
   await run.openPanel(flow.page, "customer");
   await flow.page.locator("#sideNextButton").click({ force: true }); // greyed once a save was refused, it still says why
-  await flow.chooseReferenceAgain();
+  await flow.chooseReferenceAgain({ rate });
   if (!atNext) return;
   await run.openPanel(flow.page, "output");
   await checkOutput(flow, atNext, "at Next, before Confirm");
@@ -131,7 +131,7 @@ const parts = {
     await checkWaitingCard(flow, id, "in another currency");
 
     // Staff give the quote a currency of its own and type the price in that one: every price is theirs, so with another
-    // change of the reference the quote goes on from Next and keeps its amounts. No Confirm is needed.
+    // change of the reference the quote goes on from Next, once its rate is typed, and keeps its amounts. No Confirm is needed.
     await run.openPanel(flow.page, "customer");
     await flow.page.locator("#quoteCurrency").selectOption("GBP");
     await flow.page.locator("#quoteExchangeRate").fill("0.75");
@@ -144,7 +144,7 @@ const parts = {
     await staff.typeInOutput(flow.page, "door", "unit_price_override", "400");
     await flow.toDashboard();
     same(await card(flow, id), ["GBP 800.00", "GBP 960.00"], "the Dashboard does not show the amounts in the quote's own currency");
-    await referenceChangedInOpenQuote(flow, id, { currency: "EUR" });
+    await referenceChangedInOpenQuote(flow, id, { currency: "EUR" }, null, "0.85");
     await flow.toDashboard();
     same(await card(flow, id), ["GBP 800.00", "GBP 960.00"], "the Dashboard lost the amounts staff typed in the quote's own currency");
   },
