@@ -61,9 +61,8 @@ class OldPriceWordsTest(unittest.TestCase):
     def test_a_word_of_the_items_own_name_is_never_named(self):
         # "arch" is refused here because it stands for another item, although this one is an arch too.
         self.assertEqual(self.words("[ nos. entrance arch panel ] - Arch over main entrance", ARCH), [])
-        # Two items named only in another script: the check reads neither name, so it cannot tell them apart, whatever the detail.
-        self.assertEqual(self.words("[ sqm 玻璃 ] - white", GLASS), [])
-        # The brackets name another item: no word of the detail is at fault.
+        # The brackets name another item, in another script here: whatever the detail, no word of it is at fault.
+        self.assertEqual(self.words("[ sqm 木板 ] - white", GLASS), [])
         self.assertEqual(self.words("[ nos. garden arch ] - White", STOOL), [])
 
     def test_a_very_long_line_is_not_searched(self):
@@ -125,7 +124,7 @@ NAMES = {"platform": "sqm 100mm raised platform with aluminum edging", "wooden":
          "edging": "m run carpet edging, grey", "sofa": "nos. sofa, grey fabric"}
 # Names whose own link words the check reads as it reads any other word.
 LINKING = {"storage": "nos. storage under counter", "front": "nos. front counter panel", "open": "nos. counter without storage", "deck": "nos. platform 100 x 200",
-           "stand": "nos. mobile stand", "speaker": "nos. speaker"}
+           "stand": "nos. mobile stand", "speaker": "nos. speaker", "over": "nos. over counter light"}
 LINKS = ("at", "near", "around", "behind", "beside", "next to", "in front of", "under", "with", "and", "for", "without")
 
 
@@ -209,6 +208,7 @@ class WordsAtFaultTest(unittest.TestCase):
             ("counter", "Shelf under the top", []),
             ("counter", "Black shelf in front of wall", ["Black"]),
             ("counter", "Black top without drawers", ["Black"]),
+            ("counter", "Black shelf over the top", ["Black"]),
             # A size written apart is the name's own.
             ("platform", "100 mm high, wooden edging", ["wooden"]),
             # Words of those names that say a thing are.

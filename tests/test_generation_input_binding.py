@@ -182,7 +182,8 @@ class GenerationInputBindingTest(unittest.TestCase):
                     "id": "workspace-row", "section": "Graphics", "description": "Workspace printed graphics",
                     "unit_hint": "sqm", "internal_cost": 10, "markup_multiplier": 3})],
             }))
-            saved = s.QuoteTemplateStore(self.storage).create(quote_template.load_standard_quote_template())
+            template = {**quote_template.load_standard_quote_template(), "name": "Synthetic later look"}
+            saved = s.QuoteTemplateStore(self.storage).create(template)
             self.storage.set_pricing_reference_quote_template(pricing_id, saved["id"])
             profile_id = self.payload["profile_id"]
             stored_profile = self.storage._read_payload("sqag_profiles", "profile_id", profile_id)

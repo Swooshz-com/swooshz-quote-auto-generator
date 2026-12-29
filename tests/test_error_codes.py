@@ -383,11 +383,12 @@ console.log(JSON.stringify(input.map(([name, args]) => page[name](...args))));
   const out = [];
   const run = async (files, images = []) => {
     const shown = [];
-    const stubs = { state: { images }, setImageUploadStatus: (text) => text && shown.push(["step", text]),
+    const stubs = { state: { images }, sayUploadResult: (text) => text && shown.push(["step", text]),
       renderMessages: (messages, tone) => messages.length && shown.push([tone, ...messages]) };
     await load(["ERROR_CODES", "MAX_REFERENCE_IMAGES", "MAX_REFERENCE_IMAGE_MIB", "MAX_REFERENCE_PDF_MIB", "ACCEPTED_REFERENCE_FILE_TYPES",
       "ACCEPTED_REFERENCE_FILES_MESSAGE"], ["withErrorCode", "showFileRefusal", "refuseReferenceFiles", "isAcceptedReferenceFile",
-      "referenceFileType", "imageCapacity", "readImagesFromFiles"], stubs, "readImagesFromFiles")(files);
+      "referenceFileType", "isPdfReference", "imageDuplicateKey", "uniqueImageEntries", "imageCapacity", "referenceFileIsTooLarge", "addReferenceFiles", "readImagesFromFiles"],
+      stubs, "readImagesFromFiles")(files);
     out.push(shown);
   };
   await run([{ name: "notes.txt", type: "text/plain", size: 10 }]);
