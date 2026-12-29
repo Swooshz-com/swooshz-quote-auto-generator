@@ -29239,6 +29239,11 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
+const SavedLineAmounts = eval("(" + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0] + ")");
+// These quotes have no exchange rate.
+const quoteFxMultiplier = () => 1;
+const numberOrNull = eval("(" + source.match(/^function numberOrNull\([^]*?^\}/m)[0] + ")");
+const rowsAtQuoteRate = rows => rows;
 const scenario = JSON.parse(process.argv[1]);
 function extractFunction(name) {
   let start = source.indexOf(`function ${name}(`);
