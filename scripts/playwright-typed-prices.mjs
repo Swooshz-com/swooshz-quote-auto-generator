@@ -3,15 +3,16 @@
 // before Confirm which typed prices no longer count, and those lines ask for a price until staff type one. Until the new
 // prices are in, the Dashboard shows no amount. Synthetic data, no paid AI.
 // They stay through Re-Analyse too, also after Reset Draft. Analysis Findings names one that was given for staff's own words or
-// section, one that cannot stay, and one whose line is gone (#445 row 50).
-// Run one part: node scripts/playwright-typed-prices.mjs waiting|currency|copies|prices|analysis|long.
+// section, one that cannot stay, and one whose line is gone (#445 row 50). Words typed on a service row stay with its price, and
+// a list price chosen after the analysis stays at Reset Draft (rows 52 and 57).
+// Run one part: node scripts/playwright-typed-prices.mjs waiting|currency|copies|prices|analysis|chosen|long.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
 import { SavedChanges } from "./lib/saved-changes.mjs";
 
-const part = ["waiting", "currency", "copies", "prices", "analysis", "long"].find((name) => name === process.argv[2]);
-assert(part, "say which part to run: waiting, currency, copies, prices, analysis or long");
+const part = ["waiting", "currency", "copies", "prices", "analysis", "chosen", "long"].find((name) => name === process.argv[2]);
+assert(part, "say which part to run: waiting, currency, copies, prices, analysis, chosen or long");
 const run = new SyntheticQuoteRun("typed-prices-" + part);
 const staff = new OutputStaff(run);
 const LATER = ["-", "Price to be discussed"], INCLUDED = ["Included", "Included"], ASKED = ["???", "???"];
@@ -40,11 +41,11 @@ async function checkOutput(flow, expected, when) {
   same(LINES.map(({ id, text }) => [id, shown[text]]), LINES.map(({ id }) => [id, expected[id]]), "Output is not as expected " + when);
 }
 
-async function checkExcel(flow, { amounts, totals, currency }, when) {
+async function checkExcel(flow, { amounts, totals, currency, services = SERVICES.map((words) => [words, "Included"]) }, when) {
   const read = await flow.readFile("xlsx", await flow.excel());
   // A description is the list of its lines in the file.
   same(read.rows.map((row) => [row.description.join(" "), row.amount]).sort(),
-    [...LINES.map(({ id, text }) => [text, amounts[id]]), ...SERVICES.map((words) => [words, "Included"])].sort(),
+    [...LINES.map(({ id, text }) => [text, amounts[id]]), ...services].sort(),
     "the Excel does not hold the expected amounts " + when);
   same(read.totals.map((row) => [row.amount, row.currency]), totals.map((amount) => [amount, currency]), "the Excel does not hold the expected totals " + when);
 }
@@ -282,7 +283,75 @@ const parts = {
     await flow.analyseAgain(again);
     same(await findings(page), back(vinyl, door), "Re-Analyse of the quote opened again does not say the same of its prices");
   },
+
+  // Staff's words and prices on both service rows, and the list price chosen for a line whose typed price an analysis had kept.
+  async chosen({ flow, id }) {
+    const { page } = flow, services = [["Site office, hired", "900.00"], ["Skip hire, two trips", "120.00"]];
+    const listed = { ...BEFORE, vinyl: ["10.40", "104.00"] };
+    const checkServices = async (when) => same((await flow.output()).rows.map(([, words, , , amount]) => [words, amount]).slice(-2), services, "a service row lost its words or price " + when);
+    await run.openDashboardQuote(page, id);
+    await run.openPanel(page, "output");
+    for (const [line, words, price] of [["vinyl", "Vinyl floor finish, matt", "11"], ["standard-project-management-fee", services[0][0], "900"], ["standard-waste-disposal", services[1][0], "120"]]) {
+      await staff.typeInOutput(page, line, "description", words, { saved: false });
+      await staff.typeInOutput(page, line, "unit_price_override", price, { saved: false });
+    }
+    await staff.idle(page);
+    await flow.analyseAgain(cannedDraft(LINES));
+    same((await findings(page)).length, 1, "Re-Analyse does not name the price given for staff's own words, or names a service row");
+    await confirmAgain(flow, BEFORE, "after Re-Analyse");
+    await checkServices("after Re-Analyse");
+
+    await chooseListPrice(page, "vinyl");
+    await resetBasis(page);
+    same(await findings(page), [], "a finding names a typed price that the list price replaced");
+    await confirmAgain(flow, listed, "after a list price was chosen and Reset Draft on Quote Basis");
+
+    // The same in the Output of before, in a quote opened again before the Confirm after its analysis, and in its copy.
+    await run.moveTo(page, "203.0.113.16");
+    await staff.typeInOutput(page, "vinyl", "unit_price_override", "11");
+    await flow.analyseAgain(cannedDraft(LINES));
+    await flow.toDashboard();
+    await run.openDashboardQuote(page, id);
+    // While the line is still at Confirm the list price is refused, staff are told, and the typed price stays.
+    await run.openPanel(page, "output");
+    await pressUseReferencePrice(page, "vinyl");
+    await page.getByText("Reference price could not be confirmed.").filter({ visible: true }).first().waitFor({ timeout: 30000 });
+    await staff.idle(page);
+    await checkOutput(flow, BEFORE, "after a refused list price");
+    await run.openPanel(page, "basis");
+    await flow.decideLine("vinyl", "Include");
+    await run.openPanel(page, "output");
+    await chooseListPrice(page, "vinyl");
+    await run.openDashboardQuote(page, await staff.duplicate(page, id));
+    await resetBasis(page);
+    await confirmAgain(flow, listed, "after a list price was chosen in the Output of before, a copy was made, and Reset Draft in it");
+    await run.moveTo(page, "203.0.113.17");
+    await flow.analyseAgain(cannedDraft(LINES));
+    await confirmAgain(flow, listed, "after the next Re-Analyse of the copy");
+    await checkServices("after Reset Draft and Re-Analyse in a copy");
+    await checkExcel(flow, { amounts: { carpet: 144, vinyl: 104, door: 1000, chair: "Included", counter: LATER[1] }, totals: [2268, 204.12, 2472.12], currency: "SGD",
+      services: [[services[0][0], 900], [services[1][0], 120]] }, "after Reset Draft and Re-Analyse in a copy");
+  },
 };
+
+// Use reference price in the row's own price cell; the server answers it.
+async function pressUseReferencePrice(page, line) {
+  const index = await staff.outputIndex(page, line);
+  await page.locator(`#pricingMatchesBody tr[data-output-row="${index}"] [data-output-edit-field="unit_price_override"]`).first().click();
+  await page.locator("#pricingMatchesBody [data-output-reference-action]").first().click();
+}
+
+async function chooseListPrice(page, line) {
+  await pressUseReferencePrice(page, line);
+  await page.waitForFunction((id) => !state.outputReferenceSelection && state.outputRows.find((row) => row.source_basis_line_id === id)?.pricing_authority?.variant === "catalog", line, { timeout: 30000 });
+  await staff.idle(page);
+}
+
+async function resetBasis(page) {
+  await run.openPanel(page, "basis");
+  await new SavedChanges(run).resetDraft(page, "resetQuoteBasisButton");
+  await staff.idle(page);
+}
 
 // What the Analysis Findings on Quote Basis say.
 async function findings(page) {

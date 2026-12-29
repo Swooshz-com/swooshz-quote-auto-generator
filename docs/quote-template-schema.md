@@ -62,7 +62,7 @@ only and writes all text as inline strings.
 | Key | Type | Rule |
 | --- | --- | --- |
 | `schema` | text | exactly `sqag.quote-template.v1` |
-| `name` | text | 1 to 60 characters |
+| `name` | text | 1 to 60 characters. A save refuses the name of another template in the workspace's list, Standard included, capitals ignored; two saved under one name by an earlier version keep it until one is renamed |
 | `page` | object | below |
 | `header` | object | `rows` 1 to 40: rows reserved at the top of page 1 for header blocks; must be fewer than `page.first_page_rows` |
 | `grid` | object | `columns`: 4 to 12 Excel columns, each `{width: 4 to 60, hidden?: bool}`; at least one visible |
@@ -127,6 +127,10 @@ In both, words that would need type under 6 points at the width they print at in
 the table's font are broken over lines instead (`shrinks_whole`). Those 6 points
 are counted on the sheet, before the page is made to fit A4: on paper such a word
 is smaller by the page's zoom, as all its other text is.
+Any other number of the quote that its column has no room for (an amount, a unit
+price, a total, a line's number, the number of a term or note) prints whole in
+smaller type (`_keep_numbers_whole`) instead of as `###` or without its end; no
+column width is refused for it, and a number that fits keeps its own cell style.
 A line item taller than a later page is refused at render time too. Both refusals
 name the row and what to shorten, so staff can correct it
 (`scripts/quote_line_refusal.py`, [Error codes](error-codes.md)); a template
@@ -211,8 +215,11 @@ and a line wider than the room beside it goes on in the next row, measured with
 the font's own letter widths (`TEXT_WIDTHS` in `scripts/quote_template.py`). The
 header blocks below it and the item table then start that many rows further down.
 A block set right or centred is not wrapped. A top section that leaves no room on
-page 1 for the item table's heading is refused before the Excel is written. Text
-whose first column is hidden starts in the block's first visible column.
+page 1 for the item table's heading is refused before the Excel is written. Every
+text, below the top section too, starts in a column that prints: one whose first
+column is hidden starts in the block's first visible column, and the lines of
+terms, notes and free text in the next visible one. In a block with one visible
+column the lines stand in that column, behind their numbers.
 
 Item-table column keys: `position`, `quantity`, `unit`, `description`,
 `unit_price`, `amount`, each at most once; `description` and `amount` are

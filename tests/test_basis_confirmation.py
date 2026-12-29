@@ -77,11 +77,20 @@ SIZE_CASES = {
     "a predicted size": (line("a", "Include", "Synthetic stool", quantity=5, unit="nos", quantity_estimate={"quantity": 5, "unit": "nos"}), False),
     "a mark that is not true": (line("a", "Include", "Synthetic stool", quantity=5, unit="nos", quantity_estimate={**ASKED, "asked": "yes"}), False),
 }
+# What str.splitlines() also takes for a new line, and the page does not.
+ODD_BREAKS = "\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 QUOTE_CASES = {
     "no basis": ({"quoteBasis": {}, "quoteBasisSections": []}, 0),
     "a section without lines": ({"quoteBasisSections": [{"id": "a", "title": "A", "lines": []}]}, 0),
     "text boxes only": ({"quoteBasis": {"surfaces": "Include: wall\nConfirm: door", "furniture": "Custom: stool"}}, 2),
     "text boxes, all decided": ({"quoteBasis": {"surfaces": "Include: wall", "furniture": "Exclude: stool"}}, 0),
+    # Where the page starts a new line, the server does too.
+    **{f"text boxes, a new line at {name}": ({"quoteBasis": {"surfaces": f"Include: wall{cut}Confirm: door"}}, 1)
+       for name, cut in {"LF": "\n", "CRLF": "\r\n", "CR": "\r", "a written \\n": "\\n"}.items()},
+    # And where the page does not, neither does the server: these stay inside the ticked line (#334).
+    **{f"text boxes, U+{ord(odd):04X} inside a ticked line": ({"quoteBasis": {"surfaces": f"Include: wall{odd}Confirm: door"}}, 0)
+       for odd in ODD_BREAKS},
+    "text boxes, a line of only an invisible mark": ({"quoteBasis": {"surfaces": "Include: wall\n\ufeff\nExclude: door"}}, 0),
 }
 
 
@@ -216,6 +225,32 @@ class ConfirmRoutesTest(unittest.TestCase):
         self.assertIs(backend.metadata("quote-bc-first")["draft_state"]["basisConfirmed"], True)
 
     @on_each_storage
+    def test_a_quote_saved_as_text_confirms_when_the_page_shows_nothing_to_decide(self, backend):
+        # An old quote without sections. The page reads its one text line as ticked, so its Confirm goes through (#334).
+        for number, odd in enumerate(ODD_BREAKS):
+            with self.subTest(character=f"U+{ord(odd):04X}"):
+                quote_id = f"quote-bc-text-{number}"
+                text = f"Include: synthetic carpet tile{odd}Confirm: with its edge trim"
+                draft = self.quote(backend, quote_id, [], confirmed=False, output=("carpet",), quoteBasis={"platform": text})
+                version = self.accepted(self.save(backend, draft, ""))
+                draft["draft_state"]["basisConfirmed"] = True
+                self.accepted(self.save(backend, draft, version))
+                saved = backend.metadata(quote_id)["draft_state"]
+                self.assertIs(saved["basisConfirmed"], True)
+                self.assertEqual(saved["quoteBasis"], {"platform": text})
+        # A line of its own that waits for staff still stops the Confirm, also when the page alone would start it there.
+        for number, cut in enumerate(("\n", "\r", "\\n")):
+            with self.subTest(new_line=repr(cut)):
+                quote_id = f"quote-bc-text-open-{number}"
+                draft = self.quote(backend, quote_id, [], confirmed=False, output=("carpet",),
+                                   quoteBasis={"platform": f"Include: synthetic carpet tile{cut}Confirm: edge trim"})
+                version = self.accepted(self.save(backend, draft, ""))
+                saved = backend.raw(quote_id)
+                draft["draft_state"]["basisConfirmed"] = True
+                self.assert_refused(self.save(backend, draft, version))
+                self.assertEqual(backend.raw(quote_id), saved)
+
+    @on_each_storage
     def test_a_confirm_over_confirmed_output_cannot_drop_a_line(self, backend):
         quote_id = "quote-bc-again"
         confirmed = self.quote(backend, quote_id, self.DECIDED, confirmed=True, output=("carpet", "door", "lamp"))
@@ -291,9 +326,12 @@ class ConfirmRoutesTest(unittest.TestCase):
         # Reset Output.
         draft["outputRows"] = copy.deepcopy(draft["originalOutputRows"])
         version = self.accepted(self.save(backend, older, version))
-        # The page may send a size as text, and a line it read from the saved text.
-        draft["quoteBasisSections"][0]["lines"][0]["quantity"] = "36"
-        version = self.accepted(self.save(backend, older, version))
+        # 36 is one quantity, however a page or an earlier release writes it: the same Confirm, saved over each other (#334).
+        for quantity in ("36", 36.0, "36.0", 36):
+            draft["quoteBasisSections"][0]["lines"][0]["quantity"] = quantity
+            version = self.accepted(self.save(backend, older, version))
+        draft["quoteBasisSections"][0]["lines"][0]["quantity"] = 36.5
+        self.assert_refused(self.save(backend, older, version))
         # A tick on one line takes the Confirm back, as any change of the basis does; Output stays.
         status, body = backend.call("POST", SAVE + "/line-decisions", {
             "session_id": "quote-bc-older", "expected_draft_version": version, "line_items": [],

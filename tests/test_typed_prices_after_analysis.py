@@ -180,6 +180,46 @@ class TypedPricesAfterAnalysisTest(unittest.TestCase):
                 prices, page = run.result()
                 self.assertEqual((prices["graphic"], page["findings"]), (("catalog", 21), []))
 
+    def test_a_list_price_chosen_after_an_analysis_kept_the_typed_one_stays_at_reset_draft(self):
+        """Reset Draft goes back to the last analysis, which had kept the typed price: the choice after it is the later one,
+        and no note names the price it ended (#445 row 57). In Output after the next Confirm, and in the older Output of a
+        quote opened again before it."""
+        words, chosen = {"description": "Printed wall graphic, matt"}, {"use_reference": "graphic"}
+        after = ([self.RESET], [self.RESET, self.RESET], [self.RESET, self.AGAIN], [self.RESET, {"confirmed": True}, self.AGAIN], [{"confirmed": True}, self.RESET],
+                 [{"basis_quantity": {"id": "carpet", "value": "3"}}, self.RESET], [self.AGAIN, self.RESET])
+        cases = [(kept, way, self.named(*order), [*edit("graphic", **fields), self.AGAIN, {way: True}, chosen, *order])
+                 for kept, fields in (("the price alone", {"unit_price_override": "99"}), ("words too", {**words, "unit_price_override": "99"}), ("Included", {**words, "unit_price_override": "Included"}))
+                 for way in ("confirmed", "reopened") for order in after]
+        for kept, way, then, run in self.after_each(cases):
+            with self.subTest(kept, way=way, then=then):
+                prices, page = run.result()
+                self.assertEqual((prices, page["findings"]), ({"carpet": ("catalog", 14.4), "graphic": ("catalog", 21), "mural": (None, None)}, []))
+
+    def test_a_list_price_chosen_before_the_price_list_changed_asks_for_todays_at_reset_draft(self):
+        prices, page = self.after(*edit("graphic", unit_price_override="99"), self.AGAIN, {"confirmed": True}, {"use_reference": "graphic"}, {"price_list_changed": True}, self.RESET)
+        self.assertEqual((prices["graphic"], page["findings"]), (("historical", None), []))
+
+    def test_a_list_price_chosen_for_another_item_or_unit_is_not_put_on_the_line_reset_draft_brings_back(self):
+        """Re gave the line another item or unit before the list price was chosen. Reset Draft puts the analysis' own line back,
+        with the price typed for that one."""
+        by_the_piece = {"adopt": draft(graphic=("Graphics", "Synthetic wall graphic", 2, "nos", "graphic-item"), print=("Graphics", "Synthetic wall graphic, printed", 1, "sqm", "graphic-item"))}
+        with_banner = {"adopt": draft(banner=("Graphics", "Synthetic hanging banner", 1, "sqm", "banner-item"))}
+        for name, analysis, change, listed in (("item", with_banner, {"text": "Synthetic hanging banner", "pricing_keyword": "banner-item"}, 55), ("unit", by_the_piece, {"unit": "sqm"}, 21)):
+            with self.subTest(name):
+                steps = [analysis, {"confirmed": True}, *edit("graphic", unit_price_override="99"), analysis, {"confirmed": True},
+                         {"reword": {"id": "graphic", **change}}, {"tag": {"id": "graphic", "tag": "Include"}}, {"confirmed": True}, {"use_reference": "graphic"}]
+                self.assertEqual(self.after(*steps)[0]["graphic"], ("catalog", listed))
+                self.assertEqual(self.after(*steps, self.RESET)[0]["graphic"], ("manual", 99))
+
+    def test_reset_draft_still_puts_back_what_no_list_price_was_chosen_for(self):
+        both = [*edit("graphic", description="Wall print", unit_price_override="99"), *edit("carpet", description="Carpet, sky blue", unit_price_override="88.8"), self.AGAIN, {"confirmed": True}]
+        prices, page = self.after(*both, {"use_reference": "graphic"}, {"basis_quantity": {"id": "graphic", "value": "3"}}, self.RESET)
+        self.assertEqual((prices["carpet"], prices["graphic"]), (("manual", 88.8), ("catalog", 21)))
+        self.assertEqual(page["findings"], [OWN_WORDS.format('"Synthetic carpet tile" (SGD 88.80, given for "Carpet, sky blue")')])
+        self.assertEqual([line["quantity"] for section in page["sections"] for line in section["lines"] if line["id"] == "graphic"], [9.5])
+        # Another price typed after it is not the list price: the kept one is back on Quote Basis, and the later one with the next Confirm.
+        self.assertEqual(self.after(*both, *edit("graphic", unit_price_override="77"), self.RESET)[0]["graphic"], ("manual", 99))
+
     def test_a_price_typed_in_the_quotes_own_currency_stays_in_it(self):
         typed = [{"edit": {"id": "graphic", "field": "description", "value": "Printed wall graphic, matt"}},
                  {"edit": {"id": "graphic", "field": "unit_price_override", "value": "61", "denomination": "quote"}}]
