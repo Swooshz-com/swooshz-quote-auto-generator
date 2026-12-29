@@ -2118,10 +2118,30 @@ function showDraftRefused(data = {}) {
   else showAiFailureBanner(analysisJobFailureMessage(answer));
 }
 
+// A finger is wider than a point: a phone gives a tap to a button up to 16 px beside it. What a second press must not meet
+// stands this far from the first, with some room to spare.
+const FINGER_REACH_PX = 24;
+
 // Why a step was refused, in the step message popup on whichever step staff are, on every press (#250). `reasonNow`
 // gives the reason as it is now and "" once it is gone, so the message follows its cause and closes with it.
 class BlockedStepMessage {
   static SOURCE = "blocked_step";
+  // The box of each detail that missingCustomerFields and missingQuoteCompanyFields name, as they stand on the page.
+  static BOXES = {
+    "Quote Pricing Reference": "#profileSelect", "Exchange rate above 0": "#quoteExchangeRate", "Client name": "#clientNameEditor",
+    "Client address": "#clientAddressEditor", "Attention person": "#clientAttentionEditor", "Attention title": "#clientTitleEditor",
+    "Quote date": "#quoteDate", "Quotation Title": "#projectTitleEditor", "Show name": "#showName", "Project number": "#projectNumberEditor",
+    "Header logo": "#headerLogoPreview", "Header details": "#headerDetailsEditor", "Quotation Company": "#quoteCompanyNameEditor",
+    "Company signatory": "#companySignatoryEditor", "Signatory title": "#companyTitleEditor", "Acceptance text": "#acceptanceTextEditor",
+    "Person label": "#personLabelEditor", "Stamp label": "#stampLabelEditor",
+  };
+
+  // The boxes a text names that staff can see, from the top of the page down. A longer name, such as "Header logo in PNG
+  // or JPEG", holds the name of its box.
+  static boxesNamedIn(text) {
+    return Object.entries(BlockedStepMessage.BOXES).filter(([name]) => text.includes(name))
+      .map(([, box]) => document.querySelector(box)).filter((box) => box?.getClientRects().length);
+  }
 
   constructor(popup) {
     this.popup = popup;
@@ -2136,6 +2156,26 @@ class BlockedStepMessage {
     this.options = options;
     const reason = reasonNow();
     if (reason) this.show(reason);
+  }
+
+  // On a phone the message covers the page from side to side: where it lies over the first box it names, or that box is
+  // out of the window, the box goes to the top. The room this needs below the last box stays until the step changes, so
+  // neither the button staff pressed nor the box they type in moves under them.
+  uncover() {
+    if (!onPhoneScreen() || !this.popup.isOpen() || this.popup.source !== BlockedStepMessage.SOURCE) return;
+    const [box] = BlockedStepMessage.boxesNamedIn(this.popup.text);
+    if (!box) return;
+    const place = box.getBoundingClientRect();
+    if (place.top >= 0 && place.bottom <= this.popup.popup.getBoundingClientRect().top) return;
+    const pressed = elements.sideNextButton.getBoundingClientRect();
+    document.querySelector(".workspace-pane-scroll").classList.add("has-message-room");
+    box.scrollIntoView({ block: "start" });
+    // Back stands above Next. After an earlier refusal the room is there already and the page moves less, so Back can come
+    // to lie where Next was pressed: then the page goes on until Back is out of a finger's reach, and a second press leaves
+    // no step.
+    const back = elements.sideBackButton.getBoundingClientRect();
+    const clear = pressed.bottom + FINGER_REACH_PX;
+    if (back.top < clear && back.bottom > pressed.top) window.scrollBy(0, back.top - clear);
   }
 
   // The page changed: the message keeps up with its reason while it is open. One staff closed stays closed.
@@ -2163,9 +2203,52 @@ class BlockedStepMessage {
   }
 }
 
+// The width at which the stylesheet lays the page out for a phone.
+function onPhoneScreen() {
+  return Boolean(globalThis.matchMedia?.("(max-width: 640px)").matches);
+}
+
+// The page goes by itself to something staff asked for. A button of it can then lie where they pressed, and the second tap
+// of a double tap would press what nobody has seen yet: `guard` leaves such a press out.
+class PageJump {
+  static SEEN_AFTER_MS = 700;
+
+  constructor() {
+    this.wentAt = -Infinity;
+    this.asked = null;
+  }
+
+  // The press that asked for it: what comes can also lie there without a scroll.
+  askedBy({ clientX, clientY }) {
+    this.asked = { x: clientX, y: clientY };
+  }
+
+  go(element, block) {
+    const { top } = element.getBoundingClientRect();
+    element.scrollIntoView({ block });
+    const place = element.getBoundingClientRect();
+    if (place.top !== top || this.reachesInto(place)) this.wentAt = performance.now();
+  }
+
+  reachesInto({ left, right, top, bottom }) {
+    return Boolean(this.asked) && this.asked.x > left - FINGER_REACH_PX && this.asked.x < right + FINGER_REACH_PX
+      && this.asked.y > top - FINGER_REACH_PX && this.asked.y < bottom + FINGER_REACH_PX;
+  }
+
+  // Judged by the press's own time, as a slow page gets to it later. A key or a screen reader's press (detail 0) counts.
+  isSecondTap(event) {
+    return event.detail > 0 && event.timeStamp - this.wentAt < PageJump.SEEN_AFTER_MS;
+  }
+
+  guard(action) {
+    return (event) => (this.isSecondTap(event) ? event.preventDefault() : action(event));
+  }
+}
+
 function showBlockedAction(reasonNow, options = {}) {
   blockedStepMessage.say(reasonNow, options);
   if (options.details !== false && missingDetailFields().length) setDetailsDrawer(true);
+  blockedStepMessage.uncover();
 }
 
 function clearAiFailureBanner() {
@@ -4512,6 +4595,11 @@ function updateQuoteDateFormatButtons() {
     button.classList.toggle("is-selected", Boolean(state.quoteDateFormat[command]));
     button.setAttribute("aria-pressed", String(Boolean(state.quoteDateFormat[command])));
   });
+  // The box shows its format, as the formatted boxes beside it do.
+  const { bold, italic, underline } = state.quoteDateFormat;
+  Object.assign(elements.quoteDate?.style || {}, {
+    fontWeight: bold ? "700" : "", fontStyle: italic ? "italic" : "", textDecorationLine: underline ? "underline" : "",
+  });
 }
 
 function applyDefaultQuoteDate() {
@@ -4846,6 +4934,8 @@ function wireRichTextEditors() {
       syncControlStates();
       qs(`#${editor.dataset.richTextSource}`)?.dispatchEvent(new Event("input"));
     });
+    // Left, a one-line box shows its first words again, as a plain box does.
+    editor.addEventListener("blur", () => { editor.scrollLeft = 0; });
     editor.addEventListener("keydown", (event) => {
       if (!(event.ctrlKey || event.metaKey)) return;
       const key = event.key.toLowerCase();
@@ -15691,6 +15781,11 @@ function basisQuantityDisplayLabel(line = {}) {
   return `${quantityText}${unit ? ` ${unit}` : " (unit needed)"}`;
 }
 
+// "7 (unit needed)" is wider than its column and takes a second line; a quantity with its unit keeps to one.
+function basisQuantityClass(name, label) {
+  return label.endsWith("(unit needed)") ? `${name} is-unit-needed` : name;
+}
+
 function basisChatLineContext(line = {}) {
   const tag = normalizeBasisTag(line.tag);
   const text = String(line.text ?? "");
@@ -16528,7 +16623,7 @@ function renderBasisLine(section, line, index) {
       <span class="basis-line-meta">
         <span class="basis-line-pill"${pillTitleAttribute}>${escapeHtml(pillLabel)}</span>
         <span class="basis-confidence-pill" title="AI confidence">${escapeHtml(confidenceLabel)}</span>
-        <span class="basis-quantity-text">${basisLineQuantityEditable(line) ? basisQuantityEditButtonHtml(section, line, index, quantityLabel) : escapeHtml(quantityLabel)}</span>
+        <span class="${basisQuantityClass("basis-quantity-text", quantityLabel)}">${basisLineQuantityEditable(line) ? basisQuantityEditButtonHtml(section, line, index, quantityLabel) : escapeHtml(quantityLabel)}</span>
       </span>
       <span class="basis-line-text"${lineTitleAttribute}>
         ${basisLineTextHtml(line)}${basisPossibleMatchesHtml(section, line, index)}
@@ -18184,6 +18279,9 @@ function clearBasisChatOperation(operation, token) {
   return true;
 }
 
+// The answer's Discard and Apply can come to lie where Send was pressed: Re scrolls to them in a low window, and grows for them.
+const basisAnswerJump = new PageJump();
+
 function setBasisChatProposal(proposal, authoritativeLineage, token) {
   let admitted;
   try {
@@ -18210,6 +18308,7 @@ function setBasisChatProposal(proposal, authoritativeLineage, token) {
   elements.basisChatApplyButton.disabled = false;
   elements.basisChatKeepButton.disabled = false;
   appendBasisChatMessage("assistant", "I drafted a proposed update below. Review it, then apply or discard.");
+  basisAnswerJump.go(elements.basisChatProposalActions, "nearest");
   saveSessionState();
   return true;
 }
@@ -18299,7 +18398,7 @@ function openBasisChatOverlay(scope = "line", options = {}) {
         <span class="basis-confidence-pill" title="AI confidence">${escapeHtml(confidenceLabel)}</span>
       </span>
       <span class="basis-chat-selected-body">
-        <span class="basis-chat-selected-quantity">${escapeHtml(displayQuantityLabel)}</span>
+        <span class="${basisQuantityClass("basis-chat-selected-quantity", displayQuantityLabel)}">${escapeHtml(displayQuantityLabel)}</span>
         <span class="basis-chat-selected-text">${escapeHtml(line.text || state.basisChat.line)}</span>
       </span>
     </span>
@@ -23613,6 +23712,9 @@ function handleDashboardSelectModeButton() {
   setDashboardSelection("", { mode: "visible" });
 }
 
+// On a phone the panel with a quote's figures and buttons lies below the whole list: a tap on a quote goes to it.
+const dashboardPanelJump = new PageJump();
+
 function handleDashboardSessionAction(event) {
   const selectInput = event.target?.closest?.("[data-dashboard-select]");
   if (selectInput && elements.dashboardSessionsList?.contains(selectInput)) {
@@ -23631,8 +23733,11 @@ function handleDashboardSessionAction(event) {
   if (!card || !elements.dashboardSessionsList?.contains(card)) return;
   const safeSessionId = safeQuoteSessionId(card.dataset.quoteSessionId || "");
   const activeId = safeQuoteSessionId(state.dashboardActiveSessionId || "");
-  const mode = (state.dashboardSelectionMode || (safeSessionId && safeSessionId === activeId)) ? "toggle" : "single";
+  const phone = onPhoneScreen();
+  const mode = (state.dashboardSelectionMode || (!phone && safeSessionId && safeSessionId === activeId)) ? "toggle" : "single";
   setDashboardSelection(safeSessionId, { mode });
+  // Ticking several starts with a tick box or Select.
+  if (phone && mode === "single") dashboardPanelJump.go(elements.dashboardSidePanel, "start");
 }
 
 function handleDashboardOutsideSelectionClick(event) {
@@ -25767,6 +25872,7 @@ function sidePanelBlockReason(panelName) {
 }
 
 function resetQuoteFlowScroll() {
+  document.querySelector(".workspace-pane-scroll")?.classList.remove("has-message-room");
   const scrollTargets = [elements.sideWorkspace, document.querySelector(".workspace-pane-scroll")].filter(Boolean);
   scrollTargets.forEach((target) => {
     if (typeof target.scrollTo === "function") {
@@ -27445,7 +27551,7 @@ function wireEvents() {
   elements.dashboardSessionsList?.addEventListener("click", handleDashboardSessionAction);
   elements.dashboardSessionsList?.addEventListener("keydown", handleDashboardSessionKeydown);
   document.addEventListener("click", handleDashboardOutsideSelectionClick);
-  elements.dashboardSidePanel?.addEventListener("click", handleDashboardSidePanelAction);
+  elements.dashboardSidePanel?.addEventListener("click", dashboardPanelJump.guard(handleDashboardSidePanelAction));
   elements.dashboardSelectModeButton?.addEventListener("click", handleDashboardSelectModeButton);
   elements.backToDashboardButton?.addEventListener("click", () => returnToDashboard());
   elements.dashboardStatusFilter?.addEventListener("change", () => {
@@ -27725,8 +27831,9 @@ function wireEvents() {
     input.addEventListener("change", handleQuoteDetailFieldChange);
   });
   elements.basisChatForm.addEventListener("submit", handleBasisChatSubmit);
-  elements.basisChatApplyButton.addEventListener("click", applyBasisChatProposal);
-  elements.basisChatKeepButton.addEventListener("click", keepCurrentBasis);
+  elements.basisChatSendButton.addEventListener("click", (event) => basisAnswerJump.askedBy(event));
+  elements.basisChatApplyButton.addEventListener("click", basisAnswerJump.guard(applyBasisChatProposal));
+  elements.basisChatKeepButton.addEventListener("click", basisAnswerJump.guard(keepCurrentBasis));
   elements.basisChatCloseButton.addEventListener("click", closeBasisChatOverlay);
   elements.basisChatOverlay.addEventListener("click", (event) => {
     if (event.target.closest("[data-basis-chat-close]")) {
