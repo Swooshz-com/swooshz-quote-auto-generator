@@ -12892,7 +12892,7 @@ def safe_auth_session_for_async(session: dict[str, Any] | None) -> dict[str, Any
 
 
 QUOTE_TEMPLATE_REFUSAL_REASONS = frozenset({
-    "template_limit_reached", "template_save_conflict", "template_not_found", "template_builtin",
+    "template_limit_reached", "template_name_taken", "template_save_conflict", "template_not_found", "template_builtin",
 })
 
 
@@ -20270,8 +20270,8 @@ def quote_template_summary(record: dict[str, Any], default_id: str) -> dict[str,
 class QuoteTemplateStore:
     """Saved quote templates of one workspace.
 
-    Owns the template limit (checked inside the insert transaction under a workspace lock),
-    the single default per workspace and the save number that guards every overwrite and
+    Owns the template limit and the names, one each (both checked inside the save's transaction
+    under a workspace lock), the single default per workspace and the save number that guards every overwrite and
     delete. Who may call which method is decided by the HTTP handler's role check.
     """
 
@@ -20413,12 +20413,26 @@ class QuoteTemplateStore:
             status=409, reason="template_save_conflict",
         )
 
+    def _refuse_taken_name(self, connection: Any, name: str, saved: dict[str, Any] | None = None) -> None:
+        """Refuse a name another template in the list has, capitals ignored. `saved` is the template being saved
+        again: it keeps the name it has, also where an earlier version let two share one."""
+        if saved is not None and saved["name"].lower() == name.lower():
+            return
+        rows = connection.execute(
+            "select name from sqag_quote_templates where workspace_id = ?", (self.workspace_id,),
+        ).fetchall()
+        if name.lower() in {row["name"].lower() for row in rows} | {standard_quote_template_record()["name"].lower()}:
+            raise SqagStorageAccessError(
+                "Another template already has this name.", status=409, reason="template_name_taken",
+            )
+
     def create(self, definition: Any) -> dict[str, Any]:
         checked, canonical, fingerprint = self._checked(definition)
         self.ensure_ready()
 
         def insert(connection: Any) -> dict[str, Any]:
             self._lock_workspace(connection)
+            self._refuse_taken_name(connection, checked["name"])
             count = connection.execute(
                 "select count(*) as saved from sqag_quote_templates where workspace_id = ?", (self.workspace_id,),
             ).fetchone()["saved"]
@@ -20451,6 +20465,9 @@ class QuoteTemplateStore:
 
         def overwrite(connection: Any) -> dict[str, Any]:
             self._lock_workspace(connection)
+            before = self._row(connection, template_id)
+            if before is not None and before["save_number"] == save_number:
+                self._refuse_taken_name(connection, checked["name"], before)
             changed = connection.execute(
                 "update sqag_quote_templates set name = ?, definition_json = ?, fingerprint = ?, "
                 "save_number = save_number + 1, updated_at = ? "

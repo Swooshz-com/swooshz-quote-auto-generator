@@ -1368,6 +1368,12 @@ def brief_rich_text_lines(
     return parsed if parsed else plain_rich_text_lines(fallback_lines, bold=fallback_bold)
 
 
+def client_address_lines(client: dict[str, Any]) -> list[Any]:
+    """The client's address as lines; a brief written by hand may give it as one text."""
+    address = client.get("address") or []
+    return address.splitlines() if isinstance(address, str) else address
+
+
 def written_lines(lines: list[list[RichTextRun]]) -> list[list[RichTextRun]]:
     return [runs for runs in lines if clean_text("".join(run.text for run in runs))]
 
@@ -1509,7 +1515,7 @@ def build_quote_rows(brief: dict[str, Any], lines: list[QuoteLine]) -> list[list
     rows: list[list[Any]] = [
         ["", "", "", "", "ESTIMATE"],
         [client.get("name", "")],
-        *[[line] for line in client.get("address", [])],
+        *[[line] for line in client_address_lines(client)],
         ["Attention:"],
         ["", client.get("attention", "")],
         ["", client.get("title", "")],
@@ -1791,6 +1797,9 @@ def ensure_worksheet_child(root: ET.Element, local_name: str) -> ET.Element:
 
 
 def ensure_merge_ref(root: ET.Element, ref: str) -> None:
+    first, last = ref.split(":")
+    if first == last:
+        return  # one cell has nothing to merge with
     merge_cells = root.find(f"{NS_MAIN}mergeCells")
     if merge_cells is None:
         merge_cells = ET.Element(f"{NS_MAIN}mergeCells")
@@ -3545,11 +3554,16 @@ def write_numbered_text_section(
     heading_font: dict[str, str | None],
     body_font: dict[str, str | None],
     number_column: int = 1,
+    text_column: int | None = None,
     last_column: int = 9,
     max_width: float = OPTIONAL_TEXT_LINE_MAX_WIDTH_EM,
     page: PageModel = LEGACY_PAGE,
 ) -> tuple[int, int, bool]:
-    """Write a heading and numbered items (terms or notes); the heading stays with the first item."""
+    """Write a heading and numbered items (terms or notes); the heading stays with the first item. The items' text stands
+    in `text_column`, else in the column after their numbers; in the numbers' own column it follows the number."""
+    text_column = text_column or number_column + 1
+    if text_column == number_column:
+        item_runs = [[RichTextRun(f"{index:.2f} "), *runs] for index, runs in enumerate(item_runs, start=1)]
     moved = False
     last_row = 0
     heading_admission_height = len(wrap_rich_text_runs(heading_runs, max_width=max_width))
@@ -3565,8 +3579,8 @@ def write_numbered_text_section(
         )
     for index, runs in enumerate(item_runs, start=1):
         row_number, last_row, item_moved = write_optional_text_block(
-            root, row_number, runs, name=name, text_column=number_column + 1, style=body_style,
-            number=index, number_style=number_style, number_column=number_column,
+            root, row_number, runs, name=name, text_column=text_column, style=body_style,
+            number=index if text_column != number_column else None, number_style=number_style, number_column=number_column,
             last_column=last_column, max_width=max_width, page=page, **body_font,
         )
         moved = moved or item_moved
@@ -3904,7 +3918,7 @@ def write_quote_layout_xlsx(layout_template: Path, path: Path, brief: dict[str, 
     currency = brief.get("currency", "SGD")
     company = brief.get("company") if isinstance(brief.get("company"), dict) else {}
     company_name = clean_text(company.get("name"))
-    client_address_runs = brief_rich_text_lines(brief, "clientAddress", client.get("address") or [])
+    client_address_runs = brief_rich_text_lines(brief, "clientAddress", client_address_lines(client))
     header_line_runs = brief_rich_text_lines(brief, "headerDetails", company.get("header_lines") or [])
     set_ooxml_rich_text_cell(root, 6, 1, brief_rich_text_cell_runs(brief, "clientName", client.get("name", "")), layout_styles["client_name"])
     for offset, runs in enumerate(four_address_lines(client_address_runs), start=7):
@@ -4197,6 +4211,13 @@ class TemplateStyleBook:
         _, _, _, align, _, wraps, shrinks = self._xfs[int(style_id or 0)]
         return align, wraps or shrinks
 
+    def shrunk(self, style_id: str) -> str:
+        """The same style, printed in smaller type where the cell's words are wider than the cell."""
+        key = (*self._xfs[int(style_id)][:5], False, True)
+        if key not in self._xfs:
+            self._xfs.append(key)
+        return str(self._xfs.index(key))
+
     def xml(self) -> bytes:
         root = ET.Element(f"{NS_MAIN}styleSheet")
         if self._num_fmts:
@@ -4283,6 +4304,7 @@ class TemplateQuoteRenderer:
         self.signing_moved = False
         self.table_rows: tuple[int, int] | None = None
         self.entries: list[dict[str, Any]] = []
+        self.number_cells: set[tuple[int, int]] = set()
         self.previous_band: str | None = None
 
     def _block(self, block_type: str) -> dict[str, Any] | None:
@@ -4306,6 +4328,41 @@ class TemplateQuoteRenderer:
 
     def _text_budget(self, first: int, last: int) -> float:
         return math.floor(self._width_units(first, last) * TEMPLATE_TEXT_EM_PER_WIDTH_UNIT + 1e-9)
+
+    def _number(self, row: int, col: int, value: Any, style: str) -> None:
+        """Write a number of the quote; `_keep_numbers_whole` sees to it that it prints whole."""
+        set_ooxml_cell(self.root, row, col, value, style)
+        self.number_cells.add((row, col))
+
+    def _keep_numbers_whole(self) -> None:
+        """Print a number that is wider than its room in smaller type: an amount would print as ###, and a number written as
+        text would lose its end. An amount has its own column; a text runs on to the next filled cell of its row."""
+        rows = {row for row, _ in self.number_cells}
+        filled: dict[int, dict[int, ET.Element]] = {row: {} for row in rows}
+        for cell in self.root.iter(f"{NS_MAIN}c"):
+            row, col = parse_cell_ref(cell.get("r"))
+            if row in rows and ooxml_cell_has_payload(cell):
+                filled[row][col] = cell
+        unit = quote_template.width_unit_points(self.template["theme"])
+        padding = quote_template.CELL_TEXT_PADDING_POINTS
+        for row, col in sorted(self.number_cells):
+            cell = filled[row].get(col)
+            if cell is None:
+                continue
+            font, size, bold = self.styles.text_shape(cell.get("s"))
+            value = cell.find(f"{NS_MAIN}v")
+            own = self._width_units(col, col) * unit
+            if value is not None:
+                words, room = f"{float(value.text):,.2f}", own - padding
+            else:
+                words = "".join(node.text or "" for node in cell.iter(f"{NS_MAIN}t"))
+                before = self._width_units(max((c for c in filled[row] if c < col), default=0) + 1, col - 1) * unit
+                after = self._width_units(col + 1, min((c for c in filled[row] if c > col), default=self.last_col + 1) - 1) * unit
+                align, _ = self.styles.text_flow(cell.get("s"))
+                spill = {"center": 2 * min(before, after), "right": before}.get(align, after)
+                room = own + spill - padding / (2 if spill else 1)
+            if sum(quote_template.text_em(letter, font, bold) for letter in words) * size > room:
+                cell.set("s", self.styles.shrunk(cell.get("s")))
 
     def _new_worksheet(self) -> ET.Element:
         root = ET.Element(f"{NS_MAIN}worksheet")
@@ -4371,6 +4428,10 @@ class TemplateQuoteRenderer:
     def _printing_col(self, first: int, last: int) -> int:
         """The first of these columns that prints: text written in a hidden one would not show."""
         return next((col for col in range(first, last + 1) if not self.grid[col - 1]["hidden"]), first)
+
+    def _text_col(self, col: int, last: int) -> int:
+        """Where a text set in from `col` starts: the next column that prints, else `col` itself."""
+        return next((after for after in range(col + 1, last + 1) if not self.grid[after - 1]["hidden"]), col)
 
     def _header_text_rows(self, block: dict[str, Any]) -> tuple[int, int]:
         """First and last row a header block's text stands on. The company details fill only as much of their box as they
@@ -4448,7 +4509,7 @@ class TemplateQuoteRenderer:
             if field == "client_name":
                 row = self._header_lines(block, row, col, self._field_lines("clientName", client.get("name", "")), bold)
             elif field == "client_address":
-                address = brief_rich_text_lines(self.brief, "clientAddress", client.get("address") or [])
+                address = brief_rich_text_lines(self.brief, "clientAddress", client_address_lines(client))
                 # Blank lines typed after the last one move nothing down.
                 written = max((number for number, runs in enumerate(address, start=1) if written_lines([runs])), default=0)
                 address = address[:max(written, block["address_rows"])]
@@ -4511,11 +4572,12 @@ class TemplateQuoteRenderer:
     def _render_header_free_text(self, block: dict[str, Any]) -> None:
         texts = ([(block["heading"], True)] if block["heading"] else []) + [(line, False) for line in block["lines"]]
         color = block["style"].get("color")
+        last = block["col"] + block["span"] - 1
+        col = self._printing_col(block["col"], last)
         for offset, (text, bold) in enumerate(texts[:block["rows"]]):
             row = block["row"] + offset
-            set_ooxml_cell(self.root, row, block["col"], text, self._block_style(block, bold=bold or block["style"].get("bold", False), color=color))
-            if block["span"] > 1:
-                ensure_merge_ref(self.root, f"{cell_ref(row, block['col'])}:{cell_ref(row, block['col'] + block['span'] - 1)}")
+            set_ooxml_cell(self.root, row, col, text, self._block_style(block, bold=bold or block["style"].get("bold", False), color=color))
+            ensure_merge_ref(self.root, f"{cell_ref(row, col)}:{cell_ref(row, last)}")
 
     # Body blocks ---------------------------------------------------------------------------
 
@@ -4639,22 +4701,22 @@ class TemplateQuoteRenderer:
             row = self._ensure_entry_page(row, quote_entry_keep_height(entries, index))
             if entry["kind"] == "section":
                 if "position" in columns:
-                    set_ooxml_cell(self.root, row, columns["position"]["col"], entry["number"], section_style("position", bold=True))
+                    self._number(row, columns["position"]["col"], entry["number"], section_style("position", bold=True))
                 set_ooxml_cell(self.root, row, description["col"], entry["section"], section_style("description", bold=True))
                 if entry.get("amount") is not None:
-                    set_ooxml_cell(self.root, row, amount_col, entry["amount"], section_price_style)
+                    self._number(row, amount_col, entry["amount"], section_price_style)
                 if entry.get("coverage"):
                     set_ooxml_cell(self.root, row + 1, amount_col, entry["coverage"], self._block_style(block))
                 row += 2
                 continue
             height = quote_entry_height(entry)
             if "position" in columns:
-                set_ooxml_cell(self.root, row, columns["position"]["col"], entry["number"], item_style("position"))
-            set_ooxml_cell(self.root, row, amount_col, entry["amount"], item_price_style)
+                self._number(row, columns["position"]["col"], entry["number"], item_style("position"))
+            self._number(row, amount_col, entry["amount"], item_price_style)
             for offset, (words, shrink) in enumerate(entry.get("unit_lines") or []):
                 set_ooxml_cell(self.root, row + offset, columns["unit"]["col"], words, item_style("unit", shrink=shrink))
             if "unit_price" in columns:
-                set_ooxml_cell(self.root, row, columns["unit_price"]["col"], entry["unit_price"], item_style("unit_price", num_fmt=TEMPLATE_AMOUNT_FORMAT))
+                self._number(row, columns["unit_price"]["col"], entry["unit_price"], item_style("unit_price", num_fmt=TEMPLATE_AMOUNT_FORMAT))
             for offset in range(height):
                 if quantity and offset < len(entry["quantity_lines"]):
                     words, shrink = entry["quantity_lines"][offset]
@@ -4692,6 +4754,7 @@ class TemplateQuoteRenderer:
             set_ooxml_formula(self.root, row, amount["col"], formula, self._block_style(
                 block, bold=True, horizontal="right", num_fmt=TEMPLATE_AMOUNT_FORMAT, top=top, bottom=bottom,
             ), cached)
+            self.number_cells.add((row, amount["col"]))
             if block["currency_col"]:
                 set_ooxml_cell(self.root, row, block["currency_col"], currency, self._block_style(block, bold=True, horizontal="center", top=top, bottom=bottom))
         return total_row, total_row + TOTAL_BLOCK_HEIGHT
@@ -4699,7 +4762,7 @@ class TemplateQuoteRenderer:
     def _render_body_free_text(self, block: dict[str, Any], start: int) -> tuple[int, int] | None:
         last = block["col"] + block["span"] - 1
         col = self._printing_col(block["col"], last)
-        line_col = min(col + 1, last)
+        line_col = self._text_col(col, last)
         max_width = self._text_budget(line_col, last)
         heading_style = self._block_style(block, bold=True, vertical="top", wrap=True)
         body_style = self._block_style(block, vertical="top", wrap=True)
@@ -4732,7 +4795,8 @@ class TemplateQuoteRenderer:
         if not (heading or item_runs):
             return None
         last = block["col"] + block["span"] - 1
-        col = min(self._printing_col(block["col"], last), last - 1)
+        col = self._printing_col(block["col"], last)
+        text_col = self._text_col(col, last)
         heading_style = self._block_style(block, bold=True, vertical="top", wrap=True)
         body_style = self._block_style(block, vertical="top", wrap=True)
         number_style = self._block_style(block, vertical="top", horizontal="left")
@@ -4740,7 +4804,11 @@ class TemplateQuoteRenderer:
             self.root, start, brief_rich_text_cell_runs(self.brief, rich_heading, heading), item_runs,
             name=name, has_heading=bool(heading), heading_style=heading_style, body_style=body_style,
             number_style=number_style, heading_font=self.styles.font(heading_style), body_font=self.styles.font(body_style),
-            number_column=col, last_column=last, max_width=self._text_budget(col + 1, last), page=self.page,
+            number_column=col, text_column=text_col, last_column=last, max_width=self._text_budget(text_col, last), page=self.page,
+        )
+        written = ((cell, *parse_cell_ref(cell.get("r"))) for cell in self.root.iter(f"{NS_MAIN}c"))
+        self.number_cells.update(
+            (row, at) for cell, row, at in written if at == col and start <= row <= last_row and cell.get("s") == number_style
         )
         self.manual_pagination = self.manual_pagination or moved
         self.optional_text_written = True
@@ -4751,8 +4819,9 @@ class TemplateQuoteRenderer:
         for block in blocks:
             style = self._block_style(block)
             label_style = self._block_style(block, horizontal="left")
+            last = block["col"] + block["span"] - 1
             sides[block["type"]] = SigningColumns(
-                block["col"], block["col"] + block["span"] - 1, style, label_style,
+                self._printing_col(block["col"], last), last, style, label_style,
                 self.styles.font(style), self.styles.font(label_style), block["line_chars"],
             )
         company = self.brief.get("company") if isinstance(self.brief.get("company"), dict) else {}
@@ -5019,6 +5088,7 @@ class TemplateQuoteRenderer:
     def write(self, path: Path) -> None:
         self._render_header()
         last_content_row = self._render_body()
+        self._keep_numbers_whole()
         manual = self.manual_pagination or last_content_row > self.page.first_page_end
         last_print_row = printable_last_row(self.root, last_content_row, manual, self.page)
         trim_layout_worksheet(self.root, last_print_row, self.last_col)
@@ -5418,7 +5488,7 @@ def build_pdf_cell_map(brief: dict[str, Any], lines: list[QuoteLine]) -> dict[tu
         (124, 2): clean_text(signature.get("company_date_label")),
         (124, 5): clean_text(acceptance.get("date_label")),
     }
-    for offset, runs in enumerate(four_address_lines(plain_rich_text_lines(client.get("address") or [])), start=7):
+    for offset, runs in enumerate(four_address_lines(plain_rich_text_lines(client_address_lines(client))), start=7):
         cells[(offset, 1)] = "".join(run.text for run in runs)
 
     entries = render_quote_entries(lines, brief)

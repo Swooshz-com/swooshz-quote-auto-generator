@@ -1127,7 +1127,8 @@ the owner-approved CI lane.
   and, where LibreOffice is, `python -m unittest tests.test_quote_pdf_pages`. They
   cover every address line on its own row, long lines going on in the next row
   (measured against true letter widths written in the test), the blocks and items
-  below moving down, a formatted Project number, text in a hidden column, a logo
+  below moving down, a formatted Project number, text in a hidden column (every
+  text block with each choice of hidden columns), a logo
   that ends above the text and keeps its shape on every page, a top section too
   tall for page 1, and a quote date outside 2000 to 2099 or a logo that is not a
   PNG or JPEG refused by the page and the server. The table heading the print cuts
@@ -1148,6 +1149,8 @@ the owner-approved CI lane.
   Logo and quantity-column tests check that a logo wider than its block and a
   quantity column too narrow for three digits are refused, that hidden columns
   give a company box no room, and that every accepted quantity column renders.
+  Number tests check that only a number its column has no room for is set to
+  shrink to fit; `tests.test_quote_pdf_pages` prints such numbers in columns 4 wide.
   Its LibreOffice PDF smoke prints Standard, the changed template, Standard at
   Calibri 9 and Standard at Arial 16 (an exact-width limit) at their largest
   accepted row counts on the expected number of A4 pages with all text inside the page; it skips locally
