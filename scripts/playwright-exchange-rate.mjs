@@ -206,6 +206,8 @@ const parts = {
     await rate(page, "26.5");
     await fromCustomerToOutput(flow);
     await check(flow, "THB", [2650], [2650, 238.5, 2888.5], "once its rate is typed");
+    await run.openPanel(page, "customer");
+    same(await page.locator("#selectedPricingReferenceSummary").textContent(), "Managed in Settings.", "Customer still speaks of a picked pricing reference that Next took");
   },
 
   // A quote saved before at a rate of 1 says so when it is opened, after a refresh and at Confirm. Staff follow the message

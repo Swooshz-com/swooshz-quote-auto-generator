@@ -322,6 +322,18 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
                 with self.subTest(name + ", duplicated", life=life):
                     self.assertEqual([[text for text in step["said"] if "exchange rate of 1" in text] for step in seen], [[], [ASKED] if name == "opened for reading" else said])
 
+    def test_next_asks_for_the_rate_when_it_reads_that_the_reference_went_to_another_currency(self):
+        """Not that the quote could not be saved: staff have a box to fill in, and what they typed to check."""
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [["currency", "GBP"], ["rate", "0.58"], ["nextReads", "EUR"]]} for life in LIVES}).items():
+            with self.subTest(life=life):
+                self.assertEqual((seen[2]["box"], seen[2]["sent"], seen[2]["window"]),
+                    ("", {"notSaved": ""}, "This step is blocked. Check the quote's commercial details first. Complete Customer details: Exchange rate above 0. Code: NEEDS_INPUT."))
+
+    def test_a_new_quote_without_a_pricing_reference_says_nothing_of_the_rate(self):
+        """Its rate is 1, and nobody knows yet what its prices will be in."""
+        seen = self.walks({"new": {"life": "NEW_UNINITIALISED", "currency": "SGD", "walk": [["noReference", None], ["refresh", None]]}})["new"]
+        self.assertEqual([(step["box"], step["window"]) for step in seen], [("1", "")] * 2)
+
     def test_a_1_staff_typed_is_not_asked_about_again(self):
         """Not on the quote as it is opened, refreshed or confirmed, nor after another currency in between."""
         cases = self.opened(["rate", "1"], ["confirm", {}], ["reopen", None], ["refresh", None], ["currency", "SGD"], ["reopen", None], ["currency", "USD"], ["rate", "1.35"], ["rate", "1"], ["reopen", None], ["confirm", {}], **OLD)

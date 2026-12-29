@@ -95,6 +95,8 @@ const steps = {
   notRead() { const { pricingReferences } = state; [[], pricingReferences].forEach((read) => { state.pricingReferences = read; renderProfileOptions(); }); },
   // The page reads the pricing references again, and this one went to another currency.
   moved([id, currency]) { state.pricingReferences = references.map((entry) => (entry.id === id ? { ...entry, currency } : entry)); renderProfileOptions(); },
+  // An empty new quote that has no pricing reference yet.
+  noReference() { Object.assign(state, JSON.parse(emptyPage), { browserRecoveryScope: "synthetic", pricingReferences: references, activeAppView: "quote" }); },
   onlyReference(id) { state.pricingReferences = references.filter((entry) => entry.id === id); },
   // Staff type in another box, and the page saves by itself meanwhile.
   client(text) {
@@ -107,7 +109,19 @@ const steps = {
   },
   // Staff press something that leaves Customer, such as a step's tab or Dashboard.
   leave() { return { left: commitActiveOutputEditor() !== "blocked", bubble: fields.quoteCurrency.bubble }; },
-  async next() { Object.assign(state, { activeSidePanel: "customer", images: [{ name: "synthetic.png", type: "image/png", size: 1 }] }); await goToNextSidePanel(); },
+  async next(options) { Object.assign(state, { activeSidePanel: "customer", images: [{ name: "synthetic.png", type: "image/png", size: 1 }] }); await goToNextSidePanel(options || {}); },
+  // The server says that the pricing reference changed; staff choose it again, and only Next reads that it went to this currency.
+  async nextReads(currency) {
+    const page = { loadProfiles, showQuoteNotSavedModal, waitForUiPaint }, { pricingReferenceId: id } = state;
+    let notSaved = "";
+    for (const name of ["clientName", "clientAttention", "clientTitle", "clientAddress", "projectTitle", "showName", "projectNumber"]) fields[name].value = "Synthetic";
+    fields.quoteDate.value = "2026-12-24";
+    setQuoteCommercialReview("pricing_reference_digest_mismatch", id, "local"); renderProfileOptions(); steps.pick(id);
+    loadProfiles = async () => steps.wentTo(currency); showQuoteNotSavedModal = (text) => { notSaved = text; }; waitForUiPaint = async () => {};
+    await steps.next({ dependencyChangeConfirmed: true });
+    ({ loadProfiles, showQuoteNotSavedModal, waitForUiPaint } = page);
+    return { notSaved };
+  },
   // The page is left with what staff were typing.
   keepOpen() { keepOpenEntries(); },
   // What staff read when the server refuses to save the quote without a rate.
@@ -211,7 +225,7 @@ saveDraftAsNewQuote = async (draft, files, sourceId, targetId) => {
   return { session: { session_id: targetId } };
 };
 ["renderQuoteDashboard", "scrollDashboardSessionIntoView", "setDashboardLoadingState"].forEach((name) => { globalThis[name] = () => {}; });
-const shown = () => { const messages = said; said = []; return { recorded: state.quoteCommercialSnapshot?.presence.exchange_rate, currency: collectQuoteCurrency(), tax: fields.quoteTaxRate.value, payee: collectQuoteDetails().quote_text.cheque_payee, next: missingCustomerFields().includes("Exchange rate above 0"), box: fields.quoteExchangeRate.value, rate: collectQuoteDetails().exchange_rate, list: shownPricingReferenceValue().replace("local::", ""), total: matchSummaryStats(state.outputRows).total, taxed: Number((matchSummaryStats(state.outputRows).total * (1 + collectTaxDetails().rate)).toFixed(2)), price: outputCellDisplayValue(state.outputRows[0], "quoted_unit_price"), uncounted: uncountedTypedPricesMessage(), excel: downloadFileIsFresh(), said: messages, window: stepMessagePopup.isOpen() ? stepMessagePopup.text : "" }; };
+const shown = () => { const messages = said; said = []; return { recorded: state.quoteCommercialSnapshot?.presence.exchange_rate, currency: collectQuoteCurrency(), tax: fields.quoteTaxRate.value, payee: collectQuoteDetails().quote_text.cheque_payee, next: missingCustomerFields().includes("Exchange rate above 0"), box: fields.quoteExchangeRate.value, rate: collectQuoteDetails().exchange_rate, list: shownPricingReferenceValue().replace("local::", ""), total: matchSummaryStats(state.outputRows).total, taxed: Number((matchSummaryStats(state.outputRows).total * (1 + collectTaxDetails().rate)).toFixed(2)), price: outputCellDisplayValue(state.outputRows[0] || {}, "quoted_unit_price"), uncounted: uncountedTypedPricesMessage(), excel: downloadFileIsFresh(), said: messages, window: stepMessagePopup.isOpen() ? stepMessagePopup.text : "" }; };
 (async () => {
   const results = {};
   for (const [name, { life, currency, walk, reference: own }] of Object.entries(JSON.parse(input))) {

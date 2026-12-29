@@ -4368,10 +4368,10 @@ function replacedExchangeRateMessage() {
 }
 
 // A quote in another currency than its prices at a rate of 1 nobody said is right: the box started with 1 once, so staff may
-// have left it (#443). One whose pricing reference is gone is asked for that first, and one saved without a currency says nothing.
+// have left it (#443). "" when it has no pricing reference yet, or was saved without a currency.
 function untypedRateOfOneMessage() {
   const pricesIn = quotePricesCurrency(), currency = collectQuoteCurrency();
-  if (quoteCommercialReviewRequired() || !currency || currency === pricesIn || collectQuoteExchangeRate() !== 1
+  if (quoteCommercialReviewRequired() || !pricesIn || !currency || currency === pricesIn || collectQuoteExchangeRate() !== 1
     || state.rateOfOneMeant.includes(exchangeRateKey())) return "";
   const said = `This quote is in ${currency} at an exchange rate of 1: ${pricesIn} 100 is charged as ${currency} 100.`;
   if (state.quoteViewOnly) return said;
@@ -13023,6 +13023,7 @@ function applyPendingPricingReferenceSelection() {
   const unchanged = nextReference.id === state.pricingReferenceId
     && nextReference.source === state.pricingReferenceSource;
   if (unchanged && !quoteCommercialReviewRequired()) {
+    renderPendingPricingReferenceBasis();
     return false;
   }
   // What the quote's prices were in until now: read from the quote, as the page may already hold the changed reference.
@@ -25720,6 +25721,12 @@ async function advanceCustomerStep(saveFailure, { referenceTaken = false } = {})
   ensureClientQuoteSessionId();
   if (takePricingReferenceTaxToGoOn()) askToCheckTypedCommercials();
   const checkpoint = customerStepCheckpointForCurrent();
+  // The pricing reference Next has just taken may leave a box to fill in, such as the exchange rate: Next asks for it (#443).
+  if (!checkpoint && customerNextBlockReason()) {
+    const check = stepMessagePopup.source === "typed_commercials" ? `${COMMERCIAL_DETAILS_REASON} ` : "";
+    showBlockedAction(() => customerNextBlockReason() && check + customerNextBlockReason(), { details: false, title: STEP_BLOCKED_TITLE });
+    return false;
+  }
   if (!checkpoint || !hasReferenceFilesForNavigation()) return stepNotSaved(saveFailure);
   if (!state.quoteSessionDraftSaveStarted) markQuoteSessionDraftSaveStartedAfterCustomerStep();
   const draftState = currentQuoteSessionDraftState();
