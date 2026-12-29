@@ -9980,6 +9980,16 @@ button.qt-problem:hover { text-decoration: underline; }
     border-width: 0;
   }
 
+  /* Output's end: Back in a row of its own, both files side by side below it, so that every word can be read. */
+  .workspace-pane-footer.is-output-step #sideBackButton {
+    grid-column: 1 / -1;
+  }
+
+  .workspace-pane-footer.is-output-step .workspace-download-button {
+    grid-column: span 2;
+    padding-inline: 8px;
+  }
+
   /* The Dashboard's Selected session is as high as its figures; it lies in the page, which scrolls. */
   .dashboard-content-grid:has(#dashboardSelectedSessionPanel:not([hidden])) .dashboard-selected-card:not(:has(.dashboard-selected-items)) {
     max-height: none;

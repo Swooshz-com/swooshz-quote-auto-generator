@@ -130,20 +130,17 @@ try {
       });
       watch.observe(actions, { attributes: true, attributeFilter: ["hidden"] });
     }, [sendButton.x + sendButton.width / 2, sendButton.y + sendButton.height / 2]);
-    const ask = async () => {
-      await page.locator("#basisChatSendButton").click();
-      await page.locator("#basisChatApplyButton:not([disabled])").waitFor({ state: "attached", timeout: 30000 });
-    };
-    await ask();
-    await page.waitForFunction(() => pressWithTheAnswer, null, { timeout: 10000 });
+    await page.locator("#basisChatSendButton").click();
+    await page.waitForFunction(() => pressWithTheAnswer, null, { timeout: 30000 });
     const pressed = await page.evaluate(() => pressWithTheAnswer);
     check(`Re, ${name}: a press on Send as the answer comes applies nothing`, pressed.waits, pressed);
     if (!pressed.waits) { // it was applied unread, which closed it: asked again for the checks below
       await flow.idle();
       if (await page.locator("#basisChatOverlay").isHidden()) await line("carpet").locator(".basis-line-tool").click();
       await page.locator("#basisChatPrompt").fill("With an edge trim please");
-      await ask();
+      await page.locator("#basisChatSendButton").click();
     }
+    await page.locator("#basisChatApplyButton:not([disabled])").waitFor({ state: "attached", timeout: 30000 });
     await flow.idle();
     await still();
     check(`Re, ${name}: Discard and Apply are in view`, await reachable("#basisChatKeepButton") && await reachable("#basisChatApplyButton"), "they lie below the window's end");
@@ -317,8 +314,35 @@ try {
   const amountWords = await words(amount, "124,741.80");
   check("an amount above 100,000 stands on one line", amountWords.lines === 1, amountWords);
   await picture("amount-375");
+  // The buttons at Output's end: Back in a row of its own, both files side by side below it, every word whole.
+  const fileButtons = async (name, widths, picturesAt = []) => {
+    for (const width of widths) {
+      await size({ width, height: PHONE.height });
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+      await still();
+      const [back, excel, pdf] = await page.evaluate(() => ["#sideBackButton", "#sideDownloadButton", "#sideViewPdfButton"].map((selector) => {
+        const button = document.querySelector(selector);
+        const [box, text] = [button.getBoundingClientRect(), document.createRange()];
+        text.selectNodeContents(button);
+        const words = text.getBoundingClientRect();
+        return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, whole: words.left >= box.left && words.right <= box.right && words.top >= box.top && words.bottom <= box.bottom,
+          lines: new Set([...text.getClientRects()].map((line) => Math.round(line.top))).size };
+      }));
+      check(`${name}, ${width} px: Back has its own row, and both files stand below it with every word whole${width < 360 ? "" : " on one line"}`,
+        back.bottom <= excel.top && excel.top === pdf.top && excel.right <= pdf.left && back.left === excel.left && back.right === pdf.right && [back, excel, pdf].every((button) => button.whole && (width < 360 || button.lines === 1)), { back, excel, pdf });
+      if (picturesAt.includes(width)) await picture(`output-buttons-${name.replace(/\W+/g, "-")}-${width}`);
+    }
+    await size(PHONE);
+  };
+  const FILE_WIDTHS = [SMALL_PHONE.width, 360, PHONE.width, 640];
+  await fileButtons("Files on", FILE_WIDTHS, FILE_WIDTHS);
+  await page.evaluate(() => showExcelGeneratingModal());
+  await fileButtons("While a file is made", FILE_WIDTHS, [PHONE.width]);
+  await page.evaluate(() => hideExcelGeneratingModal());
   // Both files refused, pressed at the page's end and pressed again: Output stays.
   await page.evaluate(() => { state.outputRows[0].quantity = 0; renderPricingMatches(state.outputRows); syncControlStates(); });
+  assert(await page.locator("#sideDownloadButton.is-disabled[title]:not([title=''])").count(), "the files are not greyed out with their reason");
+  await fileButtons("Files greyed out", FILE_WIDTHS, [PHONE.width]);
   for (const file of ["#sideDownloadButton", "#sideViewPdfButton"]) {
     const again = await pressAtEnd(file);
     await again();
