@@ -3762,7 +3762,7 @@ function applyPricingAuthorityProjection(row = {}, authority = null) {
   const quantity = numberOrNull(row.quantity);
   if (quantity !== null && quantity > 0) {
     row.pricing_basis_amount = roundCommercialCents(quantity, price, row.pricing_basis_amount);
-    row.approved_quote_amount = quoteAmountValue(row.pricing_basis_amount, outputRowFxMultiplier(row), row.approved_quote_amount);
+    row.approved_quote_amount = outputRowQuoteAmount(row, { unitPrice: price });
   }
   return row;
 }
@@ -13791,11 +13791,25 @@ function outputRowFxMultiplier(row = {}) {
     ? 1 : quoteFxMultiplier();
 }
 
-function quoteAmountValue(value, multiplier = quoteFxMultiplier(), saved = null) {
-  const numeric = numberOrNull(value);
-  if (numeric === null) return null;
-  const fx = quoteFxMultiplier(multiplier);
-  return roundCommercialCents(numeric, fx, saved);
+// The page's copy of converted_line_amount (scripts/commercial_amounts.py): a line in the quote's currency is its quantity
+// times the unit price as the quote shows it. basisAmount is the line in its price list's currency. An amount that an earlier
+// release worked out for the same numbers, by converting the whole line, stays as it was saved.
+function convertedLineAmount({ quantity, unitPrice, rate, basisAmount, saved = null }) {
+  const [count, price, basis] = [quantity, unitPrice, basisAmount].map(numberOrNull);
+  if (basis === null) return null;
+  const earlier = roundCommercialCents(basis, rate, saved);
+  const kept = saved !== null && saved !== "" && Number(saved) === earlier;
+  if (earlier === null || count === null || price === null || Number(rate) === 1 || kept) return earlier;
+  return roundCommercialCents(count, roundCommercialCents(price, rate));
+}
+
+function outputRowQuoteAmount(row = {}, { basisAmount = row.pricing_basis_amount, unitPrice = effectiveOutputUnitPrice(row), saved = row.approved_quote_amount } = {}) {
+  return convertedLineAmount({ quantity: row.quantity, unitPrice, rate: outputRowFxMultiplier(row), basisAmount, saved });
+}
+
+function quoteUnitPriceValue(price, row = {}) {
+  const numeric = numberOrNull(price);
+  return numeric === null ? null : roundCommercialCents(numeric, outputRowFxMultiplier(row));
 }
 
 function recalculateOutputRow(row = {}) {
@@ -13830,7 +13844,7 @@ function synchronizeOwnedOutputRowPrice(row = {}, value = row.unit_price_overrid
   }
   if (quantity !== null && quantity > 0) {
     next.pricing_basis_amount = roundCommercialCents(quantity, unitPrice);
-    next.approved_quote_amount = quoteAmountValue(next.pricing_basis_amount, outputRowFxMultiplier(next));
+    next.approved_quote_amount = outputRowQuoteAmount(next, { unitPrice, saved: null });
   } else {
     next.pricing_basis_amount = null;
     next.approved_quote_amount = null;
@@ -14170,7 +14184,7 @@ function outputRowFromLineItem(item = {}) {
     ? roundCommercialCents(quantity, capturedUnitPrice)
     : null;
   const capturedApprovedAmount = capturedBasisAmount !== null
-    ? (typeof quoteAmountValue === "function" ? quoteAmountValue(capturedBasisAmount) : capturedBasisAmount)
+    ? convertedLineAmount({ quantity, unitPrice: capturedUnitPrice, rate: quoteFxMultiplier(), basisAmount: capturedBasisAmount })
     : null;
   return normalizeOutputRow({
     section: normalized.section,
@@ -14236,6 +14250,7 @@ function outputRowFromPricingMatch(row = {}) {
     && ["matched", "matched-from-ambiguous"].includes(status)
     && numberOrNull(unitPrice) !== null;
   const capturedUnitPrice = canCaptureCurrentCatalogPrice ? numberOrNull(unitPrice) : null;
+  const capturedBasisAmount = capturedUnitPrice !== null && quantity !== null && quantity > 0 ? roundCommercialCents(quantity, capturedUnitPrice) : null;
   const referenceDescription = pricingReferenceLineText(row.pricing_reference_description || row.catalog_description || "");
   return normalizeOutputRow({
     section: row.section,
@@ -14256,8 +14271,8 @@ function outputRowFromPricingMatch(row = {}) {
     status: row.status,
     ...(capturedUnitPrice !== null ? {
       effective_unit_price: capturedUnitPrice,
-      pricing_basis_amount: quantity !== null && quantity > 0 ? roundCommercialCents(quantity, capturedUnitPrice) : null,
-      approved_quote_amount: quantity !== null && quantity > 0 ? quoteAmountValue(roundCommercialCents(quantity, capturedUnitPrice)) : null,
+      pricing_basis_amount: capturedBasisAmount,
+      approved_quote_amount: convertedLineAmount({ quantity, unitPrice: capturedUnitPrice, rate: quoteFxMultiplier(), basisAmount: capturedBasisAmount }),
     } : {}),
   });
 }
@@ -14388,8 +14403,8 @@ function outputCellDisplayValue(row = {}, field = "") {
     // An Included row shows the word in the amount column too; its amount stays 0 in every total (owner, INT-SQAG-202611200003).
     if (authority.variant === "included") return "Included";
     if (field === "unit_price_override") return outputPriceDenomination(row) === "quote" ? "Inactive" : formatAmount(price);
-    if (field === "quoted_unit_price") return formatAmount(quoteAmountValue(price, outputRowFxMultiplier(row)));
-    return formatAmount(quoteAmountValue(row.amount, outputRowFxMultiplier(row), row.approved_quote_amount)) || "???";
+    if (field === "quoted_unit_price") return formatAmount(quoteUnitPriceValue(price, row));
+    return formatAmount(outputRowQuoteAmount(row, { basisAmount: row.amount, unitPrice: price })) || "???";
   }
   return String(row[field] ?? "").trim() || "???";
 }
@@ -14718,7 +14733,7 @@ function outputRowsToLineItems(rows = state.outputRows) {
         next.pricing_basis_amount = roundCommercialCents(quantity, historicalEffectivePrice);
       }
       if (next.approved_quote_amount == null && next.pricing_basis_amount != null) {
-        next.approved_quote_amount = quoteAmountValue(next.pricing_basis_amount, outputRowFxMultiplier(next));
+        next.approved_quote_amount = outputRowQuoteAmount(next, { unitPrice: historicalEffectivePrice });
       }
     }
     if (next.price_mode === "Included") {
@@ -14938,7 +14953,7 @@ function matchSummaryStats(rows = []) {
   );
   const totalPending = needsManualInput > 0 || commercialIncomplete || (safeRows.length > 0 && safeRows.every(outputPricingIsDeferred));
   const total = safeRows.reduce((sum, row) => {
-    const amount = quoteAmountValue(row.amount, outputRowFxMultiplier(row), row.approved_quote_amount);
+    const amount = outputRowQuoteAmount(row, { basisAmount: row.amount });
     return Number.isFinite(amount) ? sum + amount : sum;
   }, 0);
   return { sections, pricedRows, needsManualInput, total: roundCommercialCents(total), totalPending };

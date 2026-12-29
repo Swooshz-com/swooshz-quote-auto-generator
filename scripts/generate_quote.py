@@ -38,12 +38,12 @@ from xml.etree import ElementTree as ET
 
 if __package__:
     from . import quote_template
-    from .commercial_amounts import round_commercial_cents, tax_cents, tax_rate_text
+    from .commercial_amounts import converted_line_amount, round_commercial_cents, tax_cents, tax_rate_text
     from .quote_line_refusal import EXIT_CODE as LINE_REFUSED_EXIT
     from .quote_line_refusal import LINE_TOO_TALL, QUANTITY_TOO_LONG, TOP_SECTION_TOO_TALL, QuoteLineRefusal, number_text
 else:
     import quote_template
-    from commercial_amounts import round_commercial_cents, tax_cents, tax_rate_text
+    from commercial_amounts import converted_line_amount, round_commercial_cents, tax_cents, tax_rate_text
     from quote_line_refusal import EXIT_CODE as LINE_REFUSED_EXIT
     from quote_line_refusal import LINE_TOO_TALL, QUANTITY_TOO_LONG, TOP_SECTION_TOO_TALL, QuoteLineRefusal, number_text
 
@@ -234,7 +234,7 @@ class QuoteLine:
     pricing_authority: dict[str, Any] | None = None
     diagnostic_row_id: str = ""
     source_basis_line_id: str = ""
-    # The amount in the quote's currency that the quote was saved with, see round_commercial_cents.
+    # The amount in the quote's currency that the quote was saved with, see converted_line_amount.
     saved_quote_amount: float | None = None
 
 
@@ -1476,8 +1476,8 @@ def quote_amount_number(value: Any) -> float | None:
         return None
 
 
-def quote_amount(value: Any, exchange_rate: float = 1.0, saved: float | None = None) -> float | None:
-    return round_commercial_cents(quote_amount_number(value), exchange_rate, saved)
+def quote_amount(value: Any, exchange_rate: float = 1.0) -> float | None:
+    return round_commercial_cents(quote_amount_number(value), exchange_rate)
 
 
 def quote_subtotal(entries: list[dict[str, Any]]) -> float:
@@ -2911,6 +2911,18 @@ def line_quote_exchange_rate(line: QuoteLine, exchange_rate: float) -> float:
     return 1.0 if isinstance(authority, dict) and authority.get("variant") == "manual" and authority.get("price_currency") else exchange_rate
 
 
+def line_unit_price(line: QuoteLine) -> float | None:
+    """The line's unit price in its price list's currency."""
+    if line.unit_price_override is None and line.matched_price is not None:
+        return line.matched_price.sale_unit_price
+    return line.unit_price_override
+
+
+def line_quote_amount(line: QuoteLine, exchange_rate: float) -> float | None:
+    return converted_line_amount(quantity=line.quantity, unit_price=line_unit_price(line), rate=exchange_rate,
+                                 basis_amount=line.amount, saved=line.saved_quote_amount)
+
+
 # Customer amount text for a line priced as Included. It is text, not a number, so
 # SUM totals and cached formula values count it as zero.
 INCLUDED_AMOUNT_TEXT = "Included"
@@ -2923,7 +2935,7 @@ def amount_value(line: QuoteLine, exchange_rate: float = 1.0) -> str | float | N
     if line.display_price:
         display_amount = quote_amount(line.display_price, exchange_rate)
         return display_amount if display_amount is not None else line.display_price
-    return quote_amount(line.amount, exchange_rate, line.saved_quote_amount)
+    return line_quote_amount(line, exchange_rate)
 
 
 def line_amount_value(line: QuoteLine, exchange_rate: float = 1.0) -> float | None:
@@ -2931,7 +2943,7 @@ def line_amount_value(line: QuoteLine, exchange_rate: float = 1.0) -> float | No
     if line.price_mode == "Included":
         return 0.0
     if line.amount is not None:
-        return quote_amount(line.amount, exchange_rate, line.saved_quote_amount)
+        return line_quote_amount(line, exchange_rate)
     if line.display_price:
         return quote_amount(line.display_price, exchange_rate)
     return None
@@ -3733,9 +3745,7 @@ def render_quote_entries(
             ) or 0.0
             if line.match_status != "deferred-pricing":
                 detail_amount = None
-        unit_price = line.unit_price_override
-        if unit_price is None and line.matched_price is not None:
-            unit_price = line.matched_price.sale_unit_price
+        unit_price = line_unit_price(line)
         shows_unit_price = (
             unit_price is not None
             and line.price_mode != "Included"

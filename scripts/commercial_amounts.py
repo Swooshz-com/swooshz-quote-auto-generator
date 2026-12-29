@@ -2,7 +2,8 @@
 
 Two numbers are multiplied as on paper, then rounded to the cent, half a cent up. Multiplied as binary numbers, 40.5 x
 2,946.45 falls a hair short of its half cent and loses it. The page has the same rule in `roundCommercialCents`
-(`webapp/static/app.js`); `tests/test_commercial_amounts.py` holds the two, and the Excel formulas, to the same amounts.
+(`webapp/static/app.js`), and `convertedLineAmount` for a line at an exchange rate; `tests/test_commercial_amounts.py`
+holds them, and the Excel formulas, to the same amounts.
 A pricing reference's unit price, cost times markup, is worked out here too.
 """
 from __future__ import annotations
@@ -38,6 +39,20 @@ def round_commercial_cents(value: Any, multiplier: Any = 1, saved: Any = None) -
     if saved not in (None, "", amount) and saved == round_commercial_cents(float(first) * float(second)):
         return saved
     return amount
+
+
+def converted_line_amount(*, quantity: Any, unit_price: Any, rate: Any, basis_amount: Any, saved: Any = None) -> float | None:
+    """A quote line in the quote's currency: its quantity times the unit price as the quote shows it.
+
+    `basis_amount` is the line in its price list's currency. It is converted whole where the quote is in that currency too
+    (rate 1), and where the line has no quantity or unit price to show. Earlier releases converted every line whole, so 5 at
+    19.44 could read 97.19. `saved`, the amount a quote already holds, stays where they gave it for the same numbers: its
+    customer may have it. To remove with `saved` above.
+    """
+    earlier = round_commercial_cents(basis_amount, rate, saved)
+    if earlier is None or quantity is None or unit_price is None or rate == 1 or (saved not in (None, "") and saved == earlier):
+        return earlier
+    return round_commercial_cents(quantity, round_commercial_cents(unit_price, rate))
 
 
 def tax_rate_text(rate: float) -> str:

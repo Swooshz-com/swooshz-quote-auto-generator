@@ -73,7 +73,7 @@ function pagedDashboardSessions(v){return v;}
 function dashboardPageRange(n){return {start:n?1:0,end:n};}
 function dashboardDateFilterSummaryText(){return '';}
 for (const name of ['normalizeBasisTag', 'currentReinclusionRows', 'withoutReincludedSelection', 'retainExcludedBasisPricingRows']) eval(extract(name));
-for (const name of ['outputIsOlder','changeOutputRow','normalizeUnit','numberOrNull','formatAmount','pricingAuthorityPrice','pricingAuthorityNumber','unitPriceEditKind','roundCommercialCents','quoteFxMultiplier','quoteAmountValue','effectiveOutputUnitPrice','synchronizeOwnedOutputRowPrice','recalculateOutputRow','outputPriceAuthority','outputPriceDenomination','admittedOutputPrice','revokeOutputEditor','resumeBlockedOutputDraftSave','preserveOutputRowIdentity','outputRowIdentity','outputPricingIsDeferred','outputCellDisplayValue','outputEditorPlaceholder','outputEditorHtml','commitOutputEditor','applyPossiblePricingMatch','safeQuoteSessionId','renderQuoteDashboard']) eval(extract(name));
+for (const name of ['outputIsOlder','changeOutputRow','normalizeUnit','numberOrNull','formatAmount','pricingAuthorityPrice','pricingAuthorityNumber','unitPriceEditKind','roundCommercialCents','quoteFxMultiplier','convertedLineAmount','outputRowQuoteAmount','quoteUnitPriceValue','effectiveOutputUnitPrice','synchronizeOwnedOutputRowPrice','recalculateOutputRow','outputPriceAuthority','outputPriceDenomination','admittedOutputPrice','revokeOutputEditor','resumeBlockedOutputDraftSave','preserveOutputRowIdentity','outputRowIdentity','outputPricingIsDeferred','outputCellDisplayValue','outputEditorPlaceholder','outputEditorHtml','commitOutputEditor','applyPossiblePricingMatch','safeQuoteSessionId','renderQuoteDashboard']) eval(extract(name));
 if(source.includes('function outputRowFxMultiplier('))eval(extract('outputRowFxMultiplier'));
 if (input.mode==='reopen') {
   for(const variant of ['manual','catalog']) for(const denomination of variant==='catalog'?['reference']:['reference','quote']) {
@@ -300,7 +300,7 @@ if (input.mode==='reopen') {
   };
   // The product's draft-save debounce for a commit that names no delay of its own.
   const DEBOUNCE_MS=650;
-  const names=['outputIsOlder','changeOutputRow','normalizeUnit','numberOrNull','formatAmount','pricingAuthorityPrice','pricingAuthorityNumber','unitPriceEditKind','roundCommercialCents','quoteFxMultiplier','quoteAmountValue','effectiveOutputUnitPrice','synchronizeOwnedOutputRowPrice','recalculateOutputRow','outputPriceAuthority','outputPriceDenomination','admittedOutputPrice','revokeOutputEditor','openBoxHoldsSave','resumeBlockedOutputDraftSave','preserveOutputRowIdentity','outputRowIdentity','outputPricingIsDeferred','normalizeBasisTag','currentReinclusionRows','withoutReincludedSelection','retainExcludedBasisPricingRows','revisionNumber','markOutputRowsDirty','commitOutputEditor','handleOutputEditorCommit','commitActiveOutputEditor','queueQuoteSessionDraftStateSave','sendQueuedQuoteSave','clearQuoteSessionDraftSaveTimer','mergedQuoteSessionSaveOptions','saveQuoteSessionDraftState'];
+  const names=['outputIsOlder','changeOutputRow','normalizeUnit','numberOrNull','formatAmount','pricingAuthorityPrice','pricingAuthorityNumber','unitPriceEditKind','roundCommercialCents','quoteFxMultiplier','convertedLineAmount','outputRowQuoteAmount','quoteUnitPriceValue','effectiveOutputUnitPrice','synchronizeOwnedOutputRowPrice','recalculateOutputRow','outputPriceAuthority','outputPriceDenomination','admittedOutputPrice','revokeOutputEditor','openBoxHoldsSave','resumeBlockedOutputDraftSave','preserveOutputRowIdentity','outputRowIdentity','outputPricingIsDeferred','normalizeBasisTag','currentReinclusionRows','withoutReincludedSelection','retainExcludedBasisPricingRows','revisionNumber','markOutputRowsDirty','commitOutputEditor','handleOutputEditorCommit','commitActiveOutputEditor','queueQuoteSessionDraftStateSave','sendQueuedQuoteSave','clearQuoteSessionDraftSaveTimer','mergedQuoteSessionSaveOptions','saveQuoteSessionDraftState'];
   if(source.includes('function outputRowFxMultiplier('))names.push('outputRowFxMultiplier');
   const code=names.map(name=>{
     let text=extract(name);
@@ -408,7 +408,7 @@ if (input.mode==='reopen') {
   assert.strictEqual(admittedOutputPrice('0'),0);
   assert.strictEqual(admittedOutputPrice('10000000000000000000000'),1e22);
   assert.strictEqual(admittedOutputPrice('0.10000000000000000000'),.1);
-  assert.strictEqual(quoteAmountValue(roundCommercialCents(3,1.01),1.37),4.15);
+  assert.strictEqual(convertedLineAmount({quantity:3,unitPrice:1.01,rate:1.37,basisAmount:3.03}),4.14); // 1.01 x 1.37 = 1.3837, shown as 1.38
   assert.strictEqual(roundCommercialCents(.1,1.15),.12);
   console.log(JSON.stringify(state.outputRows[0]));
 } else if (input.mode==='alignment') {

@@ -143,7 +143,7 @@ const savedQuote = ({ currency, rate, prices = "", gone = false, currencyTyped =
   if (gone) state.pricingReferences = [];
   if (prices) details.commercial_snapshot = { ...quoteCommercialSnapshotForDetails(details, { lifecycle: state.quoteCommercialLifecycle }), pricing_basis: priceRecord(prices) };
   return JSON.parse(JSON.stringify({ version: QUOTE_SESSION_STATE_VERSION, quoteCommercialLifecycle: state.quoteCommercialLifecycle, pricingReferenceId: state.pricingReferenceId, pricingReferenceSource: "local",
-    quoteDetails: details, outputRows: [{ ...state.outputRows[0], approved_quote_amount: quoteAmountValue(518.4, rate) }], lineItems: [], quoteBasisSections: [{ id: "floors", title: "Floors", lines: [{ id: "line-1", tag: "Include", text: "Synthetic carpet", quantity: 36, unit: "sqm" }] }], basisConfirmed: true, quoteSessionId: "quote-synthetic",
+    quoteDetails: details, outputRows: [{ ...state.outputRows[0], approved_quote_amount: convertedLineAmount({ quantity: 36, unitPrice: 14.4, rate, basisAmount: 518.4 }) }], lineItems: [], quoteBasisSections: [{ id: "floors", title: "Floors", lines: [{ id: "line-1", tag: "Include", text: "Synthetic carpet", quantity: 36, unit: "sqm" }] }], basisConfirmed: true, quoteSessionId: "quote-synthetic",
     quoteCommercialTouched: { quoteCurrency: currencyTyped, quoteExchangeRate: true, quoteTaxLabel: false, quoteTaxRate: false }, outputRevision: 5, downloadFileRevision: 5, downloadFile: state.downloadFile }));
 };
 // The server's part of Duplicate; what the page makes of the copy it opens for that is its own.
