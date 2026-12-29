@@ -452,27 +452,36 @@ button {
 }
 
 .topbar-action.whats-new-icon-only:focus-visible,
-.whats-new-row:focus-visible,
-.whats-new-full-link:focus-visible,
-.whats-new-close:focus-visible {
+.whats-new-close:focus-visible,
+.whats-new-view:focus-visible {
   outline: 2px solid var(--green);
   outline-offset: 2px;
 }
 
-/* The panel: anchored under the bell on desktop. */
+/* These fill the scrolling body from side to side, which would cut a ring drawn outside them. */
+.whats-new-place-button:focus-visible,
+.whats-new-change-row:focus-visible,
+.whats-new-update:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: -2px;
+}
+
+/* The panel: anchored under the bell on desktop. Its body is the only part that scrolls. */
 .whats-new-panel {
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
   z-index: 60;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  width: 400px;
-  max-height: min(560px, calc(100dvh - var(--topbar-height) - 24px));
+  display: flex;
+  flex-direction: column;
+  width: 420px;
+  max-height: min(700px, calc(100dvh - var(--topbar-height) - 24px));
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--paper);
   box-shadow: var(--shadow-lg);
+  font-size: 14px;
+  line-height: 1.45;
   text-align: left;
 }
 
@@ -480,7 +489,7 @@ button {
   display: none;
 }
 
-/* Where the top bar wraps (881 to 1260 px) the bell can sit far enough left that a 400 px panel under it would run
+/* Where the top bar wraps (881 to 1260 px) the bell can sit far enough left that a 420 px panel under it would run
    off the screen, and the bar is taller than one row. There the panel hangs from the top bar itself: under its
    bottom edge, lined up with its 29 px right padding, and no taller than the screen left below it (100% is the top
    bar's own height here). */
@@ -491,41 +500,42 @@ button {
 
   .whats-new-panel {
     right: 29px;
-    max-height: min(560px, calc(100dvh - 100% - 24px));
+    max-height: min(700px, calc(100dvh - 100% - 24px));
   }
+}
+
+.whats-new-panel svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .whats-new-header {
   display: flex;
+  flex: none;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 16px 12px;
+  padding: 16px;
   border-bottom: 1px solid var(--line-subtle);
-}
-
-.whats-new-eyebrow {
-  display: block;
-  margin-bottom: 4px;
-  color: var(--green-dark);
-  font-size: 12px;
-  font-weight: 850;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
 }
 
 .whats-new-header h3 {
   margin: 0;
   color: var(--ink);
   font-size: 18px;
-  font-weight: 700;
+  font-weight: 750;
+  line-height: 1.3;
 }
 
 .whats-new-header p {
-  margin: 4px 0 0;
+  margin: 2px 0 0;
   color: var(--muted);
-  font-size: 14px;
-  line-height: 1.45;
 }
 
 .whats-new-close {
@@ -534,49 +544,174 @@ button {
   place-items: center;
   width: 34px;
   height: 34px;
+  padding: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  background: rgba(246, 248, 251, 0.72);
+  background: #f6f8fb;
   color: var(--muted);
-  font-size: 18px;
-  font-weight: 900;
-  cursor: pointer;
+}
+
+.whats-new-notice {
+  flex: none;
+  padding: 12px 16px;
+}
+
+.whats-new-notice:empty {
+  display: none;
 }
 
 .whats-new-body {
-  display: grid;
-  align-content: start;
-  gap: 8px;
-  padding: 12px 16px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
 }
 
-.whats-new-entry {
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--paper);
+/* One place in the app: a fold with its icon, name and number of changes. "Check these first" stands out in amber. */
+.whats-new-place {
+  border-bottom: 1px solid var(--line-subtle);
 }
 
-.whats-new-entry.is-new {
-  border-color: #97d4cb;
-  background: linear-gradient(180deg, #f0faf8, #ffffff);
+.whats-new-place-heading {
+  margin: 0;
+  font: inherit;
 }
 
-.whats-new-entry-meta {
+.whats-new-place-button {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 4px;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 0 16px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  text-align: left;
+}
+
+.whats-new-place-name {
+  flex: 1;
+}
+
+.whats-new-panel .whats-new-place-icon {
+  width: 20px;
+  height: 20px;
+  color: var(--green);
+}
+
+.whats-new-place[data-whats-new-place="start"] .whats-new-place-icon {
+  color: var(--amber);
+}
+
+.whats-new-place-count {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.whats-new-panel .whats-new-chevron {
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+  transition: transform var(--duration-base) var(--ease-out);
+}
+
+[aria-expanded="true"] > .whats-new-chevron {
+  transform: rotate(180deg);
+}
+
+.whats-new-place-changes {
+  padding: 0 16px 8px 48px;
+}
+
+.whats-new-changes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* One change: a short row that opens to its full note, or plain text where there is no more to say. */
+.whats-new-change + .whats-new-change {
+  border-top: 1px solid var(--line-subtle);
+}
+
+.whats-new-change-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 11px 4px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  text-align: left;
+}
+
+.whats-new-change-row > span {
+  flex: 1;
+  text-wrap: pretty;
+}
+
+.whats-new-change-row > .whats-new-chevron {
+  margin-top: 2px;
+}
+
+.whats-new-change-row[aria-expanded="true"] {
+  font-weight: 650;
+}
+
+.whats-new-note {
+  padding: 0 26px 13px 4px;
+  color: var(--ink-secondary);
+  line-height: 1.5;
+}
+
+.whats-new-note p {
+  margin: 0;
+}
+
+.whats-new-note p + p {
+  margin-top: 6px;
+}
+
+.whats-new-note .whats-new-before {
+  color: var(--muted);
+}
+
+.whats-new-before b {
+  font-weight: 650;
+}
+
+/* Older updates: one line for each. */
+.whats-new-update {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--line-subtle);
+  background: none;
+  color: var(--ink);
+  text-align: left;
+}
+
+.whats-new-update time {
+  flex: 1;
+  font-weight: 650;
+}
+
+.whats-new-update small {
   color: var(--muted);
   font-size: 13px;
 }
 
 .whats-new-badge {
-  display: inline-flex;
-  align-items: center;
-  min-height: 22px;
-  padding: 0 8px;
+  padding: 2px 8px;
   border-radius: var(--radius-pill);
   background: var(--green-soft);
   color: var(--green-dark);
@@ -584,56 +719,8 @@ button {
   font-weight: 800;
 }
 
-.whats-new-entry h4 {
-  margin: 0;
-  color: var(--ink);
-  font-size: 15px;
-  font-weight: 800;
-}
-
-.whats-new-entry ul {
-  margin: 8px 0 0;
-  padding-left: 18px;
-  color: var(--ink-secondary);
-  font-size: 14px;
-  line-height: 1.45;
-}
-
-.whats-new-entry li + li {
-  margin-top: 4px;
-}
-
-.whats-new-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  min-height: 44px;
-  padding: 8px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--paper);
-  color: var(--ink);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 700;
-  text-align: left;
-  cursor: pointer;
-}
-
-.whats-new-row:hover {
-  background: #f4f8fc;
-}
-
-.whats-new-row span:last-child {
-  flex: none;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 400;
-}
-
 .whats-new-footer {
+  flex: none;
   padding: 12px 16px;
   border-top: 1px solid var(--line-subtle);
 }
@@ -642,21 +729,25 @@ button {
   display: none;
 }
 
-.whats-new-full-link {
+.whats-new-view {
   display: flex;
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 12px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
   background: var(--paper);
   color: var(--green-dark);
-  font: inherit;
-  font-size: 14px;
   font-weight: 750;
-  cursor: pointer;
+}
+
+.whats-new-place-button:hover,
+button.whats-new-change-row:hover,
+.whats-new-update:hover,
+.whats-new-view:hover {
+  background: #f4f8fc;
 }
 
 /* "No updates yet", "Updates could not be loaded" (owner, 13 Dec) and "Loading updates" (16 Dec) share this look. */
@@ -9220,7 +9311,7 @@ body.privacy-page {
     inset: 0;
     z-index: 59;
     display: block;
-    background: rgba(15, 26, 42, 0.28);
+    background: rgba(15, 26, 42, 0.38);
   }
 
   .topbar-controls {
@@ -9245,21 +9336,20 @@ body.privacy-page {
 
   .whats-new-panel {
     position: fixed;
-    top: 12px;
-    right: 10px;
-    left: 10px;
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
     width: auto;
-    max-height: calc(100dvh - 24px);
+    height: 88dvh;
+    max-height: none;
+    border-width: 1px 0 0;
+    border-radius: 20px 20px 0 0;
   }
 
   .whats-new-close {
     width: 44px;
     height: 44px;
-  }
-
-  .whats-new-row,
-  .whats-new-full-link {
-    min-height: 44px;
   }
 }
 

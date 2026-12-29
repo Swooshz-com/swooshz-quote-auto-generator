@@ -452,7 +452,7 @@ class CutReplyTest(unittest.TestCase):
         for match in re.finditer(r"\.(json|text)\(\)", source):
             name = re.findall(r"\n\s*(?:async )?(?:function )?([A-Za-z_]\w*)\([^)\n]*\) \{\n", source[:match.start()])[-1]
             readers.setdefault(name, []).append(match.group(1))
-        self.assertEqual(sorted(readers), ["checkHealth", "fetchEntries", "jsonFromResponse"], readers)
+        self.assertEqual(sorted(readers), ["checkHealth", "fetchNotes", "jsonFromResponse"], readers)
         self.assertIn("replyWasCut(error)", source[source.index("  async fetchEntries() {"):][:1200])
 
 

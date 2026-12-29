@@ -55,6 +55,7 @@ import build_pricing_catalog as pricing_catalog
 import verify_internal_uat_deploy_template as deploy_template
 from webapp import quote_engine
 from webapp import server as webapp
+from webapp import whats_new
 from webapp import forensics as forensic_module
 from tests.local_answer_times import SLOW_ANSWERS
 from tests.test_openai_draft_request_contract import synthetic_image, synthetic_pdf
@@ -15680,11 +15681,15 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         owner = js.split("class WhatsNewPanel {", 1)[1].split("\nconst whatsNewPanel = new WhatsNewPanel(", 1)[0]
         for markup in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "escapeHtml"):
             self.assertNotIn(markup, owner)
-        self.assertIn(".textContent = entry.title;", owner)
+        self.assertIn("label.textContent = text;", owner)
+        self.assertIn("line.textContent = note;", owner)
+        # Every place the notes can name has its icon, in the same order.
+        icons = owner.split("static PLACE_ICONS = {", 1)[1].split("};", 1)[0]
+        self.assertEqual(re.findall(r"^    (\w+): \[", icons, re.MULTILINE), list(whats_new.PLACES))
         self.assertIn('"/api/whats-new"', owner)
         self.assertIn('static SEEN_STORAGE_KEY = "swooshz_whats_new_seen_v1";', owner)
         # "Updates could not be loaded" (owner, 13 Dec) and "Loading updates" (16 Dec) use exactly the "No updates yet" box.
-        self.assertEqual(owner.count('box.className = "whats-new-empty";'), 1)
+        self.assertEqual(owner.count('"whats-new-empty"'), 1)
         self.assertIn('this.notice("Updates could not be loaded.",', owner)
         self.assertIn('this.notice("No updates yet",', owner)
         self.assertIn('this.notice("Loading updates", WhatsNewPanel.typingDots())', owner)

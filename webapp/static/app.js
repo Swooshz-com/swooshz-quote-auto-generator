@@ -541,6 +541,7 @@ const elements = {
   whatsNewPanel: qs("#whatsNewPanel"),
   whatsNewTitle: qs("#whatsNewTitle"),
   whatsNewSummary: qs("#whatsNewSummary"),
+  whatsNewNotice: qs("#whatsNewNotice"),
   whatsNewBody: qs("#whatsNewBody"),
   whatsNewFooter: qs("#whatsNewFooter"),
   whatsNewViewButton: qs("#whatsNewViewButton"),
@@ -25986,35 +25987,56 @@ const resetDraftConfirm = new ResetDraftConfirm({
   confirmButton: elements.confirmResetDraftButton,
 });
 
-// What's new (#198): the bell in the top bar opens the staff release notes, newest first, from /api/whats-new (served
-// only after sign-in). This browser remembers the newest date it has shown (owner, INT-SQAG-202612130004), so the dot
-// shows only when a newer note arrives; the first visit marks only the newest note New. A list the server refuses, or
-// one that is not in the expected shape, shows "Updates could not be loaded" in the same layout as "No updates yet",
-// never part of a list. While a read has nothing to show yet, that same box says "Loading updates" with the typing dots
-// (owner, INT-SQAG-202612160004); a read with no whole answer by READ_LIMIT_MS is given up and shows the error.
+// What's new (#198): the bell in the top bar opens the staff release notes from /api/whats-new (served only after
+// sign-in). The panel is folds only (owner, INT-SQAG-202612300001): one for each place in the app, all closed when an
+// update opens; a press on a place shows its changes, a press on a change its full note. The first read brings the
+// newest update and one line for every update; an older update is read when its line is pressed, then kept.
+// This browser remembers the newest date it has shown (owner, INT-SQAG-202612130004), so the dot shows only when a newer
+// update arrives; the first visit marks only the newest one New. An answer the server refuses, or one that is not in the
+// expected shape, shows "Updates could not be loaded" in the same layout as "No updates yet", never part of an update.
+// While a read has nothing to show yet, that same box says "Loading updates" with the typing dots (owner,
+// INT-SQAG-202612160004); a read with no whole answer by READ_LIMIT_MS is given up and shows the error.
 // Note text is set with textContent only, so it never becomes markup.
 class WhatsNewPanel {
   static SEEN_STORAGE_KEY = "swooshz_whats_new_seen_v1";
   static DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
   static REFERENCE = /^ERR-[0-9A-F]{4,}$/;
-  static OLDER_ROWS = 2;
   static READ_LIMIT_MS = 30000;
   static MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  // The icon of each place the notes can name (PLACES in webapp/whats_new.py), as the paths it is drawn with.
+  static PLACE_ICONS = {
+    start: ["M6 21V4", "M6 5h11l-2 4 2 4H6"],
+    everywhere: ["M13 3 5 13.5h6L10 21l8-10.5h-6L13 3z"],
+    dashboard: ["M4 5h7v7H4z", "M13 5h7v4h-7z", "M13 11h7v8h-7z", "M4 14h7v5H4z"],
+    upload: ["M5 19h14V5H5v14Z", "m7.8 16 3.2-3.3 2.5 2.5 1.8-1.8 3 3.6", "M8.5 8.5h.01"],
+    customer: ["M7 4h10l2 2v16H7V4Z", "M10 11h6", "M10 15h6", "M10 19h4"],
+    company: ["M6 20V5h8l4 4v11H6Z", "M14 5v4h4", "M9 13h6", "M9 17h6"],
+    basis: ["M5 4h14v16H5V4Z", "M8 9h8", "M8 13h8", "m8 17 2 2 4-5"],
+    output: ["M7 3h7l5 5v13H7V3Z", "M14 3v5h5", "M10 13h6", "M10 17h6"],
+    settings: ["M4 5h16", "M4 12h16", "M4 19h16", "M9 3v4", "M15 10v4", "M8 17v4"],
+  };
+  static DOWN = ["m6 9 6 6 6-6"];
+  static RIGHT = ["m9 6 6 6-6 6"];
 
   // storage returns the browser's local storage; reaching it can throw (blocked storage), so every use is guarded.
   constructor(nodes, { storage = () => window.localStorage, request = (url, signal) => fetch(url, { headers: { Accept: "application/json" }, signal }) } = {}) {
     this.nodes = nodes;
     this.storage = storage;
     this.request = request;
-    this.status = "idle"; // idle (not asked yet), loading, ready or error
-    this.entries = [];
-    this.errorReference = "";
-    this.errorCode = "";
+    this.first = { status: "idle" }; // the first read: idle (not asked yet), loading, ready or error
+    this.latest = null;
+    this.updates = []; // one line for every update, newest first: its date and number of changes
+    this.older = new Map(); // date -> the read of that older update, in the same states
     this.loading = null;
-    this.view = "latest";
+    this.view = "latest"; // latest, list (one line for each update) or older (one of them)
+    this.date = "";
     this.baseline = "";
     // A seen date this page wrote, kept for when storage refuses it.
     this.seenHere = "";
+  }
+
+  get status() {
+    return this.first.status;
   }
 
   bind() {
@@ -26023,13 +26045,14 @@ class WhatsNewPanel {
     button.addEventListener("click", () => (this.isOpen() ? this.close() : this.open()));
     closeButton?.addEventListener("click", () => this.close({ focusButton: true }));
     backdrop?.addEventListener("click", () => this.close({ focusButton: true }));
-    viewButton?.addEventListener("click", () => this.showView(this.view === "full" ? "latest" : "full"));
+    viewButton?.addEventListener("click", () => this.showView(this.view === "list" ? "latest" : "list"));
     body?.addEventListener("click", (event) => {
-      const row = event.target.closest?.("[data-whats-new-date]");
-      if (row) this.showView("full", row.dataset.whatsNewDate);
+      const pressed = event.target.closest?.("button");
+      if (pressed?.dataset.whatsNewDate) this.showUpdate(pressed.dataset.whatsNewDate);
+      else if (pressed?.hasAttribute("aria-controls")) WhatsNewPanel.toggle(pressed);
     });
     // A click anywhere else closes the panel and still does what it was for. The click's path, not its target, says
-    // where it was: a row pressed in the panel is already replaced by the time the click reaches the page.
+    // where it was: a line pressed in the panel is already replaced by the time the click reaches the page.
     document.addEventListener("click", (event) => {
       if (this.isOpen() && this.nodes.anchor && !event.composedPath().includes(this.nodes.anchor)) this.close();
     });
@@ -26046,54 +26069,88 @@ class WhatsNewPanel {
   load() {
     if (!this.loading) {
       // Notes already shown stay while they are read again.
-      if (this.status !== "ready") this.status = "loading";
-      this.loading = this.fetchEntries().finally(() => { this.loading = null; });
+      if (this.status !== "ready") this.first = { status: "loading" };
+      this.loading = this.fetchFirst().finally(() => { this.loading = null; });
     }
     return this.loading;
   }
 
-  async fetchEntries() {
-    let entries = null;
+  async fetchFirst() {
+    this.first = await this.fetchNotes("/api/whats-new", WhatsNewPanel.validFirst);
+    this.latest = this.first.value?.latest || null;
+    this.updates = this.first.value?.updates || [];
+    this.syncDot();
+    if (this.isOpen()) this.render();
+  }
+
+  async fetchOlder(date) {
+    this.older.set(date, { status: "loading" });
+    this.older.set(date, await this.fetchNotes(`/api/whats-new?date=${date}`, (data) => {
+      const update = WhatsNewPanel.validUpdate(data?.update);
+      return update?.date === date ? update : null;
+    }));
+    if (this.isOpen() && this.view === "older" && this.date === date) this.render();
+  }
+
+  // One read and how it ended: ready with its value, or error with the support reference and code to show.
+  async fetchNotes(url, valid) {
+    let value = null;
     let reference = "";
     let code = "CONNECTION_LOST";
     const limit = new AbortController();
     const timer = window.setTimeout(() => limit.abort(), WhatsNewPanel.READ_LIMIT_MS);
     try {
-      const response = await this.request("/api/whats-new", limit.signal);
+      const response = await this.request(url, limit.signal);
       const data = await response.json().catch((error) => {
         if (!replyWasCut(error)) return null;
         throw error;
       });
       code = errorCodeFrom(data);
-      if (response.ok) entries = WhatsNewPanel.validEntries(data);
+      if (response.ok) value = valid(data);
       else if (WhatsNewPanel.REFERENCE.test(data?.error_reference || "")) reference = data.error_reference;
     } catch {
-      entries = null;
+      value = null;
     } finally {
       window.clearTimeout(timer);
     }
-    this.status = entries ? "ready" : "error";
-    this.entries = entries || [];
-    this.errorReference = entries ? "" : reference;
-    this.errorCode = entries ? "" : code;
-    this.syncDot();
-    if (this.isOpen()) this.render();
+    return value ? { status: "ready", value } : { status: "error", reference, code };
   }
 
-  // The whole list or nothing: one entry out of shape refuses it all.
-  static validEntries(data) {
-    if (!data || !Array.isArray(data.entries)) return null;
-    const entries = data.entries.map((entry) => {
-      if (!entry || typeof entry.title !== "string" || !entry.title.trim() || !WhatsNewPanel.DATE.test(entry.date)
-        || !Array.isArray(entry.points) || entry.points.some((point) => typeof point !== "string")) return null;
-      return { date: entry.date, title: entry.title, points: [...entry.points] };
+  // The whole answer or nothing: one part out of shape refuses it all.
+  static validFirst(data) {
+    if (!data || !Array.isArray(data.updates)) return null;
+    const updates = data.updates.map((line) => (line && WhatsNewPanel.isDate(line.date) && Number.isInteger(line.changes) && line.changes > 0
+      ? { date: line.date, changes: line.changes } : null));
+    if (updates.includes(null)) return null;
+    if (!updates.length) return data.latest === null ? { latest: null, updates } : null;
+    const latest = WhatsNewPanel.validUpdate(data.latest);
+    return latest?.date === updates[0].date ? { latest, updates } : null;
+  }
+
+  static validUpdate(update) {
+    if (!update || !WhatsNewPanel.isDate(update.date) || !Array.isArray(update.places) || !update.places.length) return null;
+    const isText = (value) => typeof value === "string" && Boolean(value.trim());
+    const places = update.places.map((place) => {
+      if (!place || !Object.hasOwn(WhatsNewPanel.PLACE_ICONS, place.id) || !isText(place.name)
+        || !Array.isArray(place.changes) || !place.changes.length) return null;
+      const changes = place.changes.map((change) => (change && isText(change.text) && typeof change.note === "string" && typeof change.before === "string"
+        ? { text: change.text, note: change.note, before: change.before } : null));
+      return changes.includes(null) ? null : { id: place.id, name: place.name, changes };
     });
-    return entries.includes(null) ? null : entries;
+    return places.includes(null) ? null : { date: update.date, places };
+  }
+
+  static isDate(value) {
+    return typeof value === "string" && WhatsNewPanel.DATE.test(value);
   }
 
   static formatDate(date) {
     const [year, month, day] = date.split("-").map(Number);
     return `${day} ${WhatsNewPanel.MONTHS[month - 1]} ${year}`;
+  }
+
+  static countText(count) {
+    return count === 1 ? "1 change" : `${count} changes`;
   }
 
   readSeen() {
@@ -26131,7 +26188,7 @@ class WhatsNewPanel {
   }
 
   newest() {
-    return this.status === "ready" ? this.entries[0]?.date || "" : "";
+    return this.status === "ready" ? this.updates[0]?.date || "" : "";
   }
 
   syncDot() {
@@ -26156,7 +26213,7 @@ class WhatsNewPanel {
     panel.hidden = false;
     if (backdrop) backdrop.hidden = false;
     button?.setAttribute("aria-expanded", "true");
-    // Try again when the list could not be read before; the old error gives way to "Loading updates".
+    // Try again when the notes could not be read before; the old error gives way to "Loading updates".
     if (this.status !== "ready") void this.load();
     this.render();
     closeButton?.focus();
@@ -26172,126 +26229,195 @@ class WhatsNewPanel {
     return true;
   }
 
+  // The control pressed is gone or renamed, so the focus goes to the top of the panel; back from an update to the list,
+  // to the line it was opened from.
   showView(view, date = "") {
+    const { body, closeButton } = this.nodes;
+    const from = this.view === "older" && view === "list" ? this.date : "";
     this.view = view;
+    this.date = date;
     this.render();
-    const { body, viewButton } = this.nodes;
-    const card = date ? [...body.querySelectorAll("[data-whats-new-entry]")].find((node) => node.dataset.whatsNewEntry === date) : null;
-    if (card) card.scrollIntoView({ block: "nearest" });
-    else body.scrollTop = 0;
-    // The row pressed is gone; the panel keeps the focus.
-    viewButton?.focus();
+    const line = from ? [...body.querySelectorAll("[data-whats-new-date]")].find((node) => node.dataset.whatsNewDate === from) : null;
+    if (!line) body.scrollTop = 0;
+    (line || closeButton)?.focus();
   }
 
-  newCount() {
-    if (!this.baseline) return this.entries.length ? 1 : 0;
-    return this.entries.filter((entry) => entry.date > this.baseline).length;
+  showUpdate(date) {
+    if (date === this.latest?.date) return this.showView("latest");
+    // Asked for when it is pressed, once: kept when it came, asked again after an error.
+    if (!["loading", "ready"].includes(this.older.get(date)?.status)) void this.fetchOlder(date);
+    return this.showView("older", date);
+  }
+
+  static toggle(button) {
+    const content = document.getElementById(button.getAttribute("aria-controls"));
+    content.hidden = !content.hidden;
+    button.setAttribute("aria-expanded", String(!content.hidden));
+  }
+
+  isNew(date) {
+    return this.baseline ? date > this.baseline : date === this.updates[0]?.date;
   }
 
   render() {
-    const { title, summary, body, footer, viewLabel, backMark, forwardMark } = this.nodes;
+    const { title, summary, notice, body, footer, viewLabel, backMark, forwardMark } = this.nodes;
     if (!title || !body) return;
-    const ready = this.status === "ready" && this.entries.length > 0;
+    const ready = this.status === "ready" && this.updates.length > 0;
     let heading = "What's new";
     let help = "";
+    let box = null;
     let content = [];
-    if (this.status === "loading") {
-      content = [this.notice("Loading updates", WhatsNewPanel.typingDots())];
-    } else if (this.status === "error") {
-      const detail = withErrorCode("Close this and try again in a moment. Your quotes are not affected."
-        + (this.errorReference ? ` Reference: ${this.errorReference}.` : ""), this.errorCode);
-      content = [this.notice("Updates could not be loaded.", detail)];
-    } else if (this.status === "ready" && !ready) {
-      content = [this.notice("No updates yet", "Changes show here after each update to the app.")];
-    } else if (ready && this.view === "full") {
-      const fresh = this.newCount();
-      heading = "Full changelog";
-      help = "Every update, newest first.";
-      content = this.entries.map((entry, index) => this.card(entry, index < fresh));
-    } else if (ready) {
-      const fresh = this.newCount();
-      const shown = Math.max(fresh, 1);
-      heading = `Updated ${WhatsNewPanel.formatDate(this.entries[0].date)}`;
-      if (fresh) help = fresh === 1 ? "1 update since your last visit." : `${fresh} updates since your last visit.`;
-      content = [
-        ...this.entries.slice(0, shown).map((entry) => this.card(entry, fresh > 0)),
-        ...this.entries.slice(shown, shown + WhatsNewPanel.OLDER_ROWS).map((entry) => this.row(entry)),
-      ];
+    if (!ready) {
+      box = this.status === "ready" ? this.notice("No updates yet", "Changes show here after each update to the app.")
+        : this.waitingNotice(this.first);
+    } else if (this.view === "list") {
+      heading = "Older updates";
+      help = "One line for each. Press one to read it.";
+      content = this.updates.map((line) => this.line(line));
+    } else {
+      const read = this.view === "older" ? this.older.get(this.date) : { status: "ready", value: this.latest };
+      const { date, changes } = this.view === "older" ? this.updates.find((line) => line.date === this.date) : this.updates[0];
+      heading = `Updated ${WhatsNewPanel.formatDate(date)}`;
+      help = WhatsNewPanel.countText(changes);
+      if (read.status === "ready") content = read.value.places.map((place) => this.place(place));
+      else box = this.waitingNotice(read);
     }
     title.textContent = heading;
     if (summary) {
       summary.textContent = help;
       summary.hidden = !help;
     }
+    notice?.replaceChildren(...(box ? [box] : []));
     body.replaceChildren(...content);
-    if (footer) footer.hidden = !ready;
-    const full = this.view === "full";
-    if (viewLabel) viewLabel.textContent = full ? "Back to latest" : "Full changelog";
-    if (backMark) backMark.hidden = !full;
-    if (forwardMark) forwardMark.hidden = full;
+    // With one update there is no older one to go to.
+    if (footer) footer.hidden = !ready || this.updates.length < 2;
+    const list = this.view === "list";
+    if (viewLabel) viewLabel.textContent = list ? "Back to the latest" : "Older updates";
+    if (backMark) backMark.toggleAttribute("hidden", !list);
+    if (forwardMark) forwardMark.toggleAttribute("hidden", list);
     if (ready) {
-      this.writeSeen(this.entries[0].date);
+      this.writeSeen(this.updates[0].date);
       this.syncDot();
     }
   }
 
-  // The revision assistant's typing dots. The body is a live region, so the heading beside them is what is announced.
+  // A read that has not come yet, or failed.
+  waitingNotice({ status, reference, code }) {
+    if (status !== "error") return this.notice("Loading updates", WhatsNewPanel.typingDots());
+    return this.notice("Updates could not be loaded.", withErrorCode("Close this and try again in a moment. Your quotes are not affected."
+      + (reference ? ` Reference: ${reference}.` : ""), code));
+  }
+
+  // The revision assistant's typing dots. The notice is a live region, so the heading beside them is what is announced.
   static typingDots() {
-    const dots = document.createElement("span");
-    dots.className = "basis-chat-typing-dots";
+    const dots = WhatsNewPanel.node("span", "basis-chat-typing-dots");
     dots.setAttribute("aria-hidden", "true");
     dots.append(...Array.from({ length: 3 }, () => document.createElement("i")));
     return dots;
   }
 
-  // detail is the line under the heading: text, or an element.
-  notice(heading, detail) {
-    const box = document.createElement("div");
-    box.className = "whats-new-empty";
-    const strong = document.createElement("strong");
-    strong.textContent = heading;
-    box.append(strong, detail);
-    return box;
+  static node(tag, className, ...content) {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.append(...content);
+    return node;
   }
 
-  card(entry, isNew) {
-    const article = document.createElement("article");
-    article.className = isNew ? "whats-new-entry is-new" : "whats-new-entry";
-    article.dataset.whatsNewEntry = entry.date;
-    const meta = document.createElement("div");
-    meta.className = "whats-new-entry-meta";
-    if (isNew) {
-      const badge = document.createElement("span");
-      badge.className = "whats-new-badge";
-      badge.textContent = "New";
-      meta.append(badge);
-    }
-    const time = document.createElement("time");
-    time.dateTime = entry.date;
-    time.textContent = WhatsNewPanel.formatDate(entry.date);
-    meta.append(time);
-    const heading = document.createElement("h4");
-    heading.textContent = entry.title;
-    const list = document.createElement("ul");
-    entry.points.forEach((point) => {
-      const item = document.createElement("li");
-      item.textContent = point;
-      list.append(item);
-    });
-    article.append(meta, heading, list);
-    return article;
-  }
-
-  row(entry) {
+  static button(className, ...content) {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "whats-new-row";
-    button.dataset.whatsNewDate = entry.date;
-    const name = document.createElement("span");
-    name.textContent = entry.title;
-    const when = document.createElement("span");
-    when.textContent = WhatsNewPanel.formatDate(entry.date);
-    button.append(name, when);
+    button.className = className;
+    button.append(...content);
+    return button;
+  }
+
+  static icon(paths, className) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", className);
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    svg.append(...paths.map((shape) => {
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", shape);
+      return path;
+    }));
+    return svg;
+  }
+
+  // detail is the line under the heading: text, or an element.
+  notice(heading, detail) {
+    const strong = document.createElement("strong");
+    strong.textContent = heading;
+    return WhatsNewPanel.node("div", "whats-new-empty", strong, detail);
+  }
+
+  // A button that shows and hides content, closed to begin with.
+  static fold(button, content, id) {
+    content.id = id;
+    content.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+    button.setAttribute("aria-controls", id);
+  }
+
+  place({ id, name, changes }) {
+    const label = WhatsNewPanel.node("span", "whats-new-place-name");
+    label.textContent = name;
+    const count = WhatsNewPanel.node("small", "whats-new-place-count");
+    count.textContent = String(changes.length);
+    const unit = WhatsNewPanel.node("span", "sr-only");
+    unit.textContent = changes.length === 1 ? " change" : " changes";
+    count.append(unit);
+    const button = WhatsNewPanel.button("whats-new-place-button", WhatsNewPanel.icon(WhatsNewPanel.PLACE_ICONS[id], "whats-new-place-icon"),
+      label, count, WhatsNewPanel.icon(WhatsNewPanel.DOWN, "whats-new-chevron"));
+    button.id = `whatsNewPlace-${id}`;
+    const list = WhatsNewPanel.node("ul", "whats-new-changes", ...changes.map((change, index) => this.change(change, `whatsNewNote-${id}-${index + 1}`)));
+    const region = WhatsNewPanel.node("div", "whats-new-place-changes", list);
+    region.setAttribute("role", "region");
+    region.setAttribute("aria-labelledby", button.id);
+    WhatsNewPanel.fold(button, region, `whatsNewChanges-${id}`);
+    const place = WhatsNewPanel.node("div", "whats-new-place", WhatsNewPanel.node("h4", "whats-new-place-heading", button), region);
+    place.dataset.whatsNewPlace = id;
+    return place;
+  }
+
+  change({ text, note, before }, id) {
+    const label = document.createElement("span");
+    label.textContent = text;
+    // Nothing more to read: plain text, no button.
+    if (!note && !before) return WhatsNewPanel.node("li", "whats-new-change", WhatsNewPanel.node("div", "whats-new-change-row", label));
+    const more = WhatsNewPanel.node("div", "whats-new-note");
+    if (note) {
+      const line = document.createElement("p");
+      line.textContent = note;
+      more.append(line);
+    }
+    if (before) {
+      const line = WhatsNewPanel.node("p", "whats-new-before");
+      const word = document.createElement("b");
+      word.textContent = "Before:";
+      line.append(word, document.createTextNode(` ${before}`));
+      more.append(line);
+    }
+    const button = WhatsNewPanel.button("whats-new-change-row", label, WhatsNewPanel.icon(WhatsNewPanel.DOWN, "whats-new-chevron"));
+    WhatsNewPanel.fold(button, more, id);
+    return WhatsNewPanel.node("li", "whats-new-change", button, more);
+  }
+
+  line({ date, changes }) {
+    const when = document.createElement("time");
+    when.dateTime = date;
+    when.textContent = WhatsNewPanel.formatDate(date);
+    const parts = [when];
+    if (this.isNew(date)) {
+      const badge = WhatsNewPanel.node("span", "whats-new-badge");
+      badge.textContent = "New";
+      parts.push(badge);
+    }
+    const count = document.createElement("small");
+    count.textContent = WhatsNewPanel.countText(changes);
+    const button = WhatsNewPanel.button("whats-new-update", ...parts, count, WhatsNewPanel.icon(WhatsNewPanel.RIGHT, "whats-new-chevron"));
+    button.dataset.whatsNewDate = date;
     return button;
   }
 }
@@ -26302,6 +26428,7 @@ const whatsNewPanel = new WhatsNewPanel({
   panel: elements.whatsNewPanel,
   title: elements.whatsNewTitle,
   summary: elements.whatsNewSummary,
+  notice: elements.whatsNewNotice,
   body: elements.whatsNewBody,
   footer: elements.whatsNewFooter,
   viewButton: elements.whatsNewViewButton,
