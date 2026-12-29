@@ -264,6 +264,10 @@ def parity_drafts():
         draft([line("a", text)], [row("a", text, 2, "nos", "manual", price=1)]),  # size from the row
         draft([line("a", text, "", "nos")], [row("a", text, 2, "nos", "manual", price=1)]),  # blank, no fallback
         draft([line("a", text, 2, "")], [row("a", text, 2, "nos", "manual", price=1)]),  # unit from the row
+        # No unit on the line or its row (#334 row 12).
+        *(draft([line("a", text, 2, unit)], [row("a", text, 2, unit, variant, price=1, item_id="syn-panel")])
+          for unit in (None, "") for variant in ("catalog", "manual", "included")),
+        draft([line("u", sofa, 1, tag="Custom")], [unmatched_row(unit="")]),
         draft([line("a", text, 2, "m2")], [row("a", text, 2, "sqm", "catalog", price=1, item_id="syn-panel")]),
         draft([line("a", text, "1,200", "nos")], [row("a", text, 1200, "nos", "manual", price=1)]),
         draft([line("a", text, "included", "nos")], [row("a", text, 2, "nos", "manual", price=1)]),
