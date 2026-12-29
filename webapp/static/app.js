@@ -140,6 +140,9 @@ const ANALYSIS_CREDIT_COSTS = {
   [ANALYSIS_MODE_HIGH_QUALITY]: 3,
 };
 const ANALYSIS_WAIT_ESTIMATE = "This will take about 10 to 15 mins.";
+// The banner's words from the press until the server has taken the job: with large files that takes a while.
+const ANALYSIS_SENDING_MESSAGE = "Sending your files.";
+const FILE_BEING_READ_MESSAGE = "A file is still being read.";
 const PRICING_REFERENCE_SETTINGS_MODE_MANAGE = "manage";
 const PRICING_REFERENCE_SETTINGS_MODE_IMPORT = "import";
 const FINAL_JOB_STATUSES = new Set(["completed", "degraded", "needs_review", "blocked", "failed"]);
@@ -2240,14 +2243,18 @@ function pictureLogoDataUrl(dataUrl = "") {
 const ACCEPTED_REFERENCE_FILE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
 const ACCEPTED_REFERENCE_FILES_MESSAGE = "Add JPG, PNG, WebP or PDF files only.";
 
+// The last file that was not taken, as staff were told of it: an analysis that waited for its read does not start.
+let refusedFileMessage = "";
+
 // A file staff chose that was not taken, in Upload, the company profile or Settings: said in the popup.
 function showFileRefusal(message, code) {
-  renderMessages([withErrorCode(message, code)], "error", { source: "file", anyView: true });
+  refusedFileMessage = withErrorCode(message, code);
+  renderMessages([refusedFileMessage], "error", { source: "file", anyView: true });
 }
 
 // The same beside the upload.
 function refuseReferenceFiles(message, code) {
-  setImageUploadStatus(message);
+  sayUploadResult(message);
   showFileRefusal(message, code);
 }
 
@@ -2617,22 +2624,15 @@ async function readChosenFile(file) {
   }
 }
 
-async function filesToImageEntries(files, limit = MAX_REFERENCE_IMAGES) {
-  return Promise.all(
-    Array.from(files)
-      .filter(isAcceptedReferenceFile)
-      .slice(0, limit)
-      .map(async (file) => {
-        const { dataUrl, contentFingerprint } = await readChosenFile(file);
-        return {
-          name: file.name,
-          type: referenceFileType({ name: file.name, type: file.type, data_url: dataUrl }),
-          size: file.size,
-          content_fingerprint: contentFingerprint,
-          data_url: dataUrl,
-        };
-      })
-  );
+async function referenceFileEntry(file) {
+  const { dataUrl, contentFingerprint } = await readChosenFile(file);
+  return {
+    name: file.name,
+    type: referenceFileType({ name: file.name, type: file.type, data_url: dataUrl }),
+    size: file.size,
+    content_fingerprint: contentFingerprint,
+    data_url: dataUrl,
+  };
 }
 
 function imageDuplicateKey(image = {}) {
@@ -2666,8 +2666,33 @@ function imageCapacity(existingImages = state.images) {
   return Math.max(0, MAX_REFERENCE_IMAGES - existingImages.length);
 }
 
+// The line under the upload box: what was said last, and that a file is being read for as long as one is. The reads are
+// counted here because state.browserRecoveryFileOperations counts a logo too.
+const uploadLine = { reads: 0, said: "" };
+
+function showUploadLine() {
+  if (!elements.imageUploadStatus) return;
+  elements.imageUploadStatus.textContent = [uploadLine.said, uploadLine.reads ? FILE_BEING_READ_MESSAGE : ""].filter(Boolean).join(" ");
+}
+
 function setImageUploadStatus(message = "") {
-  if (elements.imageUploadStatus) elements.imageUploadStatus.textContent = message;
+  uploadLine.said = message;
+  showUploadLine();
+}
+
+// What became of the files chosen. While reads overlap each adds its own, so none hides what another left out.
+function sayUploadResult(message) {
+  setImageUploadStatus(uploadLine.reads ? [uploadLine.said, message].filter(Boolean).join(" ") : message);
+}
+
+async function withReferenceFileRead(read) {
+  if (!uploadLine.reads) uploadLine.said = "";
+  uploadLine.reads += 1;
+  showUploadLine();
+  try { return await read(); } finally {
+    uploadLine.reads -= 1;
+    showUploadLine();
+  }
 }
 
 async function addImagesFromFiles(files) {
@@ -2697,59 +2722,75 @@ async function waitForDraftFileReads(loading, until = Infinity) {
   return unreadFileMessage;
 }
 
+function referenceFileIsTooLarge(file) {
+  const limit = referenceFileType(file) === "application/pdf" ? MAX_REFERENCE_PDF_MIB : MAX_REFERENCE_IMAGE_MIB;
+  return file.size > limit * 1024 * 1024;
+}
+
 // Returns whether a file was added.
 async function readImagesFromFiles(files) {
-  const referenceFiles = Array.from(files).filter(isAcceptedReferenceFile);
-  const refusedTypeMessage = referenceFiles.length < Array.from(files).length ? ` ${ACCEPTED_REFERENCE_FILES_MESSAGE}` : "";
+  const chosen = Array.from(files);
+  const referenceFiles = chosen.filter(isAcceptedReferenceFile);
   renderMessages([], "", { source: "file" });
   if (!referenceFiles.length) {
-    if (Array.from(files).length) refuseReferenceFiles(ACCEPTED_REFERENCE_FILES_MESSAGE, "UNSUPPORTED_MEDIA");
+    if (chosen.length) refuseReferenceFiles(ACCEPTED_REFERENCE_FILES_MESSAGE, "UNSUPPORTED_MEDIA");
     return;
   }
-  const capacity = imageCapacity();
-  if (!capacity) {
+  if (!imageCapacity()) {
     refuseReferenceFiles(`Maximum ${MAX_REFERENCE_IMAGES} reference files reached. Remove one before adding more.`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
-  const overflowCount = Math.max(0, referenceFiles.length - capacity);
-  const oversizedFile = referenceFiles.slice(0, capacity).find((file) => {
-    const limit = referenceFileType(file) === "application/pdf" ? MAX_REFERENCE_PDF_MIB : MAX_REFERENCE_IMAGE_MIB;
-    return file.size > limit * 1024 * 1024;
+  const withinSize = referenceFiles.filter((file) => !referenceFileIsTooLarge(file));
+  const toRead = withinSize.slice(0, MAX_REFERENCE_IMAGES);
+  const add = () => addReferenceFiles(toRead, {
+    tooLarge: referenceFiles.length - withinSize.length,
+    tooMany: withinSize.length - toRead.length,
+    wrongType: chosen.length > referenceFiles.length,
   });
-  if (oversizedFile) {
-    refuseReferenceFiles(`Choose files up to ${MAX_REFERENCE_IMAGE_MIB} MiB each.`, "UPLOAD_LIMIT_EXCEEDED");
-    return;
-  }
-  let images;
-  try {
-    images = await filesToImageEntries(referenceFiles, capacity);
-  } catch {
-    const message = "The selected file could not be securely verified. Please try adding it again.";
-    unreadFileMessage = withErrorCode(message, "FILE_UNREADABLE");
-    refuseReferenceFiles(message, "FILE_UNREADABLE");
-    return;
-  }
-  if (!images.length) return;
+  return toRead.length ? withReferenceFileRead(add) : add();
+}
+
+// Reads these files and adds those the quote has room for. leftOut: what of the same choice is not read at all. Returns
+// whether a file was added.
+async function addReferenceFiles(files, leftOut) {
+  // One that cannot be read is left out alone.
+  const read = await Promise.all(files.map((file) => referenceFileEntry(file).catch(() => null)));
+  const images = read.filter(Boolean);
   // Only adding a PDF can be refused: a quote saved before the limit keeps the pages it has.
   const pdfPages = images.some(isPdfReference) ? await referencePdfPages([...state.images, ...images]) : new Map();
+  // Nothing is waited for from here on: other files may have been added during the reads, so the free places count now.
   const { unique, duplicateCount } = uniqueImageEntries(images);
+  const added = unique.slice(0, imageCapacity());
+  const overflowCount = unique.length - added.length + leftOut.tooMany;
+  const unreadable = read.length - images.length;
+  const unreadableMessage = "The selected file could not be securely verified. Please try adding it again.";
+  if (unreadable) unreadFileMessage = withErrorCode(unreadableMessage, "FILE_UNREADABLE");
   const duplicateMessage = duplicateCount ? ` ${duplicateCount} duplicate file${duplicateCount === 1 ? "" : "s"} skipped.` : "";
   const overflowMessage = overflowCount ? ` ${overflowCount} file${overflowCount === 1 ? "" : "s"} skipped because the maximum is ${MAX_REFERENCE_IMAGES}.` : "";
+  // Beside files that are taken, how many are not comes first: the sentence alone does not say that one was left out.
+  const refused = (count, sentence, counted) => (count ? `${counted ? ` ${count} file${count === 1 ? "" : "s"} skipped.` : ""} ${sentence}` : "");
+  const leftOutMessage = (counted) => overflowMessage + refused(leftOut.tooLarge, `Choose files up to ${MAX_REFERENCE_IMAGE_MIB} MiB each.`, counted)
+    + refused(unreadable, unreadableMessage, counted) + (leftOut.wrongType ? ` ${ACCEPTED_REFERENCE_FILES_MESSAGE}` : "");
+  const leftOutCode = leftOut.wrongType ? "UNSUPPORTED_MEDIA" : unreadable ? "FILE_UNREADABLE" : "UPLOAD_LIMIT_EXCEEDED";
+  if (!images.length) {
+    refuseReferenceFiles(leftOutMessage(false).trim(), leftOutCode);
+    return;
+  }
   const sayLeftOut = () => {
-    if (refusedTypeMessage || overflowMessage) showFileRefusal(`${overflowMessage}${refusedTypeMessage}`, refusedTypeMessage ? "UNSUPPORTED_MEDIA" : "UPLOAD_LIMIT_EXCEEDED");
+    if (leftOutMessage(true)) showFileRefusal(leftOutMessage(true).trim(), leftOutCode);
   };
-  if (!unique.length) {
+  if (!added.length) {
     sayLeftOut();
-    setImageUploadStatus(`${duplicateMessage}${overflowMessage}${refusedTypeMessage}`.trim());
+    sayUploadResult(`${duplicateMessage}${leftOutMessage(true)}`.trim());
     return;
   }
-  const nextImages = [...state.images, ...unique];
+  const nextImages = [...state.images, ...added];
   if (nextImages.reduce((total, image) => total + (Number(image.size) || 0), 0) > MAX_REFERENCE_TOTAL_MIB * 1024 * 1024) {
-    refuseReferenceFiles(`Choose up to ${MAX_REFERENCE_TOTAL_MIB} MiB of reference files in total.`, "UPLOAD_LIMIT_EXCEEDED");
+    refuseReferenceFiles(`Choose up to ${MAX_REFERENCE_TOTAL_MIB} MiB of reference files in total.${leftOutMessage(false)}`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
-  if (unique.some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
-    refuseReferenceFiles(`PDF references can have up to ${MAX_REFERENCE_PDF_PAGES} pages in total across PDFs.`, "UPLOAD_LIMIT_EXCEEDED");
+  if (added.some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
+    refuseReferenceFiles(`PDF references can have up to ${MAX_REFERENCE_PDF_PAGES} pages in total across PDFs.${leftOutMessage(false)}`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
   state.images = nextImages;
@@ -2757,7 +2798,7 @@ async function readImagesFromFiles(files) {
   if (!quoteHasDerivedResults()) setWorkflowStage("ready_to_analyze");
   const generator = currentGenerator();
   sayLeftOut();
-  setImageUploadStatus(`${unique.length} new ${generator.imageNoun}${unique.length === 1 ? "" : "s"} added.${duplicateMessage}${overflowMessage}${refusedTypeMessage}`);
+  sayUploadResult(`${added.length} new ${generator.imageNoun}${added.length === 1 ? "" : "s"} added.${duplicateMessage}${leftOutMessage(true)}`);
   keepQuoteChange();
   return true;
 }
@@ -2770,7 +2811,8 @@ function removeImageAt(index) {
     if (!quoteHasDerivedResults()) setWorkflowStage("needs_images");
     setImageUploadStatus("");
   } else {
-    setImageUploadStatus(`${state.images.length} reference file${state.images.length === 1 ? "" : "s"} loaded.`);
+    // Not while files are read: the count would stand before what is said of them, and be old by then.
+    setImageUploadStatus(uploadLine.reads ? "" : `${state.images.length} reference file${state.images.length === 1 ? "" : "s"} loaded.`);
   }
   keepQuoteChange();
 }
@@ -9029,6 +9071,10 @@ function resetImagesDraft() {
   state.images = [];
   if (elements.imageInput) elements.imageInput.value = "";
   setImageUploadStatus("");
+  // The booth size goes with the text it came from, else the next analysis is sent the old one.
+  setInputValue(elements.knownDetails, "");
+  state.knownDetailsSize = { proposal: null, decision: null };
+  state.boothDimensions = { ...DEFAULT_BOOTH_DIMENSIONS };
   clearGeneratedQuoteState();
   renderFiles();
   setWorkflowStage("needs_images");
@@ -10913,13 +10959,16 @@ function standardServiceOwnRow(row, rows) {
 }
 
 // A standard row as the quote's rows until now (before) have it. The AI is never sent these rows, so nothing else keeps what
-// staff did there (#445): a price they typed stays with the quantity and unit it is for, and a row that asks for a price
-// goes on asking, never Included without a word.
+// staff did there (#445): their words, section, quantity and unit stay, with a price they typed and with Included, and a row
+// that asks for a price goes on asking, never Included without a word.
 function standardServiceRowNow(row, before) {
   const own = standardServiceOwnRow(row, before);
   const held = own && heldPriceAuthority(own);
   const asks = own?.price_mode === "Priced" && (!held || ["none", "historical"].includes(held.variant));
-  return held?.variant === "manual" || asks ? { ...row, quantity: own.quantity, unit: own.unit, held, priced: true } : row;
+  const priced = held?.variant === "manual" || asks;
+  if (!priced && held?.variant !== "included") return row;
+  const kept = { ...row, title: own.section || row.title, text: own.description || row.text, quantity: own.quantity, unit: own.unit };
+  return priced ? { ...kept, held, priced } : kept;
 }
 
 function standardServiceLineItem({ held, priced = false, ...row }) {
@@ -10944,7 +10993,8 @@ function standardServiceLineItem({ held, priced = false, ...row }) {
 // lines offering the same service, and their pricing rows, are dropped so neither row is duplicated. onScreen: the lines
 // as staff have them, by id, when they apply a booth size. One of those is no suggestion: it stays whatever its words now
 // say (#446). A standard row there stays as it is, its line too: a size does not change it, and a line written here from
-// what was typed in Output would count as a change staff made on Quote Basis, which ends what they typed (#445).
+// what was typed in Output would count as a change staff made on Quote Basis, which ends what they typed (#445). So would
+// another title over it: its section keeps the one it has there.
 // before: the rows the quote has until now, for what staff did on a standard row.
 function withStandardServiceRows(sections = [], lineItems = [], decisions = null, onScreen = new Map(), before = lineItems) {
   if (!decisions) return { sections, lineItems };
@@ -10960,9 +11010,10 @@ function withStandardServiceRows(sections = [], lineItems = [], decisions = null
     return lines.length ? [{ ...section, lines }] : [];
   });
   const standardRows = STANDARD_SERVICE_ROWS.map((row) => standardServiceRowNow(row, before));
+  const titleOnScreen = (id) => onScreen.has(id) && sections.find((section) => section?.id === id)?.title;
   const standardSections = standardRows.map((row) => ({
     id: row.id,
-    title: row.title,
+    title: titleOnScreen(row.id) || row.title,
     lines: [{ ...(onScreen.get(row.id) || { id: row.id, text: row.text, quantity: row.quantity, unit: row.unit, confidence: 100 }), tag: decisions[row.id] || "Confirm" }],
   }));
   return {
@@ -16014,14 +16065,28 @@ function basisLineTextHtml(line = {}) {
   `;
 }
 
+function listPriceText(price, unit) {
+  return `${formatAmount(price)} ${selectedPricingReferenceCurrency()}${unit ? ` per ${unit}` : ""}`;
+}
+
+// The words of each offer: the item's name and, only while two of them read alike, its list price and then its section.
+function possibleMatchTexts(matches) {
+  const details = [(match) => (numberOrNull(match.catalog_unit_price) === null ? match.unit : listPriceText(match.catalog_unit_price, match.unit)), (match) => match.section];
+  return details.reduce((texts, detailOf) => texts.map((text, index) => {
+    const alike = texts.some((other, at) => at !== index && other.toLowerCase() === text.toLowerCase());
+    return [text, alike ? detailOf(matches[index]) : ""].filter(Boolean).join(", ");
+  }), matches.map((match) => match.description));
+}
+
 function basisPossibleMatchesHtml(section, line, index) {
   const matches = normalizePossiblePricingMatches(line.possible_pricing_matches || []);
   if (!matches.length || normalizeBasisTag(line.tag) === "Exclude" || !basisLineAcceptsAsAiProposal(line)) return "";
+  const texts = possibleMatchTexts(matches);
   return `
     <span class="basis-line-possible-matches" aria-label="Possible pricing reference matches">
       ${matches.map((match, matchIndex) => `
         <button class="basis-line-possible-match" type="button" data-basis-section="${escapeHtml(section.id)}" data-basis-line-index="${index}" data-basis-possible-match-index="${matchIndex}" title="Use this pricing reference match">
-          <strong>Possible match:</strong> ${escapeHtml(match.description)}
+          <strong>Possible match:</strong> ${escapeHtml(texts[matchIndex])}
         </button>
       `).join("")}
     </span>
@@ -16468,7 +16533,7 @@ function renderBasisLine(section, line, index) {
       <span class="basis-line-text"${lineTitleAttribute}>
         ${basisLineTextHtml(line)}${basisPossibleMatchesHtml(section, line, index)}
         ${deferredPricing ? "<small>Price to be discussed</small>" : ""}
-        ${catalogueQuantityItem ? `<small>Catalogue price ${escapeHtml(formatAmount(catalogueQuantityItem.price))} ${escapeHtml(selectedPricingReferenceCurrency())} per ${escapeHtml(catalogueQuantityItem.unit)}.</small>` : ""}
+        ${catalogueQuantityItem ? `<small>Catalogue price ${escapeHtml(listPriceText(catalogueQuantityItem.price, catalogueQuantityItem.unit))}.</small>` : ""}
       </span>
       <span class="basis-line-actions">
         ${primaryAction}
@@ -18923,6 +18988,33 @@ function typedPricesAfterAnalysisFindings(givenOf) {
   ].filter(([rows]) => rows.length).map(([rows, text]) => ({ id: TYPED_PRICES_FINDING, text: text(), rows }));
 }
 
+// The rows of the last analysis with a price staff gave, where staff have chosen the line's list price since (rowsNow: the
+// quote's rows): by line, with that list price. The later choice holds, also when Reset Draft goes back to the analysis
+// (#445). A price from the reference as it was before a change does not count on the row: the next Confirm asks for today's.
+// So it does in a copy, whose rows hold no list price: its notes say which line held one (copiedCatalogueMatches).
+function listPricesChosenSince(rows, rowsNow, copiedMatches = []) {
+  const nowOf = firstRowOfEachLine(rowsNow);
+  const heldInSource = new Set(copiedMatches.filter((note) => note.match).map((note) => note.source_basis_line_id));
+  return new Map(rows.flatMap((row) => {
+    const [id, chosen] = [HeldOutput.idOf(row), staffPriceOf(row) && nowOf.get(HeldOutput.idOf(row))];
+    if (!chosen) return [];
+    const [now, own] = [chosen, row].map(pricingAuthorityContext);
+    const atListPrice = (authority) => ({ ...row, price_mode: "Priced", display_price: "", unit_price_override: "", status: "", pricing_authority: authority });
+    if (now.unit !== own.unit) return [];
+    if (heldInSource.has(id) && !now.pricing_keyword && !staffPriceOf(chosen)) return [[id, copiedQuotePricingRow(atListPrice({ variant: "catalog" }))]];
+    return chosen.pricing_authority?.variant === "catalog" && now.pricing_keyword === own.pricing_keyword
+      ? [[id, normalizeLineItem(atListPrice({ ...chosen.pricing_authority, context: own }))]] : [];
+  }));
+}
+
+// The notes of the last analysis without the prices of these lines, written anew for the quote's rows as they are now.
+function findingsWithoutPricesOf(findings, lines) {
+  if (!lines.size) return findings;
+  const named = typedPriceFindings(findings).flatMap((finding) => finding.rows || []).filter((given) => !lines.has(HeldOutput.idOf(given)));
+  return [...findings.filter((finding) => finding?.id !== TYPED_PRICES_FINDING),
+    ...typedPricesAfterAnalysisFindings(new Map(named.map((given) => [HeldOutput.idOf(given), given])))];
+}
+
 function validQuoteDraftVersion(version) {
   return typeof version === "string" && /^[a-f0-9]{64}$/.test(version);
 }
@@ -19497,7 +19589,10 @@ function readClarificationAnswers(form = qs("#clarificationForm")) {
 
 async function handleClarificationSubmit(event) {
   event.preventDefault();
-  readClarificationAnswers(event.currentTarget);
+  // Pressed again while the first press waits for a file: this one changes nothing that the first still sends.
+  if (appIsBusy()) return;
+  if (state.browserRecoveryFileOperations && !await filesAreReadForAnalysis()) return;
+  readClarificationAnswers();
   if ((state.blockingClarificationQuestions || []).some((question) => !String(question.answer || "").trim())) {
     renderClarificationQuestions();
     return;
@@ -19557,13 +19652,15 @@ function resetQuoteBasisToOriginal() {
   const ended = new Set([...deleted, ...(snapshot.copied_matches || []).map((note) => note.source_basis_line_id),
     ...state.quoteBasisSections.flatMap((section) => (section.lines || []).filter(lostPrice)
       .flatMap((line) => [line.id, line.source_line_item_id].filter(Boolean)))]);
-  state.lineItems = withoutEndedPrices(Array.isArray(snapshot.line_items) ? snapshot.line_items.map(normalizeLineItem) : [], state.quoteBasisSections, ended);
+  const analysed = Array.isArray(snapshot.line_items) ? snapshot.line_items.map(normalizeLineItem) : [];
+  const listPriceChosen = listPricesChosenSince(analysed, state.lineItems, snapshot.copied_matches);
+  state.lineItems = withoutEndedPrices(analysed.map((row) => listPriceChosen.get(HeldOutput.idOf(row)) || row), state.quoteBasisSections, ended);
   // Reset returns the standard rows to Confirm like every other line (owner, INT-SQAG-202611200003).
   applyStandardServiceRows(undecidedStandardServiceRows());
   state.boothDimensions = normalizeBoothDimensions(snapshot.boothDimensions || state.boothDimensions);
   state.lastAnalysisMode = normalizeAnalysisMode(snapshot.analysis_mode || state.lastAnalysisMode);
   state.outputErrors = [];
-  state.analysisFindings = Array.isArray(snapshot.analysis_findings) ? snapshot.analysis_findings : [];
+  state.analysisFindings = findingsWithoutPricesOf(Array.isArray(snapshot.analysis_findings) ? snapshot.analysis_findings : [], listPriceChosen);
   state.blockingClarificationQuestions = [];
   state.clarificationFileSignature = "";
   state.basisConfirmed = false;
@@ -23790,7 +23887,7 @@ function jobAnswerIsComplete(jobId) {
 // How the job is doing, asked again up to a limit while the answer cannot be read or the server fails. At the limit
 // `unanswered` is true: the job may still be running. startUnconfirmed: the answer to its start was lost, so a job the
 // server does not know yet is asked for again too.
-async function readJob(jobId, { onStatus, startUnconfirmed = false } = {}) {
+async function readJob(jobId, { startUnconfirmed = false } = {}) {
   const maxFetchFailures = 4;
   const url = `/api/jobs/${encodeURIComponent(jobId)}`;
   for (let fetchFailures = 1; ; fetchFailures += 1) {
@@ -23810,7 +23907,6 @@ async function readJob(jobId, { onStatus, startUnconfirmed = false } = {}) {
       }
       return { ok, data, unanswered, unknown };
     }
-    if (typeof onStatus === "function") onStatus({ status: "retrying", fetch_failures: fetchFailures });
     await delay(Math.min(1000 * fetchFailures, 4000));
   }
 }
@@ -23820,12 +23916,11 @@ const JOB_ASKED_OFTEN_MS = 15000;
 const JOB_WAIT_AT_FIRST_MS = 250;
 const JOB_WAIT_MS = 900;
 
-async function pollJob(jobId, onStatus) {
+async function pollJob(jobId) {
   const startedAt = Date.now();
   while (jobId) {
-    const answer = await readJob(jobId, { onStatus });
+    const answer = await readJob(jobId);
     if (!answer.ok) return answer;
-    if (typeof onStatus === "function") onStatus(answer.data);
     if (FINAL_JOB_STATUSES.has(answer.data.status)) return answer;
     await delay(Date.now() - startedAt < JOB_ASKED_OFTEN_MS ? JOB_WAIT_AT_FIRST_MS : JOB_WAIT_MS);
   }
@@ -24005,8 +24100,26 @@ function syncControlStates() {
   refusedQuoteSave.say();
 }
 
+// A file staff chose belongs to the analysis, so none starts, or is paid for, while the page still reads one. False when
+// it must not start: the sign-in ended, a file was not taken during the wait (unreadable, over a limit: staff see that
+// first and press again to go on without it), or the page is busy, as with an earlier press that waits here already.
+async function filesAreReadForAnalysis() {
+  if (appIsBusy()) return false;
+  refusedFileMessage = "";
+  await waitForDraftFileReads({ title: FILE_BEING_READ_MESSAGE, message: "The analysis can start when it has been read." });
+  if (state.authenticationRecoveryRequested) {
+    await recoverRequiredAuthentication(401, { status: "auth_required" });
+    return false;
+  }
+  if (appIsBusy()) return false;
+  // Said again, because a file chosen after it cleared the popup.
+  if (refusedFileMessage) renderMessages([refusedFileMessage], "error", { source: "file", anyView: true });
+  return !refusedFileMessage;
+}
+
 async function handleDraftBasis(options = {}) {
   if (state.isAnalysisRunning) return;
+  if (state.browserRecoveryFileOperations && !await filesAreReadForAnalysis()) return;
   const analysisMode = normalizeAnalysisMode(options.analysisMode || state.pendingAnalysisMode);
   if (keptDraftJobForPage(analysisMode)) { await resumeSavedJob(); return; }
   // Keep the operator's standard row decisions before a clarification or failed analysis clears the basis.
@@ -24058,7 +24171,7 @@ async function handleDraftBasis(options = {}) {
   state.aiFailed = false;
   clearAiFailureBanner();
   setWorkflowStage("analyzing");
-  showAiRunningBanner(runningMessage, analysisRequestedAt);
+  showAiRunningBanner(ANALYSIS_SENDING_MESSAGE, analysisRequestedAt);
   clearBasisReviewSurface();
   setSidePanel("basis", { force: true });
   if (typedTaxToCheck) askToCheckTypedCommercials();
@@ -24115,9 +24228,9 @@ async function handleDraftBasis(options = {}) {
     syncControlStates();
     return;
   }
-  const startedAt = started.data.created_at || analysisRequestedAt;
-  state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", startedAt, generationRunId: startedRunId };
-  showAiRunningBanner(runningMessage, startedAt);
+  // startedAt stays the time of the press: the clock never goes back, now or after a refresh.
+  state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", generationRunId: startedRunId };
+  showAiRunningBanner(runningMessage, analysisRequestedAt);
   saveSessionState();
 
   const startedJob = state.activeJob;
@@ -25182,7 +25295,6 @@ async function ensureSavedServerJobStarted(activeJob) {
       ...activeJob,
       id: started.data.job_id || activeJob.id,
       phase: "running",
-      startedAt: started.data.created_at || activeJob.startedAt,
       ...(isDraft ? { generationRunId: safeGenerationRunId(started.data.generation_run_id || "") } : {}),
     };
     saveSessionState();
@@ -25302,7 +25414,8 @@ async function resumeSavedJob() {
     state.isAnalysisRunning = true;
     state.isGenerating = false;
     setWorkflowStage("analyzing");
-    showAiRunningBanner(ANALYSIS_WAIT_ESTIMATE, activeJobStartedAt(activeJob));
+    const sending = activeJob.phase === "starting";
+    showAiRunningBanner(sending ? ANALYSIS_SENDING_MESSAGE : ANALYSIS_WAIT_ESTIMATE, activeJobStartedAt(activeJob));
     clearBasisReviewSurface();
     setSidePanel("basis", { force: true });
     syncControlStates();
@@ -25327,14 +25440,9 @@ async function resumeSavedJob() {
       return;
     }
     const resumedJob = state.activeJob || activeJob;
+    if (sending) showAiRunningBanner(ANALYSIS_WAIT_ESTIMATE, activeJobStartedAt(resumedJob));
 
-    const polled = await pollJob(resumedJob.id, (job) => {
-      if (job.created_at && !state.activeJob?.startedAt) {
-        state.activeJob = { ...state.activeJob, startedAt: job.created_at };
-        showAiRunningBanner(ANALYSIS_WAIT_ESTIMATE, job.created_at);
-        saveSessionState();
-      }
-    });
+    const polled = await pollJob(resumedJob.id);
     await completeDraftJob(resumedJob, polled, quoteCommercialSnapshot);
     return;
   }
@@ -25461,7 +25569,8 @@ async function checkHealth() {
   }
 }
 
-function requestStartAnalysis(mode = "standard") {
+async function requestStartAnalysis(mode = "standard") {
+  if (state.browserRecoveryFileOperations && !await filesAreReadForAnalysis()) return;
   // An answer typed over in the questions counts as a change (#209).
   readClarificationAnswers();
   // Checking a kept analysis again asks nothing: it starts nothing new, so its own mode stands.
@@ -26921,7 +27030,7 @@ class Logout {
     }
     const until = Date.now() + Logout.SAVE_LIMIT_MS;
     const unreadFile = await waitForDraftFileReads(Logout.SAVING, until);
-    if (state.browserRecoveryFileOperations) return "A file is still being read.";
+    if (state.browserRecoveryFileOperations) return FILE_BEING_READ_MESSAGE;
     if (commitActiveOutputEditor() === "blocked") {
       return activeOutputEditor?.editor.validationMessage || elements.quoteCurrency?.validationMessage
         || quoteSessionDraftSynchronizationFailureMessage();
@@ -28141,15 +28250,24 @@ class QuoteTemplateDraft {
 
   // Puts a new page column at position `at` (1-based). Everything from there on moves one column right, and a
   // block, table column or totals part that runs across `at` widens by one, so every block keeps its columns.
+  // Returns a note when the client details' indented lines could not keep theirs, else "".
   insertGridColumn(at) {
     this.t.grid.columns.splice(at - 1, 0, { width: QT_INSERTED_COLUMN_WIDTH, hidden: false });
     const shift = (part) => {
       if (part.col >= at) part.col += 1;
       else if (part.col + part.span - 1 >= at) part.span += 1;
     };
+    let note = "";
     this.t.blocks.forEach((block) => {
-      // Indented client lines keep their page column.
-      if (block.type === "client_details" && block.col < at && at <= block.col + block.indent_cols && block.indent_cols < QT_RULES.indentMax) block.indent_cols += 1;
+      // Indented client lines keep their page column, as far in as they can be set.
+      if (block.type === "client_details" && block.col < at && at <= block.col + block.indent_cols) {
+        if (block.indent_cols < QT_RULES.indentMax) {
+          block.indent_cols += 1;
+        } else if (block.fields.some((field) => field === "attention" || field === "client_title")) {
+          note = `The attention name and title in Client details now start in column ${qtLetter(block.col + block.indent_cols)}, one column further left. `
+            + `They can be set in by at most ${QT_RULES.indentMax} columns.`;
+        }
+      }
       shift(block);
       if (block.type === "item_table") block.columns.forEach(shift);
       if (block.type === "totals") {
@@ -28157,11 +28275,13 @@ class QuoteTemplateDraft {
         if (block.currency_col >= at) block.currency_col += 1;
       }
     });
+    return note;
   }
 
   // Adds the next kind of column the table lacks beside its neighbour in the usual order (a unit column after
   // the quantity). When the page column there is taken, a new page column goes in and the rest of the page
-  // moves one column right. A full page uses the table's first free page column; a note says why when it cannot.
+  // moves one column right. A full page uses the table's first free page column; a note says why when it cannot,
+  // or what else moved.
   addTableColumn(table) {
     const key = this.nextTableKey(table);
     if (!key || table.columns.length >= QT_RULES.maxTableColumns) return "Every kind of column is already in the table.";
@@ -28174,9 +28294,10 @@ class QuoteTemplateDraft {
     const at = before ? beside : after.col;
     const free = this.freeTableCells(table);
     let col = free.includes(beside) && !this.t.grid.columns[beside - 1].hidden ? beside : 0;
+    let note = "";
     if (!col && this.t.grid.columns.length < QT_RULES.gridMax) {
       const tableEnd = table.col + table.span;
-      this.insertGridColumn(at);
+      note = this.insertGridColumn(at);
       // The table takes in the new page column also when it lands just before its first or after its last column.
       if (table.col === at + 1) { table.col = at; table.span += 1; } else if (at === tableEnd) table.span += 1;
       col = at;
@@ -28187,7 +28308,7 @@ class QuoteTemplateDraft {
     const next = table.columns.findIndex((column) => column.col > col);
     table.columns.splice(next < 0 ? table.columns.length : next, 0, { key, label: QT_RULES.defaultLabel[key], col, span: 1, align, item_align: align });
     this.fitTotals();
-    return "";
+    return note;
   }
 
   // Every quote needs the description and amount columns, so those cannot be removed.
@@ -28478,6 +28599,7 @@ function qtPlacements(t, keyOf) {
 }
 
 const QT_DISCARD_NOTE = "Your unsaved changes will be lost.";
+const QT_NAME_TAKEN = "Another template already has this name.";
 
 class QuoteTemplatesSettings {
   constructor({ api, permissions, onChoicesChanged }) {
@@ -28486,6 +28608,7 @@ class QuoteTemplatesSettings {
     this.onChoicesChanged = onChoicesChanged;
     this.list = { status: "idle", templates: [], defaultId: "standard", limit: 10, savedCount: 0, errorText: "" };
     this.listRequest = 0;
+    this.rowToFocus = null;
     this.editor = null;
     this.selectedKey = null;
     this.selectedCol = null;
@@ -28605,7 +28728,8 @@ class QuoteTemplatesSettings {
     if (this.el("settingsPricingSection")) this.el("settingsPricingSection").hidden = section !== "pricing";
     if (this.el("settingsTemplatesSection")) this.el("settingsTemplatesSection").hidden = section !== "templates";
     if (this.el("settingsPricingFooter")) this.el("settingsPricingFooter").hidden = section !== "pricing";
-    if (section === "templates" && !this.editor && this.list.status !== "loading") this.loadList();
+    // Also with a template still open: a pricing reference may have been tagged meanwhile, which its Cancel then shows.
+    if (section === "templates" && this.list.status !== "loading") this.loadList();
     this.syncChrome();
   }
 
@@ -28762,8 +28886,10 @@ class QuoteTemplatesSettings {
     return `You have ${this.list.limit} saved templates, the most a workspace can keep. Delete one to add or copy another.`;
   }
 
+  // A template keeps the name it has, also where two were saved under one name before the server refused that.
   nameTaken(name, exceptId) {
     const lower = name.toLowerCase();
+    if (String(this.template(exceptId)?.name ?? "").toLowerCase() === lower) return false;
     return this.list.templates.some((template) => template.id !== exceptId && String(template.name).toLowerCase() === lower);
   }
 
@@ -28806,6 +28932,8 @@ class QuoteTemplatesSettings {
     });
     this.renderList();
     if (focusNew) this.el("qtNewButton")?.focus();
+    else if (this.rowToFocus && !this.editor && this.sectionActive() && document.activeElement === document.body) this.focusRow(this.rowToFocus);
+    this.rowToFocus = null;
   }
 
   renderList() {
@@ -29029,6 +29157,7 @@ class QuoteTemplatesSettings {
     this.renderList();
     this.scrollBodyTop();
     this.focusRow(rowId);
+    this.rowToFocus = this.list.status === "loading" ? rowId || "new" : null; // its row, or New template, is back once the list is
   }
 
   nameProblem(name, exceptId) {
@@ -29036,8 +29165,14 @@ class QuoteTemplatesSettings {
     if (problem === "empty") return "Give the template a name.";
     if (problem === "hidden") return "The name has a hidden character. Retype it.";
     if (problem === "long") return `Keep the name to ${QT_RULES.nameMax} characters or fewer.`;
-    if (this.nameTaken(name.trim(), exceptId)) return "Another template already has this name.";
+    if (this.nameTaken(name.trim(), exceptId)) return QT_NAME_TAKEN;
     return "";
+  }
+
+  refuseName(problem) {
+    this.setNotice(this.el("qtNameError"), problem);
+    this.flashNote(`Not saved: ${problem.charAt(0).toLowerCase()}${problem.slice(1)}`);
+    this.el("qtNameInput").focus();
   }
 
   setSaveBusy(busy) {
@@ -29090,9 +29225,7 @@ class QuoteTemplatesSettings {
     }
     const nameProblem = this.nameProblem(name, editor.id);
     if (nameProblem) {
-      this.setNotice(this.el("qtNameError"), nameProblem);
-      this.flashNote(`Not saved: ${nameProblem.charAt(0).toLowerCase()}${nameProblem.slice(1)}`);
-      this.el("qtNameInput").focus();
+      this.refuseName(nameProblem);
       return;
     }
     const problems = editor.draft.problems();
@@ -29123,7 +29256,9 @@ class QuoteTemplatesSettings {
       return;
     }
     if (!ok && !stored) {
-      this.showSaveError(this.saveFailureText(status, data));
+      // Another admin took the name after this page read the list.
+      if (data?.reason === "template_name_taken") this.refuseName(QT_NAME_TAKEN);
+      else this.showSaveError(this.saveFailureText(status, data));
       // The list behind the editor is out of date, so "All templates" shows what is saved now.
       if (status === 409 || status === 404) this.loadList();
       return;

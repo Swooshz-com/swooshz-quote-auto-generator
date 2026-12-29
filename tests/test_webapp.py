@@ -20017,7 +20017,7 @@ eval([
   "ensureContentFingerprint",
   "referenceFileType",
   "readChosenFile",
-  "filesToImageEntries",
+  "referenceFileEntry",
   "referenceFileDependencyKey",
   "referenceFilesDependencySignature",
   "referenceFileSignatureIsStrong",
@@ -20051,7 +20051,7 @@ eval([
   assert.strictEqual(normalizedContentFingerprint(fingerprintA.toUpperCase()), fingerprintA);
   assert.strictEqual(normalizedContentFingerprint("not-a-digest"), "");
 
-  const ingested = await filesToImageEntries([{
+  const ingested = await referenceFileEntry({
     name: "render.png",
     type: "image/png",
     size: Buffer.from(payloadA, "base64").length,
@@ -20060,9 +20060,8 @@ eval([
       const bytes = Buffer.from(payloadA, "base64");
       return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     },
-  }]);
-  assert.strictEqual(ingested.length, 1);
-  assert.strictEqual(ingested[0].content_fingerprint, fingerprintA);
+  });
+  assert.strictEqual(ingested.content_fingerprint, fingerprintA);
 
   const baseImage = {
     name: "render.png",
@@ -21640,8 +21639,11 @@ assert.strictEqual(rowNeedsManualInput(manualDisplayZeroRow), false);
         self.assertLess(panel_index, job_index)
         self.assertLess(sync_index, job_index)
         self.assertIn("const analysisRequestedAt = new Date().toISOString()", draft_body)
-        self.assertIn("started.data.created_at || analysisRequestedAt", draft_body)
-        self.assertIn('state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", startedAt, generationRunId: startedRunId }', draft_body)
+        # The clock runs from the press, also after the server took the job; tests.test_upload_reads_browser walks it.
+        self.assertIn("showAiRunningBanner(ANALYSIS_SENDING_MESSAGE, analysisRequestedAt)", draft_body)
+        self.assertIn("showAiRunningBanner(runningMessage, analysisRequestedAt)", draft_body)
+        self.assertNotIn("started.data.created_at", draft_body)
+        self.assertIn('state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", generationRunId: startedRunId }', draft_body)
         self.assertIn("const hasFeedback = Boolean(state.pendingFeedback.trim())", draft_body)
         self.assertIn("includeDraftContext: hasFeedback", draft_body)
         self.assertIn("const includeDraftContext = options.includeDraftContext !== false", js)
@@ -29424,6 +29426,7 @@ const normalizeAnalysisMode = value => value || "standard";
 let imageUploadStatus = "";
 const setImageUploadStatus = message => { imageUploadStatus = message; };
 const analysisRunningMessage = () => "Synthetic analysis";
+const ANALYSIS_SENDING_MESSAGE = "Synthetic sending";
 const currentGenerator = () => ({ imageNoun: "image" });
 const missingDetailFields = () => [];
 const newClientJobId = () => "job-synthetic-stable";
@@ -32338,6 +32341,8 @@ eval([
             "basisPillTitle",
             "catalogBackedBasisDisplayParts",
             "basisLineTextHtml",
+            "listPriceText",
+            "possibleMatchTexts",
             "basisPossibleMatchesHtml",
             "comparableCatalogueReferenceKey",
             "basisCatalogueQuantityItem",
@@ -44344,7 +44349,9 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             ("excluded", "Counter-height stool", {"tag": "Exclude"}, "ineligible"),
             ("custom", "Counter-height stool", {"custom_pricing": True}, "ineligible"),
             ("different-keyword", "Counter-height stool", {"keyword": "synthetic-counter-unit"}, "ineligible"),
-            ("ambiguous-reference", "Counter-height stool", {"ambiguous": True}, "contradiction"),
+            # Two items share the name: the one staff pick is the one (#446 row 62).
+            ("shared-name", "Counter-height stool", {"ambiguous": True}, ""),
+            ("shared-name-conflict", "Counter unit", {"ambiguous": True}, "contradiction"),
             ("conflicting-colour", "Black stool", {"colour": True}, "contradiction"),
         ]
         for label, description, options, expected in cases:

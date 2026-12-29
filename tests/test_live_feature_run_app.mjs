@@ -103,7 +103,7 @@ test("a whole run: every core line passes, every line has a result, and staff's 
   const { saw } = row("AN-03", "A").steps[0];
   const { prices_typed: typed } = row("OUT-03", "A").steps[0].saw;
   const { rows, priced_later: later } = row("XP-01", "A").steps[0].saw;
-  assert.deepEqual([saw.lines, saw.undecided, rows, typed, later], [10, 9, 8, 1, 3]);
+  assert.deepEqual([saw.lines, saw.undecided, rows, typed, later], [10, 9, 8, 1, 2]);
   assert.deepEqual([result.stopped, result.errors, result.refused, result.extra_steps.sha256.length], [null, [], [], 64]);
   assert.equal(result.ai.within_cap, true);
   assert.deepEqual(fs.readdirSync(path.join(settings.work, "ledgers")), ["ok-12345.jsonl"], "the ledger is the OK's, not the run's");
