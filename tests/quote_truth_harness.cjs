@@ -181,7 +181,7 @@ const cases = {
     const state = { quoteBasis: {}, analysisFindings: [{ id: "asked-quantity-stool", asked_line_id: "stool", text: "Two sizes" }, { id: "other", text: "Other" }] };
     const lines = (...entries) => { state.quoteBasisSections = [{ id: "s", lines: entries }]; };
     let output = false;
-    const app = page([...SIZE_RULES, "basisConfirmBlockReason", "askedQuantityReason", "unresolvedConfirmLines", "firstUnresolvedBasisLineRef",
+    const app = page([...SIZE_RULES, "basisConfirmBlockReason", "askedQuantityReason", "unresolvedConfirmLines", "undecidedLines", "firstUnresolvedBasisLineRef",
       "currentAnalysisFindings", "isPendingAiProposalLine", "isCustomPricingBasisLine"], {
       state, basisSections: (sections) => sections, normalizeQuoteBasisSections: (sections) => sections, basisLineIsInformationalDimension: () => false,
       basisGroupsAsShown: (sections) => [{ sections: sections.map((section) => ({ ...section, reviewLineEntries: section.lines.map((entry, index) => ({ line: entry, index })) })) }],
@@ -229,6 +229,10 @@ const cases = {
       ["the booth's own size", saved({ id: "size", tag: "Confirm", text: "Booth footprint 6m x 3m" }), "output"],
       ["saved as text, one line waits", text({ surfaces: "Include: wall\nConfirm: door" }), "basis"],
       ["saved as text, every line decided", text({ surfaces: "Include: wall\nExclude: door" }), "output"],
+      // A line's own words can start with a tag: only the first one is its decision, as Confirm reads it.
+      ["saved as text, ticked, and its words start with a tag", text({ surfaces: "Include: Extra: socket" }), "output"],
+      ["saved as text, left out, and its words start with a tag", text({ surfaces: "Exclude: Custom: lamp" }), "output"],
+      ["saved as text, waits, and its words start with a tag", text({ surfaces: "Custom: Include: lamp" }), "basis"],
       ["no Quote Basis at all", text({}), "output"],
       ["changed since its Confirm", saved(lamp, { basisConfirmed: false }), "basis"],
     ]) {

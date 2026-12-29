@@ -308,6 +308,23 @@ async function unfinished() {
   assert((await run.record(textId)).draft_state.basisConfirmed === true, "the Confirm of the quote saved as text was not saved");
   await page.context().close();
 
+  // The finished quote saved as text, with words that start with a tag themselves: it opens where Confirm's own reading of
+  // the line says, at Output with nothing to decide and at Quote Basis with a line that waits.
+  result.taggedWords = [];
+  for (const [platform, step, waiting] of [["Include: Extra: power socket", "output", 0], ["Custom: Include: spare lamp", "basis", 1]]) {
+    const tagged = await run.record(textId);
+    tagged.draft_state.quoteBasisSections = [];
+    tagged.draft_state.quoteBasis = { platform };
+    await fs.writeFile(run.recordPath(textId), JSON.stringify(tagged, null, 2));
+    await run.restartServer();
+    page = await run.signedInPage();
+    await run.openDashboardQuote(page, textId);
+    const seen = { platform, step: await page.evaluate(() => state.activeSidePanel), waiting: await undecided(page) };
+    result.taggedWords.push(seen);
+    same(seen, { platform, step, waiting }, "a quote saved as text opens at the wrong step when a line's words start with a tag");
+    await page.context().close();
+  }
+
   // A new quote that was never confirmed, with a line saved as left out and then ticked back in: Confirm asks for that
   // line's price first, and it is that call the server refuses.
   page = await pageWithoutItsCheck({ beforeTheUpdate: false });

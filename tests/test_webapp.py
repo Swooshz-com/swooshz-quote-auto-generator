@@ -25155,7 +25155,7 @@ function customerStepCheckpointIsCurrent() { return checkpointValid; }
 const normalizeQuoteBasisSections = () => [];
 eval([
   "furthestQuoteSessionSidePanel",
-  "openingQuoteSessionSidePanel",
+  "openingQuoteSessionSidePanel", "undecidedLines",
   "restoredQuoteSessionSidePanel",
   "checkpointGatedSidePanel",
 ].map(extractFunction).join("\n"));
@@ -32300,7 +32300,7 @@ eval([
   "basisOrderValue",
   "quoteBasisOutputEntries",
   "basisOutputLineCount",
-  "unresolvedConfirmLines",
+  "unresolvedConfirmLines", "undecidedLines",
   "quoteOutputProgressForNavigation",
   "hasOpenClarificationQuestion", "askedQuantityReason", "basisQuantityIsAsked", "basisConfirmBlockReason",
   "outputComparableText",

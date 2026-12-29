@@ -7283,7 +7283,7 @@ function openingQuoteSessionSidePanel(saved = {}) {
   const panel = furthestQuoteSessionSidePanel(saved);
   if (panel !== "output") return panel;
   const sections = normalizeQuoteBasisSections(saved.quoteBasisSections?.length ? saved.quoteBasisSections : saved.quoteBasis || {});
-  return sections.length && unresolvedConfirmLines(sections).length ? "basis" : panel;
+  return undecidedLines(sections).length ? "basis" : panel;
 }
 
 // After a refresh the step staff were on stays the open one, unless the quote, changed elsewhere meanwhile, does not go that
@@ -15538,7 +15538,12 @@ function quoteBasisIsEmpty(sections = state.quoteBasisSections) {
 }
 
 function unresolvedConfirmLines(sections = state.quoteBasisSections) {
-  return basisSections(sections)
+  return undecidedLines(basisSections(sections));
+}
+
+// Of sections already read once: read again, a line's own words, such as "Extra: socket", would become its decision.
+function undecidedLines(sections) {
+  return sections
     .flatMap((section) => (section.lines || [])
       .filter((line) => !basisLineIsInformationalDimension(line))
       .filter((line) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line))
