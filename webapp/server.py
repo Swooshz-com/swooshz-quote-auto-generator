@@ -34230,7 +34230,10 @@ def quote_session_commercials(
         details = commercial_state.get("details") if isinstance(commercial_state.get("details"), dict) else {}
         tax = details.get("tax") if isinstance(details.get("tax"), dict) else {}
         currency = clean_text(details.get("currency")).upper()
-        exchange_rate = dashboard_safe_exchange_rate(details.get("exchange_rate"))
+        # The amounts count with the whole rate, as the page and the Excel do; only the answer's own rate has four decimals.
+        exchange_rate = parse_float_or_none(details.get("exchange_rate"))
+        if exchange_rate is not None and exchange_rate <= 0:
+            exchange_rate = None
         tax_rate = parse_float_or_none(tax.get("rate"))
         if tax_rate is not None and tax_rate > 1:
             tax_rate /= 100
@@ -34300,7 +34303,7 @@ def quote_session_commercials(
             "currency": currency,
             "tax_label": tax_label if tax_label in {"GST", "VAT"} else "",
             "tax_rate": tax_rate if tax_rate is not None and 0 <= tax_rate <= 1 else None,
-            "exchange_rate": exchange_rate,
+            "exchange_rate": dashboard_safe_exchange_rate(exchange_rate),
             "subtotal": subtotal_value,
             "tax_amount": tax_amount,
             "grand_total": grand_total,

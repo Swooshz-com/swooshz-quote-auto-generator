@@ -33,6 +33,12 @@ CASES = (
     # At 5 sqm: 97.20; 97.20 + 83.16 = 180.36; GST 16.2324, so 16.23; together 196.59.
     ("USD", 1.3499, 1.3499, {"first": (141.48, 12.73, 154.21), "changed": (180.36, 16.23, 196.59)},
      [("sqm synthetic carpet tile", "5", "sqm", 19.44, 97.20), ("nos. synthetic rigging point", "2", "nos", 41.58, 83.16)]),
+    # The rate counts with all its decimals; the Dashboard shows four of them.
+    # Rates: 14.40 x 0.73915 = 10.64376, so 10.64; 30.80 x 0.73915 = 22.76582, so 22.77.
+    # 3 x 10.64 = 31.92; 2 x 22.77 = 45.54; together 77.46; GST 6.9714, so 6.97; together 84.43.
+    # At 5 sqm: 53.20; 53.20 + 45.54 = 98.74; GST 8.8866, so 8.89; together 107.63.
+    ("USD", 0.73915, 0.7391, {"first": (77.46, 6.97, 84.43), "changed": (98.74, 8.89, 107.63)},
+     [("sqm synthetic carpet tile", "5", "sqm", 10.64, 53.20), ("nos. synthetic rigging point", "2", "nos", 22.77, 45.54)]),
 )
 
 
