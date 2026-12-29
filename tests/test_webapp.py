@@ -28367,6 +28367,7 @@ eval(extractFunction("unchangedDraftLedgerMatches"));
 eval(extractFunction("isPlainObject"));
 eval(extractFunction("normalizeStandardServiceDecisions"));
 for (const name of ["recordSavedExclusions", "pendingReinclusionTagged", "restorePendingReinclusions"]) eval(extractFunction(name));
+eval(extractFunction("renderQuoteStepContents"));
 eval(extractFunction("applyQuoteSessionSnapshot", true));
 
 const savedBasis = { currency: "SGD", source: "local", id: "saved-reference", digest: savedDigest };
@@ -28685,6 +28686,7 @@ eval([
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches",
   "isPlainObject", "normalizeStandardServiceDecisions",
   "recordSavedExclusions", "pendingReinclusionTagged", "restorePendingReinclusions",
+  "renderQuoteStepContents",
   "applyQuoteSessionSnapshot",
   "applyPendingPricingReferenceSelection",
 ].map((name) => extractFunction(name)).join("\n"));
@@ -28951,6 +28953,7 @@ eval([
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches",
   "isPlainObject", "normalizeStandardServiceDecisions",
   "recordSavedExclusions", "pendingReinclusionTagged", "restorePendingReinclusions",
+  "renderQuoteStepContents",
   "applyQuoteSessionSnapshot",
   "mergeDashboardDraftSummaryDetails",
 ].map((name) => extractFunction(name)).join("\n"));
