@@ -189,6 +189,7 @@ from webapp.quote_engine import (
     infer_unit_prefix,
     item_section_values,
     legacy_pricing_catalog_id_aliases,
+    items_a_line_may_mean,
     names_several_catalog_items,
     other_script_words,
     line_has_exclusion_scope,
@@ -213,6 +214,7 @@ from webapp.quote_engine import (
     score_possible_catalog_item_for_line,
     section_matches_item,
     unresolved_detail_contradicts_selected_reference,
+    without_leading_unit,
 )
 
 
@@ -25627,7 +25629,9 @@ def quote_basis_sections_with_catalog_exact_lines(
         if row_id:
             source_rows.setdefault(row_id, []).append(row)
 
-    def possible_match_compatibility(line: dict[str, Any], item: dict[str, Any]) -> str:
+    found_by_words = catalog_evidence.for_a_search_by_words()
+
+    def possible_match_compatibility(line: dict[str, Any], item: dict[str, Any], evidence: CatalogEvidence) -> str:
         ids = {safe_resource_id(line.get(key), "") for key in ("id", "source_line_item_id")} - {""}
         rows = {id(row): row for row_id in ids for row in source_rows.get(row_id, [])}
         if len(rows) > 1:
@@ -25639,7 +25643,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             return "unit_review_required"
         selected = {**line, "text": f"[ {clean_text(item.get('description'))} ] - {clean_text(line.get('text'))}"}
         return pricing_selection_compatibility_refusal(
-            selected, row, next(iter(measured_units), None), item, catalog_evidence,
+            selected, row, next(iter(measured_units), None), item, evidence,
         )
 
     def possible_catalog_items_for_line(line: dict[str, Any], section: dict[str, Any]) -> list[dict[str, Any]]:
@@ -25647,13 +25651,14 @@ def quote_basis_sections_with_catalog_exact_lines(
             return []
         scored = rank_possible_catalog_items_for_line(line, section, exact_catalog_items)
         first = max([1, *(score for score, _item in scored)])
-        scored[:0] = [(first, exact_catalog_items_by_id[item_id]) for item_id in (offered_items or {}).get(basis_line_id_of(line), ())
-                      if item_id in exact_catalog_items_by_id]
+        offered = (offered_items or {}).get(basis_line_id_of(line), ())
+        scored[:0] = [(first, exact_catalog_items_by_id[item_id]) for item_id in offered if item_id in exact_catalog_items_by_id]
         matches: list[dict[str, Any]] = []
         seen: set[str] = set()
         for score, item in scored:
             item_id = clean_text(item.get("id"))
-            if not item_id or item_id in seen or possible_match_compatibility(line, item):
+            if not item_id or item_id in seen or possible_match_compatibility(
+                    line, item, catalog_evidence if item_id in offered else found_by_words):
                 continue
             seen.add(item_id)
             matches.append(possible_pricing_match_from_item(item, score, catalog_evidence))
@@ -27049,26 +27054,46 @@ class ItemsNamedByTheReply:
     The item the AI names by its id is the one, unless that item is counted in another unit than the AI measured: a panel sold
     by the piece is not the match of 72 sqm, and its price never held at Confirm. Then the one item of the same name that is
     counted in the measured unit is meant. Two items of one name are open to staff, who are offered both, where the list tells
-    them apart by their price alone, so that the AI's id is a guess, and where a line and its row name one each. An entry
-    without its item keeps its words and size. A size with no unit is left to the check each line has."""
+    them apart by their price alone, so that the AI's id is a guess, and where a line and its row name one each. So is an item
+    that the words leave open: work on it, a longer listed item said in part, or another one's name in its own script. This is
+    asked only here, of a new reply: a quote staff have confirmed keeps its items and prices. An entry without its item keeps
+    its words and size. A size with no unit is left to the check each line has."""
 
     def __init__(self, source_units: Mapping[str, str], catalog_lookup: Mapping[str, dict[str, Any]], lines: Iterable[Any], rows: Iterable[Any]):
         self.source_units, self.catalog_lookup = source_units, catalog_lookup
         self.evidence = CatalogEvidence(list(catalog_lookup.values()))
-        self.choices: dict[str, list[str]] = {}  # {line id: the ids of the items of one name that staff choose from}
+        self.choices: dict[str, list[str]] = {}  # {line id: the ids of the items staff choose from}
         meant: dict[str, list[list[Any]]] = {}
+        words: dict[str, list[Any]] = {}
         for entry, id_key in (*((line, "id") for line in lines), *((row, "source_basis_line_id") for row in rows)):
             if isinstance(entry, dict) and (line_id := safe_resource_id(entry.get(id_key), "")):
                 meant.setdefault(line_id, []).append(self.meant(entry, line_id))
+                words.setdefault(line_id, []).append(entry.get("text") or entry.get("description"))
         for line_id, each in meant.items():
-            if choice := next((ids for ids in each if len(ids) > 1), None) or self.disagreement(each):
+            of_one_name = next((ids for ids in each if len(ids) > 1), None) or self.disagreement(each)
+            if choice := list(dict.fromkeys([*of_one_name, *self.left_open(words[line_id], each)])):
                 self.choices[line_id] = choice
+
+    def left_open(self, words: list[Any], each: list[list[Any]]) -> list[str]:
+        """The items staff choose from where the words of a line or its row leave open whether they mean the item it names: that item
+        first, the others in the price list's order. Words that rule it out leave nothing open: the line has no item, as before."""
+        named: dict[str, None] = {}
+        others: set[str] = set()
+        for text, ids in zip(words, each):
+            for item in (self.catalog_lookup[item_id] for item_id in ids if item_id in self.catalog_lookup):
+                if not catalog_line_contradicts_item(text, item, catalog_items=self.evidence):
+                    first, *more = items_a_line_may_mean(text, item, self.evidence) or [None]
+                    named.update({first: None} if first else {})
+                    others.update(more)
+        return [*named, *self.evidence.in_list_order(others - named.keys())]
 
     @staticmethod
     def shown(item: dict[str, Any]) -> list[Any]:
-        """What a person wrote of an item, as the AI is shown it. Search words that staff never see do not tell two apart."""
+        """What a person wrote of an item, as the AI is shown it. Search words that staff never see do not tell two apart, nor do
+        capitals, stops and commas in its name, or the unit in front of it; a sign can ("<3m", ">3m")."""
         remarks = [remark[:MAX_PROMPT_CATALOG_DESCRIPTION_CHARS] for remark in item["remarks"][:MAX_PROMPT_CATALOG_ALIASES]]
-        return [item["section"], item["unit_hint"], item["pricing_reference_description"], remarks]
+        name = re.sub(r"[\s.,;:'\"]+", " ", clean_text(item["pricing_reference_description"]).casefold()).strip()
+        return [item["section"], catalog_item_unit_hint(item), without_leading_unit(name), remarks]
 
     def disagreement(self, each: list[list[Any]]) -> list[str]:
         """The items of one name, sold at two prices or in two units, that a line and its rows name between them."""
