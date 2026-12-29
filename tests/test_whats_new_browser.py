@@ -1,4 +1,4 @@
-"""What's new in the top bar (#198): the bell, its New dot, the panel and the full changelog in a real browser, on the
+"""What's new in the top bar (#198): the bell, its New dot, the panel of folds and the older updates in a real browser, on the
 internal password harness so the top bar matches live. Synthetic notes, loopback only, no paid AI."""
 import os
 import subprocess
@@ -9,7 +9,7 @@ from tests import test_webapp as fixtures
 
 
 class WhatsNewBrowserTest(unittest.TestCase):
-    def test_bell_dot_panel_and_full_changelog(self):
+    def test_bell_dot_panel_folds_and_older_updates(self):
         with owned_browser_evidence_directory() as evidence_root:
             result = subprocess.run(
                 [fixtures.require_node(self), 'scripts/playwright-whats-new.mjs'],
@@ -18,7 +18,7 @@ class WhatsNewBrowserTest(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 0, (result.stderr or result.stdout)[:4000])
         self.assertIn('"status": "PASS"', result.stdout)
-        for case in ('B1-', 'B2-', 'B3-', 'B4-', 'B5-', 'B5-wrong-shape-', 'B6-', 'B7-', 'B7-escape-closes-a-dialog-', 'B8-', 'B9-', 'B10-', 'B11-', 'real-route-'):
+        for case in ('B1-', 'B2-', 'B3-', 'B4-', 'B5-', 'B5-wrong-shape-', 'B6-', 'B7-', 'B7-escape-closes-a-dialog-', 'B8-', 'B9-', 'B10-', 'B11-', 'B12-', 'B13-', 'B14-', 'real-route-'):
             self.assertIn('"id": "' + case, result.stdout)
 
 
