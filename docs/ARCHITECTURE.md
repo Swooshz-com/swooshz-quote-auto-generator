@@ -143,7 +143,8 @@ quantity (`normalize_basis_lines`, `normalizeBasisLines`), in the AI's draft and
 replies too (`provider_row_measurement`); a Re reply sets a note's size only to the whole
 size staff asked for in their own messages, leaves it alone when they only changed words, and is
 refused with nothing changed when the message does not settle it or the reply left a part of the
-asked size out (`revise_note_size`). Once staff size the note, its Output row leaves
+asked size out (`revise_note_size`). A time of day the line shows, a place in a row ("2nd") and a count of the
+wording's own sentences, paragraphs or words are no size (`revise_size_request`); any other number may be one. Once staff size the note, its Output row leaves
 the size in the words out (`basis_line_row_text`, `basisLineRowText`). On every line and
 row a quantity in its field wins over a size at the start of the words ("2 nos stool set").
 With no quantity, that size gives the quantity and the unit, also over a unit in its field; with

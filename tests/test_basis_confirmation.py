@@ -291,9 +291,12 @@ class ConfirmRoutesTest(unittest.TestCase):
         # Reset Output.
         draft["outputRows"] = copy.deepcopy(draft["originalOutputRows"])
         version = self.accepted(self.save(backend, older, version))
-        # The page may send a size as text, and a line it read from the saved text.
-        draft["quoteBasisSections"][0]["lines"][0]["quantity"] = "36"
-        version = self.accepted(self.save(backend, older, version))
+        # 36 is one quantity, however a page or an earlier release writes it: the same Confirm, saved over each other (#334).
+        for quantity in ("36", 36.0, "36.0", 36):
+            draft["quoteBasisSections"][0]["lines"][0]["quantity"] = quantity
+            version = self.accepted(self.save(backend, older, version))
+        draft["quoteBasisSections"][0]["lines"][0]["quantity"] = 36.5
+        self.assert_refused(self.save(backend, older, version))
         # A tick on one line takes the Confirm back, as any change of the basis does; Output stays.
         status, body = backend.call("POST", SAVE + "/line-decisions", {
             "session_id": "quote-bc-older", "expected_draft_version": version, "line_items": [],
