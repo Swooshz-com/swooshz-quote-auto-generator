@@ -253,7 +253,7 @@ branch-protection setting is changed by this contract.
 | Workbook layout and actual rendered PDF | `tests.test_generate_quote` native LibreOffice cases | Discovery after CI converter/font readiness checks. Local renderer skips leave fidelity unverified; XLSX remains the default master. |
 | Quote Templates editor (Settings) and the pricing reference's template tag | `tests.test_quote_template_editor_model` (the page's editor model against the Python reader: a problem shows exactly when the reader refuses); `tests.test_quote_template_editor_endpoints` (preview files from the real child process: no converter, a converter that fails, a crash and a timeout; every error reference found in the server log, the tag route's included; 6-a-minute preview limit, admin list layouts and usage counted by pricing reference, `/api/profiles` with no templates and before migration 013, the retired profile template operation and own-layout choice refused); `tests.test_pricing_reference_quote_template` (the tag: kept across row saves in both artifact modes and a save racing a tag write, a tag write changing nothing else, delete, staff answers and exports without it, hostile values, the resolution table); `tests.test_quote_template_generation` (a tagged pack's workbook member for member, a profile pinned to another template changing nothing, a deleted tagged template's note, a former own-layout profile exporting with the workspace default); `tests.test_quote_template_permissions`; `tests.test_webapp.WebappServerTest.test_static_quote_templates_settings_contract`; quote-templates browser suite | Discovery and the direct browser command on a synthetic SQLite database server. The PDF preview is checked only where LibreOffice is installed (required in CI). Screenshots are compared with the approved mockup by hand. |
 | Staff release notes (What's new) source and read route | `tests.test_whats_new` (the reader's rules and refusals, hostile characters, the checker on the repository's own `webapp/whats_new.json`, the signed-in route in every auth mode, a broken file's support reference in the server log, the rate limit, nothing under `/static/`); `tests.test_request_work_budget` (the route opens no database connection) | Discovery; synthetic entries only. |
-| What's new in the top bar (the bell and its panel) | `tests.test_whats_new_browser` (`scripts/playwright-whats-new.mjs`: B1 to B11 below and the real route); `tests.test_webapp.WebappServerTest.test_static_whats_new_panel_contract` (textContent only, the seen key, the bell's place); `scripts/check_uat_checklist_controls.py` (SI-09) | Discovery runs the browser suite on the internal password harness with a route stub (synthetic text), so the top bar matches live. Screenshots at 1440, 1280, 1024, 880, 520 and 375 px are kept in the run folder and compared with the approved mockup (option C) by hand. |
+| What's new in the top bar (the bell and its panel) | `tests.test_whats_new_browser` (`scripts/playwright-whats-new.mjs`: B1 to B14 below and the real route); `tests.test_webapp.WebappServerTest.test_static_whats_new_panel_contract` (textContent only, the seen key, the bell's place); `scripts/check_uat_checklist_controls.py` (SI-09) | Discovery runs the browser suite on the internal password harness with a route stub (synthetic text), so the top bar matches live. Screenshots at 1440, 1280, 1024, 880, 520 and 375 px are kept in the run folder and compared with the approved design (INT-SQAG-202612300001) by hand. |
 | Staff access, CSRF and protected routes | `tests.test_internal_password_auth`; `tests.test_internal_password_auth_webapp`; internal-auth browser suite | Discovery and direct synthetic browser command; no real credentials or identity-provider calls. |
 | AI request routing, privacy and errors | `tests.test_openrouter_gateway`; `tests.test_gateway_operation_lifecycle`; ai-stress browser suite | Discovery and mocked browser transport; request shape does not establish live provider eligibility. |
 | Installed source/image/asset identity | Operator comparison against the accepted candidate | Not established by event-head CI. Installation checks require their own read-only evidence; no deployment is performed here. |
@@ -1747,21 +1747,26 @@ equal. A new kind of remembered result needs a row there.
 ## Staff release notes (What's new)
 
 `webapp/whats_new.json` holds the dated release notes staff will see, newest
-first; `webapp/whats_new.py` reads it and refuses anything it does not know.
+first: each entry is one update with every change in it, grouped by place in the
+app (`PLACES` in `webapp/whats_new.py`), each change a short row of up to 80
+characters with, where they help, its note and what it was before (up to 240
+each). `webapp/whats_new.py` reads it and refuses anything it does not know.
 An entry may be dated up to 31 days ahead (`MAX_DAYS_AHEAD`), so a version is
 tested with the note of its release day; staff see it as soon as it runs.
-`GET /api/whats-new` serves the entries only after the sign-in guard (60 reads
-a minute per client), opens no database, and answers a broken file with a
+`GET /api/whats-new` answers the newest update in full and one line (date and
+number of changes) for every update, and `?date=` one update in full, 404 when
+there is none; only after the sign-in guard (60 reads a minute per client). It
+opens no database, checks the file again only when its bytes changed, and answers a broken file with a
 generic error whose reference is in the server log. Before merging a change to
 the file, run `python scripts/check_whats_new.py`; it prints the first rule an
-entry breaks by entry and point number, never the entry's text. Run
+entry breaks by entry, place and change number, never the entry's text. Run
 `python -m unittest tests.test_whats_new` for the reader, checker and route
 (the same test runs the checker on the repository's file, so CI refuses a bad
 entry), and `tests.test_request_work_budget` for the route's zero database work.
 The release preflight runs `python scripts/check_whats_new.py --release
 <candidate commit>`, which also refuses a candidate whose newest entry is not
 dated after the release live runs, or is not newer than the newest one in live's
-own notes, or anything it cannot fetch or read. It fetches live's
+own notes (only their dates are read, in the format of any release), or anything it cannot fetch or read. It fetches live's
 pin itself, gives each Git call 30 seconds and then stops it with every
 program it started, one started through a shell included, names a `--repository`
 that is not a repository as the problem, ignores Git's path settings in the environment,
@@ -1771,17 +1776,20 @@ notes file, read from the top of the repository whatever folder it is given
 (`tests.test_whats_new.ReleaseEntryTest`, on made-up Git repositories). CI does
 not run it on pull requests: an entry is owed per release, not per change.
 
-The bell in the top bar shows them (`WhatsNewPanel` in `app.js`, owner's option C, INT-SQAG-202612130004). Run
+The bell in the top bar shows them (`WhatsNewPanel` in `app.js`; the bell is the owner's option C,
+INT-SQAG-202612130004, the panel of folds INT-SQAG-202612300001). Run
 `python -m unittest tests.test_whats_new_browser` (or `node scripts/playwright-whats-new.mjs`): a first visit shows
-the dot and the name "What's new, new update", and opening marks only the newest note New and clears the dot, also
-after a reload (B1), and after Logout and a new sign-in (`rememberSeen` and `storeSeenAgain`, in
-`tests.test_leaving_asks_first_browser`); a newer note brings the dot back and only notes newer than the last seen are New, with the count
-(B2); Full changelog lists every note newest first in the same panel, an older row opens it, Back to latest returns
-(B3); no notes says "No updates yet" with no dot (B4); a failed read says "Updates could not be loaded" with its
-reference, in exactly the empty state's layout, no dot, and opening again tries again (B5); a list in the wrong shape
-(a date that is not text, a month or day out of range, a blank or non-text title, a point that is not text, a missing or non-list `points`, a null or non-object
-entry, `entries` missing or not a list, a bare list, a body that is not JSON) shows the same error state with no
-reference and no dot, never part of the list, even beside a good note, and a malformed reference is never shown
+the dot and the name "What's new, new update"; opening shows the newest update with every place closed and clears the
+dot, also after a reload (B1), and after Logout and a new sign-in (`rememberSeen` and `storeSeenAgain`, in
+`tests.test_leaving_asks_first_browser`); a newer update brings the dot back and only updates newer than the last seen
+are New in the list (B2); Older updates shows one line for every update, newest first, in the same panel, a line opens
+its update in the same folds, Older updates goes back to that line and Back to the latest to the newest, each with the
+focus in the panel (B3); no notes says "No updates yet" with no dot
+(B4); a failed read says "Updates could not be loaded" with its
+reference, in exactly the empty state's layout, no dot, and opening again tries again (B5); an answer in the wrong shape
+(a line, place or change that is missing, null or not text, a month or day out of range, a place the page does not know,
+a newest update that is not the first line, the former format, a bare list, a body that is not JSON) shows the same error
+state with no reference and no dot, never part of an update, even beside good ones, and a malformed reference is never shown
 (B5 wrong shape); note text that looks like
 markup shows as text (B6); Tab reaches every control with a focus ring, Escape closes only the panel and gives the
 bell its focus back, a click outside closes it, it never opens over a dialog, and a dialog that opens over it closes
@@ -1798,9 +1806,14 @@ and 500 px high windows (B8 sweep; where the bar wraps, 881 to 1260 px, the pane
 edge); blocked storage still shows the dot and opens the panel (B9); while the notes load, on first load and on each retry
 after an error, the panel says "Loading updates" over the typing dots in exactly the empty state's box, the old error
 goes, and it gives way to the notes, the empty state or the error, also when closed and opened again meanwhile (one
-read); it never shows over notes already there, sits in the panel's one polite live region with the dots hidden from
+read); it never shows over notes already there, sits in a polite live region of its own with the dots hidden from
 screen readers, and the dots stay still with reduced motion (B10); a read with no answer, or only half of one, after
-30 seconds shows the error, not yet at 29, and opening again asks again (B11). This browser
+30 seconds shows the error, not yet at 29, and opening again asks again (B11); a place and a change open and close in
+place by pointer, Enter and Space and say so (`aria-expanded`, a labelled region for each place), a change with nothing
+more to say is plain text, and all are closed again at the next opening (B12); an older update is asked for only when its
+line is pressed, and once, says when it is loading or could not be read, and a late answer never changes what is read
+(B13); with every place and note of the repository's own notes open, from 375 to 1440 px nothing scrolls sideways, only
+the panel's body scrolls, every button is at least 44 px on a phone, and nothing turns with reduced motion (B14). This browser
 remembers the newest date it has shown in local storage (`swooshz_whats_new_seen_v1`), so another browser shows the
 dot again.
 
