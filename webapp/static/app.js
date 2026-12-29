@@ -2160,8 +2160,13 @@ class BlockedStepMessage {
     if (!box) return;
     const place = box.getBoundingClientRect();
     if (place.top >= 0 && place.bottom <= this.popup.popup.getBoundingClientRect().top) return;
+    const pressed = elements.sideNextButton.getBoundingClientRect();
     document.querySelector(".workspace-pane-scroll").classList.add("has-message-room");
     box.scrollIntoView({ block: "start" });
+    // Back stands above Next. After an earlier refusal the room is there already and the page moves less, so Back can come
+    // to lie where Next was pressed: then the page goes on until Back is past it, and a second press leaves no step.
+    const back = elements.sideBackButton.getBoundingClientRect();
+    if (back.top < pressed.bottom && back.bottom > pressed.top) window.scrollBy(0, back.top - pressed.bottom);
   }
 
   // The page changed: the message keeps up with its reason while it is open. One staff closed stays closed.
@@ -2192,6 +2197,31 @@ class BlockedStepMessage {
 // The width at which the stylesheet lays the page out for a phone.
 function onPhoneScreen() {
   return Boolean(globalThis.matchMedia?.("(max-width: 640px)").matches);
+}
+
+// The page goes by itself to something staff asked for. A button of it can then lie where they pressed, and the second tap
+// of a double tap would press what nobody has seen yet: `guard` leaves such a press out.
+class PageJump {
+  static SEEN_AFTER_MS = 700;
+
+  constructor() {
+    this.wentAt = -Infinity;
+  }
+
+  go(element, block) {
+    const { top } = element.getBoundingClientRect();
+    element.scrollIntoView({ block });
+    if (element.getBoundingClientRect().top !== top) this.wentAt = performance.now();
+  }
+
+  // Judged by the press's own time, as a slow page gets to it later. A key or a screen reader's press (detail 0) counts.
+  isSecondTap(event) {
+    return event.detail > 0 && event.timeStamp - this.wentAt < PageJump.SEEN_AFTER_MS;
+  }
+
+  guard(action) {
+    return (event) => (this.isSecondTap(event) ? event.preventDefault() : action(event));
+  }
 }
 
 function showBlockedAction(reasonNow, options = {}) {
@@ -18166,6 +18196,9 @@ function clearBasisChatOperation(operation, token) {
   return true;
 }
 
+// Where the window is too low for all of Re, it scrolls to the answer's Discard and Apply, which come to lie where Send was.
+const basisAnswerJump = new PageJump();
+
 function setBasisChatProposal(proposal, authoritativeLineage, token) {
   let admitted;
   try {
@@ -18192,8 +18225,7 @@ function setBasisChatProposal(proposal, authoritativeLineage, token) {
   elements.basisChatApplyButton.disabled = false;
   elements.basisChatKeepButton.disabled = false;
   appendBasisChatMessage("assistant", "I drafted a proposed update below. Review it, then apply or discard.");
-  // Where the window is too low for all of Re, it scrolls: Discard and Apply come into view.
-  elements.basisChatProposalActions.scrollIntoView?.({ block: "nearest" });
+  basisAnswerJump.go(elements.basisChatProposalActions, "nearest");
   saveSessionState();
   return true;
 }
@@ -23565,6 +23597,9 @@ function handleDashboardSelectModeButton() {
   setDashboardSelection("", { mode: "visible" });
 }
 
+// On a phone the panel with a quote's figures and buttons lies below the whole list: a tap on a quote goes to it.
+const dashboardPanelJump = new PageJump();
+
 function handleDashboardSessionAction(event) {
   const selectInput = event.target?.closest?.("[data-dashboard-select]");
   if (selectInput && elements.dashboardSessionsList?.contains(selectInput)) {
@@ -23586,9 +23621,8 @@ function handleDashboardSessionAction(event) {
   const phone = onPhoneScreen();
   const mode = (state.dashboardSelectionMode || (!phone && safeSessionId && safeSessionId === activeId)) ? "toggle" : "single";
   setDashboardSelection(safeSessionId, { mode });
-  // On a phone the panel with the quote's figures and buttons lies below the whole list: each tap on a quote goes to it.
   // Ticking several starts with a tick box or Select.
-  if (phone && mode === "single") elements.dashboardSidePanel.scrollIntoView({ block: "start" });
+  if (phone && mode === "single") dashboardPanelJump.go(elements.dashboardSidePanel, "start");
 }
 
 function handleDashboardOutsideSelectionClick(event) {
@@ -27390,7 +27424,7 @@ function wireEvents() {
   elements.dashboardSessionsList?.addEventListener("click", handleDashboardSessionAction);
   elements.dashboardSessionsList?.addEventListener("keydown", handleDashboardSessionKeydown);
   document.addEventListener("click", handleDashboardOutsideSelectionClick);
-  elements.dashboardSidePanel?.addEventListener("click", handleDashboardSidePanelAction);
+  elements.dashboardSidePanel?.addEventListener("click", dashboardPanelJump.guard(handleDashboardSidePanelAction));
   elements.dashboardSelectModeButton?.addEventListener("click", handleDashboardSelectModeButton);
   elements.backToDashboardButton?.addEventListener("click", () => returnToDashboard());
   elements.dashboardStatusFilter?.addEventListener("change", () => {
@@ -27670,8 +27704,8 @@ function wireEvents() {
     input.addEventListener("change", handleQuoteDetailFieldChange);
   });
   elements.basisChatForm.addEventListener("submit", handleBasisChatSubmit);
-  elements.basisChatApplyButton.addEventListener("click", applyBasisChatProposal);
-  elements.basisChatKeepButton.addEventListener("click", keepCurrentBasis);
+  elements.basisChatApplyButton.addEventListener("click", basisAnswerJump.guard(applyBasisChatProposal));
+  elements.basisChatKeepButton.addEventListener("click", basisAnswerJump.guard(keepCurrentBasis));
   elements.basisChatCloseButton.addEventListener("click", closeBasisChatOverlay);
   elements.basisChatOverlay.addEventListener("click", (event) => {
     if (event.target.closest("[data-basis-chat-close]")) {

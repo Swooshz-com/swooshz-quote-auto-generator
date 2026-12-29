@@ -22660,6 +22660,9 @@ eval([
   extractFunction("handleDashboardOutsideSelectionClick"),
   extractFunction("handleDashboardListArrowKey"),
 ].join("\n"));
+const jumpAt = source.indexOf("class PageJump {");
+const PageJump = eval("(" + source.slice(jumpAt, source.indexOf("\n}\n", jumpAt) + 2) + ")");
+const dashboardPanelJump = new PageJump();
 
 const originalDateNow = Date.now;
 Date.now = () => Date.parse("2026-06-24T12:00:00Z");
@@ -22802,10 +22805,28 @@ assert.deepStrictEqual(state.dashboardSelectedSessionIds, []);
 assert.strictEqual(state.dashboardActiveSessionId, "");
 // On a phone every tap on a quote chooses it and goes to its panel, until ticking is started another way.
 const panelMoves = [];
-elements.dashboardSidePanel = { scrollIntoView: (options) => panelMoves.push(options) };
+let panelTop = 900;
+elements.dashboardSidePanel = {
+  scrollIntoView(options) { panelMoves.push(options); panelTop = 0; },
+  getBoundingClientRect: () => ({ top: panelTop }),
+};
 globalThis.matchMedia = (query) => ({ matches: query === "(max-width: 640px)" });
 for (let tap = 0; tap < 2; tap += 1) handleDashboardSessionAction({ target: activeCard });
 assert.deepStrictEqual(panelMoves, [{ block: "start" }, { block: "start" }]);
+// The second tap of a double tap meets the panel's buttons: it is told by its own time, also on a page that is slow to it.
+const wentAt = dashboardPanelJump.wentAt;
+assert.ok(wentAt > 0);
+for (const [press, second] of [[{ detail: 1, timeStamp: wentAt - 40 }, true], [{ detail: 2, timeStamp: wentAt + 250 }, true],
+  [{ detail: 1, timeStamp: wentAt + 900 }, false], [{ detail: 0, timeStamp: wentAt + 1 }, false]]) {
+  const calls = [];
+  dashboardPanelJump.guard(() => calls.push("pressed"))({ ...press, preventDefault: () => calls.push("stopped") });
+  assert.deepStrictEqual(calls, [second ? "stopped" : "pressed"], JSON.stringify(press));
+}
+// The panel was in its place already: nothing came under the finger, so every press counts.
+const inPlace = new PageJump();
+inPlace.go(elements.dashboardSidePanel, "start");
+assert.strictEqual(inPlace.isSecondTap({ detail: 1, timeStamp: performance.now() }), false);
+panelMoves.pop();
 assert.strictEqual(state.dashboardSelectionMode, false);
 assert.strictEqual(state.dashboardActiveSessionId, "quote-first");
 handleDashboardSelectModeButton();
@@ -33192,6 +33213,7 @@ function setDownloadFiles(files = []) { state.downloadFiles = files; }
 function updateQuoteBasisCard(source) { state.updatedSource = source; }
 function setSidePanel(panelName, options = {}) { state.sidePanel = panelName; state.sidePanelOptions = options; }
 function resetBasisChatProposal() { state.basisChat.proposal = null; }
+const basisAnswerJump = { go() {} };
 function invalidateBasisChatAuthority() { state.activeJob = null; state.basisChat.proposal = null; state.basisChat.authorityOwner = null; state.basisChat.busyOwnerId = null; state.basisChat.completionNotice = null; }
 function closeBasisChatOverlay() { state.overlayClosed = true; }
 function syncControlStates() { state.synced = true; }

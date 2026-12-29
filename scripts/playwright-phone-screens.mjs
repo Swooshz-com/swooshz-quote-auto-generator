@@ -113,8 +113,37 @@ try {
     await size(wanted);
     await line("carpet").locator(".basis-line-tool").click();
     await page.locator("#basisChatPrompt").fill("With an edge trim please");
-    await page.locator("#basisChatSendButton").click();
-    await page.locator("#basisChatApplyButton:not([disabled])").waitFor({ state: "attached", timeout: 30000 });
+    await still();
+    const sendButton = await page.locator("#basisChatSendButton").boundingBox();
+    // The answer can bring Apply to where Send was: a second press on Send just then is not a yes to words nobody read.
+    await page.evaluate(([x, y]) => {
+      const actions = document.querySelector("#basisChatProposalActions");
+      globalThis.pressWithTheAnswer = null;
+      const watch = new MutationObserver(() => {
+        if (actions.hidden) return;
+        watch.disconnect();
+        requestAnimationFrame(() => {
+          const button = document.elementFromPoint(x, y)?.closest("button");
+          button?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+          globalThis.pressWithTheAnswer = { on: button?.id || "", waits: state.basisChat.proposal !== null };
+        });
+      });
+      watch.observe(actions, { attributes: true, attributeFilter: ["hidden"] });
+    }, [sendButton.x + sendButton.width / 2, sendButton.y + sendButton.height / 2]);
+    const ask = async () => {
+      await page.locator("#basisChatSendButton").click();
+      await page.locator("#basisChatApplyButton:not([disabled])").waitFor({ state: "attached", timeout: 30000 });
+    };
+    await ask();
+    await page.waitForFunction(() => pressWithTheAnswer, null, { timeout: 10000 });
+    const pressed = await page.evaluate(() => pressWithTheAnswer);
+    check(`Re, ${name}: a press on Send as the answer comes applies nothing`, pressed.waits, pressed);
+    if (!pressed.waits) { // it was applied unread, which closed it: asked again for the checks below
+      await flow.idle();
+      if (await page.locator("#basisChatOverlay").isHidden()) await line("carpet").locator(".basis-line-tool").click();
+      await page.locator("#basisChatPrompt").fill("With an edge trim please");
+      await ask();
+    }
     await flow.idle();
     await still();
     check(`Re, ${name}: Discard and Apply are in view`, await reachable("#basisChatKeepButton") && await reachable("#basisChatApplyButton"), "they lie below the window's end");
@@ -175,15 +204,31 @@ try {
     await still();
     check(`${name}, ${wanted.width} px: a second press stays on the step`, await panel() === step, await panel());
     if (await messageIsOpen()) await page.locator("#stepMessagePopupClose").click();
+    if (await panel() !== step) await run.openPanel(page, step); // so that the checks after a fault are still made
   };
   const details = { "#clientNameEditor": CUSTOMER, "#clientAddressEditor": "Synthetic address", "#clientAttentionEditor": "Synthetic Reviewer",
     "#clientTitleEditor": "Synthetic Lead", "#projectTitleEditor": TITLE, "#showName": "Synthetic Show", "#projectNumberEditor": "SQ-2027-014" };
   const empty = async (boxes) => { for (const [box, value] of Object.entries(details)) await page.locator(box).fill(boxes.includes(box) ? "" : value); };
+  // The box is in view already: the page stands still, and Next stays under the finger. It comes first: a refusal that
+  // moves the page leaves room below it, and at the end of that room the page could not move here.
+  await empty(["#showName"]);
+  await size(PHONE);
+  await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  await still();
+  const end = await page.evaluate(() => scrollY);
+  await (await pressAtEnd("#sideNextButton"))();
+  await still();
+  check("Only Show name empty, 375 px: its box is in view already, so the page stands still and the step stays",
+    await panel() === "customer" && await page.evaluate(() => scrollY) === end, [await panel(), end, await page.evaluate(() => scrollY)]);
+  if (await messageIsOpen()) await page.locator("#stepMessagePopupClose").click();
   for (const [name, boxes] of [["Only Project number empty", ["#projectNumberEditor"]], ["Only Client name empty", ["#clientNameEditor"]],
     ["Client address and Project number empty", ["#clientAddressEditor", "#projectNumberEditor"]], ["Every Customer box empty", Object.keys(details)]]) {
     await empty(boxes);
     for (const wanted of [PHONE, SMALL_PHONE]) await refusedNext(name, wanted, "customer", boxes[0]);
   }
+  // A refusal after an earlier one: the room is there already, so the page moves less and Back can come where Next was.
+  await empty(["#clientAddressEditor"]);
+  await refusedNext("Only Client address empty, after an earlier refusal", { width: 412, height: 915 }, "customer", "#clientAddressEditor");
   // The room below stays while staff type what was missing: the box does not move under them.
   await empty(["#projectNumberEditor"]);
   await size(PHONE);
@@ -201,6 +246,7 @@ try {
   await size({ width: 1280, height: 600 });
   const button = page.locator("#sideNextButton");
   await button.scrollIntoViewIfNeeded();
+  await page.evaluate(() => document.querySelector(".workspace-pane-scroll").scrollTo(0, 1e6)); // Client name lies out of view
   await still();
   const place = () => page.evaluate(() => [scrollY, document.querySelector(".workspace-pane-scroll").scrollTop]);
   const stood = await place();
@@ -286,8 +332,10 @@ try {
   // Dashboard: every tap on a quote goes to its panel, which shows every figure; ticking several stays at the list.
   const first = await flow.quoteId();
   await flow.toDashboard();
+  await size(COMPUTER); // the copy is only needed for the list
   const second = await flow.duplicate(first);
-  await page.locator("#stepMessagePopupClose").click(); // "Quote copied." lies over the panel for a few seconds
+  await size(PHONE);
+  await page.evaluate(() => stepMessagePopup.dismiss()); // "Quote copied." lies over the panel for a few seconds
   await page.evaluate(() => setDashboardSelection("", { mode: "clear" }));
   const card = (quote) => page.locator(`#dashboardSessionsList [data-quote-session-id="${quote}"]`);
   const tap = async (quote) => { await card(quote).click(); await still(); };
@@ -310,6 +358,36 @@ try {
   await tap(first);
   const ticked = await page.evaluate(() => [state.dashboardSelectionMode, dashboardSelectedSessionIds().length]);
   check("after Select a tap ticks and stays at the list", String(ticked) === "true,2" && await reachable(`#dashboardSessionsList [data-quote-session-id="${first}"] .dashboard-session-title-group`), ticked);
+  await page.evaluate(() => setDashboardSelection("", { mode: "clear" }));
+  // In a window as wide as a small tablet a button of the panel comes to lie where the quote was: the second tap of a
+  // double tap does not press it, a key at once and a tap a moment later do. Delete session only asks.
+  await size({ width: 600, height: 960 });
+  const DELETE = "#dashboardSelectedSessionPanel .dashboard-delete-action";
+  const question = page.locator("#quoteSessionDeleteModal");
+  await tap(first);
+  const target = await page.locator(DELETE).boundingBox();
+  const [x, y] = [target.x + target.width / 2, target.y + target.height / 2];
+  await page.evaluate(() => setDashboardSelection("", { mode: "clear" }));
+  await card(first).evaluate((item, y) => { const box = item.getBoundingClientRect(); scrollBy(0, box.top + box.height / 2 - y); }, y);
+  await still();
+  const on = (selector) => page.evaluate(([x, y, selector]) => Boolean(document.elementFromPoint(x, y)?.closest(selector)), [x, y, selector]);
+  assert(await on(`[data-quote-session-id="${first}"]`), "the quote does not lie where the panel's button comes");
+  await page.mouse.click(x, y);
+  await page.mouse.click(x, y);
+  await still();
+  assert(await question.isVisible() || await on(DELETE), "the panel's button did not come under the finger");
+  check("the second tap of a double tap on a quote presses nothing in its panel", await question.isHidden(), "it asks to delete the quote");
+  if (await question.isVisible()) await page.keyboard.press("Escape");
+  await page.evaluate(() => setDashboardSelection("", { mode: "clear" }));
+  await card(first).click();
+  await page.locator(DELETE).press("Enter");
+  check("a key presses the panel's button at once", await question.isVisible(), "nothing asks");
+  if (await question.isVisible()) await page.keyboard.press("Escape");
+  await tap(first);
+  await page.waitForFunction(() => typeof dashboardPanelJump === "undefined" || performance.now() - dashboardPanelJump.wentAt > PageJump.SEEN_AFTER_MS, null, { timeout: 5000 });
+  await page.locator(DELETE).click();
+  check("a later tap presses the panel's button", await question.isVisible(), "nothing asks");
+  if (await question.isVisible()) await page.keyboard.press("Escape");
   await page.evaluate(() => setDashboardSelection("", { mode: "clear" }));
 
   // An admin's screens at the same width.
