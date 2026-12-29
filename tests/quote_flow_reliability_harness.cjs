@@ -163,6 +163,10 @@ async function generationOutputCases() {
       clearDashboardOperation:()=>{st.dashboardOperation=null;},finishDashboardOperation:()=>{st.dashboardOperation=null;},dashboardRestoreError:noop,
       renderQuoteDashboard:noop,scrollDashboardSessionIntoView:noop,renderMessages:messages=>notices.push(...messages),
       resetCurrentQuoteDraftState:()=>{Object.assign(st,{quoteSessionId:'',lineItems:[],outputRows:[]});},saveSessionState:()=>{pageSaves.push(st.quoteSessionId);},
+      // What the opened copy shows is covered in the browser (tests/test_copy_opens_browser.py).
+      currentQuoteSessionDraftState:()=>({outputRows:st.outputRows}),renderQuoteStepContents:noop,restoredWorkflowStage:()=> 'completed',setWorkflowStage:noop,
+      restoredQuoteSessionSidePanel:()=> 'output',setSidePanel:panel=>{st.activeSidePanel=panel;},renderQuoteCommercialReviewState:noop,showQuoteFlow:()=>{st.activeAppView='quote';},
+      replacedExchangeRateMessage:()=> '',pricingReferenceTaxChangedMessage:()=> '',quoteSaveConflict:{held:()=>false,report:()=>false},
     });
     if(outcome==='malformed-snapshot')c.applyQuoteSessionSnapshot=actualApplySnapshot;
     const pending=c.duplicateDashboardQuote('quote-original');
@@ -195,6 +199,7 @@ async function generationOutputCases() {
     if(Boolean(copies[outcome])) {
       assert.equal(st.outputRows.length,1);assert.equal(st.outputRows[0].quantity,7);
       assert.deepEqual(notices,[vm.runInContext(copies[outcome][2],c)],'Staff are told what the copy needs before its Excel and PDF');
+      assert.deepEqual([st.activeAppView,st.activeSidePanel,st.dashboardActiveSessionId,st.dashboardOperation],['quote','output','quote-target',null],'The copy opens by itself');
       assert.deepEqual([...c.draftFileContents.copy],['quote-target','quote-original'],'The copy knows the quote its files come from');
       assert.equal(st.originalOutputRows.length,2);assert.equal(st.originalOutputRows[0].quantity,4);
       assert.equal(st.originalOutputRows[1].quantity,9);assert.notEqual(st.originalOutputRows[1].pricing_authority.variant,'catalog');
@@ -208,7 +213,7 @@ async function generationOutputCases() {
     if(!Boolean(copies[outcome]))assert.deepEqual(notices,[],outcome);
     // A copy the server refused leaves the page; one refused after the person or page moved on touches nothing.
     if(['failure','malformed'].includes(outcome)){assert.deepEqual(pageSaves,[''],outcome);assert.equal(st.activeAppView,'dashboard',outcome);assert.equal(st.outputRows.length,0,outcome);}
-    else assert.deepEqual(pageSaves,[],outcome);
+    else assert.deepEqual(pageSaves,copies[outcome]?['quote-target']:[],outcome);
     duplicateCases++;
   }
   console.log(JSON.stringify({generation_output_cases:count,negative_reader_cases:8,duplicate_cases:duplicateCases,ai:'switched off'}));

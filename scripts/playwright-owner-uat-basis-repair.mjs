@@ -839,10 +839,8 @@ try {
       const selectionsBefore = result.selectionStatuses.length;
       await page.locator('[data-quote-session-id="' + sessionId + '"]').first().click();
       await page.locator('[data-dashboard-panel-action="duplicate-session"]').click();
-      await page.waitForFunction((id) => !appIsBusy() && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, sessionId);
-      const targetId = await page.evaluate(() => state.dashboardActiveSessionId);
-      await page.locator('[data-dashboard-panel-action="modify-session"]').click();
-      await page.waitForFunction((id) => !appIsBusy() && state.activeAppView === "quote" && state.quoteSessionId === id, targetId);
+      await page.waitForFunction((id) => !appIsBusy() && state.activeAppView === "quote" && state.quoteSessionId !== id, sessionId);
+      const targetId = await page.evaluate(() => state.quoteSessionId);
       assert(await page.evaluate(() => state.activeSidePanel) === "output", "the duplicated quote did not open at Output");
       const before = await page.evaluate(() => ({ rows: state.outputRows, reset: state.originalOutputRows, fx: collectQuoteExchangeRate() }));
       const targetPath = path.join(dirs.data, "quote-sessions", targetId, "quote-session.json");
@@ -986,10 +984,8 @@ try {
       await page.waitForFunction(() => !appIsBusy() && state.activeAppView === "dashboard");
       await page.locator('[data-quote-session-id="' + sessionId + '"]').first().click();
       await page.locator('[data-dashboard-panel-action="duplicate-session"]').click();
-      await page.waitForFunction((id) => !appIsBusy() && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, sessionId);
-      const duplicateId = await page.evaluate(() => state.dashboardActiveSessionId);
-      await page.locator('[data-dashboard-panel-action="modify-session"]').click();
-      await page.waitForFunction((id) => !appIsBusy() && state.activeAppView === "quote" && state.quoteSessionId === id, duplicateId);
+      await page.waitForFunction((id) => !appIsBusy() && state.activeAppView === "quote" && state.quoteSessionId !== id, sessionId);
+      const duplicateId = await page.evaluate(() => state.quoteSessionId);
       await page.locator('button[data-side-panel="customer"]').click();
       const replacementOption = await page.locator("#profileSelect option").evaluateAll((options, id) => options.map((option) => option.value).find((value) => value.endsWith("::" + id)), fixtureId + "-replacement");
       assert(replacementOption, "replacement reference is absent");

@@ -1,7 +1,7 @@
 // The steps of a whole quote, as staff do them, for scripts/e2e-quote-flow.mjs: Quote Basis review, Output prices,
 // the Excel and PDF files and the Dashboard. A scenario states what it expects in plain values; checkQuote compares
 // them with the screen and with what a customer reads in the two files.
-import { assert } from "./synthetic-quote-run.mjs";
+import { assert, duplicateQuote } from "./synthetic-quote-run.mjs";
 import { spawnCollect } from "./artifact-checks.mjs";
 import { signIn } from "../internal-password-browser-test.mjs";
 import { createHash } from "node:crypto";
@@ -384,14 +384,10 @@ export class QuoteFlow {
     return saves;
   }
 
-  // Duplicate Quote from the Dashboard; returns the copy's id.
+  // Duplicate Quote from the Dashboard; returns the id of the copy, which is then open.
   async duplicate(quoteId) {
-    await this.page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).click();
-    await this.page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
-    await this.page.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && (state.quoteSessionRestoreError
-      || (state.activeAppView === "dashboard" && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id)), quoteId, { timeout: 90000 });
-    const { id, refused } = await this.page.evaluate(() => ({ id: state.dashboardActiveSessionId, refused: state.quoteSessionRestoreError }));
-    assert(!refused, "the new quote was not made", refused);
+    const { id, view, error } = await duplicateQuote(this.page, quoteId);
+    assert(!error && view === "quote", "the new quote was not made and opened", { error, view });
     return id;
   }
 

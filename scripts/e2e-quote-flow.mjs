@@ -376,6 +376,7 @@ const scenarios = {
       const sourceId = await flow.quoteId();
       await flow.toDashboard();
       const copyId = await flow.duplicate(sourceId);
+      await flow.toDashboard();
       await flow.checkCounts([2, 1, 1], "the copy has files before it is generated");
       await flow.run.openDashboardQuote(flow.page, copyId);
       await flow.checkQuote(before);
@@ -403,6 +404,7 @@ const scenarios = {
       await flow.toDashboard();
 
       const laterCopyId = await flow.duplicate(sourceId);
+      await flow.toDashboard();
       // The finished quotes still count as generated. Their files are not offered while the reference differs.
       await flow.checkCounts([4, 3, 1], "the copy made after the change, or its source, is counted wrongly");
       await flow.run.openDashboardQuote(flow.page, laterCopyId);
