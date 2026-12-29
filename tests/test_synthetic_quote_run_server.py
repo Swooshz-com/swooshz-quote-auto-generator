@@ -13,19 +13,27 @@ from tests import test_webapp as fixtures
 
 SCRIPT = r"""
 import { SyntheticQuoteRun } from "./scripts/lib/synthetic-quote-run.mjs";
-import { createRequire } from "node:module";
-import fs from "node:fs";
-import os from "node:os";
+import childProcess from "node:child_process";
+import { once } from "node:events";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 
 const { chromium } = createRequire(path.resolve("package.json"))("playwright");
-const folder = fs.mkdtempSync(path.join(os.tmpdir(), "sqag-server-stop-"));
-// A stand-in server: it writes its process id to a file, prints the address line if told to, then idles.
-const server = (name, ready) => [process.execPath, ["-e",
-  "require('fs').writeFileSync(process.argv[1], String(process.pid));"
-  + (ready ? "console.log('http://127.0.0.1:9');" : "") + "setInterval(() => {}, 1000);", path.join(folder, name)]];
-const pid = (name) => Number(fs.readFileSync(path.join(folder, name), "utf8"));
-const alive = (id) => { try { process.kill(id, 0); return true; } catch { return false; } };
+// A stand-in server: it prints the address line if told to, then idles.
+const server = (ready) => [process.execPath, ["-e", (ready ? "console.log('http://127.0.0.1:9');" : "") + "setInterval(() => {}, 1000);"]];
+// The stand-ins the class starts, the newest last. Each is asked after and stopped by its own handle, never by its number:
+// a number can belong to another program by then, and number 0 is this script itself.
+const standIns = [];
+const { spawn } = childProcess;
+childProcess.spawn = (command, ...rest) => {
+  const child = spawn(command, ...rest);
+  if (command === process.execPath) standIns.push(child);
+  return child;
+};
+syncBuiltinESMExports();
+const ended = (child) => child.exitCode !== null || child.signalCode !== null;
+const stop = (child) => child.kill();
+process.on("exit", () => standIns.forEach(stop));
 const within = (promise, ms) => Promise.race([promise.then(() => "done", (error) => "failed: " + error.message),
   new Promise((resolve) => setTimeout(() => resolve("still waiting after " + ms + " ms"), ms))]);
 // close() reports a failure through process.exitCode; read it, then clear it so only this script's own answer counts.
@@ -36,14 +44,14 @@ const results = {};
 {
   const run = new SyntheticQuoteRun("never-ready");
   const started = Date.now();
-  const outcome = await within(run.spawnServer(...server("never-ready", false), 1000), 15000);
+  const outcome = await within(run.spawnServer(...server(false), 1000), 15000);
   results.neverReady = { outcome: outcome.split(":")[0] + ":" + (outcome.includes("not ready in 1 s") ? " not ready" : " other"),
-    seconds: Math.round((Date.now() - started) / 1000), stopped: !alive(pid("never-ready")) };
+    seconds: Math.round((Date.now() - started) / 1000), stopped: ended(standIns.at(-1)) };
 }
 
 // Exits before it is ready, or cannot start at all: the start fails at once and says how it ended.
 for (const [name, command, args] of [["exitedEarly", process.execPath, ["-e", "process.exit(3);"]],
-  ["missing", path.join(folder, "no-such-program"), []]]) {
+  ["missing", path.resolve("no-such-program"), []]]) {
   const run = new SyntheticQuoteRun(name);
   const started = Date.now();
   const outcome = await within(run.spawnServer(command, args), 15000);
@@ -54,7 +62,7 @@ for (const [name, command, args] of [["exitedEarly", process.execPath, ["-e", "p
 {
   const run = new SyntheticQuoteRun("killed");
   run.storage = "database";
-  await run.spawnServer(...server("killed", true));
+  await run.spawnServer(...server(true));
   run.server.child.kill("SIGKILL");
   await run.server.ended;
   results.killed = { close: await within(run.close(), 10000), reported: reported() };
@@ -65,7 +73,7 @@ for (const [name, command, args] of [["exitedEarly", process.execPath, ["-e", "p
   const run = new SyntheticQuoteRun("stopped-mid-run");
   run.browser = await chromium.launch({ headless: true });
   const page = await run.browser.newPage();
-  await run.spawnServer(...server("stopped-mid-run", true));
+  await run.spawnServer(...server(true));
   const waiting = within(page.waitForFunction(() => false, null, { timeout: 60000 }), 15000);
   run.server.child.kill("SIGKILL");
   const wait = await waiting;
@@ -79,28 +87,27 @@ for (const [name, command, args] of [["exitedEarly", process.execPath, ["-e", "p
   const run = new SyntheticQuoteRun("restarted");
   run.storage = "file";
   run.browser = await chromium.launch({ headless: true });
-  await run.spawnServer(...server("restarted-first", true));
-  run.startServer = () => run.spawnServer(...server("restarted-second", true));
+  await run.spawnServer(...server(true));
+  const first = standIns.at(-1);
+  run.startServer = () => run.spawnServer(...server(true));
   const restart = await within(run.restartServer(), 15000);
   await new Promise((resolve) => setTimeout(resolve, 200));
   const connected = run.browser.isConnected();
   let finished = "passed";
   try { run.finish({}); } catch (error) { finished = "failed: " + error.message; }
-  results.restarted = { restart, connected, finish: finished, firstStopped: !alive(pid("restarted-first")),
-    close: await within(run.close(), 10000), reported: reported(), secondStopped: !alive(pid("restarted-second")) };
+  results.restarted = { restart, connected, finish: finished, firstStopped: ended(first),
+    close: await within(run.close(), 10000), reported: reported(), secondStopped: ended(standIns.at(-1)) };
 }
 
 // A server that runs until the end is stopped by close(), and nothing is reported.
 {
   const run = new SyntheticQuoteRun("normal");
   run.storage = "file";
-  await run.spawnServer(...server("normal", true));
-  results.normal = { close: await within(run.close(), 10000), reported: reported(), stopped: !alive(pid("normal")) };
+  await run.spawnServer(...server(true));
+  results.normal = { close: await within(run.close(), 10000), reported: reported(), stopped: ended(standIns.at(-1)) };
 }
 
-// Stop any stand-in still running, then end even if a server or a wait would keep this process alive.
-for (const name of fs.readdirSync(folder)) if (alive(pid(name))) process.kill(pid(name));
-fs.rmSync(folder, { recursive: true, force: true });
+// End even if a server or a wait would keep this process alive.
 process.stdout.write(JSON.stringify(results) + "\n", () => process.exit(0));
 """
 
