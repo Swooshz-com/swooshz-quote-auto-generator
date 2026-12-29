@@ -31,6 +31,7 @@ function profiles(defaultIndex = 0) {
 }
 
 const CHECK_TYPED = "Check the quote's commercial details first.";
+const RATE_MISSING = "This step is blocked. Complete Customer details: Exchange rate above 0. Code: NEEDS_INPUT.";
 
 let origin;  // Known once the server has its free port.
 
@@ -199,6 +200,18 @@ class CustomerFixture {
     await this.next();
   }
 
+  // The picked reference has its prices in another currency: Next waits for the rate from that one to the quote's.
+  async applySelectionAndRate(referenceIndex, rate) {
+    await this.fillCustomer();
+    await this.page.locator("#profileSelect").selectOption(`${references[referenceIndex].source}::${references[referenceIndex].id}`);
+    assert.equal(await this.page.locator("#quoteExchangeRate").inputValue(), "");
+    await this.page.locator("#sideNextButton").click({ force: true }); // greyed, it still says why
+    assert.equal(await this.page.locator("#stepMessagePopupMessages").innerText(), RATE_MISSING);
+    assert.equal(await this.page.evaluate(() => state.activeSidePanel), "customer");
+    await this.type("#quoteExchangeRate", rate);
+    await this.next();
+  }
+
   // The server refuses the quote because its reference changed: the page reads it again and asks for a review.
   async referenceChanged(referenceIndex, change) {
     Object.assign(this.profileData.pricing_references[referenceIndex], change);
@@ -296,9 +309,19 @@ const cases = [
   }]),
   ["applied-selection-typed", 0, async (fixture) => {
     await fixture.overrides();
-    await fixture.applySelection(1);
+    await fixture.type("#quoteExchangeRate", "0.6");
+    await fixture.applySelectionAndRate(1, "0.8");
     await fixture.assertOverrides();
+    await fixture.assertCommercials({ tax: { label: references[0].tax.label, rate: 0.07 }, currency: "GBP", exchangeRate: 0.8, basis: references[1].currency });
+    // The tax they typed is checked once the rate is there.
     await fixture.assertAsks(true);
+  }],
+  // Staff choose the currency first and its pricing reference after: Next takes that one, and no rate is missing.
+  ["applied-selection-own-currency", 0, async (fixture) => {
+    await fixture.page.locator("#quoteCurrency").selectOption(references[1].currency);
+    assert.equal(await fixture.page.locator("#quoteExchangeRate").inputValue(), "");
+    await fixture.applySelection(1);
+    await fixture.assertCommercials({ ...references[1], tax: references[1].tax });
   }],
   // The same reference chosen again to settle a review of it.
   ...[["reselected-reference", false], ["reselected-reference-typed", true]].map(([name, typed]) => [name, 1, async (fixture) => {
@@ -309,13 +332,14 @@ const cases = [
     await fixture.assertAsks(typed);
   }]),
   // The same, now in another currency: the quote's currency goes with its prices, except what staff typed. In the currency of
-  // its prices the rate is 1, whatever staff typed before.
-  ...[["reselected-currency", null, { currency: "EUR" }], ["reselected-currency-typed", "#quoteCurrency", { currency: "GBP", basis: "EUR" }],
+  // its prices the rate is 1, whatever staff typed before; in any other they are asked for the rate from the new one.
+  ...[["reselected-currency", null, { currency: "EUR" }], ["reselected-currency-typed", "#quoteCurrency", { currency: "GBP", exchangeRate: 0.85, basis: "EUR" }],
     ["reselected-currency-rate-typed", "#quoteExchangeRate", { currency: "EUR" }]].map(([name, typed, expected]) => [name, 1, async (fixture) => {
     if (typed === "#quoteCurrency") await fixture.page.locator(typed).selectOption("GBP");
     else if (typed) await fixture.type(typed, "1.5");
     await fixture.referenceChanged(1, { currency: "EUR" });
-    await fixture.applySelection(1);
+    if (typed === "#quoteCurrency") await fixture.applySelectionAndRate(1, "0.85");
+    else await fixture.applySelection(1);
     await fixture.assertCommercials({ tax: references[1].tax, ...expected });
     await fixture.assertAsks(Boolean(typed));
   }]),
