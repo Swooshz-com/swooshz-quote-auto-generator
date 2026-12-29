@@ -120,6 +120,9 @@ The refusal carries the reason code of a stale draft, so a page loaded before th
 also stops, plus `basis_undecided`, for which the page shows the plain reason. The page
 answers Confirm itself with its own copy of the rule (`unresolvedConfirmLines` in
 `webapp/static/app.js`); `tests/test_basis_confirmation.py` runs the same quotes through both.
+A quote kept as plain text, without sections, is cut into lines where the page cuts it
+(`basis_text_lines`, the page's `splitLines`). A confirmed quote with an undecided line opens
+at Quote Basis, not at Output (`openingQuoteSessionSidePanel`); opening it saves nothing.
 
 ## Quote outcome
 

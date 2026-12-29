@@ -27835,9 +27835,21 @@ def quote_draft_stale_answer(conflict: PricingSelectionConflict, page_saves: Any
             **quote_gone_mark(conflict), **PAGE_SAVES.refusal(page_saves)}
 
 
+# What the page's trim() takes off the ends of a line; str.strip() takes others.
+PAGE_TRIM_CHARACTERS = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+
+
+def basis_text_lines(value: Any) -> list[str]:
+    """The lines of a Quote Basis an old quote keeps as plain text, cut only where the page cuts them (app.js `splitLines`).
+
+    str.splitlines() also cuts at characters such as U+2028, so a Confirm was refused for a line the page never showed."""
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n").replace("\\n", "\n")
+    return [line for line in (part.strip(PAGE_TRIM_CHARACTERS) for part in text.split("\n")) if line]
+
+
 BASIS_CONFIRMATION = BasisConfirmation(BasisConfirmationRules(
     read_lines=normalize_basis_lines,
-    split_text=multiline_list,
+    split_text=basis_text_lines,
     tag=normalize_basis_tag,
     is_booth_fact=is_informational_dimension_basis_line,
     size_is_asked=basis_line_size_is_asked,

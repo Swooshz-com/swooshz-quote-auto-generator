@@ -7408,10 +7408,20 @@ function furthestQuoteSessionSidePanel(saved = {}) {
   return SIDE_PANEL_SEQUENCE[Math.max(0, furthestIndex)] || "images";
 }
 
+// Where a saved quote opens: the furthest step its work has reached. An older quote can be confirmed with lines nobody
+// decided, and so can a copy of one: Quote Basis, where they are, comes before its Output (#334, INT-SQAG-202612170006).
+// A quote saved without any line has none to decide. Read only when a quote opens, as reading every line takes time.
+function openingQuoteSessionSidePanel(saved = {}) {
+  const panel = furthestQuoteSessionSidePanel(saved);
+  if (panel !== "output") return panel;
+  const sections = normalizeQuoteBasisSections(saved.quoteBasisSections?.length ? saved.quoteBasisSections : saved.quoteBasis || {});
+  return undecidedLines(sections).length ? "basis" : panel;
+}
+
 // After a refresh the step staff were on stays the open one, unless the quote, changed elsewhere meanwhile, does not go that
 // far any more: then the last step up to there that is not blocked opens (#250). Upload never is.
 function keptOrFurthestSidePanel(saved, openPanel) {
-  const furthest = SIDE_PANEL_SEQUENCE.indexOf(furthestQuoteSessionSidePanel(saved));
+  const furthest = SIDE_PANEL_SEQUENCE.indexOf(openingQuoteSessionSidePanel(saved));
   let index = SIDE_PANEL_SEQUENCE.indexOf(openPanel);
   if (["basis", "output"].includes(openPanel)) index = Math.min(index, furthest);
   while (sidePanelBlockReason(SIDE_PANEL_SEQUENCE[index])) index -= 1;
@@ -7420,10 +7430,10 @@ function keptOrFurthestSidePanel(saved, openPanel) {
 
 function restoredQuoteSessionSidePanel(saved = {}, options = {}) {
   const panel = SIDE_PANEL_SEQUENCE.includes(options.openPanel) ? keptOrFurthestSidePanel(saved, options.openPanel)
-    : options.restoreFurthestPanel === true ? furthestQuoteSessionSidePanel(saved)
+    : options.restoreFurthestPanel === true ? openingQuoteSessionSidePanel(saved)
     : SIDE_PANEL_SEQUENCE.includes(saved.activeSidePanel)
     ? saved.activeSidePanel
-    : furthestQuoteSessionSidePanel(saved);
+    : openingQuoteSessionSidePanel(saved);
   return options.viewOnly === true ? panel : checkpointGatedSidePanel(panel);
 }
 
@@ -15669,7 +15679,12 @@ function quoteBasisIsEmpty(sections = state.quoteBasisSections) {
 }
 
 function unresolvedConfirmLines(sections = state.quoteBasisSections) {
-  return basisSections(sections)
+  return undecidedLines(basisSections(sections));
+}
+
+// Of sections already read once: read again, a line's own words, such as "Extra: socket", would become its decision.
+function undecidedLines(sections) {
+  return sections
     .flatMap((section) => (section.lines || [])
       .filter((line) => !basisLineIsInformationalDimension(line))
       .filter((line) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line))
