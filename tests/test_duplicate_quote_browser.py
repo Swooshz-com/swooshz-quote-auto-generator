@@ -33,6 +33,9 @@ class DuplicateQuoteBrowserTest(unittest.TestCase):
     def test_prices_typed_in_another_currency_stay_in_a_copy_and_when_the_quote_is_analysed_again(self):
         run_part(self, 'otherCurrency')
 
+    def test_payment_terms_with_plain_line_breaks_are_numbered_one_by_one_in_every_file(self):
+        run_part(self, 'terms')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -27261,6 +27261,9 @@ class PageSaves:
     # In the saved quote: {"at": the updated_at of the last page save, "pages": [[page, number], ...], the last one last}.
     # Left out of the draft version and of every answer.
     FIELD = "page_saves"
+    # In that record too, once a release that keeps the line breaks of formatted texts wrote it. An earlier release writes
+    # the record without it, so it says of the last save whether its line breaks are in the quote. Goes with joined_its_lines.
+    LINES_KEPT = "lines_kept"
     MAX_NAMED = 50
     MAX_KEPT = 50
 
@@ -27281,7 +27284,8 @@ class PageSaves:
             and type(item[1]) is int and item[1] > 0 for item in pages
         ):
             return {}
-        return {"at": value["at"] if isinstance(value.get("at"), str) else "", "pages": [list(item) for item in pages[-self.MAX_KEPT:]]}
+        kept = {"at": value["at"] if isinstance(value.get("at"), str) else "", "pages": [list(item) for item in pages[-self.MAX_KEPT:]]}
+        return {**kept, self.LINES_KEPT: True} if value.get(self.LINES_KEPT) is True else kept
 
     def stamp(self, metadata: dict[str, Any], now: str, payload: dict[str, Any]) -> None:
         """Every write of a quote's draft: its time, and which page's save it is, if one."""
@@ -27292,7 +27296,7 @@ class PageSaves:
             page, _first, number = named[-1]
             pages = [item for item in pages if item[0] != page] + [[page, number]]
         if pages:
-            metadata[self.FIELD] = {"at": now if named else "", "pages": pages[-self.MAX_KEPT:]}
+            metadata[self.FIELD] = {"at": now if named else "", "pages": pages[-self.MAX_KEPT:], self.LINES_KEPT: True}
         else:
             metadata.pop(self.FIELD, None)
 
@@ -27301,13 +27305,21 @@ class PageSaves:
         kept = self.kept(metadata)
         return {**metadata, self.FIELD: {**kept, "at": ""}} if kept else metadata
 
+    def last_save(self, metadata: dict[str, Any]) -> tuple[str, int]:
+        """The page and number of the save that is the last thing written to this quote, or ("", 0) when it is no page's."""
+        kept = self.kept(metadata)
+        return tuple(kept["pages"][-1]) if kept and kept["at"] and kept["at"] == metadata.get("updated_at") else ("", 0)
+
     def wrote_last(self, metadata: dict[str, Any], header: Any) -> bool:
         """Whether one of the named saves is the last thing written to this quote."""
-        kept = self.kept(metadata)
-        if not kept or not kept["at"] or kept["at"] != metadata.get("updated_at"):
-            return False
-        page, number = kept["pages"][-1]
+        page, number = self.last_save(metadata)
         return any(page == name and first <= number <= last for name, first, last in self.named(header))
+
+    def joined_its_lines(self, metadata: dict[str, Any], header: Any) -> bool:
+        """Whether the page that sends this save also wrote the quote last, on a release that lost its line breaks: a page
+        left open over the update, or over a way back and forward again. Its own id is the last one it names."""
+        named = self.named(header)
+        return bool(named) and self.last_save(metadata)[0] == named[-1][0] and self.LINES_KEPT not in self.kept(metadata)
 
     def arrived(self, metadata: dict[str, Any], header: Any) -> bool:
         """Whether the last named save was written to this quote, whoever wrote it since."""
@@ -28407,7 +28419,14 @@ def save_would_only_take_away(existing: dict[str, Any], payload: dict[str, Any],
     finished = (existing.get("status") or {}).get("quote_generated") is True
     if not finished and not (in_review and (existing.get("commercials") or {}).get("grand_total") is not None):
         return False
-    if not quote_draft_as_staff_left_it(draft, existing.get("draft_state"), in_review=in_review):
+    saved = draft_with_listed_lines(existing.get("draft_state"))
+    proof = (existing.get("publication") or {}).get("proof") or {}
+    if proof and "rich_text_digest" not in proof and PAGE_SAVES.joined_its_lines(existing, payload.get(PAGE_SAVES.PAYLOAD_KEY)):
+        # A page left open over the update that began to keep line breaks still holds the breaks its last save lost. Remove
+        # this once no page from before that update (30 December 2026's release is the last one without it) can be open:
+        # row 110 of #209.
+        saved = draft_with_lines_of(draft, saved)
+    if not quote_draft_as_staff_left_it(draft, saved, in_review=in_review):
         return False
     # The names the Dashboard lists are saved beside the draft, cut to a length and then trimmed.
     listed = existing.get("customer_summary") or {}
@@ -34514,6 +34533,85 @@ def _quote_session_draft_key(name: str) -> tuple[str, bool]:
     )
 
 
+def saved_rich_text(value: str) -> str:
+    """A formatted text as a draft keeps it: its line breaks stay, as they print, and other white space is one space (#209)."""
+    lines = [clean_text(line) for line in re.split(r"\r\n|\r|\n", value)]
+    text = "\n".join(lines).strip("\n")
+    if len(text) > SAVED_DRAFT_TEXT_MAX_CHARS:
+        # Without its empty lines it is as long as on one line, so it is cut at the same word.
+        text = "\n".join(line for line in lines if line)
+    return text[:SAVED_DRAFT_TEXT_MAX_CHARS].strip()
+
+
+def draft_rich_text(draft: Any) -> dict[str, Any]:
+    """The formatted texts of a saved draft."""
+    details = draft.get("quoteDetails") if isinstance(draft, dict) else None
+    texts = details.get("rich_text") if isinstance(details, dict) else None
+    return texts if isinstance(texts, dict) else {}
+
+
+def draft_with_rich_text(draft: Any, changed: dict[str, str]) -> Any:
+    """This draft with these formatted texts in place of its own; the draft itself stays as it is."""
+    if not changed:
+        return draft
+    return {**draft, "quoteDetails": {**draft["quoteDetails"], "rich_text": {**draft_rich_text(draft), **changed}}}
+
+
+# The formatted texts whose lines a draft also keeps as a list, by its name in quote_text.
+RICH_TEXT_LISTS = {"paymentTerms": "payment_terms", "standardNotes": "standard_notes"}
+
+
+def rich_text_parted_as_listed(text: str, items: Any) -> str:
+    """The text with a line break between every two of these items, when it is just these items put together."""
+    if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+        return text
+    # Each word that shows, and the white space before it; None where a tag or a line break parts it from the last one.
+    words: list[str] = []
+    spaces: list[tuple[int, int] | None] = []
+    space, parted, in_word = None, True, False
+    for token in re.finditer(r"<!--.*?-->|</?([A-Za-z][A-Za-z0-9]*)\b[^>]*>|&[^;\s<]+;|.", text, flags=re.DOTALL):
+        shown = "" if token[1] or token[0].startswith("<!--") else html.unescape(token[0])
+        if (token[1] or "").lower() in {"br", "div", "p"} or shown == "\n":
+            parted, in_word = True, False
+        elif shown.isspace():
+            space, in_word = space or token.span(), False
+        elif shown and in_word:
+            words[-1] += shown
+        elif shown:
+            words.append(shown)
+            spaces.append(None if parted else space)
+            space, parted, in_word = None, False, True
+    listed = [item.split() for item in items if item.strip()]
+    if words != [word for item in listed for word in item]:
+        return text
+    starts = itertools.accumulate(len(item) for item in listed[:-1])
+    for start, end in reversed([spaces[index] for index in starts if spaces[index]]):
+        text = f"{text[:start]}\n{text[end:]}"
+    return text
+
+
+def draft_with_listed_lines(draft: Any) -> Any:
+    """A saved draft as a page opens it. Up to 30 December 2026 a save put a formatted text on one line and kept its list:
+    the list parts it again. Nothing is written to the quote."""
+    texts = draft_rich_text(draft)
+    lists = draft["quoteDetails"].get("quote_text") if texts else None
+    if not isinstance(lists, dict):
+        return draft
+    return draft_with_rich_text(draft, {key: rich_text_parted_as_listed(texts[key], lists.get(name))
+                                        for key, name in RICH_TEXT_LISTS.items() if isinstance(texts.get(key), str)})
+
+
+def draft_with_lines_of(page: Any, draft: Any) -> Any:
+    """A saved draft with the page's own line breaks in each formatted text that differs in nothing else."""
+    held = draft_rich_text(page)
+    held_words, words = one_line_texts(held), one_line_texts(draft_rich_text(draft))
+    return draft_with_rich_text(draft, {key: held[key] for key in held.keys() & words.keys() if held_words[key] == words[key]})
+
+
+def one_line_texts(texts: dict[str, Any]) -> dict[str, Any]:
+    return {key: clean_text(text) if isinstance(text, str) else text for key, text in texts.items()}
+
+
 def quote_session_draft_state_value(value: Any, depth: int = 0, *, per_row: bool = False) -> Any:
     """A draft value as it is saved and compared. per_row: a list with an entry a row or line, never cut."""
     if depth > 8:
@@ -34558,6 +34656,9 @@ def quote_session_draft_state_value(value: Any, depth: int = 0, *, per_row: bool
                 continue
             sanitized[key] = quote_session_draft_state_value(
                 raw_value, depth + 1, per_row=key in QUOTE_DRAFT_PER_ROW_LISTS)
+            if key == "rich_text" and isinstance(sanitized[key], dict):
+                sanitized[key].update({name: saved_rich_text(raw_value[name]) for name in RICH_TEXT_DETAIL_KEYS & sanitized[key].keys()
+                                       if isinstance(raw_value.get(name), str)})
         return sanitized
     return dashboard_safe_text(value, SAVED_DRAFT_TEXT_MAX_CHARS)
 
@@ -34705,6 +34806,10 @@ def quote_session_freshness_draft_state(draft_state: Any) -> dict[str, Any]:
     company = details.get("company")
     if isinstance(company, dict):
         company.pop("logo_session_file_key", None)
+    if isinstance(details.get("rich_text"), dict):
+        # On one line, as in every proof so far, so a quote finished on another release stays finished on this one, and the
+        # other way round. Where the lines break is in the proof by itself (quote_session_rich_text_digest).
+        details["rich_text"] = one_line_texts(details["rich_text"])
     snapshot = sanitized.get("quoteCommercialSnapshot")
     if not isinstance(snapshot, dict):
         snapshot = embedded_snapshot if isinstance(embedded_snapshot, dict) else {}
@@ -34771,6 +34876,10 @@ def quote_session_commercial_state(patch: dict[str, Any]) -> dict[str, Any]:
         "schema": QUOTE_SESSION_COMMERCIAL_STATE_SCHEMA,
         "commercial": quote_session_freshness_draft_state(draft_state),
     }
+
+
+def quote_session_rich_text_digest(draft_state: dict[str, Any]) -> str:
+    return quote_session_safe_digest({"rich_text": draft_rich_text(draft_state)})
 
 
 def quote_session_publication_freshness_proof(patch: dict[str, Any]) -> dict[str, Any]:
@@ -34997,6 +35106,9 @@ def quote_session_current_v2_publication_proof(
         or not hmac.compare_digest(committed_digest, candidate_digest)
     ):
         return None
+    # A proof from before line breaks were kept has no such digest and says nothing of them.
+    if "rich_text_digest" in proof and proof["rich_text_digest"] != quote_session_rich_text_digest(draft_state):
+        return None
     try:
         expected_artifacts = quote_publication_artifact_proof(
             metadata.get("exports"),
@@ -35209,6 +35321,7 @@ def quote_session_publication_proof(
         "commercial_state_schema": QUOTE_SESSION_COMMERCIAL_STATE_SCHEMA,
         "commercial_state_digest": freshness["commercial_state_digest"],
         "output_revision": freshness["output_revision"],
+        "rich_text_digest": quote_session_rich_text_digest(quote_session_draft_state(patch)),
         "publication": {
             "id": safe_publication,
             "run_id": safe_reference(run_id, "run-"),
@@ -36659,7 +36772,7 @@ class QuotePublicationReadView:
         if include_draft_state or include_draft_version:
             public["draft_version"] = quote_session_draft_version(normalized, pricing_ledger_scope_for_storage(self.storage))
         if include_draft_state:
-            public["draft_state"] = copy.deepcopy(normalized["draft_state"])
+            public["draft_state"] = copy.deepcopy(draft_with_listed_lines(normalized["draft_state"]))
             public["draft_files"] = copy.deepcopy(draft_files or []) if isinstance(self.storage, DatabaseSqagStorage) else read_quote_session_draft_files(normalized["session_id"], normalized)
         has_stale = False
         has_available = False

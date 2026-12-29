@@ -226,8 +226,8 @@ export class SyntheticQuoteRun {
     return { status: response.status(), body: await response.json().catch(() => ({})) };
   }
 
-  // Database storage has no bundled packs: an admin saves the pricing reference and the company profile.
-  async seedDatabase() {
+  // Database storage has no bundled packs: an admin saves the pricing reference and the company profile, with these defaults.
+  async seedDatabase({ defaults = {} } = {}) {
     const page = await this.signedInPage();
     const catalog = JSON.parse(await fs.readFile(path.join(this.dirs.pricing, fixtureId, "pricing-catalog.json"), "utf8"));
     const reference = await this.api(page, "POST", "/api/settings/pricing-references", {
@@ -236,7 +236,7 @@ export class SyntheticQuoteRun {
     assert(reference.status === 200, "the pricing reference was not saved", reference);
     const layout = await fs.readFile(path.join(this.dirs.profiles, profileId, "quotation-layout.xlsx"));
     const profile = await this.api(page, "POST", "/api/settings/profiles", {
-      operation: "create", id: "synthetic-profile", label: "Synthetic Profile", defaults: {},
+      operation: "create", id: "synthetic-profile", label: "Synthetic Profile", defaults,
       pack: { quotation_layout: { filename: "quotation-layout.xlsx", data_url: "data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64," + layout.toString("base64") } },
     });
     assert(profile.status === 200, "the company profile was not saved", profile);
