@@ -19,8 +19,8 @@ import tempfile
 import unittest
 
 from scripts import generate_quote as generator
+from tests import test_own_currency_rate as own_rate
 from tests import test_webapp as fixtures
-from tests.test_own_currency_rate import OwnCurrencyRateOnThePageTest
 from webapp import quote_engine
 from webapp import server as webapp
 
@@ -187,7 +187,7 @@ class ChangedLineTest(unittest.TestCase):
     """A quote keeps an amount from before only for the quantity, the price and the rate it was saved with (#334,
     INT-SQAG-202612290001). After a small change the earlier rule can give the very amount the line had."""
 
-    walks = OwnCurrencyRateOnThePageTest.walks
+    walks = own_rate.OwnCurrencyRateOnThePageTest.walks
 
     def amounts(self, *walks):
         """For each walk, what the page shows, and saves, after its steps on a quote opened from the Dashboard."""
