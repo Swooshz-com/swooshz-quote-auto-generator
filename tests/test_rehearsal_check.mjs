@@ -140,6 +140,9 @@ test("live-readonly API contexts refuse every write before it is sent", async ()
 // With failReadbacks set it answers each quote readback as a fresh copy of live
 // did before its files were copied (#390 run 2, hold 3), without reaching the app.
 // With addedCode set it serves app.js with that code at its end.
+// The app limits sign-ins by client, and a walk on a fast computer makes more of them in a minute than one client may. So the
+// proxy names the client of each sign-in, as live's own gateway does, and another one after every sign-in that succeeded.
+// Every other request keeps one client, so that the limits a walk checks stay in force.
 // Every browser copy of the quote is serialised twice (#390 hold 8).
 const SECOND_COPY_FAULT = `
 ;(() => { const real = saveSessionState; saveSessionState = function (...values) { real.apply(this, values); JSON.stringify(buildSessionSnapshot()); }; })();
@@ -157,10 +160,12 @@ const AUTOSAVE_WHILE_TYPING = `
 });
 `;
 const QUOTE_READBACK = /^\/api\/quote-sessions\/quote-[0-9a-f]{24}$/;
+// The app gives one client this many sign-in forms a minute, and takes as many sign-ins.
+const SIGN_INS_A_MINUTE = 10;
 async function loggingProxy(upstream) {
   const target = new URL(upstream);
   const log = [];
-  const state = { failReadbacks: false, addedCode: "" };
+  const state = { failReadbacks: false, addedCode: "", signedIn: 0 };
   const proxy = http.createServer((request, response) => {
     const route = request.url.split("?")[0];
     log.push(`${request.method} ${route}`);
@@ -170,8 +175,9 @@ async function loggingProxy(upstream) {
       return;
     }
     const faulty = state.addedCode && route.endsWith("/app.js");
-    const headers = faulty ? { ...request.headers, "accept-encoding": "identity", "if-none-match": "" } : request.headers;
+    const headers = { ...request.headers, ...(faulty ? { "accept-encoding": "identity", "if-none-match": "" } : {}), ...(route === "/login" ? { "x-forwarded-for": `198.51.100.${state.signedIn + 1}` } : {}) };
     const forward = http.request({ host: target.hostname, port: target.port, method: request.method, path: request.url, headers }, (reply) => {
+      if (request.method === "POST" && route === "/login" && reply.statusCode < 400) state.signedIn += 1;
       if (!faulty) {
         response.writeHead(reply.statusCode, reply.headers);
         reply.pipe(response);
@@ -618,6 +624,35 @@ async function runAllProfiles(t, storage) {
     await fs.rm(base, { recursive: true, force: true });
   }
 }
+
+// In the leg of the file walk only: once is enough.
+if (chosen.includes("file")) test("a walk signs in more often than the app's limit in one minute, and a sign-in page without its form says so at once", { timeout: 120000 }, async () => {
+  const { chromium } = await import("playwright");
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), "sqag-rehearsal-sign-in-"));
+  const dirs = Object.fromEntries(["data", "output", "tmp", "logs", "pricing"].map((name) => [name, path.join(base, name)]));
+  await Promise.all(Object.values(dirs).map((dir) => fs.mkdir(dir, { recursive: true })));
+  const harness = await startHarness(dirs, "file");
+  const front = await loggingProxy(harness.origin);
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const started = Date.now();
+    for (let n = 1; n <= SIGN_INS_A_MINUTE + 2; n += 1) await signIn(page, front.origin).catch((error) => assert.fail(`sign-in ${n}: ${error.message}`));
+    assert.ok(Date.now() - started < 60000, "too slow to show anything about one minute");
+    // Forms asked for with no sign-in done still count for one client: the app's limit is there, as it is on live.
+    for (let form = 1; form <= SIGN_INS_A_MINUTE; form += 1) assert.equal((await fetch(`${front.origin}/login`)).status, 200);
+    await assert.rejects(signIn(page, front.origin), { message: 'The sign-in page has no form: it answered HTTP 429, "Could not sign in".' });
+    // The proxy's own empty answer when the app does not answer it.
+    await harness.stop();
+    await assert.rejects(signIn(page, front.origin), { message: 'The sign-in page has no form: it answered HTTP 502, "no heading".' });
+  } finally {
+    await browser.close();
+    front.proxy.close();
+    await harness.stop();
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});
 
 // A CI leg runs some of the walks (scripts/lib/rehearsal-legs.mjs), and each has its time there.
 const known = [];
