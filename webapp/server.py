@@ -14033,6 +14033,19 @@ class DatabaseSqagStorage:
             reason="object_artifact_storage_unavailable",
         )
 
+    @contextlib.contextmanager
+    def _storage_save(self):
+        """Around one save. A storage failure, at the commit too, becomes the refusal staff get; a refusal by rule and
+        a fault that is not the storage's pass as they are. A `with` block, so the log's place list names the save."""
+        try:
+            yield
+        except SqagStorageAccessError:
+            raise
+        except Exception as exc:
+            if not self._expected_storage_failure(exc):
+                raise
+            raise self._storage_unavailable_error(exc) from exc
+
     def _object_lifecycle_identity(
         self,
         owner_type: str,
@@ -14243,7 +14256,8 @@ class DatabaseSqagStorage:
             existing["_revision"] = existing.get("_revision", 0) + 1
             self._execute_upsert_payload(connection, "sqag_profiles", "profile_id", profile_id, existing)
             return self._public_access_profile(existing)
-        return self._run_storage_transaction(change)
+        with self._storage_save():
+            return self._run_storage_transaction(change)
 
     def list_profiles(self, company_profiles: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         """The profiles this person may read. A caller that has their `list_company_profiles` hands it over."""
@@ -14356,7 +14370,8 @@ class DatabaseSqagStorage:
                     stored,
                 )
 
-            self._run_storage_transaction(persist_plain_profile)
+            with self._storage_save():
+                self._run_storage_transaction(persist_plain_profile)
             return self._public_access_profile(stored)
 
         if artifact_mode == 'object':
@@ -14407,19 +14422,13 @@ class DatabaseSqagStorage:
                     stored,
                 )
 
-            try:
+            with self._storage_save():
                 _result, object_plan = self._run_object_lifecycle_save(
                     'profile',
                     profile_id,
                     prepare_object_profile,
                     persist_object_profile,
                 )
-            except SqagStorageAccessError:
-                raise
-            except Exception as exc:
-                if not self._expected_storage_failure(exc):
-                    raise
-                raise self._storage_unavailable_error(exc) from exc
             if object_plan is not None:
                 self._finalize_object_artifact_batch(object_plan)
             return self._public_access_profile(stored)
@@ -14456,14 +14465,8 @@ class DatabaseSqagStorage:
                 stored,
             )
 
-        try:
+        with self._storage_save():
             self._run_storage_transaction(persist_profile)
-        except SqagStorageAccessError:
-            raise
-        except Exception as exc:
-            if not self._expected_storage_failure(exc):
-                raise
-            raise self._storage_unavailable_error(exc) from exc
         return self._public_access_profile(stored)
 
     def delete_profile(self, profile_id: str, *, revision=None) -> bool:
@@ -14730,19 +14733,13 @@ class DatabaseSqagStorage:
                     stored,
                 )
 
-            try:
+            with self._storage_save():
                 _result, object_plan = self._run_object_lifecycle_save(
                     'pricing_reference',
                     reference_id,
                     prepare_object_pricing,
                     persist_object_pricing,
                 )
-            except SqagStorageAccessError:
-                raise
-            except Exception as exc:
-                if not self._expected_storage_failure(exc):
-                    raise
-                raise self._storage_unavailable_error(exc) from exc
             if object_plan is not None:
                 self._finalize_object_artifact_batch(object_plan)
             return saved_company_pricing_reference(stored)
@@ -14770,14 +14767,8 @@ class DatabaseSqagStorage:
                 stored,
             )
 
-        try:
+        with self._storage_save():
             self._run_storage_transaction(persist_pricing)
-        except SqagStorageAccessError:
-            raise
-        except Exception as exc:
-            if not self._expected_storage_failure(exc):
-                raise
-            raise self._storage_unavailable_error(exc) from exc
         return saved_company_pricing_reference(stored)
 
     def _require_opened_pricing_reference(self, connection: Any, reference_id: str, save_revision: str | None) -> None:
@@ -14927,14 +14918,8 @@ class DatabaseSqagStorage:
             return choice
 
         store.ensure_ready()
-        try:
+        with self._storage_save():
             return self._run_storage_transaction(change)
-        except SqagStorageAccessError:
-            raise
-        except Exception as exc:
-            if not self._expected_storage_failure(exc):
-                raise
-            raise self._storage_unavailable_error(exc) from exc
 
     @staticmethod
     def _company_pricing_reference_detail(reference: dict[str, Any]) -> dict[str, Any]:
@@ -43532,6 +43517,11 @@ def main() -> int:
         error_reference = new_error_reference()
         write_local_log("forensic_reconciliation_failed", unexpected_error_log_details(error_reference, exc))
         if configured_app_mode() == "deploy":
+            safe_stderr(
+                "Refusing deploy mode because runs left unfinished before this start could not be checked and closed. "
+                "Check the database connection and that it stores new records, then start again. "
+                f"Reference {error_reference}.\n"
+            )
             return 2
     quote_api, on_stop_signal = {}, contextlib.nullcontext()
     if quote_api_enabled:
