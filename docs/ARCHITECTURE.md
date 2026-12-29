@@ -120,6 +120,9 @@ The refusal carries the reason code of a stale draft, so a page loaded before th
 also stops, plus `basis_undecided`, for which the page shows the plain reason. The page
 answers Confirm itself with its own copy of the rule (`unresolvedConfirmLines` in
 `webapp/static/app.js`); `tests/test_basis_confirmation.py` runs the same quotes through both.
+A quote kept as plain text, without sections, is cut into lines where the page cuts it
+(`basis_text_lines`, the page's `splitLines`). A confirmed quote with an undecided line opens
+at Quote Basis, not at Output (`openingQuoteSessionSidePanel`); opening it saves nothing.
 
 ## Quote outcome
 
@@ -143,7 +146,8 @@ quantity (`normalize_basis_lines`, `normalizeBasisLines`), in the AI's draft and
 replies too (`provider_row_measurement`); a Re reply sets a note's size only to the whole
 size staff asked for in their own messages, leaves it alone when they only changed words, and is
 refused with nothing changed when the message does not settle it or the reply left a part of the
-asked size out (`revise_note_size`). Once staff size the note, its Output row leaves
+asked size out (`revise_note_size`). A time of day the line shows, and a split into as many
+sentences as the new words have, are no size (`revise_size_request`); any other number may be one. Once staff size the note, its Output row leaves
 the size in the words out (`basis_line_row_text`, `basisLineRowText`). On every line and
 row a quantity in its field wins over a size at the start of the words ("2 nos stool set").
 With no quantity, that size gives the quantity and the unit, also over a unit in its field; with

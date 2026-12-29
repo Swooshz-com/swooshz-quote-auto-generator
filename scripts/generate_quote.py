@@ -1378,6 +1378,14 @@ def written_lines(lines: list[list[RichTextRun]]) -> list[list[RichTextRun]]:
     return [runs for runs in lines if clean_text("".join(run.text for run in runs))]
 
 
+def one_line_runs(lines: list[list[RichTextRun]]) -> list[RichTextRun]:
+    """A text typed on several lines for a place that has one: all of it, a space between its lines."""
+    runs: list[RichTextRun] = []
+    for line in written_lines(lines) or lines[:1]:
+        runs += [RichTextRun(" "), *line] if runs else line
+    return runs
+
+
 def brief_rich_text_items(
     brief: dict[str, Any], key: str, fallback_items: list[Any],
 ) -> list[list[RichTextRun]]:
@@ -1418,8 +1426,7 @@ def brief_rich_text_cell_runs(
     prefix: str = "",
     fallback_bold: bool = False,
 ) -> list[RichTextRun]:
-    lines = brief_rich_text_lines(brief, key, [fallback], fallback_bold=fallback_bold)
-    runs = lines[0] if lines else [RichTextRun(str(fallback or ""), bold=fallback_bold)]
+    runs = one_line_runs(brief_rich_text_lines(brief, key, [fallback], fallback_bold=fallback_bold))
     return ([RichTextRun(prefix)] if prefix else []) + runs
 
 
@@ -4532,9 +4539,7 @@ class TemplateQuoteRenderer:
 
     def _project_number_runs(self) -> list[RichTextRun]:
         """The label and the number, with the bold, italic and underline staff gave the number."""
-        runs: list[RichTextRun] = []
-        for line in self._field_lines("projectNumber", self._project_number()):  # typed on two lines it is still one number
-            runs += [RichTextRun(" "), *line] if runs else line
+        runs = one_line_runs(self._field_lines("projectNumber", self._project_number()))
         if not any(run.bold or run.italic or run.underline for run in runs):
             return [RichTextRun(f"{self.template['labels']['project_number']} {self._project_number()}".strip())]
         label = self.template["labels"]["project_number"]
