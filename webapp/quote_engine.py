@@ -160,6 +160,14 @@ def bracketed_reference_matches_catalog_item(value: Any, item: dict[str, Any]) -
     )
 
 
+# The grammar the check reads in a wording: what places one thing beside another, and what rules out or joins.
+CATALOG_SPATIAL_RELATION = re.compile(r"\b(?:in front of|next to|at|around|near|beside|behind)\b", re.IGNORECASE)
+CATALOG_NEGATION_OR_COORDINATION = re.compile(
+    r"\b(?:no|not|never|nowhere|without|neither|nor|except|excluding|excluded|removed|omitted|deleted|absent|and|or|only)\b|\b[a-z]+n['\u2019]t\b",
+    re.IGNORECASE,
+)
+
+
 def catalog_spatial_context_parts(value: Any) -> tuple[str, str] | None:
     """Split only a single, unambiguous spatial relation in independent wording.
 
@@ -172,9 +180,9 @@ def catalog_spatial_context_parts(value: Any) -> tuple[str, str] | None:
     scope_text = re.sub(r"(?<!\.)\.$", "", scope_text)
     if re.search(r"\.(?:\s|$)|\s[-\u2013\u2014]\s", scope_text):
         return None
-    if re.search(r"\b(?:no|not|never|nowhere|without|neither|nor|except|excluding|excluded|removed|omitted|deleted|absent|and|or|only)\b|\b[a-z]+n['\u2019]t\b|[,;:!?()\[\]/&+]", text, re.IGNORECASE):
+    if CATALOG_NEGATION_OR_COORDINATION.search(text) or re.search(r"[,;:!?()\[\]/&+]", text):
         return None
-    relations = list(re.finditer(r"\b(?:in front of|next to|at|around|near|beside|behind)\b", text, re.IGNORECASE))
+    relations = list(CATALOG_SPATIAL_RELATION.finditer(text))
     if len(relations) != 1:
         return None
     relation = relations[0]
@@ -595,6 +603,24 @@ class CatalogEvidence:
             families.setdefault(row.identity, set()).update(row.families)
         return families
 
+    @cached_property
+    def joining_words(self) -> frozenset[str]:
+        """Words that only ever stand between two others in this catalogue's names and object families, as "under" in "storage
+        under counter": never first or last in a phrase, which a mark, a word the check passes over or a size it starts with
+        also ends. A colour, material or shape is not among them."""
+        inner: set[str] = set()
+        outer: set[str] = set().union(*CATALOG_DISTINGUISHING_ATTRIBUTE_GROUPS)
+        for row in self._rows.values():
+            for name in (*catalog_reference_values(row.item), *(family.replace("_", " ") for family in catalog_item_object_families(row.item))):
+                tokens = [catalog_inference_token(part) for part in re.findall(r"[a-z0-9]+|[^\w\s]", name.lower())]
+                ends = [True]
+                for token in tokens:
+                    ends.append(not token.isalnum() or token in CATALOG_INFERENCE_STOP_WORDS or (ends[-1] and not token.isalpha()))
+                for before, token, after in zip(ends, tokens, [*ends[2:], True]):
+                    if token.isalpha():
+                        (outer if before or after else inner).add(token)
+        return frozenset(inner - outer)
+
     def ids_with_reference_key(self, key: str, selected: CatalogRowEvidence) -> set[str]:
         own = {selected.identity} if selected.identity and key in selected.reference_keys else set()
         return self._ids_by_key.get(key, set()) | own
@@ -775,39 +801,112 @@ def unresolved_detail_contradicts_selected_reference(
     return catalog_line_contradicts_item(detail, item, catalog_items=evidence)
 
 
-# A longer wording is refused without naming its words: each word asks the check again on all the words before it.
+# A longer wording is refused without naming its words: each word asks the check again on the words around it.
 CLASHING_WORDS_MAX_LINE_WORDS = 100
 
 
-def words_that_contradict_item(text: Any, item: dict[str, Any], contradicts: Callable[[str], bool]) -> list[str]:
+def wording_without_item_name(text: Any, names: list[str]) -> str:
+    """A wording without brackets, less the item's whole name where it says it. As in the check, a name that is the main thing
+    of a spatial description stays."""
+    wording = clean_customer_quote_line_text(text)
+    words = wording.split()
+    said = [(key, position) for position, word in enumerate(words) for key in comparable_catalog_description_key(word).split()]
+    for name in names:
+        keys = comparable_catalog_description_key_without_leading_unit(name).split()
+        for start in range(len(said) - len(keys) + 1 if keys else 0):
+            found = said[start:start + len(keys)]
+            if [key for key, _position in found] == keys:
+                starts_with_it = comparable_catalog_description_key_without_leading_unit(wording).split()[:len(keys)] == keys
+                if starts_with_it and catalog_spatial_context_parts(wording):
+                    return wording
+                of_name = {position for _key, position in found}
+                return " ".join(word for position, word in enumerate(words) if position not in of_name)
+    return wording
+
+
+def words_that_contradict_item(
+    text: Any, item: dict[str, Any], contradicts: Callable[[str], bool], *, joining: frozenset[str] = frozenset(),
+) -> list[str]:
     """The words of a refused wording that do not fit the item, in their order; [] when none can be named.
 
-    The wording starts with only the words of the item's own name, and its other words go back in one at a time: one that
-    makes `contradicts`, the check that refused the wording, refuse it again does not fit and stays out.
+    `contradicts` is the check that refused the wording, and it alone decides. While it refuses what is left of the wording
+    under the item's name, that is cut down to the fewest words it still refuses, and the last of those that can be at fault
+    is named and taken out. A word of the item's own name in any form the check reads as the same cannot be, nor can one
+    that only joins others: the check's own grammar, and `joining`, the catalogue's (`CatalogEvidence.joining_words`).
     """
-    bracketed = bracketed_catalog_reference_parts(text)
-    reference, detail = bracketed or ("", clean_text(text))
+    names = catalog_reference_values(item)
+    reference, detail = bracketed_catalog_reference_parts(text) or (names[0] if names else "", wording_without_item_name(text, names))
     words = detail.split()
-    if len(words) > CLASHING_WORDS_MAX_LINE_WORDS:
+    if not reference or len(words) > CLASHING_WORDS_MAX_LINE_WORDS:
         return []
 
-    def refused(positions: set[int]) -> bool:
-        said = " ".join(words[position] for position in sorted(positions))
-        return contradicts(f"[ {reference} ] - {said}" if reference and said else f"[ {reference} ]" if reference else said)
+    def refused(positions: set[int], *lead: str) -> bool:
+        said = " ".join([*lead, *(words[position] for position in sorted(positions))])
+        return contradicts(f"[ {reference} ] - {said}" if said else f"[ {reference} ]")
 
-    own_words = {word for name in catalog_reference_values(item) for word in comparable_catalog_description_key(name).split()}
-    others = [position for position, word in enumerate(words) if set(comparable_catalog_description_key(word).split()) - own_words]
-    fitting = set(range(len(words))) - set(others)
-    if refused(fitting):
+    if refused(set()):
         return []
-    clashing: dict[str, str] = {}
-    for position in others:
-        if refused(fitting | {position}):
-            word = re.sub(r"^[\s,.;:()\"']+|[\s,.;:()\"']+$", "", words[position])
-            clashing.setdefault(word.casefold(), word)
-        else:
-            fitting.add(position)
-    return list(clashing.values())
+
+    def read(wording: str) -> set[str]:
+        return set(catalog_family_token_sequence(wording))
+
+    own_words = CatalogRowEvidence(item).inference_tokens.union(*map(read, names))
+    # "100 mm" is the "100mm" of a name.
+    own = {position for position, word in enumerate(words) if read(word) <= own_words}
+    for position in range(len(words) - 1):
+        if (joined := read(words[position] + words[position + 1])) and joined <= own_words:
+            own |= {position, position + 1}
+    grammar = {position for pattern in (CATALOG_SPATIAL_RELATION, CATALOG_NEGATION_OR_COORDINATION) for match in pattern.finditer(detail)
+               for position in range(detail.count(" ", 0, match.start()), detail.count(" ", 0, match.end()) + 1)
+               if set(re.findall(r"\w+", words[position])) <= set(re.findall(r"\w+", match.group()))}
+    can_be_named = {position for position, word in enumerate(words) if not read(word) <= own_words | joining} - own - grammar
+    # A word the check passes over unless it is a whole object by itself, as "with" or "speaker".
+    passed_over = {position for position in can_be_named if catalog_inference_tokens(words[position]) <= own_words}
+
+    def fewest_refused(positions: set[int]) -> set[int]:
+        # The item's own words go last: one of them can make another word fit, as "white" does "black" in "black and white".
+        fewest, before = set(positions), 0
+        while len(fewest) != before:
+            before = len(fewest)
+            for group in (sorted(fewest - own, reverse=True), sorted(fewest & own, reverse=True)):
+                # Half of them at a time, then half of that, down to one by one.
+                size = len(group)
+                while size:
+                    for start in range(0, len(group), size):
+                        part = fewest.intersection(group[start:start + size])
+                        if part and refused(fewest - part):
+                            fewest -= part
+                    size //= 2
+        return fewest
+
+    # What the wording leaves out of the item's name, but for a colour, material or shape.
+    said_words = set().union(*map(read, words), *CATALOG_DISTINGUISHING_ATTRIBUTE_GROUPS)
+    rest_of_name = [word for name in names[:1] for word in comparable_catalog_description_key_without_leading_unit(name).split()
+                    if not read(word) <= said_words]
+
+    def clashes_beside(clash: set[int], own_word: int) -> bool:
+        # An own word can clash too when the line says no more of the name, as "white" of "bar stool, white" does where a white
+        # bar stool with backrest is listed: then the rest of the name goes before it.
+        lead = rest_of_name if refused({own_word}) else []
+        return refused(clash | {own_word} | grammar, *lead)
+
+    left, named, unnamed = set(range(len(words))), set(), set()
+    while refused(left):
+        clash = fewest_refused(left)
+        at_fault = (clash & can_be_named) - (passed_over if len(clash) > 1 else set())
+        position = max(at_fault or clash)
+        # It must clash beside each own word that was taken out too: that word may be what makes it fit.
+        (named if at_fault and all(clashes_beside(clash, other) for other in unnamed & own) else unnamed).add(position)
+        left.remove(position)
+    for position in sorted(named):
+        if not refused(left | {position}):
+            left.add(position)
+            named.remove(position)
+    said: dict[str, str] = {}
+    for position in sorted(named):
+        word = re.sub(r"^[\s,.;:()\"']+|[\s,.;:()\"']+$", "", words[position])
+        said.setdefault(word.casefold(), word)
+    return list(said.values())
 
 
 def explicit_catalog_keyword_has_usable_overlap(

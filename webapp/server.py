@@ -27980,18 +27980,46 @@ def pricing_selection_contradiction(
     return next(((text, contradicts) for text, contradicts in checks if clean_text(text) and contradicts(text)), None)
 
 
+# How long one Confirm looks for the words of all its refused lines together: the quote is locked meanwhile.
+CLASHING_WORDS_MAX_SECONDS = 1.0
+
+
+class ClashingWordsTimeUp(Exception):
+    """The time for a quote's refused lines is up."""
+
+
 def refused_reinclusion_words(
     refusals: list[dict[str, str]], selections: list[dict[str, Any]], draft: dict[str, Any], lookup: dict[str, dict[str, Any]],
 ) -> dict[str, dict[str, Any]]:
-    """By row id, the item and the words of the line that do not fit it, for each line refused as a contradiction that has any."""
+    """By row id, the item and the words of the line that do not fit it, for each line refused as a contradiction that has any.
+
+    A line whose words are not all found when the time is up has none, and neither has any after it.
+    """
+    until = time.monotonic() + CLASHING_WORDS_MAX_SECONDS
     views = pricing_ledger_draft_rows(draft)
     items = {request["source_basis_line_id"]: lookup.get(request["catalog_item_id"]) for request in selections}
     catalog_evidence = CatalogEvidence(list(lookup.values()))
+
+    def words_of(view: dict[str, Any], item: dict[str, Any]) -> list[str]:
+        contradiction = pricing_selection_contradiction(view["line"], view["row"], item, catalog_evidence)
+        if not contradiction:
+            return []
+        text, contradicts = contradiction
+
+        def contradicts_in_time(wording: str) -> bool:
+            if time.monotonic() > until:
+                raise ClashingWordsTimeUp
+            return contradicts(wording)
+
+        return words_that_contradict_item(text, item, contradicts_in_time, joining=catalog_evidence.joining_words)
+
     named = {}
     for row_id in (refusal["source_basis_line_id"] for refusal in refusals if refusal["reason"] == "contradiction"):
         item = items[row_id]
-        contradiction = pricing_selection_contradiction(views[row_id]["line"], views[row_id]["row"], item, catalog_evidence)
-        words = words_that_contradict_item(contradiction[0], item, contradiction[1]) if contradiction else []
+        try:
+            words = words_of(views[row_id], item)
+        except ClashingWordsTimeUp:
+            break
         if words:
             named[row_id] = {"item": clean_customer_quote_line_text(catalog_reference_values(item)[0]), "words": words}
     return named

@@ -1,6 +1,6 @@
 // A saved quote whose lines an earlier Re gave words their price list items do not have, X'd and ticked back in: the message that
 // the old price was not put back names the words that do not fit, for one line and for five,
-// and shortens as they are X'd or changed.
+// and follows each line, also the one without a word to name, as it is X'd or changed.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { QuoteFlow, cannedDraft } from "./lib/quote-flow-steps.mjs";
 import fs from "node:fs/promises";
@@ -26,10 +26,11 @@ const lines = [line("platform", floors, PLATFORM, 36, "sqm"), line("deck", floor
 // for another item too: no word to name.
 const DETAILS = {
   platform: "Full floor coverage beneath carpet and turf finishes with wooden edging",
-  deck: "Stage with <b>wooden</b> edging",
-  carpet: "Blue, for the lounge",
+  // "next to" only joins, and "gray" is the carpet's own grey: neither is at fault.
+  deck: "Wooden edging next to aluminum kerb",
+  carpet: "Blue border next to gray tile",
   stool: "Black seat with red legs",
-  table: "Square, for the lounge",
+  table: "<b>Square</b> top, for the lounge",
   arch: "Arch over main entrance",
 };
 const DECISION = "Rows need a decision. ";
@@ -94,7 +95,7 @@ try {
 
   // 2. Every line at once; each has its own words, and the one without any keeps the other sentence.
   await tickedBackIn(["deck", "carpet", "stool", "table", "arch"]);
-  const parts = { deck: `"<b>wooden</b>" does not fit "${DECK}"`, carpet: `"Blue" does not fit "${CARPET}"`, stool: `"Black" and "red" do not fit "${STOOL}"`, table: `"Square" does not fit "${TABLE}"` };
+  const parts = { deck: `"Wooden" does not fit "${DECK}"`, carpet: `"Blue" does not fit "${CARPET}"`, stool: `"Black" and "red" do not fit "${STOOL}"`, table: `"<b>Square</b>" does not fit "${TABLE}"` };
   result.many = await refused();
   assert(result.many === `${DECISION}${parts.deck}, ${parts.carpet}, ${parts.stool}, and ${parts.table}, so their old prices were not put back. ${MORE} ${WITHOUT_WORDS(ARCH)}${CODE}`,
     "the message does not give each line its own words", result.many);
@@ -105,22 +106,25 @@ try {
   await page.setViewportSize({ width: 1440, height: 1000 });
 
   // 3. It follows the lines that are still in.
-  await run.tag(page, "arch", "Exclude");
+  // Changed with Re as it says, a line is no longer the one refused. The message lies over Send until staff close it; Enter sends too.
+  const changeWithRe = async (id, text) => {
+    await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ tag: null, quantity: null, unit: null, text }));
+    await page.locator(`#basisReviewSurface li[data-basis-key="${id}"] .basis-line-tool`).click();
+    await page.locator("#basisChatPrompt").fill("change the words");
+    await page.locator("#basisChatPrompt").press("Enter");
+    await page.locator("#basisChatApplyButton:not([disabled])").click({ timeout: 15000 });
+    await page.locator("#basisChatOverlay").waitFor({ state: "hidden", timeout: 15000 });
+    await flow.idle();
+  };
   await run.tag(page, "carpet", "Exclude");
   await run.tag(page, "table", "Exclude");
+  await changeWithRe("arch", `[ ${ARCH} ] - White panel`);
   result.two = await said();
   assert(result.two === `${DECISION}${parts.deck}, and ${parts.stool}, so their old prices were not put back. ${MORE}${CODE}`, "the message does not join two lines", result.two);
   await run.tag(page, "deck", "Exclude");
   result.left = await said();
   assert(result.left === `${DECISION}${parts.stool}, so its old price was not put back. ${ONE}${CODE}`, "the message does not follow the lines left", result.left);
-  // Changed with Re as it says, the line no longer has those words. The message lies over Send until staff close it; Enter sends too.
-  await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ tag: null, quantity: null, unit: null, text: `[ ${STOOL} ] - Seat with backrest` }));
-  await page.locator('#basisReviewSurface li[data-basis-key="stool"] .basis-line-tool').click();
-  await page.locator("#basisChatPrompt").fill("white again");
-  await page.locator("#basisChatPrompt").press("Enter");
-  await page.locator("#basisChatApplyButton:not([disabled])").click({ timeout: 15000 });
-  await page.locator("#basisChatOverlay").waitFor({ state: "hidden", timeout: 15000 });
-  await flow.idle();
+  await changeWithRe("stool", `[ ${STOOL} ] - Seat with backrest`);
   assert(await said() === "", "the message still names words the line no longer has", await said());
 
   // The words are the customer's: none of them in a log.

@@ -24733,8 +24733,8 @@ async function confirmBasis(options = {}) {
         message = UNRESOLVED_BASIS_LINES_MESSAGE;
         code = "NEEDS_INPUT";
       } else if (refreshed.data?.refused_reinclusions?.length) {
-        const clashes = clashingWordsByLine(refreshed.data.clashing_words);
-        const refusedLines = () => refusedReinclusionsMessage(refreshed.data.refused_reinclusions, clashes);
+        const refused = refusedReinclusionLines(refreshed.data.refused_reinclusions, refreshed.data.clashing_words);
+        const refusedLines = () => refusedReinclusionsMessage(refused);
         if (refusedLines()) reasonNow = refusedLines;
         title = BASIS_ROWS_NEED_DECISION_TITLE;
         code = "NEEDS_INPUT";
@@ -24841,23 +24841,21 @@ function uncountedTypedPricesMessage() {
     : `This quote no longer uses the currency of the prices typed in Output for ${names}, so they no longer count. Confirm again to go on, then enter their prices in Output.`;
 }
 
-// By line, the item and the words that do not fit it, with the line's text they were found in. `clashingWords` is the server's,
-// by row id; one from before an update gives none.
-function clashingWordsByLine(clashingWords) {
-  return new Map((state.quoteBasisSections || []).flatMap((section) => section.lines || []).flatMap((line) => {
-    const clash = clashingWords?.[line.id] || clashingWords?.[line.source_line_item_id];
-    return clash ? [[line.id, { ...clash, text: line.text }]] : [];
-  }));
+// The refused lines by id, each with its text when it was refused and the item and words that do not fit, where the server
+// named any (`clashingWords`, by row id; one from before an update names none).
+function refusedReinclusionLines(refused, clashingWords) {
+  const ids = new Set(refused.map((entry) => entry.source_basis_line_id));
+  return new Map((state.quoteBasisSections || []).flatMap((section) => section.lines || [])
+    .filter((line) => ids.has(line.id) || ids.has(line.source_line_item_id))
+    .map((line) => [line.id, { text: line.text, clash: clashingWords?.[line.id] || clashingWords?.[line.source_line_item_id] }]));
 }
 
-// The refused lines that are still in, or "" once each is excluded. One whose words changed since, with Re say, no longer has
-// the ones that did not fit.
-function refusedReinclusionsMessage(refused, clashes) {
-  const ids = new Set(refused.map((entry) => entry.source_basis_line_id));
-  const lines = (state.quoteBasisSections || []).flatMap((section) => (section.lines || [])
-    .filter((line) => (ids.has(line.id) || ids.has(line.source_line_item_id)) && normalizeBasisTag(line.tag) !== "Exclude"));
-  const clashing = lines.filter((line) => clashes.get(line.id)?.text === line.text).map((line) => clashes.get(line.id));
-  const names = lines.filter((line) => !clashes.has(line.id)).map((line) => `"${cleanCustomerQuoteLineText(line.catalog_description || line.text)}"`);
+// What the refused lines still need, or "" once each is excluded or its words changed, with Re say.
+function refusedReinclusionsMessage(refused) {
+  const lines = (state.quoteBasisSections || []).flatMap((section) => section.lines || [])
+    .filter((line) => refused.get(line.id)?.text === line.text && normalizeBasisTag(line.tag) !== "Exclude");
+  const clashing = lines.map((line) => refused.get(line.id).clash).filter(Boolean);
+  const names = lines.filter((line) => !refused.get(line.id).clash).map((line) => `"${cleanCustomerQuoteLineText(line.catalog_description || line.text)}"`);
   return [
     clashing.length ? clashingWordsMessage(clashing) : "",
     names.length ? `The old price could not be restored for ${names.join(", ")}. Exclude the line, or confirm again and enter its price in Output.` : "",
