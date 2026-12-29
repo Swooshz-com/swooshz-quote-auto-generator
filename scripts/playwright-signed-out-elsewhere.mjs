@@ -4,7 +4,8 @@
 // work it leaves alone. A window that misses the sign-out reaches the sign-in form at its next request. Logout itself always
 // ends or says why not.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
-// The argument is one part (everyWindow, goesOnAgain, samePerson or anotherPerson), or a piece of a check's name to run by hand.
+// The argument is one part (everyWindow, goesOnAgain, samePerson, anotherPerson or freshTab), or a piece of a check's name to
+// run by hand. freshTab keeps its quotes in a database, where each person has their own, so only its own name runs it.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { signIn } from "./internal-password-browser-test.mjs";
@@ -14,7 +15,7 @@ import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("signed-out-elsewhere");
 const only = process.argv[2] || "";
-const parts = { everyWindow, goesOnAgain, samePerson, anotherPerson };
+const parts = { everyWindow, goesOnAgain, samePerson, anotherPerson, freshTab };
 const cases = new AnalysisCases(run, Object.hasOwn(parts, only) ? "" : only);
 const { result, failed } = cases;
 const testCase = cases.testCase.bind(cases);
@@ -857,9 +858,64 @@ async function anotherPerson() {
   });
 }
 
+// The first person logs out with one quote saved and another only begun, and closes every tab. Another person signs in in a
+// fresh tab of the same browser: an empty Dashboard and an empty New Quote, with nothing of the first person's anywhere.
+async function freshTab() {
+  await testCase("aFreshTabOfAnotherPersonStartsEmpty", async (page) => {
+    const theirs = { customer: "Private Synthetic Customer", project: "Private Synthetic Project" };
+    const notes = ["Private synthetic first notes", "Private synthetic second notes"];
+    await run.buildToBasis(page, { details: theirs, knownDetails: notes[0] });
+    await settled(page);
+    const other = await LogoutPage.otherWindow(run, page);
+    const picture = async (tab, name) => {
+      await tab.locator("#newQuoteButton").click();
+      await tab.locator("#imageIntake").waitFor({ state: "visible" });
+      const empty = await tab.evaluate(() => ({ files: state.images.length, notes: elements.knownDetails.value, page: document.body.innerText }));
+      await tab.locator("#imageInput").setInputFiles({ name, mimeType: "image/png", buffer: await run.png(tab, 320, 240) });
+      await tab.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+      return empty;
+    };
+    await picture(other, "private-second-render.png");
+    await other.locator("#knownDetails").fill(notes[1]);
+    const words = [...Object.values(theirs), ...notes, "private-second-render.png", "signed-out-elsewhere-render.png", await quoteId(page)];
+    await signOutIn(page);
+    const tab = await page.context().newPage();
+    tab.on("pageerror", (error) => run.pageErrors.push(error.message));
+    await other.close();
+    await page.close();
+    await tab.goto(run.server.baseUrl);
+    await tab.getByRole("link", { name: "Sign in", exact: true }).click();
+    await signInAt(tab, ...ANOTHER_PERSON);
+    // Every word of the first person's that the page holds, in a field too, or that this browser stores.
+    const found = () => tab.evaluate((all) => {
+      const held = [document.documentElement.innerHTML, ...[...document.querySelectorAll("input, textarea")].map((field) => field.value),
+        ...[localStorage, sessionStorage].flatMap((store) => Object.entries(store).flat())].join("\n");
+      return all.filter((word) => held.includes(word));
+    }, words);
+    const dialog = () => tab.evaluate(() => (elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingTitle.textContent));
+    const files = await traces(tab, { text: "", id: "" });
+    const dashboard = { view: files.view, quote: files.quote, files: files.files, dialog: await dialog(), found: await found() };
+    const empty = await picture(tab, "own-render.png");
+    const upload = { files: empty.files, notes: empty.notes, waiting: empty.page.includes("left in another tab"), found: await found() };
+    await tab.locator("#sideNextButton").click();
+    await tab.locator("#customerDetailsPanel").waitFor({ state: "visible" });
+    const fields = () => tab.evaluate(() => [...document.querySelectorAll("#customerDetailsPanel [contenteditable='true']")].map((field) => field.innerText.trim()).filter(Boolean));
+    const customerFields = await fields();
+    await settled(tab);
+    await tab.reload();
+    await LogoutPage.booted(tab);
+    const refreshed = { files: await tab.evaluate(() => state.images.map((image) => image.name)), fields: await fields(), dialog: await dialog(), found: await found() };
+    return { ok: dashboard.view === "dashboard" && !dashboard.quote && !dashboard.files && !dashboard.dialog && !dashboard.found.length
+      && !upload.files && !upload.notes && !upload.waiting && !upload.found.length && !customerFields.length
+      && refreshed.files.join() === "own-render.png" && !refreshed.fields.length && !refreshed.dialog && !refreshed.found.length,
+    detail: { dashboard, upload, customerFields, refreshed } };
+  });
+}
+
 try {
-  await run.start({ ...reply(), basis_chat_reply: true });
-  for (const [name, checks] of Object.entries(parts)) if (!Object.hasOwn(parts, only) || only === name) await checks();
+  await run.start({ ...reply(), basis_chat_reply: true }, { storage: only === "freshTab" ? "sqlite" : "file" });
+  if (only === "freshTab") await run.seedDatabase();
+  for (const [name, checks] of Object.entries(parts)) if (only === name || (!Object.hasOwn(parts, only) && name !== "freshTab")) await checks();
   result.saves = run.saves.totals();
   if (failed.length) throw new Error("signed-out-elsewhere checks failed: " + JSON.stringify(failed, null, 1));
   run.finish(result);

@@ -3,6 +3,7 @@
 // owners. Staff see no more than before, and own quotes are unchanged. Synthetic data, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { copiedQuoteStateDifferences } from "./lib/copied-quote-state.mjs";
+import { QuoteFlow } from "./lib/quote-flow-steps.mjs";
 import path from "node:path";
 
 const run = new SyntheticQuoteRun("view-only-quotes");
@@ -386,7 +387,19 @@ try {
   await admin.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && state.dashboardActiveSessionId
     && state.dashboardActiveSessionId !== id, generatedId, { timeout: 90000 });
   const copyId = await admin.evaluate(() => state.dashboardActiveSessionId);
+  // The copy has no files yet, and staff are told how to make them.
+  const copyNote = await admin.locator("#stepMessagePopup").innerText();
+  assert(copyNote.replace(/\s+/g, " ").includes("Quote copied. The copy has the same Output but no Excel or PDF yet: open it and press Download Excel or View PDF to make them."),
+    "Duplicate Quote does not say that the copy has no files yet", copyNote);
+  // XLSX and PDF of the quote selected on the Dashboard: a link, or greyed out.
+  const panelFiles = () => admin.locator("#dashboardSelectedSessionPanel").evaluate((panel) => ({
+    links: [...panel.querySelectorAll("a.dashboard-export-link")].map((link) => link.querySelector(".dashboard-selected-action-label").innerText.trim()),
+    off: [...panel.querySelectorAll(".dashboard-export-missing[aria-disabled='true']")].map((item) => item.innerText.trim()) }));
+  const noFiles = await panelFiles();
+  assert(JSON.stringify(noFiles) === JSON.stringify({ links: [], off: ["XLSX", "PDF"] }), "a copy without files offers one on the Dashboard", noFiles);
   const copied = await detail(admin, copyId);
+  const savedFiles = (session) => ["xlsx", "pdf"].filter((kind) => session.exports?.[kind]?.sha256);
+  assert(!savedFiles(copied.session).length, "the copy of another user's quote was saved with files", savedFiles(copied.session));
   assert(copied.status === 200 && !("view_only" in copied.session) && (await detail(operator, copyId)).status === 404,
     "the copy of another user's quote is not the admin's own", copied.status);
   const copyDiffers = copiedQuoteStateDifferences((await detail(operator, generatedId)).session, copied.session);
@@ -402,6 +415,17 @@ try {
     "the copy of another user's quote does not open as the admin's own quote at Output, priced", { seen, copyOutput });
   assert((await detail(operator, generatedId)).session.exports.xlsx.sha256 === before.generated.session.exports.xlsx.sha256,
     "duplicating changed the source quote's file");
+  // Download Excel makes the copy's own workbook, from its own Output; its PDF stays to be made and the source its own.
+  const copyFlow = new QuoteFlow(run, admin);
+  await copyFlow.checkExcelIsOutput(await copyFlow.excel());
+  await toDashboard(admin);
+  await admin.locator(`#dashboardSessionsList [data-quote-session-id="${copyId}"]`).click();
+  await admin.locator("#dashboardSelectedSessionPanel a.dashboard-export-link").first().waitFor({ state: "visible", timeout: 20000 }).catch(() => {});
+  const withExcel = await panelFiles();
+  assert(JSON.stringify(withExcel) === JSON.stringify({ links: ["XLSX"], off: ["PDF"] }), "after Download Excel the Dashboard does not offer the copy's Excel alone", withExcel);
+  const sourceAfter = (await detail(operator, generatedId)).session;
+  assert(JSON.stringify(savedFiles((await detail(admin, copyId)).session)) === '["xlsx"]' && sourceAfter.exports.xlsx.sha256 === before.generated.session.exports.xlsx.sha256
+    && sourceAfter.draft_version === before.generated.session.draft_version, "the copy's Excel changed the quote it was made from");
   result.duplicateOfOtherUser = { copy: copyId, panel: seen.panel, output: copyOutput.prices.map(([id]) => id) };
   await operator.context().close();
   await admin.context().close();
