@@ -297,7 +297,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `The pricing selection could not be saved. Reopen the saved quote and try again.` | 1 | Its code is added where it is shown |
 | `The profile may have been deleted, but the profile list could not be read to check. Press Delete to check again.` | 1 | Its code is added where it is shown |
 | `The profile may have been saved, but the profile list could not be read to check. Press Save to check again.` | 1 | Its code is added where it is shown |
-| `The quote is copied and open here, but its last save did not go through: the saved copy may not have its catalogue prices yet. Press Back to Dashboard to save it again.` | 1 | Its code is added where it is shown |
+| `The quote is copied and open here, but its last save did not go through: the saved copy may not have its catalogue prices yet. Press Dashboard to save it again.` | 1 | Its code is added where it is shown |
 | `The quote template was not saved.` | 1 | A title, step state or short label; the message beside it has the code |
 | `The selected file could not be securely verified. Please try adding it again.` | 1 | Its code is added where it is shown |
 | `The server did not answer, so this page cannot tell whether your last change was saved. Reopen the quote and make that change again, or save your work as a new quote. Reopen drops the changes on this page. Save as a new quote keeps them and leaves the other quote as it is.` | 1 | Its code is added where it is shown |

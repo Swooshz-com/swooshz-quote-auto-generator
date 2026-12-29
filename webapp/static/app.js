@@ -21097,7 +21097,7 @@ function quoteSessionSaveFailureCode(failure = null) {
 }
 
 // A copy opens from this page also when its last save, the one with its prices, did not go through (#445).
-const COPY_LAST_SAVE_FAILED_MESSAGE = "The quote is copied and open here, but its last save did not go through: the saved copy may not have its catalogue prices yet. Press Back to Dashboard to save it again.";
+const COPY_LAST_SAVE_FAILED_MESSAGE = "The quote is copied and open here, but its last save did not go through: the saved copy may not have its catalogue prices yet. Press Dashboard to save it again.";
 
 function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
   let message = "Quote could not be saved. Please try again before generating the quote.";
