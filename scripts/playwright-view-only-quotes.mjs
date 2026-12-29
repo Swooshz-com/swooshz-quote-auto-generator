@@ -268,6 +268,25 @@ try {
   await admin.locator("#dashboardSelectedSessionPanel .dashboard-export-action-row").getByText("XLSX").first().click();
   result.dashboardDownload = (await dashboardFile).suggestedFilename();
 
+  // The same quote as an older release may have confirmed it, with a line nobody decided: it opens at Quote Basis for a
+  // reader too (#334), and Output still reads.
+  const quoteUrl = "**/api/quote-sessions/" + generatedId;
+  await admin.route(quoteUrl, async (route) => {
+    const answer = await route.fetch();
+    const body = await answer.json();
+    const { quoteBasis, quoteBasisSections } = body.quote_session.draft_state;
+    quoteBasisSections.flatMap((section) => section.lines).find((line) => line.id === "vo-carpet").tag = "Confirm";
+    quoteBasis["synthetic-floors"] = quoteBasis["synthetic-floors"].replace(/^Include:/, "Confirm:");
+    await route.fulfill({ response: answer, json: body });
+  });
+  await run.openDashboardQuote(admin, generatedId);
+  seen = await view(admin);
+  assert(seen.panel === "basis" && Object.values(seen.rail).every((value) => value === "open"), "a view-only quote with an undecided line does not open at Quote Basis", seen);
+  await readStep(admin, "output");
+  assert((await admin.locator("#pricingMatchesBody").innerText()).includes("518.40"), "its Output rows do not read");
+  await toDashboard(admin);
+  await admin.unroute(quoteUrl);
+
   // 2. The draft at Quote Basis: readable, and the step without content says so.
   await run.openDashboardQuote(admin, draftId);
   seen = await view(admin);

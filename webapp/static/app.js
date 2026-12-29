@@ -7248,6 +7248,12 @@ function restoredIdleStage(saved = {}) {
   return restoredWorkflowStage({ ...saved, workflowStage: finished ? "completed" : "" });
 }
 
+// Whether a saved quote holds a line Confirm would refuse. A quote saved without any line has none to decide.
+function savedQuoteHasUndecidedLine({ quoteBasisSections, quoteBasis }) {
+  const sections = normalizeQuoteBasisSections(quoteBasisSections?.length ? quoteBasisSections : quoteBasis || {});
+  return sections.length > 0 && unresolvedConfirmLines(sections).length > 0;
+}
+
 function furthestQuoteSessionSidePanel(saved = {}) {
   const activePanel = SIDE_PANEL_SEQUENCE.includes(saved.activeSidePanel) ? saved.activeSidePanel : "images";
   let furthestIndex = SIDE_PANEL_SEQUENCE.indexOf(activePanel);
@@ -7270,7 +7276,8 @@ function furthestQuoteSessionSidePanel(saved = {}) {
   );
   // Quote Basis changed after Output was built and not confirmed again: Output is out of date,
   // so the quote reopens on Quote Basis, where Confirm brings Output up to date.
-  if (hasOutput && hasBasisContent && saved.basisConfirmed !== true) return "basis";
+  // So does an older quote confirmed with undecided lines, and a copy of one: Output and its files lack them (#334).
+  if (hasOutput && hasBasisContent && (saved.basisConfirmed !== true || savedQuoteHasUndecidedLine(saved))) return "basis";
   if (hasOutput) furthestIndex = Math.max(furthestIndex, SIDE_PANEL_SEQUENCE.indexOf("output"));
   else if (hasBasisContent) furthestIndex = Math.max(furthestIndex, SIDE_PANEL_SEQUENCE.indexOf("basis"));
   return SIDE_PANEL_SEQUENCE[Math.max(0, furthestIndex)] || "images";

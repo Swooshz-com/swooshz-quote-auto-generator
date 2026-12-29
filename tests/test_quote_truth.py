@@ -1,4 +1,4 @@
-"""What a quote, its page and its files say (#445 rows 55 and 56, #446 row 57, #167 rows 15 and 16).
+"""What a quote, its page and its files say (#445 rows 55 and 56, #446 row 57, #167 rows 15 and 16, #334 row 44).
 
 The page's rules run in Node on the production functions; words and files run through the server and the generator.
 Synthetic data only.
@@ -40,6 +40,9 @@ class PageSaysWhatHoldsTest(unittest.TestCase):
 
     def test_a_line_with_two_sizes_holds_confirm_until_staff_type_one(self):
         self.run_case("asked")
+
+    def test_a_quote_with_an_undecided_line_opens_at_quote_basis(self):
+        self.run_case("opens")
 
     def test_the_answer_takes_every_unit_and_never_a_number_alone(self):
         self.run_case("answer")

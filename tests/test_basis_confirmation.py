@@ -77,11 +77,20 @@ SIZE_CASES = {
     "a predicted size": (line("a", "Include", "Synthetic stool", quantity=5, unit="nos", quantity_estimate={"quantity": 5, "unit": "nos"}), False),
     "a mark that is not true": (line("a", "Include", "Synthetic stool", quantity=5, unit="nos", quantity_estimate={**ASKED, "asked": "yes"}), False),
 }
+# What str.splitlines() also takes for a new line, and the page does not.
+ODD_BREAKS = "\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 QUOTE_CASES = {
     "no basis": ({"quoteBasis": {}, "quoteBasisSections": []}, 0),
     "a section without lines": ({"quoteBasisSections": [{"id": "a", "title": "A", "lines": []}]}, 0),
     "text boxes only": ({"quoteBasis": {"surfaces": "Include: wall\nConfirm: door", "furniture": "Custom: stool"}}, 2),
     "text boxes, all decided": ({"quoteBasis": {"surfaces": "Include: wall", "furniture": "Exclude: stool"}}, 0),
+    # Where the page starts a new line, the server does too.
+    **{f"text boxes, a new line at {name}": ({"quoteBasis": {"surfaces": f"Include: wall{cut}Confirm: door"}}, 1)
+       for name, cut in {"LF": "\n", "CRLF": "\r\n", "CR": "\r", "a written \\n": "\\n"}.items()},
+    # And where the page does not, neither does the server: these stay inside the ticked line (#334).
+    **{f"text boxes, U+{ord(odd):04X} inside a ticked line": ({"quoteBasis": {"surfaces": f"Include: wall{odd}Confirm: door"}}, 0)
+       for odd in ODD_BREAKS},
+    "text boxes, a line of only an invisible mark": ({"quoteBasis": {"surfaces": "Include: wall\n\ufeff\nExclude: door"}}, 0),
 }
 
 
@@ -214,6 +223,32 @@ class ConfirmRoutesTest(unittest.TestCase):
         decided = self.quote(backend, "quote-bc-first", self.DECIDED, confirmed=True, output=("carpet", "door", "lamp"))
         self.accepted(self.save(backend, decided, version))
         self.assertIs(backend.metadata("quote-bc-first")["draft_state"]["basisConfirmed"], True)
+
+    @on_each_storage
+    def test_a_quote_saved_as_text_confirms_when_the_page_shows_nothing_to_decide(self, backend):
+        # An old quote without sections. The page reads its one text line as ticked, so its Confirm goes through (#334).
+        for number, odd in enumerate(ODD_BREAKS):
+            with self.subTest(character=f"U+{ord(odd):04X}"):
+                quote_id = f"quote-bc-text-{number}"
+                text = f"Include: synthetic carpet tile{odd}Confirm: with its edge trim"
+                draft = self.quote(backend, quote_id, [], confirmed=False, output=("carpet",), quoteBasis={"platform": text})
+                version = self.accepted(self.save(backend, draft, ""))
+                draft["draft_state"]["basisConfirmed"] = True
+                self.accepted(self.save(backend, draft, version))
+                saved = backend.metadata(quote_id)["draft_state"]
+                self.assertIs(saved["basisConfirmed"], True)
+                self.assertEqual(saved["quoteBasis"], {"platform": text})
+        # A line of its own that waits for staff still stops the Confirm, also when the page alone would start it there.
+        for number, cut in enumerate(("\n", "\r", "\\n")):
+            with self.subTest(new_line=repr(cut)):
+                quote_id = f"quote-bc-text-open-{number}"
+                draft = self.quote(backend, quote_id, [], confirmed=False, output=("carpet",),
+                                   quoteBasis={"platform": f"Include: synthetic carpet tile{cut}Confirm: edge trim"})
+                version = self.accepted(self.save(backend, draft, ""))
+                saved = backend.raw(quote_id)
+                draft["draft_state"]["basisConfirmed"] = True
+                self.assert_refused(self.save(backend, draft, version))
+                self.assertEqual(backend.raw(quote_id), saved)
 
     @on_each_storage
     def test_a_confirm_over_confirmed_output_cannot_drop_a_line(self, backend):
