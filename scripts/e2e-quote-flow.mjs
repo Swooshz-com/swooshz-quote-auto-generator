@@ -1201,7 +1201,9 @@ const scenarios = {
       await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
       await flow.refresh();
       await run.openDashboardQuote(page, id);
-      for (const reopened of [flow, await flow.secondBrowser(id)]) {
+      // The second opens it once the first has its files: making them saves the quote, and a browser behind that gets none.
+      for (const open of [async () => flow, () => flow.secondBrowser(id)]) {
+        const reopened = await open();
         await run.openPanel(reopened.page, "quote_company");
         same(await reopened.company(), company, "the reopened quote does not keep the company and logo it was made with");
         await run.openPanel(reopened.page, "output");

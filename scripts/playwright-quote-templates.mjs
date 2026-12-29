@@ -373,7 +373,7 @@ try {
       const { places } = JSON.parse(execFileSync(PYTHON, ["scripts/read_quote_files.py", "xlsx-cells", saved], { encoding: "utf8" }));
       const placed = (words) => Object.keys(places).filter((cell) => places[cell] === words);
       // 46037 is 15 January 2026, the sample quote's date, as Excel counts days.
-      assert.deepEqual([placed("46037"), placed("Sample exhibition booth")], [["A16"], ["B19"]], "the Excel does not hold the date and the title where the editor shows them");
+      assert.deepEqual([placed("46037.0"), placed("Sample exhibition booth")], [["A16"], ["B19"]], "the Excel does not hold the date and the title where the editor shows them");
       await editor.locator("#qtCancelButton").click();
       await editor.getByRole("button", { name: "More actions for Scroll and Print" }).click();
       await editor.getByRole("menuitem", { name: "Delete" }).click();
