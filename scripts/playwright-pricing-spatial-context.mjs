@@ -334,12 +334,12 @@ replaceOnce('  await writeJson("timings-raw.json", { timings, confirm: result.co
   });
   const floodPrice = byName("LED Flood Light").sale_unit_price;
   assert(reopenedOutput.catalogue && reopenedOutput.quoted === cents(floodPrice * fxRate).toFixed(2)
-    && reopenedOutput.amount === cents(3 * floodPrice * fxRate).toFixed(2), "re-included catalogue FX or amount missing", reopenedOutput);
+    && reopenedOutput.amount === quotedAmount(3, floodPrice).toFixed(2), "re-included catalogue FX or amount missing", reopenedOutput);
   assert(reopenedOutput.deferred && reopenedOutput.deferredUnit === "-" && reopenedOutput.deferredAmount === "Price to be discussed",
     "re-included deferred price rendered incorrectly", reopenedOutput);
   const spotlightPrice = byName("6 inch Spotlight").sale_unit_price;
   assert(reopenedOutput.spotlight?.[0] === cents(spotlightPrice * fxRate).toFixed(2)
-    && reopenedOutput.spotlight?.[1] === cents(7 * spotlightPrice * fxRate).toFixed(2),
+    && reopenedOutput.spotlight?.[1] === quotedAmount(7, spotlightPrice).toFixed(2),
     "catalogue Spotlight price changed after the unmatched tick", reopenedOutput.spotlight);
   result.tickOnlyDeferred = "PASS";
   result.reincludedPricing = "PASS";
@@ -401,7 +401,7 @@ replaceOnce('    const download = await downloadPromise;', `
 replaceOnce('    // The analysis seal is opaque transport', `
     expectedRows.push({ id: "u1-unmatched", description: "Kinetic sculpture", quantity: "2 nos", amount: "Price to be discussed" });
     expectedRows.push({ id: "u1-excluded-match", description: byName("LED Flood Light").description,
-      quantity: "3 nos", amount: cents(3 * floodPrice * fxRate) });
+      quantity: "3 nos", amount: quotedAmount(3, floodPrice) });
     // The analysis seal is opaque transport`);
 replaceOnce('[state.originalAnalysisSnapshot?.pricing_analysis_seal?.mac].filter(Boolean)',
   '[state.originalAnalysisSnapshot?.pricing_analysis_seal?.mac, state.lineItems.find((row) => row.source_basis_line_id === "u1-unmatched")?.deferred_pricing].filter(Boolean)');
