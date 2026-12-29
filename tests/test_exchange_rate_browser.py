@@ -15,6 +15,9 @@ class ExchangeRateBrowserTest(unittest.TestCase):
     def test_a_quote_saved_before_at_a_rate_of_1_says_so_and_a_double_click_is_no_answer(self):
         run_part(self, 'old', 'playwright-exchange-rate.mjs')
 
+    def test_a_reference_that_went_to_another_currency_leaves_no_rate_nobody_typed(self):
+        run_part(self, 'changed', 'playwright-exchange-rate.mjs')
+
 
 if __name__ == '__main__':
     unittest.main()

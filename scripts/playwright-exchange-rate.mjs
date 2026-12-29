@@ -1,12 +1,12 @@
 // The exchange rate of a quote in another currency than its pricing reference, from Customer to the Excel (#443 rows 23,
 // 24, 16 and 9, #209 row 63). One line costs SGD 100. Synthetic data, no paid AI.
-// Run one part: node scripts/playwright-exchange-rate.mjs new|picked|old.
+// Run one part: node scripts/playwright-exchange-rate.mjs new|picked|old|changed.
 import fs from "node:fs/promises";
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
 
-const PARTS = ["new", "picked", "old"], part = PARTS.find((name) => name === process.argv[2]);
+const PARTS = ["new", "picked", "old", "changed"], part = PARTS.find((name) => name === process.argv[2]);
 assert(part, "say which part to run: " + PARTS.join(" or "));
 const run = new SyntheticQuoteRun("exchange-rate-" + part);
 const staff = new OutputStaff(run);
@@ -96,14 +96,31 @@ async function lookAround(flow, label) {
 }
 
 const savedQuote = async (page, id) => (await run.api(page, "GET", "/api/quote-sessions/" + id)).body.quote_session;
-const confirmAsks = async (flow, when, press = {}) => {
+const dismiss = async (page) => { if (await said(page)) await page.locator("#stepMessagePopupClose").click(); };
+const doubleClick = (button) => button.click({ clickCount: 2 });
+const confirmAsks = async (flow, when, press) => {
   const { page } = flow;
-  if (await said(page)) await page.locator("#stepMessagePopupClose").click();
+  await dismiss(page);
   await run.openPanel(page, "basis");
   await flow.idle();
-  await page.locator("#sideNextButton").click(press);
+  await press(page.locator("#sideNextButton"));
   await page.waitForFunction(() => !appIsBusy() && (state.activeSidePanel === "output" || stepMessagePopup.isOpen()), null, { timeout: 60000 });
   same([await page.evaluate(() => state.activeSidePanel), await said(page)], ["basis", AT_CONFIRM], "Confirm does not ask about a rate of 1 " + when);
+};
+// The browser, not the page, notes when each of these comes: a hand does not wait for a slow page between two presses.
+const doubleClickOfAHand = async (button, browser) => {
+  const { x, y, width, height } = await button.boundingBox(), sent = [];
+  for (const [type, clickCount] of [["mousePressed", 1], ["mouseReleased", 1], ["mousePressed", 2], ["mouseReleased", 2]]) {
+    sent.push(browser.send("Input.dispatchMouseEvent", { type, clickCount, x: x + width / 2, y: y + height / 2, button: "left" }));
+    await new Promise((resolve) => setTimeout(resolve, 75));
+  }
+  await Promise.all(sent);
+};
+const onASlowPage = (page, press) => async (button) => {
+  const browser = await page.context().newCDPSession(page);
+  await browser.send("Emulation.setCPUThrottlingRate", { rate: 20 });
+  await press(button, browser);
+  await browser.send("Emulation.setCPUThrottlingRate", { rate: 1 });
 };
 const openSaying = async (flow, id, words, when) => {
   await run.openDashboardQuote(flow.page, id);
@@ -226,7 +243,7 @@ const parts = {
     await openSaying(flow, id, ASKED, "as the version before saved it");
     await flow.refresh();
     same(await said(page), ASKED, "a refresh does not say it again");
-    await confirmAsks(flow, "on the quote");
+    await confirmAsks(flow, "on the quote", doubleClick);
     await run.openPanel(page, "customer");
     await rate(page, "0.75");
     await fromCustomerToOutput(flow);
@@ -235,19 +252,66 @@ const parts = {
     await openSaying(flow, id, "", "with its rate typed");
     await staff.toDashboard(page);
 
-    // The second press of a double click is not an answer. A later press is, and the quote keeps it.
+    // The second press of a double click is not an answer, also where the page is so slow that it gets to it much later. A later
+    // press is, and the quote keeps it.
     await run.moveTo(page, "203.0.113.22");
     await openSaying(flow, copy, ASKED, "as a copy");
-    await confirmAsks(flow, "at a double click", { clickCount: 2 });
+    await confirmAsks(flow, "at a double click on a slow page", onASlowPage(page, doubleClickOfAHand));
     await flow.idle();
-    same((await savedQuote(page, copy)).draft_state.rateOfOneMeant, undefined, "a double click said that 1 is right");
-    await page.waitForFunction(() => Date.now() - state.rateOfOneAskedAt > 1000, null, { timeout: 30000 });
+    same((await savedQuote(page, copy)).draft_state.rateOfOneMeant, undefined, "a double click on a slow page said that 1 is right");
+    await page.waitForFunction(() => performance.now() - state.rateOfOneAskedAt > 1000, null, { timeout: 30000 });
     await staff.toOutput(page);
     await check(flow, "USD", [100, 80], [180, 16.2, 196.2], "after staff said that 1 is right", [WALL, PAINTED]);
     await staff.toDashboard(page);
     await openSaying(flow, copy, "", "once staff said that 1 is right");
     await run.openPanel(page, "basis");
     await staff.toOutput(page);
+  },
+
+  // An admin moves the SGD list of a finished quote to USD, and staff choose lists and currencies again: after a refresh, and
+  // after Reset Draft on a copy, the box holds no 1 for two currencies that nobody typed a rate for.
+  async changed(flow) {
+    const { page } = flow;
+    await withAnotherReference(flow, { code: "SGD", cost: 100 });
+    await run.buildToBasis(page, { atCustomer: () => pick(page, "Synthetic Reference") });
+    await staff.toOutput(page);
+    const id = await flow.quoteId();
+    await staff.toDashboard(page);
+    const copy = await flow.duplicate(id);
+    const chooseSgdAgain = async () => {
+      await flow.refresh();
+      await flow.idle();
+      await dismiss(page);
+      await currency(page, "SGD");
+      await flow.idle();
+    };
+    await run.openDashboardQuote(page, id);
+    await run.openPanel(page, "customer");
+    await currency(page, "USD");
+    await flow.idle();
+    await flow.changeReference({ currency: "USD" });
+    await chooseSgdAgain();
+    await flow.refresh();
+    await flow.idle();
+    await dismiss(page);
+    await pick(page, "Synthetic Reference");
+    same([await box(page), await refused(page)], ["", RATE_MISSING], "after a refresh the 1 of SGD prices counts for USD prices");
+    await rate(page, "1.35");
+    await next(flow, "quote_company");
+    await staff.toDashboard(page);
+
+    await run.openDashboardQuote(page, copy);
+    await dismiss(page);
+    await run.openPanel(page, "customer");
+    await page.locator("#clearCustomerButton").click();
+    await page.locator("#confirmResetDraftButton").click();
+    await flow.idle();
+    await run.fillCustomer(page);
+    await pick(page, "Synthetic Other");
+    await next(flow, "quote_company");
+    await run.openPanel(page, "customer");
+    await currency(page, "USD");
+    same([await box(page), await refused(page)], ["", RATE_MISSING], "Reset Draft put in a 1 for the currency of the changed list");
   },
 };
 

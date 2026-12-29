@@ -317,6 +317,15 @@ export class SyntheticQuoteRun {
     return picture;
   }
 
+  // The boxes of the Customer step.
+  async fillCustomer(page, details = {}) {
+    const customer = [["#clientNameEditor", details.customer || "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"], ["#clientTitleEditor", "Synthetic Lead"],
+      ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", details.project || "Synthetic Project"], ["#showName", "Synthetic Show"],
+      ["#projectNumberEditor", details.projectNumber || "SQ-" + Date.now().toString(36).toUpperCase()]];
+    for (const [selector, value] of customer) await page.locator(selector).fill(value);
+    await page.locator("#quoteDate").fill(details.date || new Date().toISOString().slice(0, 10));
+  }
+
   // Dashboard to Quote Basis, as staff do it. startAnalysis false stops at the analysis confirmation, before it starts.
   // loadCompany false picks the company in the list without pressing Load, as staff may: the quote stays a new quote
   // (not one with its own commercial terms), which the server prices by rebuilding Output from Quote Basis.
@@ -330,11 +339,7 @@ export class SyntheticQuoteRun {
     if (knownDetails) await page.locator("#knownDetails").fill(knownDetails);
     await page.locator("#sideNextButton").click();
     await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
-    const customer = [["#clientNameEditor", details.customer || "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"], ["#clientTitleEditor", "Synthetic Lead"],
-      ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", details.project || "Synthetic Project"], ["#showName", "Synthetic Show"],
-      ["#projectNumberEditor", details.projectNumber || "SQ-" + Date.now().toString(36).toUpperCase()]];
-    for (const [selector, value] of customer) await page.locator(selector).fill(value);
-    await page.locator("#quoteDate").fill(details.date || new Date().toISOString().slice(0, 10));
+    await this.fillCustomer(page, details);
     await atCustomer();
     await page.locator("#sideNextButton").click();
     await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
