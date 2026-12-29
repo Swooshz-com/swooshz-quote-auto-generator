@@ -15,6 +15,18 @@ function page(names, stubs = {}, constants = []) {
   vm.runInContext([...declared, ...names.map((name) => functions.get(name))].join("\n"), context);
   return context;
 }
+// The named functions and every function of app.js they call, but for those a test stands in for.
+function withCallees(names, stubs) {
+  const found = new Set();
+  const queue = [...names];
+  while (queue.length) {
+    const name = queue.pop();
+    if (found.has(name) || Object.hasOwn(stubs, name)) continue;
+    found.add(name);
+    queue.push(...(functions.get(name) || "").match(/(?<![.\w$])[A-Za-z_$][\w$]*/g)?.filter((word) => functions.has(word)) ?? []);
+  }
+  return [...found];
+}
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const nothing = () => {};
 
@@ -169,7 +181,7 @@ const cases = {
     const state = { quoteBasis: {}, analysisFindings: [{ id: "asked-quantity-stool", asked_line_id: "stool", text: "Two sizes" }, { id: "other", text: "Other" }] };
     const lines = (...entries) => { state.quoteBasisSections = [{ id: "s", lines: entries }]; };
     let output = false;
-    const app = page([...SIZE_RULES, "basisConfirmBlockReason", "askedQuantityReason", "unresolvedConfirmLines", "firstUnresolvedBasisLineRef",
+    const app = page([...SIZE_RULES, "basisConfirmBlockReason", "askedQuantityReason", "unresolvedConfirmLines", "undecidedLines", "firstUnresolvedBasisLineRef",
       "currentAnalysisFindings", "isPendingAiProposalLine", "isCustomPricingBasisLine"], {
       state, basisSections: (sections) => sections, normalizeQuoteBasisSections: (sections) => sections, basisLineIsInformationalDimension: () => false,
       basisGroupsAsShown: (sections) => [{ sections: sections.map((section) => ({ ...section, reviewLineEntries: section.lines.map((entry, index) => ({ line: entry, index })) })) }],
@@ -193,6 +205,45 @@ const cases = {
     }
     lines({ ...line, quantity_estimate: { quantity: 5, unit: "nos" } });
     assert.strictEqual(app.basisConfirmBlockReason(), "", "a predicted size asks nothing, as before");
+  },
+
+  // A quote opens at Quote Basis while a line waits for staff, whatever Output or files it has (INT-SQAG-202612170006).
+  opens() {
+    const stubs = { state: { quoteBasis: { surfaces: "Confirm: the quote on the page, not the one that opens" }, quoteBasisSections: [] },
+      checkpointGatedSidePanel: (panel) => panel, sidePanelBlockReason: () => "", normalizeQuoteBasisTitle: (title) => title };
+    const app = page(withCallees(["restoredQuoteSessionSidePanel"], stubs), stubs, ["SIDE_PANEL_SEQUENCE", "BASIS_FIELDS"]);
+    const wall = { id: "wall", tag: "Include", text: "Synthetic wall", quantity: 2, unit: "nos" };
+    const saved = (line, extra = {}) => ({ activeSidePanel: "output", workflowStage: "completed", basisConfirmed: true,
+      outputRows: [{ description: "Synthetic wall" }], downloadFile: { name: "quotation.xlsx" }, pdfFile: { name: "quotation.pdf" },
+      quoteBasisSections: [{ id: "s", title: "Synthetic", lines: [wall, ...(line ? [line] : [])] }], ...extra });
+    const text = (basis) => saved(null, { quoteBasisSections: [], quoteBasis: basis });
+    const lamp = { ...wall, id: "lamp", text: "Synthetic lamp" };
+    const asked = { quantity: 2, unit: "nos", asked: true };
+    for (const [name, quote, step] of [
+      ["every line decided", saved(lamp), "output"],
+      ["a line waits for staff", saved({ ...lamp, tag: "Confirm" }), "basis"],
+      ["a typed price nobody accepted", saved({ ...lamp, tag: "Custom", custom_pricing: true }), "basis"],
+      ["a typed price, accepted", saved({ ...lamp, tag: "Custom", custom_pricing: true, custom_confirmed: true }), "output"],
+      ["a line left out", saved({ ...lamp, tag: "Exclude" }), "output"],
+      ["only a size is asked for", saved({ ...lamp, quantity_estimate: asked }), "output"],
+      ["the booth's own size", saved({ id: "size", tag: "Confirm", text: "Booth footprint 6m x 3m" }), "output"],
+      ["saved as text, one line waits", text({ surfaces: "Include: wall\nConfirm: door" }), "basis"],
+      ["saved as text, every line decided", text({ surfaces: "Include: wall\nExclude: door" }), "output"],
+      // A line's own words can start with a tag: only the first one is its decision, as Confirm reads it.
+      ["saved as text, ticked, and its words start with a tag", text({ surfaces: "Include: Extra: socket" }), "output"],
+      ["saved as text, left out, and its words start with a tag", text({ surfaces: "Exclude: Custom: lamp" }), "output"],
+      ["saved as text, waits, and its words start with a tag", text({ surfaces: "Custom: Include: lamp" }), "basis"],
+      ["no Quote Basis at all", text({}), "output"],
+      ["changed since its Confirm", saved(lamp, { basisConfirmed: false }), "basis"],
+    ]) {
+      const before = JSON.stringify(quote);
+      assert.strictEqual(app.restoredQuoteSessionSidePanel(quote, { restoreFurthestPanel: true }), step, name);
+      assert.strictEqual(app.restoredQuoteSessionSidePanel(quote, { restoreFurthestPanel: true, viewOnly: true }), step, name + ", view only");
+      // After a refresh that finds a newer save: the step staff were on, no further than where the quote opens.
+      assert.strictEqual(app.restoredQuoteSessionSidePanel(quote, { openPanel: "output" }), step, name + ", refreshed on Output");
+      assert.strictEqual(app.restoredQuoteSessionSidePanel(quote, { openPanel: "customer" }), "customer", name + ", refreshed on Customer");
+      assert.strictEqual(JSON.stringify(quote), before, name + ": opening changed the saved quote");
+    }
   },
 
   // The answer to an asked line is a number with its unit, and any unit the AI can have named.
