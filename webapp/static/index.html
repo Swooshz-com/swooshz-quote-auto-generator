@@ -46,18 +46,21 @@
             </button>
             <section class="whats-new-panel" id="whatsNewPanel" role="dialog" aria-labelledby="whatsNewTitle" hidden>
               <div class="whats-new-header">
-                <div>
-                  <span class="whats-new-eyebrow">What's new</span>
+                <div aria-live="polite">
                   <h3 id="whatsNewTitle">What's new</h3>
                   <p id="whatsNewSummary" hidden></p>
                 </div>
-                <button class="whats-new-close" type="button" id="whatsNewCloseButton" aria-label="Close what's new">&times;</button>
+                <button class="whats-new-close" type="button" id="whatsNewCloseButton" aria-label="Close what's new">
+                  <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d="M6 6l12 12"></path><path d="M18 6 6 18"></path></svg>
+                </button>
               </div>
-              <div class="whats-new-body" id="whatsNewBody" aria-live="polite"></div>
+              <div class="whats-new-notice" id="whatsNewNotice" aria-live="polite"></div>
+              <div class="whats-new-body" id="whatsNewBody"></div>
               <div class="whats-new-footer" id="whatsNewFooter" hidden>
-                <button class="whats-new-full-link" type="button" id="whatsNewViewButton">
-                  <span><span aria-hidden="true" id="whatsNewBackMark" hidden>&lsaquo; </span><span id="whatsNewViewLabel">Full changelog</span></span>
-                  <span aria-hidden="true" id="whatsNewForwardMark">&rsaquo;</span>
+                <button class="whats-new-view" type="button" id="whatsNewViewButton">
+                  <span id="whatsNewViewLabel">Older updates</span>
+                  <svg id="whatsNewForwardMark" viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
+                  <svg id="whatsNewBackMark" viewBox="0 0 24 24" focusable="false" aria-hidden="true" hidden><path d="m15 6-6 6 6 6"></path></svg>
                 </button>
               </div>
             </section>
