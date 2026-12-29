@@ -2,7 +2,7 @@
 
 A server that is not ready in time is stopped and fails the start; one that exits first, or cannot start, fails it at once with
 the reason; one a signal killed does not keep close() waiting; one
-that stops while the browser waits fails that wait at once; one the run restarts itself is no failure. A run that fails prints why the app refused what it did. Each case runs the real class against a stand-in server: a
+that stops while the browser waits fails that wait at once; one the run restarts itself is no failure. A run that fails prints why the app refused what it did. The test stops only the programs it still holds. Each case runs the real class against a stand-in server: a
 tiny Node.js program that prints the address line the real one prints, or nothing. Loopback only, no app, no paid AI.
 """
 import json
@@ -107,6 +107,22 @@ for (const [name, command, args] of [["exitedEarly", process.execPath, ["-e", "p
   results.normal = { close: await within(run.close(), 10000), reported: reported(), stopped: ended(standIns.at(-1)) };
 }
 
+// A stand-in that ended long ago, whose number another program has by now: stopping it leaves that program alone. The other
+// program says every word it is told, so one that answers still runs.
+{
+  const other = spawn(process.execPath, ["-e", "process.stdin.pipe(process.stdout);"], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+  await once(other, "spawn");
+  const gone = standIns.at(-1);
+  gone.pid = other.pid;
+  const endedBefore = ended(gone);
+  stop(gone);
+  const said = Promise.race([once(other.stdout, "data").then(() => "still runs"), once(other, "exit").then(() => "was stopped")]);
+  other.stdin.on("error", () => {});
+  other.stdin.write("there?");
+  results.endedLongAgo = { endedBefore, other: await said };
+  other.kill();
+}
+
 // End even if a server or a wait would keep this process alive.
 process.stdout.write(JSON.stringify(results) + "\n", () => process.exit(0));
 """
@@ -192,6 +208,8 @@ class SyntheticQuoteRunServerTest(unittest.TestCase):
                           'close': 'done', 'reported': False, 'secondStopped': True},
             # A server that runs to the end is stopped by close(), with nothing reported.
             'normal': {'close': 'done', 'reported': False, 'stopped': True},
+            # One that ended long ago is not stopped again by a number that another program has now.
+            'endedLongAgo': {'endedBefore': True, 'other': 'still runs'},
         })
 
 if __name__ == '__main__':
