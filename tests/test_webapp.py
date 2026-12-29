@@ -25151,8 +25151,11 @@ function extractFunction(name) {
 const SIDE_PANEL_SEQUENCE = ["images", "customer", "quote_company", "basis", "output"];
 let checkpointValid = true;
 function customerStepCheckpointIsCurrent() { return checkpointValid; }
+// These quotes have no line at all; the rule for undecided lines runs in tests/quote_truth_harness.cjs (opens).
+const normalizeQuoteBasisSections = () => [];
 eval([
   "furthestQuoteSessionSidePanel",
+  "openingQuoteSessionSidePanel",
   "restoredQuoteSessionSidePanel",
   "checkpointGatedSidePanel",
 ].map(extractFunction).join("\n"));
