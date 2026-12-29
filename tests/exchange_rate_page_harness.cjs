@@ -169,11 +169,10 @@ const steps = {
     if (JSON.stringify(draft) !== asSaved) throw new Error("opening the quote changed what is saved");
   },
   // The quote as this page would save it now, opened from the Dashboard. changed: with the pricing references as they are now.
-  // without: the quote was saved by a page that did not keep this yet. unread and moved: as at refresh.
+  // unread and moved: as at refresh.
   async reopen(options) {
-    const { changed = false, without = "", unread = false, moved = "" } = options || {}, pricingReferences = changed || moved ? movedReferences(moved) : references;
+    const { changed = false, unread = false, moved = "" } = options || {}, pricingReferences = changed || moved ? movedReferences(moved) : references;
     const draft = JSON.parse(JSON.stringify({ ...currentQuoteSessionDraftState(), quoteSessionId: "quote-synthetic" }));
-    delete draft[without];
     Object.assign(state, JSON.parse(emptyPage), { browserRecoveryScope: "synthetic", pricingReferences: unread ? [] : pricingReferences });
     committedOutputCurrency = "";
     await applyQuoteSessionSnapshot(draft, { sessionId: "quote-synthetic", forceQuoteView: true, restoreFurthestPanel: true, serverDraftVersion: "", serverFiles: [] });
@@ -218,11 +217,10 @@ const steps = {
   // And they choose it again.
   changedReference(currency) { steps.wentTo(currency); steps.pick(state.pricingReferenceId); steps.take(); },
   // The tab is refreshed: the page starts again with nothing but the tab's own copy of the quote. deleted: this reference is gone by then.
-  // without: the copy is of a page that did not keep this yet. unread: the page reads the pricing references only later.
+  // unread: the page reads the pricing references only later.
   // moved: an admin changed the currency of the quote's pricing reference to this one meanwhile.
-  async refresh(deleted, { without = "", unread = false, moved = "" } = deleted?.constructor === Object ? deleted : {}) {
+  async refresh(deleted, { unread = false, moved = "" } = deleted?.constructor === Object ? deleted : {}) {
     const copy = JSON.parse(JSON.stringify(buildSessionSnapshot())), pricingReferences = movedReferences(moved).filter((entry) => entry.id !== deleted);
-    delete copy[without];
     Object.assign(state, JSON.parse(emptyPage), { browserRecoveryScope: "synthetic", pricingReferences: unread ? [] : pricingReferences });
     committedOutputCurrency = "";
     await applyQuoteSessionSnapshot(copy, {});

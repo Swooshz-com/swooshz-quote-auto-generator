@@ -182,7 +182,6 @@ function showBlockedBasisAction() {}
 function syncQuoteExchangeRateField() {}
 const PICKED_REFERENCE_GONE_SOURCE = "picked_reference_gone";
 function exchangeRatesByKey() {return {};}
-function savedExchangeRateKey() {return "";}
 function exchangeRateIsMissing() {return false;}
 function unusedCurrencyReason() {return "";}
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; these controls keep the plain dialog.

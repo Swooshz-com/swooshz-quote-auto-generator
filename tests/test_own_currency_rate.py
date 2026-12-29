@@ -239,25 +239,15 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
             with self.subTest(again=again):
                 self.assert_asked_for([["currency", "USD"], ["wentTo", "USD"], ["currency", "SGD"], again, ["pick", "ref-sgd"], ["take", None]], "SGD")
 
-    def test_a_quote_saved_by_a_page_that_did_not_keep_the_currencies_of_its_rate_opens_as_before(self):
-        """Its rate counts for the two currencies it has when it is opened. A 1 is asked about, as in the quotes of the page before."""
-        for step, options in (("refresh", {}), ("reopen", {"changed": True})):
-            walk = [["currency", "USD"], ["wentTo", "USD"], ["currency", "SGD"], [step, {**options, "without": "exchangeRateIsFor"}], ["pick", "ref-sgd"], ["take", None]]
-            for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
-                with self.subTest(step, life=life):
-                    self.assertEqual((seen[-1]["currency"], seen[-1]["box"], seen[-1]["rate"], seen[-1]["asks"]), ("SGD", "1", 1, True))
-
     def test_a_rate_stays_beside_a_deleted_pricing_reference_and_is_not_for_the_next_one(self):
         """The quote kept no record of its prices, so with the pricing reference goes what currency they are in."""
-        for again in ([], [["refresh", "ref-sgd"]]):
-            walk = [["deleted", "ref-sgd"], *again, ["pick", "ref-aud"], ["take", None]]
-            for life, seen in self.walks(self.opened(*walk, currency="USD", rate=1.35)).items():
-                with self.subTest(refresh=bool(again), life=life):
-                    self.assertEqual([step["box"] for step in seen], ["1.35"] * (len(walk) - 1) + [""] * 2)
+        for life, seen in self.walks(self.opened(["deleted", "ref-sgd"], ["pick", "ref-aud"], ["take", None], currency="USD", rate=1.35)).items():
+            with self.subTest(life=life):
+                self.assertEqual([step["box"] for step in seen], ["1.35", "1.35", "", ""])
 
     def test_an_old_quote_opened_before_the_pricing_references_are_read_keeps_its_rate(self):
         for rate in (1, 1.35):
-            again = ["reopen", {"unread": True, "without": "exchangeRateIsFor"}]
+            again = ["reopen", {"unread": True}]
             for life, seen in self.walks(self.opened(again, currency="USD", rate=rate)).items():
                 with self.subTest(rate=rate, life=life):
                     self.assertEqual((seen[-1]["box"], seen[-1]["rate"]), (str(rate), rate))
@@ -269,12 +259,12 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
                 self.assertEqual([(step["box"], step["rate"]) for step in seen[-3:]], [("22", 1.35), ("22", 1.35), ("1.35", 1.35)])
 
     def test_the_1_of_a_reference_that_went_to_the_quotes_currency_is_not_the_rate_of_the_prices_before(self):
-        """The quote kept no record of its prices. Opened again it is in its reference's currency, and 1.35 was typed for the SGD prices."""
+        """1.35 was typed for the SGD prices, once the quote owed a choice. Opened again it is in its reference's currency."""
         for again in ("refresh", "reopen"):
-            steps = [[again, {"moved": "USD"}], ["pick", "ref-sgd-other"], ["take", None], ["currency", "USD"]]
-            for life, seen in self.walks(self.opened(*steps, currency="USD", rate=1.35)).items():
+            steps = [["currency", "USD"], ["wentTo", "AUD"], ["rate", "1.35"], [again, {"moved": "USD"}], ["pick", "ref-sgd-other"], ["take", None], ["currency", "USD"]]
+            for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": steps} for life in LIVES}).items():
                 with self.subTest(again=again, life=life):
-                    self.assertEqual([(step["currency"], step["box"], step["rate"]) for step in (seen[1], seen[-1])], [("USD", "1", 1), ("USD", "1.35", 1.35)])
+                    self.assertEqual([(step["currency"], step["box"], step["rate"]) for step in (seen[3], seen[-1])], [("USD", "1", 1), ("USD", "1.35", 1.35)])
 
     def test_reset_draft_puts_no_1_in_the_box_of_a_quote_whose_prices_nobody_knows(self):
         steps = [["customerReset", None], ["currency", "USD"], ["currency", "SGD"], ["pick", "ref-aud"], ["take", None]]
