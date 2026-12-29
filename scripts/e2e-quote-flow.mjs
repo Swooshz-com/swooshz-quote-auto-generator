@@ -1152,7 +1152,7 @@ const scenarios = {
       const later = "synthetic big logo";
       let company = null;
       await run.buildToBasis(page, { details: DETAILS, atCompany: async () => {
-        const big = await run.logoPicture(page, 844, 844);
+        const big = await run.logoPicture(page, 1000, 840);
         assert(big.length > 950000 && big.length < 1050000, "the logo is not of about 1 MB", big.length);
         await page.locator("#headerLogoInput").setInputFiles({ name: "big-logo.png", mimeType: "image/png", buffer: big });
         await page.waitForFunction(() => state.headerLogo?.name === "big-logo.png", null, { timeout: 30000 });
