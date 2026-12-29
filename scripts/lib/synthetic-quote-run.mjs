@@ -262,6 +262,16 @@ export class SyntheticQuoteRun {
     });
   }
 
+  // Quotes as they were saved while a line at an exchange rate was converted whole (#334), on the server for as long as this
+  // is true and in this page for good: the page then goes on as one left open since before the update.
+  async beforeConvertedLines(on, page) {
+    await this.asBefore("converted-lines", on);
+    await page?.evaluate(() => {
+      convertedLineAmount = ({ rate, basisAmount, saved = null }) => numberOrNull(basisAmount) === null ? null
+        : roundCommercialCents(numberOrNull(basisAmount), rate, saved);
+    });
+  }
+
   async asBefore(change, on) {
     const flag = path.join(this.runRoot, "before-" + change);
     await (on ? fs.writeFile(flag, "") : fs.rm(flag));
