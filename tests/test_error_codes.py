@@ -131,6 +131,8 @@ class NewFailureNeedsACodeTest(unittest.TestCase):
             "error": 'elements.x.textContent = "Error while copying the synthetic quote.";',
             "problem": 'elements.x.textContent = "There was a problem with the synthetic quote.";',
             "not found": 'elements.x.textContent = "The synthetic quote was not found.";',
+            "not fit": 'elements.x.textContent = `${words} ${one ? "does" : "do"} not fit "${name}"`;',
+            "not put back": 'elements.x.textContent = "The synthetic price was not put back.";',
             "beside a coded text": 'withErrorCode("A"); elements.x.textContent = "The synthetic copy could not be kept.";',
             "an error's own words": "elements.x.textContent = error.message;",
             "the server's own words": 'elements.x.textContent = data.errors.join(" ");',
