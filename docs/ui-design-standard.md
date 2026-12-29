@@ -89,6 +89,7 @@ Colour never carries meaning alone: a warning or error also has a word or icon.
 
 - **Working pane** (`.side-workspace`): eyebrow, title, one-line help text, actions top right; one scroll area; footer actions at the bottom.
 - **Step bar** (`.command-rail`): Upload, Customer, Quote Company, Quote Basis, Output. New steps need owner approval.
+- **Quote template editor** (Settings > Quote Templates, `#qtStage`): its page area scrolls up-down and sideways inside the Settings body, with its scroll bars always in view. The owner approved this exception to "nothing scrolls inside something else that scrolls" (INT-SQAG-202612130006, Q2). It covers this page area only.
 - **Settings**: a full-window overlay (`.modal-overlay.pricing-reference-settings-page`, 630 px panel) with eyebrow "Settings", a title and a close X. Sections switch with the segmented tabs (38 px, 14 px / 850, active tab white). New settings go in as another section of this window, not a new window.
 - **Dialogs** (`.modal-overlay`): panel up to 620 px, `--radius-lg`, header `18px 18px 14px`, actions in a footer, primary on the right.
 - **List rows**: white card rows like `.basis-review-item` (`--line` border, `--radius-md`, light hover).
@@ -99,7 +100,7 @@ Colour never carries meaning alone: a warning or error also has a word or icon.
 - **Blocking problem**: an error in the step message popup below: a lead-in ("This step is blocked.") then what to do. Never only in a panel that another step hides.
 - **Running or warning**: an amber banner like `.ai-failure-banner.is-running`: 5 px left border, a bold lead-in, then what happens.
 - **Failures**: a plain message, then the reference where there is one, then the code of its kind ("... Reference: ERR-1234ABCD. Code: ANALYSIS_FAILED."), from [the one list](error-codes.md).
-- **Step messages**: one popup at the bottom right, above the step footer (`.step-message-popup`, owner-approved): an error is red with an X at its top right and stays until the X or Escape is pressed, its cause goes (a new try, a review cleared, the missing detail filled in) or the Dashboard opens; each new try says its own outcome, also when the last error was closed; a closed error that the page itself repeats (a pricing review) does not come back until its cause changes, and an open one is not announced again. A warning is amber and fades by itself after about 6 seconds and never hides an open error. At 880 px and below it sits higher, clear of the stacked footer; at 640 px and below it spans the width and its X is 44 px.
+- **Step messages**: one popup at the bottom right, above the step footer (`.step-message-popup`, owner-approved): an error is red with an X at its top right and stays until the X or Escape is pressed, its cause goes (a new try, a review cleared, the missing detail filled in) or the Dashboard opens; each new try says its own outcome, also when the last error was closed; a closed error that the page itself repeats (a pricing review) does not come back until its cause changes, and an open one is not announced again. A warning is amber and fades by itself after about 6 seconds and never hides an open error. At 880 px and below it sits higher, clear of the stacked footer; at 640 px and below it spans the width, its X is 44 px, and the first box it names goes to the top of the page, under its label, where the message would cover it or it is out of view.
 - **Badges**: 24 px pills, 11-12 px / 800-850 today (e.g. "Profile template" is 12 px / 800); new badges use 12 px.
 - **Empty state**: like `.side-empty-state` (dashed border, pale blue fill), one line saying what goes here and the action that fills it. Where that class does not fit, use a dashed `--line-strong` border on `--blue-soft`.
 - **Loading**: the existing spinner or typing dots; anything over a second shows progress or elapsed time.
@@ -140,7 +141,7 @@ Existing screens have a few mixed values. New work uses the standard choice in t
 Each new or changed screen passes all of these before the owner sees it:
 
 - [ ] It has one clear main action, visibly stronger than everything else.
-- [ ] Nothing scrolls inside something else that scrolls; footers never cover content.
+- [ ] Nothing scrolls inside something else that scrolls, except the quote template editor's page area (section 2, Containers); footers never cover content.
 - [ ] No dialog opens from a dialog unless it's a confirm.
 - [ ] Previews and the thing being edited are big enough to read (12 px text or more).
 - [ ] Editing works on the thing itself where that's cheap (click to select, then move or resize), not only through long forms of number boxes.

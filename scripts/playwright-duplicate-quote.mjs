@@ -7,12 +7,13 @@
 // (copiedQuoteStateDifferences says what a copy may differ in). Synthetic data, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { copiedQuoteStateDifferences } from "./lib/copied-quote-state.mjs";
+import { QuoteFlow, same as sameValue } from "./lib/quote-flow-steps.mjs";
 import { OUTPUT_EDITS, OutputStaff, editedLines, editedRows } from "./lib/output-row-edits.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
 // Parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
-const part = ["reanalysed", "later", "otherCurrency", "rowsLoaded", "rowsUnloaded"].includes(process.argv[2]) ? process.argv[2] : "finished";
+const part = ["reanalysed", "later", "otherCurrency", "terms", "rowsLoaded", "rowsUnloaded"].includes(process.argv[2]) ? process.argv[2] : "finished";
 const run = new SyntheticQuoteRun("duplicate-quote-" + part);
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 const lines = [
@@ -70,6 +71,13 @@ const STANDARD_EDITS = [
   [["standard-project-management-fee", [["section", "Site Services"], ["unit", "days"]]], ["standard-waste-disposal", [["unit_price_override", "250"]]]],
   [["standard-project-management-fee", [["quantity", "3"], ["unit_price_override", "80"]]], ["standard-waste-disposal", [["description", "Waste disposal, two skips"]]]],
 ];
+// A company profile whose payment terms and notes stand on lines of their own by a plain line break each, as pasted text has them.
+const TERMS = ["50% on confirmation", "30% before build-up", "20% after the show"];
+const NOTES = ["Power is by the organiser.", "Prices hold for 30 days."];
+const PROFILE_TERMS = {
+  quote_text: { payment_terms: TERMS, standard_notes: NOTES },
+  rich_text: { paymentTerms: TERMS.join("\n"), standardNotes: NOTES.join("\n"), acceptanceText: "We accept this quotation\nand its terms." },
+};
 const result = {};
 const COPIED_WITHOUT_FILES = "Quote copied. The copy has the same Output but no Excel or PDF yet: open it and press Download Excel or View PDF to make them.";
 const COPIED_NOT_READY = "Quote copied, but the copy is not ready for Excel or PDF yet: open it, do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
@@ -459,10 +467,54 @@ const cases = {
       "the quote lost prices staff typed when it was analysed and confirmed again", { again: again.output, source: source.output, saved: await typedPrices(sourceId) });
     result.otherCurrency = { source: sourceId, copy: copyId, typed };
   },
+
+  // The payment terms and notes of a profile with plain line breaks have a number each in every file: the first Excel, the
+  // copy's, and each file made after a change to either quote opened again.
+  async terms(page) {
+    const flow = new QuoteFlow(run, page);
+    const numbered = (items) => items.map((item, index) => [`${index + 1}.00`, [item]]);
+    const files = async (what) => {
+      for (const kind of ["xlsx", "pdf"]) {
+        const read = await flow.readFile(kind, await (kind === "xlsx" ? flow.excel() : flow.pdf()));
+        sameValue(read.terms, numbered(TERMS), `the payment terms are not numbered one by one in the ${kind} of ${what}`);
+        const closing = [read.closing].flat(Infinity).join(" ").replace(/\s+/g, " ");
+        for (const words of [...NOTES.map((note, index) => `${index + 1}.00 ${note}`), "We accept this quotation", "and its terms."]) {
+          assert(closing.includes(words), `the ${kind} of ${what} does not hold: ${words}`, closing);
+        }
+        (result[what] ||= {})[kind] = read.terms.length;
+      }
+    };
+    const change = async (quoteId, name) => {
+      await run.openDashboardQuote(flow.page, quoteId);
+      await run.openPanel(flow.page, "quote_company");
+      await flow.page.locator("#companySignatoryEditor").fill(name);
+      await flow.nextToOutput();
+    };
+    await run.buildToBasis(page);
+    await run.tickOpenLines(page);
+    await run.confirm(page);
+    await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
+    await flow.idle();
+    await files("the new quote");
+    const sourceId = await flow.quoteId();
+    await flow.toDashboard();
+    const copyId = await flow.duplicate(sourceId);
+    await run.openDashboardQuote(page, copyId);
+    await files("the copy");
+    await flow.toDashboard();
+    await change(copyId, "Synthetic Second Signatory");
+    await files("the changed copy");
+    await flow.toDashboard();
+    await change(sourceId, "Synthetic Third Signatory");
+    await files("the changed quote");
+  },
 };
 
 try {
-  await run.start(["later", "otherCurrency"].includes(part) ? withLaterLine : part.startsWith("rows") ? editedRows : scenario);
+  // A company's own profile is kept in a database, as on live.
+  await run.start(["later", "otherCurrency"].includes(part) ? withLaterLine : part.startsWith("rows") ? editedRows : scenario,
+    { storage: part === "terms" ? "sqlite" : "file" });
+  if (part === "terms") await run.seedDatabase({ defaults: PROFILE_TERMS });
   const page = await run.signedInPage();
   await cases[part](page);
   run.finish(result);

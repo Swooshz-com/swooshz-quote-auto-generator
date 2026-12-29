@@ -296,6 +296,77 @@ class QuotePdfPagesTest(unittest.TestCase):
                 self.assertGreater(self.print_quote(layout, brief, lines)[1], 4)
 
 
+def narrow_number_template():
+    """Every number of the quote stands in a column 4 wide, the narrowest the reader takes."""
+    definition = copy.deepcopy(qt.load_standard_quote_template())
+    definition["grid"]["columns"] = [{"width": width} for width in (4, 40, 4, 4, 12, 40)]
+    definition["page"].update(first_page_rows=45, page_rows=45)
+    logo = next(block for block in definition["blocks"] if block["type"] == "logo")
+    definition["header"]["rows"] = 4
+    definition["blocks"] = [
+        {**logo, "row": 1, "rows": 3, "col": 6, "span": 1},
+        {"type": "item_table", "area": "body", "col": 1, "span": 5, "currency_row": False, "columns": [
+            {"key": "position", "label": "#", "col": 1, "span": 1, "align": "left"},
+            {"key": "description", "label": "Service", "col": 2, "span": 1, "align": "left"},
+            {"key": "unit_price", "label": "R", "col": 3, "span": 1, "align": "right"},
+            {"key": "amount", "label": "E", "col": 4, "span": 1, "align": "right"},
+        ]},
+        {"type": "totals", "area": "body", "col": 1, "span": 5, "label_col": 2, "currency_col": 5},
+        {"type": "terms", "area": "body", "col": 1, "span": 2, "gap_before": 1},
+    ]
+    return qt.read_quote_template(definition)
+
+
+@unittest.skipUnless(
+    quote.libreoffice_candidates() or os.environ.get("CI", "").lower() in {"1", "true", "yes"},
+    "LibreOffice is unavailable locally; hosted CI must print these quotes.",
+)
+class NarrowNumberColumnTest(unittest.TestCase):
+    """A number wider than its column prints whole in smaller type (#167): an amount printed as ### and the tenth term's
+    number lost its end."""
+
+    def export(self, xlsx, pdf):
+        self.assertEqual(quote.export_layout_pdf(xlsx, pdf), "libreoffice_exported")
+
+    def test_numbers_in_columns_4_wide_print_whole(self):
+        import pypdfium2 as pdfium
+
+        lines = made_up_lines(11, 1)
+        for line in lines:
+            line.amount = line.quantity * line.unit_price_override
+        brief = made_up_brief(terms=10, notes=0, words=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            xlsx, pdf = Path(tmp) / "quotation.xlsx", Path(tmp) / "quotation.pdf"
+            quote.write_template_quote_xlsx(narrow_number_template(), xlsx, brief, lines)
+            self.export(xlsx, pdf)
+            document = pdfium.PdfDocument(str(pdf))
+            try:
+                textpage = document[0].get_textpage()
+                words = [
+                    (squeeze(textpage.get_text_bounded(*box)), box)
+                    for box in (textpage.get_rect(index) for index in range(textpage.count_rects()))
+                ]
+                textpage.close()
+            finally:
+                document.close()
+        printed = [text for text, _box in words]
+        self.assertFalse([text for text in printed if "#" in text and text != "#"], "an amount printed as ###")
+        total = sum(line.amount for line in lines)
+        tax = quote.tax_cents(total, quote.quote_tax_rate(brief))
+        for number in ("20.00", "70.00", f"{total:,.2f}", f"{tax:,.2f}", f"{total + tax:,.2f}", "1.11", "10.00"):
+            self.assertIn(number, printed)
+
+        def beside(number, text):
+            """The box of `number` and of the text that starts with `text` in the same row."""
+            text_box = next(box for word, box in words if word.startswith(text))
+            middle = (text_box[1] + text_box[3]) / 2
+            return next(box for word, box in words if word == number and box[1] < middle < box[3]), text_box
+
+        for number, text in (("10.00", "T010"), ("1.11", "ItemL011")):
+            number_box, text_box = beside(number, text)
+            self.assertLessEqual(number_box[2], text_box[0], f"{number} runs into the text beside it, which cuts it")
+
+
 class PdfConversionCopyTest(unittest.TestCase):
     """The copy the converter prints asks for one page per manual page; quotation.xlsx never changes."""
 

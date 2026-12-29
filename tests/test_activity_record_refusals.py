@@ -9,9 +9,12 @@ from __future__ import annotations
 import base64
 import contextlib
 import copy
+import datetime as dt
+import io
 import json
 import os
 import sqlite3
+import sys
 import time
 import unittest
 from unittest import mock
@@ -21,7 +24,7 @@ from tests import test_quote_line_decisions as lines
 from tests import test_webapp as existing
 from tests.gateway_test_support import install_mock_responses_transport, json_response, revise_line_reply
 from tests.test_pricing_reference_storage import REFERENCE_ID, pricing_reference
-from webapp import server as s
+from webapp import forensics, server as s
 
 UNAVAILABLE = "SQAG storage is not available for this workspace."
 REFERENCE_ROUTE = "/api/settings/pricing-references"
@@ -354,6 +357,140 @@ class ActivityRecordRefusalTest(unittest.TestCase):
                             self.assertNotIn(PRIVATE, json.dumps([call.args for call in self.log.call_args_list], default=str))
                             self.assertNotIn(PRIVATE, json.dumps(answer))
                 broken.clear()
+
+    # A save the database takes back at its commit, and a start that is refused.
+
+    @contextlib.contextmanager
+    def failing_commit(self, table):
+        """The database itself refuses the first commit after a write to the table."""
+        connect, wrote, refused = s.sqlite_storage_connection, [], []
+
+        def decide(action, name, *_names):
+            if action in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE) and name == table:
+                wrote.append(name)
+            if action == sqlite3.SQLITE_TRANSACTION and name == "COMMIT" and wrote and not refused:
+                refused.append(name)
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        @contextlib.contextmanager
+        def watched(url):
+            with connect(url) as connection:
+                connection.set_authorizer(decide)
+                yield connection
+
+        with mock.patch.object(s, "sqlite_storage_connection", watched):
+            yield
+        self.assertEqual(refused, ["COMMIT"])
+
+    def assert_logged_as(self, save, error_reference):
+        """The line in the log file for this reference names the save and the kind of fault."""
+        lines = [json.loads(line) for file in s.configured_log_root().rglob("*.jsonl")
+                 for line in file.read_text(encoding="utf-8").splitlines()]
+        [entry] = [line["details"] for line in lines if line["event"] == "server_error"
+                   and line["details"]["error_reference"] == error_reference]
+        self.assertEqual(entry["error_type"], "DatabaseError")
+        self.assertIn(save, [place.split(":")[1] for place in entry["failure_site"]])
+
+    def settings_saves(self):
+        """Saves of profiles and pricing references by name: the table, the method the log names, and a request made
+        from what is stored now."""
+        call = self.backend.call
+        profile = {"id": "synthetic-profile", "display_name": "Synthetic profile", "company": {"name": "Synthetic company"}}
+        self.assertEqual(call("POST", REFERENCE_ROUTE, {**pricing_reference(10), "source": "company"})[0], 200)
+        status, body = call("POST", PROFILE_ROUTE, {**profile, "operation": "create"})
+        self.assertEqual(status, 200, body)
+        self.profile_id = profile["id"] = body["profile"]["id"]
+
+        def change_profile(**change):
+            [[stored]] = self.sql(f"select payload_json from sqag_profiles where profile_id = '{profile['id']}'")
+            return PROFILE_ROUTE, {**profile, "revision": json.loads(stored)["_revision"], **change}
+
+        def reference():
+            opened = call("GET", f"{REFERENCE_ROUTE}/{REFERENCE_ID}?source=company")[1]
+            return REFERENCE_ROUTE, {**pricing_reference(20), "source": "company", "update_existing": True,
+                                     "editing_reference_id": REFERENCE_ID, "save_revision": opened["save_revision"]}
+
+        return {
+            "profile": ("sqag_profiles", "_write_profile", lambda: change_profile(operation="update", display_name="Synthetic new name")),
+            "profile access": ("sqag_profiles", "change_profile_access", lambda: change_profile(operation="access", access={
+                "version": 1, "owner_user_id": "synthetic-owner", "visibility": "shared"})),
+            "pricing reference": ("sqag_pricing_references", "save_pricing_reference", reference),
+            "template choice": ("sqag_pricing_references", "set_pricing_reference_quote_template", lambda: (
+                TEMPLATE_ROUTE, {"source": "company", "quote_template_id": "standard"})),
+        }
+
+    def test_a_profile_or_pricing_reference_save_that_fails_at_its_commit_is_answered_and_not_stored(self):
+        """The saves of profiles and pricing references say so in the same words (#306, row 73), and the log says which
+        save it was. Two of them store in their own way for each place the files can be kept."""
+        for files, saves in (("object", None), ("database", ("profile", "pricing reference"))):
+            with self.app() as backend, mock.patch.dict(os.environ, {"SQAG_ARTIFACT_STORAGE_MODE": files}):
+                requests = self.settings_saves()
+                for save in saves or requests:
+                    with self.subTest(files=files, save=save):
+                        table, method, request = requests[save]
+                        route, body = request()
+                        stored = self.sql(f"select * from {table}")
+                        with self.failing_commit(table):
+                            status, answer = backend.call("POST", route, body)
+                        self.assertEqual(
+                            (status, answer["status"], answer["errors"], answer["error_code"]),
+                            (503, "failed", [s.QUOTE_ARTIFACT_STORAGE_UNAVAILABLE_MESSAGE], "CAPACITY_UNAVAILABLE"), answer)
+                        self.assertEqual(self.sql(f"select * from {table}"), stored)
+                        self.assert_logged_as(method, answer["error_reference"])
+                        # The same request goes through once the database takes it.
+                        status, answer = backend.call("POST", route, body)
+                        self.assertEqual((status, answer["status"]), (200, "saved"), answer)
+
+    def test_a_profile_save_that_fails_at_its_commit_without_a_file_store_is_the_same_refusal(self):
+        """The storage itself: a hosted app without a file store refuses a settings save before it gets here."""
+        with self.app() as backend, mock.patch.dict(os.environ, {"SQAG_ARTIFACT_STORAGE_MODE": "local"}):
+            with self.failing_commit("sqag_profiles"), self.assertRaises(s.SqagStorageAccessError) as refused:
+                backend.fixture.storage.save_profile({"id": "synthetic-profile", "label": "Synthetic profile"})
+            self.assertEqual((refused.exception.status, refused.exception.reason), (503, "object_artifact_storage_unavailable"))
+            self.assert_logged_as("_write_profile", s.storage_access_error_payload(refused.exception)["error_reference"])
+            self.assertEqual(self.sql("select count(*) from sqag_profiles where profile_id = 'synthetic-profile'"), [(0,)])
+
+    def test_a_fault_in_our_own_code_is_not_called_a_storage_fault(self):
+        with self.app() as backend:
+            self.settings_saves()
+            with mock.patch.object(s.DatabaseSqagStorage, "_execute_upsert_payload", side_effect=KeyError(PRIVATE)), \
+                    self.assertRaises(KeyError):
+                backend.fixture.storage.change_profile_access(
+                    self.profile_id, {"version": 1, "owner_user_id": None, "visibility": "shared"}, revision=1)
+
+    def start_an_hour_later(self):
+        """What main() of a deployed app does, and its words on screen. Nothing listens."""
+        class Started(Exception):
+            pass
+
+        now, screen = forensics.utc_now, io.StringIO()
+        with (mock.patch.dict(s.JOBS, {}, clear=True), contextlib.redirect_stderr(screen),
+              mock.patch.object(forensics, "utc_now", lambda: now() + dt.timedelta(hours=1)),
+              mock.patch.object(s, "deploy_requires_storage_guard", return_value=False),  # It refuses SQLite.
+              mock.patch.object(s, "ThreadingHTTPServer", side_effect=Started),
+              mock.patch.object(sys, "argv", ["server.py", "--port", "0"])):
+            try:
+                return s.main(), screen.getvalue()
+            except Started:
+                return "started", screen.getvalue()
+
+    def test_a_start_that_cannot_close_an_unfinished_run_says_why(self):
+        """The screen gives the reference of the log line (#306, row 72). The first start after records work closes the run."""
+        with self.app(ai=True):
+            self.first_record()
+            self.while_analysis_starts = lambda: self.refuse_records("the record is refused")
+            self.assert_ordinary_refusal(self.ai_draft(), REFUSALS["the record is refused"][1])
+            code, screen = self.start_an_hour_later()
+            [entry] = self.logged("forensic_reconciliation_failed")
+            self.assertEqual((code, screen), (2, (
+                "Refusing deploy mode because runs left unfinished before this start could not be checked and closed. Check the "
+                "database connection and that it stores new records, then start again. "
+                f"Reference {entry['error_reference']}.\n")))
+            self.assertEqual(self.sql("select status from sqag_generation_runs"), [("queued",)])
+            self.accept_records()
+            self.assertEqual(self.start_an_hour_later(), ("started", ""))
+            self.assertEqual(self.sql("select status from sqag_generation_runs"), [("abandoned",)])
 
 
 if __name__ == "__main__":
