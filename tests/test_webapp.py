@@ -22660,6 +22660,7 @@ eval([
   extractFunction("handleDashboardOutsideSelectionClick"),
   extractFunction("handleDashboardListArrowKey"),
 ].join("\n"));
+const FINGER_REACH_PX = Number(source.match(/^const FINGER_REACH_PX = (\d+);$/m)[1]);
 const jumpAt = source.indexOf("class PageJump {");
 const PageJump = eval("(" + source.slice(jumpAt, source.indexOf("\n}\n", jumpAt) + 2) + ")");
 const dashboardPanelJump = new PageJump();
@@ -22826,6 +22827,14 @@ for (const [press, second] of [[{ detail: 1, timeStamp: wentAt - 40 }, true], [{
 const inPlace = new PageJump();
 inPlace.go(elements.dashboardSidePanel, "start");
 assert.strictEqual(inPlace.isSecondTap({ detail: 1, timeStamp: performance.now() }), false);
+// It came without a scroll: a press counts at once, unless what came lies in a finger's reach of the press that asked for it.
+for (const [asked, second] of [[{ clientX: 60, clientY: 70 }, true], [{ clientX: 60, clientY: 140 }, false], [{ clientX: 300, clientY: 70 }, false]]) {
+  const came = new PageJump();
+  came.askedBy(asked);
+  came.go({ scrollIntoView() {}, getBoundingClientRect: () => ({ left: 0, right: 100, top: 80, bottom: 110 }) }, "nearest");
+  assert.strictEqual(came.isSecondTap({ detail: 1, timeStamp: performance.now() }), second, JSON.stringify(asked));
+  assert.strictEqual(came.isSecondTap({ detail: 0, timeStamp: performance.now() }), false);
+}
 panelMoves.pop();
 assert.strictEqual(state.dashboardSelectionMode, false);
 assert.strictEqual(state.dashboardActiveSessionId, "quote-first");

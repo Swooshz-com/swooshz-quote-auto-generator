@@ -109,7 +109,39 @@ try {
 
   // Re: the answer's buttons are in view without searching, and the message box can be reached.
   await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ text: "Synthetic carpet tile to the whole floor, with an edge trim all round", tag: "Include", quantity: 36, unit: "sqm" }));
-  for (const [name, wanted] of [["phone", PHONE], ["low laptop window", { width: 1366, height: 600 }]]) {
+  // A computer window that all of Re just fits: nothing scrolls, yet the answer brings Apply to where Send was. Its height
+  // hangs on the fonts, so it is looked up with an answer in place: Send's place is the one without the answer.
+  const justFits = async () => {
+    await size(COMPUTER);
+    await line("carpet").locator(".basis-line-tool").click();
+    await page.locator("#basisChatPrompt").fill("With an edge trim please");
+    const earlier = await page.locator("#basisChatMessages > *").count();
+    await page.locator("#basisChatSendButton").click();
+    await page.locator("#basisChatApplyButton:not([disabled])").waitFor({ state: "visible", timeout: 30000 });
+    await flow.idle();
+    let found = null;
+    for (let height = 800; height >= 600 && !found; height -= 5) {
+      await page.setViewportSize({ width: COMPUTER.width, height });
+      if (await page.evaluate((earlier) => {
+        const answer = [...document.querySelectorAll("#basisChatMessages > *")].slice(earlier).concat(...document.querySelectorAll("#basisChatProposal, #basisChatProposalActions"));
+        const box = document.querySelector(".basis-chat-panel");
+        box.scrollTop = 0;
+        for (const part of answer) part.style.display = "none";
+        const send = document.querySelector("#basisChatSendButton").getBoundingClientRect();
+        for (const part of answer) part.style.display = "";
+        const actions = document.querySelector("#basisChatProposalActions").getBoundingClientRect();
+        return document.elementFromPoint(send.left + send.width / 2, send.top + send.height / 2)?.id === "basisChatApplyButton"
+          && actions.bottom <= Math.min(innerHeight, box.getBoundingClientRect().bottom);
+      }, earlier)) found = { width: COMPUTER.width, height };
+    }
+    await page.locator("#basisChatKeepButton").click();
+    await page.keyboard.press("Escape");
+    await page.locator("#basisChatOverlay").waitFor({ state: "hidden", timeout: 10000 });
+    assert(found, "no window height brings Apply to where Send was without a scroll");
+    return found;
+  };
+  for (const [name, given] of [["phone", PHONE], ["low laptop window", { width: 1366, height: 600 }], ["window that all of it just fits", null]]) {
+    const wanted = given || await justFits();
     await size(wanted);
     await line("carpet").locator(".basis-line-tool").click();
     await page.locator("#basisChatPrompt").fill("With an edge trim please");
@@ -125,7 +157,7 @@ try {
         requestAnimationFrame(() => {
           const button = document.elementFromPoint(x, y)?.closest("button");
           button?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
-          globalThis.pressWithTheAnswer = { on: button?.id || "", waits: state.basisChat.proposal !== null };
+          globalThis.pressWithTheAnswer = { on: button?.id || "", waits: state.basisChat.proposal !== null, scrolled: document.querySelector(".basis-chat-panel").scrollTop };
         });
       });
       watch.observe(actions, { attributes: true, attributeFilter: ["hidden"] });
@@ -133,7 +165,8 @@ try {
     await page.locator("#basisChatSendButton").click();
     await page.waitForFunction(() => pressWithTheAnswer, null, { timeout: 30000 });
     const pressed = await page.evaluate(() => pressWithTheAnswer);
-    check(`Re, ${name}: a press on Send as the answer comes applies nothing`, pressed.waits, pressed);
+    check(`Re, ${name}: a press on Send as the answer comes applies nothing`,
+      pressed.waits && (given || (pressed.on === "basisChatApplyButton" && !pressed.scrolled)), { ...pressed, ...wanted });
     if (!pressed.waits) { // it was applied unread, which closed it: asked again for the checks below
       await flow.idle();
       if (await page.locator("#basisChatOverlay").isHidden()) await line("carpet").locator(".basis-line-tool").click();
@@ -226,6 +259,26 @@ try {
   // A refusal after an earlier one: the room is there already, so the page moves less and Back can come where Next was.
   await empty(["#clientAddressEditor"]);
   await refusedNext("Only Client address empty, after an earlier refusal", { width: 412, height: 915 }, "customer", "#clientAddressEditor");
+  // The same with a finger, low on Next, where Back is nearest: the browser gives a tap to a button within the finger's reach.
+  const touch = await page.context().newCDPSession(page);
+  await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  await still();
+  const pressedNext = await page.locator("#sideNextButton").boundingBox();
+  const tapLow = async () => {
+    const touchPoints = [{ x: pressedNext.x + pressedNext.width / 2, y: pressedNext.y + pressedNext.height * 0.85, radiusX: 16, radiusY: 16 }];
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints });
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await still();
+  };
+  await tapLow();
+  await page.locator("#stepMessagePopup").waitFor({ state: "visible", timeout: 10000 });
+  await still();
+  await tapLow();
+  check("Only Client address empty, after an earlier refusal, 412 px: a second tap low on Next stays on the step", await panel() === "customer", await panel());
+  if (await messageIsOpen()) await page.locator("#stepMessagePopupClose").click();
+  if (await panel() !== "customer") await run.openPanel(page, "customer");
+  await touch.send("Emulation.setTouchEmulationEnabled", { enabled: false });
   // The room below stays while staff type what was missing: the box does not move under them.
   await empty(["#projectNumberEditor"]);
   await size(PHONE);

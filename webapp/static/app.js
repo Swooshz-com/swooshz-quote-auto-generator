@@ -2115,6 +2115,10 @@ function showDraftRefused(data = {}) {
   else showAiFailureBanner(analysisJobFailureMessage(answer));
 }
 
+// A finger is wider than a point: a phone gives a tap to a button up to 16 px beside it. What a second press must not meet
+// stands this far from the first, with some room to spare.
+const FINGER_REACH_PX = 24;
+
 // Why a step was refused, in the step message popup on whichever step staff are, on every press (#250). `reasonNow`
 // gives the reason as it is now and "" once it is gone, so the message follows its cause and closes with it.
 class BlockedStepMessage {
@@ -2164,9 +2168,11 @@ class BlockedStepMessage {
     document.querySelector(".workspace-pane-scroll").classList.add("has-message-room");
     box.scrollIntoView({ block: "start" });
     // Back stands above Next. After an earlier refusal the room is there already and the page moves less, so Back can come
-    // to lie where Next was pressed: then the page goes on until Back is past it, and a second press leaves no step.
+    // to lie where Next was pressed: then the page goes on until Back is out of a finger's reach, and a second press leaves
+    // no step.
     const back = elements.sideBackButton.getBoundingClientRect();
-    if (back.top < pressed.bottom && back.bottom > pressed.top) window.scrollBy(0, back.top - pressed.bottom);
+    const clear = pressed.bottom + FINGER_REACH_PX;
+    if (back.top < clear && back.bottom > pressed.top) window.scrollBy(0, back.top - clear);
   }
 
   // The page changed: the message keeps up with its reason while it is open. One staff closed stays closed.
@@ -2206,12 +2212,24 @@ class PageJump {
 
   constructor() {
     this.wentAt = -Infinity;
+    this.asked = null;
+  }
+
+  // The press that asked for it: what comes can also lie there without a scroll.
+  askedBy({ clientX, clientY }) {
+    this.asked = { x: clientX, y: clientY };
   }
 
   go(element, block) {
     const { top } = element.getBoundingClientRect();
     element.scrollIntoView({ block });
-    if (element.getBoundingClientRect().top !== top) this.wentAt = performance.now();
+    const place = element.getBoundingClientRect();
+    if (place.top !== top || this.reachesInto(place)) this.wentAt = performance.now();
+  }
+
+  reachesInto({ left, right, top, bottom }) {
+    return Boolean(this.asked) && this.asked.x > left - FINGER_REACH_PX && this.asked.x < right + FINGER_REACH_PX
+      && this.asked.y > top - FINGER_REACH_PX && this.asked.y < bottom + FINGER_REACH_PX;
   }
 
   // Judged by the press's own time, as a slow page gets to it later. A key or a screen reader's press (detail 0) counts.
@@ -18196,7 +18214,7 @@ function clearBasisChatOperation(operation, token) {
   return true;
 }
 
-// Where the window is too low for all of Re, it scrolls to the answer's Discard and Apply, which come to lie where Send was.
+// The answer's Discard and Apply can come to lie where Send was pressed: Re scrolls to them in a low window, and grows for them.
 const basisAnswerJump = new PageJump();
 
 function setBasisChatProposal(proposal, authoritativeLineage, token) {
@@ -27704,6 +27722,7 @@ function wireEvents() {
     input.addEventListener("change", handleQuoteDetailFieldChange);
   });
   elements.basisChatForm.addEventListener("submit", handleBasisChatSubmit);
+  elements.basisChatSendButton.addEventListener("click", (event) => basisAnswerJump.askedBy(event));
   elements.basisChatApplyButton.addEventListener("click", basisAnswerJump.guard(applyBasisChatProposal));
   elements.basisChatKeepButton.addEventListener("click", basisAnswerJump.guard(keepCurrentBasis));
   elements.basisChatCloseButton.addEventListener("click", closeBasisChatOverlay);
