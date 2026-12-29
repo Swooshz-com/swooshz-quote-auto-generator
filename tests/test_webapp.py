@@ -25394,6 +25394,7 @@ function quoteBasisPersistenceProjection() {
   return { quote_basis: state.quoteBasis, quote_basis_sections: state.quoteBasisSections };
 }
 function saveWorkspaceViewState() {}
+function savedExchangeRateKey() { return ""; }
 const BASIS_CHAT_FROZEN_RECORDS = new WeakMap(); const quoteSaveConflict = { noteSize() {} }; const WAITING_STAGES = ["analyzing", "generating"];
 
 eval([
@@ -29652,6 +29653,7 @@ const normalizeQuoteCommercialTouched = value => value;
 const syntheticSessionImageMetadata = value => ({ ...value });
 const quoteDetailsWithSessionLogoMetadata = value => value;
 const basisChatBrowserSnapshot = () => null;
+const savedExchangeRateKey = () => "";
 // All exercised jobs are draft/generation jobs; recovery scope is a synthetic browser input.
 // Retain production validation and null handling rather than an identity adapter.
 required.push("normalizeActiveJob", "activeJobMaxAgeMs");
@@ -32177,7 +32179,7 @@ assert.ok(!standardHtml.includes(">High Quality<"));
         self.assertIn('basis: "Confirm Quotation Basis"', js)
         self.assertIn("basisConfirmBlockReason", js)
         self.assertIn("Resolve all review lines before confirming quotation basis.", js)
-        self.assertIn('confirmBasis();', js)
+        self.assertIn('confirmBasis({ press: options });', js)
         next_body = js.split("async function goToNextSidePanel", 1)[1].split("function handleQuoteBasisClick", 1)[0]
         blocked_basis_body = js.split("function showBlockedBasisAction", 1)[1].split("function basisTagLabel", 1)[0]
         self.assertIn('if (step === "basis" && !state.quoteViewOnly) showBlockedBasisAction(reasonNow);', next_body)

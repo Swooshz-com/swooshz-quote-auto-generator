@@ -4223,13 +4223,11 @@ function exchangeRatesByKey() {
   return !key ? state.leftExchangeRates : { ...state.leftExchangeRates, [key]: elements.quoteExchangeRate?.value || "" };
 }
 
-const EXCHANGE_RATE_KEY = /^[A-Z]{3} [A-Z]{3}$/;
-
 // The two currencies the quote's own rate is for, saved beside it: its pricing reference may be in another currency when it is
 // opened. "" while the currency of its prices is not known.
 function savedExchangeRateKey() {
   const key = exchangeRateKey() === shownExchangeRateKey() ? state.exchangeRateBoxKey : exchangeRateKey();
-  return EXCHANGE_RATE_KEY.test(key) ? key : "";
+  return /^\S+ \S+$/.test(key) ? key : "";
 }
 
 // The rate the quote's money is worked out with, also while the box shows the one for two other currencies. null: nobody
@@ -7750,7 +7748,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     // Only this tab's own copy holds the rates put away. A quote saved by a page from before exchangeRateIsFor has none: its
     // rate counts for the two currencies it has now.
     leftExchangeRates: isOwnedBrowserSnapshot && isPlainObject(savedState.leftExchangeRates) ? { ...savedState.leftExchangeRates } : {},
-    exchangeRateIsFor: EXCHANGE_RATE_KEY.test(savedState.exchangeRateIsFor) ? savedState.exchangeRateIsFor : null });
+    exchangeRateIsFor: savedState.exchangeRateIsFor || null });
   state.images = await restoreSessionImages(restoredState.images, options.serverFiles ?? null);
   draftFileContents.noteServerFiles(targetSessionId, options.serverFiles ?? null);
   const restoredBasis = typeof canonicalQuoteBasis === "function"
@@ -20606,6 +20604,7 @@ function quoteSessionDraftComparisonKey(draftState = currentQuoteSessionDraftSta
   delete comparable.savedAt;
   delete comparable.activeAppView;
   delete comparable.activeSidePanel;
+  delete comparable.exchangeRateIsFor; // The page works it out, also from a pricing reference it reads later: nothing staff changed.
   return JSON.stringify(comparable);
 }
 

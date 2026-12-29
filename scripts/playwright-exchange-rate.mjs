@@ -303,10 +303,13 @@ const parts = {
     await run.openDashboardQuote(page, copy);
     await dismiss(page);
     await run.openPanel(page, "customer");
+    // Next asks for every box Reset Draft empties, so the same words are typed again.
+    const boxes = ["#clientNameEditor", "#clientAttentionEditor", "#clientTitleEditor", "#clientAddressEditor", "#projectTitleEditor", "#showName", "#projectNumberEditor"];
+    const words = await Promise.all(boxes.map((name) => page.locator(name).evaluate((node) => node.value ?? node.innerText)));
     await page.locator("#clearCustomerButton").click();
     await page.locator("#confirmResetDraftButton").click();
     await flow.idle();
-    await run.fillCustomer(page);
+    for (const [index, name] of boxes.entries()) await page.locator(name).fill(words[index]);
     await pick(page, "Synthetic Other");
     await next(flow, "quote_company");
     await run.openPanel(page, "customer");
