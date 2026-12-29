@@ -649,6 +649,24 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
         # On a note about sentences, a count of them is what it bills.
         self.assert_refused(self.drafted("Three sentences of vinyl text", **count), "make it five sentences", "Sentences of white vinyl text")
 
+    def test_a_time_the_note_already_has_is_no_answer_to_a_size(self):
+        count = {"quantity": 3, "unit": "nos"}
+        for time, size in (("10 pm", 10), ("22:00", 22), ("9:30", 9)):
+            note = self.drafted(f"Access panels to be reviewed, from {time}", **count)
+            split = f"Access panels. To be reviewed, from {time}"
+            for message in (f"make it {size}", f"add {size} pcs and split the wording into two sentences"):
+                with self.subTest(note=note["text"], message=message):
+                    self.assert_refused(note, message, split)
+                    self.assertEqual(self.revise(note, message, split, quantity=size)["quantity"], size)
+            with self.subTest(time=time):
+                self.assertEqual(self.revise(note, "split the wording into two sentences", split)["quantity"], 3)
+        # A time that the reply changes may be what staff meant.
+        note, later = self.drafted("Access panels, from 9 pm", **count), "Access panels, from 10 pm"
+        for message in ("change the 9 to 10", "make it 10"):
+            with self.subTest(message=message):
+                line = self.revise(note, message, later)
+                self.assertEqual((line["text"], line["quantity"]), (later, 3))
+
     def test_only_the_same_time_of_day_may_be_written_another_way(self):
         # Any line: the reply's own numbers must be stated, and 22:00 states 10 pm.
         door = {"id": "n1", "tag": "Include", "text": "Synthetic door", "quantity": 1, "unit": "nos", "confidence": 60}

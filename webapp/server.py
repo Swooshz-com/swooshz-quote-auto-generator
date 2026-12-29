@@ -25013,6 +25013,8 @@ def revise_worded_numbers(text: Any) -> set[Decimal]:
 REVISE_CLOCK_RE = re.compile(
     r"(?<![\w.,:])(?P<hour>\d{1,2}|" + "|".join(word for word, value in REVISE_NUMBER_WORDS.items() if 1 <= value <= 12)
     + r")(?:(?P<mark>[:.])(?P<minute>[0-5]\d))?(?P<said>\s*(?:(?P<half>[ap])\.?m\b\.?|o['\u2019]?clock\b))?(?![\d:])", re.IGNORECASE)
+# A saved line holds 22:00 as "22 00" (`clean_customer_quote_line_text`).
+REVISE_SAVED_CLOCK_RE = re.compile(r"(?<![\w.,:])(\d{1,2}) ([0-5]\d)(?![\w.,:])")
 # A place in a row ("2nd"), or how many sentences, paragraphs or words the wording itself is to have. Any other word after
 # a number may name what the note bills ("5 panels"). After "in" or "into" one more word may stand between ("into two
 # short sentences"), but no plural: that is the thing counted.
@@ -25076,10 +25078,13 @@ def revise_note_size(
     old_text, new_text = (clean_text(line.get("text")).lower() for line in (current_line, replacement_line))
     said = revise_operator_messages(payload)
     # A time on the line is wording, however the line writes it. Its hour is then no size there either: "make it 10, access
-    # from 22:00" is not met by "from 10 pm". One that is not on the line may be a size typed that way ("10:50").
+    # from 22:00" is not met by "from 10 pm", nor "make it 10" by a time that the note had and keeps. One that is not on
+    # the line may be a size typed that way ("10:50").
     times = {time[0] for message in said for time in revise_clock_times(message)}
-    shown = times & {time[0] for text in (old_text, new_text) for time in revise_clock_times(text)}
-    old_words, new_words = (revise_without_times(text, shown) for text in (old_text, new_text))
+    timed_lines = [REVISE_SAVED_CLOCK_RE.sub(r"\1:\2", text) for text in (old_text, new_text)]
+    old_times, new_times = ({time[0] for time in revise_clock_times(text)} for text in timed_lines)
+    shown = times & (old_times | new_times) | old_times & new_times
+    old_words, new_words = (revise_without_times(text, shown) for text in timed_lines)
     messages, unmet = ([revise_size_request(message, old_text, cut) for message in said] for cut in (times, shown))
     asked = {number for message in unmet for number in (*revise_line_numbers(message), *revise_worded_numbers(message))}
     old_sizes, new_sizes = revise_sizes_in(old_words), revise_sizes_in(new_words)
