@@ -596,22 +596,20 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                     self.assertEqual(billed_from_the_page(self, line), [size] if size else [])
 
     def test_a_number_that_only_words_the_note_is_no_size(self):
-        """A time of day, a place in a row and a count of the wording's own sentences (#334 row 46)."""
+        """A time of day, and the sentences the wording is split into (#334 row 46)."""
         panels, split, late = "Access panels to be reviewed", "Access panels. To be reviewed.", "Access panels, from 10 pm"
         none, count = {}, {"quantity": 3, "unit": "nos"}
         for typed, message, text, reply in (
                 (count, "split the wording into two sentences", split, {}),
                 (count, "split the wording into 2 sentences", split, count),
                 (none, "split the wording into two sentences", split, {}),
-                (count, "put it in two short paragraphs", split, {}),
-                (count, "say it in ten words", "White access panels", {}),
-                (count, "remove the last 2 sentences", "Access panels", {}),
+                (count, "split it into 2 sentences", split, {}),
+                (count, "put it into one sentence", "White access panels to be reviewed", {}), (count, "put it into 1 sentence", "White access panels", {}),
                 (count, "add access from 22:00", late, {}),
                 (count, "add access from 22:00", late, count),
                 (none, "add access from 22:00", late, {}),
                 (count, "add access from 22:00 to 06:30", "Access panels, from 10 pm to 6.30 a.m.", {}),
-                (count, "add access from ten pm", late, {}),
-                (count, "these are for the 2nd floor", "Access panels, second floor", {})):
+                (count, "add access from ten pm", late, {})):
             with self.subTest(typed=typed, message=message, reply=reply):
                 line = self.revise(self.drafted(panels, **typed), message, text, **reply)
                 self.assertEqual((line["text"], line.get("quantity"), line.get("unit")), (text, *(typed.values() or (None, None))))
@@ -640,14 +638,47 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                 # A time the line does not show may be a size.
                 ("make it 10:50", white, {}), ("make it 10:50 m", panels, {"quantity": 10, "unit": "m"}), ("make it 1:50", white, {}),
                 ("add access from 22:00", "Access panels, from 8 pm", {}), ("make it 10.50", white, {}), ("5 amber ones", white, {}),
+                # Sentences that the new words do not have.
+                ("split it into two sentences", white, {}), ("split it into 5 sentences", split, {}), ("make it 2 sentences", split, {}),
                 # And the reply cannot make a size of a number that is none.
                 ("split the wording into 2 sentences", split, {"quantity": 2}), ("split the wording into 2 sentences", panels, {"quantity": 2}),
                 ("add access from 22:00", late, {"quantity": 22}), ("add access from 22:00", panels, {"quantity": 22, "unit": "nos"}),
                 ("add access from 10 pm", late, {"quantity": 10})):
             with self.subTest(message=message, reply=reply):
                 self.assert_refused(self.drafted(panels, **count), message, text, **reply)
-        # On a note about sentences, a count of them is what it bills.
-        self.assert_refused(self.drafted("Three sentences of vinyl text", **count), "make it five sentences", "Sentences of white vinyl text")
+
+    def test_a_size_beside_a_time_or_a_split_is_not_met_by_a_like_number_on_the_line(self):
+        rows, panels, split = "Two rows of chairs to be confirmed", "Access panels to be reviewed", " and split the wording into two sentences"
+        for text, message, words in (
+                (rows, "client wants 2 of these, access from 22:00", "Two rows of chairs, from 10 pm"),
+                (rows, "make it 2 and split it into 4 sentences", "Two rows of chairs. White. New. To be confirmed."),
+                (panels, "make it 10 pcs" + split, "Access panels. From 10 pm."),
+                (panels, "make it 10 pcs" + split, "Access panels (10 pcs). To be reviewed.")):
+            with self.subTest(message=message, words=words):
+                self.assert_refused(self.drafted(text, quantity=3, unit="nos"), message, words)
+        # A reply that shows every number as staff typed it is taken, as without a time.
+        words = "Access panels, from 22:00 on 5 January"
+        line = self.revise(self.drafted(panels, quantity=3, unit="nos"), "add access from 22:00 on 5 January", words)
+        self.assertEqual((line["quantity"], line["unit"]), (3, "nos"))
+
+    def test_a_place_number_or_a_count_of_words_may_be_what_staff_ask_for(self):
+        """"A 4th panel" asks for one more, and a sign maker bills words: the size is taken, or missed aloud."""
+        panels, letters = "Access panels to be reviewed", "Logo lettering to be confirmed"
+        vinyl, sentences = "Vinyl text on wall to be confirmed", "Three sentences of vinyl text"
+        for text, message, size, words in (
+                (panels, "add a 4th panel", 4, "White access panels"), (panels, "we need a 4th one", 4, "Access panels"),
+                (panels, "add a 4th panel and split the wording into two sentences", 4, "Access panels. To be reviewed."),
+                (letters, "put in 5 acrylic words", 5, "Acrylic lettering to be confirmed"),
+                (letters, "put in 5 words", 5, "White lettering"), ("Signs to be confirmed", "put in 2 word signs", 2, "Word signs"),
+                (vinyl, "make it 4 paragraphs", 4, "Vinyl text on wall"), (vinyl, "put in 4 sentences", 4, "Vinyl text. On wall."),
+                (vinyl, "make it into 4 sentences of white vinyl", 4, "White vinyl. Text. On. Wall."),
+                (sentences, "change it into 5 sentences", 5, "White vinyl text")):
+            with self.subTest(text=text, message=message):
+                note = self.drafted(text, quantity=3, unit="nos")
+                self.assert_refused(note, message, words)
+                line = self.revise(note, message, text, quantity=size)
+                self.assertEqual((line["text"], line["quantity"], line["unit"]), (text, size, "nos"))
+                self.assertEqual(billed_from_the_page(self, line), [(size, "nos")])
 
     def test_a_time_the_note_already_has_is_no_answer_to_a_size(self):
         count = {"quantity": 3, "unit": "nos"}
@@ -701,7 +732,7 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
         self.assertEqual((line["text"], line["quantity"], line["unit"]), ("synthetic carpet", 40, "sqm"))
 
 
-class NamedRowSizeTest(unittest.TestCase):
+class NamedRowSizeTest(re_route.ReviseRouteFixture, unittest.TestCase):
     """The words a price was given for, or a catalogue name, are never read for a size (#334 row 47)."""
 
     def test_a_name_that_starts_with_a_size_keeps_its_words_its_size_and_its_price(self):
@@ -729,6 +760,21 @@ class NamedRowSizeTest(unittest.TestCase):
                     body = fixture._ledger_post(runner, headers, "/api/line-items/normalize", {**request, "line_items": [sent]})["body"]
                     [row] = body["line_items"]
                     self.assertEqual((row["description"], row["quantity"], row["unit"], row.get("unit_price_override")), answer)
+
+    def test_a_name_that_starts_with_a_size_reaches_the_workbook_whole(self):
+        # The final brief of a quote with no commercial record of its own reads its rows again.
+        name = "2 nos synthetic stool set"
+        line = {"id": "stool", "tag": "Custom", "text": "Synthetic stools", "quantity": 2, "unit": "nos", "confidence": 60,
+                "custom_pricing": True, "custom_confirmed": True}
+        for source, fields, words in (("a catalogue name", {"catalog_description": name}, name),
+                                      ("a name from the price list", {"pricing_reference_description": name}, name),
+                                      ("plain words", {}, "synthetic stool set")):
+            with self.subTest(source=source):
+                [row] = webapp.normalize_line_items_for_final_brief({
+                    **existing.valid_payload(), "quote_basis_sections": [{"id": "f", "title": "Furniture", "lines": [line]}],
+                    "line_items": [{"source_basis_line_id": "stool", "section": "Furniture", "description": name, "pricing_keyword": "",
+                                    "price_mode": "Priced", "unit_price_override": "50", "quantity": 2, "unit": "nos", **fields}]})
+                self.assertEqual((row["description"], row["quantity"], row["unit"]), (words, 2, "nos"))
 
 
 def booth_reply():

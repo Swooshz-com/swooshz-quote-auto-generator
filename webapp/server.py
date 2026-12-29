@@ -25015,12 +25015,10 @@ REVISE_CLOCK_RE = re.compile(
     + r")(?:(?P<mark>[:.])(?P<minute>[0-5]\d))?(?P<said>\s*(?:(?P<half>[ap])\.?m\b\.?|o['\u2019]?clock\b))?(?![\d:])", re.IGNORECASE)
 # A saved line holds 22:00 as "22 00" (`clean_customer_quote_line_text`).
 REVISE_SAVED_CLOCK_RE = re.compile(r"(?<![\w.,:])(\d{1,2}) ([0-5]\d)(?![\w.,:])")
-# A place in a row ("2nd"), or how many sentences, paragraphs or words the wording itself is to have. Any other word after
-# a number may name what the note bills ("5 panels"). After "in" or "into" one more word may stand between ("into two
-# short sentences"), but no plural: that is the thing counted.
-REVISE_WORDING_COUNT_RE = re.compile(
-    r"(?<![\w.,:])(?:\d+(?:st|nd|rd|th)\b|(?P<into>in(?:to)?\s+)?(?:\d+|{0})(?P<rest>\s+(?(into)(?:[^\W\d_]*[^\W\d_s]\s+)?"
-    r"(?:sentences?|paragraphs?|words?)|(?:sentences|paragraphs))\b))".format("|".join(REVISE_NUMBER_WORDS)), re.IGNORECASE)
+# How many sentences the wording is to be split into. No other count of words or places is taken for wording: staff may
+# ask for that size ("put in 5 acrylic words", "add a 4th panel").
+REVISE_SENTENCES_RE = re.compile(
+    r"\binto\s+(?:\d+|" + "|".join(REVISE_NUMBER_WORDS) + r")\s+sentences?\b(?!\s+of\b)", re.IGNORECASE)
 
 
 def revise_clock_times(text: Any) -> list[tuple[int, int, int]]:
@@ -25046,18 +25044,17 @@ def revise_without_times(text: Any, said: set[int]) -> str:
     return cleaned
 
 
-def revise_size_request(message: str, line_text: str, times: set[int]) -> str:
-    """A message without the numbers that are no size: these times of day, places in a row, and counts of the wording's
-    own sentences, unless the line itself is about those ("three sentences of vinyl text")."""
-    def cut(match: re.Match[str]) -> str:
-        if match["rest"]:
-            counted = re.split(r"\s+", match["rest"].strip().lower())
-            if (re.search(rf"\b{re.escape(counted[-1].rstrip('s'))}s?\b", line_text)
-                    or not (revise_unit_at(match["rest"])[0] or "other:").startswith("other:")):
-                return match.group()
-        return ";"
+def revise_sentence_count(text: str) -> int:
+    return sum(bool(part.strip()) for part in re.split(r"[.!?](?:\s|$)", text))
 
-    return REVISE_WORDING_COUNT_RE.sub(cut, revise_without_times(message, times))
+
+def revise_size_request(message: str, times: set[int], sentences: float) -> str:
+    """A message without the numbers that are no size: these times of day, and a split into up to so many sentences."""
+    def cut(match: re.Match[str]) -> str:
+        numbers = {*revise_line_numbers(match.group()), *revise_worded_numbers(match.group())}
+        return ";" if all(number <= sentences for number in numbers) else match.group()
+
+    return REVISE_SENTENCES_RE.sub(cut, revise_without_times(message, times))
 
 
 def revise_note_size(
@@ -25070,7 +25067,7 @@ def revise_note_size(
     only changes words. So a size counts when staff typed its number and no other unit with it, and the number did not
     go into the new words. A new unit for the size the note has counts when staff named that unit and no other number.
     A note's first size comes with no new words, and the size its words already hold counts only when staff write it
-    out and change nothing else. A time of day or a count of sentences in their message is no size (`revise_size_request`).
+    out and change nothing else. A time of day or a split into sentences in their message is no size (`revise_size_request`).
     """
     sized = not is_unsized_note_line(current_line)
     current_quantity = revise_line_quantity_number(current_line.get("quantity")) if sized else None
@@ -25085,19 +25082,27 @@ def revise_note_size(
     old_times, new_times = ({time[0] for time in revise_clock_times(text)} for text in timed_lines)
     shown = times & (old_times | new_times) | old_times & new_times
     old_words, new_words = (revise_without_times(text, shown) for text in timed_lines)
-    messages, unmet = ([revise_size_request(message, old_text, cut) for message in said] for cut in (times, shown))
-    asked = {number for message in unmet for number in (*revise_line_numbers(message), *revise_worded_numbers(message))}
+    # So is a split into sentences that the new words show. On a note about sentences a count of them is what it bills.
+    any_split, split = (0, 0) if "sentence" in old_text else (math.inf, revise_sentence_count(new_text))
+    messages, unmet = ([revise_size_request(message, *no_size) for message in said] for no_size in ((times, any_split), (shown, split)))
+    typed_numbers, asked = ({number for message in texts for number in (*revise_line_numbers(message), *revise_worded_numbers(message))}
+                            for texts in (said, unmet))
     old_sizes, new_sizes = revise_sizes_in(old_words), revise_sizes_in(new_words)
     tag = replacement_line.get("tag")
 
     def keep_size() -> tuple[None, str]:
         """The reply changes words or the tag only. A number staff gave that is nowhere on the line then is a size the
         reply left out, and so is a new size at the start of a sized note's words. A line staff exclude bills nothing."""
-        held = {number for number, _unit in (*old_sizes, *new_sizes)} | {current_quantity}
-        held |= revise_worded_numbers(old_words) | revise_worded_numbers(new_words)
+        def held(*texts: str) -> set[Decimal | None]:
+            sizes = {number for text in texts for number, _unit in revise_sizes_in(text)}
+            return sizes.union({current_quantity}, *map(revise_worded_numbers, texts))
+
+        # Beside a time or a split any other number may be the size, and its like may stand on the line already ("two
+        # rows"): the reply then shows every number as staff typed it.
+        left_out = asked - held(old_words, new_words) or asked - {current_quantity} and typed_numbers - held(old_text, new_text)
         own_size, new_size = leading_quantity_prefix(old_text), leading_quantity_prefix(new_text)
         resized = sized and own_size and new_size and any(own_size[key] != new_size[key] for key in ("quantity", "unit"))
-        if (asked - held or resized) and (tag is None or normalize_basis_tag(tag) != "Exclude"):
+        if (left_out or resized) and (tag is None or normalize_basis_tag(tag) != "Exclude"):
             revise_line_refused("note_size_unconfirmed")
         return None, ""
 
