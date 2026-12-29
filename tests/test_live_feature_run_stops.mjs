@@ -4,13 +4,13 @@
 // Run: node --test tests/test_live_feature_run_stops.mjs (CI job "Validate app: rehearsal check").
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { ADMIN_ENV, assertNothingPrivate, outputOf, StaffsApp } from "./live_run_app.mjs";
+import { ADMIN_ENV, assertNothingPrivate, linesSoFar, outputOf, StaffsApp, stopWhen } from "./live_run_app.mjs";
 import { drive } from "./live_run_driver.mjs";
 
 // Stands in front of the app, as a gateway does on live: it passes everything on, and answers 502 in place of the app's
@@ -48,6 +48,23 @@ async function gateway(baseUrl, { lose, limit }) {
   return { baseUrl: `http://127.0.0.1:${server.address().port}`, lost: () => lost, limited: () => limited, close: () => { server.closeAllConnections(); server.close(); } };
 }
 
+test("a run's list is read from its first moment on, and a run whose wait fails is stopped all the same", async (t) => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "sqag-run-list-"));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const logs = path.join(work, "live-run");
+  assert.deepEqual(linesSoFar(logs), [], "no folder of runs yet");
+  fs.mkdirSync(logs);
+  assert.deepEqual(linesSoFar(logs), [], "no run yet");
+  fs.mkdirSync(path.join(logs, "20261230-0a0b0c0d"));
+  assert.deepEqual(linesSoFar(logs), [], "the run's folder is there before its list");
+  fs.writeFileSync(path.join(logs, "20261230-0a0b0c0d", "items.jsonl"), "one\ntwo\n");
+  assert.deepEqual(linesSoFar(logs), ["one", "two", ""]);
+
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { stdio: "ignore", windowsHide: true });
+  await assert.rejects(stopWhen(child, () => { throw new Error("the list cannot be read"); }), /the list cannot be read/);
+  assert.equal(child.signalCode, "SIGKILL", "the run still goes on beside the next test");
+});
+
 const app = await StaffsApp.start();
 test.after(() => app.close());
 
@@ -57,17 +74,10 @@ test("stopped half way: cleaning up twice takes away the run's items only", { ti
   const file = path.join(settings.work, "settings.json");
   fs.writeFileSync(file, JSON.stringify(settings));
   const child = spawn(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "live_run_driver.mjs"), file], { stdio: "ignore", windowsHide: true });
-  const ended = once(child, "exit");
   const logs = path.join(settings.work, "live-run");
   const list = () => path.join(logs, fs.readdirSync(logs)[0], "items.jsonl");
-  const planned = () => (fs.existsSync(logs) && fs.readdirSync(logs).length ? fs.readFileSync(list(), "utf8").split("\n") : []);
   // The moment the staff profile is listed: its request is only just leaving, and one of each kind is already there.
-  while (!planned().some((line) => /"planned"/.test(line) && /"kind":"profile"/.test(line) && /"seat":"staff"/.test(line))) {
-    assert.equal(child.exitCode, null, "the run ended before it could be stopped");
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  child.kill("SIGKILL");
-  await ended;
+  await stopWhen(child, () => linesSoFar(logs).some((line) => /"planned"/.test(line) && /"kind":"profile"/.test(line) && /"seat":"staff"/.test(line)));
   const during = await app.everything();
   assert.equal(during["admin quote ids"].length, before["admin quote ids"].length + 2, "the stopped run left its two quotes");
 
