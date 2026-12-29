@@ -413,7 +413,6 @@ Do not remove old failing fixtures or narrow their assertions to pass.
 | Suite | Package script | Script definition | CI command | Reason or limit |
 | --- | --- | --- | --- | --- |
 | browser-install | playwright:install | `playwright install chromium` | absent | Setup tool; CI installs Chromium with dependencies through npx. |
-| download-confirm | playwright:download-confirm | `node scripts/playwright-download-excel-confirm-regression.mjs` | absent | Focused manual download regression; not a direct CI command. |
 | app-full | playwright:smoke | `node scripts/playwright-smoke.mjs` | `npm run playwright:smoke` | Broad lifecycle plus isolated G3 pricing/current XLSX. Expired-job and Customer Next commit checks run in the separate recovery step. |
 | app-recovery | playwright:smoke | `node scripts/playwright-smoke.mjs` | `npm run playwright:smoke -- --recovery-only` | Separate process/server/state for interrupted saves, terminal and expired jobs, and pricing-reference commit on Customer Next; avoids broad-run stale-draft contamination. |
 | app-terminal | playwright:smoke | `node scripts/playwright-smoke.mjs` | `npm run playwright:smoke -- --terminal-only` | Fresh quote per case; live needs-review, blocked, failed and interrupted polling without reload, separate from broad/recovery state. |
