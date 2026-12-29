@@ -219,14 +219,16 @@ export class QuoteFlow {
   }
 
   // The quote as the server saved it: its rows with their prices, its totals, and the file it keeps is the one staff just
-  // opened.
-  async checkSaved({ rows, subtotal, tax, total }, kind, bytes) {
+  // opened. A quote in another currency than its price list holds each unit price as the list has it (listPrices, in the
+  // order of the rows) and each amount in its own currency.
+  async checkSaved({ rows, subtotal, tax, total, listPrices }, kind, bytes) {
     const response = await this.page.request.get(`${this.run.server.baseUrl}/api/quote-sessions/${await this.quoteId()}`);
     const saved = (await response.json()).quote_session;
     // An Included line is saved with no price and an amount of 0, one to be priced later with neither.
     const price = (row) => row.price_mode === "Included" && row.effective_unit_price === undefined && row.amount === 0 ? ["Included", "Included"]
       : row.effective_unit_price === undefined && row.amount === "" ? ["-", "Price to be discussed"]
-        : [row.effective_unit_price, row.amount].map((value) => typeof value === "number" ? money(value) : value);
+        : [row.effective_unit_price, listPrices ? row.approved_quote_amount : row.amount].map((value) => typeof value === "number" ? money(value) : value);
+    if (listPrices) rows = rows.map((row, index) => index < listPrices.length ? row.with(3, listPrices[index]) : row);
     same(saved.draft_state.outputRows.map((row) => [row.section, row.description, `${Number(row.quantity)} ${row.unit}`, ...price(row)]), rows, "the saved quote does not hold the expected rows and prices");
     const { commercials } = saved;
     same([commercials.subtotal, commercials.tax_amount, commercials.grand_total].map(money), [subtotal, tax, total], "the saved quote does not hold the expected totals");
