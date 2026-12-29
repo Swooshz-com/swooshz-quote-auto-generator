@@ -22655,6 +22655,7 @@ eval([
   extractFunction("scrollDashboardSessionIntoView"),
   extractFunction("setDashboardSelection"),
   extractFunction("handleDashboardSelectModeButton"),
+  extractFunction("onPhoneScreen"),
   extractFunction("handleDashboardSessionAction"),
   extractFunction("handleDashboardOutsideSelectionClick"),
   extractFunction("handleDashboardListArrowKey"),
@@ -22799,6 +22800,19 @@ handleDashboardSessionAction({ target: activeCard });
 assert.strictEqual(state.dashboardSelectionMode, false);
 assert.deepStrictEqual(state.dashboardSelectedSessionIds, []);
 assert.strictEqual(state.dashboardActiveSessionId, "");
+// On a phone every tap on a quote chooses it and goes to its panel, until ticking is started another way.
+const panelMoves = [];
+elements.dashboardSidePanel = { scrollIntoView: (options) => panelMoves.push(options) };
+globalThis.matchMedia = (query) => ({ matches: query === "(max-width: 640px)" });
+for (let tap = 0; tap < 2; tap += 1) handleDashboardSessionAction({ target: activeCard });
+assert.deepStrictEqual(panelMoves, [{ block: "start" }, { block: "start" }]);
+assert.strictEqual(state.dashboardSelectionMode, false);
+assert.strictEqual(state.dashboardActiveSessionId, "quote-first");
+handleDashboardSelectModeButton();
+handleDashboardSessionAction({ target: activeCard });
+assert.strictEqual(panelMoves.length, 2);
+assert.deepStrictEqual(state.dashboardSelectedSessionIds, []);
+delete globalThis.matchMedia;
 state.dashboardSelectionMode = true;
 state.dashboardSelectedSessionIds = ["quote-first"];
 state.dashboardActiveSessionId = "quote-first";
@@ -32328,6 +32342,7 @@ eval([
             "basisLinePillLabel",
             "basisQuantityText",
             "basisQuantityDisplayLabel",
+            "basisQuantityClass",
             "basisConfidenceLabel",
             "basisTotalLineCount",
             "basisTotalLineLabel",

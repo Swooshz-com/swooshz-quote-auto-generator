@@ -2119,6 +2119,22 @@ function showDraftRefused(data = {}) {
 // gives the reason as it is now and "" once it is gone, so the message follows its cause and closes with it.
 class BlockedStepMessage {
   static SOURCE = "blocked_step";
+  // The box of each detail that missingCustomerFields and missingQuoteCompanyFields name, as they stand on the page.
+  static BOXES = {
+    "Quote Pricing Reference": "#profileSelect", "Exchange rate above 0": "#quoteExchangeRate", "Client name": "#clientNameEditor",
+    "Client address": "#clientAddressEditor", "Attention person": "#clientAttentionEditor", "Attention title": "#clientTitleEditor",
+    "Quote date": "#quoteDate", "Quotation Title": "#projectTitleEditor", "Show name": "#showName", "Project number": "#projectNumberEditor",
+    "Header logo": "#headerLogoPreview", "Header details": "#headerDetailsEditor", "Quotation Company": "#quoteCompanyNameEditor",
+    "Company signatory": "#companySignatoryEditor", "Signatory title": "#companyTitleEditor", "Acceptance text": "#acceptanceTextEditor",
+    "Person label": "#personLabelEditor", "Stamp label": "#stampLabelEditor",
+  };
+
+  // The boxes a text names that staff can see, from the top of the page down. A longer name, such as "Header logo in PNG
+  // or JPEG", holds the name of its box.
+  static boxesNamedIn(text) {
+    return Object.entries(BlockedStepMessage.BOXES).filter(([name]) => text.includes(name))
+      .map(([, box]) => document.querySelector(box)).filter((box) => box?.getClientRects().length);
+  }
 
   constructor(popup) {
     this.popup = popup;
@@ -2133,6 +2149,19 @@ class BlockedStepMessage {
     this.options = options;
     const reason = reasonNow();
     if (reason) this.show(reason);
+  }
+
+  // On a phone the message covers the page from side to side: where it lies over the first box it names, or that box is
+  // out of the window, the box goes to the top. The room this needs below the last box stays until the step changes, so
+  // neither the button staff pressed nor the box they type in moves under them.
+  uncover() {
+    if (!onPhoneScreen() || !this.popup.isOpen() || this.popup.source !== BlockedStepMessage.SOURCE) return;
+    const [box] = BlockedStepMessage.boxesNamedIn(this.popup.text);
+    if (!box) return;
+    const place = box.getBoundingClientRect();
+    if (place.top >= 0 && place.bottom <= this.popup.popup.getBoundingClientRect().top) return;
+    document.querySelector(".workspace-pane-scroll").classList.add("has-message-room");
+    box.scrollIntoView({ block: "start" });
   }
 
   // The page changed: the message keeps up with its reason while it is open. One staff closed stays closed.
@@ -2160,9 +2189,15 @@ class BlockedStepMessage {
   }
 }
 
+// The width at which the stylesheet lays the page out for a phone.
+function onPhoneScreen() {
+  return Boolean(globalThis.matchMedia?.("(max-width: 640px)").matches);
+}
+
 function showBlockedAction(reasonNow, options = {}) {
   blockedStepMessage.say(reasonNow, options);
   if (options.details !== false && missingDetailFields().length) setDetailsDrawer(true);
+  blockedStepMessage.uncover();
 }
 
 function clearAiFailureBanner() {
@@ -4470,6 +4505,11 @@ function updateQuoteDateFormatButtons() {
     button.classList.toggle("is-selected", Boolean(state.quoteDateFormat[command]));
     button.setAttribute("aria-pressed", String(Boolean(state.quoteDateFormat[command])));
   });
+  // The box shows its format, as the formatted boxes beside it do.
+  const { bold, italic, underline } = state.quoteDateFormat;
+  Object.assign(elements.quoteDate?.style || {}, {
+    fontWeight: bold ? "700" : "", fontStyle: italic ? "italic" : "", textDecorationLine: underline ? "underline" : "",
+  });
 }
 
 function applyDefaultQuoteDate() {
@@ -4804,6 +4844,8 @@ function wireRichTextEditors() {
       syncControlStates();
       qs(`#${editor.dataset.richTextSource}`)?.dispatchEvent(new Event("input"));
     });
+    // Left, a one-line box shows its first words again, as a plain box does.
+    editor.addEventListener("blur", () => { editor.scrollLeft = 0; });
     editor.addEventListener("keydown", (event) => {
       if (!(event.ctrlKey || event.metaKey)) return;
       const key = event.key.toLowerCase();
@@ -15640,6 +15682,11 @@ function basisQuantityDisplayLabel(line = {}) {
   return `${quantityText}${unit ? ` ${unit}` : " (unit needed)"}`;
 }
 
+// "7 (unit needed)" is wider than its column and takes a second line; a quantity with its unit keeps to one.
+function basisQuantityClass(name, label) {
+  return label.endsWith("(unit needed)") ? `${name} is-unit-needed` : name;
+}
+
 function basisChatLineContext(line = {}) {
   const tag = normalizeBasisTag(line.tag);
   const text = String(line.text ?? "");
@@ -16463,7 +16510,7 @@ function renderBasisLine(section, line, index) {
       <span class="basis-line-meta">
         <span class="basis-line-pill"${pillTitleAttribute}>${escapeHtml(pillLabel)}</span>
         <span class="basis-confidence-pill" title="AI confidence">${escapeHtml(confidenceLabel)}</span>
-        <span class="basis-quantity-text">${basisLineQuantityEditable(line) ? basisQuantityEditButtonHtml(section, line, index, quantityLabel) : escapeHtml(quantityLabel)}</span>
+        <span class="${basisQuantityClass("basis-quantity-text", quantityLabel)}">${basisLineQuantityEditable(line) ? basisQuantityEditButtonHtml(section, line, index, quantityLabel) : escapeHtml(quantityLabel)}</span>
       </span>
       <span class="basis-line-text"${lineTitleAttribute}>
         ${basisLineTextHtml(line)}${basisPossibleMatchesHtml(section, line, index)}
@@ -18145,6 +18192,8 @@ function setBasisChatProposal(proposal, authoritativeLineage, token) {
   elements.basisChatApplyButton.disabled = false;
   elements.basisChatKeepButton.disabled = false;
   appendBasisChatMessage("assistant", "I drafted a proposed update below. Review it, then apply or discard.");
+  // Where the window is too low for all of Re, it scrolls: Discard and Apply come into view.
+  elements.basisChatProposalActions.scrollIntoView?.({ block: "nearest" });
   saveSessionState();
   return true;
 }
@@ -18234,7 +18283,7 @@ function openBasisChatOverlay(scope = "line", options = {}) {
         <span class="basis-confidence-pill" title="AI confidence">${escapeHtml(confidenceLabel)}</span>
       </span>
       <span class="basis-chat-selected-body">
-        <span class="basis-chat-selected-quantity">${escapeHtml(displayQuantityLabel)}</span>
+        <span class="${basisQuantityClass("basis-chat-selected-quantity", displayQuantityLabel)}">${escapeHtml(displayQuantityLabel)}</span>
         <span class="basis-chat-selected-text">${escapeHtml(line.text || state.basisChat.line)}</span>
       </span>
     </span>
@@ -23534,8 +23583,12 @@ function handleDashboardSessionAction(event) {
   if (!card || !elements.dashboardSessionsList?.contains(card)) return;
   const safeSessionId = safeQuoteSessionId(card.dataset.quoteSessionId || "");
   const activeId = safeQuoteSessionId(state.dashboardActiveSessionId || "");
-  const mode = (state.dashboardSelectionMode || (safeSessionId && safeSessionId === activeId)) ? "toggle" : "single";
+  const phone = onPhoneScreen();
+  const mode = (state.dashboardSelectionMode || (!phone && safeSessionId && safeSessionId === activeId)) ? "toggle" : "single";
   setDashboardSelection(safeSessionId, { mode });
+  // On a phone the panel with the quote's figures and buttons lies below the whole list: each tap on a quote goes to it.
+  // Ticking several starts with a tick box or Select.
+  if (phone && mode === "single") elements.dashboardSidePanel.scrollIntoView({ block: "start" });
 }
 
 function handleDashboardOutsideSelectionClick(event) {
@@ -25658,6 +25711,7 @@ function sidePanelBlockReason(panelName) {
 }
 
 function resetQuoteFlowScroll() {
+  document.querySelector(".workspace-pane-scroll")?.classList.remove("has-message-room");
   const scrollTargets = [elements.sideWorkspace, document.querySelector(".workspace-pane-scroll")].filter(Boolean);
   scrollTargets.forEach((target) => {
     if (typeof target.scrollTo === "function") {
