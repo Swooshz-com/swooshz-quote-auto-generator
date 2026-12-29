@@ -2,6 +2,7 @@
 // files sent once. What staff read when the copy's last save fails, when the page is refreshed before the copy is finished,
 // when its company profile is gone, and when other work was open. Synthetic data, no paid AI.
 import { FinishedQuoteChecks, DETAILS } from "./lib/finished-quote.mjs";
+import { QuoteFlow } from "./lib/quote-flow-steps.mjs";
 import { duplicateQuote, assert } from "./lib/synthetic-quote-run.mjs";
 
 const NO_FILES = "Quote copied. The copy has the same Output but no Excel or PDF yet: on the Output step, press Download Excel or View PDF to make them.";
@@ -200,6 +201,33 @@ async function refreshed(checks) {
   const atLast = await refreshAt(SAVES, isLast);
   await checkFinished(checks, atLast, source.prices, "refreshed before the last save");
   await leave();
+
+  // Meanwhile staff open the copy in another tab, change a line on Quote Basis and do not confirm it yet: that stays theirs to
+  // confirm, at Quote Basis, and the copy gets no prices for the line as it was.
+  const lineOf = (draft) => draft.quoteBasisSections.flatMap((section) => section.lines).find((line) => line.id === "carpet");
+  const basisChanges = {
+    "a quantity": [(tab) => tab.typeQuantity("carpet", "50"), ["Include", 50]],
+    "an X": [(tab) => tab.decideLine("carpet", "Exclude"), ["Exclude", 36]],
+  };
+  for (const [what, [change, expected]] of Object.entries(basisChanges)) {
+    const changed = await refreshAt(PRICES, isPost, async ({ quote_session: { session_id: id } }) => {
+      const tab = new QuoteFlow(run, await page.context().newPage());
+      await tab.page.goto(run.server.baseUrl + "/", { waitUntil: "domcontentloaded" });
+      await tab.loaded();
+      await run.openDashboardQuote(tab.page, id);
+      await run.openPanel(tab.page, "basis");
+      await change(tab);
+      await tab.toDashboard();
+      await tab.page.close();
+    });
+    const seen = await onPage(page), saved = (await checks.quote(changed)).draft_state;
+    checks.expect([seen.quote, seen.step, ...[seen.draft, saved].map((draft) => [draft.basisConfirmed, lineOf(draft).tag, Number(lineOf(draft).quantity), catalogue(draft.outputRows)])],
+      [changed, "basis", [false, ...expected, 0], [false, ...expected, 0]], `${what} changed on Quote Basis in another tab was confirmed by the refresh`);
+    await leave();
+    // The list shows five quotes: the source stays among them.
+    await run.api(page, "DELETE", `/api/quote-sessions/${changed}`);
+    await flow.refresh();
+  }
 
   // The last save, sent before the refresh, gets to the server while the page goes on with the copy.
   saves = 0;
