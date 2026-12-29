@@ -399,6 +399,46 @@
       "bills": null
     },
     {
+      "id": "cq-note-numbers-in-words",
+      "why": "numbers that are no size (a count of sentences, a time of day) in Re on a note staff sized: the size stays",
+      "line": {
+        "section": "Synthetic Structures",
+        "text": "Cable trays to be reviewed",
+        "note": true
+      },
+      "staff": [
+        {
+          "at": "basis",
+          "quantity": "3 nos"
+        },
+        {
+          "at": "re",
+          "message": "split the wording into two sentences",
+          "reply": {
+            "text": "Cable trays. To be reviewed."
+          }
+        },
+        {
+          "at": "re",
+          "message": "add access from 22:00",
+          "reply": {
+            "text": "Cable trays. To be reviewed, access from 10 pm"
+          }
+        },
+        {
+          "at": "output",
+          "field": "price",
+          "value": "6"
+        }
+      ],
+      "bills": {
+        "quantity": 3,
+        "unit": "nos",
+        "description": "Cable trays. To be reviewed, access from 10 pm",
+        "price": 6
+      }
+    },
+    {
       "id": "cq-re-wording-after-typed",
       "why": "a wording-only Re after staff typed a size: theirs stays, not the AI's first one",
       "line": {
