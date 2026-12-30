@@ -31,7 +31,7 @@ try {
     { session_id: "quote-browser-mapped", customer_summary: { customer_name: "Mapped fixture" },
       created_by: "alpha-operator" + "@" + "example.test", dashboard_summary_only: true,
       // A row as an older server sent it: the card must still show no AI spend (#443).
-      ai_spend: { total: { status: "reported", display: "USD 0.25" } } },
+      ai_spend: { total: { status: "reported", display: "USD 0.25" }, categories: [{ label: "Quote basis", display: "USD 0.17" }] } },
     { session_id: "quote-browser-unmapped", customer_summary: { customer_name: "Legacy fixture" },
       created_by: "", dashboard_summary_only: true },
   ];
@@ -231,8 +231,23 @@ try {
   assert.equal(await cards.count(), 2);
   const mappedCardText = await cards.filter({ hasText: "Mapped fixture" }).innerText();
   assert.ok(!mappedCardText.includes("AI spend") && !mappedCardText.includes("USD 0.25"), "The Dashboard card shows AI spend");
+  // Nor does the rest of the Dashboard, in words or in hover text: the counts, the line under Quote List, the Selected
+  // session panel and Bulk selection.
+  const reads = (selector) => page.locator(selector).evaluate((root) => [root.innerText, ...[root, ...root.querySelectorAll("[title], [aria-label]")]
+    .flatMap((node) => [node.getAttribute("title"), node.getAttribute("aria-label")])].filter(Boolean).join(" ").replace(/\s+/g, " ").trim());
+  const showsNoSpend = async (selector) => assert.doesNotMatch(await reads(selector), /AI spend|AI cost|USD 0\.|0\.25|0\.17/i, `${selector} shows AI spend`);
+  assert.deepEqual(await page.locator(".dashboard-summary-card strong + span").allInnerTexts(), ["Total sessions", "Generated", "Exports ready"]);
+  assert.equal(await page.locator("#dashboardSessionCount").innerText(), "Showing 1-2 of 2 sessions.");
+  await page.locator("#dashboardSelectModeButton").click();
+  for (const name of ["Mapped fixture", "Legacy fixture"]) await cards.filter({ hasText: name }).click();
+  await page.locator("#dashboardSelectedSessionPanel").getByRole("heading", { name: "Bulk selection", exact: true }).waitFor();
+  assert.equal((await page.locator("#dashboardSelectedSessionPanel .dashboard-bulk-selection-summary").innerText()).replace(/\s+/g, " ").trim(), "2 quote sessions selected");
+  await showsNoSpend("#dashboardSelectedSessionPanel");
+  await page.getByRole("button", { name: "Clear selection", exact: true }).click();
   await cards.filter({ hasText: "Mapped fixture" }).click();
   await page.getByText("Created by alpha-operator" + "@" + "example.test", { exact: true }).waitFor();
+  await showsNoSpend("#dashboardSelectedSessionPanel");
+  await showsNoSpend("#quoteDashboardPanel");
   assert.equal(await page.getByRole("button", { name: "Modify quote" }).isDisabled(), true);
   for (const creator of ["ALPHA-OPERATOR" + "@" + "EXAMPLE.TEST", "OPERATOR"]) {
     await page.locator("#dashboardSearchInput").fill(creator);

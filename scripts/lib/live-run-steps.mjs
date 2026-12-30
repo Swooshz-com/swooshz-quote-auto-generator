@@ -889,7 +889,7 @@ export const CORE_STEPS = [
     kit.have.quote = kit.have.draft;
     must(seen.questions === 0, "the analysis stopped to ask", seen.questions);
     return seen;
-  }, { usd: AI_DRAFT_RESERVE_USD, skips: { "AN-03": "Known details with a stated size, that no AI spend shows", "AN-06": "where the AI's doubts stand" } }),
+  }, { usd: AI_DRAFT_RESERVE_USD, skips: { "AN-03": "Known details with a stated size, a part seen in several renders, that no AI spend shows", "AN-06": "where the AI's doubts stand" } }),
   step("admin", "QB-09", "Confirm with an undecided line is refused", async (kit, app) => {
     kit.need("quote", "the run's analysed quote");
     if (!(await app.findLine("undecided"))) throw new NotRun("the analysis left no line to decide");

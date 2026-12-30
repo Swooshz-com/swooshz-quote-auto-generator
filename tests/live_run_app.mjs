@@ -1,6 +1,7 @@
 // The app on this machine with what staff had before a live feature run, all made up, for the tests of such a run
 // (tests/test_live_feature_run_app.mjs and tests/test_live_feature_run_stops.mjs).
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { PRICES } from "../scripts/lib/live-run-steps.mjs";
@@ -114,6 +115,28 @@ export async function saysOf({ run }, kit, app, faults) {
   }
   delete app.home;
   return said;
+}
+
+// The lines of the list a run is still writing: none until its folder and the list in it are both there.
+export function linesSoFar(logs) {
+  const [tag] = fs.existsSync(logs) ? fs.readdirSync(logs) : [];
+  const list = tag && path.join(logs, tag, "items.jsonl");
+  return list && fs.existsSync(list) ? fs.readFileSync(list, "utf8").split("\n") : [];
+}
+
+// Stops a run's process the moment "reached" says so, and also when the wait for it fails: a run left going would change
+// what the next test looks at.
+export async function stopWhen(child, reached) {
+  const ended = once(child, "exit");
+  try {
+    while (!reached()) {
+      assert.deepEqual([child.exitCode, child.signalCode], [null, null], "the run ended before it could be stopped");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  } finally {
+    child.kill("SIGKILL");
+    await ended;
+  }
 }
 
 export const outputOf = (settings) => {
