@@ -23553,9 +23553,14 @@ function dashboardSessionCard(session = {}) {
   const active = safeQuoteSessionId(state.dashboardActiveSessionId || "") === safeSessionId;
   const selectionMode = Boolean(state.dashboardSelectionMode);
   const checkboxLabel = `Select ${customer} ${project}`.trim();
+  const cardClass = `dashboard-session-card${active ? " is-active" : ""}${selected ? " is-selected" : ""}${selectionMode ? " is-selection-mode" : ""}`;
+  // Each tag whole, so the release checklist's check sees both buttons: the card and, on a phone, what stands above its actions.
+  const cardTag = quoteInList.onPhone
+    ? `<article class="${cardClass}" data-quote-session-id="${escapeHtml(safeSessionId)}">`
+    : `<article class="${cardClass}" data-quote-session-id="${escapeHtml(safeSessionId)}" role="button" tabindex="0" aria-selected="${active ? "true" : "false"}">`;
   return `
-    <article class="dashboard-session-card${active ? " is-active" : ""}${selected ? " is-selected" : ""}${selectionMode ? " is-selection-mode" : ""}" data-quote-session-id="${escapeHtml(safeSessionId)}"${quoteInList.onPhone ? "" : ` role="button" tabindex="0" aria-selected="${active ? "true" : "false"}"`}>
-      <div class="dashboard-session-main"${quoteInList.openerAttributes(safeSessionId)}>
+    ${cardTag}
+      ${quoteInList.openerTag(safeSessionId)}
         <div class="dashboard-session-record-zone dashboard-session-primary-zone">
           <label class="dashboard-session-select-control" data-dashboard-select-control ${selectionMode ? "" : "hidden"}>
             <input type="checkbox" data-dashboard-select aria-label="${escapeHtml(checkboxLabel)}" ${selected ? "checked" : ""}>
@@ -24249,10 +24254,10 @@ class QuoteInList {
   }
 
   // The card itself is no button on a phone, as it holds some: what stands above its actions is. While ticking, the box is.
-  openerAttributes(sessionId) {
-    if (!this.onPhone || state.dashboardSelectionMode) return "";
+  openerTag(sessionId) {
+    if (!this.onPhone || state.dashboardSelectionMode) return '<div class="dashboard-session-main">';
     const open = sessionId === this.openId;
-    return ` role="button" tabindex="0" aria-expanded="${open}"${open ? ` aria-controls="${QuoteInList.ACTIONS_ID}"` : ""}`;
+    return `<div class="dashboard-session-main" role="button" tabindex="0" aria-expanded="${open}"${open ? ` aria-controls="${QuoteInList.ACTIONS_ID}"` : ""}>`;
   }
 
   draw(sessions) {
