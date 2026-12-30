@@ -424,8 +424,14 @@ const state = {
   // A quote made by another staff member, open for reading (the server's view_only). Nothing on it is saved.
   quoteViewOnly: false,
   activeJob: null,
-  // The rate the quote had in each currency staff left since (exchangeRateKey). Kept in this tab only.
+  // The two currencies the rate box shows the rate of, and what it said for the ones it showed before
+  // (syncQuoteExchangeRateField). Kept in this tab only.
+  exchangeRateBoxKey: null,
   leftExchangeRates: {},
+  // Each two currencies, as "SGD USD", staff said a rate of 1 is right for: typed, or answered at Confirm. Saved with the quote.
+  rateOfOneMeant: [],
+  // When Confirm last asked about the rate of 1 of this quote, by the page's clock (performance.now).
+  rateOfOneAskedAt: 0,
   // The rate the opened quote was saved with in its reference's own currency, where it is 1 (CU-03). Kept in this tab only.
   replacedExchangeRate: null,
   quoteCommercialTouched: {
@@ -2264,7 +2270,7 @@ function clearAiFailureBanner() {
 // Another quote is on the page: an error staff closed on the last one does not stay closed on this one.
 function forgetQuoteErrors() {
   state.analysisNotDone = "";
-  ["analysis", "file", "export", "download", CURRENCY_KEPT_SOURCE].forEach((source) => renderMessages([], "", { source }));
+  ["analysis", "file", "export", "download", CURRENCY_KEPT_SOURCE, PICKED_REFERENCE_GONE_SOURCE].forEach((source) => renderMessages([], "", { source }));
   blockedStepMessage.forget();
 }
 
@@ -3178,9 +3184,21 @@ function pickedPricingReference() {
   return pricingReferenceId && source ? pricingReferenceFromSelectionValue(`${source}::${pricingReferenceId}`) : null;
 }
 
-// What the list shows as chosen: the quote's own reference, or, while a choice is owed, only what staff picked.
+// What the list shows as chosen: what staff picked until Next takes it, else the quote's own reference, or none while a
+// choice is owed.
 function shownPricingReferenceValue() {
-  return pricingReferenceSelectValue((pricingReferenceChoiceIsOwed() ? pickedPricingReference() : currentPricingReference()) || {});
+  return pricingReferenceSelectValue(pickedPricingReference() || (pricingReferenceChoiceIsOwed() ? null : currentPricingReference()) || {});
+}
+
+const PICKED_REFERENCE_GONE_SOURCE = "picked_reference_gone";
+
+// Deleted in Settings, here or by another admin, after staff picked it: the list shows the quote's own again, and they are told.
+function dropPickedReferenceThatIsGone() {
+  if (!state.pricingReferenceSelectionIntent || !state.pricingReferences.length || pickedPricingReference()) return;
+  resetPendingPricingReferenceSelection();
+  const next = currentPricingReference() && !pricingReferenceChoiceIsOwed()
+    ? ", so the quote stays with the one it had. Pick another there if it should not." : ". Pick another one.";
+  renderMessages([withErrorCode(`The pricing reference picked on Customer is no longer there${next}`, "PRICING_REFERENCE_UNAVAILABLE")], "error", { source: PICKED_REFERENCE_GONE_SOURCE });
 }
 
 // The list of pricing references. While a choice is owed it starts with an entry that is none of them, so picking the
@@ -3207,6 +3225,7 @@ function resetPendingPricingReferenceSelection() {
   const appliedValue = shownPricingReferenceValue();
   const changed = elements.profileSelect.value !== appliedValue;
   if (changed) elements.profileSelect.value = appliedValue;
+  syncQuoteExchangeRateField();
   renderPendingPricingReferenceBasis();
   updateSidePanelNav();
   return changed;
@@ -4093,7 +4112,8 @@ function renderQuoteCommercialReviewState() {
     return false;
   }
   const review = state.quoteCommercialReview || {};
-  renderMessages([withErrorCode(quoteCommercialReviewText(review), "PRICING_REFERENCE_UNAVAILABLE")], "error", {
+  // That the picked one is gone says to choose too, and why staff must do it again.
+  if (stepMessagePopup.source !== PICKED_REFERENCE_GONE_SOURCE) renderMessages([withErrorCode(quoteCommercialReviewText(review), "PRICING_REFERENCE_UNAVAILABLE")], "error", {
     source: "commercial_review", key: JSON.stringify([review.reason_code, review.blocked_identity]),
   });
   setResultStatus("Pricing review required", "is-warn");
@@ -4249,6 +4269,7 @@ function restoreQuoteCommercialOverrideSnapshot(snapshot = {}, options = {}) {
   }
   syncQuoteCurrencyCustomInput();
   committedOutputCurrency = quoteCurrencyControlValue();
+  state.exchangeRateBoxKey = null;
   syncQuoteExchangeRateField();
   syncQuoteCommercialContextPills();
   updateOutputHeader();
@@ -4305,24 +4326,63 @@ function exchangeRateKey() {
   return `${quotePricesCurrency()} ${collectQuoteCurrency()}`;
 }
 
-function collectQuoteExchangeRate() {
-  if (quoteIsInReferenceCurrency()) return 1;
-  const value = Number(String(elements.quoteExchangeRate?.value || "").trim());
+// The two currencies on the screen, which the rate box is for. They are not the quote's yet while Next has not taken the
+// pricing reference staff picked, or while a custom currency has no three letters.
+function shownExchangeRateKey() {
+  const picked = pendingPricingReferenceSelectionChanged() || pricingReferenceChoiceIsOwed() ? pickedPricingReference() : null;
+  const pricesIn = picked ? normalizeCurrencyLabel(picked.currency) : quotePricesCurrency();
+  // The quote goes to the picked one's currency with it, except one staff chose (takePricingReferenceCurrency).
+  return `${pricesIn} ${picked && !quoteCommercialFieldIsTouched("quoteCurrency") ? pricesIn : quoteCurrencyControlValue()}`;
+}
+
+function exchangeRateBoxIsAlways1() {
+  const [pricesIn, currency] = shownExchangeRateKey().split(" ");
+  return Boolean(pricesIn) && pricesIn === currency;
+}
+
+function exchangeRateNumber(text) {
+  const value = Number(String(text ?? "").trim());
   return Number.isFinite(value) && value > 0 ? value : null;
 }
 
+// Each rate of this quote by its two currencies, the one in the box too.
+function exchangeRatesByKey() {
+  const key = state.exchangeRateBoxKey;
+  return !key ? state.leftExchangeRates : { ...state.leftExchangeRates, [key]: elements.quoteExchangeRate?.value || "" };
+}
+
+// The rate the quote's money is worked out with, also while the box shows the one for two other currencies. null: nobody
+// typed one yet, and it is never taken as 1.
+function collectQuoteExchangeRate() {
+  if (quoteIsInReferenceCurrency()) return 1;
+  const key = exchangeRateKey();
+  return exchangeRateNumber(key === shownExchangeRateKey() ? elements.quoteExchangeRate?.value : exchangeRatesByKey()[key]);
+}
+
+// Whether staff must type a rate before Next. An unfinished custom currency has none yet: its letters come first.
+function exchangeRateIsMissing() {
+  return Boolean(quoteCurrencyControlValue()) && !exchangeRateBoxIsAlways1() && exchangeRateNumber(elements.quoteExchangeRate?.value) === null;
+}
+
+// A rate is for two currencies, from the prices' to the quote's. When the two on the screen change, what the box says is put
+// away for the old two, and the box shows what was put away for the new two, or nothing: staff type it, 1 included (#443).
+// Whoever puts a saved rate in the box clears exchangeRateBoxKey first, so it counts for the two on the screen.
 function syncQuoteExchangeRateField() {
   if (elements.quoteExchangeRateField) elements.quoteExchangeRateField.hidden = false;
   if (!elements.quoteExchangeRate) return;
-  if (quoteIsInReferenceCurrency()) {
-    elements.quoteExchangeRate.value = "1";
-    return;
+  const key = shownExchangeRateKey(), last = state.exchangeRateBoxKey;
+  if (last !== null && last !== key) {
+    const [pricesIn, currency] = key.split(" "), [pricesWereIn, currencyWas] = last.split(" "), { value } = elements.quoteExchangeRate;
+    // What the prices are in is not known just now, as while the pricing references are not read: the box is for the ones before.
+    if (!pricesIn && currency === currencyWas) return;
+    state.leftExchangeRates = exchangeRatesByKey();
+    // Nobody knows what the prices were in: the rate may be a real one, so it stays and staff are asked to check it. The 1 of a
+    // quote that was never saved is only what the box starts with.
+    const stays = currency === currencyWas && !pricesWereIn && (state.quoteSessionDraftSaveStarted || exchangeRateNumber(value) !== 1);
+    elements.quoteExchangeRate.value = state.leftExchangeRates[key] ?? (stays ? value : "");
   }
-  // Back in a currency staff left: its rate is there again, once, so one they type over it stays.
-  const { [exchangeRateKey()]: left, ...others } = state.leftExchangeRates;
-  if (left === undefined) return;
-  elements.quoteExchangeRate.value = left;
-  state.leftExchangeRates = others;
+  state.exchangeRateBoxKey = key;
+  if (exchangeRateBoxIsAlways1()) elements.quoteExchangeRate.value = "1";
 }
 
 // What staff read when a rate other than 1 does not count.
@@ -4349,10 +4409,7 @@ function quoteExchangeRateText(value = collectQuoteExchangeRate()) {
 
 function quoteFxMultiplier(value = collectQuoteExchangeRate()) {
   const number = Number(value);
-  if (Number.isFinite(number) && number > 0) return number;
-  const ownedCommercial = typeof state !== "undefined"
-    && ["EXISTING", "RECOVERED"].includes(String(state.quoteCommercialLifecycle || ""));
-  return ownedCommercial ? Number.NaN : 1;
+  return Number.isFinite(number) && number > 0 ? number : Number.NaN;
 }
 
 function syncQuoteCommercialContextPills() {
@@ -4441,9 +4498,47 @@ function replacedExchangeRateMessage() {
   return `${ownCurrencyRateMessage()} It was saved with ${rate}.${files ? ` The files made before (${files}) may still have the prices at ${rate}${state.quoteViewOnly ? "" : " until you make them again"}.` : ""}`;
 }
 
-// What an opened quote shows otherwise than it was saved: one popup holds it all.
-function saySavedQuoteDiffers({ referencesRead = true } = {}) {
-  const messages = [replacedExchangeRateMessage(), referencesRead ? pricingReferenceTaxChangedMessage() : ""].filter(Boolean);
+// A quote in another currency than its prices at a rate of 1 nobody said is right: the box started with 1 once, so staff may
+// have left it (#443). "" when it has no pricing reference yet, or was saved without a currency.
+function untypedRateOfOneMessage() {
+  const pricesIn = quotePricesCurrency(), currency = collectQuoteCurrency();
+  if (quoteCommercialReviewRequired() || !pricesIn || !currency || currency === pricesIn || collectQuoteExchangeRate() !== 1
+    || state.rateOfOneMeant.includes(exchangeRateKey())) return "";
+  const said = `This quote is in ${currency} at an exchange rate of 1: ${pricesIn} 100 is charged as ${currency} 100.`;
+  if (state.quoteViewOnly) return said;
+  return `${said} If that is wrong, type the rate on the Customer step, press Next, then press Confirm Quotation Basis on the Quote Basis step and make the Excel again.`;
+}
+
+function askRateOfOneMessage() {
+  const message = untypedRateOfOneMessage();
+  return message && `${message} If 1 is right, press Confirm Quotation Basis again.`;
+}
+
+function setRateOfOneMeant(key, meant) {
+  state.rateOfOneMeant = [...state.rateOfOneMeant.filter((other) => other !== key), ...(meant ? [key] : [])];
+}
+
+const RATE_OF_ONE_READ_MS = 1000;
+
+// When staff pressed, by the page's clock (performance.now). A slow page gets to a press later than that. A press that names
+// no time of that clock counts from now, so it can always answer.
+function pressedAt(event) {
+  const now = performance.now(), at = Number(event?.timeStamp);
+  return at > 0 && at <= now ? at : now;
+}
+
+// Whether this press of Confirm answers the question of the press before. One that comes sooner is the second press of a
+// double click, or a key held down: nobody has read the question yet.
+function rateOfOneIsAnswered(press) {
+  if (!state.rateOfOneAskedAt || pressedAt(press) - state.rateOfOneAskedAt < RATE_OF_ONE_READ_MS) return false;
+  setRateOfOneMeant(exchangeRateKey(), true);
+  return true;
+}
+
+// What staff should know of an opened quote, such as what it shows otherwise than it was saved: one popup holds it all, a new
+// copy's own notes (copyNotes) first.
+function saySavedQuoteDiffers({ referencesRead = true, copyNotes = [] } = {}) {
+  const messages = [...copyNotes, untypedRateOfOneMessage(), replacedExchangeRateMessage(), referencesRead ? pricingReferenceTaxChangedMessage() : ""].filter(Boolean);
   if (messages.length) renderMessages(messages, "warn", { source: "saved_quote_differs" });
 }
 
@@ -4455,14 +4550,14 @@ function takePricingReferenceCurrency(previousCurrency = "") {
   const currency = selectedPricingReferenceCurrency();
   const typedCurrency = quoteCommercialFieldIsTouched("quoteCurrency");
   const typedRate = quoteCommercialFieldIsTouched("quoteExchangeRate");
-  const differs = collectQuoteCurrency() !== currency || collectQuoteExchangeRate() !== 1;
+  const money = () => `${collectQuoteCurrency()} ${collectQuoteExchangeRate()}`, before = money();
+  // From here the quote's prices are in the reference's currency, whatever its own record of them says.
+  state.quoteCommercialSnapshot = null;
   if (!typedCurrency) setQuoteCurrencyControls(currency);
-  if (collectQuoteCurrency() === currency) {
-    setInputValue(elements.quoteExchangeRate, "1");
-    syncQuoteCommercialContextPills();
-    if (differs && state.outputRows.length) markOutputRowsDirty();
-    updateOutputHeader();
-  }
+  syncQuoteExchangeRateField();
+  syncQuoteCommercialContextPills();
+  if (money() !== before && state.outputRows.length) markOutputRowsDirty();
+  updateOutputHeader();
   return currency !== previousCurrency && (typedCurrency || typedRate);
 }
 
@@ -4495,8 +4590,9 @@ function resetQuoteCommercialFieldsToSelectedPricingReference(options = {}) {
   if (elements.taxLabel) elements.taxLabel.value = normalizeTaxLabel(tax.label || DEFAULT_TAX_LABEL);
   setInputValue(elements.taxRate, taxRatePercentText(tax.rate ?? DEFAULT_TAX_RATE));
   setQuoteCurrencyControls(currency);
-  setInputValue(elements.quoteExchangeRate, "1");
-  state.leftExchangeRates = {};
+  // The 1 a quote starts with before it has prices. For any others syncQuoteExchangeRateField puts it in, where the rate is 1.
+  setInputValue(elements.quoteExchangeRate, quotePricesCurrency() || state.quoteSessionDraftSaveStarted ? "" : "1");
+  Object.assign(state, { exchangeRateBoxKey: null, leftExchangeRates: {} });
   setInputValue(elements.quoteTaxLabel, normalizeTaxLabel(tax.label || DEFAULT_TAX_LABEL));
   setInputValue(elements.quoteTaxRate, taxRatePercentText(tax.rate ?? DEFAULT_TAX_RATE));
   if (quoteCommercialReviewRequired()) {
@@ -5161,7 +5257,7 @@ function applyQuoteDetails(details = {}, options = {}) {
     const savedExchangeRate = Number(hasOwnValue(details, "exchange_rate") || ownedCommercial ? details.exchange_rate : 1);
     setInputValue(elements.quoteExchangeRate, Number.isFinite(savedExchangeRate) && savedExchangeRate > 0 ? String(savedExchangeRate) : "");
   }
-  if (!partial) state.leftExchangeRates = {};
+  if (!partial) Object.assign(state, { exchangeRateBoxKey: options.exchangeRateIsFor ?? null, leftExchangeRates: options.leftExchangeRates ?? {}, rateOfOneMeant: [] });
   syncQuoteExchangeRateField();
   syncQuoteCommercialContextPills();
   if (shouldApply(quoteText, "terms_heading", partial)) setInputValue(elements.termsHeading, quoteText.terms_heading);
@@ -6733,7 +6829,9 @@ function buildSessionSnapshot() {
     clarificationFileSignature: state.clarificationFileSignature,
     boothDimensions: state.boothDimensions,
     knownDetailsSize: state.knownDetailsSize,
-    leftExchangeRates: state.leftExchangeRates,
+    leftExchangeRates: exchangeRatesByKey(),
+    rateOfOneMeant: state.rateOfOneMeant,
+    pickedPricingReference: state.pricingReferenceSelectionIntent,
     originalAnalysisSnapshot: state.originalAnalysisSnapshot,
     // Only quotes started from #363 carry this record; older drafts keep their saved shape.
     ...standardServiceDecisionsForSave(),
@@ -7634,6 +7732,28 @@ function quoteSessionSnapshotForRestoration(savedState = {}) {
   return { containers, draftCandidates, containerMalformed, nestedSession, restoredState };
 }
 
+// Draws what each step shows of the quote on this page: one just restored, or a copy just made.
+function renderQuoteStepContents() {
+  renderFiles();
+  // A re-analysed quote not confirmed again has its earlier Output rows only here; the first pricing results had no price_mode.
+  // They are restored as saved Output rows are, so the total below adds up what the table shows (#209).
+  renderPricingMatches(state.outputRows.length ? state.outputRows : state.pricingMatches.map((row) => (
+    normalizeRestoredPricingRow(row.price_mode ? row : outputRowFromPricingMatch(row), normalizeOutputRow)
+  )));
+  renderMatchSummary({ pricing_matches: state.outputRows });
+  clearPricingReviewMessages();
+  if (state.aiFailed) {
+    clearAiFailedDraftState();
+    renderBasisFailureState();
+  } else if (state.lineItems.length || state.quoteBasisSections.length || Object.values(state.quoteBasis).some((value) => splitLines(value).length > 0)) {
+    updateQuoteBasisCard(state.draftSource || "restored");
+  } else {
+    renderBasisEmptyState();
+  }
+  updateDownloadButton();
+  setResultStatus(state.aiFailed ? "No usable AI draft" : state.downloadFile ? "Completed" : "No job yet", state.aiFailed ? "is-bad" : state.downloadFile ? "is-ok" : "");
+}
+
 async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   if (!isPlainObject(saved) || saved.version !== QUOTE_SESSION_STATE_VERSION) {
@@ -7771,6 +7891,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   );
   state.typedTaxCheckedWith = "";
   state.uncountedPricesSaid = [];
+  state.rateOfOneAskedAt = 0;
   syncSelectedPricingReference();
   // A new quote chooses its pricing reference before its first save. One already being saved without any keeps the review it
   // always had: the server refuses a quote with neither prices nor a review, and what staff typed would not be saved.
@@ -7783,7 +7904,11 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     quoteDetailsWithFallbackDefaults(selectedPreset()?.details || {}, savedQuoteDetails, { preserveSavedState: true }),
     { preserveMissingLogo: true, serverFiles: options.serverFiles }
   );
-  applyQuoteDetails(restoredQuoteDetails, { includeLogo: true, clearLogo: true, keepUnloadedLogo: true });
+  applyQuoteDetails(restoredQuoteDetails, { includeLogo: true, clearLogo: true, keepUnloadedLogo: true,
+    // Only this tab's own copy holds the rates put away.
+    leftExchangeRates: isOwnedBrowserSnapshot && isPlainObject(savedState.leftExchangeRates) ? { ...savedState.leftExchangeRates } : {},
+    // The saved rate is from the currency its prices were in then, also where the rest of that record no longer fits the quote.
+    exchangeRateIsFor: savedBasis && savedQuoteDetails.currency ? `${savedBasis.currency} ${normalizeCurrencyLabel(savedQuoteDetails.currency)}` : null });
   state.images = await restoreSessionImages(restoredState.images, options.serverFiles ?? null);
   draftFileContents.noteServerFiles(targetSessionId, options.serverFiles ?? null);
   const restoredBasis = typeof canonicalQuoteBasis === "function"
@@ -7875,7 +8000,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     restoredState.pdfFileRevision ?? restoredState.pdfFile?.output_revision,
     -1
   );
-  if (isOwnedBrowserSnapshot && isPlainObject(savedState.leftExchangeRates)) state.leftExchangeRates = { ...savedState.leftExchangeRates };
+  if (Array.isArray(restoredState.rateOfOneMeant)) state.rateOfOneMeant = restoredState.rateOfOneMeant.filter((key) => typeof key === "string");
   // Saved with a rate other than 1 in its reference's currency: Output shows its prices at 1 now, so a file made before is
   // no longer this quote's. The file and the saved quote stay as they are until staff save or download again. A quote opened
   // for reading keeps offering its file, so this tab's copy of it, at 1 by then, holds the saved rate for the message.
@@ -7916,29 +8041,17 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     state.isPreparingOutput = false;
     state.restorableOverlay = "";
   }
-  renderFiles();
-  // A re-analysed quote not confirmed again has its earlier Output rows only here; the first pricing results had no price_mode.
-  // They are restored as saved Output rows are, so the total below adds up what the table shows (#209).
-  renderPricingMatches(state.outputRows.length ? state.outputRows : state.pricingMatches.map((row) => (
-    normalizeRestoredPricingRow(row.price_mode ? row : outputRowFromPricingMatch(row), normalizeOutputRow)
-  )));
-  renderMatchSummary({ pricing_matches: state.outputRows });
-  clearPricingReviewMessages();
-  if (state.aiFailed) {
-    clearAiFailedDraftState();
-    renderBasisFailureState();
-  } else if (state.lineItems.length || state.quoteBasisSections.length || Object.values(state.quoteBasis).some((value) => splitLines(value).length > 0)) {
-    updateQuoteBasisCard(restoredState.draftSource || "restored");
-  } else {
-    renderBasisEmptyState();
-  }
-  updateDownloadButton();
-  setResultStatus(state.aiFailed ? "No usable AI draft" : state.downloadFile ? "Completed" : "No job yet", state.aiFailed ? "is-bad" : state.downloadFile ? "is-ok" : "");
+  renderQuoteStepContents();
   setWorkflowStage(rejectedRestoredActiveJob || options.suppressAutomaticOperations === true
     ? restoredIdleStage(restoredState) : restoredWorkflowStage(restoredState));
   // An earlier release saved "generating" as the quote's step, and did not say which one was before it.
   if (state.workflowStage === "generating") state.stageBeforeWaiting = "generating";
   forgetQuoteErrors();
+  // A pricing reference picked before the refresh is still picked. The quote's own rate is in the box by now.
+  if (isOwnedBrowserSnapshot && isPlainObject(savedState.pickedPricingReference)) {
+    state.pricingReferenceSelectionIntent = savedState.pickedPricingReference;
+    renderProfileOptions();
+  }
   if (state.aiFailed) {
     showAiFailureBanner();
   } else {
@@ -9129,6 +9242,7 @@ function clearCustomerDetails() {
   setInputValue(elements.quoteDate, todayDateInputValue());
   applyQuoteDateFormatFromHtml("");
   setInputValue(elements.projectNumber, "");
+  state.pricingReferenceSelectionIntent = null;
   resetQuoteCommercialFieldsToSelectedPricingReference({ markOwned: true });
   clearGeneratedQuoteState();
   renderProfileOptions();
@@ -9677,6 +9791,9 @@ function renderProfileOptions() {
   elements.profileSelect.setAttribute("aria-disabled", String(elements.profileSelect.disabled));
   renderSelectedPricingReferenceSummary();
   renderPricingReferenceDeleteOptions();
+  dropPickedReferenceThatIsGone();
+  syncQuoteExchangeRateField();
+  if (state.pricingReferenceSelectionIntent) renderPendingPricingReferenceBasis();
 }
 
 function firstPricingReferenceOptionValue() {
@@ -10121,7 +10238,6 @@ function showPricingReferenceDeleteConfirm(reference) {
 
 function openSettingsModal() {
   if (!canManagePricingReferences()) return;
-  if (state.activeSidePanel === "customer" && !pricingReferenceChoiceIsOwed()) resetPendingPricingReferenceSelection();
   openPricingReferenceModal();
 }
 
@@ -12900,7 +13016,8 @@ function quoteDependencyChangesForNext() {
   if (!quoteHasDerivedResults()) return [];
   const changes = [];
   if (referenceFilesChangedSinceAnalysis()) changes.push("reference_files");
-  if (pendingPricingReferenceSelectionChanged()) changes.push("pricing_reference");
+  // Next on Customer takes a picked pricing reference, not the step before it.
+  if (state.activeSidePanel === "customer" && pendingPricingReferenceSelectionChanged()) changes.push("pricing_reference");
   return changes;
 }
 
@@ -13080,6 +13197,7 @@ function applyPendingPricingReferenceSelection() {
   const unchanged = nextReference.id === state.pricingReferenceId
     && nextReference.source === state.pricingReferenceSource;
   if (unchanged && !quoteCommercialReviewRequired()) {
+    renderPendingPricingReferenceBasis();
     return false;
   }
   // What the quote's prices were in until now: read from the quote, as the page may already hold the changed reference.
@@ -13153,6 +13271,8 @@ function handleProfileSelectionChange() {
     resetPendingPricingReferenceSelection();
     return;
   }
+  renderMessages([], "", { source: PICKED_REFERENCE_GONE_SOURCE });
+  syncQuoteExchangeRateField();
   renderPendingPricingReferenceBasis();
   updateSidePanelNav();
 }
@@ -15702,12 +15822,22 @@ function commitActiveOutputEditor(options = {}) {
     if (options.commit !== false) sayOpenPriceBox();
     return outcome;
   }
-  if (!options.currencyChange && committedOutputCurrency && quoteCurrencyControlValue() !== committedOutputCurrency) {
-    elements.quoteCurrency?.setCustomValidity("Complete or cancel the prospective quote currency before continuing.");
+  // A press that leaves Customer waits for a custom currency's letters. A save in the background does not: the quote is
+  // still in the currency it had.
+  const unused = options.currencyChange || options.commit === false ? "" : unusedCurrencyReason();
+  if (unused) {
+    elements.quoteCurrency?.setCustomValidity(unused);
     elements.quoteCurrency?.reportValidity();
     return "blocked";
   }
   return outcome;
+}
+
+// Why the currency on Customer is not the quote's: a custom one counts once its three letters are there.
+function unusedCurrencyReason() {
+  if (!committedOutputCurrency || quoteCurrencyControlValue() === committedOutputCurrency) return "";
+  const typed = String(elements.quoteCurrencyCustom?.value || "").trim();
+  return `${typed ? `Currency "${typed}" is not used: a` : "A"} custom currency needs its three letters, such as JPY. Type them, or choose a currency from the list. This quote is still in ${committedOutputCurrency}.`;
 }
 
 function renderBasisEmptyState(message = "Load images, complete Customer and Quote Company, then start analysis to review the draft here.") {
@@ -18982,7 +19112,7 @@ function missingCustomerFields() {
   else if (!/^20\d{2}-/.test(elements.quoteDate.value.trim())) missing.push("Quote date with a year from 2000 to 2099");
   if (!elements.projectNumber.value.trim()) missing.push("Project number");
   // A rate that is needed and not above 0 is refused, never read as 1 (#442).
-  if (collectQuoteExchangeRate() === null) missing.push("Exchange rate above 0");
+  if (exchangeRateIsMissing()) missing.push("Exchange rate above 0");
   return missing;
 }
 
@@ -20733,6 +20863,8 @@ function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot = b
     boothDimensions: snapshot.boothDimensions,
     // The booth size card and its answer. Sent only when there is one, so any other saved quote stays as it was saved.
     ...(snapshot.knownDetailsSize?.proposal || snapshot.knownDetailsSize?.decision ? { knownDetailsSize: snapshot.knownDetailsSize } : {}),
+    // What staff said of a rate of 1, sent only when they did.
+    ...(snapshot.rateOfOneMeant?.length ? { rateOfOneMeant: snapshot.rateOfOneMeant } : {}),
     originalAnalysisSnapshot: snapshot.originalAnalysisSnapshot,
     ...(snapshot.standardServiceRows ? { standardServiceRows: snapshot.standardServiceRows } : {}),
     basisConfirmed: snapshot.basisConfirmed,
@@ -21166,9 +21298,14 @@ function quoteSessionSaveFailureCode(failure = null) {
   return errorCodeFrom(failure);
 }
 
+// A copy opens from this page also when its last save, the one with its prices, did not go through (#445).
+const COPY_LAST_SAVE_FAILED_MESSAGE = "The quote is copied and open here, but its last save did not go through: the saved copy may not have its catalogue prices yet. Press Dashboard to save it again.";
+
 function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
   let message = "Quote could not be saved. Please try again before generating the quote.";
-  if (failure?.files_unread) {
+  if (failure?.copy_unsaved) {
+    message = COPY_LAST_SAVE_FAILED_MESSAGE;
+  } else if (failure?.files_unread) {
     message = QUOTE_FILES_UNREAD_MESSAGE;
   } else if (failure?.draft_stale) {
     message = quoteHeldMessage();
@@ -21178,6 +21315,9 @@ function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
     message = QUOTE_SAVE_UNVERIFIED_MESSAGE;
   } else if (QUOTE_COMMERCIAL_REVIEW_REASONS.has(failure?.review_reason)) {
     message = quoteCommercialReviewText({ reason_code: failure.review_reason });
+  } else if (failure?.exchange_rate_invalid && pendingPricingReferenceSelectionChanged()) {
+    // The box is for a pricing reference that is only picked: the quote's own two currencies have no rate yet.
+    message = "Quote could not be saved. The exchange rate on the Customer step is for the pricing reference picked there. Press Next there to use that one, or choose this quote's own pricing reference again and enter its rate.";
   } else if (failure?.exchange_rate_invalid) {
     message = "Quote could not be saved. Enter an exchange rate above 0 on the Customer step.";
   } else if (failure?.fetch_failed) {
@@ -21275,15 +21415,15 @@ class RefusedQuoteSave {
     return Math.max(0, this.own().retryAt - Date.now());
   }
 
+  // copy_unsaved: the last save of a new copy, said whatever refused it.
   refused(failure) {
-    if (failure.page_unloading || !(failure.status === 429 || failure.status >= 500 || failure.fetch_failed)) return;
+    if (failure.page_unloading || !(failure.copy_unsaved || failure.status === 429 || failure.status >= 500 || failure.fetch_failed)) return;
     this.own().refusals += 1;
     if (failure.status === 429 && this.refusals === 1) {
       this.retryAt = Date.now() + REFUSED_SAVE_RETRY_MS;
       queueQuoteSessionDraftStateSave(this.unsent || {});
-      return;
-    }
-    this.retryAt = 0;
+      if (!failure.copy_unsaved) return;
+    } else this.retryAt = 0;
     if (!this.said) this.toSay = quoteSessionDraftSynchronizationFailureMessage(failure);
     this.say();
   }
@@ -21435,7 +21575,10 @@ function keepOpenEntries() {
     notKept(activeOutputEditor?.editor || elements.quoteCurrencyCustom);
     // Without it, the quote and its browser copy take everything else.
     revokeOutputEditor();
-    if (commitActiveOutputEditor() === "blocked") setQuoteCurrencyControls(committedOutputCurrency);
+    if (commitActiveOutputEditor() === "blocked") {
+      setQuoteCurrencyControls(committedOutputCurrency);
+      syncQuoteExchangeRateField();
+    }
     renderPricingMatches(state.outputRows);
     resumeBlockedOutputDraftSave();
   }
@@ -21680,7 +21823,7 @@ function sayCurrencyKept(rows) {
 function handleQuoteDetailFieldChange(event = {}) {
   const previousCurrency = collectQuoteCurrency();
   const currencyControl = event.target === elements.quoteCurrency || event.target === elements.quoteCurrencyCustom;
-  if (commitActiveOutputEditor({ currencyChange: currencyControl }) === "blocked") {
+  if (commitActiveOutputEditor({ currencyChange: true }) === "blocked") {
     if (currencyControl) setQuoteCurrencyControls(previousCurrency);
     return;
   }
@@ -21694,11 +21837,13 @@ function handleQuoteDetailFieldChange(event = {}) {
       sayCurrencyKept(typedRows);
       return;
     }
-    if (!candidate) { syncQuoteCurrencyCustomInput(); return; }
-    if (candidate !== previousCurrency) renderMessages([], "", { source: CURRENCY_KEPT_SOURCE });
-    if (candidate !== previousCurrency && !quoteIsInReferenceCurrency()) {
-      state.leftExchangeRates = { ...state.leftExchangeRates, [exchangeRateKey()]: elements.quoteExchangeRate?.value || "" };
+    if (!candidate) {
+      syncQuoteCurrencyCustomInput();
+      syncQuoteExchangeRateField();
+      updateSidePanelNav();
+      return;
     }
+    if (candidate !== previousCurrency) renderMessages([], "", { source: CURRENCY_KEPT_SOURCE });
     const sameCurrency = candidate === committedOutputCurrency;
     committedOutputCurrency = candidate;
     elements.quoteCurrency?.setCustomValidity("");
@@ -21708,7 +21853,11 @@ function handleQuoteDetailFieldChange(event = {}) {
       if (elements.quoteCurrencyCustom.value !== normalizedValue) elements.quoteCurrencyCustom.value = normalizedValue;
     }
     // The second event of the same choice, also of a refused one: the quote and its files stay as they are.
-    if (sameCurrency) return;
+    if (sameCurrency) {
+      syncQuoteExchangeRateField();
+      updateSidePanelNav();
+      return;
+    }
   }
   const commercialChanged = quoteCommercialFieldChanged(event.target);
   const quoteCompanyChanged = [
@@ -21734,7 +21883,9 @@ function handleQuoteDetailFieldChange(event = {}) {
     syncQuoteExchangeRateField();
     settleQuoteRate();
   }
-  if (event.type === "change" && typedRate !== 1 && quoteIsInReferenceCurrency()) {
+  // 1.35 starts with a 1 too: what the box says last counts.
+  if (rateField && quoteCurrencyControlValue() && !exchangeRateBoxIsAlways1()) setRateOfOneMeant(shownExchangeRateKey(), typedRate === 1);
+  if (event.type === "change" && typedRate !== 1 && exchangeRateBoxIsAlways1()) {
     renderMessages([`${ownCurrencyRateMessage()} For another currency, choose the currency first, then type its rate.`], "warn");
   }
   if (event.type === "change" && event.target === elements.quoteTaxRate) {
@@ -21742,11 +21893,13 @@ function handleQuoteDetailFieldChange(event = {}) {
     const typedTax = elements.quoteTaxRate.value, { rate } = collectTaxDetails();
     if (rate !== null && (typedTax === "" || Number(typedTax) < 0 || Number(typedTax) > 100)) setInputValue(elements.quoteTaxRate, taxRatePercentText(rate));
   }
-  if (event.type === "change" && rateField && collectQuoteExchangeRate() === null) {
+  if (event.type === "change" && rateField && exchangeRateIsMissing()) {
     elements.quoteExchangeRate.setCustomValidity(QUOTE_EXCHANGE_RATE_INVALID_MESSAGE);
     elements.quoteExchangeRate.reportValidity?.();
   }
-  if (commercialChanged && (state.outputRows.length || state.downloadFile || state.pdfFile)) {
+  // A rate typed for a pricing reference that is only picked changes nothing of the quote yet.
+  const notTheQuotesRate = rateField && shownExchangeRateKey() !== exchangeRateKey();
+  if (commercialChanged && !notTheQuotesRate && (state.outputRows.length || state.downloadFile || state.pdfFile)) {
     markOutputRowsDirty();
   } else if (quoteCompanyChanged) {
     invalidateGeneratedExportsForPresentationChange();
@@ -21825,7 +21978,7 @@ function showQuoteFlow() {
 
 function showDashboard(options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
-  if (state.activeSidePanel === "customer") resetPendingPricingReferenceSelection();
+  resetPendingPricingReferenceSelection();
   state.activeAppView = "dashboard";
   // The Re box lies under the top bar, so staff can leave its quote with it open.
   if (elements.basisChatOverlay?.hidden === false) closeBasisChatOverlay();
@@ -22581,14 +22734,7 @@ async function resumeDashboardOperation(operation = restoredDashboardOperation()
   if (normalized.type === "duplicate") {
     await loadQuoteDashboard({ showLoading: false });
     const existingTarget = state.quoteSessions.find((session) => safeQuoteSessionId(session.session_id || "") === normalized.targetSessionId);
-    if (existingTarget) {
-      state.dashboardActiveSessionId = normalized.targetSessionId;
-      renderQuoteDashboard();
-      scrollDashboardSessionIntoView(normalized.targetSessionId);
-      clearDashboardOperation();
-      setDashboardLoadingState(false);
-      return true;
-    }
+    if (existingTarget) return openSavedCopy(normalized);
     return duplicateDashboardQuote(normalized.sourceSessionId, { resume: true, targetSessionId: normalized.targetSessionId, operation: normalized });
   }
   return modifyDashboardQuote(normalized.sourceSessionId, { resume: true, operation: normalized });
@@ -22774,16 +22920,17 @@ async function rowsPricedByServer(rows, sourceRows, wanted, isCurrent, failure =
 // Output is sent at its line's quantity and keeps its own in the copy, as a quantity typed in Output keeps the price. A
 // row the server does not price stays without one for Output to ask for. If the copy cannot be confirmed or priced (its
 // Customer details or pricing reference no longer match, a refused or failed request), it stays as saved with its
-// source's rows, the catalogue ones asking for a price; nothing is rebuilt from the basis.
+// source's rows, the catalogue ones asking for a price; nothing is rebuilt from the basis. Returns { session }, or
+// { error, notSaved } when only the last save failed: the page then holds more than the saved copy.
 async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSessionId, sourceRows, copiedRows) {
   const isCurrent = () => operationIsCurrent() && safeQuoteSessionId(state.quoteSessionId) === targetSessionId;
   // Not Confirm's own check: the copy's rows are kept, so a line its source left undecided takes nothing out of them.
-  if (!customerStepCheckpointIsCurrent() || quoteCommercialReviewRequired() || missingDetailFields().length) return savedSession;
+  if (!customerStepCheckpointIsCurrent() || quoteCommercialReviewRequired() || missingDetailFields().length) return { session: savedSession };
   const wanted = new Set(sourceRows.filter(copiedRowHasCataloguePrice).map(HeldOutput.idOf).filter(Boolean));
   if (wanted.size) {
     const priced = await rowsPricedByServer(copiedRows, sourceRows, wanted, isCurrent);
     if (!isCurrent()) return null;
-    if (!priced) return savedSession;
+    if (!priced) return { session: savedSession };
     copiedRows = priced;
   }
   state.outputRows = copiedRows;
@@ -22793,9 +22940,11 @@ async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSes
   state.basisConfirmed = true;
   setWorkflowStage("completed");
   state.activeSidePanel = "output";
-  const saved = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true });
+  const saveFailure = {};
+  const session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure,
+    includeDraftFiles: !draftFileContents.listIsConfirmed(targetSessionId, sessionFileRecordsFromDraft()) });
   if (!isCurrent()) return null;
-  return saved || null;
+  return session ? { session } : { error: state.quoteSessionLoadError, notSaved: saveFailure.failure || {} };
 }
 
 // Price-later receipts are signed for their own quote, and only an analysis offers a line to price later. So a copy
@@ -22917,14 +23066,14 @@ function copiedQuoteBasis(draftState) {
 
 // Another tab of this browser holds changes to the source that never reached the server.
 const DUPLICATE_LEAVES_OUT_MESSAGE = "Some changes to the quote you copied are not saved, so the copy does not have them. They are in another tab. If that tab is closed, press Modify quote on that quote in the Dashboard.";
-const DUPLICATE_HAS_NO_FILES_MESSAGE = "Quote copied. The copy has the same Output but no Excel or PDF yet: open it and press Download Excel or View PDF to make them.";
+const DUPLICATE_HAS_NO_FILES_MESSAGE = "Quote copied. The copy has the same Output but no Excel or PDF yet: on the Output step, press Download Excel or View PDF to make them.";
 // A copy that could not be priced for itself (or whose commercial details need a check) has Download Excel and View PDF
 // off until Output's asks are done: the notice says so instead of sending staff to a button they cannot press.
-const DUPLICATE_NOT_READY_MESSAGE = "Quote copied, but the copy is not ready for Excel or PDF yet: open it, do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
+const DUPLICATE_NOT_READY_MESSAGE = "Quote copied, but the copy is not ready for Excel or PDF yet: do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
 // The source's company profile is not in this person's list (another person's own, or deleted): the copy keeps the quote's
 // company details, but Download Excel is refused (PROFILE_UNAVAILABLE) until this person chooses a profile.
-const DUPLICATE_NEEDS_PROFILE_MESSAGE = "Quote copied, but its company profile is not in your list: open the copy, choose one on the Quote Company step (no need to press Load), then press Download Excel or View PDF.";
-const DUPLICATE_NOT_READY_NEEDS_PROFILE_MESSAGE = "Quote copied, but the copy is not ready for Excel or PDF yet, and its company profile is not in your list: open it, choose one on the Quote Company step (no need to press Load), do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
+const DUPLICATE_NEEDS_PROFILE_MESSAGE = "Quote copied, but its company profile is not in your list: choose one on the Quote Company step (no need to press Load), then press Download Excel or View PDF on the Output step.";
+const DUPLICATE_NOT_READY_NEEDS_PROFILE_MESSAGE = "Quote copied, but the copy is not ready for Excel or PDF yet, and its company profile is not in your list: choose one on the Quote Company step (no need to press Load), do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
 
 // The server's answer did not hold every row of the copy: nothing is saved, and staff read what is wrong (#445).
 function copiedRowsMissingMessage(rows, inputRows) {
@@ -22959,10 +23108,10 @@ function newQuoteNotMadeMessage(data) {
 // (sourceSessionId), for those the browser's store could not take. The copy keeps the draft's customer, company, Quote
 // Basis decisions and Output, has no Excel or PDF of its own and no source prices: Confirm prices it for itself, and a
 // copy of a confirmed quote is priced in place. Returns { session, typedTaxStays }, { error } (the message staff see,
-// empty for the save's own), or null once isCurrent() says the work was replaced.
+// empty for the save's own; with notSaved the copy was made and only its last save failed), or null once isCurrent()
+// says the work was replaced.
 async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targetSessionId, isCurrent) {
-  const sourceHasOutput = Array.isArray(draftState.outputRows) && draftState.outputRows.length > 0 && !outputIsOlder(draftState);
-  const sourceConfirmed = draftState.basisConfirmed === true && sourceHasOutput;
+  const sourceHasOutput = draftHasOutput(draftState);
   const source = draftState;
   draftState = {
     ...draftState,
@@ -23054,13 +23203,16 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   state.quoteSessionRestoredSessionId = "";
   state.quoteSessionRestoredDraftKey = "";
   const saveFailure = {};
-  let session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure });
+  const session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure });
   if (!session) return { error: state.quoteSessionLoadError, neverSaved: saveFailure.failure?.quote_too_long === true };
-  if (sourceConfirmed) {
-    session = await priceDuplicatedOutput(session, isCurrent, targetSessionId, source.outputRows, copiedRows);
-    if (!session) return isCurrent() && safeQuoteSessionId(state.quoteSessionId) === targetSessionId ? { error: state.quoteSessionLoadError } : null;
-  }
-  return { session, typedTaxStays };
+  const made = sourceHasOutput && source.basisConfirmed === true
+    ? await priceDuplicatedOutput(session, isCurrent, targetSessionId, source.outputRows, copiedRows) : { session };
+  return made && { ...made, typedTaxStays };
+}
+
+// A saved quote whose Output is its own, not one of before its Quote Basis changed.
+function draftHasOutput(draft) {
+  return Array.isArray(draft?.outputRows) && draft.outputRows.length > 0 && !outputIsOlder(draft);
 }
 
 // A copy refused before it was sent to be saved, or as too long to save (neverSaved), leaves the page with no open quote, as a fresh Dashboard
@@ -23072,14 +23224,9 @@ function dropRefusedCopy() {
   saveSessionState();
 }
 
-async function duplicateDashboardQuote(sessionId, options = {}) {
-  if (commitActiveOutputEditor() === "blocked") return false;
-  const sourceSessionId = safeQuoteSessionId(sessionId || "");
-  const isResume = options.resume === true;
-  if (!sourceSessionId || (!isResume && appIsBusy()) || state.quoteSessionRestoreBusy) return false;
-  const targetSessionId = safeQuoteSessionId(options.targetSessionId || "") || newClientQuoteSessionId();
-  const operation = isResume ? normalizeDashboardOperation(options.operation || state.dashboardOperation || {}) : saveDashboardOperation({ type: "duplicate", sourceSessionId, targetSessionId });
-  if (!operation) return false;
+// Runs a step of a copy behind its loading window. The copy goes on while isCurrent() is true: not once another operation,
+// quote or sign-in took the page.
+async function whileCopying(operation, copy) {
   state.dashboardOperation = operation;
   const recoveryEpoch = browserRecoveryEpoch;
   const recoveryScope = currentBrowserRecoveryScope();
@@ -23092,7 +23239,109 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
   state.quoteSessionRestoreBusy = true;
   setDashboardLoadingState(true, dashboardOperationLoadingOptions(operation));
   try {
-    const detailedSession = await loadQuoteSessionDetail(sourceSessionId);
+    return await copy(operationIsCurrent);
+  } finally {
+    if (recoveryEpoch === browserRecoveryEpoch && recoveryScope === currentBrowserRecoveryScope()
+      && (!state.dashboardOperation || state.dashboardOperation === operation)) {
+      state.quoteSessionRestoreBusy = false;
+      setDashboardLoadingState(false);
+      // A copy that opened and cannot be saved any more says so, with its two ways out.
+      quoteSaveConflict.report({ once: true });
+    }
+  }
+}
+
+// Opens the copy this page holds at the step where Modify quote opens it, from the page itself: the server is not asked
+// for it again (#445). made: what saveDraftAsNewQuote returned. The page keeps what its last save did not get to the
+// server, and staff are told; everything else to know about the copy is said in one message.
+function openCopyOnPage(made, leavesOut) {
+  const copyHasOutput = state.outputRows.length > 0;
+  // The checks behind Download Excel's "Price every row first." and the commercial-details hold, read on the copy.
+  const copyReadyForFiles = copyHasOutput && outputRowsValid().valid && !quoteCommercialReviewRequired();
+  const copySessionId = safeQuoteSessionId(state.quoteSessionId);
+  state.dashboardSelectionMode = false;
+  state.dashboardSelectedSessionIds = [];
+  state.dashboardActiveSessionId = copySessionId;
+  clearDashboardOperation();
+  const draft = currentQuoteSessionDraftState();
+  renderQuoteStepContents();
+  setWorkflowStage(restoredWorkflowStage(draft));
+  setSidePanel(restoredQuoteSessionSidePanel(draft, { restoreFurthestPanel: true }), { force: true });
+  renderQuoteCommercialReviewState();
+  showQuoteFlow();
+  if (made.notSaved || quoteSaveConflict.held()) saveSessionState();
+  else rememberRestoredQuoteSessionBaseline(copySessionId);
+  if (made.notSaved) refusedQuoteSave.refused({ ...made.notSaved, copy_unsaved: true });
+  // The source's Excel and PDF stay with the source (owner answer B3); the copy stops right before Generate (#445).
+  const [readyMessage, notReadyMessage] = generationProfileIdForPayload()
+    ? [DUPLICATE_HAS_NO_FILES_MESSAGE, DUPLICATE_NOT_READY_MESSAGE]
+    : [DUPLICATE_NEEDS_PROFILE_MESSAGE, DUPLICATE_NOT_READY_NEEDS_PROFILE_MESSAGE];
+  const copyNotes = copyHasOutput ? [copyReadyForFiles ? readyMessage : notReadyMessage] : [];
+  if (leavesOut) copyNotes.unshift(DUPLICATE_LEAVES_OUT_MESSAGE);
+  if (made.typedTaxStays) copyNotes.push(COMMERCIAL_DETAILS_REASON);
+  saySavedQuoteDiffers({ copyNotes });
+  return true;
+}
+
+// Whether a saved copy is still as its first save left it: its source's rows in their order, each one its source has at
+// the catalogue price still without any. One changed since, as in another tab, is not.
+function copyWaitsForPrices(sourceRows, rows) {
+  const words = ({ section, description, quantity, unit }) => JSON.stringify([section, description, numberOrNull(quantity), unit]);
+  return rows.length === sourceRows.length && sourceRows.some(copiedRowHasCataloguePrice) && sourceRows.every((source, index) => (
+    HeldOutput.idOf(source) === HeldOutput.idOf(rows[index]) && words(normalizeOutputRow(source)) === words(rows[index])
+      && (!copiedRowHasCataloguePrice(source) || !PRICING_AUTHORITY_TRUSTED_VARIANTS.has(rows[index].pricing_authority?.variant))));
+}
+
+// The page was loaded again after the first save of a copy: the copy is on the server, maybe without its catalogue prices.
+// It gets them now, as it would have, and opens. Where that cannot be done (its source is gone, the server refuses), it
+// opens as it was saved, and its rows ask for their prices (#445).
+async function openSavedCopy(operation) {
+  const { sourceSessionId, targetSessionId } = operation;
+  // Its own panel says why it does not open.
+  state.dashboardActiveSessionId = targetSessionId;
+  return whileCopying(operation, async (operationIsCurrent) => {
+    const [saved, { data }] = await Promise.all([loadQuoteSessionDetail(targetSessionId),
+      getJson(`/api/quote-sessions/${encodeURIComponent(sourceSessionId)}`, { expectedStatus: 404 })]);
+    const source = data?.quote_session?.draft_state;
+    let made = null;
+    for (let session = saved; ;) {
+      if (!operationIsCurrent()) return false;
+      if (!session || await applySavedQuoteSession(session, targetSessionId) !== true) {
+        finishDashboardOperation();
+        if (session) dashboardRestoreError("This quote session was saved with an incompatible draft format.");
+        return false;
+      }
+      if (!operationIsCurrent()) return false;
+      // Its own Confirm too: a line changed on Quote Basis since, as in another tab, is for staff to confirm.
+      const waits = draftHasOutput(source) && source.basisConfirmed === true && state.basisConfirmed === true
+        && copyWaitsForPrices(source.outputRows, state.outputRows);
+      // As when the copy is made: its lines keep the amounts its source was saved with (saveDraftAsNewQuote).
+      if (waits) state.savedLineAmounts = SavedLineAmounts.ofDraft(source, quoteFxMultiplier());
+      made = waits ? await priceDuplicatedOutput(session, operationIsCurrent, targetSessionId, source.outputRows, state.outputRows) : { session };
+      if (!made) return false;
+      // Refused because the save this page sent before it was loaded again got there first: the copy is as that one left it.
+      const newer = waits && session === saved && quoteSaveConflict.held() ? await loadQuoteSessionDetail(targetSessionId) : null;
+      if (!newer) break;
+      session = newer;
+    }
+    const leavesOut = await otherTabHoldsChangesOf(sourceSessionId);
+    if (!operationIsCurrent()) return false;
+    const typedTaxStays = !quoteCommercialReviewRequired() && quoteTaxIsTyped() && Boolean(taxesThatDiffer());
+    return openCopyOnPage({ ...made, typedTaxStays }, leavesOut);
+  });
+}
+
+async function duplicateDashboardQuote(sessionId, options = {}) {
+  if (commitActiveOutputEditor() === "blocked") return false;
+  const sourceSessionId = safeQuoteSessionId(sessionId || "");
+  const isResume = options.resume === true;
+  if (!sourceSessionId || (!isResume && appIsBusy()) || state.quoteSessionRestoreBusy) return false;
+  const targetSessionId = safeQuoteSessionId(options.targetSessionId || "") || newClientQuoteSessionId();
+  const operation = isResume ? normalizeDashboardOperation(options.operation || state.dashboardOperation || {}) : saveDashboardOperation({ type: "duplicate", sourceSessionId, targetSessionId });
+  if (!operation) return false;
+  return whileCopying(operation, async (operationIsCurrent) => {
+    // A browser left open may hold the pricing references as they were: the copy is made with them as they are now.
+    const [detailedSession, referencesRead] = await Promise.all([loadQuoteSessionDetail(sourceSessionId), loadProfiles()]);
     if (!operationIsCurrent()) return false;
     if (!detailedSession) {
       finishDashboardOperation();
@@ -23121,9 +23370,6 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     draftState = mergeDashboardDraftSummaryDetails(draftState, detailedSession || {});
     draftState = hydrateDashboardDraftImagePayloads(draftState, sourceSessionId);
     if (!operationIsCurrent()) return false;
-    // A browser left open may hold the pricing references as they were: the copy is made with them as they are now.
-    const referencesRead = await loadProfiles();
-    if (!operationIsCurrent()) return false;
     if (!referencesRead) {
       finishDashboardOperation();
       dashboardRestoreError(COPY_REFERENCES_UNREAD_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE");
@@ -23133,7 +23379,7 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     if (!operationIsCurrent()) return false;
     const copied = await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, operation.targetSessionId, operationIsCurrent);
     if (!copied) return false;
-    if (copied.error !== undefined) {
+    if (copied.error !== undefined && !copied.notSaved) {
       if (!state.isPageUnloading) {
         // Not once the person has signed out or is asked to sign in again: the page is then no longer this copy's.
         if (copied.neverSaved && operationIsCurrent()) dropRefusedCopy();
@@ -23142,34 +23388,8 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
       }
       return false;
     }
-    const duplicatedSession = copied.session;
-    const copyHasOutput = state.outputRows.length > 0;
-    // The checks behind Download Excel's "Price every row first." and the commercial-details hold, read on the copy.
-    const copyReadyForFiles = copyHasOutput && outputRowsValid().valid && !quoteCommercialReviewRequired();
-    state.dashboardSelectionMode = false;
-    state.dashboardSelectedSessionIds = [];
-    state.dashboardActiveSessionId = safeQuoteSessionId(duplicatedSession.session_id || operation.targetSessionId);
-    state.activeAppView = "dashboard";
-    clearDashboardOperation();
-    renderQuoteDashboard();
-    scrollDashboardSessionIntoView(state.dashboardActiveSessionId);
-    // The source's Excel and PDF stay with the source (owner answer B3); the copy stops right before Generate (#445).
-    const [readyMessage, notReadyMessage] = generationProfileIdForPayload()
-      ? [DUPLICATE_HAS_NO_FILES_MESSAGE, DUPLICATE_NOT_READY_MESSAGE]
-      : [DUPLICATE_NEEDS_PROFILE_MESSAGE, DUPLICATE_NOT_READY_NEEDS_PROFILE_MESSAGE];
-    const notices = copyHasOutput ? [copyReadyForFiles ? readyMessage : notReadyMessage] : [];
-    if (leavesOut) notices.unshift(DUPLICATE_LEAVES_OUT_MESSAGE);
-    if (copied.typedTaxStays) notices.push(COMMERCIAL_DETAILS_REASON);
-    notices.push(...[replacedExchangeRateMessage()].filter(Boolean));
-    if (notices.length) renderMessages(notices, "warn", { source: "duplicate", anyView: true });
-    return true;
-  } finally {
-    if (recoveryEpoch === browserRecoveryEpoch && recoveryScope === currentBrowserRecoveryScope()
-      && (!state.dashboardOperation || state.dashboardOperation === operation)) {
-      state.quoteSessionRestoreBusy = false;
-      setDashboardLoadingState(false);
-    }
-  }
+    return openCopyOnPage(copied, leavesOut);
+  });
 }
 function dashboardExportAvailabilityItem(session = {}, kind = "xlsx", label = "XLSX") {
   const exportInfo = quoteSessionExport(session, kind);
@@ -25006,6 +25226,13 @@ async function confirmBasis(options = {}) {
     syncControlStates();
     return;
   }
+  if (untypedRateOfOneMessage() && !rateOfOneIsAnswered(options.press)) {
+    showBlockedBasisAction(askRateOfOneMessage, "Check the exchange rate.", "NEEDS_INPUT");
+    syncControlStates();
+    state.rateOfOneAskedAt = performance.now();
+    if (restoredOperation) clearActiveJob();
+    return;
+  }
   state.activeJob = operation;
   saveSessionState();
   state.isPreparingOutput = true;
@@ -25896,7 +26123,7 @@ function customerNextBlockReason() {
     if (!state.pricingReferences.length) return MISSING_PRICING_REFERENCES_MESSAGE;
     return quoteCommercialReviewRequired() ? quoteCommercialReviewText() : CHOOSE_PRICING_REFERENCE_MESSAGE;
   }
-  return customerDetailsBlockReason();
+  return unusedCurrencyReason() || customerDetailsBlockReason();
 }
 
 function checkpointGatedSidePanel(panelName) {
@@ -25916,6 +26143,12 @@ async function advanceCustomerStep(saveFailure, { referenceTaken = false } = {})
   ensureClientQuoteSessionId();
   if (takePricingReferenceTaxToGoOn()) askToCheckTypedCommercials();
   const checkpoint = customerStepCheckpointForCurrent();
+  // The pricing reference Next has just taken may leave a box to fill in, such as the exchange rate: Next asks for it (#443).
+  if (!checkpoint && customerNextBlockReason()) {
+    const check = stepMessagePopup.source === "typed_commercials" ? `${COMMERCIAL_DETAILS_REASON} ` : "";
+    showBlockedAction(() => customerNextBlockReason() && check + customerNextBlockReason(), { details: false, title: STEP_BLOCKED_TITLE });
+    return false;
+  }
   if (!checkpoint || !hasReferenceFilesForNavigation()) return stepNotSaved(saveFailure);
   if (!state.quoteSessionDraftSaveStarted) markQuoteSessionDraftSaveStartedAfterCustomerStep();
   const draftState = currentQuoteSessionDraftState();
@@ -26018,9 +26251,6 @@ function setSidePanel(panelName, options = {}) {
   }
   const previousPanel = state.activeSidePanel;
   if (nextPanel !== previousPanel) renderMessages([], "", { source: "left_new_quote" });
-  if (previousPanel === "customer" && nextPanel !== "customer" && !pricingReferenceChoiceIsOwed()) {
-    resetPendingPricingReferenceSelection();
-  }
   const [title, eyebrow, subtitle] = panelTitles[nextPanel] || panelTitles.images;
   state.activeSidePanel = nextPanel;
   if (nextPanel === "customer" && previousPanel !== "customer" && !state.quoteViewOnly) {
@@ -26078,7 +26308,7 @@ function updateSidePanelNav() {
   const isBasisStep = state.activeSidePanel === "basis";
   const isOutputStep = state.activeSidePanel === "output";
   const busy = appIsBusy() || state.customerStepCheckpointSaveBusy;
-  elements.quoteExchangeRate?.setCustomValidity?.(collectQuoteExchangeRate() === null ? QUOTE_EXCHANGE_RATE_INVALID_MESSAGE : "");
+  elements.quoteExchangeRate?.setCustomValidity?.(exchangeRateIsMissing() ? QUOTE_EXCHANGE_RATE_INVALID_MESSAGE : "");
   elements.resetImagesButton.hidden = state.activeSidePanel !== "images";
   elements.clearCustomerButton.hidden = state.activeSidePanel !== "customer";
   elements.clearQuoteCompanyButton.hidden = state.activeSidePanel !== "quote_company";
@@ -27010,6 +27240,7 @@ class QuoteSaveConflict {
     if (!copied || !isCurrent()) return false;
     if (!copied.session) {
       // The work is on this page as the new quote, not yet saved: the next save tries again.
+      if (copied.notSaved) refusedQuoteSave.refused(copied.notSaved);
       showQuoteNotSavedModal(copied.error || "Your work could not be saved as a new quote. Please try again.");
       return false;
     }
@@ -27115,11 +27346,12 @@ async function withQuoteStepLoading(operation) {
 
 async function goToNextSidePanel(options = {}) {
   if (appIsBusy() || state.customerStepCheckpointSaveBusy) return false;
-  if (commitActiveOutputEditor() === "blocked") return false;
+  // Next says itself why a custom currency is not used (customerNextBlockReason).
+  if (commitActiveOutputEditor({ currencyChange: true }) === "blocked") return false;
   const index = activeSidePanelIndex();
   const step = state.activeSidePanel;
   // Confirm after a failed analysis says that failure, not that the placeholder line it left needs a decision (#250).
-  if (step === "basis" && analysisToRunAgain() && !state.quoteViewOnly) return confirmBasis();
+  if (step === "basis" && analysisToRunAgain() && !state.quoteViewOnly) return confirmBasis({ press: options });
   if (state.quoteViewOnly && !nextStepBlockReason(step)) return setSidePanel(SIDE_PANEL_SEQUENCE[Math.min(index + 1, SIDE_PANEL_SEQUENCE.length - 1)], { notify: true });
   if (nextStepBlockReason(step)) {
     elements.sideNextButton.blur();
@@ -27152,7 +27384,7 @@ async function goToNextSidePanel(options = {}) {
     return;
   }
   if (state.activeSidePanel === "basis") {
-    await confirmBasis();
+    await confirmBasis({ press: options });
     return;
   }
   if (state.activeSidePanel === "output") return;
