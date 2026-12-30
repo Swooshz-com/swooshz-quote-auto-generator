@@ -6,7 +6,9 @@ keeps the `Validate app` name. This contract pins that layout: the workflow head
 equal `tests/fixtures/ci-validate-jobs.yml` (action pins may move to a new full
 commit SHA of the same action), every test step must match the coverage tables
 in `docs/testing-plan.md`, and the structural rules below hold, so a narrowed,
-skipped or suppressed test step cannot pass review unnoticed.
+skipped or suppressed test step cannot pass review unnoticed. Every other job of the
+workflow must be one a waiting check waits for, with no failure suppressed and no
+condition but the two declared here, so each CI job can stop a merge.
 """
 
 from __future__ import annotations
@@ -142,6 +144,16 @@ HELPER_CONTAINER_STEP = """      - name: Run Blender helper container tests
           SQAG_BLENDER_HELPER_LEG: ${{ matrix.shard }}
         run: python -m unittest -v tests.test_blender_helper_container
 """
+# The jobs below have their conditions from no other rule here (HELPER_JOB: the service tests run in leg 1 only, and a
+# summary of a leg that failed is still written). A job that is not named may have none: a skipped step passes unseen.
+OTHER_CONDITIONS = {HELPER_JOB: ['${{ matrix.shard == 1 }}', 'always()']}
+# An `if` key in any form YAML takes: as a list item, quoted, or inside braces.
+CONDITION = re.compile(r"""(?<![\w-])["']?if["']?\s*:\s*(.*)$""", re.M)
+# The dependency audit's whole step: another level, a condition or a suppressed failure is another step.
+AUDIT_JOB = 'dependency-audit'
+AUDIT_STEP = """      - name: Audit Node dependencies
+        run: npm audit --audit-level=high
+"""
 DOCKER_STEPS = {'secret-scan': (SECRET_SCAN_STEP,), 'blender-helper': (HELPER_BUILD_STEP, HELPER_TEST_STEP)}
 # A quoted key needs no space after its colon ({"container":"node:22"}).
 CONTAINER_KEY = re.compile(r"""(?<![\w-])["']?(?:image|container|services)(?:["']\s*:|\s*:(?=\s|$))""")
@@ -261,6 +273,12 @@ def needs_of(header):
     return re.findall(r'- ([\w-]+)', match.group(1)) if match else []
 
 
+def jobs_no_check_waits_for(jobs):
+    """Jobs that can fail with every required check green: no waiting check has them directly in its needs."""
+    waited = {need for name in WAITERS for need in needs_of(job_parts(jobs[name])[0])}
+    return [name for name in jobs if name not in WAITERS and name not in waited]
+
+
 def check_wait_command(job, job_set):
     """The job always runs, and right after checkout the declared wait command, fed every
     needs result, fails unless each job it waits for succeeded."""
@@ -326,22 +344,31 @@ def validate_commands(document, workflow, package, pinned=None):
     actual = header + '\njobs:\n' + '\n'.join(jobs[name] for name in FAMILY)
     if unpinned(actual) != unpinned(pinned):
         raise ValueError('Workflow header or Validate app jobs differ from the pinned copy')
-    for name in FAMILY + WAITERS + (CLICK_BUDGET_TEST,):
-        if FORBIDDEN.search(jobs[name]):
+    for name, job in jobs.items():
+        if FORBIDDEN.search(job):
             raise ValueError(f'Failure suppression or execution override in {name}')
+        if name not in FAMILY + WAITERS + (CLICK_BUDGET_TEST,):
+            if CONDITION.findall(job) != OTHER_CONDITIONS.get(name, []):
+                raise ValueError(f'A condition may skip part of {name}, and a skipped step passes unseen')
+            continue
         # A waiting check's own job condition is always() (checked below); nothing else may be.
         checked = ''.join(job_parts(jobs[name])[1].values()) if name in WAITERS else jobs[name]
         if ALWAYS.search(checked):
             raise ValueError(f'always() keeps {name} running after its run is cancelled; use !cancelled()')
 
-    # Each waiting check waits for exactly its jobs; the work jobs share one start condition,
-    # environment, test database and setup.
-    if check_wait_command(jobs[GATE_JOB], GATE_JOB) != list(WORK_JOBS):
-        raise ValueError('Validate app must wait for exactly its four work jobs')
+    # Every job can stop a merge; Validate app waits for its work jobs last, after the jobs that are
+    # no part of it. The work jobs share one start condition, environment, test database and setup.
+    unwaited = jobs_no_check_waits_for(jobs)
+    if unwaited:
+        raise ValueError(f'No required check waits for: {", ".join(unwaited)}')
+    if check_wait_command(jobs[GATE_JOB], GATE_JOB)[-len(WORK_JOBS):] != list(WORK_JOBS):
+        raise ValueError('Validate app must wait for its four work jobs, last in its needs')
     if check_wait_command(jobs[CLICK_BUDGET], CLICK_BUDGET) != CLICK_BUDGET_NEEDS:
         raise ValueError('Quote Basis click budget must wait for its test job and the two gates')
     if list(job_parts(jobs[CLICK_BUDGET])[1]) != ['Check out repository', WAIT_STEP]:
         raise ValueError('Quote Basis click budget may only check out and wait')
+    if job_parts(jobs.get(AUDIT_JOB, ''))[1].get('Audit Node dependencies') != AUDIT_STEP:
+        raise ValueError('The dependency audit must run its whole declared step')
     test_header, test_blocks = job_parts(jobs[CLICK_BUDGET_TEST])
     if re.search(r'^    if:', test_header, re.M) or test_blocks.get('Run Quote Basis click budget') != CLICK_BUDGET_RUN:
         raise ValueError('The click budget test job must run the click budget under the default condition')
@@ -649,6 +676,47 @@ class CoverageMatrixTests(unittest.TestCase):
                     pinned = header + '\njobs:\n' + '\n'.join(jobs[name] for name in FAMILY)
                     validate_commands(self.document, changed, self.package, pinned=pinned)
 
+    def test_every_job_is_waited_for_by_a_required_check(self):
+        """Blender helper failed and Validate app passed (run 51981760525, 26 Dec 2026): nothing waited for four jobs."""
+        self.assertEqual(jobs_no_check_waits_for(split_workflow(self.workflow)[1]), [])
+
+    def test_no_job_can_fail_or_skip_unseen_even_when_the_pinned_copy_is_updated_to_match(self):
+        audit = '        run: npm audit --audit-level=high\n'
+        checklist = '        run: python scripts/check_uat_checklist_controls.py\n'
+        nixpacks = '    name: Nixpacks Python-only contract\n'
+        scan = '    name: Secret scan\n'
+        summary = '        if: always()\n'
+        suppressed, skipped, unwaited, declared = (
+            'Failure suppression', 'may skip part of', 'No required check waits for', 'whole declared step')
+        changes = [
+            (AUDIT_JOB, audit, audit.replace('\n', ' || true\n'), suppressed),
+            (AUDIT_JOB, audit, audit.replace('high', 'critical'), declared),
+            (AUDIT_JOB, audit, audit.replace('\n', ' --omit=dev\n'), declared),
+            (AUDIT_JOB, AUDIT_STEP, '', declared),
+            (AUDIT_JOB, audit, '        continue-on-error: true\n' + audit, suppressed),
+            ('secret-scan', scan, scan + '    continue-on-error: true\n', suppressed),
+            ('secret-scan', scan, scan + "    if: github.event_name == 'push'\n", skipped),
+            ('uat-checklist-controls', checklist, '        if: ${{ false }}\n' + checklist, skipped),
+            ('uat-checklist-controls', checklist, '        "if": ${{ false }}\n' + checklist, skipped),
+            ('uat-checklist-controls', checklist, checklist + '\n      - if: false\n        name: Another check\n        run: python --version\n', skipped),
+            ('nixpacks-contract', nixpacks, nixpacks + '    if: ${{ false }}\n', skipped),
+            (HELPER_JOB, summary, '', skipped),
+            (HELPER_JOB, summary, "        if: ${{ matrix.shard == 1 && github.event_name == 'push' }}\n", skipped),
+            (HELPER_JOB, '    timeout-minutes: 45\n', '    if: ${{ always() }}\n    timeout-minutes: 45\n', skipped),
+            ('uat-checklist-controls', '  uat-checklist-controls:\n',
+             '  new-check:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Check\n        run: python --version\n\n'
+             '  uat-checklist-controls:\n', f'{unwaited}: new-check$'),
+        ]
+        needs = needs_of(job_parts(self.job(GATE_JOB))[0])
+        changes += [(GATE_JOB, f'      - {name}\n', '', f'{unwaited}: {name}$') for name in needs]
+        for name, old, new, reason in changes:
+            with self.subTest(job=name, change=new.strip()[:120] or f'without {old.strip()[:80]}'):
+                changed = self.with_job(name, old, new)
+                header, jobs = split_workflow(changed)
+                pinned = header + '\njobs:\n' + '\n'.join(jobs[job] for job in FAMILY)
+                with self.assertRaisesRegex(ValueError, reason):
+                    validate_commands(self.document, changed, self.package, pinned=pinned)
+
     def test_no_workflow_names_a_container_image_or_runs_docker_itself(self):
         """Docker Hub, then Amazon's registry, refused the test database's image before any test ran (24 Dec 2026)."""
         for path in sorted((ROOT / '.github/workflows').glob('*.y*ml')):
@@ -716,14 +784,11 @@ class CoverageMatrixTests(unittest.TestCase):
             self.assertEqual([step for step in steps if step not in blocks], [], name)
 
     def test_blender_helper_job_runs_in_two_legs_with_the_service_tests_in_the_first(self):
-        """Compared whole, so a leg, its number or a condition cannot change unnoticed. No leg may drop a failure."""
-        job = self.job(HELPER_JOB)
-        header, blocks = job_parts(job)
+        """Compared whole, so a leg, its number or a test step cannot change unnoticed."""
+        header, blocks = job_parts(self.job(HELPER_JOB))
         self.assertEqual(header, HELPER_HEADER)
         self.assertEqual(blocks['Run Blender helper container tests'], HELPER_CONTAINER_STEP)
         self.assertEqual(blocks["Run helper service tests in the image's own Python"], HELPER_TEST_STEP)
-        self.assertIsNone(FORBIDDEN.search(job))
-        self.assertEqual(re.findall(r'^        if: (.+)$', job, re.M), ['${{ matrix.shard == 1 }}', 'always()'])
 
     def test_blender_helper_legs_hold_every_container_test_once(self):
         sys.path.insert(0, str(ROOT))
@@ -782,7 +847,7 @@ class CoverageMatrixTests(unittest.TestCase):
 
     def test_waiting_checks_cannot_be_skipped_into_a_pass(self):
         self.assertEqual(check_wait_command(self.job(CLICK_BUDGET), CLICK_BUDGET), CLICK_BUDGET_NEEDS)
-        self.assertEqual(check_wait_command(self.job(GATE_JOB), GATE_JOB), list(WORK_JOBS))
+        self.assertEqual(check_wait_command(self.job(GATE_JOB), GATE_JOB)[-len(WORK_JOBS):], list(WORK_JOBS))
         header = f'    if: {WAITER_CONDITION}\n'
         for name in WAITERS:
             command = f'run: node repo/scripts/run-tests.cjs --verify-jobs {name}\n'

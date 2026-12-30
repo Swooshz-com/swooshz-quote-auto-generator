@@ -517,41 +517,47 @@ class PublicationProjectionTest(unittest.TestCase):
                 self.assertEqual(s.JOBS[first_id], stored_first)
                 self.assertEqual(self.generator.call_count, 2)
 
-    def save_result_with_no_file_list(self, content):
-        """Save a completed result the way results were saved before they listed their files."""
-        output = self.root / "older-output"
+    def save_result_that_lists_no_files(self, files):
+        """Save a completed result that does not say which files it made, with the folder that holds them.
+
+        The app's own results always list their files, so this checks the save's own rule, not a saved record.
+        """
+        output = self.root / "output-with-no-list"
         output.mkdir()
-        (output / "quotation.xlsx").write_bytes(content)
+        for kind, content in files.items():
+            (output / s.QUOTE_SESSION_EXPORT_KINDS[kind]).write_bytes(content)
         self.storage.create_or_update_quote_session(
             copy.deepcopy(self.payload), result={"status": "completed"}, output_dir=output,
         )
 
-    def test_completed_result_with_no_file_list_still_shows_its_excel(self):
-        older = b"PK-synthetic-xlsx-no-file-list"
+    def test_saving_a_result_that_lists_no_files_keeps_the_excel_in_its_folder(self):
+        excel = b"PK-synthetic-xlsx-no-file-list"
         for mode in ("database", "object"):
             with self.subTest(mode=mode), self.case(mode):
-                self.save_result_with_no_file_list(older)
+                self.save_result_that_lists_no_files({"xlsx": excel})
                 status, body = self.request("/api/quote-sessions/" + self.session_id)
                 self.assertEqual(status, 200)
                 shown = json.loads(body)["quote_session"]
                 self.assertEqual(shown["exports"]["xlsx"]["filename"], "quotation.xlsx")
-                self.assertEqual(shown["exports"]["xlsx"]["sha256"], hashlib.sha256(older).hexdigest())
-                self.assertEqual(shown["exports"]["xlsx"]["size_bytes"], len(older))
+                self.assertEqual(shown["exports"]["xlsx"]["sha256"], hashlib.sha256(excel).hexdigest())
+                self.assertEqual(shown["exports"]["xlsx"]["size_bytes"], len(excel))
                 self.assertIs(shown["status"]["xlsx_exported"], True)
                 self.assertIsNone(shown["exports"]["pdf"]["filename"])
                 self.assertIs(shown["status"]["pdf_exported"], False)
-                self.assertEqual(self.storage.quote_session_export_artifact(self.session_id, "xlsx")["content"], older)
+                self.assertEqual(self.storage.quote_session_export_artifact(self.session_id, "xlsx")["content"], excel)
 
-    def test_republishing_a_quote_exported_before_version_records_keeps_its_old_file(self):
-        # Earlier releases kept one file per quote and named its run on the quote, with no version record.
-        # The next publication writes that record itself ("legacy_current") so the old run's file stays readable.
-        older, older_run = b"PK-synthetic-xlsx-before-versions", "run-before-version-records"
+    def test_republishing_a_quote_exported_before_version_records_keeps_its_old_files(self):
+        # Earlier releases kept one set of files per quote and named its run on the quote, with no version record.
+        # The next publication writes that record itself ("legacy_current") so the old run's files stay readable.
+        older = {"xlsx": b"PK-synthetic-xlsx-before-versions", "pdf": b"%PDF-synthetic-before-versions"}
+        older_run = "run-before-version-records"
         for mode in ("database", "object"):
             with self.subTest(mode=mode), self.case(mode):
-                self.save_result_with_no_file_list(older)
+                self.save_result_that_lists_no_files(older)
                 metadata = self.metadata()
                 metadata["publication"].update(run_id=older_run, job_id="job-before-version-records")
-                metadata["exports"]["xlsx"]["run_id"] = older_run
+                for kind in older:
+                    metadata["exports"][kind]["run_id"] = older_run
                 with self.storage.connection() as connection:
                     connection.execute(
                         "update sqag_quote_sessions set metadata_json = ? where workspace_id = ? and session_id = ?",
@@ -559,23 +565,28 @@ class PublicationProjectionTest(unittest.TestCase):
                     )
                     connection.commit()
                 self.assertIsNone(self.storage._publication_version_row(older_run))
-                self.assertEqual(self.storage.quote_session_export_artifact(self.session_id, "xlsx")["content"], older)
+                for kind, content in older.items():
+                    self.assertEqual(self.storage.quote_session_export_artifact(self.session_id, kind)["content"], content)
 
                 _job_id, result, new = self.publish("second", pdf=False)
 
                 self.assertEqual(self.request(self.links(result)[0]), (200, new["xlsx"]))
+                self.assert_no_pdf(result)
                 version = self.storage._publication_version_row(older_run)
                 self.assertEqual((version["state"], version["artifact_source"]), ("superseded", "legacy_current"))
-                old_file = self.storage._support_forensic_export_artifact(self.session_id, older_run, "xlsx")
-                self.assertIsNotNone(old_file)
-                self.assertEqual(old_file["content"], older)
                 reader = s.SupportForensicArtifactReader(
                     self.storage, feedback_id="feedback-older-export", session_id=self.session_id, reason_code="older-export",
                 )
                 reader.bind_run(older_run)
-                self.assertTrue(reader.verify_artifact({
-                    "name": "quotation.xlsx", "sha256": hashlib.sha256(older).hexdigest(), "size_bytes": len(older),
-                }))
+                for kind, content in older.items():
+                    with self.subTest(mode=mode, old_file=kind):
+                        old_file = self.storage._support_forensic_export_artifact(self.session_id, older_run, kind)
+                        self.assertIsNotNone(old_file)
+                        self.assertEqual(old_file["content"], content)
+                        self.assertTrue(reader.verify_artifact({
+                            "name": s.QUOTE_SESSION_EXPORT_KINDS[kind],
+                            "sha256": hashlib.sha256(content).hexdigest(), "size_bytes": len(content),
+                        }))
 
     def test_saved_edit_and_missing_or_corrupt_body_clear_current_pdf_everywhere(self):
         for mode in ("local", "database", "object"):
