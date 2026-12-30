@@ -69,8 +69,11 @@ COMPOSE = Path("deploy") / "internal" / "compose.yaml"
 LIVE_APP_NAME = "quote-internal"
 SOURCE_LINE = "# Application image source: {}\n"
 IMAGE_LINE = '    image: "{}"\n'
-DEPLOY_DONE = {"finished"}
-DEPLOY_FAILED = {"failed", "cancelled", "cancelled-by-user", "error"}
+# Coolify's statuses of a deployment. Any other one (failed, cancelled-by-user, skipped, or one it gets later) is an end
+# without a rollback.
+DEPLOY_RUNNING = {"queued", "in_progress"}
+DEPLOY_DONE = "finished"
+STATUS_RE = re.compile(r"^[a-z][a-z_-]{0,39}$")
 DEPLOY_TIMEOUT_S = 15 * 60
 LIVE_ANSWER_TIMEOUT_S = 5 * 60
 POLL_S = 10
@@ -336,10 +339,12 @@ class LiveRollback:
         started = self.clock()
         while True:
             status = coolify.deployment_status(deployment)
-            if status in DEPLOY_DONE:
+            if status == DEPLOY_DONE:
                 break
-            if status in DEPLOY_FAILED or self.clock() - started > DEPLOY_TIMEOUT_S:
-                raise RuntimeError(f"the rollback deployment ended {status or 'without a status'}")
+            if status not in DEPLOY_RUNNING:
+                raise RuntimeError(f"the rollback deployment ended: {status if STATUS_RE.match(status) else 'an unknown status'}")
+            if self.clock() - started > DEPLOY_TIMEOUT_S:
+                raise RuntimeError(f"the rollback deployment did not finish within {DEPLOY_TIMEOUT_S // 60} minutes")
             self.sleep(POLL_S)
         self.step(DEPLOY_FINISHED, seconds=round(self.clock() - started))
 
@@ -434,8 +439,10 @@ def run(argv: list[str] | None, env: dict[str, str], git_factory=Git, coolify_fa
         code = 2
     except (Exception, KeyboardInterrupt) as exc:  # names only: messages may carry URLs or paths
         error = f"{type(exc).__name__}: {exc}" if isinstance(exc, RuntimeError) else type(exc).__name__
+        under_way = rollback.record["under_way"]
+        begin = f", beginning with '{under_way}'" if under_way else ""
         rollback.record.update(status="failed", error="stopped by hand" if isinstance(exc, KeyboardInterrupt) else error,
-                               next=f"Live may still run the new version. Go back by hand at once: {BY_HAND}.")
+                               next=f"Live may still run the new version. Go back by hand at once: {BY_HAND}{begin}.")
         code = 1
     rollback.save()
     return code, rollback.record

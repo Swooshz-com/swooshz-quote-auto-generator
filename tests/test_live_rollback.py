@@ -238,12 +238,31 @@ class LiveRollbackTests(unittest.TestCase):
         self.calls.clear()
         code, record = self.go("--execute", coolify=FakeCoolify(self.calls, statuses=("in_progress", "failed")))
         self.assertEqual((code, record["status"]), (1, "failed"))
-        self.assertIn("ended failed", record["error"])
+        self.assertIn("ended: failed", record["error"])
+
+    def test_a_deployment_that_ended_any_other_way_stops_the_wait_at_once(self) -> None:
+        self.walk(result="fail")
+        for status, shown in (("skipped", "skipped"), ("cancelled-by-user", "cancelled-by-user"), ("superseded", "superseded"),
+                              ("", "an unknown status"), ("see https://coolify.example.test", "an unknown status")):
+            with self.subTest(status):
+                self.calls.clear()
+                self.compose.write_text(COMPOSE, encoding="utf-8")
+                code, record = self.go("--execute", coolify=FakeCoolify(self.calls, statuses=("queued", "in_progress", status)))
+                self.assertEqual((code, record["status"]), (1, "failed"))
+                self.assertEqual([call[0] for call in self.calls].count("status"), 3, "no more waiting after an end")
+                self.assertNotIn("live", [call[0] for call in self.calls])
+                self.assertEqual(record["error"], f"RuntimeError: the rollback deployment ended: {shown}")
+                self.assertEqual((record["steps"][-1]["name"], record["under_way"], record["not_done"]),
+                                 ("deploy started", "deploy finished", ["live answers with the previous version"]))
+                self.assertIn("by hand at once", record["next"])
+                self.assertIn("beginning with 'deploy finished'", record["next"])
+                self.assertNotIn("http", self.record.read_text(encoding="utf-8"))
 
     def test_a_deploy_that_never_finishes_times_out(self) -> None:
         self.walk(result="fail")
         code, record = self.go("--execute", coolify=FakeCoolify(self.calls, statuses=()))
         self.assertEqual((code, record["status"]), (1, "failed"))
+        self.assertIn("did not finish within 15 minutes", record["error"])
 
     def test_coolify_settings_come_from_the_environment_only(self) -> None:
         with self.assertRaises(rollback.Refusal):

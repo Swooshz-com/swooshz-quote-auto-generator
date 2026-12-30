@@ -849,9 +849,25 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      configuration without them. An earlier image ignores them, so a rollback
      can leave them set.
    - Commit the one-line image pin and its source comment on the
-     `deployment/internal` branch and deploy in Coolify. Record the UTC time
-     the deployment finished as `$switchedAt` (for example
-     `2026-11-21T03:00:00Z`).
+     `deployment/internal` branch, and push it.
+   - Coolify holds live at one fixed commit and builds that one, whatever the
+     branch says. In Coolify, app `quote-internal`, **Git Source**: when the
+     commit there is a fixed one (not `HEAD`), set it to the full id of the
+     commit just pushed, save, and read it back. Without this, Coolify builds
+     the previous version again and the deployment still says finished.
+   - Deploy in Coolify. Record the UTC time the deployment finished as
+     `$switchedAt` (for example `2026-11-21T03:00:00Z`).
+   - Ask live. These two must print the same id, and it must not be the
+     previous version's (the second line with the previous commit). Until they
+     do, live has not switched: read the commit in Coolify again, before 8.4.
+
+     ```powershell
+     curl.exe -sf "https://<live host>/static/app.js?asked=$(Get-Random)" -o "$out\live-app-new.js"; git hash-object --no-filters "$out\live-app-new.js"
+     git rev-parse <candidate commit>:webapp/static/app.js
+     ```
+
+     If both versions have the same `app.js`, use another file of
+     `webapp/static` that differs, or look at the image live runs.
 
    **8.4 Pass B: the live read-only walk.** Run the live read-only check with
    the same manifest and Pass A's result. It reads the live sign-in from
