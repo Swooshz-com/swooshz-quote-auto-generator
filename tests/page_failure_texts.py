@@ -7,7 +7,7 @@ from collections import Counter
 # A text reads like a failure when it says something did not work.
 FAILURE_WORDS = re.compile(
     r"could not|couldn't|cannot|can't|can not|\bfailed\b|failure|try again|unavailable|not available|interrupted|expired"
-    r"|larger than|too (?:many|long|large|big)|not (?:saved|deleted|found|accepted|allowed|supported|recogni[sz]ed|valid)"
+    r"|larger than|too (?:many|long|large|big)|not (?:saved|deleted|found|accepted|allowed|supported|recogni[sz]ed|valid|fit|put back)"
     r"|did not|didn't|does not|doesn't|refused|rejected|denied|already deleted|no longer|incompatible|stopped|unreadable"
     r"|files only|still signed|maximum|went wrong|not be verified|unable to|\binvalid\b|\berror\b|\bproblem\b"
     r"|unsuccessful|\bcorrupt|timed out", re.I)

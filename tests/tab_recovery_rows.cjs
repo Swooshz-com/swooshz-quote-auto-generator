@@ -5,6 +5,7 @@ const fs = require("fs");
 const assert = require("assert");
 
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const quoteSavePaceSource = source.match(/^class QuoteSavePace \{[^]*?^\}/m)[0];
 
 // One top-level declaration of app.js: a function, a class or a `const name = ...;` statement, by brace depth.
 function extract(name) {
@@ -66,6 +67,7 @@ const cases = {
     ].map(extract).join("\n");
     const run = new Function("state", "quoteSessionDraftComparisonKey", `
       let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "", draft: "" };
+      const ownQuoteSaves = { page: "page-1" }, halfTypedReMessage = { now: () => null }, entryNotKept = null;
       ${program}
       const draftKey = JSON.stringify({ quoteBasisSections: [], lineItems: [] });
       rememberRecoveryAcknowledgedDraft(state.quoteSessionId, state.pricingDraftVersion, draftKey);
@@ -95,13 +97,25 @@ const cases = {
   idleCleanup() {
     const now = Date.UTC(2026, 11, 15);
     const day = 24 * 60 * 60 * 1000;
-    const ids = { held: "a".repeat(32), clean: "b".repeat(32), viewOnly: "c".repeat(32), recent: "d".repeat(32), self: "e".repeat(32) };
+    const ids = { held: "a".repeat(32), clean: "b".repeat(32), viewOnly: "c".repeat(32), recent: "d".repeat(32), self: "e".repeat(32),
+      closedUnsaved: "1".repeat(32), closedEntry: "2".repeat(32), newQuote: "3".repeat(32), emptyQuote: "4".repeat(32) };
     const copy = (fields) => JSON.stringify({ version: 1, browserRecoveryScope: "scope-1", quoteSessionId: "quote-synthetic-1", ...fields });
     const entries = {
       [`swooshz_quote_session_v2:${ids.held}`]: copy({ pricingDraftVersion: false }),
       [`swooshz_workspace_view_v2:${ids.held}`]: "{}",
       [`swooshz_tab_seen_v1:${ids.held}`]: String(now - 2 * day),
-      [`swooshz_quote_session_v2:${ids.clean}`]: copy({ pricingDraftVersion: "f".repeat(64) }),
+      // Closed before its last change was saved, or while a box held something the quote could not take (#209).
+      [`swooshz_quote_session_v2:${ids.closedUnsaved}`]: copy({ quoteSessionDraftSaveStarted: true, pricingDraftVersion: "f".repeat(64), draftFingerprint: "changed", cleanAt: { version: "f".repeat(64), draft: "saved" } }),
+      [`swooshz_tab_seen_v1:${ids.closedUnsaved}`]: String(now - 2 * day),
+      [`swooshz_quote_session_v2:${ids.closedEntry}`]: copy({ quoteSessionDraftSaveStarted: true, pricingDraftVersion: "f".repeat(64), draftFingerprint: "saved", cleanAt: { version: "f".repeat(64), draft: "saved" },
+        entryNotKept: { text: "abc", sessionId: "quote-synthetic-1" } }),
+      [`swooshz_tab_seen_v1:${ids.closedEntry}`]: String(now - 2 * day),
+      // Still on Upload, so nothing but this copy has it; one with nothing in it holds no work.
+      [`swooshz_quote_session_v2:${ids.newQuote}`]: copy({ quoteSessionId: "", activeAppView: "quote", images: [{ name: "synthetic.png" }] }),
+      [`swooshz_tab_seen_v1:${ids.newQuote}`]: String(now - 2 * day),
+      [`swooshz_quote_session_v2:${ids.emptyQuote}`]: copy({ quoteSessionId: "", activeAppView: "quote", images: [] }),
+      [`swooshz_tab_seen_v1:${ids.emptyQuote}`]: String(now - 2 * day),
+      [`swooshz_quote_session_v2:${ids.clean}`]: copy({ quoteSessionDraftSaveStarted: true, pricingDraftVersion: "f".repeat(64), draftFingerprint: "saved", cleanAt: { version: "f".repeat(64), draft: "saved" } }),
       [`swooshz_tab_seen_v1:${ids.clean}`]: String(now - 2 * day),
       [`swooshz_quote_session_v2:${ids.viewOnly}`]: copy({ pricingDraftVersion: false, quoteViewOnly: true }),
       [`swooshz_tab_seen_v1:${ids.viewOnly}`]: String(now - 2 * day),
@@ -110,11 +124,14 @@ const cases = {
     };
     const localStorage = syntheticStorage(entries);
     const window = { localStorage, sessionStorage: syntheticStorage() };
-    const declarations = ["isPlainObject", "safeQuoteSessionId", "BrowserTabRecovery",
-      ...(source.includes("function recoveryRecordIsHeld(") ? ["recoveryRecordIsHeld"] : [])].map(extract).join("\n");
+    const declarations = ["isPlainObject", "safeQuoteSessionId", "BrowserTabRecovery", ...(source.includes("class OwnQuoteSaves {") ? ["OwnQuoteSaves"] : []),
+      ...["recoveryRecordIsHeld", "recoveryRecordHasUnsavedDraft", "savedQuoteCopyIsUnsaved", "recoveryEntryNotKept", "recoveryCopyFingerprint", "newQuoteHasWork", "newQuoteCopyHasWork"]
+        .filter((name) => source.includes(`function ${name}(`))].map(extract).join("\n");
     const run = new Function("window", "now", "selfId", `
+      const currentBrowserRecoveryScope = () => "scope-1";
       ${["QUOTE_SESSION_STORAGE_KEY", "WORKSPACE_VIEW_STORAGE_KEY", "DASHBOARD_OPERATION_STORAGE_KEY", "AUTH_RECOVERY_STORAGE_KEY",
-        "TAB_SEEN_STORAGE_KEY", "TAB_RECORD_MAX_IDLE_MS"].map(constant).join("\n")}
+        "TAB_SEEN_STORAGE_KEY", "TAB_RECORD_MAX_IDLE_MS",
+        ...(source.includes("const OWN_SAVES_STORAGE_KEY =") ? ["OWN_SAVES_STORAGE_KEY"] : [])].map(constant).join("\n")}
       ${extract("LEGACY_TAB_RECORD_KEYS")}
       ${declarations}
       // The app's own wiring of its tab records, with this synthetic window and clock.
@@ -124,6 +141,52 @@ const cases = {
     `);
     const removed = run(window, now, ids.self);
     return { ids, removed, kept: Object.keys(localStorage.snapshot()).sort() };
+  },
+
+  // #209 rows 42 and 68: the records left for a sign-in (keepScope; "" is Logout), and storage the browser refuses.
+  recordsByPerson() {
+    const tab = (letter) => letter.repeat(32);
+    const copy = (scope) => JSON.stringify({ version: 1, browserRecoveryScope: scope, quoteSessionId: "quote-synthetic-1" });
+    const recordNames = ["QUOTE_SESSION_STORAGE_KEY", "WORKSPACE_VIEW_STORAGE_KEY", "DASHBOARD_OPERATION_STORAGE_KEY", "AUTH_RECOVERY_STORAGE_KEY", "OWN_SAVES_STORAGE_KEY"];
+    const tabs = (window) => new Function("window", `
+      ${[...recordNames, "TAB_SEEN_STORAGE_KEY", "TAB_RECORD_MAX_IDLE_MS"].map(constant).join("\n")}
+      ${["LEGACY_TAB_RECORD_KEYS", "BrowserTabRecovery"].map(extract).join("\n")}
+      return new BrowserTabRecovery({ recordKeys: [${recordNames.join(", ")}], legacyKeys: LEGACY_TAB_RECORD_KEYS, quoteRecordKey: QUOTE_SESSION_STORAGE_KEY, windowRef: window });
+    `)(window);
+    const left = (keepScope) => {
+      const localStorage = syntheticStorage({
+        [`swooshz_quote_session_v2:${tab("a")}`]: copy("first"), [`swooshz_workspace_view_v2:${tab("a")}`]: copy("first"), [`swooshz_tab_seen_v1:${tab("a")}`]: "1",
+        [`swooshz_quote_session_v2:${tab("b")}`]: copy("next"), [`swooshz_workspace_view_v2:${tab("b")}`]: copy("next"),
+        [`swooshz_auth_recovery_v2:${tab("b")}`]: "1", [`swooshz_tab_seen_v1:${tab("b")}`]: "1",
+        // Cut short: its person is still named, or nobody is.
+        [`swooshz_quote_session_v2:${tab("c")}`]: copy("next").slice(0, -9), [`swooshz_quote_session_v2:${tab("d")}`]: '{"version":1,"custo',
+        swooshz_other_app: "kept",
+      });
+      tabs({ localStorage }).removeRecords(keepScope);
+      return Object.keys(localStorage.snapshot()).map((key) => key.replace(/:(.).*$/, ":$1")).sort();
+    };
+    tabs({ get localStorage() { throw new Error("Synthetic: the browser refuses its storage"); } }).removeRecords("next");
+    return { signedOut: left(""), next: left("next") };
+  },
+
+  // #209 row 36: what each window hears when another signs out and one opens, and a browser without the channel.
+  windowsTellEachOther() {
+    const channels = [];
+    class BroadcastChannel {
+      constructor() { channels.push(this); }
+      postMessage(data) { channels.filter((other) => other !== this).forEach((other) => other.onmessage?.({ data })); }
+    }
+    const windowOf = (window) => new Function("window", `
+      const TAB_CHANNEL_NAME = "synthetic";
+      ${extract("BrowserTabRecovery")}
+      const heard = [];
+      const tab = new BrowserTabRecovery({ recordKeys: [], legacyKeys: {}, quoteRecordKey: "", onSignIn: (scope) => heard.push(["in", scope]), onSignOut: (scope) => heard.push(["out", scope]), windowRef: window });
+      tab.answerProbes();
+      return { tab, heard };
+    `)(window);
+    const [one, two, without] = [windowOf({ BroadcastChannel }), windowOf({ BroadcastChannel }), windowOf({})];
+    [one, without].forEach(({ tab }) => { tab.announceSignOut("first"); tab.announceSignIn("next"); });
+    return { one: one.heard, two: two.heard, without: without.heard };
   },
 
   // PR 522 G2d L8: the boot sign-in check answers from the stored-file scope list and reads no file while it has one.
@@ -249,20 +312,21 @@ const cases = {
         let browserRecoveryEpoch = 0, quoteSessionDraftSaveTimer = null, quoteSessionInitialSavePromise = null, quoteSessionDraftSavePromise = null;
         let quoteSessionConfirmedDraftSessionId = "", quoteSessionConfirmedDraftKey = "";
         let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "", draft: "" };
-        const window = { setTimeout() {}, clearTimeout() {} };
+        const window = { setTimeout() {}, clearTimeout() {} }, QUOTE_COMMERCIAL_REVIEW_STATUS = "REVIEW_REQUIRED";
         const normalizedContentFingerprint = (value) => String(value || "");
         const contentFingerprintFromDataUrl = async (value) => "fingerprint of " + value;
         const [renderFiles, renderHeaderLogoPreview, syncControlStates, saveSessionState, commitActiveOutputEditor, transitionGenerationContext,
           mergeDashboardQuoteSession, recordSavedExclusions] = Array(8).fill(() => {});
-        const quoteSessionDraftStateCanSave = () => true;
+        const quoteSessionDraftStateCanSave = () => true, quoteHasRows = () => true;
         const collectQuoteDetails = () => ({});
         const selectedPreset = () => null, currentPricingReference = () => null, currentProfile = () => null;
         const quoteSessionHasFreshOutputExports = () => false, generationProfileIdForPayload = () => "", dashboardCommercialsFromState = () => ({});
         const currentGenerationContext = () => ({ session_id: state.quoteSessionId, run_id: "" });
         const validPricingLedgerReceipt = () => true, unchangedDraftLedgerMatches = () => true;
         const ensureClientQuoteSessionId = () => state.quoteSessionId;
-        const refuseQuoteSessionSave = () => null;
-        const currentQuoteSessionDraftState = () => ({ title: state.title, images: state.images.map((image) => image.session_file_key), logo: state.headerLogo?.session_file_key || "" });
+        const refuseQuoteSessionSave = () => null, refusedQuoteSave = { clear() {}, noteFiles() {}, say() {} }, ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false }, quoteSavePace = new (${quoteSavePaceSource})();
+        const quoteBasisIsTooLong = () => false, quoteSaveConflict = {};
+        const currentQuoteSessionDraftState = () => ({ title: state.title, images: state.images.map((image) => image.session_file_key), logo: state.headerLogo?.session_file_key || "", ...state.rows });
         const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url).map((entry) => ({ ...entry }));
         const getJson = async () => {
           server.reads += 1;
@@ -279,8 +343,9 @@ const cases = {
         ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "validQuoteDraftVersion", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents",
           "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
           "quoteSessionDraftComparisonKey", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "rememberPricingSelectionAcknowledgement", "confirmServerLoadedQuoteSessionDraft",
+          "quoteCommercialReviewRequired", "recoveryAcknowledgement", "draftApartFromPricingReview", "onlyPricingReviewChangedDraft",
           "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "currentQuoteSessionPayload",
-          "saveCurrentQuoteSession", "clearQuoteSessionDraftSaveTimer", "ensureQuoteSession", "saveQuoteSessionDraftState"].map(extract).join("\n")}
+          "saveCurrentQuoteSession", "clearQuoteSessionDraftSaveTimer", "ensureQuoteSession", "openBoxHoldsSave", "saveQuoteSessionDraftState"].map(extract).join("\n")}
         const draftFileContents = new DraftFileContents();
         const filesAreConfirmed = () => draftFileContents.listIsConfirmed(state.quoteSessionId, sessionFileRecordsFromDraft());
         // A price confirmed for a line saves the draft without its files.
@@ -339,6 +404,26 @@ const cases = {
     const countsAsSaved = priced.app.confirmPrice();
     priced.state.images.push(file("image-2", "AQ=="));
     results.priced = { countsAsSaved, withAFileOwed: priced.app.confirmPrice() };
+
+    // #250: a pricing review ends a row's price. That alone is not sent; a price staff type is, and so is a file they add.
+    const row = (fields) => ({ lineItems: [{ id: "carpet", ...fields }] });
+    const review = { quoteCommercialReview: { status: "REVIEW_REQUIRED" } };
+    const reviewed = async (change) => {
+      const quote = page();
+      await quote.app.draftFileContents.load([file("image-1", "AQ==")]);
+      quote.state.rows = row({ amount: 10, pricing_authority: { variant: "catalog" } });
+      await quote.app.saveQuoteSessionDraftState();
+      Object.assign(quote.state, review, { rows: { ...row({ amount: null, pricing_authority: { variant: "historical" }, unit_price: "" }), ...review } });
+      change(quote.state);
+      const before = quote.server.lists.length;
+      await quote.app.saveQuoteSessionDraftState();
+      return quote.server.lists.length - before;
+    };
+    results.reviewed = {
+      reviewAlone: await reviewed(() => {}),
+      typedPrice: await reviewed((state) => { state.rows.lineItems[0].unit_price = "12"; }),
+      addedFile: await reviewed((state) => { state.images.push(file("image-2", "AQ==")); }),
+    };
     return results;
   },
 
@@ -480,6 +565,129 @@ const cases = {
     return results;
   },
 
+  // #209 rows 24 and 34, on a made-up clock with the app's own limits: the server never answers the read of the quote's
+  // files. How long "Save as a new quote" and a save wait, what a press asks after that, and when staff are told.
+  async stalledRead() {
+    const file = (key, content = "") => ({ name: `${key}.png`, type: "image/png", session_file_key: key, data_url: content && `data:image/png;base64,${content}` });
+    const id = "quote-synthetic-1";
+    const run = new Function("state", "server", "window", "Date", "AbortSignal", `
+      const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url);
+      const normalizedContentFingerprint = (value) => String(value || "");
+      const contentFingerprintFromDataUrl = async (value) => "fingerprint of " + value;
+      const [renderFiles, renderHeaderLogoPreview, syncControlStates] = Array(3).fill(() => {});
+      const getJson = (_url, { signal }) => server.read(signal);
+      ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
+      return new DraftFileContents({ onNoAnswer: () => server.told.push((Date.now() - server.start) / 1000) });
+    `);
+    const page = () => {
+      let now = 1000000;
+      let timers = [];
+      const start = now;
+      const setTimeout = (body, ms, ...args) => { const timer = { at: now + ms, run: () => body(...args) }; timers.push(timer); return timer; };
+      const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve)); };
+      const pass = async (seconds) => {
+        const end = now + seconds * 1000;
+        for (;;) {
+          await settle();
+          const next = timers.filter((timer) => timer.at <= end).sort((a, b) => a.at - b.at)[0];
+          if (!next) break;
+          timers = timers.filter((timer) => timer !== next);
+          now = next.at;
+          next.run();
+        }
+        now = end;
+      };
+      const whole = { ok: true, status: 200, data: { quote_session: { session_id: id, draft_files: [file("image-1", "Ag=="), file("logo-1", "AA==")] } } };
+      const server = { start, told: [], well: false, reads: [],
+        read(signal) {
+          this.reads.push([(now - start) / 1000, signal.limit / 1000]);
+          return new Promise((resolve) => {
+            if (this.well) resolve(whole);
+            signal.stop = () => resolve({ ok: false, data: { fetch_failed: true } });
+            this.answer = () => resolve(whole);
+          });
+        } };
+      const AbortSignal = { timeout(limit) {
+        const signal = { limit, aborted: false, stop() {} };
+        setTimeout(() => { signal.aborted = true; signal.stop(); }, limit);
+        return signal;
+      } };
+      const state = { quoteSessionId: id, pricingDraftVersion: "a".repeat(64), images: [file("image-1")], headerLogo: file("logo-1", "AA==") };
+      const contents = run(state, server, { setTimeout, clearTimeout: (timer) => { timers = timers.filter((other) => other !== timer); } }, { now: () => now }, AbortSignal);
+      contents.noteServerFiles(id, null);
+      state.images.push(file("image-2", "AQ=="));
+      // How many seconds a call takes by this clock, and what it gives.
+      const timed = async (call, most = 600) => {
+        const from = now;
+        let done = null;
+        call().then((value) => { done = { value, seconds: (now - from) / 1000 }; });
+        for (let waited = 0; !done && waited <= most; waited += 1) await pass(waited ? 1 : 0);
+        return done || { value: "still waiting", seconds: most };
+      };
+      return { contents, server, pass, timed };
+    };
+    const results = {};
+    // Three reads run to their limits first, as saves ask for the files; then staff press "Save as a new quote".
+    const slow = page();
+    for (let count = 0; count < 3; count += 1) {
+      await slow.timed(() => slow.contents.loadBeforeSave());
+      while (slow.contents.reading) await slow.pass(1);
+    }
+    results.save = await slow.timed(() => slow.contents.loadBeforeSave());
+    results.copy = await slow.timed(() => slow.contents.loadFromServer());
+    // The server is well again: the next press is answered, though the stalled read still runs.
+    slow.server.well = true;
+    results.copyAgain = await slow.timed(() => slow.contents.loadFromServer());
+    results.reads = slow.server.reads.map(([, limit]) => limit);
+    // Every save asks again once the first read is a minute old, and two asking at once share one second read.
+    const pressed = page();
+    pressed.contents.slowReads = { sessionId: id, count: 3 };
+    await pressed.timed(() => pressed.contents.loadBeforeSave());
+    await pressed.pass(40);
+    await pressed.timed(() => pressed.contents.loadBeforeSave());
+    const early = pressed.server.reads.length;
+    await pressed.pass(20);
+    await Promise.all([pressed.timed(() => pressed.contents.loadBeforeSave()), pressed.contents.loadBeforeSave()]);
+    results.asked = { early, afterAMinute: pressed.server.reads.length };
+    // One change every 20 s, with the server away for this long and then well: how many seconds after that a save can
+    // take the file list along.
+    results.savedAfter = {};
+    for (const away of [30, 90, 200, 440]) {
+      const busy = page();
+      const save = async () => { await Promise.all([busy.contents.loadBeforeSave(), busy.pass(20)]); };
+      let seconds = 0;
+      for (; seconds < away; seconds += 20) await save();
+      busy.server.well = true;
+      const from = seconds;
+      while (busy.contents.holdsBackList() && seconds < 1200) { await save(); seconds += 20; }
+      results.savedAfter[away] = seconds - from;
+    }
+    // The first read answers while something waits beside the second one, which never does: how long that then takes.
+    results.eitherRead = {};
+    for (const [name, call] of [["copy", "loadFromServer"], ["save", "loadBeforeSave"]]) {
+      const both = page();
+      both.contents.slowReads = { sessionId: id, count: 3 };
+      await both.timed(() => both.contents.loadBeforeSave());
+      const answerFirst = both.server.answer;
+      await both.pass(60);
+      const waited = both.timed(() => both.contents[call]());
+      await both.pass(2);
+      answerFirst();
+      results.eitherRead[name] = { ...await waited, reads: both.server.reads.length, held: both.contents.holdsBackList(), told: both.server.told };
+    }
+    // Staff are told when the read of a save that went on without its files ends with no answer, and not when it is answered late.
+    const unanswered = page();
+    await unanswered.timed(() => unanswered.contents.loadBeforeSave());
+    await unanswered.pass(60);
+    const late = page();
+    await late.timed(() => late.contents.loadBeforeSave());
+    await late.pass(20);
+    late.server.answer();
+    await late.pass(60);
+    results.told = { unanswered: unanswered.server.told, late: late.server.told, lateHeld: late.contents.holdsBackList() };
+    return results;
+  },
+
   // PR 568 G2 M1: the page's logo has no content on the page or the server, which still holds the one before it. A list
   // sent for another file keeps that one, until staff set or remove the logo.
   keptLogo() {
@@ -516,7 +724,7 @@ const cases = {
       const currentBrowserRecoveryScope = () => "scope-a";
       const safeSessionJson = () => ({}), sessionFileKeysOfCopy = () => ["image-1"], sessionFileKeysNamedByCopies = () => new Set();
       const persistSessionFiles = async (files) => { stored.push(...files.map((file) => file.session_file_key)); };
-      const purgeOtherTabsRecoveryState = async () => {};
+      const clearStoredWork = async () => {}, state = {};
       const earlierSessionFiles = { read: () => answer, sweep: () => answer.then(() => false), remove: async () => {}, soon: (promise) => promise };
       ${["settleEarlierSessionFiles", "moveEarlierSessionFiles"].map(extract).join("\n")}
       return { settle: () => settleEarlierSessionFiles("scope-a"), clear() { browserRecoveryEpoch += 1; } };
@@ -554,7 +762,7 @@ const cases = {
   // PR 522 G2 L4: the draft the server holds after a tick or X saved on its own, worked out from the acknowledged one.
   lineDecisionDraft(input) {
     const program = ["isPlainObject", "safeId", "normalizeBasisTag", "canonicalQuoteBasis", "quoteBasisFromSections",
-      "lineDecisionServerDraft"].map(extract).join("\n");
+      "standardServiceDecision", "lineDecisionServerDraft"].map(extract).join("\n");
     const run = new Function("acknowledgedKey", "payload", `
       ${["QUOTE_BASIS_LEGACY_ORDER", "QUOTE_BASIS_KEY_PATTERN", "QUOTE_BASIS_UNSAFE_KEYS"].map(constant).join("\n")}
       ${program}

@@ -575,17 +575,15 @@ class PricingSpatialContextTest(unittest.TestCase):
                         self.assertTrue(webapp.read_quote_session_metadata(session_id) == persisted,
                                         'refused re-inclusion changed the saved quote')
 
-    def test_reinclude_request_limits_preserve_all_supported_rows(self):
+    def test_a_selection_request_holds_every_line_of_a_long_quote(self):
         def entries(count, ordinary=0):
             return [{'source_basis_line_id': f'synthetic-row-{i}', 'catalog_item_id': 'synthetic-item',
                      'expected_revision': 0, 'reinclude': i >= ordinary} for i in range(count)]
 
-        for count, ordinary, accepted in ((100, 0, True), (101, 0, True), (200, 0, True),
-                                          (200, 100, True), (100, 100, True), (101, 101, False),
-                                          (201, 0, False), (200, 101, False)):
+        for count, ordinary in ((1, 0), (201, 0), (101, 101), (1000, 500), (1000, 1000)):
             with self.subTest(count=count, ordinary=ordinary):
-                requests = webapp.pricing_selection_requests(entries(count, ordinary))
-                self.assertEqual(len(requests) if requests else None, count if accepted else None)
+                self.assertEqual(len(webapp.pricing_selection_requests(entries(count, ordinary)) or []), count)
+        self.assertIsNone(webapp.pricing_selection_requests([]))
         duplicate = entries(2)
         duplicate[1]['source_basis_line_id'] = duplicate[0]['source_basis_line_id']
         self.assertIsNone(webapp.pricing_selection_requests(duplicate))
@@ -610,18 +608,36 @@ const isPlainObject = (value) => value && typeof value === "object" && !Array.is
 const quoteSessionDraftStateCanSave = () => true;
 const normalizeBasisTag = (tag) => tag;
 const reincludedCatalogueSelectionKey = (_line, _section, row) => row.source_basis_line_id;
-const outputPriceAuthority = (row) => row.pricing_authority;
-const buildLineItemNormalizePayload = () => ({});
+// The pricing reference now: a price taken from another version of it is no longer proven, as on the page.
+let currentReference = null;
+const oldPrice = "sha256:" + "0".repeat(64), newPrice = "sha256:" + "1".repeat(64);
+const currentPricingReference = () => currentReference;
+const pricingReferenceAuthorityBasis = (reference) => reference && { digest: reference.digest_sha256 };
+const outputPriceAuthority = (row) => (row.pricing_authority?.catalog_digest === oldPrice && currentReference?.digest_sha256 === newPrice
+  ? null : row.pricing_authority);
+const serverQuoteCommercialReviewFromResponse = (data) => data?.quoteCommercialReview || null;
+const ownAnswer = (_url, result) => result;
+const buildLineItemNormalizePayload = () => ({line_items: structuredClone(state.lineItems)});
 const normalizeLineItem = (row) => row;
 const pricingAuthorityPrice = (authority) => authority?.price ?? null;
 const retainExcludedBasisPricingRows = (rows) => rows;
 const clearQuoteSessionDraftSaveTimer = () => ({});
 const saveSessionState = () => recoveryCopies.push(structuredClone(state));
+const quoteSessionSaveFailureFrom = ({status, data}) => ({status, limit_message: data.limit_message || ""});
 let autosaves = null; // Counted where one is safe.
+let notedUnsaved = 0; // A refused request leaves work unsaved, so no message may say that the rest is saved (#209).
+const refusedQuoteSave = { hold() { notedUnsaved += 1; } };
+// Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
+const recoveryAcknowledgement = () => null, forgetRecoveryAcknowledgedDraft = () => {};
 const queueQuoteSessionDraftStateSave = () => (autosaves === null ? assert.fail("unsafe autosave") : autosaves += 1);
 const commitActiveOutputEditor = () => "idle";
 const recordSavedExclusions = () => {};
 const withoutReincludedSelection = ({ reincluded_catalog_selection, ...row }) => row;
+const normalizeOutputRow = normalizeLineItem;
+// Typed prices of another currency have their own test (tests/test_changed_reference_prices.py).
+const withTypedPricesInOtherCurrency = (rows) => rows;
+const buildPricingAuthority = (variant) => ({variant});
 let draftSaves, draftSaveAnswer;
 const saveQuoteSessionDraftState = async ({ saveFailure }) => {
   draftSaves += 1;
@@ -629,12 +645,13 @@ const saveQuoteSessionDraftState = async ({ saveFailure }) => {
   return draftSaveAnswer.session;
 };
 const postJson = async (path, payload) => {
-  assert.equal(path, "/api/quote-sessions/pricing-selections");
+  assert.equal(path, payload.pricing_selections ? "/api/quote-sessions/pricing-selections" : "/api/line-items/normalize");
   calls.push(payload);
-  return response;
+  return typeof response === "function" ? response(payload) : response;
 };
 // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
-function rememberRecoveryAcknowledgedDraft() {}
+function setRecoveryAcknowledgedDraft() {}
+function recoveryDraftFingerprint() { return ""; }
 const draftFileContents = { listIsOwed: () => false };
 function extract(start, end) {
   const first = app.indexOf(start);
@@ -642,9 +659,10 @@ function extract(start, end) {
   assert(first >= 0 && last > first);
   return app.slice(first, last);
 }
-eval(extract("function numberOrNull", "\nfunction ")
+eval(extract("function numberOrNull", "\nfunction ") + extract("function heldBecause", "\n}\n") + "\n}\n"
   + extract("function currentReinclusionRows", "// Saved drafts keep a line")
   + extract("function validQuoteDraftVersion", "function captureOriginalAnalysisSnapshot")
+  + extract("function pricedRowsAreComplete", "async function applySessionData")
   + extract("function pendingPricingSelections", "function openBlockingClarifications"));
 function setup(count, ordinary = 0, version = baseline) {
   const ids = Array.from({length: count}, (_, index) => "synthetic-row-" + index);
@@ -655,7 +673,7 @@ function setup(count, ordinary = 0, version = baseline) {
   response = {ok: true, data: {status: "normalized", line_items, selections,
     quote_session: {session_id: sessionId, draft_version: acknowledged, pricing_ledger}}};
   state = {quoteSessionId: sessionId, pricingDraftVersion: version, pricingLedgerRevisions: {[sessionId]: {}},
-    lineItems: line_items.map((row, index) => index < ordinary
+    outputRows: [], originalOutputRows: [], lineItems: line_items.map((row, index) => index < ordinary
       ? {...row, pricing_authority: {variant: "none"}} : {...row, reincluded_catalog_selection: row.source_basis_line_id}),
     quoteBasisSections: [{lines: ids.map((id) => ({id, tag: "Include", pricing_keyword: "synthetic-item"}))}]};
   calls = [];
@@ -665,7 +683,7 @@ function setup(count, ordinary = 0, version = baseline) {
   quoteSessionDraftSaveTimer = null;
 }
 (async () => {
-  for (const [count, ordinary] of [[100, 0], [101, 0], [200, 0], [200, 100]]) {
+  for (const [count, ordinary] of [[100, 0], [201, 0], [600, 300]]) {
     setup(count, ordinary);
     assert((await refreshLineItemsFromServer()).ok);
     assert.equal(calls.length, 1);
@@ -674,15 +692,84 @@ function setup(count, ordinary = 0, version = baseline) {
     assert.equal(calls[0].pricing_selections.length, count);
     assert.equal(calls[0].pricing_selections.filter((entry) => entry.reinclude).length, count - ordinary);
     assert.equal(state.pricingDraftVersion, acknowledged);
-    assert.equal(recoveryCopies[0].pricingDraftVersion, false);
+    // The copy written as the request goes out keeps the version, for a refresh meanwhile (#209).
+    assert.equal(recoveryCopies[0].pricingDraftVersion, baseline);
   }
-  setup(200, 101);
-  const capped = pendingPricingSelections();
-  assert.equal(capped.filter((entry) => !entry.reinclude).length, 100);
-  assert.deepEqual(capped.filter((entry) => entry.reinclude).map((entry) => entry.source_basis_line_id),
-    state.lineItems.slice(101).map((row) => row.source_basis_line_id));
-  setup(101, 101);
-  assert.equal(pendingPricingSelections().length, 100);
+  // One Confirm asks for every catalogue price, however many (#445). The server here prices what it was asked
+  // for so far; `held` rows come back without the price the page sent them with until they are asked for.
+  const answering = ({ held = [], refused = [], failAt = 0 } = {}) => {
+    const granted = new Set(state.lineItems.filter((row) => row.pricing_authority.variant === "catalog" && !held.includes(row.source_basis_line_id))
+      .map((row) => row.source_basis_line_id));
+    const rows = {};
+    response = (payload) => {
+      if (failAt && calls.length === failAt) return {ok: false, data: {fetch_failed: true}};
+      const selections = (payload.pricing_selections || []).map(({source_basis_line_id}) => ({source_basis_line_id,
+        ...(refused.includes(source_basis_line_id) ? {status: "refused", reason: "unit_review_required"} : {status: "selected"})}));
+      selections.filter((entry) => entry.status === "selected").forEach((entry) => granted.add(entry.source_basis_line_id));
+      state.lineItems.forEach((row) => { rows[row.source_basis_line_id] = calls.length + 4; });
+      return {ok: true, data: {status: "normalized", selections,
+        line_items: payload.line_items.map((row) => ({source_basis_line_id: row.source_basis_line_id, pricing_authority: granted.has(row.source_basis_line_id)
+          ? {variant: "catalog", catalog_item_id: "synthetic-item", price: 12} : {variant: "historical"}})),
+        quote_session: {session_id: sessionId, draft_version: String(calls.length).repeat(64), pricing_ledger: {revision: 8 + calls.length, rows: {...rows}}}}};
+    };
+  };
+  const asked = () => calls.map((call) => call.pricing_selections.length);
+  const unpriced = () => state.lineItems.filter((row) => row.pricing_authority.variant !== "catalog").map((row) => row.source_basis_line_id);
+  setup(230, 230);
+  answering({ refused: ["synthetic-row-3", "synthetic-row-120"] });
+  assert((await refreshLineItemsFromServer()).ok);
+  assert.deepEqual(asked(), [230]);
+  assert.deepEqual(unpriced(), ["synthetic-row-3", "synthetic-row-120"]);
+  assert.deepEqual(state.pricingIssues.map((issue) => issue.source_basis_line_id), ["synthetic-row-3", "synthetic-row-120"]);
+  // A row Reset Draft put back from the last Confirm, whose price the quote no longer holds, is asked for, once. A row
+  // the last Confirm did not price (its line was ticked back in and refused), and one staff priced, are not.
+  setup(5, 1);
+  state.lineItems = state.lineItems.map(withoutReincludedSelection);
+  state.lineItems[4].pricing_authority = {variant: "manual", price: 5};
+  state.originalOutputRows = state.lineItems.filter((row) => row.source_basis_line_id !== "synthetic-row-2");
+  answering({ held: ["synthetic-row-1", "synthetic-row-2"] });
+  assert((await refreshLineItemsFromServer()).ok);
+  assert.deepEqual(calls.map((call) => call.pricing_selections.map((entry) => entry.source_basis_line_id)), [["synthetic-row-0"], ["synthetic-row-1"]]);
+  assert.deepEqual(calls.map((call) => call.expected_draft_version), [baseline, "1".repeat(64)]);
+  assert.deepEqual(unpriced(), ["synthetic-row-2", "synthetic-row-4"]);
+  // The pricing reference changed before the quote's first Confirm went through (#250): its rows still hold the old
+  // prices and no Confirm ever priced them. The one press brings the new price of every such row, a line ticked back in
+  // before the change included, and of no row whose price is still the current one.
+  const askedRows = () => calls.map((call) => (call.pricing_selections || []).map((entry) => entry.source_basis_line_id));
+  const priceChanged = (count, ordinary, { ticked = [], digest = oldPrice } = {}) => {
+    setup(count, ordinary);
+    currentReference = { digest_sha256: newPrice };
+    state.lineItems = state.lineItems.map((row) => ({ ...(ticked.includes(row.source_basis_line_id) ? row : withoutReincludedSelection(row)),
+      pricing_authority: { ...row.pricing_authority, ...(row.pricing_authority.variant === "catalog" ? { catalog_digest: digest } : {}) } }));
+    answering({ held: state.lineItems.map((row) => row.source_basis_line_id) });
+  };
+  for (const [name, count, ordinary, options, expected] of [
+    ["nothing chosen", 3, 0, {}, [[], ["synthetic-row-0", "synthetic-row-1", "synthetic-row-2"]]],
+    ["one Possible Match chosen", 3, 1, {}, [["synthetic-row-0"], ["synthetic-row-1", "synthetic-row-2"]]],
+    ["a line ticked back in", 2, 0, { ticked: ["synthetic-row-1"] }, [[], ["synthetic-row-0", "synthetic-row-1"]]],
+  ]) {
+    priceChanged(count, ordinary, options);
+    assert((await refreshLineItemsFromServer()).ok, name);
+    assert.deepEqual(askedRows(), expected, name);
+    assert.deepEqual(unpriced(), [], name);
+  }
+  priceChanged(3, 1, { digest: newPrice });
+  assert((await refreshLineItemsFromServer()).ok);
+  assert.deepEqual(askedRows(), [["synthetic-row-0"]], "a row priced from the reference as it is now is asked for");
+  currentReference = null;
+  // A later request that fails is a Confirm that failed: Output and what was typed there stay.
+  setup(3, 1);
+  state.lineItems = state.lineItems.map(withoutReincludedSelection);
+  state.originalOutputRows = state.lineItems;
+  state.outputRows = [{source_basis_line_id: "synthetic-row-0"}];
+  answering({ held: ["synthetic-row-1"], failAt: 2 });
+  autosaves = 0;
+  assert(!(await refreshLineItemsFromServer()).ok);
+  autosaves = null;
+  assert.deepEqual(asked(), [1, 1]);
+  // It got no answer: the quote stays open at the version of the request before it (#209).
+  assert.equal(state.pricingDraftVersion, "1".repeat(64));
+  assert.deepEqual(state.outputRows, [{source_basis_line_id: "synthetic-row-0"}]);
   setup(2, 1);
   Object.assign(response.data.selections[0], {status: "refused", reason: "unit_review_required"});
   response.data.line_items[0].pricing_authority = {variant: "none"};
@@ -696,9 +783,9 @@ function setup(count, ordinary = 0, version = baseline) {
   assert((await refreshLineItemsFromServer()).ok);
   assert.equal(state.pricingDraftVersion, baseline);
   for (const failure of ["stale", "unknown-reason", "refused-reinclude", "wrong-id", "stale-revision",
-    "malformed-revision", "missing-data", "network", "refused-with-unknown-row", "refused-with-stale", "no-baseline", "invalid-batch", "missing-row",
+    "malformed-revision", "missing-data", "network", "refused-with-unknown-row", "refused-with-stale", "no-baseline", "missing-row",
     "ordinary-authority", "ordinary-item", "ordinary-duplicate", "ordinary-refusal-conflicts", "same-version-advanced"]) {
-    setup(failure === "invalid-batch" ? 201 : 2, 1, failure === "no-baseline" ? "" : baseline);
+    setup(2, 1, failure === "no-baseline" ? "" : baseline);
     const ledger = response.data.quote_session.pricing_ledger;
     if (failure === "unknown-reason") Object.assign(response.data.selections[0], {status: "refused", reason: "stale"});
     if (failure === "refused-reinclude") Object.assign(response.data.selections[1], {status: "refused", reason: "unit_review_required"});
@@ -717,18 +804,22 @@ function setup(count, ordinary = 0, version = baseline) {
       {source_basis_line_id: "synthetic-row-1", status: "refused", reason: failure === "refused-with-stale" ? "stale" : "ineligible"},
       ...(failure === "refused-with-unknown-row" ? [{source_basis_line_id: "synthetic-row-9", status: "refused", reason: "ineligible"}] : [])]}};
     if (failure === "network") response = {ok: false, data: {fetch_failed: true}};
-    if (failure === "invalid-batch") response = {ok: false, status: 400, data: {status: "blocked"}};
     const before = structuredClone(state.lineItems);
+    // No answer: the quote stays open, and staff can press Confirm again (#209).
+    const open = failure === "network";
+    autosaves = open ? 0 : null;
     assert(!(await refreshLineItemsFromServer()).ok);
-    assert.equal(state.pricingDraftVersion, false);
+    assert.equal(state.pricingDraftVersion, open ? baseline : false, failure);
     assert.deepEqual(state.pricingLedgerRevisions[sessionId], {});
     assert.deepEqual(state.lineItems, before);
     assert(!(await refreshLineItemsFromServer()).ok);
-    assert.equal(calls.length, failure === "no-baseline" ? 0 : 1);
-    if (failure === "invalid-batch") assert.equal(calls[0].pricing_selections.length, 201);
+    assert.equal(calls.length, failure === "no-baseline" ? 0 : open ? 2 : 1, failure);
+    autosaves = null;
   }
   // Refused before anything was saved: the version and every line stay, only the refused row loses its selection.
+  // An older Output that still holds them keeps the others' prices only.
   setup(3, 1);
+  state.outputRows = state.originalOutputRows = response.data.line_items;
   response = {ok: false, status: 409, data: {status: "conflict", selections: [
     {source_basis_line_id: "synthetic-row-2", status: "refused", reason: "reference_changed"}]}};
   const refused = await refreshLineItemsFromServer();
@@ -736,6 +827,7 @@ function setup(count, ordinary = 0, version = baseline) {
   assert.equal(state.pricingDraftVersion, baseline);
   assert.deepEqual(state.pricingIssues, refused.data.refused_reinclusions);
   assert.deepEqual(state.lineItems.map((row) => Boolean(row.reincluded_catalog_selection)), [false, true, false]);
+  [state.outputRows, state.originalOutputRows].forEach((held) => assert.deepEqual(held.map((row) => row.pricing_authority.variant), ["catalog", "catalog", "historical"]));
   assert.equal(recoveryCopies.at(-1).pricingDraftVersion, baseline);
   // The server found a line undecided and saved nothing: the quote stays open at its version with every line, and the
   // edits the request was to carry are saved after it.
@@ -749,6 +841,65 @@ function setup(count, ordinary = 0, version = baseline) {
   assert.deepEqual(state.lineItems, rows);
   assert.equal(autosaves, 1);
   autosaves = null;
+  // Refused before anything was saved because the pricing reference changed, or for an exchange rate it cannot use: the
+  // quote stays open at its version, so staff follow the message and press Confirm again instead of reopening it (#250).
+  for (const [name, data] of [["review", {quoteCommercialReview: {reason_code: "pricing_reference_digest_mismatch"}}],
+    ["exchange rate", {reason_code: "exchange_rate_invalid"}]]) {
+    for (const [ordinary, saves] of [[2, 1], [1, 0]]) {
+      setup(2, ordinary);
+      response = {ok: false, status: 400, data: {status: "blocked", ...data}};
+      const kept = structuredClone(state.lineItems);
+      autosaves = 0;
+      assert(!(await refreshLineItemsFromServer()).ok);
+      assert.equal(state.pricingDraftVersion, baseline, name);
+      assert.equal(recoveryCopies.at(-1).pricingDraftVersion, baseline, name);
+      assert.deepEqual(state.lineItems, kept, name);
+      assert.equal(autosaves, saves, name);
+      autosaves = null;
+    }
+  }
+  // Over a size limit: refused before anything was saved, so the page keeps its version, every line and the server's words.
+  setup(2, 1);
+  response = {ok: false, status: 413, data: {status: "blocked", limit_message: "Too long."}};
+  assert.equal((await refreshLineItemsFromServer()).data.quote_session_save_failure.limit_message, "Too long.");
+  assert.equal(state.pricingDraftVersion, baseline);
+  assert(state.lineItems[1].reincluded_catalog_selection);
+  // Too many requests in a short time: refused before anything was saved too, so the same press works a minute later (#445).
+  // So is a request that is not valid, one after the session ended, and one for a quote that is gone.
+  for (const [ordinary, saves, status] of [429, 400, 401, 404].flatMap((code) => [[2, 1, code], [1, 0, code]])) {
+    setup(2, ordinary);
+    response = {ok: false, status, data: {status: "blocked"}};
+    const kept = structuredClone(state.lineItems);
+    autosaves = notedUnsaved = 0;
+    assert.equal((await refreshLineItemsFromServer()).status, status);
+    assert.equal(notedUnsaved, 1, status + " leaves work that is not saved");
+    assert.equal(state.pricingDraftVersion, baseline, status + " does not stop the page saving the quote");
+    assert.equal(recoveryCopies.at(-1).pricingDraftVersion, baseline);
+    assert.deepEqual(state.lineItems, kept);
+    assert.equal(autosaves, saves);
+    autosaves = null;
+  }
+  // No answer, or a server that failed: nobody can tell whether the quote was saved, so the page goes on from the version
+  // it has, and the next save goes on from this request when it did save (#209). A quote changed elsewhere is held, and an
+  // answer the page cannot use keeps its own reason (#445).
+  for (const [name, answer, version, why] of [["no answer", {ok: false, data: {fetch_failed: true}}, baseline, ""],
+    ["server failure", {ok: false, status: 503, data: {status: "failed"}}, baseline, ""],
+    ["changed elsewhere", {ok: false, status: 409, data: {status: "conflict"}}, false, ""],
+    ["unusable answer", {ok: true, status: 200, data: {}}, false, "INTERNAL_ERROR"]]) {
+    setup(2, 1);
+    let onItsWay;
+    response = () => { onItsWay = recoveryCopies.at(-1); return answer; };
+    notedUnsaved = 0;
+    autosaves = version ? 0 : null;
+    assert(!(await refreshLineItemsFromServer()).ok, name);
+    autosaves = null;
+    assert.equal(onItsWay.pricingDraftVersion, baseline, name);
+    assert.equal(state.pricingDraftVersion, version, name);
+    assert.equal(state.quoteSaveUnanswered || "", why, name);
+    assert.equal(recoveryCopies.at(-1).pricingDraftVersion, version, name);
+    assert.equal(recoveryCopies.at(-1).quoteSaveUnanswered || "", why, name);
+    if (version) assert.equal(notedUnsaved, 1, name + " leaves work that may not be saved");
+  }
   // A draft that cannot be saved holds Confirm with that reason; nothing is sent and the lines stay.
   setup(2, 1);
   draftSaveAnswer = { session: null, failure: { status: 0, fetch_failed: true } };
@@ -775,7 +926,7 @@ function setup(count, ordinary = 0, version = baseline) {
     def test_full_reinclude_batch_commits_all_rows_in_one_request(self):
         with mock.patch.dict(os.environ, self.fixture._ledger_env()), fixtures.LocalRunnerServer() as runner:
             headers = self.fixture._ledger_runner_headers(runner)
-            for count, ordinary in ((100, 0), (101, 0), (200, 0), (200, 100)):
+            for count, ordinary in ((100, 0), (201, 0), (500, 250)):
                 with self.subTest(count=count, ordinary=ordinary):
                     payload, item = self.selection_payload('Synthetic cafe chairs at the synthetic round tables')
                     session_id = f'quote-bulk-{count}-{ordinary}'
@@ -813,12 +964,10 @@ function setup(count, ordinary = 0, version = baseline) {
                         for index, row_id in enumerate(row_ids)
                     ]
                     route = '/api/quote-sessions/pricing-selections'
-                    if count == 200 and ordinary == 100:
+                    if ordinary:
                         before = webapp.read_quote_session_metadata(session_id)
                         selections = payload['pricing_selections']
                         invalid_batches = [
-                            [*selections, {**selections[-1], 'source_basis_line_id': 'synthetic-extra'}],
-                            [*selections[:100], {**selections[100], 'reinclude': False}, *selections[101:]],
                             [*selections[:-1], selections[0]],
                             [*selections[:-1], {**selections[-1], 'expected_revision': '1'}],
                         ]
@@ -841,7 +990,7 @@ function setup(count, ordinary = 0, version = baseline) {
                     expected_amounts = dict.fromkeys(row_ids, 18.00)  # 3 chairs x 6.00
                     self.assertEqual({row['source_basis_line_id']: row['pricing_basis_amount'] for row in body['line_items']},
                                      expected_amounts)
-                    if count == 200 and not ordinary:
+                    if count == 201:
                         final_rows = webapp.normalize_line_items_for_final_brief(payload)
                         self.assertEqual({row['source_basis_line_id']: row['pricing_basis_amount'] for row in final_rows},
                                          expected_amounts)
@@ -862,6 +1011,379 @@ function setup(count, ordinary = 0, version = baseline) {
                 _, result = self.fixture._owner_server_selection(payload, item, f'quote-spatial-negative-{index}')
                 self.assertEqual(result['selections'][0]['reason'], reason)
                 self.assertIsNone(self.fixture._ledger_price(result['line_items'], 'selected-row'))
+
+    def test_a_duplicates_rows_come_back_as_sent_when_one_is_priced(self):
+        # Duplicate Quote (#445): the request that prices a copy returns every row it sent, in its order, though a new
+        # quote's rows are otherwise rebuilt from Quote Basis. Only the line the server granted gets a price, and the
+        # name and reference of the catalogue item it is for; the others come back in the words sent.
+        payload, item = self.selection_payload('Synthetic cafe chairs at the synthetic round tables')
+        ticked = payload['line_items'][0]
+        reworded = {'section': item['section'], 'description': 'White chairs by the counter', 'quantity': 5, 'unit': 'sets',
+                    'pricing_keyword': item['id'], 'source_basis_line_id': 'reworded-row'}
+        custom = {'section': item['section'], 'description': 'Lounge surround, oak', 'quantity': 2, 'unit': 'nos',
+                  'pricing_keyword': '', 'source_basis_line_id': 'custom-row'}
+        for row in (reworded, custom):
+            row['pricing_authority'] = webapp.build_pricing_authority('historical', row)
+        payload['line_items'] = [reworded, ticked, custom]
+        lines = payload['quote_basis_sections'][0]['lines']
+        lines.append({**lines[0], 'id': 'reworded-row'})
+        lines.append({'id': 'custom-row', 'tag': 'Custom', 'custom_pricing': True, 'custom_confirmed': True, 'text': 'Lounge surround panel', 'quantity': 2, 'unit': 'nos'})
+        payload['quote_basis'] = webapp.quote_basis_from_sections(payload['quote_basis_sections'])
+        fields = ('source_basis_line_id', 'section', 'description', 'quantity', 'unit', 'pricing_keyword')
+        sent = [tuple(row[field] for field in fields) for row in payload['line_items']]
+        answers = {}
+        for keep in (False, True):
+            request = {**copy.deepcopy(payload), **({'keep_rows_as_sent': True} if keep else {})}
+            _, answers[keep] = self.fixture._owner_server_selection(request, item, f'quote-copied-rows-{int(keep)}')
+            self.assertEqual([entry['status'] for entry in answers[keep]['selections']], ['selected'])
+        rows = answers[True]['line_items']
+        sent[1] = (*sent[1][:2], item['description'], *sent[1][3:5], item['id'])
+        self.assertEqual([tuple(row[field] for field in fields) for row in rows], sent)
+        self.assertEqual([self.fixture._ledger_price(rows, row['source_basis_line_id']) for row in rows], [None, 6.00, None])
+        self.assertNotEqual([tuple(row[field] for field in fields) for row in answers[False]['line_items']], sent)
+
+    def copied_offer_request(self):
+        """A saved quote with a line to price later, and the request its Duplicate sends."""
+        payload, _ = self.fixture._owner_possible_match_payload(False, 'Synthetic kinetic sculpture')
+        payload['quote_session'] = {'session_id': 'quote-copied-source'}
+        row = payload['line_items'][0]
+        row.update(section='Special Effects', quantity=2, unit='nos')
+        row['pricing_authority'] = webapp.build_pricing_authority('none', row)
+        line = {'id': row['source_basis_line_id'], 'tag': 'Custom', 'text': row['description'],
+                'custom_pricing': True, 'quantity': 2, 'unit': 'nos'}
+        payload['quote_basis_sections'] = [{'id': 'special-effects', 'title': 'Special Effects', 'lines': [line]}]
+        payload['quote_basis'] = webapp.quote_basis_from_sections(payload['quote_basis_sections'])
+        [offered] = webapp.project_deferred_pricing(payload, [row], offer=True)
+        token = offered['unmatched_pricing_offer']
+        webapp.LocalSqagStorage().create_or_update_quote_session(payload)
+        copied = copy.deepcopy(payload)
+        copied['quote_session'] = {'session_id': 'quote-copied-copy'}
+        copied['copied_pricing_offers'] = {
+            'session_id': 'quote-copied-source', 'quote_basis_sections': copy.deepcopy(payload['quote_basis_sections']),
+            'line_items': [copy.deepcopy(offered)],
+        }
+        return copied, token
+
+    def test_copied_quote_gets_its_own_price_later_offer_only_for_a_proven_source_receipt(self):
+        # Duplicate Quote (#445): an offer is signed for its own quote, so the copy gets one signed for itself.
+        copied, token = self.copied_offer_request()
+        offers = webapp.copied_pricing_offers(copied)
+        self.assertEqual(list(offers), [token])
+        own = offers[token]
+        self.assertRegex(own, r'^[a-f0-9]{64}$')
+        self.assertNotEqual(own, token)
+        # The copy's offer holds in the copy and nowhere else; the source's still does not hold in the copy.
+        confirmed = copy.deepcopy(copied)
+        confirmed['quote_basis_sections'][0]['lines'][0]['custom_confirmed'] = True
+        confirmed['quote_basis'] = webapp.quote_basis_from_sections(confirmed['quote_basis_sections'])
+        for session_id, receipt, holds in (('quote-copied-copy', own, True), ('quote-copied-copy', token, False),
+                                           ('quote-copied-source', own, False), ('quote-copied-source', token, True)):
+            confirmed['quote_session']['session_id'] = session_id
+            confirmed['line_items'][0]['deferred_pricing'] = receipt
+            with self.subTest(session_id=session_id, holds=holds):
+                [row] = webapp.normalize_line_items_for_final_brief(confirmed)
+                self.assertEqual(row.get('deferred_pricing'), receipt if holds else None)
+                self.assertNotIn('approved_quote_amount', row)
+        # A line already left for later is proven by the receipt it took up.
+        taken_up = copy.deepcopy(copied)
+        evidence = taken_up['copied_pricing_offers']['line_items'][0]
+        evidence['deferred_pricing'] = evidence.pop('unmatched_pricing_offer')
+        self.assertEqual(webapp.copied_pricing_offers(taken_up), offers)
+        # The open size card holds receipts of its own (#385 row 40), each proven by the card's own lines.
+        carded = copy.deepcopy(copied)
+        analysed = carded['copied_pricing_offers']
+        carded['copied_pricing_offers'] = {'session_id': analysed.pop('session_id'), 'quote_basis_sections': [], 'line_items': [], 'size_card': analysed}
+        self.assertEqual(webapp.copied_pricing_offers(carded), offers)
+        for field, value in (('unmatched_pricing_offer', '0' * 64), ('quantity', 3)):
+            changed = copy.deepcopy(carded)
+            changed['copied_pricing_offers']['size_card']['line_items'][0][field] = value
+            with self.subTest(size_card=field):
+                self.assertFalse(webapp.copied_pricing_offers(changed))
+
+    def test_copied_quote_gets_no_offer_for_a_receipt_its_source_does_not_hold(self):
+        copied, token = self.copied_offer_request()
+        self.assertTrue(webapp.copied_pricing_offers(copied))
+
+        def evidence(request):
+            return request['copied_pricing_offers']['line_items'][0]
+
+        def changed_words(request):
+            evidence(request)['description'] = 'Synthetic kinetic mobile'
+            evidence(request)['pricing_authority'] = webapp.build_pricing_authority('none', evidence(request))
+            request['copied_pricing_offers']['quote_basis_sections'][0]['lines'][0]['text'] = 'Synthetic kinetic mobile'
+
+        def changed_quantity(request):
+            evidence(request)['quantity'] = 3
+            evidence(request)['pricing_authority'] = webapp.build_pricing_authority('none', evidence(request))
+            request['copied_pricing_offers']['quote_basis_sections'][0]['lines'][0]['quantity'] = 3
+
+        def another_quote(request):
+            other = copy.deepcopy(copied)
+            other.pop('copied_pricing_offers')
+            other['quote_session'] = {'session_id': 'quote-copied-other'}
+            webapp.LocalSqagStorage().create_or_update_quote_session(other)
+            request['copied_pricing_offers']['session_id'] = 'quote-copied-other'
+
+        refused = {
+            'forged': lambda request: evidence(request).update(unmatched_pricing_offer='0' * 64),
+            'no receipt': lambda request: evidence(request).pop('unmatched_pricing_offer'),
+            'changed words': changed_words,
+            'changed quantity': changed_quantity,
+            'priced row': lambda request: evidence(request).update(unit_price_override=5),
+            'signed for another quote': another_quote,
+            'a quote that does not exist': lambda request: request['copied_pricing_offers'].update(session_id='quote-copied-missing'),
+            'the copy naming itself': lambda request: request['copied_pricing_offers'].update(session_id='quote-copied-copy'),
+            'no source': lambda request: request['copied_pricing_offers'].pop('session_id'),
+            'rows that are no rows': lambda request: request['copied_pricing_offers'].update(line_items=['x', None, 3]),
+            'no request': lambda request: request.pop('copied_pricing_offers'),
+        }
+        for name, change in refused.items():
+            request = copy.deepcopy(copied)
+            change(request)
+            with self.subTest(name):
+                self.assertEqual(webapp.copied_pricing_offers(request), {})
+        # A deleted source proves nothing, though its receipt was genuine until then.
+        self.assertTrue(webapp.copied_pricing_offers(copied))
+        self.assertTrue(webapp.LocalSqagStorage().delete_quote_session('quote-copied-source'))
+        self.assertEqual(webapp.copied_pricing_offers(copied), {})
+
+    def test_a_price_later_line_stays_one_when_its_pricing_reference_changes(self):
+        # #209: a changed reference asks for a new Confirm, and that Confirm asked for a price for a line staff had left
+        # to be priced later. The analysis' own receipt still proves the offer; each check is made on the new reference.
+        copied, token = self.copied_offer_request()
+        payload = {key: value for key, value in copied.items() if key != 'copied_pricing_offers'}
+        reference = webapp.exact_pricing_reference_authority(payload)
+        [row] = payload['line_items']
+        payload['quote_basis_sections'][0]['lines'][0]['custom_confirmed'] = True
+        row['deferred_pricing'] = token
+        payload['quote_session'] = {'session_id': 'quote-copied-source', 'draft_state': {'originalAnalysisSnapshot': {
+            'line_items': [{**row, 'unmatched_pricing_offer': token}],
+            'pricing_analysis_seal': {'reference': {'digest': webapp.pricing_reference_catalog_digest(reference['detail'])}},
+        }}}
+
+        def changed(currency, *extra):
+            detail = copy.deepcopy(reference['detail'])
+            detail['currency'] = currency
+            detail['items'] = [*detail['items'], *extra]
+            return lambda *_args, **_kwargs: detail
+
+        def later(request, reader):
+            [answer] = webapp.project_deferred_pricing(request, request['line_items'], reference_reader=reader)
+            return answer.get('deferred_pricing')
+
+        first = later(payload, changed('USD'))
+        self.assertRegex(first or '', r'^[a-f0-9]{64}$')
+        self.assertNotEqual(first, token)
+        # Confirmed since then, the row holds the newer receipt: it stands, and so it does after another change.
+        payload['line_items'][0]['deferred_pricing'] = first
+        self.assertEqual(later(payload, changed('USD')), first)
+        self.assertRegex(later(payload, changed('EUR')) or '', r'^[a-f0-9]{64}$')
+
+        listed = {'id': 'late-sculpture', 'section': row['section'], 'description': row['description'], 'unit_hint': 'nos', 'sale_unit_price': 80}
+        self.assertIsNone(later(payload, changed('USD', listed)), 'an item the changed reference lists is asked for its price')
+        payload['line_items'][0]['deferred_pricing'] = token
+
+        def snapshot(request):
+            return request['quote_session']['draft_state']['originalAnalysisSnapshot']
+
+        def edited(both, shown):
+            """The line and its row read otherwise, as a page would send them; the receipts are the genuine ones."""
+            def change(request):
+                line, sent = request['quote_basis_sections'][0]['lines'][0], request['line_items'][0]
+                line.update(shown)
+                sent.update(both)
+                sent['pricing_authority'] = webapp.build_pricing_authority('none', sent)
+            return change
+
+        def another_line(request):
+            edited({'source_basis_line_id': 'another-line'}, {'id': 'another-line'})(request)
+            snapshot(request)['line_items'][0]['source_basis_line_id'] = 'another-line'
+
+        def another_section(request):
+            edited({'section': 'Structures'}, {})(request)
+            request['quote_basis_sections'][0]['title'] = 'Structures'
+
+        def forged(request):
+            request['line_items'][0].update(deferred_pricing='0' * 64)
+            snapshot(request)['line_items'][0].update(unmatched_pricing_offer='0' * 64, deferred_pricing='0' * 64)
+
+        def claims_the_new_list(request):
+            snapshot(request)['pricing_analysis_seal']['reference'].update(
+                digest=webapp.pricing_reference_catalog_digest(changed('USD')()))
+
+        def claims_another_size(request):
+            edited({'quantity': 3}, {'quantity': 3})(request)
+            snapshot(request)['line_items'][0]['quantity'] = 3
+
+        def claims_other_words(request):
+            edited({'description': 'Synthetic kinetic mobile'}, {'text': 'Synthetic kinetic mobile'})(request)
+            snapshot(request)['line_items'][0]['description'] = 'Synthetic kinetic mobile'
+
+        def another_reference(request):
+            request['pricing_reference'] = {'id': 'another-reference', 'source': reference['source']}
+            if 'pricing_reference_id' in request:
+                request['pricing_reference_id'] = 'another-reference'
+
+        def renamed(*_args, **_kwargs):
+            return {**changed('USD')(), 'id': 'another-reference'}
+
+        # Each of these passes every check of a new offer: only the receipt says no.
+        unproven = {
+            'both receipts forged': forged,
+            'a forged digest': lambda request: snapshot(request)['pricing_analysis_seal']['reference'].update(digest='sha256:' + '1' * 64),
+            'an analysis that claims the changed list': claims_the_new_list,
+            'no analysis': lambda request: request['quote_session']['draft_state'].pop('originalAnalysisSnapshot'),
+            'a digest that is no digest': lambda request: snapshot(request)['pricing_analysis_seal']['reference'].update(digest=['sha256:' + '1' * 64]),
+            'rows that are no rows': lambda request: (request['line_items'][0].update(deferred_pricing='0' * 64), snapshot(request).update(line_items=['x', None, 3])),
+            'another quote': lambda request: request['quote_session'].update(session_id='quote-copied-other'),
+            'another line': another_line,
+            'other words': edited({'description': 'Synthetic kinetic mobile'}, {'text': 'Synthetic kinetic mobile'}),
+            'other words at another size': edited({'description': 'Synthetic kinetic mobile', 'quantity': 3}, {'text': 'Synthetic kinetic mobile', 'quantity': 3}),
+            'a size the analysis is said to have had': claims_another_size,
+            'other words the analysis is said to have had': claims_other_words,
+            'another section': another_section,
+            'another pricing reference': another_reference,
+        }
+        for name, change in unproven.items():
+            request = copy.deepcopy(payload)
+            change(request)
+            reader = renamed if change is another_reference else changed('USD')
+            with self.subTest(name):
+                [offered] = webapp.project_deferred_pricing(request, request['line_items'], offer=True, reference_reader=reader)
+                self.assertRegex(offered.get('unmatched_pricing_offer') or '', r'^[a-f0-9]{64}$')
+                self.assertIsNone(later(request, reader))
+        with self.subTest('another user'):
+            [answer] = webapp.project_deferred_pricing(payload, payload['line_items'], reference_reader=changed('USD'), storage_scope='another-user')
+            self.assertIsNone(answer.get('deferred_pricing'))
+        for name, change in {
+            'a row staff did not leave for later': lambda request: request['line_items'][0].pop('deferred_pricing'),
+            'a line staff excluded': lambda request: request['quote_basis_sections'][0]['lines'][0].update(tag='Exclude'),
+            'a row with a price': lambda request: request['line_items'][0].update(unit_price_override=5),
+        }.items():
+            request = copy.deepcopy(payload)
+            change(request)
+            with self.subTest(name):
+                self.assertIsNone(later(request, changed('USD')))
+
+    def test_a_price_later_line_stays_one_at_the_size_staff_type_only_where_the_analysis_offered_it(self):
+        # #209 row 59, the table "A line left to price later at a typed size" in docs/ARCHITECTURE.md. The page sends every
+        # part of this request, so all of it is untrusted but the receipts this server signed.
+        self.maxDiff = None
+        words, counted = 'Synthetic kinetic sculpture', '6 nos synthetic bar stool'
+        sizes = {'the analysis size': {}, 'a quantity': {'quantity': 3}, 'a unit': {'unit': 'sets'}, 'both': {'quantity': 3, 'unit': 'sets'}}
+
+        def request_for(text, typed_line, typed_row, *, line_words=None, row_words=None):
+            """A quote offered `text` at 2 nos, its line and its row then changed by staff, and the reference it uses."""
+            copied, _ = self.copied_offer_request()
+            payload = {key: value for key, value in copied.items() if key != 'copied_pricing_offers'}
+            [row], [line] = payload['line_items'], payload['quote_basis_sections'][0]['lines']
+            row.pop('unmatched_pricing_offer', None)
+            row.update(description=text, quantity=2, unit='nos')
+            line.update(text=text, quantity=2, unit='nos')
+            row['pricing_authority'] = webapp.build_pricing_authority('none', row)
+            payload['quote_session'] = {'session_id': 'quote-copied-source'}
+            [offered] = webapp.project_deferred_pricing(payload, payload['line_items'], offer=True)
+            detail = webapp.exact_pricing_reference_authority(payload)['detail']
+            payload['quote_session']['draft_state'] = {'originalAnalysisSnapshot': {
+                'line_items': [copy.deepcopy(offered)], 'pricing_analysis_seal': {'reference': {'digest': webapp.pricing_reference_catalog_digest(detail)}}}}
+            line.update(custom_confirmed=True, text=line_words or text, **typed_line)
+            row.update(deferred_pricing=offered['unmatched_pricing_offer'], description=row_words or text, **typed_row)
+            row['pricing_authority'] = webapp.build_pricing_authority('none', row)
+            return payload, detail
+
+        def answer(payload, detail, *extra, **options):
+            listed = {**detail, 'items': [*detail['items'], *extra]}
+            [row] = webapp.project_deferred_pricing(payload, payload['line_items'], reference_reader=lambda *_args, **_kwargs: listed, **options)
+            return row.get('deferred_pricing') or ''
+
+        granted, analysed = r'^[a-f0-9]{64}$', lambda payload: payload['quote_session']['draft_state']['originalAnalysisSnapshot']['line_items'][0]
+        for line_size, on_line in sizes.items():
+            for row_size, on_row in sizes.items():
+                payload, detail = request_for(words, on_line, on_row)
+                with self.subTest(line=line_size, row=row_size):
+                    receipt = answer(payload, detail)
+                    self.assertRegex(receipt, granted)
+                    # The new receipt is for this size: it holds without the analysis, at this size and at no other.
+                    kept = copy.deepcopy(payload)
+                    kept['line_items'][0]['deferred_pricing'] = receipt
+                    kept['quote_session'].pop('draft_state')
+                    self.assertEqual(answer(kept, detail), receipt)
+                    kept['line_items'][0]['quantity'] = kept['quote_basis_sections'][0]['lines'][0]['quantity'] = 11
+                    self.assertEqual(answer(kept, detail), '')
+                    # A quote with no analysis kept: the receipt for its line's size proves the size typed in Output.
+                    unkept = copy.deepcopy(payload)
+                    unkept['line_items'][0]['deferred_pricing'] = answer(*request_for(words, on_line, on_line))
+                    unkept['quote_session'].pop('draft_state')
+                    self.assertRegex(answer(unkept, detail), granted)
+                    # The row lost its receipt in an earlier release: the page asks with any, and the analysis' one proves it.
+                    payload['line_items'][0]['deferred_pricing'] = '0' * 64
+                    self.assertRegex(answer(payload, detail), granted)
+                    # Never offered, or offered to someone else: whatever the page sends, there is none.
+                    self.assertEqual(answer(payload, detail, storage_scope='another-user'), '')
+                    unit = payload['line_items'][0]['unit']
+                    listed = {'id': 'late-sculpture', 'section': payload['line_items'][0]['section'], 'description': words, 'unit_hint': unit, 'sale_unit_price': 80}
+                    self.assertEqual(answer(payload, detail, listed), '', 'the list has the item in the unit the row has now')
+                    for forged in ({'unmatched_pricing_offer': '0' * 64, 'deferred_pricing': ''}, {'unmatched_pricing_offer': None, 'deferred_pricing': None}):
+                        never = copy.deepcopy(payload)
+                        analysed(never).update(forged)
+                        self.assertEqual(answer(never, detail), '')
+                    # An offer is only ever made at the line's own size.
+                    [offered] = webapp.project_deferred_pricing(payload, payload['line_items'], offer=True)
+                    self.assertEqual(bool(offered.get('unmatched_pricing_offer')), {'quantity': 2, 'unit': 'nos', **on_line} == {'quantity': 2, 'unit': 'nos', **on_row})
+        # A size the words begin with leaves them once staff type it, in the line, the row or both.
+        bare = 'synthetic bar stool'
+        for typed, line_words, row_words, holds in (
+            ({'quantity': 6}, counted, counted, True), ({'quantity': 6}, counted, bare, True), ({'quantity': 6}, bare, counted, True),
+            ({'quantity': 6}, bare, bare, True), ({'quantity': 7}, bare, bare, True), ({'quantity': 7}, counted, counted, True),
+            ({'quantity': 7}, counted, bare, True), ({'quantity': 7}, bare, counted, True), ({'unit': 'sets'}, counted, bare, True),
+            ({'quantity': 7}, counted, '7 nos synthetic bar stool', False), ({'quantity': 7}, '7 nos synthetic bar stool', '7 nos synthetic bar stool', False),
+            ({'quantity': 6}, 'synthetic bar table', 'synthetic bar table', False),
+        ):
+            with self.subTest(typed=typed, line=line_words, row=row_words):
+                self.assertEqual(bool(answer(*request_for(counted, typed, typed, line_words=line_words, row_words=row_words))), holds)
+        # No size at all is nothing to price later.
+        for typed in ({'quantity': 0}, {'quantity': ''}, {'quantity': -1}, {'unit': ''}):
+            for where in ((typed, typed), ({}, typed), (typed, {})):
+                with self.subTest(no_size=where):
+                    self.assertEqual(answer(*request_for(words, *where)), '')
+
+    def test_a_copy_made_after_its_reference_changed_gets_an_offer_only_for_a_proven_receipt(self):
+        # #209: the source's receipt is signed for the list its analysis had. A copy sends that analysis with its request.
+        copied, token = self.copied_offer_request()
+        analysed = webapp.pricing_reference_catalog_digest(webapp.exact_pricing_reference_authority(copied)['detail'])
+        evidence = copied['copied_pricing_offers']['line_items'][0]
+        copied['quote_session']['draft_state'] = {'originalAnalysisSnapshot': {
+            'line_items': [copy.deepcopy(evidence)], 'pricing_reference': {'digest': analysed}}}
+        exact = webapp.exact_pricing_reference_authority
+
+        def changed(*args, **kwargs):
+            reference = copy.deepcopy(exact(*args, **kwargs))
+            reference['detail']['currency'] = 'EUR'
+            return reference
+
+        def snapshot(request):
+            return request['quote_session']['draft_state']['originalAnalysisSnapshot']
+
+        with mock.patch.object(webapp, 'exact_pricing_reference_authority', changed):
+            [(source, own)] = webapp.copied_pricing_offers(copied).items()
+            self.assertEqual(source, token)
+            self.assertNotIn(own, ('', token))
+            for name, change in {
+                'forged': lambda request: (request['copied_pricing_offers']['line_items'][0].update(unmatched_pricing_offer='0' * 64),
+                                           snapshot(request)['line_items'][0].update(unmatched_pricing_offer='0' * 64)),
+                'a forged digest': lambda request: snapshot(request)['pricing_reference'].update(digest='sha256:' + '1' * 64),
+                'no analysis': lambda request: request['quote_session'].pop('draft_state'),
+                'a quote that does not exist': lambda request: request['copied_pricing_offers'].update(session_id='quote-copied-missing'),
+            }.items():
+                request = copy.deepcopy(copied)
+                change(request)
+                with self.subTest(name):
+                    self.assertEqual(webapp.copied_pricing_offers(request), {})
+
+    def test_only_a_duplicates_request_is_answered_with_price_later_offers(self):
+        copied, token = self.copied_offer_request()
+        self.assertIsNone(webapp.price_line_items(copied).copied_offers)
+        self.assertEqual(list(webapp.price_line_items(copied, keep_rows=True).copied_offers), [token])
 
     def test_deferred_pricing_binds_scope_measurements_session_and_current_catalogue(self):
         payload, _ = self.fixture._owner_possible_match_payload(False, 'Synthetic kinetic sculpture')

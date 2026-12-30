@@ -16,13 +16,14 @@ from botocore.exceptions import ReadTimeoutError
 from urllib3.response import HTTPResponse
 
 from tests import quote_steps_support as support, test_quote_service as fixture
+from tests.quote_api_route_support import RouteCalls
 from tests.test_model_intake import booth_glb_document, full_package, glb, package, png
 from tests.test_pdf_reference_limits import padded_pdf
 from tests.test_s3_client_retry_config import isolated_aws_environment, server_backend, synthetic_env
 from webapp import postgres_migrations as migrations, quote_api_readiness, quote_service as qs, server
 from webapp.object_storage import S3CompatibleObjectStorageBackend
 from webapp.quote_steps import FeatureCores, FeatureSteps
-from webapp.quote_uploads import PrivateUploadCleanup, PrivateUploads, STAGING_SECONDS
+from webapp.quote_uploads import PrivateUploadCleanup, PrivateUploads, STAGING_SECONDS, UploadEnvelope
 
 
 def wire(data):
@@ -108,6 +109,7 @@ class UploadCases:
     ctx_for = fixture.ServiceCases.ctx_for
     fill = fixture.ServiceCases.fill
     reset_quotas = fixture.ServiceCases.reset_quotas
+    set_workspace = fixture.ServiceCases.set_workspace
     admin_sql = fixture.ServiceCases.admin_sql
     request = fixture.ServiceCases.request
     job = fixture.ServiceCases.job
@@ -128,7 +130,7 @@ class UploadCases:
                                            dialect=self.dialect, events=self.events)
         self.provider_calls, self.step_payloads = [], []
 
-        def analysis(payload, _session, *, before_analysis, raise_provider_unavailable):
+        def analysis(payload, _session, *, before_analysis, raise_provider_unavailable, for_api_quote):
             # One provider send through the job's bound spend operation, as the real gateway makes it.
             self.step_payloads.append(payload)
             before_analysis()
@@ -344,11 +346,148 @@ class UploadCases:
         self.assert_error("DESIGN_REQUIRED", self.create, raw=json.dumps(broken).encode(), key="fresh")
         self.assertEqual(self.counts(), (1, 1, 1))
 
+    def test_create_replays_are_bounded_by_the_address_limit_and_accepted_creates_are_not(self):
+        # PR 510 G2 L6, owner E5 Q3-A: through the real route, each replay and each reuse of a key with
+        # another body counts against the address; an accepted create and a capped one do not.
+        route, credential = RouteCalls(self, limit=3), fixture.CALLERS["confirm"][2]
+
+        def create(key, raw=None):
+            return route.call(credential, "create", lambda context: self.service.create_from_uploads(
+                context, idempotency_key=key, raw_body=raw or create_body()))
+        self.assertEqual([create("one"), create("two"), create("three"), create("four")],
+                         ["ok", "ok", "QUOTA_EXCEEDED", "QUOTA_EXCEEDED"])
+        self.assertEqual([create("one"), create("one", create_body(notes="Other.")), create("two")],
+                         ["replayed", "IDEMPOTENCY_CONFLICT", "replayed"])
+        with mock.patch.object(self.registry, "lookup", side_effect=AssertionError("key looked up")):
+            self.assertEqual(create("one"), "admission 429")
+        self.assertEqual(self.counts(), (2, 2, 2))
+
+    def decodes(self):
+        """Counts the create bodies whose files were decoded."""
+        decode = mock.patch.object(UploadEnvelope, "decode", autospec=True, side_effect=UploadEnvelope.decode)
+        self.addCleanup(decode.stop)
+        return decode.start()
+
+    def route_create(self, route, key):
+        return route.call(fixture.CALLERS["confirm"][2], "create", lambda context: self.service.create_from_uploads(
+            context, idempotency_key=key, raw_body=create_body()))
+
+    def commit_fault(self, outcome):
+        """Service connections that lose the create's commit: "rollback" (it never landed) or "lost_reply" (it did)."""
+        transactions = 0
+
+        @contextmanager
+        def fault():
+            nonlocal transactions
+            transactions += 1
+            # The service's third transaction commits the request, job and receipt (the
+            # first looks up the receipt before any decode, the second reserves the upload).
+            target = transactions == 3
+            with self.runtime() as connection:
+                yield connection
+                if target and outcome == "rollback":
+                    raise TimeoutError("synthetic commit failure")
+            if target and outcome == "lost_reply":
+                raise TimeoutError("synthetic acknowledgement loss")
+        return fault
+
+    def leave_stored_without_a_receipt(self, route, key):
+        """A create whose files were stored and whose commit outcome is unknown: its lease stands."""
+        self.reopen(service_connections=self.commit_fault("rollback"))
+        self.assertEqual(self.route_create(route, key), "CAPACITY_UNAVAILABLE")
+        self.reopen()
+
+    def fill_a_cap_during_the_put(self, **used):
+        """A tenant cap that fills while the files are being stored, after both early checks passed."""
+        self.steady()
+        self.provider.hooks["PUT"] = lambda _: self.fill(**used)
+
+    def free_the_cap(self):
+        self.provider.hooks.clear()
+        self.reset_quotas()
+
+    def test_repeats_of_a_create_without_a_receipt_stop_at_the_address_limit(self):
+        # PR 666 G2 M1: each repeat decodes every file, then finds the first attempt's lease. No quota is
+        # charged, so the first call and its repeats all stay counted.
+        route, decoded = RouteCalls(self, limit=3), self.decodes()
+        self.leave_stored_without_a_receipt(route, "raced")
+        self.assertEqual([self.route_create(route, "raced") for _ in range(5)],
+                         ["CAPACITY_UNAVAILABLE"] * 2 + ["admission 429"] * 3)
+        self.assertEqual(decoded.call_count, 1 + 2)
+        self.assertEqual(self.counts(), (0, 0, 0))
+
+    def test_creates_capped_after_their_files_were_decoded_stop_at_the_address_limit(self):
+        # PR 666 G2 L6: the cap was free at the check before the decode and filled during the decode or the
+        # PUT. Such a create cost its decode, so it stays counted; one capped before any decode does not.
+        daily = fixture.registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT
+        real_decode = UploadEnvelope.decode
+        for stage, stored in (("decode", 0), ("put", 3)):
+            with self.subTest(stage=stage):
+                def decode(envelope):
+                    if stage == "decode":
+                        self.fill(daily=daily)
+                    return real_decode(envelope)
+
+                route, answers = RouteCalls(self, limit=3), []
+                with mock.patch.object(UploadEnvelope, "decode", autospec=True, side_effect=decode) as decoded:
+                    self.steady()
+                    self.fill(daily=daily)
+                    self.assertEqual([self.route_create(route, f"{stage}-early") for _ in range(4)],
+                                     ["QUOTA_EXCEEDED"] * 4)
+                    self.assertEqual((decoded.call_count, route.counted()), (0, 0))
+                    for number in range(5):
+                        self.free_the_cap()
+                        if stage == "put":
+                            self.fill_a_cap_during_the_put(daily=daily)
+                        answers.append(self.route_create(route, f"{stage}-{number}"))
+                    self.free_the_cap()
+                self.assertEqual(answers, ["QUOTA_EXCEEDED"] * 3 + ["admission 429"] * 2)
+                self.assertEqual((decoded.call_count, len(self.stored_files())), (3, stored))
+                self.assertEqual(self.counts(), (0, 0, 0))
+
+    def test_repeats_of_a_create_during_a_storage_outage_stop_at_the_address_limit(self):
+        # PR 666 G2 M1: each try decodes every file and writes upload rows before the store fails.
+        route, decoded = RouteCalls(self, limit=3), self.decodes()
+        self.provider.hooks["PUT"] = mock.Mock(side_effect=TimeoutError("synthetic outage"))
+        self.assertEqual([self.route_create(route, "outage") for _ in range(6)],
+                         ["CAPACITY_UNAVAILABLE"] * 3 + ["admission 429"] * 3)
+        self.assertEqual((decoded.call_count, len(self.stored_files())), (3, 3))
+
+    def test_a_client_that_waits_before_each_retry_never_meets_the_address_limit(self):
+        # A 503 asks for 60 seconds. Through the whole lease the retries are answered, another call from the
+        # same address is served beside each, and the create is accepted as soon as the lease ends.
+        route, clock = RouteCalls(self, limit=2), mock.Mock(return_value=5000.0)
+        answers = []
+        with mock.patch.object(server.time, "time", clock):
+            self.leave_stored_without_a_receipt(route, "raced")
+            for _ in range(STAGING_SECONDS // 60):
+                clock.return_value += 60
+                self.now += 60
+                answers.append((self.route_create(route, "raced"), route.call(
+                    fixture.CALLERS["readonly"][2], "poll", lambda context: self.service.poll(context, "qj_missing"))))
+        self.assertEqual(answers, [("CAPACITY_UNAVAILABLE", "NOT_FOUND")] * (len(answers) - 1) + [("ok", "NOT_FOUND")])
+
+    def test_one_create_costs_one_unit_of_each_create_quota(self):
+        # PR 666 G2 L5: the two checks before the files are stored only look; the admission alone charges.
+        def charged():
+            with self.admin() as connection:
+                row = connection.execute("select create_minute_count, create_day_count from sqag_quote_api_tenants "
+                                         "where tenant_id='tenant.a'").fetchone()
+            return row["create_minute_count"], row["create_day_count"]
+        self.steady()
+        self.create(key="one")
+        self.assertEqual(charged(), (1, 1))
+        self.assertTrue(self.create(key="one").replayed)
+        self.create(key="two")
+        self.assertEqual(charged(), (2, 2))
+
     def test_a_capped_tenant_is_refused_before_any_reservation_or_put(self):
         first = self.create(key="one")
         self.create(key="two")
         before = (list(self.provider.calls), list(self.stored_files()), self.counts())
-        self.assert_error("QUOTA_EXCEEDED", self.create, key="three")  # Two active jobs: the cap.
+        # Two active jobs: the cap. Nothing is decoded, since a capped call leaves the address's count.
+        with mock.patch.object(UploadEnvelope, "decode", side_effect=AssertionError("a capped create was decoded")):
+            self.assert_error("QUOTA_EXCEEDED", self.create, key="three")
         self.assertEqual(self.create(key="one"), replace(first, replayed=True))  # A replay is not charged.
         self.assertEqual((list(self.provider.calls), list(self.stored_files()), self.counts()), before)
         while self.runner.run_once():
@@ -359,21 +498,82 @@ class UploadCases:
         self.assert_error("QUOTA_EXCEEDED", self.create, key="four")
         self.assertEqual((list(self.provider.calls), list(self.stored_files()), self.counts()), before)
 
-    def test_a_cap_reached_after_upload_refuses_and_leaves_the_attempt_for_cleanup(self):
-        # The precheck passed; the binding charge in the second transaction sees the cap.
-        self.steady()
-        self.provider.hooks["PUT"] = lambda _: self.fill(
-            daily=fixture.registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT)
-        self.assert_error("QUOTA_EXCEEDED", self.create, key="raced")
-        self.provider.hooks.clear()
+    def retry_after_a_late_refusal(self, key):
+        """The refused create left one stored file; the same key and body go through at once, and only the
+        refused attempt's file is free for the clean-up, with no wait for its lease."""
         self.assertEqual(self.counts(), (0, 0, 0))
-        staged, = self.stored_files()
-        self.assertEqual((staged["attached_request_id"], staged["write_state"]), (None, "written"))
-        target = self.target(staged)
+        refused, = self.stored_files()
+        self.assertEqual((refused["attached_request_id"], refused["write_state"]), (None, "written"))
+        accepted = self.create(key=key)
+        self.assertFalse(accepted.replayed)
+        self.assertEqual(self.counts(), (1, 1, 1))
+        kept, = (row for row in self.stored_files() if row["attached_request_id"] == accepted.request_id)
+        self.assertEqual(self.cleanup.state(*self.target(refused)), "removable")
+        self.assertEqual(self.cleanup.reconcile(*self.target(refused), undecided_is_clear=True), "reconciled")
+        self.assertEqual(self.cleanup.reconcile(*self.target(kept), undecided_is_clear=True), "committed")
+        self.assertEqual(list(self.provider.objects), [kept["storage_key"]])
+
+    def test_a_day_cap_reached_during_the_upload_leaves_the_same_key_free_to_retry_at_once(self):
+        # PR 666 G2 L4: the prechecks passed; the binding charge in the last transaction sees the cap.
+        self.fill_a_cap_during_the_put(daily=fixture.registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT)
+        self.assert_error("QUOTA_EXCEEDED", self.create, key="raced")
+        self.free_the_cap()
+        self.retry_after_a_late_refusal("raced")
+
+    def test_a_minute_cap_reached_during_the_upload_leaves_the_same_key_free_to_retry_at_once(self):
+        self.fill_a_cap_during_the_put(creates=fixture.registry.CREATES_PER_MINUTE_PER_TENANT)
+        self.assert_error("RATE_LIMITED", self.create, key="raced")
+        self.free_the_cap()
+        self.retry_after_a_late_refusal("raced")
+
+    def test_a_workspace_closed_during_the_upload_leaves_the_same_key_free_to_retry_once_reopened(self):
+        # PR 666 G2 L4: any late refusal frees the files and the key, not only a cap.
+        self.provider.hooks["PUT"] = lambda _: self.set_workspace("suspended")
+        self.assert_error("AUTH_REQUIRED", self.create, key="closed")
+        self.provider.hooks.clear()
+        self.set_workspace("active")
+        self.retry_after_a_late_refusal("closed")
+
+    def test_an_active_job_limit_reached_during_the_upload_leaves_the_same_key_free_once_a_slot_is(self):
+        # PR 666 G2 L4: both active-job slots were free at the early checks and are taken by two other
+        # creates while this one's files are being stored.
+        def take_both_slots(_):
+            self.provider.hooks.clear()
+            for key in ("other-1", "other-2"):
+                self.create(key=key)
+
+        self.steady()
+        self.provider.hooks["PUT"] = take_both_slots
+        route, decoded, waits = RouteCalls(self, limit=3), self.decodes(), []
+
+        def raced(context):
+            try:
+                return self.service.create_from_uploads(context, idempotency_key="raced", raw_body=create_body())
+            except qs.ServiceError as error:
+                waits.append(error.retry_after)
+                raise
+
+        self.assertEqual(route.call(fixture.CALLERS["confirm"][2], "create", raced), "QUOTA_EXCEEDED")
+        self.assertEqual(waits, [60])
+        self.assertEqual((decoded.call_count, self.counts()), (3, (2, 2, 2)))
+        refused, = (row for row in self.stored_files() if row["attached_request_id"] is None)
+        self.assertEqual(self.cleanup.state(*self.target(refused)), "removable")
+        # Refused after its decode: counted. Refused again before any decode, both slots still taken: not.
+        self.assertEqual(route.counted(), 1)
+        self.assertEqual(self.route_create(route, "raced"), "QUOTA_EXCEEDED")
+        self.assertEqual((decoded.call_count, route.counted()), (3, 1))
+        self.assertTrue(self.runner.run_once())
+        self.assertEqual([self.route_create(route, "raced") for _ in range(2)], ["ok", "replayed"])
+        self.assertEqual(self.counts(), (3, 3, 3))
+
+    def test_a_late_refusal_whose_files_cannot_be_freed_is_a_503_and_keeps_the_lease(self):
+        self.fill_a_cap_during_the_put(daily=fixture.registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT)
+        with mock.patch.object(self.uploads, "_abandon", side_effect=TimeoutError("synthetic database loss")):
+            self.assert_error("CAPACITY_UNAVAILABLE", self.create, key="raced")
+        self.free_the_cap()
+        self.assert_error("CAPACITY_UNAVAILABLE", self.create, key="raced")
         self.now += STAGING_SECONDS
-        self.assertEqual(self.cleanup.reconcile(*target), "unknown_hold")
-        self.cleanup.set_hold(*target, held=False)
-        self.assertEqual(self.cleanup.reconcile(*target), "reconciled")
+        self.assertFalse(self.create(key="raced").replayed)
 
     def test_authority_is_revalidated_after_upload_and_before_publication(self):
         owner = self.ctx("confirm")
@@ -695,29 +895,18 @@ class UploadCases:
     def test_commit_failure_rolls_back_and_lost_reply_reads_the_durable_receipt(self):
         for outcome in ("rollback", "lost_reply"):
             with self.subTest(outcome=outcome):
-                transactions = 0
-
-                @contextmanager
-                def fault():
-                    nonlocal transactions
-                    transactions += 1
-                    # The service's third transaction commits the request, job and receipt (the
-                    # first looks up the receipt before any decode, the second reserves the upload).
-                    target = transactions == 3
-                    with self.runtime() as connection:
-                        yield connection
-                        if target and outcome == "rollback":
-                            raise TimeoutError("synthetic commit failure")
-                    if target and outcome == "lost_reply":
-                        raise TimeoutError("synthetic acknowledgement loss")
-
-                self.reopen(service_connections=fault)
+                self.reopen(service_connections=self.commit_fault(outcome))
                 if outcome == "rollback":
                     self.assert_error("CAPACITY_UNAVAILABLE", self.create, key=outcome)
                     self.assertEqual(self.counts(), (0, 0, 0))
-                    self.assertTrue(all(row["attached_request_id"] is None for row in self.stored_files()))
-                    self.now += STAGING_SECONDS
+                    # The service cannot tell this from a commit that landed, so the lease holds the key and files.
+                    staged, = self.stored_files()
+                    self.assertEqual((staged["attached_request_id"], staged["abandoned_at"]), (None, None))
                     self.reopen()
+                    self.now += STAGING_SECONDS - 1
+                    self.assert_error("CAPACITY_UNAVAILABLE", self.create, key=outcome)
+                    self.assertEqual(self.cleanup.state(*self.target(staged)), "staging")
+                    self.now += 1
                     self.create(key=outcome)
                 else:
                     accepted = self.create(key=outcome)
@@ -1036,7 +1225,7 @@ class SQLiteQuoteUploadStorageTest(UploadCases, unittest.TestCase):
 
 @unittest.skipUnless(fixture.postgres_enabled(), "disposable PostgreSQL 17 service is not configured")
 class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
-    migration_head = migrations.QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID
+    migration_head = migrations.QUOTE_API_RECORD_GUARDS_MIGRATION_ID
     setUp = fixture.PostgresQuoteServiceTest.setUp
     transaction = fixture.PostgresQuoteServiceTest.transaction
     admin = fixture.PostgresQuoteServiceTest.admin
@@ -1078,7 +1267,7 @@ class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
                     connection.execute(statement)
         self.assertEqual(self.request(accepted.request_id).state, "drafting")
 
-    def test_015_to_016_prefix_allows_existing_startup_and_requires_new_proof_before_composition(self):
+    def test_015_to_016_upgrade_proves_016_and_the_api_opens_only_with_the_whole_ledger(self):
         from tests.disposable_database_mode import DisposableDatabase, role_url
 
         prefix = DisposableDatabase(self.database.settings, migration_head=migrations.QUOTE_API_READINESS_MIGRATION_ID)
@@ -1088,8 +1277,7 @@ class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
         manifest = migrations.migration_manifest(source)
         with self.psycopg.connect(prefix.runtime_url, row_factory=self.dict_row) as connection:
             runtime = self.adapter(connection)
-            self.assertTrue(quote_api_readiness.verify_quote_api_readiness(runtime, source))
-            self.assertFalse(quote_api_readiness.verify_quote_api_readiness(runtime, source, require_uploads=True))
+            self.assertFalse(quote_api_readiness.verify_quote_api_readiness(runtime, source))
         migrator_url = role_url(prefix.settings, "sqag_migrator", prefix.name)
         with self.psycopg.connect(migrator_url, row_factory=self.dict_row) as connection:
             migrator = self.adapter(connection)
@@ -1099,10 +1287,18 @@ class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
                                                               migrations.QUOTE_API_RESULTS_MIGRATION_ID,
                                                               migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
                                                               migrations.QUOTE_GENERATION_ADMISSION_MIGRATION_ID,
+                                                              migrations.QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID,
                                                               self.migration_head])
             through_uploads = tuple(item for item in manifest if item.sequence_no <= 15)
             self.assertEqual(migrations.apply_postgres_migrations(migrator, through_uploads)["appliedNow"],
                              [migrations.QUOTE_API_UPLOADS_MIGRATION_ID])
+        with self.psycopg.connect(prefix.runtime_url, row_factory=self.dict_row) as connection:
+            runtime = self.adapter(connection)
+            self.assertEqual(runtime.execute("select public.sqag_quote_api_uploads_ready(?) as ready",
+                                             (through_uploads[-1].checksum_sha256,)).fetchone(), {"ready": True})
+            self.assertFalse(quote_api_readiness.verify_quote_api_readiness(runtime, source, require_uploads=True))
+        with self.psycopg.connect(migrator_url, row_factory=self.dict_row) as connection:
+            migrations.apply_postgres_migrations(self.adapter(connection), manifest)
         with self.psycopg.connect(prefix.runtime_url, row_factory=self.dict_row) as connection:
             runtime = self.adapter(connection)
             self.assertTrue(quote_api_readiness.verify_quote_api_readiness(runtime, source))

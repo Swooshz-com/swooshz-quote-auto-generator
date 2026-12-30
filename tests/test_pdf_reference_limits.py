@@ -498,6 +498,8 @@ class PdfReferenceLimitsTest(unittest.TestCase):
             "  if (source[i] === '{') depth++; if (source[i] === '}' && --depth === 0) return source.slice(start, i + 1); } };"
             "const GENERIC_FAILURE_MESSAGE = eval(source.match(/^const GENERIC_FAILURE_MESSAGE = (.+);$/m)[1]);"
             "const ERROR_CODES = eval(source.match(/const ERROR_CODES = (new Set\\(\\[[^]*?\\]\\));/)[1]);"
+            "eval(['FAILURE_REASON_MESSAGES', 'FAILURE_CODE_MESSAGES', 'JOB_GONE_MESSAGE'].map((name) =>"
+            " source.match(new RegExp('^const ' + name + ' = [^]*?;$', 'm'))[0].replace('const', 'var')).join('\\n'));"
             "eval(['errorReferenceFrom', 'errorCodeFrom', 'withErrorCode', 'failureMessage', 'genericFailureMessage', 'analysisJobFailureMessage'].map(take).join('\\n'));"
             "const result = JSON.parse(process.argv[1]);"
             "console.log(JSON.stringify([analysisJobFailureMessage(result),"

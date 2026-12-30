@@ -22,15 +22,75 @@ The type is checked from the file's first bytes against the type the caller decl
 Text `.fbx`, `.gltf` with outside files, `.dae`, `.max`, `.skp`, `.usd` and `.stl` are not taken.
 
 For every file the helper loads it into an empty Blender, moves its objects into a new scene of its own,
-scales the scene to metres where the unit is known, measures every drawn object (world-space size, Blender
-axes: x width, y depth, z up), exports a `.glb` (glTF's +Y up, modifiers applied, no cameras, lights,
-animation or extras), then renders four views (front, left and right three-quarter, top) framed to the
+measures every drawn object (world-space size, Blender axes: x width, y depth, z up), exports a `.glb` (glTF's
++Y up, modifiers applied, no cameras, lights, animation or extras), then renders four views (front, left and right three-quarter, top) framed to the
 model's bounds: Cycles on the CPU, 8 samples with the fast denoiser, 1600 x 1067 JPEG at quality 85.
+
+Where the file states its unit, the measurements and the `.glb` are in metres. The scene itself stays in the file's
+own unit, so copies placed from a collection, also inside another placed collection or with an offset of the
+collection's own, keep their size and place whatever the unit, and so do objects hung from such a copy.
 
 Measurements, the `.glb` and the pictures all hold what the file's own scene renders: collections excluded from
 its active view layer stay out (nested ones too), and so do objects and collections switched off for rendering,
 even when they show in the viewport. Something hidden only in the viewport still renders, so it is measured and
 shown, and so are instances of a collection that is itself excluded (a common way to place one part many times).
+Inside such a placed copy the same holds: parts and collections switched off for rendering stay out, a placed copy
+of a switched-off collection stays out whole, and a shown part stays in when its parent is switched off or is not in
+the placed collection. Loose points, loose edges and lines without thickness are not drawn, so they are not measured.
+Nor is a thing hidden from the camera only (Ray Visibility, Camera), or what it places: a picture shows it at most in a
+mirror, through glass or by its shadow. The same holds for a thing set to Shadow Catcher, often a large ground, of which a
+picture shows only the shadow on it, and for the objects of a collection set to Indirect Only in the active view layer;
+a copy of such a collection placed elsewhere does show, so it counts. Only Cycles knows these two settings. In a file that
+renders with another engine such things are left out as well, and it is noted `parts_missing`, as its own render shows them.
+
+Some settings are in a file twice, once for working in it and once for rendering: whether a modifier is on, how fine
+Subdivision is, how many steps a Screw takes, how smooth a curve or metaball is, how many particles show. The sizes and
+the `.glb` use those for rendering, as the pictures do (`show_only_what_renders`). Adaptive Subdivision, which would
+smooth the pictures alone, is switched off, and a patch of a surface hidden while editing it counts. A part that was being
+edited when the file was saved is taken out of that first, as Blender lists it without a face until then. A part that
+stays in such a mode is noted `parts_missing`. A key frame or driver on one of these settings is worked out again after
+the helper has set it, so such a file is noted `parts_missing`. Settings in a linked file are left as they are; when that
+file is not here, as is usual, the note is `linked_file_missing`.
+
+A shape is often finer for rendering than while working: each step of Subdivision has 4 times the faces. So the `.glb` and
+the memory needed can be larger than the file looks, and such a file may be refused as `output_too_large` or
+`out_of_memory`. The helper does not fall back to the rough shape: its sizes would not be those in the pictures.
+
+Blender's exporter follows other rules than a render, so it never sees the file's own objects. `convert.py` takes the
+list Blender draws from and builds a scene of its own from it: a plain mesh for each shape at its place and an empty for
+each thing that only holds others, under the file's own names and in the order the exporter gives the file's own objects
+(the app numbers parts in that order). So a text, a metaball, or a copy made by a collection, Geometry Nodes, particles or
+an object's corners or faces, also one inside another, is in the `.glb` once, where it is drawn. Objects that share a mesh,
+text or curve share it there too, unless a modifier or shape key makes one its own; so do the curve a text follows and a
+parent that bends it (an armature or lattice). A child that shows only
+as copies on corners or faces is not there a second time as itself; that child's own child is, because Blender draws it.
+A shape that leans (a turned part of a stretched one) takes two nodes, one inside the other. Lights, cameras and copies
+of a collection that draws nothing are left out by name too; what hangs from one moves up to the next thing above it. So
+is a shape of which nothing is left when it renders, and one that only holds or places such shapes: no picture shows it.
+
+Not in the `.glb`: hair, point clouds, volumes and particle strands, which have no faces, and copies past what the app
+reads of a `.glb`: 20,000 nodes and 4 MiB of scene description (`MAX_NODES` and `MAX_DESCRIPTION`, the same as the app's
+own limits). Copies are cut from the end of the biggest crowd first, so grass over a floor goes before any part of a
+placed counter, also when each blade stands on a copy that no camera sees, and the scene's own objects are never cut. All
+of it still shows in the pictures and counts in the measurements, and the answer is noted `parts_missing`. What is not in
+the `.glb` anyway does not count towards the limit.
+
+Three things can be another size in the pictures than while measuring, so a file with one has the same note: a material
+that really moves the surface (Displacement, not Bump Only) on something drawn; an object that stands on another's
+particles (Particle Instance) of which only some show while working, when they stand still or are baked; and Geometry Nodes
+that ask for the active camera, which is another one for each picture, or for a camera's view (Camera Info).
+
+Three rare constructions have the same note, because Blender does not say which shapes belong together and a part may be
+measured without some of its own: an object that does not show itself (Show Instancer off) and stands on another object's
+corners or faces, unless it is an empty without a modifier (one that places nothing has the note for nothing); an object
+that places things inside a collection that Geometry Nodes places whole; and moving particles that place objects and of
+which only some show while working. Without a note: where Geometry Nodes places an object several times as one group, what
+hangs from that object in the file hangs from what places the group instead, at its own place and size. Blender never draws
+a metaball inside a placed collection, so one there is neither measured nor noted.
+
+The app compares the overall size in the facts with the one it reads from the `.glb`: when a side differs by more
+than 1 cm and more than 1%, it refuses the answer (`model_incomplete`, cause `answer_size`) instead of using either,
+and tells staff to send a `.glb` export or the design package: the same file would fail again.
 
 ## Calling it
 
@@ -48,7 +108,7 @@ shown, and so are instances of a collection that is itself excluded (a common wa
 
 A signature is accepted once, and only inside its 120 s window: the helper stops reading a body that is
 still arriving when the window closes, checks the window again after the body, and remembers each used
-signature for as long as its window is open. The nonce makes each request's signature its own, so the same
+signature for as long as its window is open, also one stamped ahead of the helper's clock. The nonce makes each request's signature its own, so the same
 file sent twice in one second is converted twice; only a copied request is refused as a replay.
 
 How long to wait: one conversion runs (at most 600 s) and two wait, so a file the helper has taken can need
@@ -64,7 +124,8 @@ The answer is JSON:
 - `kind`, `blender` (the pinned version).
 - `facts`: `units` (`known`, `scale_to_metres`), `size` (overall, metres), `counts` (objects, triangles),
   `objects` (up to 500: name, type, size, up to 16 plain custom properties), `notes` (codes such as
-  `units_unknown`, `linked_file_missing`, `image_file_missing`, `text_file_missing`, `objects_truncated`).
+  `units_unknown`, `linked_file_missing`, `image_file_missing`, `text_file_missing`, `objects_truncated`,
+  `parts_missing`).
   At most 1 MiB: when a file's facts are larger (many objects with long non-ASCII names or properties),
   custom properties are left out first, from the end of the list, then objects from the end, and
   `objects_truncated` is noted; `counts.objects` stays the real count. Rebuilt by the service from what
@@ -88,10 +149,10 @@ Refusals are `{"error": code, "message": plain text}` and never echo file conten
 | `too_slow` | 422 | Time limit reached; the whole process group is killed |
 | `out_of_memory` | 422 | Blender was killed by the memory cap |
 | `output_too_large` | 422 | A picture, the `.glb` or a written file passed its cap |
-| `busy` | 503 | One conversion running and the waiting slots full (a client that asks first hears it before sending the body) |
+| `busy` | 503 | One conversion running and the waiting slots full (a client that asks first, with `Expect: 100-continue`, hears it before sending the body; once told to go on, its place is held for it) |
 | `failed` | 500 | Anything unexpected (fixed message) |
 
-`GET /healthz` answers `{"ok": true, "blender": "5.2.5"}`.
+`GET /healthz` answers `{"ok": true, "blender": "5.2.6"}`.
 
 Settings (environment): `HELPER_SIGNING_KEY` (required, at least 32 characters), `HELPER_MAX_INPUT_BYTES`
 (default 128 MiB), `HELPER_TIME_LIMIT` (600 s), `HELPER_THREADS` (2), `HELPER_MAX_WAITING` (2),
@@ -110,7 +171,7 @@ Settings (environment): `HELPER_SIGNING_KEY` (required, at least 32 characters),
 | Leftover processes or files between conversions | Each conversion gets new folders that are deleted afterwards, and every other process of the helper user is killed after each conversion | Unit: the stray-process sweep; container: a process started as the helper user is gone after one conversion while the service lives on, and no Blender process is left after a kill |
 | Crashing importers | A fresh Blender per file, non-root user, read-only system disk; a crash is a refusal, never a retry | Container: an unreadable `.blend` is refused |
 | Outputs from a possibly compromised Blender | Facts rebuilt and bounded; pictures must be JPEG within 1 MiB, the model a `.glb` within 64 MiB, no symbolic links; the app's own `.glb` reader checks the model again | Unit: each output check |
-| Third-party code | Blender 5.2.5 LTS and the add-on pinned by SHA-256 in `blender_helper/dist.lock`, checked at fetch and again in the image build; base image pinned by digest on one literal `FROM` line | CI builds from the lock; unit: the Dockerfile names its base image once, literally, with a digest |
+| Third-party code | Blender 5.2.6 LTS and the add-on pinned by SHA-256 in `blender_helper/dist.lock`, checked at fetch and again in the image build; base image pinned by digest on one literal `FROM` line | CI builds from the lock; unit: the Dockerfile names its base image once, literally, with a digest |
 
 Logs are one content-free line per request (`helper status=... result=... cause=... bytes=... seconds=...`):
 no file names, object names or content. `cause` appears on refusals that have one: a fixed code naming the
@@ -146,8 +207,8 @@ these flags. That is checked on rehearsal before any live OK.
 
 `blender_helper/dist.lock` lists each file's SHA-256, name and address:
 
-- Blender 5.2.5 LTS for Linux x64 from download.blender.org; the hash matches blender.org's published
-  `blender-5.2.5.sha256`. 5.2 opens the design tool's Blender 5.2 files.
+- Blender 5.2.6 LTS for Linux x64 from download.blender.org, or one of its mirrors (below); the hash matches blender.org's published
+  `blender-5.2.6.sha256`. 5.2 opens the design tool's Blender 5.2 files.
 - `io_scene_3ds` 3.0.2 ("Autodesk 3D Studio (.3ds)", maintainer Sebastian Sille, GPL-3.0-or-later) from
   extensions.blender.org, hash as listed by the extensions site. Reviewed on 2 Dec 2026 before use: four files
   (`__init__.py`, `import_3ds.py`, `export_3ds.py`, `blender_manifest.toml`); no network, subprocess, `eval`
@@ -157,7 +218,10 @@ these flags. That is checked on rehearsal before any live OK.
 - Base image `debian:trixie-slim` by multi-arch digest (in the Dockerfile).
 
 `scripts/fetch_blender_helper_dist.py` downloads into a folder and checks every hash; CI caches that folder.
-A plain `docker build blender_helper` downloads and checks them itself.
+download.blender.org turns some of GitHub's machines away (HTTP 403 on every path), so the script then asks the
+public mirrors named in it (`MIRRORS`) for the same file. The hash decides: a file that does not match fails at once,
+wherever it came from, and so does an address that says the file does not exist.
+A plain `docker build blender_helper` downloads and checks them itself, from the addresses in `dist.lock` only.
 
 ### Updating them
 
@@ -189,8 +253,8 @@ Blender's Python API and is not distributed.
 
 ## Measurements
 
-Render time and memory per format are measured by the container tests on every run (helper capped at 2 CPU
-and 4 GiB) and published in the `Blender helper` CI job summary; `_logs/blender-helper/measurements.json` holds
+Render time and memory of `booth.blend` are measured by the container tests on every run (helper capped at 2 CPU and
+4 GiB; the other formats hold the same booth and convert with small pictures there, for time) and published in the `Blender helper` CI job summary; `_logs/blender-helper/measurements.json` holds
 the numbers of a local run. Test booth: 9 parts, 36,576 triangles, one small packed picture, 4 views.
 
 First recorded run, 2 Dec 2026, local Docker Desktop (Windows host, Linux engine), helper capped at 2 CPU:
@@ -220,7 +284,8 @@ rehearsal run.
 - `blender_helper/service.py`: HTTP service, admission, limits, output checks.
 - `blender_helper/convert.py`: the script Blender runs for one file.
 - `blender_helper/client.py`: signing client.
+- `scripts/fetch_blender_helper_dist.py`: downloads and checks the pinned files.
 - `scripts/check_blender_helper_updates.py`: the weekly check for newer, blocked or pulled pins.
 - Tests: `tests/test_blender_helper_service.py` (no Blender), `tests/test_blender_helper_container.py`
-  (real image), fixture scripts in `tests/blender_helper/`, `tests/test_check_blender_helper_updates.py`
-  (the weekly check).
+  (real image), fixture scripts in `tests/blender_helper/`, `tests/test_fetch_blender_helper_dist.py`
+  (the download), `tests/test_check_blender_helper_updates.py` (the weekly check).

@@ -15,9 +15,33 @@ takes that catalogue and the draft route's input size as required arguments
 and runs its size stop itself: a reference whose rows are too large for the
 draft model's input (`OPENROUTER_DRAFT_INPUT_TOKENS` or
 `OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS`, less a reserve for the rest of
-the request) stops the draft before any AI call with a fixed staff message;
+the request, `webapp/draft_input_budget.py`, and less what a long quote's own text takes
+beyond that reserve) stops the draft before any AI call with a fixed staff message
+naming the reference, or the quote's own text when the reference fits by itself;
 rows are never left out to make it fit. The draft's forensic
-counts record `catalog_rows_sent` and `catalog_rows_omitted`.
+counts record `catalog_rows_sent` and `catalog_rows_omitted`; a row with no
+description cannot be sent, and staff are told how many were left out in the
+draft's `analysis_findings`.
+
+A draft reads the pricing reference once, as it starts (`PricingReferenceSnapshot`),
+and every later step takes its rows from that captured reference, worked out once
+(`PricingReferenceReadings`). Each step gets its own copy. The readings go with the
+draft, so nothing is shared between drafts, accounts or workspaces; the live
+reference is read again only at the end, to stop a draft whose reference changed.
+
+A price check, a price pick, the start of an Excel or PDF and its run in the background
+each read the pricing reference once too (`payload_with_one_price_list`). The copy is
+taken where that step first read the reference, so a damaged, deleted or edited one is
+refused where it was before; a pick takes it inside the quote's lock, after the quote is
+read. A file, its rows and its proof name one pricing reference, except rows to price
+later, which read the live one once more on purpose (`project_deferred_pricing`). The copy is the
+server's own object, never one from a request, and is dropped before a run's record, a
+save and publishing, which read the live one (`payload_without_price_list`). The save of
+a pick reads it to see whether a finished file may stay linked, not to check prices. A
+reference changed while a step is at work is found by the step after it: the next price
+check, or the run after its start; a run that finishes on the older one offers no file.
+Its tax alone does not count as such a change. The start of a Re, which pays for an AI
+answer right after its checks, has no copy: each check reads the live reference.
 
 The draft prompt also carries the active industry trade know-how pack
 (`webapp/trade_know_how.py`, data in `templates/trade-know-how/`, schema in
@@ -33,7 +57,31 @@ price.
 lines that share a pricing reference row (or none), their words and
 their quantity and unit are flagged, never merged or dropped. Each keeps its
 row; its AI confidence drops to 50 and one note per group goes to the draft's
-`analysis_findings`, which the Quote Basis card lists under Analysis Findings.
+`analysis_findings`, the only place the notes travel. A note names its lines by
+id and holds no wording (a Quotation API caller sees only that its lines are in
+`review`, through `webapp/quote_steps.py::flagged_line_ids`): `currentAnalysisFindings` in `webapp/static/app.js`
+words it from the lines as they stand, for the Analysis Findings list and for
+what Re-analyse sends, so it goes once staff make the lines differ or exclude
+one, and Reset brings it back with its lines.
+
+Where staff apply a booth size from Known details, `staff_footprint_rescale`
+resizes a sqm line as large as the booth the AI drew only where
+`reads_as_the_booth_floor` finds in the line's own data that it is the floor. A
+wall can be as large by chance, so every other such line stays as drafted.
+`staff_booth_rescale_findings` names both kinds, each with its section, in
+`analysis_findings`. The size card says `floor_checked`; the page drops a card
+without it, which an earlier build made and this browser or a finished analysis
+still held, so that Re-Analyse makes a new one.
+
+A price list item whose own name gives a size that the booth passes
+(`items_a_booth_passes`) is priced for another size, so the applied draft takes it
+off every line that has it and offers it again. `booth_sizes_in` alone reads the
+sizes of a name, each by itself in sqm: an area or a width x depth, in metres or
+feet. The booth passes each size between its old and its new area, and the one it
+had, also where that one is an end of a range ("36 - 72 sqm"): "package 3 - 72 sqm"
+looks the same, so code cannot tell. Staff can choose such an item before they
+answer the card, so the card carries those items (`passed_items`), and the page
+takes them off by the same rule and names the lines.
 
 Only a row of the selected pricing reference can grant a price, so a draft row
 whose `pricing_keyword` names any other id is already unmatched. The completion
@@ -72,6 +120,9 @@ The refusal carries the reason code of a stale draft, so a page loaded before th
 also stops, plus `basis_undecided`, for which the page shows the plain reason. The page
 answers Confirm itself with its own copy of the rule (`unresolvedConfirmLines` in
 `webapp/static/app.js`); `tests/test_basis_confirmation.py` runs the same quotes through both.
+A quote kept as plain text, without sections, is cut into lines where the page cuts it
+(`basis_text_lines`, the page's `splitLines`). A confirmed quote with an undecided line opens
+at Quote Basis, not at Output (`openingQuoteSessionSidePanel`); opening it saves nothing.
 
 ## Quote outcome
 
@@ -95,13 +146,20 @@ quantity (`normalize_basis_lines`, `normalizeBasisLines`), in the AI's draft and
 replies too (`provider_row_measurement`); a Re reply sets a note's size only to the whole
 size staff asked for in their own messages, leaves it alone when they only changed words, and is
 refused with nothing changed when the message does not settle it or the reply left a part of the
-asked size out (`revise_note_size`). Once staff size the note, its Output row leaves
+asked size out (`revise_note_size`). A time of day the line shows, and a split into as many
+sentences as the new words have, are no size (`revise_size_request`); any other number may be one. Once staff size the note, its Output row leaves
 the size in the words out (`basis_line_row_text`, `basisLineRowText`). On every line and
 row a quantity in its field wins over a size at the start of the words ("2 nos stool set").
 With no quantity, that size gives the quantity and the unit, also over a unit in its field; with
 a quantity and no unit, it gives its unit only when it says the same number. A catalogue name or
 the words a price was given for are never read for a size (`normalized_line_text_quantity_parts` and `row_quantity_parts`, mirrored by
-`normalizedLineTextQuantityParts` and `normalizeLineItem`). The outcome is built on demand
+`normalizedLineTextQuantityParts` and `normalizeLineItem`). When the AI's reply gives one
+line two sizes, or a number without a unit, the draft keeps the line at the first with
+`quantity_estimate.asked`, a finding names what the AI gave (or, where that is no whole size staff could type, such as
+"5,5 nos", says that no clear size was given), and Confirm waits, on the page and on
+the server, until staff type the size with its unit (`ask_staff_for_sizes`,
+`basis_confirmation.py::line_is_undecided`, `basisQuantityIsAsked`). A quote-service request has no
+one to ask and is refused as before. The outcome is built on demand
 (`webapp/server.py::draft_quote_outcome`) and stored only with a service
 request's priced rows, where the caller's estimate money is read from it
 (`webapp/api_projection.py::estimate_money`); a draft's forensic
@@ -153,6 +211,38 @@ shortlists matches against the full selected snapshot before choosing a row.
 The server verifies pricing authority and grants, and owns quote versions and
 publication. `scripts/generate_quote.py` independently validates the trusted
 brief and produces the XLSX with the quote template the server picked from its pricing reference.
+The server starts it through `scripts/start_generate_quote.py`, which lets Python keep the
+compiled builder between runs.
+
+### A line left to price later at a typed size
+
+A line the analysis found no item for can be "Price to be discussed". Staff may type another size for it, on
+Quote Basis or in Output, and it stays so. Only the server grants that (`project_deferred_pricing`): it signs a
+receipt for one user, quote, pricing reference and list, line, section, words and size, and everything else in a
+request is only what the page says. The page decides no more than whether to ask.
+
+| State of the row | Who may keep it "Price to be discussed" | What proves it | Checked at the row's size now | Otherwise |
+| --- | --- | --- | --- | --- |
+| At the size of its receipt | Staff, by the tick that took the offer | That receipt | All below | "Unit price is required" |
+| At another size typed on Quote Basis | The same tick, or a new one | The analysis' own receipt, for the size and words the quote's kept analysis has | All below | The same |
+| At another size typed in Output | The same tick | The receipt for its line's size, or the analysis' own | All below | The same |
+| Its receipt lost at such a size in an earlier release | Staff: one tick if the size was typed on Quote Basis, Reset Draft on Output if there | The analysis' own receipt | All below | The same, also after Confirm |
+| Other words or another section, never offered, or a receipt that is forged, of another quote, line, user or reference | Nobody | Nothing does | | The same |
+| Another item under the same line id, from a new analysis | Staff, by a tick of the new line; what was typed in the older Output is not about it | The new analysis' receipt | All below | The same |
+| A typed price that ended with its unit | Nobody until staff type a price or press Reset Draft on Output | The page does not ask | | The same, also after Confirm, a sort, a refresh, in a second window and in a copy |
+
+- **All below:** the pricing reference as it is now does not list the item, also in the unit just typed; the line is
+  ticked, has no question open about its size and no item chosen; the row has a size and no price; line and row have the
+  same section and words. The new receipt is for the size the row has now and proves no other.
+- **Words:** a size the words begin with leaves them once staff type it ("6 nos bar stool" at 6 nos), so the words of the
+  row, its line and the analysis are the same, whole or without that size (`same_words_but_their_size`).
+- **Not widened:** an offer, a copy's offer and a quote without staff (the quote service) need the row at the line's own
+  size.
+- **No row stops asking by itself:** a row in Output that asks for a price is never put back to "Price to be discussed" by
+  a Confirm. After a refresh nothing saved tells one that an earlier release made ask from one whose typed price ended with
+  its unit, so both go on asking. Only a new analysis that gives the line other words ends the question,
+  as staff then tick the new item.
+- A saved quote is not rewritten: it changes when staff next confirm it.
 
 The external quotation API remains disabled. Staff access and persisted quote
 data are governed by the existing server and storage boundaries.
@@ -209,7 +299,8 @@ to any send, single, batch or synthesis (no reply, an HTTP error status, no or
 a malformed credential), the draft core raises
 `ProviderUnavailableError` and the runner ends the request
 `RECOVERY_REQUIRED`, never calling again; a reply that arrived but cannot be
-used is `ANALYSIS_FAILED`. Each step runs in one `RequestWork` scope. Export writes no
+used is `ANALYSIS_FAILED`, and one that found no booth in the files is
+`DESIGN_REQUIRED`, after the paid call. Each step runs in one `RequestWork` scope. Export writes no
 staff quote session, publication or forensic run. The dormant private worker
 loads its own verified originals before the seven-day upload deadline. It uses
 the captured workspace and a shared, readable profile. After the renderer
@@ -261,18 +352,59 @@ URL and session role, for at most 30 seconds; an error leaving the block, or a
 failed rollback, closes it. A block opened inside another gets its own
 connection, so transactions, locks and what each one sees stay as before. The
 PostgreSQL role check runs once per physical connection. A passed schema check
-is not repeated in the same request or stage; a failed one is. A job closes its
+is not repeated in the same request or stage; a failed one is. On PostgreSQL the
+columns of every table and the forensic objects are asked for once per request,
+and each check judges its own list. A block that only reads takes
+`read_connection()`: the same connections, plain selects only, and no
+transaction, so ending it costs no round trip. A connection that could not be set
+back after such a block is thrown away, never handed to one that writes. A reader
+that is handed an open connection keeps using it. A block that writes, locks or
+uses a savepoint takes `connection()`. A job closes its
 idle connections before the generator runs, and publication is a new stage.
 Only the thread that started the request sees its `RequestWork`. Deletes,
 draft and basis-chat jobs, retention, migrations, scripts and warm-up open one
-connection per block as before. Nothing outlives the request: there is no
-connection pool and no cache. Because a rollback does not reset session-level
+connection per block as before. No connection, access decision or row outlives
+the request; what does is in the next section. Because a rollback does not reset session-level
 PostgreSQL state, code that runs on these connections must not use any: no
 `SET` without `LOCAL`, no `set_config(..., false)`, no session advisory locks
 (use the `_xact_` forms) and no temporary tables. Each returned connection costs
 one rollback round trip when its block left a transaction open; closing it
 used not to wait. `tests/test_request_work_budget.py` holds each
 route's connection, schema-check, statement and object-read counts.
+
+### Reading saved quotes once
+
+The quote list, an opened quote and a finished job's answer each read through
+one `OneAnswerQuoteStorage` (`webapp/server.py`): the database storage with
+every rule its own, where each stored row and each proof is read once for that
+answer. `StoredQuoteReads` (`webapp/stored_quote_reads.py`) asks for the rows of
+all the quotes in a fixed number of grouped questions. `ContentFacts`
+(`webapp/content_facts.py`) is the only thing kept between requests: small
+results worked out from one stored text, found again only with the SHA-256 the
+database reports for that text in the request that asks. It holds at most 16 MB.
+Results that can hold a customer's words are also dropped after 30 minutes
+unused, by the server's own loop also when no request comes, and with their quote
+when this process deletes it; what another request still had in hand of a quote
+is then not kept either. A quote deleted by another process, such as the
+retention script, leaves by the 30 minutes. Digests and the short
+profile values of a run stay until the size limit. Files are delivered (download and
+view) by the plain storage, with fresh reads.
+
+What each read protects, and what does it now:
+
+| Rule | What proves it |
+| --- | --- |
+| Who may see a quote, open it or change it | Decided for every quote in every request, from its owner and progress. Never kept. |
+| A quote, version, evidence or price list text is the stored one | The database works out its SHA-256 in this request. Another fingerprint means the text is read and judged again. A quote with no creation date is never kept, because its answer uses the time of now. |
+| A quote's own proof matches its text | Judged once when its text is read, for the workspace and quote it is stored under; one changed letter judges it again. |
+| The version is published, active and of this quote; the run is completed, active and of this job | These columns are read in this request for every quote. |
+| An evidence text is the recorded one | The database's fingerprint of the text now is compared with the recorded one in this request. A mismatch proves nothing, and the profile and pricing reference of now decide, as the owner would see them. |
+| The pricing reference and profile are those of the proof | The reference's digest comes from the text of now. Without a saved profile, the live profile's text and layout file are read once per answer, and each quote is judged with its own owner's rights. |
+| Every PDF shown in the list is whole | Read and checked (size and SHA-256) in every list before its link shows, at most eight at once and together at most 16 MB by their recorded sizes; a larger file is held alone. That it was checked is never kept. |
+| A version text is damaged | A `publication` that is not an object is refused as the storage refuses it: the list and that quote do not open. A text that is no object at all proves nothing, and that quote alone has no link. |
+| A file is still the quote's after its bytes came | A version's file never changes. For a file in the older place, one more question after the files; a changed record answers that quote again with its own check. |
+| The quote did not change between two reads of one answer | There is one read of it. A link names the exact publication, and delivery proves it again. |
+| An admin's short rows of other people's drafts | Kept apart from the full row; which of the two an admin gets is decided in every request from the owner, whether the quote was generated and its step. No draft, file or record is read for them. |
 
 ## Access and protected data
 
@@ -295,7 +427,9 @@ contributor who commits private data by mistake.
 - `block_unsafe_post` guards changes, deletes and the support feedback detail
   and evidence reads (the feedback list has only the sign-in and permission
   checks): an `Origin` or `Referer`, when sent, must match the host, the CSRF
-  header must be right, and a rate limit applies.
+  header must be right, and a rate limit applies: by client address, and for the
+  three quote save routes by client address and signed-in person
+  (`rate_limit_client_id`).
 
 Cross-origin preflight is refused outside the Platform finalisation and quote
 API admission routes. `send_security_headers` sets no-store, nosniff, frame denial,
@@ -340,9 +474,15 @@ A generated quote keeps its own record of the profile and price list that made
 it (id, name, source and a checksum of those), so renaming or deleting either
 later does not change it (`quote_session_generation_snapshot`).
 
-The generation record (`webapp/forensics.py`) holds at most 1 MiB of request
-evidence; a larger or invalid request is recorded as a refused run
-(`request_evidence_too_large`, `request_evidence_invalid`). The manifest has
-the same limit, and its large fields are cut to summaries to fit. At startup, a
-run that is unfinished after 15 minutes and not active is marked `abandoned`,
-with its manifest, audit event and telemetry in one transaction.
+The generation record (`webapp/forensics.py`) starts with a short request record
+(`request_manifest`: counts and ids). The quote's rows and Quote Basis follow as
+`request_rows` just before the file generator gets them, so a refused run keeps
+none: its short record has the error code, the draft version, a fingerprint of the
+rows and the numbers of the refused rows. The rows hold at most 8 MiB, more than a
+quote within the Quote Basis size limits needs; a larger or invalid request is
+recorded as a refused run (`request_evidence_too_large`,
+`request_evidence_invalid`). The manifest has the same limit and keeps the quote's
+rows and Quote Basis whole up to it; over 1 MiB in all, its copies of the pricing
+reference, profile, layout and brief are cut to summaries. At startup, a run that is
+unfinished after 15 minutes and not active is marked `abandoned`, with its manifest,
+audit event and telemetry in one transaction.

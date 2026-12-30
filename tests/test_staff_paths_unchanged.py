@@ -43,6 +43,8 @@ FROZEN_EPOCH = 1_796_000_000.0  # one fixed clock for wall time; the monotonic c
 # The forensic manifests record the app revision, read from the checkout's git HEAD (the fixture
 # clears GIT_REVISION): a commit id on CI, often empty in a worktree. Pin one synthetic value.
 FIXED_APP_REVISION = "0" * 40
+# A finished quote's proof names the release that made its files, a digest of the app's own files: every change would move it.
+FIXED_APP_RELEASE = "0" * 64
 
 
 class FrozenDatetime(dt.datetime):
@@ -193,6 +195,7 @@ class StaffPaths:
             stack.enter_context(mock.patch.object(s.secrets, "token_hex", side_effect=self.fixed_hex))
             stack.enter_context(mock.patch.object(s.secrets, "token_urlsafe", side_effect=self.fixed_urlsafe))
             stack.enter_context(mock.patch.object(s, "runtime_application_revision", return_value=FIXED_APP_REVISION))
+            stack.enter_context(mock.patch.object(s, "app_release_mark", return_value=FIXED_APP_RELEASE))
             stack.enter_context(mock.patch.object(s, "xlsx_bytes_with_embedded_layout_rules", host_independent_layout))
             stack.enter_context(mock.patch.object(s, "pricing_catalog_path_for_payload", lf_pricing_catalog))
             # Rate limits count wall time, which is frozen here: start from empty buckets.
@@ -410,7 +413,7 @@ class FeatureCoresTest(unittest.TestCase):
                     pricing = s.price_line_items(copy.deepcopy(payload), auth_session=auth)
                     status, body = paths.call("POST", "/api/line-items/normalize", payload)
                     expected = ((400, s.error_codes.coded_answer(pricing.blocked, 400)) if pricing.blocked is not None
-                                else (200, {"status": "normalized", "line_items": pricing.line_items}))
+                                else (200, s.normalized_line_items_answer(payload, pricing.line_items)))
                     self.assertEqual((status, json.loads(body)), expected)
             self.assertTrue(s.price_line_items(copy.deepcopy(priced), auth_session=auth).line_items)
 

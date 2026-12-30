@@ -62,7 +62,7 @@ only and writes all text as inline strings.
 | Key | Type | Rule |
 | --- | --- | --- |
 | `schema` | text | exactly `sqag.quote-template.v1` |
-| `name` | text | 1 to 60 characters |
+| `name` | text | 1 to 60 characters. A save refuses the name of another template in the workspace's list, Standard included, capitals ignored; two saved under one name by an earlier version keep it until one is renamed |
 | `page` | object | below |
 | `header` | object | `rows` 1 to 40: rows reserved at the top of page 1 for header blocks; must be fewer than `page.first_page_rows` |
 | `grid` | object | `columns`: 4 to 12 Excel columns, each `{width: 4 to 60, hidden?: bool}`; at least one visible |
@@ -120,8 +120,21 @@ description column must span at least 30 visible width units (`blocks[i].columns
 A quantity column must hold three digits at the item table's font size
 (`blocks[i].columns[j]`); the renderer measures each quote's quantities the same
 way (`cell_text_width_points`) and refuses a longer one when the quote is made.
-A line item taller than a later page is refused at render time with a
-`QuoteTemplateError` at `page.page_rows`.
+A unit word wider than the column prints whole on its own line under the number,
+in smaller type only where it does not fit (`quantity_text_lines`). In a unit
+column of its own the whole unit stays on one line that way (`unit_column_lines`).
+In both, words that would need type under 6 points at the width they print at in
+the table's font are broken over lines instead (`shrinks_whole`). Those 6 points
+are counted on the sheet, before the page is made to fit A4: on paper such a word
+is smaller by the page's zoom, as all its other text is.
+Any other number of the quote that its column has no room for (an amount, a unit
+price, a total, a line's number, the number of a term or note) prints whole in
+smaller type (`_keep_numbers_whole`) instead of as `###` or without its end; no
+column width is refused for it, and a number that fits keeps its own cell style.
+A line item taller than a later page is refused at render time too. Both refusals
+name the row and what to shorten, so staff can correct it
+(`scripts/quote_line_refusal.py`, [Error codes](error-codes.md)); a template
+preview reports the tall line as a `QuoteTemplateError` at `page.page_rows`.
 
 The PDF has one page for each page of manual row breaks in the workbook, at one
 zoom for the whole quote: the largest whole percent at which the columns fit the
@@ -156,7 +169,10 @@ hinted digit can be narrower (0.907 of the unit at Calibri 11.6 at 96 dpi, where
 a logo would run 1.5 pt past its column), which is why font sizes must be whole
 or half points. A logo's `width_mm` must fit its block's width
 (`blocks[i].logo.width_mm`), or Excel would cut it at the print area; its
-`height_mm` may run below the block's rows. Standard's 47.8 mm logo fits column I
+`height_mm` may run below the block's rows. On the quote the logo ends where the
+first text under it starts and keeps its shape, so a tall logo prints smaller than
+its box; later pages show it no larger than page 1 does, and a later page whose
+text stands at the logo's own place goes without it. Standard's 47.8 mm logo fits column I
 at Calibri 13 (193 px, 51.1 mm) and needs a narrower logo or column at smaller
 theme fonts (at most 39.1 mm at Calibri 9).
 
@@ -179,7 +195,7 @@ in half-point steps, `bold`, `italic`, `color`, `align`: `left`, `center` or
 
 | Type | Area | Extra keys | Count |
 | --- | --- | --- | --- |
-| `logo` | header | `logo`: `width_mm` 5 to 120 and no wider than the block, `height_mm` 5 to 80 (the picture's box, which may extend below the block's rows), `align`, `valign` (`top`, `middle`, `bottom`: place the box inside the block's cells), `keep_aspect`, `repeat` (also show it at the same place on every later page) | at most 1 |
+| `logo` | header | `logo`: `width_mm` 5 to 120 and no wider than the block, `height_mm` 5 to 80 (the picture's box, which may extend below the block's rows), `align`, `valign` (`top`, `middle`, `bottom`: place the box inside the block's cells), `keep_aspect`, `repeat` (also show it at the same place on every later page; a logo in the first row stands 4 points lower there, so that it leaves no mark on the page before) | at most 1 |
 | `company_details` | header | `fields` from `header_lines`, `project_number`, `blank` | at most 1 |
 | `client_details` | header | `fields` from `client_name`, `client_address`, `attention`, `client_title`, `blank`; `address_rows` 1 to 6; `indent_cols` 0 to span-1 | at most 1 |
 | `quote_details` | header | `fields` from `quote_date`, `project_title`, `project_number`, `blank`; each field in at most one `quote_details` block, so the date and the title can be separate blocks | at most 3 |
@@ -193,6 +209,17 @@ in half-point steps, `bold`, `italic`, `color`, `align`: `left`, `center` or
 least one entry other than `blank`. Client and quote details are written in
 cells, one row per field (the address takes `address_rows`, attention takes a
 label row and a name row), so the block's `rows` must fit them.
+
+These rows are the least a quote uses. Every line staff typed gets its own row,
+and a line wider than the room beside it goes on in the next row, measured with
+the font's own letter widths (`TEXT_WIDTHS` in `scripts/quote_template.py`). The
+header blocks below it and the item table then start that many rows further down.
+A block set right or centred is not wrapped. A top section that leaves no room on
+page 1 for the item table's heading is refused before the Excel is written. Every
+text, below the top section too, starts in a column that prints: one whose first
+column is hidden starts in the block's first visible column, and the lines of
+terms, notes and free text in the next visible one. In a block with one visible
+column the lines stand in that column, behind their numbers.
 
 Item-table column keys: `position`, `quantity`, `unit`, `description`,
 `unit_price`, `amount`, each at most once; `description` and `amount` are

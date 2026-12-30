@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import generate_quote as quote
 import build_pricing_catalog as pricing_catalog
+import quote_template
 
 
 NS_MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -1055,6 +1056,18 @@ class GenerateQuoteRowsTest(unittest.TestCase):
         self.assertIn("m length single side partition wall at height 2.4m; wooden construct in painted finished as per design proposal", ai_reference_markdown)
         self.assertIn("Backwall or any partition; PAINTED", ai_reference_markdown)
 
+    def test_xlsx_catalog_builder_rounds_half_a_cent_up(self):
+        rows = [
+            [1, None, "Booth Structure"],
+            [None, None, "nos. synthetic shelf bracket", None, None, 0, None, 1.15, None, 1.3, None, "bracket"],
+            [None, None, "nos. synthetic shelf rail", None, None, 0, None, 5.35, None, 0.5, None, "rail"],
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source.xlsx"
+            quote.write_minimal_xlsx(source, rows)
+            catalog = pricing_catalog.build_catalog(source, source_label="source.xlsx")
+        self.assertEqual([item["sale_unit_price"] for item in catalog["items"]], [1.5, 2.68])
+
     def test_xlsx_catalog_builder_stores_visual_references_next_to_catalog(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "synthetic-sectioned-pricing.xlsx"
@@ -1267,8 +1280,8 @@ class GenerateQuoteRowsTest(unittest.TestCase):
         self.assertEqual(page_setup.attrib.get("orientation"), "portrait")
         self.assertEqual(page_margins.attrib.get("top"), "0.74803149606299213")
         self.assertEqual(header_footer.attrib.get("alignWithMargins"), "0")
-        # Two red cell styles and fonts for the exclusions block.
-        self.assertEqual(counts["cellXfs"], 125)
+        # Two red cell styles and fonts for the exclusions block, and the style of a unit word shrunk to fit.
+        self.assertEqual(counts["cellXfs"], 126)
         self.assertEqual(counts["fonts"], 39)
         self.assertEqual(counts["numFmts"], 8)
         self.assertGreaterEqual(last_row, 40)
@@ -2991,6 +3004,40 @@ class GenerateQuoteRowsTest(unittest.TestCase):
         self.assertAlmostEqual(float(cell_value(sheet, f"E{grand_row}")), 298.66)
         included_row = quote.parse_cell_ref(find_cell_ref(sheet, "Saved included item"))[0]
         self.assertEqual(cell_value(sheet, f"E{included_row}"), "Included")
+
+    def test_a_saved_converted_amount_stays_in_the_new_files(self):
+        # Saved before half a cent rounded up (#390): 17 x 40.25 = 684.25, at 0.74 that is 506.345, saved as 506.34.
+        # A new Excel and PDF show 506.34, as the screen does; a saved amount no earlier rule gave is worked out anew:
+        # 40.25 x 0.74 = 29.785, shown as 29.79; 17 x 29.79 = 506.43; GST 45.5787, so 45.58; together 552.01.
+        for saved, amount, total in ((506.34, 506.34, 551.91), (506.33, 506.43, 552.01)):
+            with self.subTest(saved=saved):
+                brief = commercial_test_brief({
+                    "exchange_rate": 0.74,
+                    "line_items": [{
+                        "section": "Structures",
+                        "quantity": 17,
+                        "unit": "m length",
+                        "description": "Saved converted partition",
+                        "pricing_keyword": "",
+                        "unit_price_override": 40.25,
+                        "price_mode": "Priced",
+                        "pricing_basis_amount": 684.25,
+                        "approved_quote_amount": saved,
+                    }],
+                })
+                [line] = quote.prepare_lines(brief, [], allow_ambiguous=True)
+                self.assertEqual(quote.line_amount_value(line, 0.74), amount)
+                pdf_cells = quote.build_pdf_cell_map(brief, [line])
+                self.assertAlmostEqual(pdf_cells[(94, 5)], total)
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / "quotation.xlsx"
+                    quote.write_quote_layout_xlsx(KONCEPT_LAYOUT, path, brief, [line])
+                    with zipfile.ZipFile(path) as zf:
+                        sheet = ET.fromstring(zf.read("xl/worksheets/sheet1.xml"))
+                line_row = quote.parse_cell_ref(find_cell_ref(sheet, "Saved converted partition"))[0]
+                grand_row = quote.parse_cell_ref(find_cell_ref(sheet, "Total including GST"))[0]
+                self.assertAlmostEqual(float(cell_value(sheet, f"E{line_row}")), amount)
+                self.assertAlmostEqual(float(cell_value(sheet, f"E{grand_row}")), total)
 
     def test_recovered_explicit_price_edit_reaches_xlsx_and_pdf_everywhere(self):
         brief = commercial_test_brief({
@@ -5102,6 +5149,30 @@ class GenerateQuoteRowsTest(unittest.TestCase):
         self.assertEqual(["".join(run.text for run in item) for item in items],["First","Continuation","Last"])
         self.assertEqual("".join(run.text for run in quote.brief_rich_text_items({},"paymentTerms",["First\nLast"])[0]),"First\nLast")
 
+    def test_empty_terms_and_notes_print_no_number_of_their_own(self):
+        # An editor left empty sends one empty line, and a blank line between two terms sends another.
+        empty = "<div><br></div>"
+        brief, lines = long_optional_text_pagination_case()
+        brief["payment_terms"], brief["rich_text"]["paymentTerms"] = [], empty
+        brief["standard_notes"] = ["First note", "Second note"]
+        brief["rich_text"]["standardNotes"] = f"<div><b>First</b> note</div>{empty}<div>Second note</div>{empty}"
+        writers = {
+            "bundled layout": lambda path: quote.write_quote_layout_xlsx(KONCEPT_LAYOUT, path, brief, lines),
+            "quote template": lambda path: quote.write_template_quote_xlsx(
+                quote_template.load_standard_quote_template(), path, brief, lines),
+        }
+        for name, write in writers.items():
+            with self.subTest(writer=name), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "quotation.xlsx"
+                write(path)
+                with zipfile.ZipFile(path) as archive:
+                    sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+                first = quote.parse_cell_ref(find_cell_ref(sheet, brief["terms_heading"]))[0]
+                last = quote.parse_cell_ref(find_cell_ref(sheet, brief["acceptance"]["text"]))[0]
+                written = [(cell_value(sheet, f"A{row}"), cell_value(sheet, f"B{row}")) for row in range(first, last)]
+                self.assertEqual([cells for cells in written if any(cells)], [
+                    (brief["terms_heading"], ""), (brief["notes_heading"], ""), ("1.00", "First note"), ("2.00", "Second note")])
+
     def test_quote_detail_rich_text_runs_are_written_to_layout_output(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -6205,7 +6276,7 @@ class QuantityLayoutTest(unittest.TestCase):
         )]
         preceding.extend(
             self.line(f"Boundary predecessor {index:02d}", 1, "sqm", 10.25)
-            for index in range(1, 12)
+            for index in range(1, 13)
         )
         boundary_line = self.line(
             "Boundary quantity item", 11.5, "linear metres per display section", 123.75,

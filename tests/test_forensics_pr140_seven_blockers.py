@@ -131,6 +131,7 @@ const elements = Object.fromEntries(["feedbackModal", "feedbackStatus", "feedbac
 ].map((name) => [name, field()]));
 elements.feedbackForm = { reportValidity: () => true };
 const window = { innerWidth: 1440, location: { pathname: "/" } };
+const document = { visibilityState: "visible" };
 const jsonFromResponse = async (response) => response.data;
 const recoverFromAuthenticationResponse = async () => false;
 const genericFailureMessages = () => ["synthetic failure"];

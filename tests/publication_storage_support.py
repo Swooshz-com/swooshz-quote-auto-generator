@@ -103,18 +103,7 @@ class PublicationStorageCases:
             self.storage.create_or_update_quote_session(copy.deepcopy(self.payload))
             self.outputs = {}
             self.generator = stack.enter_context(mock.patch.object(s.subprocess, "run", side_effect=fixture._run466_fake_generator(self.outputs)))
-            # Reuse the HTTP harness, binding only within this lane's port range.
-            http_server = s.ThreadingHTTPServer
-            def bound_server(address, handler):
-                for port in range(18830, 18840):
-                    try:
-                        return http_server(("127.0.0.1", port), handler)
-                    except OSError as error:
-                        if error.errno not in {48, 98, 10048}:
-                            raise
-                raise AssertionError("Publication test port range is occupied")
-            with mock.patch.object(s, "ThreadingHTTPServer", side_effect=bound_server):
-                self.runner = stack.enter_context(existing.LocalRunnerServer())
+            self.runner = stack.enter_context(existing.LocalRunnerServer())
             yield
 
     def reopen(self):

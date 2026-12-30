@@ -561,6 +561,22 @@ class ResultJourneyCases:
                                          "where caller_id='caller.registry'")
                 self.assertEqual(service._row(count, ("poll_minute_count",))["poll_minute_count"], 2)
 
+    def test_a_503_file_read_leaves_the_address_count_only_when_its_read_unit_was_charged(self):
+        # PR 666 G2 M1: what bounds a call is either the caller's own quota or its address's count, never neither.
+        with self.result_world() as h:
+            registry = h.use_registry()
+            rid = h.create().request_id
+            self.assertTrue(h.runner.run_once())
+            unstored = mock.patch.dict(h.provider.objects, {h.rows("files")[0]["storage_key"]: (b"x", {})})
+            no_database_answer = mock.patch.object(registry, "_audit", None)
+            for name, fault, units in (("the store fails after the charge", unstored, 1),
+                                       ("the charge itself fails", no_database_answer, 0)):
+                with self.subTest(case=name), fault, mock.patch.object(support.s, "write_local_log"):
+                    uncount, before = mock.Mock(), h.charges("artifact")
+                    context = dataclasses.replace(h.context, uncount=uncount)
+                    self.assert_code("CAPACITY_UNAVAILABLE", h.service.artifact, context, rid, "xlsx")
+                    self.assertEqual((h.charges("artifact") - before, uncount.called), (units, bool(units)))
+
     def test_artifact_verification_discards_in_flight_reads_and_reports_only_safe_errors(self):
         with self.result_world() as h:
             accepted = h.create()
@@ -878,8 +894,9 @@ class PostgresQuoteResultStorageTest(ResultJourneyCases, unittest.TestCase):
         self.addCleanup(prefix.drop)
         prefix.create()
         source = support.ROOT / "migrations"
-        manifest = migrations.migration_manifest(source)
-        # This case is the 016 to 017 upgrade; later migrations (018 on) are left pending.
+        manifest = whole_ledger = migrations.migration_manifest(source)
+        # This case is the 016 to 017 upgrade; later migrations (018 on) are left pending until the
+        # readiness cases, which need the whole ledger.
         cut = [item.migration_id for item in manifest].index(migrations.QUOTE_API_RESULTS_MIGRATION_ID) + 1
         manifest = manifest[:cut]
         migration = manifest[-1]
@@ -890,8 +907,6 @@ class PostgresQuoteResultStorageTest(ResultJourneyCases, unittest.TestCase):
                 yield support.s.PostgresConnectionAdapter(raw)
 
         with connect("sqag_runtime") as connection:
-            self.assertTrue(readiness.verify_quote_api_readiness(connection, source, require_uploads=True))
-            self.assertFalse(readiness.verify_quote_api_readiness(connection, source, require_results=True))
             connection.execute("insert into public.sqag_quote_requests "
                                "(workspace_id, request_id, auth_mode, tenant_id, owner_subject, caller_id, caller_policy, "
                                "state, authority_revision, pricing_reference_id, profile_id, inputs_json, result_json, "
@@ -919,6 +934,13 @@ class PostgresQuoteResultStorageTest(ResultJourneyCases, unittest.TestCase):
             before = connection.execute(ledger + " order by sequence_no").fetchall()
             self.assertEqual(migrations.apply_postgres_migrations(connection, manifest)["appliedNow"], [])
             self.assertEqual(connection.execute(ledger + " order by sequence_no").fetchall(), before)
+        with connect("sqag_runtime") as connection:
+            self.assertEqual(connection.execute(
+                f"select public.{migrations.QUOTE_API_RESULTS_ROUTINE}(?) as ready",
+                (migration.checksum_sha256,)).fetchone(), {"ready": True})
+            self.assertFalse(readiness.verify_quote_api_readiness(connection, source, require_results=True))
+        with connect("sqag_migrator") as connection:
+            migrations.apply_postgres_migrations(connection, whole_ledger)
         with connect("sqag_runtime") as connection:
             self.assertTrue(readiness.verify_quote_api_readiness(connection, source, require_results=True))
             self.assertEqual(connection.execute("select * from public.sqag_quote_requests").fetchone(), original)

@@ -29,7 +29,7 @@ PACK_ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 MAX_TIPS_PER_LIST = 30
 MAX_TIP_CHARS = 300
 MAX_LABEL_CHARS = 80
-# The draft request's text reserve (server.DRAFT_PROMPT_TEXT_RESERVE_CHARS) counts the pack inside the
+# The draft request's text reserve (draft_input_budget.DRAFT_PROMPT_TEXT_RESERVE_CHARS) counts the pack inside the
 # instructions, so a pack's prompt text stays well under it.
 MAX_PACK_PROMPT_CHARS = 8_000
 

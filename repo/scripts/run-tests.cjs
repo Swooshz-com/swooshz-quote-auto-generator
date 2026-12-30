@@ -27,6 +27,7 @@ const JOB_SETS = Object.freeze({
   ]),
   validate: Object.freeze([
     'validate-checks',
+    'validate-flows',
     'validate-python',
     'validate-rehearsal',
   ]),

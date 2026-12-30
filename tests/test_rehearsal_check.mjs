@@ -1,16 +1,19 @@
 // Acceptance tests for scripts/rehearsal-check.mjs against a loopback synthetic server.
-// Run: node --test tests/test_rehearsal_check.mjs (CI browser job).
+// Run: node --test tests/test_rehearsal_check.mjs (CI: npm run playwright:rehearsal-check, a leg at a time).
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { checkBaseUrl, parseArgs, PRICING_SAVE_TIMEOUT_MS, readOnlyRequestContext, ReadOnlyViolation, scrub, showAllSessions, UsageError } from "../scripts/rehearsal-check.mjs";
+import { checkBaseUrl, parseArgs, PRICING_SAVE_TIMEOUT_MS, readOnlyRequestContext, ReadOnlyViolation, scrub, showAllSessions, syntheticImages, UsageError } from "../scripts/rehearsal-check.mjs";
 import { signIn } from "../scripts/internal-password-browser-test.mjs";
+import { chosenWalks, walks, WALKS_AT_ONCE } from "../scripts/lib/rehearsal-legs.mjs";
 
+// Read here, not in the describe below: node passes a file whose describe throws, and a wrong name would run no walk.
+const chosen = chosenWalks(process.env.SQAG_REHEARSAL_WALKS);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const python = process.env.PYTHON || process.env.PYTHON_EXECUTABLE || (process.platform === "win32" ? "python" : "python3");
 const script = path.join(root, "scripts", "rehearsal-check.mjs");
@@ -136,16 +139,28 @@ test("live-readonly API contexts refuse every write before it is sent", async ()
 // A logging reverse proxy in front of the harness: what the server actually received.
 // With failReadbacks set it answers each quote readback as a fresh copy of live
 // did before its files were copied (#390 run 2, hold 3), without reaching the app.
-// With secondCopy set it serves app.js with a fault: every browser copy of the quote is
-// serialised twice (#390 hold 8).
+// With addedCode set it serves app.js with that code at its end.
+// Every browser copy of the quote is serialised twice (#390 hold 8).
 const SECOND_COPY_FAULT = `
 ;(() => { const real = saveSessionState; saveSessionState = function (...values) { real.apply(this, values); JSON.stringify(buildSessionSnapshot()); }; })();
+`;
+// A slow browser: the save due 650 ms after a new logo goes out when only the last field is left, whose words are the
+// app's own. It holds the whole quote, so going to the Dashboard has nothing more to send.
+const AUTOSAVE_WHILE_TYPING = `
+;document.querySelector("#stampLabelEditor").addEventListener("input", async () => {
+  const last = document.querySelector("#dateLabelEditor");
+  last.style.visibility = "hidden";
+  while (!state.headerLogo) await new Promise((resolve) => setTimeout(resolve, 20));
+  clearQuoteSessionDraftSaveTimer();
+  await saveQuoteSessionDraftState();
+  last.style.visibility = "";
+});
 `;
 const QUOTE_READBACK = /^\/api\/quote-sessions\/quote-[0-9a-f]{24}$/;
 async function loggingProxy(upstream) {
   const target = new URL(upstream);
   const log = [];
-  const state = { failReadbacks: false, secondCopy: false };
+  const state = { failReadbacks: false, addedCode: "" };
   const proxy = http.createServer((request, response) => {
     const route = request.url.split("?")[0];
     log.push(`${request.method} ${route}`);
@@ -154,7 +169,7 @@ async function loggingProxy(upstream) {
       response.end(JSON.stringify({ status: "error", errors: ["object_artifact_storage_unavailable"] }));
       return;
     }
-    const faulty = state.secondCopy && route.endsWith("/app.js");
+    const faulty = state.addedCode && route.endsWith("/app.js");
     const headers = faulty ? { ...request.headers, "accept-encoding": "identity", "if-none-match": "" } : request.headers;
     const forward = http.request({ host: target.hostname, port: target.port, method: request.method, path: request.url, headers }, (reply) => {
       if (!faulty) {
@@ -165,7 +180,7 @@ async function loggingProxy(upstream) {
       const parts = [];
       reply.on("data", (part) => { parts.push(part); });
       reply.on("end", () => {
-        const body = Buffer.concat([...parts, Buffer.from(SECOND_COPY_FAULT)]);
+        const body = Buffer.concat([...parts, Buffer.from(state.addedCode)]);
         response.writeHead(reply.statusCode, { ...reply.headers, "content-length": String(body.length) });
         response.end(body);
       });
@@ -316,7 +331,9 @@ async function runAllProfiles(t, storage) {
     assert.deepEqual(live.parsed.write_requests, [{ method: "POST", path: "/login" }]);
     assert.deepEqual(front.log.filter((line) => !/^(GET|HEAD) /.test(line)), ["POST /login"], "live-readonly sent a write to the server");
     front.log.length = 0;
+    if (storage === "file") front.state.addedCode = AUTOSAVE_WHILE_TYPING;
     const seed = await result("seed", aiFlags);
+    front.state.addedCode = "";
     assert.ok(front.log.some((line) => line === "POST /api/settings/pricing-references"), "seed did not save the pricing reference");
     // The new pricing reference's AI enrichment is counted against the run's US$1 cap.
     assert.deepEqual(seed.parsed.ai_budget, { cap_usd: 1, spent_usd: 0.1, within_cap: true, entries: [{ label: "pricing reference enrichment", usd: 0.1, source: "fixed amount, cost not reported per quote" }] });
@@ -490,11 +507,11 @@ async function runAllProfiles(t, storage) {
       cases: [{ id: changed, reasons: ["generated"] }, { id: seed.parsed.seed.published_session_id, reasons: ["generated"] }],
     }));
     front.log.length = 0;
-    front.state.secondCopy = true;
+    front.state.addedCode = SECOND_COPY_FAULT;
     await harnessSessionSecret(harness.origin, true);
     const lockedA = await result("live-readonly", ["--manifest", manifestFile, "--download-files", "--click-budget"], "pass-a-changed-customer", { code: 1 });
     await harnessSessionSecret(harness.origin, false);
-    front.state.secondCopy = false;
+    front.state.addedCode = "";
     assert.deepEqual(front.log.filter((line) => !/^(GET|HEAD) /.test(line)), ["POST /login"], "the failed probe sent a write to the server");
     const failedSteps = lockedA.parsed.steps.filter((entry) => /^click budget on quote [0-9]+$/.test(entry.name));
     assert.deepEqual(failedSteps.map((entry) => entry.status), ["fail", "fail"], "both quotes are probed and fail");
@@ -528,68 +545,107 @@ async function runAllProfiles(t, storage) {
   }
 }
 
-test("seed, verify, reopen and live-readonly pass against a local file-storage server", { timeout: 600000 }, (t) => runAllProfiles(t, "file"));
+// A CI leg runs some of the walks (scripts/lib/rehearsal-legs.mjs), and each has its time there.
+const known = [];
+describe("the walks on a local synthetic server", { concurrency: WALKS_AT_ONCE }, () => {
+  const walk = (name, ...rest) => {
+    known.push(name);
+    if (chosen.includes(name)) test(...rest);
+  };
+  walk("file", "seed, verify, reopen and live-readonly pass against a local file-storage server", { timeout: 600000 }, (t) => runAllProfiles(t, "file"));
 
-// Live runs database storage, so CI runs the same profiles in that mode on its
-// disposable PostgreSQL service. Without one (a laptop), the test is skipped,
-// except under CI, where a missing service is a failure.
-const postgresConfigured = ["SQAG_TEST_POSTGRES_HOST", "SQAG_TEST_POSTGRES_PORT", "SQAG_TEST_POSTGRES_USER"].every((name) => process.env[name]);
-test("seed, verify, reopen and live-readonly pass against a local database-storage server", {
-  timeout: 600000,
-  skip: !postgresConfigured && process.env.CI !== "true" ? "no disposable PostgreSQL service (SQAG_TEST_POSTGRES_*)" : false,
-}, (t) => {
-  assert.ok(postgresConfigured, "CI must provide the disposable PostgreSQL service for the database-mode run");
-  return runAllProfiles(t, "database");
+  // Live runs database storage, so CI runs the same profiles in that mode on its
+  // disposable PostgreSQL service. Without one (a laptop), the test is skipped,
+  // except under CI, where a missing service is a failure.
+  const postgresConfigured = ["SQAG_TEST_POSTGRES_HOST", "SQAG_TEST_POSTGRES_PORT", "SQAG_TEST_POSTGRES_USER"].every((name) => process.env[name]);
+  walk("database", "seed, verify, reopen and live-readonly pass against a local database-storage server", {
+    timeout: 600000,
+    skip: !postgresConfigured && process.env.CI !== "true" ? "no disposable PostgreSQL service (SQAG_TEST_POSTGRES_*)" : false,
+  }, (t) => {
+    assert.ok(postgresConfigured, "CI must provide the disposable PostgreSQL service for the database-mode run");
+    return runAllProfiles(t, "database");
+  });
+
+  // A quote another staff member made opens view only for the walk's login (#209): Pass A reads and
+  // downloads it, records it as view only and probes only a quote the login can edit. SQLite keeps the
+  // quotes with their owners as live does, without a PostgreSQL service.
+  walk("view-only", "Pass A records a quote of another login as view only and probes an editable one", { timeout: 600000 }, async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "sqag-rehearsal-view-only-"));
+    const dirs = Object.fromEntries(["data", "output", "tmp", "logs", "pricing", "results"].map((name) => [name, path.join(base, name)]));
+    await Promise.all(Object.values(dirs).map((dir) => fs.mkdir(dir, { recursive: true })));
+    const harness = await startHarness(dirs, "sqlite");
+    const front = await loggingProxy(harness.origin);
+    try {
+      const result = async (profile, extra, name, code = 0, login = {}) => {
+        const file = path.join(dirs.results, `${name}.json`);
+        const outcome = await run(["--profile", profile, "--base-url", front.origin, "--allow-loopback-http", "--result", file, ...extra], login);
+        const parsed = JSON.parse(await fs.readFile(file, "utf8"));
+        const failed = parsed.steps.filter((entry) => entry.status === "fail").map((entry) => `${entry.name}: ${entry.error}`);
+        assert.equal(outcome.code, code, `${name} exit ${outcome.code}: ${failed.join(" | ") || parsed.error || outcome.stderr}`);
+        return parsed;
+      };
+      const seedArgs = (name) => ["--ai-ok", "--ai-ledger", path.join(dirs.results, `${name}-ai-ledger.json`)];
+      const own = (await result("seed", seedArgs("admin"), "seed")).seed;
+      // The operator seeds quotes of their own on the same app: generated ones are open to the admin, view only.
+      const operator = { SQAG_REHEARSAL_LOGIN_EMAIL: "alpha-operator" + "@" + "example.test", SQAG_REHEARSAL_LOGIN_PASSWORD: "synthetic-browser-operator-password" };
+      const others = (await result("seed", seedArgs("operator"), "seed-operator", 0, operator)).seed;
+      const manifestFile = path.join(dirs.results, "live-cases.json");
+      const committed = JSON.parse(await fs.readFile(path.join(root, "deploy", "rehearsal", "live-cases.json"), "utf8"));
+      await fs.writeFile(manifestFile, JSON.stringify({
+        ...committed,
+        approval: { approved: true, approved_at: "2026-11-20", record: "0000000" },
+        newest_own_quotes: 0,
+        cases: [{ id: others.published_session_id, reasons: ["generated"] }, { id: own.published_session_id, reasons: ["generated"] }],
+      }));
+      front.log.length = 0;
+      await harnessSessionSecret(harness.origin, true);
+      const passA = await result("live-readonly", ["--manifest", manifestFile, "--download-files", "--click-budget"], "pass-a");
+      await harnessSessionSecret(harness.origin, false);
+      assert.deepEqual(front.log.filter((line) => !/^(GET|HEAD) /.test(line)), ["POST /login"], "Pass A sent a write to the server");
+      const step = (name) => passA.steps.find((entry) => entry.name === name);
+      const viewed = step("quote 1 reopens read-only").detail;
+      assert.deepEqual([viewed.id, viewed.view_only, viewed.basis_lock, viewed.files.xlsx.downloaded], [others.published_session_id, true, undefined, true]);
+      assert.equal(step("quote 2 reopens read-only").detail.view_only, undefined);
+      assert.deepEqual(step("click budget leaves view-only quotes")?.detail, { view_only: 1 });
+      const probed = passA.steps.filter((entry) => /^click budget on quote [0-9]+$/.test(entry.name));
+      assert.deepEqual(probed.map((entry) => [entry.status, entry.detail.id]), [["pass", own.published_session_id]]);
+      assert.ok(probed[0].detail.samples.length >= 4, JSON.stringify(probed[0].detail.samples));
+    } finally {
+      front.proxy.close();
+      await harness.stop();
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
 });
 
-// A quote another staff member made opens view only for the walk's login (#209): Pass A reads and
-// downloads it, records it as view only and probes only a quote the login can edit. SQLite keeps the
-// quotes with their owners as live does, without a PostgreSQL service.
-test("Pass A records a quote of another login as view only and probes an editable one", { timeout: 600000 }, async () => {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), "sqag-rehearsal-view-only-"));
-  const dirs = Object.fromEntries(["data", "output", "tmp", "logs", "pricing", "results"].map((name) => [name, path.join(base, name)]));
-  await Promise.all(Object.values(dirs).map((dir) => fs.mkdir(dir, { recursive: true })));
-  const harness = await startHarness(dirs, "sqlite");
-  const front = await loggingProxy(harness.origin);
+test("the picture sent for analysis is the whole drawn booth", async () => {
+  // Plain coloured rectangles let the AI answer "nothing to quote" (ERR-2184A95F, the e9d17fa rehearsal), which looked like a fault.
+  const { chromium } = await import("playwright");
+  const browser = await chromium.launch({ headless: true });
   try {
-    const result = async (profile, extra, name, code = 0, login = {}) => {
-      const file = path.join(dirs.results, `${name}.json`);
-      const outcome = await run(["--profile", profile, "--base-url", front.origin, "--allow-loopback-http", "--result", file, ...extra], login);
-      const parsed = JSON.parse(await fs.readFile(file, "utf8"));
-      const failed = parsed.steps.filter((entry) => entry.status === "fail").map((entry) => `${entry.name}: ${entry.error}`);
-      assert.equal(outcome.code, code, `${name} exit ${outcome.code}: ${failed.join(" | ") || parsed.error || outcome.stderr}`);
-      return parsed;
-    };
-    const seedArgs = (name) => ["--ai-ok", "--ai-ledger", path.join(dirs.results, `${name}-ai-ledger.json`)];
-    const own = (await result("seed", seedArgs("admin"), "seed")).seed;
-    // The operator seeds quotes of their own on the same app: generated ones are open to the admin, view only.
-    const operator = { SQAG_REHEARSAL_LOGIN_EMAIL: "alpha-operator" + "@" + "example.test", SQAG_REHEARSAL_LOGIN_PASSWORD: "synthetic-browser-operator-password" };
-    const others = (await result("seed", seedArgs("operator"), "seed-operator", 0, operator)).seed;
-    const manifestFile = path.join(dirs.results, "live-cases.json");
-    const committed = JSON.parse(await fs.readFile(path.join(root, "deploy", "rehearsal", "live-cases.json"), "utf8"));
-    await fs.writeFile(manifestFile, JSON.stringify({
-      ...committed,
-      approval: { approved: true, approved_at: "2026-11-20", record: "0000000" },
-      newest_own_quotes: 0,
-      cases: [{ id: others.published_session_id, reasons: ["generated"] }, { id: own.published_session_id, reasons: ["generated"] }],
-    }));
-    front.log.length = 0;
-    await harnessSessionSecret(harness.origin, true);
-    const passA = await result("live-readonly", ["--manifest", manifestFile, "--download-files", "--click-budget"], "pass-a");
-    await harnessSessionSecret(harness.origin, false);
-    assert.deepEqual(front.log.filter((line) => !/^(GET|HEAD) /.test(line)), ["POST /login"], "Pass A sent a write to the server");
-    const step = (name) => passA.steps.find((entry) => entry.name === name);
-    const viewed = step("quote 1 reopens read-only").detail;
-    assert.deepEqual([viewed.id, viewed.view_only, viewed.basis_lock, viewed.files.xlsx.downloaded], [others.published_session_id, true, undefined, true]);
-    assert.equal(step("quote 2 reopens read-only").detail.view_only, undefined);
-    assert.deepEqual(step("click budget leaves view-only quotes")?.detail, { view_only: 1 });
-    const probed = passA.steps.filter((entry) => /^click budget on quote [0-9]+$/.test(entry.name));
-    assert.deepEqual(probed.map((entry) => [entry.status, entry.detail.id]), [["pass", own.published_session_id]]);
-    assert.ok(probed[0].detail.samples.length >= 4, JSON.stringify(probed[0].detail.samples));
+    const context = await browser.newContext();
+    const { render } = await syntheticImages(context);
+    const page = await context.newPage();
+    const drawing = await fs.readFile(path.join(root, "scripts", "lib", "live-run-booth.svg"), "utf8");
+    // Both pictures at the same small size: how far apart their colours are, on average, out of 255.
+    const { width, height, apart } = await page.evaluate(async ([png, svg]) => {
+      const pixels = async (source) => {
+        const image = Object.assign(new Image(), { src: source });
+        await image.decode();
+        const canvas = Object.assign(document.createElement("canvas"), { width: 160, height: 112 });
+        const drawn = canvas.getContext("2d");
+        drawn.drawImage(image, 0, 0, 160, 112);
+        return { width: image.naturalWidth, height: image.naturalHeight, data: drawn.getImageData(0, 0, 160, 112).data };
+      };
+      const sent = await pixels(`data:image/png;base64,${png}`);
+      const booth = await pixels(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+      const total = sent.data.reduce((sum, value, index) => sum + Math.abs(value - booth.data[index]), 0);
+      return { width: sent.width, height: sent.height, apart: total / sent.data.length };
+    }, [render.toString("base64"), drawing]);
+    assert.deepEqual([width, height], [1600, 1120]);
+    assert.ok(apart < 4, `the picture differs from the drawing by ${apart.toFixed(1)}`);
   } finally {
-    front.proxy.close();
-    await harness.stop();
-    await fs.rm(base, { recursive: true, force: true });
+    await browser.close();
   }
 });
 
@@ -601,4 +657,8 @@ test("the pricing-reference save waits up to 120 s for AI enrichment", () => {
 test("--file-storage is refused outside a loopback test server", () => {
   const args = ["--profile", "seed", "--base-url", "https://quote-rehearsal.example.test", "--result", "r.json", "--file-storage"];
   assert.throws(() => parseArgs(args, env()), /loopback/);
+});
+
+test("every listed walk has its test here", () => {
+  assert.deepEqual([...known].sort(), Object.keys(walks).sort());
 });

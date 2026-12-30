@@ -38,6 +38,14 @@ CHECKS = {
         'aFileAddedAgainGetsItsContentBack',
         'aReadThatNeverEndsDoesNotHoldTheSave',
         'aLateAnswerIsStillUsed',
+        'aReadSlowerThanItsLimitStillSaves',
+        'aFileListHeldBackIsSaidOnce',
+        'aHeldBackListIsStillSaidAfterAnotherBox',
+        'wordsChangedBeforeARefreshAreNotCalledAFile',
+        'aHeldBackListIsSaidOnlyOnceTheRestIsSaved',
+        'aSlowQuoteDoesNotSlowTheNext',
+        'largeFilesOpenWithoutStoppingThePage',
+        'aSameSizeReplacementIsNotShownElsewhere',
     ),
 }
 

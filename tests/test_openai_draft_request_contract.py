@@ -312,9 +312,13 @@ class DraftRequestContractTest(unittest.TestCase):
         self.assert_rejected(self.payload(malformed))
 
     def test_supported_image_formats(self):
-        for format in ("JPEG", "PNG", "WEBP"):
-            url = synthetic_image(format)
-            self.assertEqual(self.capture(self.payload(url))["input"][0]["content"][1]["image_url"], url)
+        for format, sent_as in (("JPEG", "JPEG"), ("PNG", "PNG"), ("WEBP", "JPEG")):
+            url = self.capture(self.payload(synthetic_image(format, color="red")))["input"][0]["content"][1]["image_url"]
+            with self.subTest(format=format), Image.open(io.BytesIO(base64.b64decode(url.partition(",")[2]))) as sent:
+                self.assertTrue(url.startswith(f"data:image/{sent_as.lower()};base64,"))
+                self.assertEqual((sent.format, sent.size), (sent_as, (2, 2)))
+                red, green, blue = sent.convert("RGB").getpixel((0, 0))
+                self.assertTrue(red > 245 and green < 10 and blue < 10)
 
     def test_catalog_and_pdf_page_semantics(self):
         self.catalog.return_value = [{"data_url": self.image, "id": "synthetic"}]
@@ -668,6 +672,7 @@ class DraftRequestContractTest(unittest.TestCase):
                     mock.patch.object(server, "default_line_items", return_value=[]),
                     mock.patch.object(server, "finalized_remote_draft_result", return_value={"status": "drafted"}) as finalize,
                     mock.patch.object(server, "write_local_log", return_value=True) as local_log,
+                    mock.patch.object(server, "require_ai_attempt_record"),
                     mock.patch.object(server, "append_ai_attempt_telemetry", return_value={}) as telemetry,
                     mock.patch.object(server, "log_ai_call_attempt", wraps=server.log_ai_call_attempt) as log_attempt,
                     server.ai_log_tracking_scope({}, auth_session={"auth_mode": server.INTERNAL_AUTH_MODE,

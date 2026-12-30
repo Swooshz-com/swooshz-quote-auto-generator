@@ -72,6 +72,7 @@ class DraftBatchParallelismTest(unittest.TestCase):
         self.log_lock = threading.Lock()
         self.log_hook = None
         self.enterContext(mock.patch.object(server, "write_local_log", side_effect=self.log))
+        self.enterContext(mock.patch.object(server, "require_ai_attempt_record"))
         self.enterContext(mock.patch.object(server, "append_ai_attempt_telemetry", side_effect=self.record_telemetry))
         self.auth = {"auth_mode": server.INTERNAL_AUTH_MODE,
                      "user": {"subject": "synthetic-actor", "account": "synthetic-workspace", "internal_role": "admin"}}
@@ -364,6 +365,8 @@ class DraftBatchParallelismTest(unittest.TestCase):
                 text = ("Inspect each attached visual in the stated order. Return a JSON object with an observations "
                         "array containing exactly one non-empty string for each visual, in order. "
                         f"Keep each observation within {note_character_budget} characters. "
+                        f"Start an observation with BOOTH PICTURE when its visual holds {server.BOOTH_PICTURE}, also when you are unsure of "
+                        "it, and with NO BOOTH PICTURE when it does not. "
                         "Write compact notes as 'object at location: value unit; ...', measurements first, without repeated prose. "
                         "Give each object a short label for its place in the booth (for example back wall, front-left corner, "
                         "centre, open side) so the same object seen in another visual can be recognised. "
@@ -399,7 +402,8 @@ class DraftBatchParallelismTest(unittest.TestCase):
                 "Area or length quantities derived from stated booth or object dimensions remain supported, "
                 "including floor area from booth size. Do not replace a missing measurement with 1 lot, "
                 "except for services genuinely priced per lot in the catalog; predict the quantity in the catalog unit instead. "
-                "The observations collectively represent every supplied reference. Follow the original output contract. "
+                "The observations collectively represent every supplied reference: booth_shown is false only when every one of them "
+                "starts with NO BOOTH PICTURE, else true. Follow the original output contract. "
                 "Required fields: each quote_basis_sections section has id, title, lines; each physical line has "
                 "id, tag, text, confidence_pct (or confidence), quantity and unit. "
                 "confidence_pct or confidence must be a JSON integer from 0 to 100; supplied aliases must agree. "

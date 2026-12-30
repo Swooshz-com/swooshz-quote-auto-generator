@@ -34,9 +34,14 @@ tokens, a whole number from 1 to 999,999,999 with no leading zero, from the
 model's reviewed specification for the pinned provider. They set the draft's
 pricing reference size stop: the catalogue may use
 `(input tokens - DRAFT_INPUT_RESERVE_TOKENS) x DRAFT_CHARS_PER_TOKEN`
-characters (`webapp/server.py`), so a reference that passes it stops before any
+characters (`webapp/draft_input_budget.py`), where a character outside ASCII counts
+a token for each of the six it is sent as. The rest of the prompt comes out of the
+reserve, and what passes its share, as in a long quote that is analysed again, comes
+off the catalogue's room. So a reference that passes it stops before any
 AI call with a staff message instead of overflowing the model. A value at or
-below the reserve fails the draft as a configuration error. Like the other
+below the reserve fails the draft as a configuration error, and
+`scripts/check_release_settings.py` refuses one, or one outside the range above,
+in the release record before a deploy. Like the other
 route settings, a missing or invalid value fails configuration capture, so
 every AI operation stops until it is set.
 
@@ -198,8 +203,15 @@ Analysis accepts PDFs and images up to 48 MiB each, 96 pages in total across PDF
 128 MiB across all reference files. Up to eight reference files remain allowed.
 The draft and checkpoint JSON body ceiling remains about 173 MiB, including
 base64 and metadata; fields other than reference PDFs and images retain the 24 MiB
-standard budget. Each uploaded image reaches the AI as a copy of at most 1600 px
-and 1 MiB (EXIF rotation applied); the original is stored unchanged.
+standard budget. Each uploaded image and each drawn PDF page reaches the AI as a copy the
+server writes itself, of at most 1600 px and 1 MiB (EXIF rotation applied); the original is
+stored unchanged. A PNG within both limits stays a PNG with the same pixels, clear parts on
+white and a colour profile turned into sRGB, as long as that copy is at most 1 MiB;
+otherwise it becomes a JPEG. A JPEG or WebP within both limits becomes a JPEG, at quality 95
+when that fits 1 MiB. Every larger image becomes a JPEG. So text hidden in the data of an
+uploaded image file, its tables included, never reaches the AI. Two files are not covered:
+the original PDF of a small set goes along as uploaded, and a pricing reference's own
+pictures go as stored (local storage mode only; with database storage they are never sent).
 Stored reference artifacts and database artifacts admit up to 48 MiB each.
 The object adapter adds no smaller application byte ceiling; installed object
 storage and ingress limits still require verification before rollout.

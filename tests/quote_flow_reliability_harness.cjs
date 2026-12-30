@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
-const RECOVERY_ACK_STUB = "var recoveryAcknowledgedDraft = { sessionId: '', version: '', fingerprint: '' }; function rememberRecoveryAcknowledgedDraft() {}";
+// Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
+const RECOVERY_ACK_STUB = "var ownQuoteSaves = { page: 'page-1', send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false }; var recoveryAcknowledgedDraft = { sessionId: '', version: '', fingerprint: '' }; function rememberRecoveryAcknowledgedDraft() {} function setRecoveryAcknowledgedDraft() {} function recoveryDraftFingerprint() { return ''; }";
 const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -20,15 +21,19 @@ async function generationOutputCases() {
     return rest.slice(0, /^\}/m.exec(rest).index + 1);
   });
   const constants = source.slice(0, source.indexOf('const state =')) + '\n' + source.match(/^const GENERIC_FAILURE_MESSAGE = .*;$/m)[0]
+    + ['FAILURE_REASON_MESSAGES', 'FAILURE_CODE_MESSAGES', 'JOB_GONE_MESSAGE'].map((name) => '\n' + source.match(new RegExp(`^const ${name} = [^]*?;$`, 'm'))[0]).join('')
     + '\n' + source.match(/^const ERROR_CODES = new Set\(\[[^]*?\]\);/m)[0]
     + '\n' + source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = .*;$/m)[0]
+    + '\n' + source.match(/^const DUPLICATE_[A-Z_]+_MESSAGE = .*;$/gm).join('\n')
     // Where a blocked step speaks is covered by the rendered step-messages test.
-    + '\nvar blockedStepMessage = { say() {}, refresh() {}, forget() {} };'
+    + '\nvar blockedStepMessage = { say() {}, uncover() {}, refresh() {}, forget() {} };'
     // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
     + '\nvar quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };'
     + '\nvar draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() { return false; }, listIsOwed() { return false; }, listToSend(files) { return files; }, async load() {},'
     + ' noteCopy(...copy) { this.copy = copy; }, copySourceFor() { return ""; } };';
-  const productionSource = constants + '\n' + functions.join('\n');
+  const productionSource = constants + '\n' + functions.join('\n') + '\n' + source.match(/^class HeldOutput \{[^]*?^\}/m)[0]
+    + '\n' + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0]
+    + '\n' + source.match(/^class PricingReferenceMemory \{[^]*?^\}/m)[0];
   function productionContext() {
     const c = vm.createContext({ console, Set, Map });
     vm.runInContext(productionSource, c);
@@ -72,9 +77,11 @@ async function generationOutputCases() {
       const noop=()=>{};
       Object.assign(c, {
         commitActiveOutputEditor:()=> 'none',quoteCommercialReviewRequired:()=>false,outputRowsValid:()=>({valid:true,errors:[]}),
+        // The Excel already made has its own test: scripts/playwright-fast-steps.mjs.
+        giveExcelAlreadyMade:async()=>false,
         missingDetailFields:()=>[],quoteSessionHasFreshOutputExports:()=>prior,normalizeActiveJob:x=>x,
         newClientJobId:()=> 'job-synthetic-output',saveSessionState:noop,setWorkflowStage:noop,
-        setResultStatus:label=>statuses.push(label),renderMessages:noop,clearPricingReviewMessages:noop,syncControlStates:noop,
+        setResultStatus:label=>statuses.push(label),renderMessages:noop,clearPricingReviewMessages:noop,renderOutputValidationMessages:noop,syncControlStates:noop,
         ensureQuoteSession:async()=>st.quoteSessionId,buildPayload:()=>({line_items:c.outputRowsToLineItems()}),startJob:async()=>{assert.equal(st.activeJob.outputRowsSchema,'swooshz.quote-output-rows.v1');return{ok:true,data:{job_id:'job-synthetic-output'}};},
         currentGenerationContext:()=>({session_id:st.quoteSessionId,run_id:''}),transitionGenerationContext:noop,
         pollJob:async()=>{polls++;return{ok:true,data:{status:terminal==='needs_confirmation'?'needs_review':terminal,result:c.resultData}};},
@@ -125,7 +132,10 @@ async function generationOutputCases() {
   const emptyRefusal=emptyCurrent.adoptGenerationOutputRows(emptyCurrent.emptyPacket);
   assert.equal(emptyRefusal.status,'failed');assert.equal(emptyRefusal.files.length,0);assert.equal(emptyCurrent.state.outputRows.length,0);
   let duplicateCases=0;
-  for(const outcome of ['success','different-reference','failure','malformed','malformed-snapshot','operation','scope','epoch','target','auth','departure']) {
+  // What the notice says of the copy: whether this person can use its company profile, and whether Output still asks for something.
+  const copies={'success':['company:own',true,'DUPLICATE_HAS_NO_FILES_MESSAGE'],'different-reference':['',true,'DUPLICATE_NEEDS_PROFILE_MESSAGE'],
+    'open-price':['company:own',false,'DUPLICATE_NOT_READY_MESSAGE'],'open-price-no-profile':['',false,'DUPLICATE_NOT_READY_NEEDS_PROFILE_MESSAGE']};
+  for(const outcome of [...Object.keys(copies),'failure','malformed','malformed-snapshot','operation','scope','epoch','target','auth','departure']) {
     const c=productionContext(); const st=c.state; let scope='scope-synthetic';
     vm.runInContext(`var browserRecoveryEpoch=1;
       var sourceDraft={lineItems:originals.map(row=>({...row,quantity:3})),outputRows:[{...manual,quantity:7}],
@@ -136,12 +146,13 @@ async function generationOutputCases() {
     if(outcome==='malformed-snapshot')vm.runInContext('sourceDraft.version=QUOTE_SESSION_STATE_VERSION;sourceDraft.originalAnalysisSnapshot.line_items={invalid:true};',c);
     const sourceReference=c.currentPricingReference;
     if(outcome==='different-reference'){c.currentPricingReference=()=>({...sourceReference(),currency:'EUR'});c.collectQuoteCurrency=()=> 'EUR';}
-    const sourceBefore=JSON.stringify(c.sourceDraft); let saved, sent, release, requests=0;
+    const sourceBefore=JSON.stringify(c.sourceDraft); let saved, sent, release, requests=0; const notices=[]; const pageSaves=[];
     const gate=new Promise(resolve=>{release=resolve;}); const noop=()=>{};
     Object.assign(c, {
       currentBrowserRecoveryScope:()=>scope,commitActiveOutputEditor:()=> 'none',appIsBusy:()=>false,
       safeQuoteSessionId:x=>x,newClientQuoteSessionId:()=> 'quote-target',
       saveDashboardOperation:op=>op,clearQuoteSessionDraftSaveTimer:noop,setDashboardLoadingState:noop,dashboardOperationLoadingOptions:()=>({}),
+      loadProfiles:async()=>true,takePricingReferenceTax:()=>false,
       loadQuoteSessionDetail:async()=>({session_id:'quote-original',draft_state:c.sourceDraft,draft_files:[]}),
       mergeDashboardDraftSummaryDetails:d=>d,hydrateDashboardDraftImagePayloads:d=>d,
       applyQuoteSessionSnapshot:async snapshot=>{Object.assign(st,snapshot);c.currentPricingReference=sourceReference;c.collectQuoteCurrency=()=> 'AUD';return true;},
@@ -151,7 +162,8 @@ async function generationOutputCases() {
         return outcome==='failure'?{ok:false,data:{status:'failed'}}:{ok:true,data:{line_items:outcome==='malformed'?[]:payload.line_items}};},
       saveCurrentQuoteSession:async()=>{saved=JSON.stringify({lineItems:st.lineItems,outputRows:st.outputRows,originalOutputRows:st.originalOutputRows});return{session_id:'quote-target'};},
       clearDashboardOperation:()=>{st.dashboardOperation=null;},finishDashboardOperation:()=>{st.dashboardOperation=null;},dashboardRestoreError:noop,
-      renderQuoteDashboard:noop,scrollDashboardSessionIntoView:noop,
+      renderQuoteDashboard:noop,scrollDashboardSessionIntoView:noop,renderMessages:messages=>notices.push(...messages),
+      resetCurrentQuoteDraftState:()=>{Object.assign(st,{quoteSessionId:'',lineItems:[],outputRows:[]});},saveSessionState:()=>{pageSaves.push(st.quoteSessionId);},
     });
     if(outcome==='malformed-snapshot')c.applyQuoteSessionSnapshot=actualApplySnapshot;
     const pending=c.duplicateDashboardQuote('quote-original');
@@ -174,21 +186,30 @@ async function generationOutputCases() {
     if(outcome==='auth')st.authenticationRecoveryRequested=true;
     if(outcome==='departure')st.isPageUnloading=true;
     if(['operation','scope','epoch','target','auth','departure'].includes(outcome))st.outputRows=[{source_basis_line_id:'unrelated-sentinel'}];
+    if(copies[outcome]){
+      const [profile,ready]=copies[outcome];c.generationProfileIdForPayload=()=>profile;
+      if(!ready)c.outputRowsValid=()=>({valid:false,errors:[]});
+    }
     release(); const ok=await pending;
-    assert.equal(ok,['success','different-reference'].includes(outcome),outcome);assert.equal(Boolean(saved),['success','different-reference'].includes(outcome));
+    assert.equal(ok,Boolean(copies[outcome]),outcome);assert.equal(Boolean(saved),Boolean(copies[outcome]));
     assert.equal(JSON.stringify(c.sourceDraft),sourceBefore,'Source object must be unchanged');
-    if(['success','different-reference'].includes(outcome)) {
+    if(Boolean(copies[outcome])) {
       assert.equal(st.outputRows.length,1);assert.equal(st.outputRows[0].quantity,7);
+      assert.deepEqual(notices,[vm.runInContext(copies[outcome][2],c)],'Staff are told what the copy needs before its Excel and PDF');
       assert.deepEqual([...c.draftFileContents.copy],['quote-target','quote-original'],'The copy knows the quote its files come from');
       assert.equal(st.originalOutputRows.length,2);assert.equal(st.originalOutputRows[0].quantity,4);
       assert.equal(st.originalOutputRows[1].quantity,9);assert.notEqual(st.originalOutputRows[1].pricing_authority.variant,'catalog');
       assert.equal(c.pricingAuthorityPrice(c.outputPriceAuthority(st.originalOutputRows[1])),null,'Reset cannot revive a source grant');
       Object.assign(c,{markOutputRowsDirty:noop,renderPricingMatches:noop,renderMatchSummary:noop,renderOutputValidationMessages:noop,
-        outputRowsValid:()=>({errors:[]}),setResultStatus:noop,syncControlStates:noop});
+        outputRowsValid:()=>({errors:[]}),setResultStatus:noop,keepQuoteChange:noop});
       st.quoteSessionRestoreBusy=false;await c.resetOutputDraft();
       assert.equal(st.outputRows.length,2);assert.equal(st.outputRows[0].quantity,4);assert.equal(st.outputRows[1].quantity,9);
       assert.equal(c.pricingAuthorityPrice(c.outputPriceAuthority(st.outputRows[1])),null);
     } else if(['operation','scope','epoch','target','auth','departure'].includes(outcome))assert.equal(st.outputRows[0].source_basis_line_id,'unrelated-sentinel');
+    if(!Boolean(copies[outcome]))assert.deepEqual(notices,[],outcome);
+    // A copy the server refused leaves the page; one refused after the person or page moved on touches nothing.
+    if(['failure','malformed'].includes(outcome)){assert.deepEqual(pageSaves,[''],outcome);assert.equal(st.activeAppView,'dashboard',outcome);assert.equal(st.outputRows.length,0,outcome);}
+    else assert.deepEqual(pageSaves,[],outcome);
     duplicateCases++;
   }
   console.log(JSON.stringify({generation_output_cases:count,negative_reader_cases:8,duplicate_cases:duplicateCases,ai:'switched off'}));
@@ -201,8 +222,8 @@ async function generationContractCases() {
       let effects=0,saves=0;
       const c=vm.createContext({SERVER_JOB_TYPES:new Set(['generate','generate_pdf','draft']),ACTIVE_JOB_CLOCK_SKEW_MS:60000,
         PRICING_AUTHORITY_VARIANTS:new Set(['manual','catalog','included','none','historical']),GENERIC_FAILURE_MESSAGE:'Synthetic generic failure',
-        currentBrowserRecoveryScope:()=> 'synthetic-scope',activeJobMaxAgeMs:()=>3600000,outputRowFromLineItem:row=>({...row})});
-      vm.runInContext(['isPlainObject','sameLineItemSourceIdentities','adoptGenerationOutputRows','normalizeActiveJob','ensureSavedServerJobStarted'].map(extract).join('\n'),c);
+        currentBrowserRecoveryScope:()=> 'synthetic-scope',activeJobMaxAgeMs:()=>3600000,PRICING_AUTHORITY_TRUSTED_VARIANTS:new Set(['manual','catalog','included']),outputRowFromLineItem:row=>({...row})});
+      vm.runInContext(['isPlainObject','sameLineItemSourceIdentities','copiedSourceRows','adoptGenerationOutputRows','normalizeActiveJob','ensureSavedServerJobStarted'].map(extract).join('\n'),c);
       vm.runInContext(`var state={quoteSessionId:'quote-synthetic',outputRows:[{description:'Synthetic current row',quantity:1,unit:'nos',
         source_basis_line_id:'same',price_mode:'Priced',pricing_authority:{variant:'manual'}}],lineItems:[{source_basis_line_id:'same'}]};
         var operation={id:'job-synthetic-contract',type:'generate',phase:'${route==='running'?'running':'starting'}',startedAt:new Date().toISOString(),browserRecoveryScope:'synthetic-scope'};`,c);
@@ -264,13 +285,13 @@ async function resumedPdfStatusCases() {
       setResultStatus: (label, tone) => calls.statuses.push({ label, tone }),
       renderMessages: (messages, tone) => calls.messages.push({ messages, tone }),
       withErrorCode: (text) => text, withErrorCodes: (texts) => texts, errorCodeFrom: () => "INTERNAL_ERROR",
-      clearPricingReviewMessages() {}, renderPricingMatches() {}, renderMatchSummary() {},
+      clearPricingReviewMessages() {}, renderOutputValidationMessages() {}, outputRowsValid: () => ({ errors: [] }), renderPricingMatches() {}, renderMatchSummary() {},
       saveSessionState: () => { calls.localSave++; },
       saveQuoteSessionDraftState: async () => { calls.persistentSave++; },
       updateDownloadButton: () => { calls.updateDownload++; },
       showGeneratedExportReadyModal: () => { calls.modalAttempt++; const ready = !!state.pdfFile; if (ready) calls.readyShown++; return ready; },
     });
-    vm.runInContext(['adoptGenerationOutputRows', 'resumeSavedJob', 'validQuoteDraftVersion', 'acknowledgeGeneratedQuoteDraft', 'generationFailureMessages', 'showExportFailure',
+    vm.runInContext(['adoptGenerationOutputRows', 'resumeSavedJob', 'saveFinishedRun', 'outputRowsAreTheLines', 'outputIsOlder', 'validQuoteDraftVersion', 'acknowledgeGeneratedQuoteDraft', 'generationFailureMessages', 'showExportFailure',
       'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'rememberPricingSelectionAcknowledgement', 'rememberSavedDraftAsAcknowledged',
       'setDownloadFiles', 'revisionNumber', 'postCommitProjectionWarningFrom', 'postCommitProjectionWarningMessage'].map(extract).join('\n') + '\n' + RECOVERY_ACK_STUB
       + '\nvar draftFileContents = { listIsOwed() { return false; } };', context);
@@ -330,9 +351,9 @@ function fixture(names) {
     appIsBusy: () => state.isPreparingOutput,
     nextStepBlockReason: () => "",
     // Where a blocked step speaks is covered by the rendered step-messages test.
-    blockedStepMessage: { say: (reasonNow) => { calls.push({ blocked: reasonNow() }); }, refresh() {}, forget() {} },
+    blockedStepMessage: { say: (reasonNow) => { calls.push({ blocked: reasonNow() }); }, uncover() {}, refresh() {}, forget() {} },
     missingDetailFields: () => [],
-    QUOTE_COMMERCIAL_REVIEW_REASONS: new Set(), quoteSessionSaveFailureCode: () => "INTERNAL_ERROR",
+    QUOTE_COMMERCIAL_REVIEW_REASONS: new Set(), quoteSessionSaveFailureCode: () => "INTERNAL_ERROR", analysisToRunAgain: () => "", isPlainObject: (value) => !!value && typeof value === "object" && !Array.isArray(value),
     safeQuoteSessionErrorReference: (failure) => failure?.error_reference || "",
     STEP_BLOCKED_TITLE: textConstant("STEP_BLOCKED_TITLE"), AI_ANALYSIS_BLOCKED_TITLE: textConstant("AI_ANALYSIS_BLOCKED_TITLE"),
     COMMERCIAL_DETAILS_REASON: textConstant("COMMERCIAL_DETAILS_REASON"), VIEW_ONLY_FILE_REASON: textConstant("VIEW_ONLY_FILE_REASON"),
@@ -346,20 +367,22 @@ function fixture(names) {
     syncControlStates() {}, waitForUiPaint: async () => { calls.push("paint"); },
     showExcelGeneratingModal() { elements.excelGeneratingModal.hidden = false; elements.excelGeneratingSpinner.hidden = false; calls.push("show"); },
     hideExcelGeneratingModal() { elements.excelGeneratingModal.hidden = true; calls.push("hide"); },
+    // A message that waits for another box (#209 row 52) is covered by the rendered saved-changes test.
+    document: { activeElement: null }, otherBoxIsOpen: () => false, queueActionButtonFocus: (button) => button?.focus(),
     commitActiveOutputEditor: () => "none", activeSidePanelIndex: () => 1,
     quoteDependencyChangesForNext: () => [], quoteHasDerivedResults: () => false,
     applyPendingPricingReferenceSelection() {}, advanceCustomerStep: async () => true,
     requestStartAnalysis() { calls.push("analysis_choice"); },
     requestQuoteDependencyChangeConfirmation() { calls.push("dependency_choice"); },
   });
-  vm.runInContext([...new Set(["showQuoteNotSavedModal", "showBlockedAction", "showExportFailure", "stepNotSaved", "quoteSessionDraftSynchronizationFailureMessage", ...names])].map(extract).join("\n"), context);
+  vm.runInContext([...new Set(["showQuoteNotSavedModal", "staffAreTyping", "showBlockedAction", "showExportFailure", "stepNotSaved", "quoteSessionDraftSynchronizationFailureMessage", ...names])].map(extract).join("\n"), context);
   return { context, calls, state, elements };
 }
 
 // Ordinary beforeunload is tentative: Chrome can stop before pagehide/commit.
 // Dispatch the real registered handlers, rather than injecting a terminal flag.
 function lifecycleFixture(names = []) {
-  const f = fixture(["showExcelGeneratingModal", "hideExcelGeneratingModal", "markPageUnloading", "handleBeforeUnload", ...names]);
+  const f = fixture(["showExcelGeneratingModal", "hideExcelGeneratingModal", "markPageUnloading", "leaveQuotePage", "handleBeforeUnload", ...names]);
   const { context: c, state, elements } = f;
   const handlers = new Map();
   state.isPageUnloading = false;
@@ -369,7 +392,9 @@ function lifecycleFixture(names = []) {
   c.pricingReferenceShouldWarnBeforeUnload = () => false;
   vm.runInContext(source.split(/\r?\n/).filter(line => /^  window\.addEventListener\("(?:beforeunload|pagehide)"/.test(line)).join("\n"), c);
   assert.equal(handlers.get("beforeunload"), c.handleBeforeUnload);
-  assert.equal(handlers.get("pagehide"), c.markPageUnloading);
+  assert.equal(handlers.get("pagehide"), c.leaveQuotePage);
+  // What leaving keeps and sends is covered by tests/test_leaving_the_page_browser.py.
+  c.keepOpenEntries = c.sendWaitingQuoteSave = () => {};
   f.beforeunload = () => handlers.get("beforeunload")({ preventDefault() { throw Error("Unexpected warning"); } });
   f.pagehide = () => handlers.get("pagehide")({ persisted: false });
   return f;
@@ -389,6 +414,8 @@ async function lifecycleCases() {
     c.quoteHasDerivedResults = () => true;
     c.quoteSessionHasFreshOutputExports = () => false;
     c.ensureClientQuoteSessionId = () => "quote-test";
+    c.quoteHasRows = () => true;
+    c.takePricingReferenceTaxToGoOn = () => false;
     c.customerStepCheckpointForCurrent = () => ({ sessionId: "quote-test" });
     c.hasReferenceFilesForNavigation = () => true;
     c.markQuoteSessionDraftSaveStartedAfterCustomerStep = () => { state.quoteSessionDraftSaveStarted = true; };
@@ -402,11 +429,15 @@ async function lifecycleCases() {
     c.clearGeneratedQuoteState = () => {};
     c.setWorkflowStage = () => {};
     c.applyPendingPricingReferenceSelection = () => false;
+    c.readPricingReferencesBeforeChoice = async () => {};
     c.normalizeActiveJob = value => value;
     c.newClientOperationId = () => "operation-test";
     c.basisConfirmBlockReason = () => "";
     c.fillPredictedBasisQuantities = () => {};
     c.missingDetailFields = () => [];
+    // Typed prices of another currency have their own test (test_changed_reference_prices.py).
+    c.uncountedTypedRows = () => [];
+    c.uncountedPriceKey = (row) => row.id;
     c.clearActiveJob = () => { state.activeJob = null; };
     c.showBlockedBasisAction = () => {};
     c.refreshOutputRowsFromLineItems = () => {};
@@ -417,6 +448,8 @@ async function lifecycleCases() {
     c.setResultStatus = () => {};
     c.outputRowsValid = () => ({ errors: [] });
     c.renderOutputValidationMessages = () => {};
+    // What staff typed in Output staying through Confirm is covered by the rendered confirm-again test.
+    c.HeldOutput = class { static hold() {} static everyRowDeleted() { return false; } basisRows(rows) { return rows; } ownRows(rows) { return rows; } keptIn(rows) { return { rows, confirmedRows: rows, messages: [] }; } };
     let release, requests = 0;
     const gate = new Promise(resolve => { release = resolve; });
     async function operation() {
@@ -526,7 +559,7 @@ async function lifecycleCases() {
       state.quoteSessionLoadError = "";
       return c.stepNotSaved(saveFailure);
     }), false);
-    assert(elements.excelGeneratingMessage.textContent.startsWith("Quote could not be saved because the connection was interrupted."));
+    assert(elements.excelGeneratingMessage.textContent.startsWith("The connection was interrupted, so this page cannot tell whether your last change was saved."));
     assert(!state.isPreparingOutput && !elements.excelGeneratingModal.hidden);
     assert(elements.excelGeneratingSpinner.hidden && !elements.excelGeneratingActions.hidden);
   } else if (mode === "admission") {
@@ -556,21 +589,24 @@ async function lifecycleCases() {
     assert.equal(settled, true);
     assert.deepEqual(calls, []);
   } else if (mode === "detail") {
-    const { context: c, state } = fixture(["loadQuoteSessionDetail"]);
+    const { context: c, state } = fixture(["loadQuoteSessionDetail", "dashboardQuoteFailure"]);
+    Object.assign(state, { activeAppView: "dashboard", dashboardActiveSessionId: "quote-test", quoteSessionLoadError: "" });
     c.safeQuoteSessionId = (id) => id;
     c.genericFailureMessage = () => "Failed. Reference: ERR-1234ABCD.";
     c.renderQuoteDashboard = () => {};
     for (const response of [{ ok: false, data: {} }, { ok: true, data: {} }, { ok: true, data: { quote_session: { session_id: "wrong" } } }]) {
+      state.quoteSessionRestoreError = "";
       c.getJson = async () => response;
       assert.equal(await c.loadQuoteSessionDetail("quote-test"), null);
-      assert(state.quoteSessionLoadError);
+      // One quote's failure is said for that quote: it never hides the list.
+      assert.deepEqual([state.quoteSessionRestoreError, state.quoteSessionLoadError], ["Failed. Reference: ERR-1234ABCD.", ""]);
     }
     c.getJson = async () => ({ ok: true, data: { quote_session: { session_id: "quote-test", draft_state: {} } } });
     assert.equal((await c.loadQuoteSessionDetail("quote-test")).session_id, "quote-test");
     assert.equal(state.quoteSessionLoadError, "");
   } else if (mode === "pdf") {
     const { context: c, calls, state, elements } = fixture([
-      "revisionNumber", "pdfFileIsFresh", "handleViewPdf", "sayDownloadBlocked", "downloadButtonBlockReason", "viewCurrentPdfFile", "closePdfTabIfSessionEnded", "sessionAllowsDownload", "authenticationRecoveryNavigating",
+      "revisionNumber", "pdfFileIsFresh", "handleViewPdf", "sayDownloadBlocked", "pdfRowsValid", "downloadButtonBlockReason", "viewCurrentPdfFile", "closePdfTabIfSessionEnded", "sessionAllowsDownload", "signInIsBeingRecovered", "authenticationRecoveryNavigating",
       "showGeneratedExportReadyModal", "handleGeneratedExportReadyAction", "hideExcelGeneratingModal",
     ]);
     elements.sideViewPdfButton = { getAttribute: () => "false" };
@@ -638,9 +674,9 @@ async function lifecycleCases() {
     assert(elements.excelGeneratingModal.hidden);
     c.waitForUiPaint = async () => {};
 
-    // Use the real generation/file-attachment path, with transport and final save held.
+    // Use the real generation/file-attachment path, with transport and final save held. The PDF does not wait for that save (#429).
     vm.runInContext([
-      "handleGenerate", "validQuoteDraftVersion", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages",
+      "handleGenerate", "saveFinishedRun", "outputRowsAreTheLines", "outputIsOlder", "lineItemsSayTheSame", "recoveryDraftValueFingerprint", "validQuoteDraftVersion", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages",
       "validPricingLedgerReceipt", "unchangedDraftLedgerMatches",
       "setDownloadFiles", "clearActiveJob", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
       "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage",
@@ -648,6 +684,7 @@ async function lifecycleCases() {
     state.activeSidePanel = "output";
     state.basisConfirmed = true;
     state.outputRows = [{ description: "Synthetic row" }];
+    state.lineItems = [];
     state.pdfFile = null;
     state.pdfFileRevision = -1;
     let release, releaseSave, saveStarted = false, generationReturned;
@@ -696,13 +733,10 @@ async function lifecycleCases() {
     assert.equal(openedUrls.length, 0);
     release();
     await new Promise(setImmediate);
-    assert(saveStarted, "Completed job reaches the final save before handleGenerate returns");
+    await pending;
+    assert(saveStarted, "Completed job reaches the final save");
     assert.equal(state.pdfFile.url, result.quote_session.exports.pdf.view_url);
     assert.equal(c.pdfFileIsFresh(), true);
-    assert.equal(generationReturned, undefined);
-    assert(!elements.excelGeneratingModal.hidden && !elements.excelGeneratingSpinner.hidden);
-    assert.equal(openedUrls.length, 0);
-    releaseSave(); await pending;
     assert.equal(generationReturned, true);
     assert(!elements.excelGeneratingModal.hidden && elements.excelGeneratingSpinner.hidden);
     assert.equal(elements.excelGeneratingTitle.textContent, "PDF ready");
@@ -711,6 +745,9 @@ async function lifecycleCases() {
     assert.equal(elements.excelGeneratingActionButton.dataset.exportAction, "pdf");
     assert.equal(state.restorableOverlay, "pdf_ready");
     assert.equal(openedUrls.length, 0, "Completion waits for a real Open PDF click");
+    releaseSave();
+    await new Promise(setImmediate);
+    assert.equal(elements.excelGeneratingTitle.textContent, "PDF ready", "the end of the last save leaves the PDF ready");
 
     c.commitActiveOutputEditor = () => "blocked";
     c.handleGeneratedExportReadyAction();
@@ -735,6 +772,7 @@ async function lifecycleCases() {
     assert(elements.excelGeneratingModal.hidden);
     calls.length = 0;
     elements.sideViewPdfButton.getAttribute = () => "true";
+    c.pricesWaitForConfirm = () => false; // tests/test_output_button_reasons.py
     c.outputRowsValid = () => ({ valid: false, errors: ["Review required"] });
     c.renderOutputValidationMessages = () => { calls.push("blocked"); };
     await c.handleViewPdf(event);
@@ -776,7 +814,7 @@ async function lifecycleCases() {
   } else if (mode === "resume-status") {
     await resumedPdfStatusCases();
   } else if (mode === "checkpoint") {
-    const { context: c, state } = fixture(["canonicalPricingAuthorityText", "customerStepCheckpointForCurrent"]);
+    const { context: c, state } = fixture(["isPlainObject", "canonicalPricingAuthorityText", "customerStepTextsAsSaved", "customerStepCheckpointForCurrent"]);
     vm.runInContext(source.match(/^const PRICING_AUTHORITY_WHITESPACE_RE = .+;/m)[0], c);
     c.PRICING_REFERENCE_DIGEST_RE = /^sha256:[a-f0-9]{64}$/;
     c.safeQuoteSessionId = (id) => id;
@@ -787,7 +825,8 @@ async function lifecycleCases() {
     state.quoteSessionId = "quote-test";
     state.pricingReferenceId = "reference-test";
     state.pricingReferenceSource = "company";
-    const details = { client: { name: "Synthetic", address: "Cafe\u0301 Street\nSingapore" }, project: { title: "Synthetic" }, quote_date: "2026-10-21", project_number: "TEST-1" };
+    // The page's own object, as in a browser: one made outside its context is no plain object to it.
+    const details = vm.runInContext(`(${JSON.stringify({ client: { name: "Synthetic", address: "Cafe\u0301 Street\nSingapore" }, project: { title: "Synthetic" }, quote_date: "2026-10-21", project_number: "TEST-1" })})`, c);
     c.collectQuoteDetails = () => details;
     const original = details.client.address;
     const before = JSON.stringify(c.customerStepCheckpointForCurrent());

@@ -15,9 +15,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import quote
 
 from tests import test_runtime_privilege_contract as runtime
-from tests.test_webapp import highly_compressible_rgb_png, test_temp_root, with_required_pricing_metadata
+from tests.test_webapp import delete_opened_pricing_reference, highly_compressible_rgb_png, test_temp_root, with_required_pricing_metadata
 from webapp import server
 
 
@@ -452,13 +453,83 @@ class PricingReferenceStorageCases:
                 second.save_pricing_reference(winner)
                 assert_conflict(edited)
                 winner_snapshot = first.pricing_reference_save_snapshot(REFERENCE_ID, "company")
-                self.assertTrue(second.delete_pricing_reference(REFERENCE_ID))
+                self.assertTrue(delete_opened_pricing_reference(second, REFERENCE_ID))
                 assert_conflict(winner_snapshot)
                 second.save_pricing_reference(winner)
                 assert_conflict(winner_snapshot)
                 other.save_pricing_reference(stale, before_save=other_missing)
                 self.assertEqual(other.pricing_reference_detail(REFERENCE_ID)["items"][0]["internal_cost"], 20)
                 self.assertEqual(first.pricing_reference_detail(REFERENCE_ID)["items"][0]["internal_cost"], 30)
+
+    def stored_pictures(self, storage, mode):
+        """The pictures the workspace's artifact storage holds for the reference, by kind."""
+        _, artifacts, _ = self.stored_state(storage, mode)
+        if mode == "object":
+            artifacts = [entry for entry in artifacts if entry["status"] == "active" and not entry["deleted_at"]]
+            return {entry["artifact_kind"]: storage._read_object_file_artifact(*OWNER, entry["artifact_kind"])["content"] for entry in artifacts}
+        return {entry["artifact_kind"]: bytes(entry["content_blob"]) for entry in artifacts}
+
+    def row_pictures(self, storage, mode):
+        """Each row's own pictures, as its saved paths find them."""
+        stored = self.stored_pictures(storage, mode)
+        return {item["description"]: [stored[ref["path"].split("/")[4]] for ref in item.get("visual_references", [])]
+                for item in storage.pricing_reference_detail(REFERENCE_ID)["items"]}
+
+    def test_saving_a_change_keeps_the_pictures_and_drops_only_removed_ones(self):
+        """#209 row 58: the editor sends back what it opened, with one thing changed."""
+        picture = lambda width: highly_compressible_rgb_png(width, 2)
+        for mode in (mode for mode in self.artifact_modes if mode != "local"):
+            with (
+                self.subTest(mode=mode),
+                mock.patch.object(server, "configured_artifact_storage_mode", return_value=mode),
+                mock.patch.object(server, "configured_object_storage_backend", return_value=server.InMemoryObjectStorageBackend()),
+            ):
+                storage = self.storage(WORKSPACE_ID + "-pictures-" + mode)
+
+                def save(change):
+                    opened = storage.pricing_reference_detail(REFERENCE_ID)
+                    change(opened)
+                    storage.save_pricing_reference(server.normalize_pricing_reference_payload(opened),
+                                                   before_save=storage.pricing_reference_save_snapshot(REFERENCE_ID, "company"))
+                    return storage.pricing_reference_detail(REFERENCE_ID)
+
+                first = pricing_reference(10, width=2)
+                other = pricing_reference(20, width=3)["items"][0]
+                first["items"].append({**other, "id": "banner", "description": "Synthetic banner", "aliases": [], "item_order": 2})
+                storage.save_pricing_reference(server.normalize_pricing_reference_payload(first))
+                saved = storage.pricing_reference_detail(REFERENCE_ID)
+                both = {"Synthetic panel": [picture(2)], "Synthetic banner": [picture(3)]}
+                self.assertEqual(self.row_pictures(storage, mode), both)
+
+                # Only the tax: the same catalogue, so no quote that uses it asks for a pricing review.
+                taxed = save(lambda opened: opened.update(tax={"label": "GST", "rate": 0.2}))
+                self.assertEqual((taxed["tax"]["rate"], taxed["digest_sha256"]), (0.2, saved["digest_sha256"]))
+                self.assertEqual(self.row_pictures(storage, mode), both)
+                save(lambda opened: opened["items"][0].update(internal_cost=11))
+                self.assertEqual(self.row_pictures(storage, mode), both)
+
+                # The first row goes, and a new row with a picture of its own takes its place.
+                def replace_first(opened):
+                    opened["items"][0].update(id="arch", description="Synthetic arch", aliases=[],
+                                              visual_references=[{"source": "xl/media/panel.png", "data_url": "data:image/png;base64," + base64.b64encode(picture(4)).decode("ascii")}])
+                save(replace_first)
+                now = {"Synthetic arch": [picture(4)], "Synthetic banner": [picture(3)]}
+                self.assertEqual(self.row_pictures(storage, mode), now)
+                self.assertEqual(sorted(self.stored_pictures(storage, mode).values()), sorted([picture(3), picture(4)]))
+
+                # The arch goes, so the banner is now the first row, as its picture's kind does not say. A new second row's
+                # picture never takes the place of the banner's.
+                def move_up(opened):
+                    opened["items"] = [opened["items"][1], {**opened["items"][0], "id": "sign", "description": "Synthetic sign", "aliases": [], "item_order": 3,
+                        "visual_references": [{"source": "xl/media/panel.png", "data_url": "data:image/png;base64," + base64.b64encode(picture(5)).decode("ascii")}]}]
+                save(move_up)
+                self.assertEqual(self.row_pictures(storage, mode), {"Synthetic banner": [picture(3)], "Synthetic sign": [picture(5)]})
+
+                # Only a picture the admin took off goes, and another reference's picture never comes in.
+                foreign = "artifact://pricing-reference/another-reference/visual_1_1/panel.png"
+                save(lambda opened: opened["items"][1].update(visual_references=[{"source": "xl/media/panel.png", "path": foreign}]))
+                self.assertEqual(self.row_pictures(storage, mode), {"Synthetic banner": [picture(3)], "Synthetic sign": []})
+                self.assertEqual(list(self.stored_pictures(storage, mode).values()), [picture(3)])
 
     def test_corrupt_pricing_record_never_admits_a_save(self):
         corrupt_payloads = ["{", "null", "[]", "{}", '{"items":false}', '{"id":"other","items":[]}']
@@ -570,7 +641,7 @@ class DamagedPricingReferenceHttpTest(unittest.TestCase):
         finally:
             connection.close()
 
-    def assert_lists_survive(self, runner, cookie=None):
+    def assert_lists_survive(self, runner, source, cookie=None):
         for path in self.LIST_PATHS:
             with self.subTest(path=path):
                 self.logs.reset_mock()
@@ -583,6 +654,10 @@ class DamagedPricingReferenceHttpTest(unittest.TestCase):
                           if call.args[0] == "server_error" and call.args[1].get("source") == "pricing_reference_listing"]
                 self.assertEqual([entry["reference_id"] for entry in logged], ["damaged-pack"])
                 self.assertTrue(logged[0]["error_reference"])
+                # The page's own list says which one it left out, so a quote that uses it is held instead of losing its
+                # prices (#250): its id and source only, and never a deleted one.
+                left_out = [{"id": "damaged-pack", "source": source}] if path == "/api/profiles" else None
+                self.assertEqual(body.get("pricing_references_unavailable"), left_out)
 
     def assert_damaged_reads_fail_closed(self, runner, source, cookie=None):
         base = "/api/settings/pricing-references/damaged-pack"
@@ -681,14 +756,14 @@ class DamagedPricingReferenceHttpTest(unittest.TestCase):
         catalogue = root / "damaged-pack" / "pricing-catalog.json"
         catalogue.write_text('{"items": [', encoding="utf-8")
         damaged_bytes = catalogue.read_bytes()
-        self.assertTrue(server.delete_pricing_reference_pack("deleted-pack"))
+        self.assertTrue(delete_opened_pricing_reference(server.LocalSqagStorage(), "deleted-pack"))
         # A confirmed delete leaves nothing to recover, so the id stops being a listing candidate.
         self.assertNotIn("deleted-pack", server.LocalPricingReferenceStore.transaction_ids(root))
         (root / ".locks" / "_deleted-pack").unlink()
         locks_before = sorted(path.name for path in (root / ".locks").iterdir())
 
         with self.webapp_tests.LocalRunnerServer() as runner:
-            self.assert_lists_survive(runner)
+            self.assert_lists_survive(runner, "local")
             self.assert_damaged_reads_fail_closed(runner, "local")
             self.assert_quote_use_fails_closed(runner, "local")
 
@@ -719,7 +794,7 @@ class DamagedPricingReferenceHttpTest(unittest.TestCase):
         cookie = f"{server.SESSION_COOKIE_NAME}={server.signed_cookie_value(auth)}"
 
         with self.webapp_tests.LocalRunnerServer() as runner:
-            self.assert_lists_survive(runner, cookie)
+            self.assert_lists_survive(runner, "company", cookie)
             self.assert_damaged_reads_fail_closed(runner, "company", cookie)
             self.assert_quote_use_fails_closed(runner, "company", cookie)
 
@@ -729,3 +804,183 @@ class DamagedPricingReferenceHttpTest(unittest.TestCase):
                 (storage.workspace_id, "damaged-pack"),
             ).fetchone()
         self.assertEqual(row["payload_json"], damaged)
+
+
+class SharedPricingReferenceHttpTest(unittest.TestCase):
+    """Two admins on one pricing reference (#209): a save or delete made on an older version changes nothing."""
+
+    LIST = "/api/settings/pricing-references"
+    PACK = "shared-pack"
+
+    def setUp(self):
+        from tests import test_webapp
+
+        self.webapp_tests = test_webapp
+        self.fixture = test_webapp.WebappServerTest()
+        self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
+        self.enterContext(mock.patch.object(server, "write_local_log"))
+        self.enrich = self.enterContext(mock.patch.object(
+            server, "pricing_reference_with_ai_metadata_before_save", side_effect=lambda reference: (reference, "not_configured"),
+        ))
+
+    @contextlib.contextmanager
+    def workspace(self, mode):
+        """A runner with one saved pack: its source, and one call per signed-in admin."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix=f"shared-{mode}-", dir=test_temp_root())))
+        env = {"APP_MODE": "local", "USER_TYPE": "admin", "SQAG_STORAGE_MODE": mode, "SQAG_DISABLE_DOTENV": "1",
+               "SESSION_SECRET": "fixture-session-only", "QUOTE_DATA_ROOT": os.environ["QUOTE_DATA_ROOT"]}
+        if mode == "database":
+            env["SQAG_DATABASE_URL"] = "sqlite:///" + (folder / "pricing.sqlite3").as_posix()
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(server, "pricing_references_root", return_value=folder / "packs"),
+            mock.patch.object(server, "bundled_pricing_references_root", return_value=folder / "bundled"),
+        ):
+            pack = self.webapp_tests.workspace_pricing_reference(self.PACK)
+            cookies, storage = [None, None], server.LocalSqagStorage()
+            if mode == "database":
+                server.apply_sqag_storage_migrations(env["SQAG_DATABASE_URL"])
+                sessions = [self.fixture.platform_auth_session("workspace-shared", membership_role="admin", user_id=user)
+                            for user in ("admin-a", "admin-b")]
+                cookies = [f"{server.SESSION_COOKIE_NAME}={server.signed_cookie_value(session)}" for session in sessions]
+                storage = server.app_storage_for_auth_session(sessions[0])
+            storage.save_pricing_reference(pack)
+            self.folder, self.storage_in_use = folder, storage
+            with self.webapp_tests.LocalRunnerServer() as runner:
+                yield "local" if mode == "local" else "company", *(
+                    lambda method, path, body=None, cookie=cookie: self.call(runner, method, path, body, cookie) for cookie in cookies
+                )
+
+    def call(self, runner, method, path, body, cookie):
+        self.fixture.reset_rate_limit_state()
+        host, port = runner.server.server_address
+        headers = {"Accept": "application/json", "Content-Type": "application/json", "Origin": runner.base_url}
+        if cookie:
+            headers["Cookie"] = cookie
+        if method != "GET":
+            _, session = self.call(runner, "GET", "/api/session", None, cookie)
+            headers[session["csrf_header"]] = session["csrf_token"]
+        connection = http.client.HTTPConnection(host, port, timeout=20)
+        try:
+            connection.request(method, path, None if body is None else json.dumps(body), headers)
+            response = connection.getresponse()
+            return response.status, json.loads(response.read() or b"{}")
+        finally:
+            connection.close()
+
+    def opened(self, admin, source):
+        status, answer = admin("GET", f"{self.LIST}/{self.PACK}?source={source}")
+        self.assertEqual(status, 200, answer)
+        return answer
+
+    @staticmethod
+    def edit(opened, *, cost=None, rate=None, **sent):
+        """The save an editor sends for the version it opened."""
+        reference = json.loads(json.dumps(opened["pricing_reference"]))
+        if cost is not None:
+            reference["items"][0]["internal_cost"] = cost
+        if rate is not None:
+            reference["tax"]["rate"] = rate
+        return {**reference, "update_existing": True, "editing_reference_id": reference["id"],
+                "save_revision": opened.get("save_revision"), **sent}
+
+    def contents(self, admin, source):
+        reference = self.opened(admin, source)["pricing_reference"]
+        return reference["tax"]["rate"], reference["items"][0]["internal_cost"]
+
+    def assert_refused(self, answer):
+        status, body = answer
+        self.assertEqual((status, body.get("reason")), (409, "pricing_reference_revision_conflict"), body)
+
+    def test_a_save_made_on_an_older_version_changes_nothing(self):
+        for mode in ("local", "database"):
+            with self.subTest(mode=mode), self.workspace(mode) as (source, a, b):
+                opened_a, opened_b = self.opened(a, source), self.opened(b, source)
+                status, saved = b("POST", self.LIST, self.edit(opened_b, rate=0.08))
+                self.assertEqual((status, saved["status"]), (200, "saved"), saved)
+                self.enrich.reset_mock()
+                old_page = self.edit(opened_a, cost=25)
+                old_page.pop("save_revision")
+                for sent in (self.edit(opened_a, cost=25), old_page, self.edit(opened_a, cost=25, save_revision=7),
+                             self.edit(opened_a, cost=25, save_revision="other")):
+                    self.assert_refused(a("POST", self.LIST, sent))
+                self.enrich.assert_not_called()  # refused before any AI call
+                self.assertEqual(self.contents(a, source), (0.08, 10))
+                # On the newest version the same change saves, and both changes are there.
+                status, answer = a("POST", self.LIST, self.edit(self.opened(a, source), cost=25))
+                self.assertEqual(status, 200, answer)
+                self.assertEqual(self.contents(b, source), (0.08, 25))
+
+    def test_one_editor_saves_again_with_the_revision_of_its_last_answer(self):
+        for mode in ("local", "database"):
+            with self.subTest(mode=mode), self.workspace(mode) as (source, a, _):
+                opened = self.opened(a, source)
+                self.assertNotIn("save_revision", opened["pricing_reference"])
+                status, first = a("POST", self.LIST, self.edit(opened, cost=21))
+                self.assertEqual(status, 200, first)
+                self.assertNotIn("_save_revision", json.dumps(first))
+                self.assertNotEqual(first["save_revision"], opened["save_revision"])
+                self.assertEqual(self.opened(a, source)["save_revision"], first["save_revision"])
+                # The answer was lost: the same contents sent again are unchanged, and the answer names the stored version.
+                status, again = a("POST", self.LIST, self.edit(opened, cost=21))
+                self.assertEqual((status, again["status"], again["save_revision"]), (200, "unchanged", first["save_revision"]), again)
+                status, second = a("POST", self.LIST, self.edit(opened, cost=22, save_revision=again["save_revision"]))
+                self.assertEqual((status, second["status"]), (200, "saved"), second)
+                self.assertEqual(self.contents(a, source)[1], 22)
+
+    def test_a_delete_made_on_an_older_version_changes_nothing(self):
+        for mode in ("local", "database"):
+            with self.subTest(mode=mode), self.workspace(mode) as (source, a, b):
+                opened = self.opened(a, source).get("save_revision")
+                b("POST", self.LIST, self.edit(self.opened(b, source), rate=0.08))
+                path = f"{self.LIST}/{self.PACK}?source={source}"
+                self.assert_refused(a("DELETE", path + "&save_revision=" + quote(str(opened), safe="")))
+                self.assert_refused(a("DELETE", path))
+                self.assertEqual(self.contents(b, source), (0.08, 10))
+                newest = self.opened(a, source)["save_revision"]
+                status, answer = a("DELETE", path + "&save_revision=" + quote(newest, safe=""))
+                self.assertEqual((status, answer["status"]), (200, "deleted"), answer)
+                self.assertNotIn(self.PACK, [item["id"] for item in answer["pricing_references"]])
+
+    def test_a_reference_from_before_save_revisions_is_known_by_its_contents(self):
+        with self.workspace("database") as (source, a, b):
+            storage = self.storage_in_use
+            with storage.connection() as connection:
+                stored, _ = storage._read_pricing_reference_for_save(connection, self.PACK)
+                del stored["_save_revision"]
+                storage._execute_upsert_payload(connection, "sqag_pricing_references", "reference_id", self.PACK, stored)
+                connection.commit()
+            opened = self.opened(a, source)
+            # Another admin tags it while the editor is open: only the tag changed, so the rows still save.
+            storage.set_pricing_reference_quote_template(self.PACK, "standard")
+            status, answer = a("POST", self.LIST, self.edit(opened, cost=25))
+            self.assertEqual((status, answer["status"]), (200, "saved"), answer)
+            self.assert_refused(b("POST", self.LIST, self.edit(opened, cost=30)))
+            self.assertEqual(self.opened(b, source)["pricing_reference"]["quote_template_id"], "standard")
+
+    def test_a_bundled_reference_has_no_version_and_a_copy_of_it_still_saves(self):
+        with self.workspace("local") as (_, a, _b):
+            bundled = self.folder / "bundled" / self.PACK
+            bundled.parent.mkdir()
+            (self.folder / "packs" / self.PACK).rename(bundled)
+            opened = self.opened(a, "bundled")
+            self.assertIsNone(opened["save_revision"])
+            status, answer = a("POST", self.LIST, self.edit(opened, cost=25))
+            self.assertEqual((status, answer["status"], answer["pricing_reference"]["source"]), (200, "saved", "local"), answer)
+            self.assert_refused(a("POST", self.LIST, self.edit(opened, cost=30)))
+            self.assertEqual(self.contents(a, "local")[1], 25)
+
+    def test_a_damaged_reference_can_still_be_deleted(self):
+        with self.workspace("local") as (_, a, _b):
+            (self.folder / "packs" / self.PACK / "pricing-catalog.json").write_text('{"items": [', encoding="utf-8")
+            status, answer = a("DELETE", f"{self.LIST}/{self.PACK}?source=local")
+            self.assertEqual((status, answer["status"]), (200, "deleted"), answer)
+            self.assertFalse((self.folder / "packs" / self.PACK).exists())
+        with self.workspace("database") as (_, a, _b):
+            storage = self.storage_in_use
+            with storage.connection() as connection:
+                connection.execute("update sqag_pricing_references set payload_json = ? where reference_id = ?", ('{"items":"bad"}', self.PACK))
+                connection.commit()
+            status, answer = a("DELETE", f"{self.LIST}/{self.PACK}?source=company")
+            self.assertEqual((status, answer["status"]), (200, "deleted"), answer)

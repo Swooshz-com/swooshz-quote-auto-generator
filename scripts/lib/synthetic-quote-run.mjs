@@ -3,6 +3,7 @@
 import { signIn } from "../internal-password-browser-test.mjs";
 import { SyntheticBrowserBoundary, freshBrowserRun } from "../synthetic-browser-boundary.mjs";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -19,6 +20,18 @@ export const assert = (ok, message, detail) => {
   if (!ok) throw new Error(message + (detail === undefined ? "" : ": " + JSON.stringify(detail)));
 };
 
+// Stops a server spawnServer started, or one that already ended, and returns how it ended. It gets graceMs to stop on its
+// own (database mode drops its database first), then is killed.
+async function stopServer(server, graceMs = 30000) {
+  server.stopping = true;
+  const { child } = server;
+  if (child.exitCode === null && child.signalCode === null) child.kill();
+  const timer = setTimeout(() => child.kill("SIGKILL"), graceMs);
+  const end = await server.ended;
+  clearTimeout(timer);
+  return end;
+}
+
 // A real, minimal PDF of blank pages.
 export function syntheticPdf(pages) {
   const kids = Array.from({ length: pages }, (_, index) => `${index + 3} 0 R`).join(" ");
@@ -34,6 +47,84 @@ export function syntheticPdf(pages) {
     + `trailer\n<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${body.length}\n%%EOF\n`, "latin1");
 }
 
+// The quote saves each browser sends, by client and by save route; the server takes 30 a minute on each route from one
+// person at one client (POST_RATE_LIMITS and rate_limit_client_id in webapp/server.py). A run's total bounds its busiest
+// minute however fast the run goes. A browser with no address is the loopback client, shared by every such browser.
+export class QuoteSaveCounter {
+  constructor() {
+    this.sent = new Map();
+  }
+
+  static route(method, url) {
+    if (["GET", "HEAD", "OPTIONS"].includes(method)) return "";
+    const { pathname } = new URL(url);
+    if (["/api/quote-sessions", "/api/quote-sessions/pricing-selections", "/api/quote-sessions/line-decisions"].includes(pathname)) return pathname;
+    return /^\/api\/quote-sessions\/[A-Za-z0-9_-]+$/.test(pathname) ? "/api/quote-sessions/:id" : "";
+  }
+
+  count(address, method, url) {
+    const route = QuoteSaveCounter.route(method, url);
+    if (!route) return;
+    const key = (address || "loopback") + " " + route;
+    this.sent.set(key, (this.sent.get(key) || 0) + 1);
+  }
+
+  totals() {
+    return Object.fromEntries(this.sent);
+  }
+
+  most() {
+    return Math.max(0, ...this.sent.values());
+  }
+}
+
+// The app's refusals (a status of 400 and up from /api/) that a run's browsers got, with the server's own reasons: a run
+// that fails must say why. Equal ones count as one. text() holds the last few, short enough to be printed twice.
+export class RefusedAnswers {
+  static SHOWN = 5;
+  static LINE = 260;
+  static READ_MS = 2000;
+
+  constructor() {
+    this.seen = [];
+    this.reading = new Set();
+  }
+
+  // answer: a Playwright response. The refusal is listed at once; its reasons follow when they are read.
+  note(method, answer) {
+    const status = answer.status();
+    const { pathname } = new URL(answer.url());
+    if (status < 400 || !pathname.startsWith("/api/")) return;
+    const refusal = { what: `${method} ${pathname} ${status}`, why: "(its answer was not read)" };
+    this.seen.push(refusal);
+    const read = answer.json().then(({ reason_code, error_code, errors }) => { refusal.why = JSON.stringify({ reason_code, error_code, errors }); })
+      .catch(() => {}).finally(() => this.reading.delete(read));
+    this.reading.add(read);
+  }
+
+  // Ends when every reason is read, or after READ_MS: an answer may never end.
+  async read() {
+    let timer;
+    await Promise.race([Promise.all(this.reading), new Promise((resolve) => { timer = setTimeout(resolve, RefusedAnswers.READ_MS); })]);
+    clearTimeout(timer);
+  }
+
+  text() {
+    const counts = new Map();
+    for (const { what, why } of this.seen) {
+      const line = `${what} ${why}`;
+      const before = counts.get(line) ?? 0;
+      counts.delete(line);
+      counts.set(line, before + 1);
+    }
+    if (!counts.size) return "";
+    const last = [...counts].slice(-RefusedAnswers.SHOWN);
+    const left = counts.size - last.length;
+    return [`Refused answers of the app${left ? ` (${left} earlier ones left out)` : ""}:`,
+      ...last.map(([line, count]) => `  ${count > 1 ? count + "x " : ""}${line.slice(0, RefusedAnswers.LINE)}`)].join("\n");
+  }
+}
+
 export class SyntheticQuoteRun {
   constructor(name) {
     this.name = name;
@@ -41,6 +132,9 @@ export class SyntheticQuoteRun {
     this.browser = null;
     this.serverErr = "";
     this.pageErrors = [];
+    this.saves = new QuoteSaveCounter();
+    this.refused = new RefusedAnswers();
+    this.clients = new WeakMap();
   }
 
   // storage "sqlite" keeps quotes with their owners in a database, as live does; "database" is live's own modes on the
@@ -79,22 +173,47 @@ export class SyntheticQuoteRun {
 
   async startServer() {
     const { data, output, temp, logs, pricing, profiles } = this.dirs;
-    const child = spawn(python, [path.join(sourceRoot, "tests/owner_uat_mock_harness.py"), sourceRoot, data, output, temp, logs, pricing, profiles, this.scenarioPath, "--storage", this.storage], {
+    await this.spawnServer(python, [path.join(sourceRoot, "tests/owner_uat_mock_harness.py"), sourceRoot, data, output, temp, logs, pricing, profiles, this.scenarioPath, "--storage", this.storage]);
+  }
+
+  // Starts a test server and waits for the address it prints. One that exits, cannot start or is not ready in readyMs is
+  // stopped and fails the run at once, never left running until the job's time limit. One that stops later, before the
+  // run ends, closes the browser, so whatever the run is waiting for fails at once too.
+  async spawnServer(command, args, readyMs = 30000) {
+    const child = spawn(command, args, {
       cwd: sourceRoot, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, SQAG_DISABLE_DOTENV: "1", PYTHONUNBUFFERED: "1" },
     });
     child.stderr.on("data", (chunk) => { this.serverErr = (this.serverErr + chunk).slice(-100000); });
-    const baseUrl = await new Promise((resolve, reject) => {
-      let buffer = "";
-      const timer = setTimeout(() => reject(new Error("server not ready: " + this.serverErr.slice(-800))), 30000);
-      child.stdout.on("data", (chunk) => {
-        buffer += chunk;
-        const match = buffer.match(/^(http:\/\/127\.0\.0\.1:\d+)$/m);
-        if (match) { clearTimeout(timer); resolve(match[1]); }
-      });
-      child.once("exit", (code) => { clearTimeout(timer); reject(new Error("server exited " + code + ": " + this.serverErr.slice(-800))); });
+    // How it ended: its exit code, the signal that stopped it, or why it could not start.
+    const ended = new Promise((resolve) => {
+      child.once("exit", (code, signal) => resolve(signal || code));
+      child.once("error", (error) => resolve("not started: " + (error.code || error.message)));
     });
-    this.server = { child, baseUrl, boundary: new SyntheticBrowserBoundary(baseUrl) };
+    const server = { child, ended, stopping: false };
+    let baseUrl;
+    try {
+      baseUrl = await new Promise((resolve, reject) => {
+        let buffer = "";
+        const timer = setTimeout(() => reject(new Error(`server not ready in ${readyMs / 1000} s: ` + this.serverErr.slice(-800))), readyMs);
+        child.stdout.on("data", (chunk) => {
+          buffer += chunk;
+          const match = buffer.match(/^(http:\/\/127\.0\.0\.1:\d+)$/m);
+          if (match) { clearTimeout(timer); resolve(match[1]); }
+        });
+        ended.then((end) => { clearTimeout(timer); reject(new Error("server exited " + end + ": " + this.serverErr.slice(-800))); });
+      });
+    } catch (error) {
+      await stopServer(server);
+      throw error;
+    }
+    ended.then((end) => {
+      if (server.stopping) return;
+      this.serverStopped = `the server stopped (${end}) before the run ended`;
+      this.browser?.close().catch(() => {});
+    });
+    // The same object the watcher reads, so a stop the run asks for (stopServer sets stopping) is never taken for a failure.
+    this.server = Object.assign(server, { baseUrl, boundary: new SyntheticBrowserBoundary(baseUrl) });
   }
 
   // A write as the signed-in user of this page, through the app's own API.
@@ -103,11 +222,12 @@ export class SyntheticQuoteRun {
     const response = await page.request.fetch(this.server.baseUrl + route, {
       method, data, headers: { [session.csrf_header]: session.csrf_token, Origin: this.server.baseUrl },
     });
+    this.refused.note(method, response);
     return { status: response.status(), body: await response.json().catch(() => ({})) };
   }
 
-  // Database storage has no bundled packs: an admin saves the pricing reference and the company profile.
-  async seedDatabase() {
+  // Database storage has no bundled packs: an admin saves the pricing reference and the company profile, with these defaults.
+  async seedDatabase({ defaults = {} } = {}) {
     const page = await this.signedInPage();
     const catalog = JSON.parse(await fs.readFile(path.join(this.dirs.pricing, fixtureId, "pricing-catalog.json"), "utf8"));
     const reference = await this.api(page, "POST", "/api/settings/pricing-references", {
@@ -116,7 +236,7 @@ export class SyntheticQuoteRun {
     assert(reference.status === 200, "the pricing reference was not saved", reference);
     const layout = await fs.readFile(path.join(this.dirs.profiles, profileId, "quotation-layout.xlsx"));
     const profile = await this.api(page, "POST", "/api/settings/profiles", {
-      operation: "create", id: "synthetic-profile", label: "Synthetic Profile", defaults: {},
+      operation: "create", id: "synthetic-profile", label: "Synthetic Profile", defaults,
       pack: { quotation_layout: { filename: "quotation-layout.xlsx", data_url: "data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64," + layout.toString("base64") } },
     });
     assert(profile.status === 200, "the company profile was not saved", profile);
@@ -129,17 +249,40 @@ export class SyntheticQuoteRun {
   }
 
   // While true, the server saves quotes as it did before PDFs had a page limit.
-  async beforePdfPageLimit(on) {
-    const flag = path.join(this.runRoot, "before-pdf-page-limit");
+  beforePdfPageLimit(on) {
+    return this.asBefore("pdf-page-limit", on);
+  }
+
+  // Quotes as they were saved before half a cent rounded up, for as long as this is true and in this page for good.
+  async beforeExactCents(on, page) {
+    await this.asBefore("exact-cents", on);
+    await page?.evaluate(() => {
+      const exact = roundCommercialCents;
+      roundCommercialCents = (value, multiplier = 1) => exact(Number(value) * Number(multiplier));
+    });
+  }
+
+  // Quotes as they were saved while a line at an exchange rate was converted whole (#334), on the server for as long as this
+  // is true and in this page for good: the page then goes on as one left open since before the update.
+  async beforeConvertedLines(on, page) {
+    await this.asBefore("converted-lines", on);
+    await page?.evaluate(() => {
+      convertedLineAmount = ({ rate, basisAmount, saved = null }) => numberOrNull(basisAmount) === null ? null
+        : roundCommercialCents(numberOrNull(basisAmount), rate, saved);
+    });
+  }
+
+  async asBefore(change, on) {
+    const flag = path.join(this.runRoot, "before-" + change);
     await (on ? fs.writeFile(flag, "") : fs.rm(flag));
   }
 
   // The app restarts on the same data, which also starts its per-minute request limits afresh.
   async restartServer() {
-    const { child, boundary } = this.server;
-    boundary.assertClean();
-    const exited = new Promise((resolve) => child.once("exit", resolve));
-    if (child.exitCode === null) { child.kill(); await exited; }
+    this.server.boundary.assertClean();
+    assert(!this.serverStopped, this.serverStopped);
+    await stopServer(this.server);
+    this.saves = new QuoteSaveCounter();
     await this.startServer();
   }
 
@@ -149,8 +292,22 @@ export class SyntheticQuoteRun {
       ...(address ? { extraHTTPHeaders: { "X-Forwarded-For": address } } : {}) });
     const page = await context.newPage();
     page.on("pageerror", (error) => this.pageErrors.push(error.message));
+    const client = { address };
+    this.clients.set(page, client);
+    context.on("request", (request) => this.saves.count(client.address, request.method(), request.url()));
+    context.on("response", (response) => this.refused.note(response.request().method(), response));
+    // A script that closes its page while a failure passes through would lose the reasons still being read.
+    const close = context.close.bind(context);
+    context.close = async (...options) => { await this.refused.read(); await close(...options); };
     await signIn(page, this.server.baseUrl, ...(operator ? ["alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password"] : []));
     return page;
+  }
+
+  // The same browser from another address, as a new client for the per-minute request limits: for a run that makes more
+  // changes in a minute than staff can.
+  async moveTo(page, address) {
+    this.clients.get(page).address = address;
+    await page.context().setExtraHTTPHeaders({ "X-Forwarded-For": address });
   }
 
   async png(page, width, height) {
@@ -163,8 +320,19 @@ export class SyntheticQuoteRun {
     return Buffer.from(base64, "base64");
   }
 
+  // A company logo, remembered as the only picture the customer's files may hold.
+  async logoPicture(page, width, height) {
+    const picture = await this.png(page, width, height);
+    this.logo = { sha256: createHash("sha256").update(picture).digest("hex"), width, height };
+    return picture;
+  }
+
   // Dashboard to Quote Basis, as staff do it. startAnalysis false stops at the analysis confirmation, before it starts.
-  async buildToBasis(page, { knownDetails = "", startAnalysis = true, references = [] } = {}) {
+  // loadCompany false picks the company in the list without pressing Load, as staff may: the quote stays a new quote
+  // (not one with its own commercial terms), which the server prices by rebuilding Output from Quote Basis.
+  // details: what a customer's files must repeat, for a check that reads them: { customer, project, projectNumber, date,
+  // terms, notes }; terms and notes are lists, left empty without it. atCustomer runs with Customer filled in, before its Next.
+  async buildToBasis(page, { knownDetails = "", startAnalysis = true, references = [], loadCompany = true, details = {}, atCustomer = async () => {} } = {}) {
     await page.locator("#newQuoteButton").click();
     await page.locator("#imageIntake").waitFor({ state: "visible" });
     await page.locator("#imageInput").setInputFiles([{ name: this.name + "-render.png", mimeType: "image/png", buffer: await this.png(page, 800, 600) }, ...references]);
@@ -172,22 +340,34 @@ export class SyntheticQuoteRun {
     if (knownDetails) await page.locator("#knownDetails").fill(knownDetails);
     await page.locator("#sideNextButton").click();
     await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
-    const customer = [["#clientNameEditor", "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"], ["#clientTitleEditor", "Synthetic Lead"],
-      ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", "Synthetic Project"], ["#showName", "Synthetic Show"],
-      ["#projectNumberEditor", "SQ-" + Date.now().toString(36).toUpperCase()]];
+    const customer = [["#clientNameEditor", details.customer || "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"], ["#clientTitleEditor", "Synthetic Lead"],
+      ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", details.project || "Synthetic Project"], ["#showName", "Synthetic Show"],
+      ["#projectNumberEditor", details.projectNumber || "SQ-" + Date.now().toString(36).toUpperCase()]];
     for (const [selector, value] of customer) await page.locator(selector).fill(value);
-    await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
+    await page.locator("#quoteDate").fill(details.date || new Date().toISOString().slice(0, 10));
+    await atCustomer();
     await page.locator("#sideNextButton").click();
     await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
     const preset = this.companyPreset
       || await page.locator("#presetSelect option").evaluateAll((options, id) => options.map((option) => option.value).find((value) => value.startsWith("profile:" + id + ":")), profileId);
     await page.locator("#presetSelect").selectOption(preset);
-    await page.locator("#loadPresetButton").click();
-    await page.locator("#confirmProfileLoadButton").click();
-    await page.locator("#headerLogoInput").setInputFiles({ name: this.name + "-logo.png", mimeType: "image/png", buffer: await this.png(page, 240, 96) });
+    if (loadCompany) {
+      await page.locator("#loadPresetButton").click();
+      await page.locator("#confirmProfileLoadButton").click();
+    }
+    const logo = await this.logoPicture(page, 240, 96);
+    await page.locator("#headerLogoInput").setInputFiles({ name: this.name + "-logo.png", mimeType: "image/png", buffer: logo });
     const company = [["#headerDetailsEditor", "Synthetic Quote Company | Singapore"], ["#quoteCompanyNameEditor", "Synthetic Quote Company"],
       ["#companySignatoryEditor", "Synthetic Signatory"], ["#companyTitleEditor", "Synthetic Title"]];
     for (const [selector, value] of company) await page.locator(selector).fill(value);
+    if (details.terms) await page.locator("#paymentTermsEditor").fill(details.terms.join("\n"));
+    if (details.notes) await page.locator("#standardNotesEditor").fill(details.notes.join("\n"));
+    // Without Load the profile's own wording is not filled in: staff type what is still empty.
+    const unloaded = loadCompany ? [] : [["#acceptanceTextEditor", "Synthetic acceptance"], ["#companyDateLabelEditor", "Date:"],
+      ["#personLabelEditor", "Name:"], ["#stampLabelEditor", "Company stamp"], ["#dateLabelEditor", "Date:"]];
+    for (const [selector, value] of unloaded) {
+      if (await page.locator(selector).evaluate((element) => !String(element.value ?? element.innerText ?? "").trim())) await page.locator(selector).fill(value);
+    }
     await page.locator("#sideNextButton").click();
     if (!startAnalysis) {
       await page.locator("#analysisConfirmStartButton").waitFor({ state: "visible", timeout: 30000 });
@@ -267,28 +447,40 @@ export class SyntheticQuoteRun {
   }
 
   finish(result) {
+    assert(!this.serverStopped, this.serverStopped);
     assert(!this.pageErrors.length, "page errors", this.pageErrors);
     this.server.boundary.assertClean();
     result.status = "PASS";
     console.log(JSON.stringify(result, null, 2));
   }
 
+  // A run often fails the moment it is refused, while the reason is still being read. close() waits for what is told then.
   fail(error) {
+    process.exitCode = 1;
+    if (!this.refused.reading.size) this.#tell(error);
+    else this.telling = Promise.all([this.telling, this.refused.read()]).then(() => this.#tell(error));
+  }
+
+  // The refused answers come first and last: the tests that start a run print the first 4,000 or the last 2,000 characters.
+  #tell(error) {
+    const refused = this.refused.text();
+    if (refused) console.error(refused);
+    if (this.serverStopped) console.error(this.name + ": " + this.serverStopped);
     console.error(error?.stack || String(error));
     console.error(this.serverErr.slice(-2000));
-    process.exitCode = 1;
+    if (refused) console.error(refused);
   }
 
   async close() {
+    await this.telling;
     if (this.browser) await this.browser.close().catch(() => {});
-    const child = this.server?.child;
-    if (!child || child.exitCode !== null) return;
-    child.kill();
-    if (this.storage !== "database") return;
+    if (!this.server) return;
+    const { child } = this.server;
+    const stoppedEarly = this.serverStopped || (child.exitCode !== null || child.signalCode !== null ? "the server stopped before the run ended" : "");
+    const end = await stopServer(this.server);
+    if (stoppedEarly) this.fail(new Error(this.name + ": " + stoppedEarly + " (" + end + ")"));
     // Database mode drops its database and roles as it stops; leaving them behind is a failure.
-    const timer = setTimeout(() => child.kill("SIGKILL"), 30000);
-    const code = await new Promise((resolve) => child.once("exit", resolve));
-    clearTimeout(timer);
-    if (code !== 0) this.fail(new Error(this.name + ": the server did not drop its database and stop cleanly (exit " + code + ")"));
+    else if (this.storage === "database" && end !== 0) this.fail(new Error(this.name + ": the server did not drop its database and stop cleanly (exit " + end + ")"));
+    await this.telling;
   }
 }

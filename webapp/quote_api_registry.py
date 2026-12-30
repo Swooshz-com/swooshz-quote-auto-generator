@@ -13,9 +13,8 @@ FOR SHARE), from the same current-authority check the command fence uses.
 Sandbox quotas: creates use the tenant's minute and UTC-day buckets, redrafts the day
 bucket, every read the caller's minute bucket. The active-job cap is not a stored counter:
 the caller passes a count of the tenant's active jobs, read after the tenant row lock, so
-a job's slot returns when its durable job row leaves the active state (migration 012's
-active_jobs column is no longer read or written). A real cap raises RegistryLimited,
-never RegistryDenied, so a cap is never mistaken for lost authority.
+a job's slot returns when its durable job row leaves the active state. A real cap raises
+RegistryLimited, never RegistryDenied, so a cap is never mistaken for lost authority.
 A caller's operations come from its named scopes and its caller policy from
 sqag_quote_api_caller_grants (migration 014); a caller without a grant row keeps its
 migration 012 operations_mask and confirms first. Both adapters need migration 014.
@@ -50,8 +49,7 @@ RESOURCE = re.compile(r"[A-Za-z0-9_-]{1,128}", re.ASCII)
 CREDENTIAL = re.compile(r"[A-Za-z0-9_-]{21}[AQgw]", re.ASCII)
 TENANT_COLUMNS = ("tenant_id", "workspace_id", "state", "authority_revision", "policy_json",
                   "created_at", "expires_at", "revoked_at", "create_minute_start",
-                  "create_minute_count", "create_day_start", "create_day_count", "active_jobs",
-                  "counter_revision")
+                  "create_minute_count", "create_day_start", "create_day_count", "counter_revision")
 CALLER_COLUMNS = ("tenant_id", "caller_id", "owner_subject", "credential_id", "state",
                   "credential_revision", "authority_revision", "operations_mask", "created_at",
                   "expires_at", "revoked_at", "poll_minute_start", "poll_minute_count", "counter_revision")

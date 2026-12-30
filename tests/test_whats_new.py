@@ -71,7 +71,8 @@ class ReaderRulesTest(unittest.TestCase):
         cases = {
             "unsorted": (document(entry("2026-11-01"), entry("2026-12-01")), "Entry 2: its date must be older than entry 1's"),
             "duplicate date": (document(entry("2026-12-01"), entry("2026-12-01")), "Entry 2: its date must be older"),
-            "future date": (document(entry("2026-12-14")), "Entry 1: the date is in the future."),
+            "date too far ahead": (document(entry("2027-01-14")),
+                                   "Entry 1: the date is more than 31 days ahead. Check its month and year."),
             "impossible date": (document(entry("2026-02-30")), "Entry 1: the date must be a real date"),
             "short date": (document(entry("2026-1-5")), "Entry 1: the date must be a real date"),
             "number date": (document(entry(20261210)), "Entry 1: the date must be a real date"),
@@ -97,6 +98,13 @@ class ReaderRulesTest(unittest.TestCase):
         for name, (value, expected) in cases.items():
             with self.subTest(name):
                 self.refused(encoded(value), expected)
+
+    def test_a_date_is_taken_up_to_31_days_ahead(self):
+        # A version is tested before its release day with the note it goes live with (owner, INT-SQAG-202612280001).
+        for name, day in (("tomorrow", "2026-12-14"), ("31 days ahead", "2027-01-13")):
+            with self.subTest(name):
+                entries = parse_whats_new(encoded(document(entry(day), entry("2026-12-10"))), TODAY)
+                self.assertEqual([item.date for item in entries], [day, "2026-12-10"])
 
     def test_A4_internal_content_is_refused_in_titles_and_points(self):
         cases = {
@@ -202,6 +210,11 @@ class CheckerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertRegex(result.stdout, r"^Release notes OK: \d+ entr(y|ies)\.$")
         self.assertEqual(whats_new.DEFAULT_PATH, ROOT / "webapp" / "whats_new.json")
+
+    def test_the_repository_file_passes_before_its_newest_entrys_day(self):
+        newest = dt.date.fromisoformat(json.loads(whats_new.DEFAULT_PATH.read_bytes())["entries"][0]["date"])
+        entries = WhatsNewSource(today=lambda: newest - dt.timedelta(days=2)).entries()
+        self.assertEqual(entries[0].date, newest.isoformat())
 
     def test_bad_file_fails_naming_the_place_only(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -312,6 +325,41 @@ class ReleaseEntryTest(unittest.TestCase):
         ):
             with self.subTest(name):
                 self.assertEqual(self.check(self.commit("2026-12-05T00:00:00+00:00", entries=entries)), (1, refusal))
+
+    def test_an_entry_live_already_has_is_no_new_entry(self):
+        # Live's commit is from 2 December and its entry was dated ahead, so that entry is after the day live was cut.
+        self.pin(self.commit("2026-12-01T18:00:00+00:00", entries=[entry("2026-12-04"), entry("2026-11-20")]))
+        refusal = ("Release notes refused: the newest entry ({}) is not newer than the newest one live already has (2026-12-04). "
+                   "Add one to webapp/whats_new.json before building.")
+        for name, day, answer in (
+            ("only live's own entry", "2026-12-04", (1, refusal.format("2026-12-04"))),
+            ("an entry older than live's newest", "2026-12-03", (1, refusal.format("2026-12-03"))),
+            ("an entry of its own", "2026-12-05",
+             (0, "Release notes OK: 2 entries, the newest (2026-12-05) after the release live runs (2026-12-02).")),
+        ):
+            with self.subTest(name):
+                candidate = self.commit("2026-12-06T00:00:00+00:00", entries=[entry(day), entry("2026-11-20")])
+                self.assertEqual(self.check(candidate), answer)
+                self.assertEqual(self.check(candidate, self.repo / "webapp"), answer)
+
+    def test_a_live_commit_without_an_entry_leaves_only_the_day_rule(self):
+        for name, live in (
+            ("no entries yet", {"entries": []}),
+            ("no notes file", {"files": {"app.txt": b"live\n"}}),
+        ):
+            with self.subTest(name):
+                if "files" in live:
+                    self.git("rm", "-q", "webapp/whats_new.json")
+                self.pin(self.commit("2026-12-01T18:00:00+00:00", **live))
+                for day, code in (("2026-12-02", 1), ("2026-12-03", 0)):
+                    candidate = self.commit("2026-12-05T00:00:00+00:00", entries=[entry(day)])
+                    self.assertEqual(self.check(candidate)[0], code)
+
+    def test_lives_notes_that_cannot_be_read_are_named_as_lives(self):
+        self.pin(self.commit("2026-12-01T18:00:00+00:00", entries=[entry("2026-12-02", title=f"{MARKER} via OpenRouter")]))
+        candidate = self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-04")])
+        self.assertEqual(self.check(candidate), (
+            1, "Release notes refused: in the notes of the commit live runs: Entry 1: the title contains an internal name."))
 
     def test_the_named_commit_is_read_not_the_checkout(self):
         without = self.commit("2026-12-05T00:00:00+00:00")
@@ -608,6 +656,11 @@ class WhatsNewRouteTest(unittest.TestCase):
             {"date": "2026-11-26", "title": "Clearer prices", "points": ["Square-metre prices show sqm."]},
         ]})
 
+    def test_an_entry_dated_ahead_is_shown_before_its_day(self):
+        ahead = entry((TODAY + dt.timedelta(days=2)).isoformat(), "Next release", ["Quotes open faster."])
+        self.notes.write_bytes(encoded(document(ahead)))
+        self.assertEqual(self.get_notes(self.signed_in())[::2], (200, {"entries": [ahead]}))
+
     def test_A6_empty_file_answers_an_empty_list(self):
         self.notes.write_bytes(encoded(document()))
         self.assertEqual(self.get_notes(self.signed_in())[::2], (200, {"entries": []}))
@@ -690,7 +743,7 @@ class WhatsNewRouteTest(unittest.TestCase):
             answers = [self.get_notes(cookie) for _ in range(4)]
         self.assertEqual([status for status, _, _ in answers], [200, 200, 200, 429])
         self.assertEqual(answers[-1][2], {
-            "status": "blocked", "errors": ["Too many local runner requests. Wait a moment and retry."],
+            "status": "blocked", "errors": ["Too many requests in a short time. Wait a minute, then try again."],
             "error_code": "RATE_LIMITED"})
         self.logs.assert_any_call("abuse_signal", {"reason": "rate_limit", "path": "/api/whats-new", "status": 429})
         self.assertEqual(webapp.POST_RATE_LIMITS["/api/whats-new"], 60)

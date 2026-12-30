@@ -88,6 +88,14 @@
     ],
     "routines": [
       {
+        "name": "sqag_quote_api_guard_record_delete",
+        "identity_arguments": "",
+        "owner": "sqag_migrator",
+        "security_mode": "invoker",
+        "direct_execute": false,
+        "trigger_only": true
+      },
+      {
         "name": "sqag_quote_api_reject_binding_change",
         "identity_arguments": "",
         "owner": "sqag_migrator",
@@ -561,6 +569,12 @@
       "sequence_no": 19,
       "sha256": "b2ef3770bb48214db9c0a739280af13436da3765f2c4c6d6304c9680ebc08eee",
       "tables": []
+    },
+    {
+      "path": "migrations/021_quote_api_record_guards_postgres.sql",
+      "sequence_no": 20,
+      "sha256": "4295c3813d58e1816b8ea825b83f209327eb79b5da61ba9c2d5d1b117295a52f",
+      "tables": []
     }
   ],
   "database_privileges": {
@@ -824,7 +838,6 @@
         "create_minute_count",
         "create_day_start",
         "create_day_count",
-        "active_jobs",
         "counter_revision"
       ],
       "UPDATE": [
@@ -832,7 +845,6 @@
         "create_minute_count",
         "create_day_start",
         "create_day_count",
-        "active_jobs",
         "counter_revision"
       ]
     },

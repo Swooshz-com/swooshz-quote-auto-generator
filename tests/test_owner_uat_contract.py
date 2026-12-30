@@ -120,9 +120,10 @@ class OwnerUatContractTest(unittest.TestCase):
         cells_by_ref = {cell.get('r'): cell for cell in sheet.findall('.//s:sheetData/s:row/s:c', ns)}
         values = {ref: cell_value(cell) for ref, cell in cells_by_ref.items()}
         self.assertEqual(values['E21'], 'AUD')
-        for row_number, label, amount in ((29, 'Total', 302), (30, 'GST 0%', 0), (31, 'Total including GST', 302)):
+        # The quote's tax is its selected reference's, not the 0% of the reference the page opened with.
+        for row_number, label, amount in ((29, 'Total', 302), (30, 'GST 9%', 27.18), (31, 'Total including GST', 329.18)):
             self.assertEqual(values[f'D{row_number}'], label)
-            self.assertEqual(float(values[f'E{row_number}']), amount)
+            self.assertAlmostEqual(float(values[f'E{row_number}']), amount, places=2)
             self.assertEqual(values[f'F{row_number}'], 'AUD')
             self.assertIsNotNone(cells_by_ref[f'E{row_number}'].find('s:f', ns))
         self.assertEqual(evidence['ui'], 'OWNER_ACCEPTED_S3')
@@ -139,7 +140,7 @@ class OwnerUatContractTest(unittest.TestCase):
                     amounts[description] = float(cells['E'])
         self.assertEqual(amounts, {'nos synthetic wall light': 2.0, 'nos synthetic ceiling light': 300.0})
 
-    def test_fxui_r08_real_xlsx_line_first_runtime_rounding(self):
+    def test_fxui_r08_a_converted_line_in_the_xlsx_is_quantity_times_the_shown_price(self):
         import hashlib
         from tests.test_generate_quote import KONCEPT_LAYOUT, cell_value, find_cell_ref, commercial_test_brief
         payload, _ = self._owner_selected_suggestion_payload(True)
@@ -148,29 +149,30 @@ class OwnerUatContractTest(unittest.TestCase):
         row['pricing_authority'] = webapp.build_pricing_authority('manual', row, price=1.01,
             reference_authority=webapp.exact_pricing_reference_authority(payload))
         payload['quote_exchange_rate'] = 1.37
-        payload['quote_session']['commercials']['exchange_rate'] = 1.37
-        payload['quote_session']['draft_state']['quoteDetails']['exchange_rate'] = 1.37
+        payload['quote_session']['commercials'].update(currency='AUD', exchange_rate=1.37)
+        payload['quote_session']['draft_state']['quoteDetails'].update(currency='AUD', exchange_rate=1.37)
         admitted = webapp.normalize_line_items(payload)
-        self.assertEqual(admitted[0]['approved_quote_amount'], 4.15)
+        # 1.01 x 1.37 = 1.3837, shown as 1.38; three of them are 4.14.
+        self.assertEqual(admitted[0]['approved_quote_amount'], 4.14)
         identity = payload['quote_session']['draft_state']['quoteDetails']['commercial_snapshot']['pricing_basis']
-        brief = commercial_test_brief({'currency': 'SGD', 'exchange_rate': 1.37, 'line_items': admitted, 'tax': {'label': 'GST', 'rate': 0}})
+        brief = commercial_test_brief({'currency': 'AUD', 'exchange_rate': 1.37, 'line_items': admitted, 'tax': {'label': 'GST', 'rate': 0}})
         lines = quote.prepare_lines(brief, [], allow_ambiguous=False, authority_required=True, trusted_pricing_reference=identity)
-        self.assertEqual(quote.line_amount_value(lines[0], 1.37), 4.15)
-        target = ROOT / '_logs/browser/fxui-line-first.xlsx'
+        self.assertEqual(quote.line_amount_value(lines[0], 1.37), 4.14)
+        target = ROOT / '_logs/browser/fxui-shown-price.xlsx'
         target.parent.mkdir(parents=True, exist_ok=True)
         quote.write_quote_layout_xlsx(KONCEPT_LAYOUT, target, brief, lines)
         with zipfile.ZipFile(target) as archive:
             sheet = ET.fromstring(archive.read('xl/worksheets/sheet1.xml'))
             workbook = ET.fromstring(archive.read('xl/workbook.xml'))
         total_row = quote.parse_cell_ref(find_cell_ref(sheet, 'Total'))[0]
-        self.assertEqual(float(cell_value(sheet, f'E{total_row}')), 4.15)
+        self.assertEqual(float(cell_value(sheet, f'E{total_row}')), 4.14)
         ns = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
         # The red exclusions block (#363) prints 5 rows before the terms.
         self.assertEqual([n.text for n in workbook.findall('.//s:definedName', ns)
                           if n.get('name') == '_xlnm.Print_Area'], ['Quotation!$A$1:$I$52'])
-        (target.parent / 'fxui-line-first-proof.json').write_text(json.dumps({
+        (target.parent / 'fxui-shown-price-proof.json').write_text(json.dumps({
             'bytes': target.stat().st_size, 'sha256': hashlib.sha256(target.read_bytes()).hexdigest(),
-            'referencePrice': 1.01, 'quantity': 3, 'fx': 1.37, 'approvedAmount': 4.15}), encoding='utf-8')
+            'referencePrice': 1.01, 'quantity': 3, 'fx': 1.37, 'approvedAmount': 4.14}), encoding='utf-8')
 
     def test_restored_dashboard_search_is_visible(self):
         self.browser_contract(dict(mode='dashboard'))
@@ -217,14 +219,14 @@ class OwnerUatContractTest(unittest.TestCase):
         self.assertEqual(hashlib.sha256(raw).hexdigest(), '1db57ff326ad072ecef74f146c5c5c1965fe5d55c1028de0ff30dcf0ea5a0d99')
         payload = json.loads(raw)
         admitted = webapp.normalize_line_items(payload)
-        self.assertEqual(admitted, payload['line_items'])
+        # It was saved at a rate of 2 in its reference's own currency: 2 sqm at 1.00 are 2.00, not 4.00 (#260).
+        self.assertEqual(admitted, [{**payload['line_items'][0], 'approved_quote_amount': 2}])
         self.assertNotIn('price_currency', admitted[0]['pricing_authority'])
-        self.assertEqual(admitted[0]['approved_quote_amount'], 4)
 
     def test_legacy_manual_price_keeps_reference_currency_fx(self):
         payload,_=self._owner_selected_suggestion_payload(True)
-        payload['quote_session']['commercials']['exchange_rate']=2
-        payload['quote_session']['draft_state']['quoteDetails']['exchange_rate']=2
+        payload['quote_session']['commercials'].update(currency='AUD',exchange_rate=2)
+        payload['quote_session']['draft_state']['quoteDetails'].update(currency='AUD',exchange_rate=2)
         payload['quote_exchange_rate']=2
         row=payload['line_items'][0]
         row['pricing_authority']=webapp.build_pricing_authority('manual',row,price=1,

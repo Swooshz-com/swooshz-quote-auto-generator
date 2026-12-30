@@ -56,6 +56,7 @@ import verify_internal_uat_deploy_template as deploy_template
 from webapp import quote_engine
 from webapp import server as webapp
 from webapp import forensics as forensic_module
+from tests.local_answer_times import SLOW_ANSWERS
 from tests.test_openai_draft_request_contract import synthetic_image, synthetic_pdf
 
 
@@ -517,13 +518,18 @@ def synthetic_publication_authority() -> dict:
     }
 
 
+# Kept before any test turns time.sleep off for the whole process: without a pause the wait takes the job lock again and
+# again, and holds up the job it waits for.
+_real_sleep = time.sleep
+
+
 def wait_for_job(job_id: str, timeout: float = 2.0, auth_session: dict | None = None) -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
         job = webapp.get_job(job_id, auth_session=auth_session)
         if job and job["status"] in {"completed", "degraded", "needs_review", "blocked", "failed"}:
             return job
-        time.sleep(0.02)
+        _real_sleep(0.02)
     raise AssertionError(f"Timed out waiting for job {job_id}")
 
 
@@ -901,6 +907,12 @@ def workspace_pricing_reference(reference_id: str = "workspace-pricing") -> dict
     })
 
 
+def delete_opened_pricing_reference(storage, reference_id: str) -> bool:
+    """Delete a pack as an admin whose editor holds its newest version."""
+    _, save_revision = storage.admin_pricing_reference_detail(reference_id)
+    return storage.delete_pricing_reference(reference_id, save_revision=save_revision)
+
+
 def payload_with_workspace_pricing(reference_id: str = "workspace-pricing") -> dict:
     payload = valid_payload()
     payload["pricing_reference_id"] = reference_id
@@ -1012,6 +1024,13 @@ def expected_publication_url(metadata, kind, *, session_id, workspace_id, owner_
     return f"/api/quote-sessions/{session_id}/download/{kind}?publication={binding}"
 
 
+def own_request_counts(case):
+    """Gives this test its own request counts. The app counts for the whole process, so other files' requests in the last
+    minute would have this test's refused with 429."""
+    for counts in (webapp.RATE_LIMIT_BUCKETS, webapp.RATE_LIMIT_OVERFLOW_BUCKETS):
+        case.enterContext(mock.patch.dict(counts, {}, clear=True))
+
+
 class LocalRunnerServer:
     def __init__(self, *, allow_any_host=True, canonical_origin=True):
         self.allow_any_host = allow_any_host
@@ -1030,7 +1049,7 @@ class LocalRunnerServer:
                 side_effect=lambda _host: webapp.configured_sqag_public_base_url() or self.base_url,
             )
             self.origin_patcher.start()
-        self.server = webapp.ThreadingHTTPServer(("127.0.0.1", 0), webapp.QuoteRunnerHandler)
+        self.server = webapp.ThreadingHTTPServer(("127.0.0.1", 0), SLOW_ANSWERS.timed(webapp.QuoteRunnerHandler))
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         host, port = self.server.server_address
@@ -1199,19 +1218,15 @@ class _PricingLedgerTimeoutProbe:
             self._restore()
 
 
+# A local request that saves something can wait for the CI runner: the same download took 0.03 s,
+# then 4.7 s and 7.1 s when a runner stalled (#575), so the limit sits well above that. A server
+# that never answers still fails its test after this long. SLOW_ANSWERS reports every slow answer.
+LOCAL_READ_LIMIT_SECONDS = 20
+
+
 def local_http_get_json(runner: LocalRunnerServer, path: str) -> tuple[int, dict]:
-    connection = http.client.HTTPConnection(
-        runner.server.server_address[0],
-        runner.server.server_address[1],
-        timeout=3,
-    )
-    try:
-        connection.request("GET", path)
-        response = connection.getresponse()
-        body = response.read().decode("utf-8")
-        return response.status, json.loads(body or "{}")
-    finally:
-        connection.close()
+    status, body = local_http_get_bytes(runner, path)
+    return status, json.loads(body.decode("utf-8") or "{}")
 
 
 def local_http_get_bytes(
@@ -1222,7 +1237,7 @@ def local_http_get_bytes(
     connection = http.client.HTTPConnection(
         runner.server.server_address[0],
         runner.server.server_address[1],
-        timeout=3,
+        timeout=LOCAL_READ_LIMIT_SECONDS,
     )
     try:
         connection.request("GET", path, headers=headers or {})
@@ -1998,7 +2013,7 @@ class WebappServerTest(unittest.TestCase):
         self.assertIn("must conform to this baseline", baseline)
 
         with LocalRunnerServer() as runner:
-            response = urllib.request.urlopen(f"{runner.base_url}/privacy", timeout=3)
+            response = urllib.request.urlopen(f"{runner.base_url}/privacy", timeout=LOCAL_READ_LIMIT_SECONDS)
             body = response.read().decode("utf-8")
 
         self.assertEqual(response.status, 200)
@@ -2020,7 +2035,7 @@ class WebappServerTest(unittest.TestCase):
         deploy_env = self.deploy_auth_env()
         with mock.patch.dict(os.environ, deploy_env, clear=True):
             with LocalRunnerServer() as runner:
-                response = urllib.request.urlopen(f"{runner.base_url}/privacy", timeout=3)
+                response = urllib.request.urlopen(f"{runner.base_url}/privacy", timeout=LOCAL_READ_LIMIT_SECONDS)
                 body = response.read().decode("utf-8")
 
         self.assertEqual(response.status, 200)
@@ -2190,7 +2205,7 @@ class WebappServerTest(unittest.TestCase):
             "company": {
                 "name": "Saved Quotation Co Pte Ltd",
                 "header_details": "Saved header line 1\nSaved header line 2",
-                "logo_data_url": "data:image/png;base64,c2F2ZWQ=",
+                "logo_data_url": "data:image/png;base64,iVBORw0KGgo=",
                 "logo_name": "saved-logo.png",
                 "logo_type": "image/png",
                 "logo_content_fingerprint": "sha256:" + "a" * 64,
@@ -3503,6 +3518,7 @@ class WebappServerTest(unittest.TestCase):
         return persist_as_pre_ledger_quote(payload)
 
     def test_owned_quote_currency_manual_fx_generation_and_session_totals(self):
+        # SGD is the currency of the reference, so the 2 it was saved with does not count.
         cases = (
             ("AUD", 2, 1, 3, 3, 0.27, 3.27),
             ("SGD", 2, 1, 3, 3, 0.27, 3.27),
@@ -3531,16 +3547,60 @@ class WebappServerTest(unittest.TestCase):
                             self.assertEqual(brief["line_items"][0]["pricing_authority"]["price_currency"], currency)
                             summary = webapp.quote_session_commercials(payload, payload["quote_session"])
                             self.assertEqual(summary, {
-                                "currency": currency, "exchange_rate": rate,
+                                "currency": currency, "exchange_rate": 1 if currency == "SGD" else rate,
                                 "tax_label": "GST", "tax_rate": 0.09,
                                 "subtotal": amount, "tax_amount": tax, "grand_total": total,
                             })
                             payload = json.loads(json.dumps(payload))
                         self.assertEqual(payload, original)
 
+    def test_owned_quote_currency_a_price_typed_in_another_currency_gives_no_total(self):
+        # #209: the pricing reference, and the quote with it, changed currency after staff typed the price. On the Dashboard
+        # it once stood in the new currency, at the quote's exchange rate.
+        def summary(payload):
+            return webapp.quote_session_commercials(payload, payload["quote_session"])
+
+        for matched in (True, False):
+            for tagged in (True, False):
+                with self.subTest(matched=matched, tagged=tagged):
+                    payload = self.owned_quote_currency_pricing_payload(
+                        matched=matched, tagged=tagged, currency="EUR", exchange_rate=1.5, approved=3 if tagged else 4.5)
+                    self.assertEqual(summary(payload)["subtotal"], 3 if tagged else 4.5)
+                    [row] = payload["quote_session"]["draft_state"]["outputRows"]
+                    row["pricing_authority"]["price_currency" if tagged else "currency"] = "USD"
+                    row.pop("approved_quote_amount")
+                    self.assertEqual([summary(payload)[key] for key in ("currency", "subtotal", "tax_amount", "grand_total")],
+                                     ["EUR", None, None, None])
+                    with self.assertRaises(webapp.QuoteCommercialStateError):
+                        webapp.payload_to_brief(payload)
+
+    def test_owned_quote_currency_a_quote_waiting_for_its_new_prices_has_no_total(self):
+        # #209: staff chose the changed pricing reference again and have not pressed Confirm. Its Dashboard card once
+        # showed the old amounts under the reference's new tax or currency.
+        payload = self.owned_quote_currency_pricing_payload(variant="catalog", tagged=False, price=14.4, basis=43.2, approved=43.2, exchange_rate=1)
+        def total():
+            return webapp.quote_session_commercials(payload, payload["quote_session"])["grand_total"]
+
+        self.assertIsNotNone(total())
+        draft = payload["quote_session"]["draft_state"]
+        [row] = draft["outputRows"]
+        priced = copy.deepcopy(row["pricing_authority"])
+        row["pricing_authority"]["catalog_digest"] = "sha256:" + "e" * 64
+        self.assertIsNone(total())
+        # Opened again, the row no longer names its old price, only that it had one.
+        row["pricing_authority"] = {"schema": priced["schema"], "version": priced["version"], "variant": "historical", "context": priced["context"]}
+        self.assertIsNotNone(total())
+        draft["quoteDetails"]["commercial_snapshot"]["origin"] = "explicit_reselection"
+        self.assertFalse(webapp.quote_commercial_state(payload)["review_required"])
+        self.assertIsNone(total())
+
     def test_owned_quote_currency_source_fx_and_included_controls(self):
         cases = (
             ("catalog", False, 14.4, 43.2, 86.4, 2),
+            # 14.40 x 1.37 = 19.728, shown as 19.73, and 1.01 x 1.37 = 1.3837, shown as 1.38: three of each (#334).
+            ("catalog", False, 14.4, 43.2, 59.19, 1.37),
+            ("manual", False, 1.01, 3.03, 4.14, 1.37),
+            # Saved when the whole line was converted: 43.20 x 1.37 = 59.184 and 3.03 x 1.37 = 4.1511. They stay.
             ("catalog", False, 14.4, 43.2, 59.18, 1.37),
             ("manual", False, 1.01, 3.03, 4.15, 1.37),
             ("included", False, 0, 0, 0, 2),
@@ -3559,6 +3619,33 @@ class WebappServerTest(unittest.TestCase):
                     self.assertEqual(row["pricing_authority"]["variant"], variant)
                     self.assertEqual(row["approved_quote_amount"], approved)
                     self.assertEqual(webapp.quote_session_commercials(payload, payload["quote_session"])["subtotal"], approved)
+
+    def test_owned_quote_currency_an_amount_no_rule_gave_is_refused(self):
+        for approved in (59.17, 59.2):
+            with self.subTest(approved=approved):
+                payload = self.owned_quote_currency_pricing_payload(variant="catalog", tagged=False, override=False, price=14.4,
+                                                                    basis=43.2, approved=approved, exchange_rate=1.37)
+                self.assertEqual(webapp.quote_commercial_state_errors(payload), [webapp.QUOTE_COMMERCIAL_REVIEW_MESSAGE])
+
+    def test_owned_quote_keeps_a_line_saved_before_half_cents_rounded_up(self):
+        # Two numbers that make an exact half cent, the amount the old sum saved, and the amount saved since (#390).
+        cases = (
+            ("manual", 2946.45, 40.5, 1, (119331.22, 119331.22), (119331.23, 119331.23)),
+            ("manual", 8.25, 1, 0.74, (8.25, 6.1), (8.25, 6.11)),
+            ("catalog", 14.4, 21.58, 0.74, (310.75, 229.95), (310.75, 229.96)),
+        )
+        for variant, price, quantity, rate, before, since in cases:
+            for basis, approved in (before, since):
+                for override in (True, False):
+                    with self.subTest(variant=variant, price=price, approved=approved, override=override):
+                        payload = self.owned_quote_currency_pricing_payload(
+                            variant=variant, tagged=False, override=override, price=price, quantity=quantity,
+                            basis=basis, approved=approved, exchange_rate=rate,
+                        )
+                        self.assertEqual(webapp.validate_generation_payload(payload), [])
+                        [row] = webapp.payload_to_brief(payload)["line_items"]
+                        self.assertEqual((row["pricing_basis_amount"], row["approved_quote_amount"]), (basis, approved))
+                        self.assertEqual(webapp.quote_session_commercials(payload, payload["quote_session"])["subtotal"], approved)
 
     def test_owned_quote_currency_saved_payload_reaches_real_xlsx(self):
         import generate_quote as quote
@@ -3837,7 +3924,7 @@ class WebappServerTest(unittest.TestCase):
         self.assertEqual(review_item["pricing_basis_amount"], 154)
         self.assertEqual(review_item["approved_quote_amount"], 154)
 
-        fx_payload = {**payload, "quote_exchange_rate": 1.37}
+        fx_payload = {**payload, "quote_currency": "USD", "quote_exchange_rate": 1.37}
         [fx_item] = webapp.normalize_line_items(fx_payload)
         self.assertEqual(fx_item["approved_quote_amount"], 210.98)
 
@@ -4331,6 +4418,7 @@ const elements = {
   richTextEditors: [{ dataset: { richTextSource: "headerDetails" }, innerHTML: "<div><strong>Saved header</strong></div>" }],
 };
 const state = {
+  leftExchangeRates: {},
   quoteCommercialLifecycle: "RECOVERED",
   quoteCommercialTouched: { quoteCurrency: false, quoteExchangeRate: false, quoteTaxLabel: false, quoteTaxRate: false },
   quoteCommercialSnapshot: {
@@ -4410,7 +4498,7 @@ function applyPricingAuthorityProjection(row = {}, authority = null) {
   const quantity = numberOrNull(row.quantity);
   if (quantity !== null && quantity > 0) {
     row.pricing_basis_amount = roundCommercialCents(quantity * price);
-    row.approved_quote_amount = quoteAmountValue(row.pricing_basis_amount);
+    row.approved_quote_amount = outputRowQuoteAmount(row, { unitPrice: price });
   }
   return row;
 }
@@ -4419,6 +4507,7 @@ function renderPresetStatus() {}
 function syncQuoteCommercialContextPills() {}
 
 eval([
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage",
   "hasOwnValue", "hasMeaningfulQuoteDetailValue", "normalizeTaxLabel", "normalizeTaxRate", "taxRatePercentText", "commercialTaxRateOrNull",
   "normalizeCurrencyLabel", "isStandardCurrencyCode", "normalizedCustomCurrencyInput", "customCurrencyInputIsValid",
   "setQuoteCurrencyControls", "syncQuoteCurrencyCustomInput", "quoteCurrencyControlValue", "emptyQuoteCommercialTouched",
@@ -4430,10 +4519,10 @@ eval([
   "quoteCommercialReviewRequired",
   "collectRichTextDetails", "collectQuoteDetails", "setInputValue", "collectTaxDetails", "collectQuoteCurrency",
   "collectQuoteExchangeRate", "syncQuoteExchangeRateField", "quoteCommercialTaxText", "quoteExchangeRateText",
-  "quoteFxMultiplier", "outputRowFxMultiplier", "quoteAmountValue", "roundCommercialCents", "formatAmount", "pricingAuthorityNumber", "unitPriceEditKind", "numberOrNull", "orderNumber",
+  "quoteFxMultiplier", "outputRowFxMultiplier", "convertedLineAmount", "outputRowQuoteAmount", "quoteUnitPriceValue", "roundCommercialCents", "formatAmount", "pricingAuthorityNumber", "unitPriceEditKind", "numberOrNull", "orderNumber",
   "quoteCommercialStateIsOwned", "effectiveOutputUnitPrice", "synchronizeOwnedOutputRowPrice", "recalculateOutputRow", "normalizeOutputRow", "outputPriceAuthority", "outputPriceDenomination", "outputCellDisplayValue",
-  "outputPricingIsDeferred", "rowNeedsManualInput", "matchSummaryStats", "outputRowsToLineItems", "pricingSelectionReviewMessage", "outputRowsValid", "dashboardCommercialsFromState",
-  "applyQuoteDetails", "applyPricingReferenceCommercialDefaults",
+  "outputPricingIsDeferred", "includedRowIsRefused", "rowNeedsManualInput", "matchSummaryStats", "outputRowsToLineItems", "pricingSelectionReviewMessage", "outputRowsValid", "dashboardCommercialsFromState",
+  "applyQuoteDetails", "applyPricingReferenceCommercialDefaults", "sortOutputRows", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 state.outputRows = [
@@ -6676,7 +6765,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertNotIn("catalog_description", line)
         self.assertNotIn("pricing_reference_description", line)
         self.assertNotIn("catalog_unit_price", line)
-        self.assertEqual(draft["line_items"][0]["pricing_keyword"], text)
+        self.assertEqual(draft["line_items"][0]["pricing_keyword"], "")
         self.assertEqual(draft["line_items"][0]["pricing_authority"]["variant"], "none")
         self.assertEqual(draft["line_items"][0]["status"], "unmatched")
         self.assertNotIn("catalog_description", draft["line_items"][0])
@@ -6727,10 +6816,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertNotIn("pricing_keyword", line)
         self.assertNotIn("catalog_description", line)
         self.assertNotIn("pricing_reference_description", line)
-        self.assertEqual(
-            draft["line_items"][0]["pricing_keyword"],
-            "furniture-rental-small-timber-side-table",
-        )
+        self.assertEqual(draft["line_items"][0]["pricing_keyword"], "")
         self.assertEqual(draft["line_items"][0]["pricing_authority"]["variant"], "none")
         self.assertEqual(draft["line_items"][0]["status"], "unmatched")
 
@@ -6907,11 +6993,11 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         lines = draft["quote_basis_sections"][0]["lines"]
         self.assertEqual(lines[0]["tag"], "Custom")
         self.assertTrue(lines[0]["custom_pricing"])
-        self.assertEqual(lines[0]["text"], "For synthetic overhead branded hanging sign")
+        self.assertEqual(lines[0]["text"], "nos. synthetic rigging point - For synthetic overhead branded hanging sign")
         self.assertNotIn("pricing_keyword", lines[0])
         self.assertEqual(lines[1]["tag"], "Custom")
         self.assertTrue(lines[1]["custom_pricing"])
-        self.assertEqual(lines[1]["text"], "For overhead sign installation")
+        self.assertEqual(lines[1]["text"], "m synthetic box truss - For overhead sign installation")
         self.assertNotIn("pricing_keyword", lines[1])
 
     def test_normalize_ai_draft_marks_unmatched_service_exclusion_wording_for_custom_review(self):
@@ -7317,7 +7403,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(mismatched_line["tag"], "Custom")
         self.assertTrue(mismatched_line["custom_pricing"])
         self.assertNotIn("pricing_keyword", mismatched_line)
-        self.assertEqual(mismatched_line["text"], "For circular overhead synthetic sign")
+        self.assertEqual(mismatched_line["text"], "nos. synthetic rigging point - For circular overhead synthetic sign")
         self.assertEqual(lines["pe-hanging"]["text"], "[ nos. synthetic rigging point ]")
 
     def test_finalized_remote_draft_reapplies_catalog_and_custom_review_rules(self):
@@ -8152,22 +8238,22 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         opener = self.no_redirect_opener()
         with mock.patch.dict(os.environ, env, clear=True):
             with LocalRunnerServer() as runner:
-                health = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/health", timeout=3).read().decode("utf-8"))
+                health = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/health", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                 self.assertEqual(health["status"], "ok")
                 self.assertEqual(health, {"status": "ok"})
 
                 with self.assertRaises(urllib.error.HTTPError) as root_error:
-                    opener.open(f"{runner.base_url}/", timeout=3)
+                    opener.open(f"{runner.base_url}/", timeout=LOCAL_READ_LIMIT_SECONDS)
                 self.assertEqual(root_error.exception.code, 503)
 
                 with self.assertRaises(urllib.error.HTTPError) as api_error:
-                    opener.open(f"{runner.base_url}/api/session", timeout=3)
+                    opener.open(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS)
                 self.assertEqual(api_error.exception.code, 503)
                 api_body = json.loads(api_error.exception.read().decode("utf-8"))
                 self.assertEqual(api_body["status"], "blocked")
 
                 with self.assertRaises(urllib.error.HTTPError) as login_error:
-                    opener.open(f"{runner.base_url}/login", timeout=3)
+                    opener.open(f"{runner.base_url}/login", timeout=LOCAL_READ_LIMIT_SECONDS)
                 self.assertEqual(login_error.exception.code, 503)
 
     def test_deploy_platform_auth_pages_link_back_to_platform_home(self):
@@ -8176,7 +8262,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         with mock.patch.dict(os.environ, env, clear=True):
             with LocalRunnerServer() as runner:
                 parsed = urllib.parse.urlparse(runner.base_url)
-                connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                 try:
                     connection.request("GET", "/signed-out")
                     signed_out_response = connection.getresponse()
@@ -8204,7 +8290,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             ).split(";", 1)[0]
             with LocalRunnerServer() as runner:
                 request = urllib.request.Request(f"{runner.base_url}/", headers={"Cookie": session_cookie})
-                response = opener.open(request, timeout=3)
+                response = opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                 body = response.read().decode("utf-8")
 
         self.assertEqual(response.status, 200)
@@ -8263,7 +8349,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         },
                         method="POST",
                     )
-                    response = opener.open(request, timeout=3)
+                    response = opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                     body = json.loads(response.read().decode("utf-8"))
 
                     self.assertEqual(response.status, 200)
@@ -8285,7 +8371,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         },
                         method="POST",
                     )
-                    finalize_response = opener.open(finalize_request, timeout=3)
+                    finalize_response = opener.open(finalize_request, timeout=LOCAL_READ_LIMIT_SECONDS)
                     finalize_body = json.loads(finalize_response.read().decode("utf-8"))
                     self.assertEqual(finalize_body["status"], "platform_session_created")
                     session_cookie = finalize_response.headers["Set-Cookie"]
@@ -8512,7 +8598,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             method="POST",
                         )
                         with self.assertRaises(urllib.error.HTTPError) as response_error:
-                            opener.open(request, timeout=3)
+                            opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                         statuses.append(response_error.exception.code)
 
         limit = webapp.POST_RATE_LIMITS[webapp.PLATFORM_FINALIZATION_ENDPOINT]
@@ -8926,7 +9012,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         headers={"Cookie": state_cookie},
                     )
                     with self.assertRaises(urllib.error.HTTPError) as callback_error:
-                        opener.open(request, timeout=3)
+                        opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
 
         self.assertEqual(callback_error.exception.code, 503)
         self.assertFalse(callback_error.exception.headers.get_all("Set-Cookie"))
@@ -8949,7 +9035,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             f"{runner.base_url}/logout",
                             headers={"Cookie": legacy_cookie},
                         ),
-                        timeout=3,
+                        timeout=LOCAL_READ_LIMIT_SECONDS,
                     )
                 with self.assertRaises(urllib.error.HTTPError) as rejected_post:
                     opener.open(
@@ -8959,7 +9045,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             headers={"Cookie": legacy_cookie},
                             method="POST",
                         ),
-                        timeout=3,
+                        timeout=LOCAL_READ_LIMIT_SECONDS,
                     )
 
         self.assertEqual(unsafe_get.exception.code, 405)
@@ -9036,7 +9122,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             },
                             method="POST",
                         )
-                        launch_response = opener.open(launch_request, timeout=3)
+                        launch_response = opener.open(launch_request, timeout=LOCAL_READ_LIMIT_SECONDS)
                         launch_body = json.loads(launch_response.read().decode("utf-8"))
                         finalization_handle = launch_response.headers[webapp.PLATFORM_FINALIZATION_HANDLE_HEADER]
                         finalization_request = urllib.request.Request(
@@ -9048,7 +9134,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             },
                             method="POST",
                         )
-                        finalization_response = opener.open(finalization_request, timeout=3)
+                        finalization_response = opener.open(finalization_request, timeout=LOCAL_READ_LIMIT_SECONDS)
                         session_cookie = finalization_response.headers["Set-Cookie"].split(";", 1)[0]
 
                     with mock.patch.object(webapp.subprocess, "run", side_effect=fake_generator_run):
@@ -9056,7 +9142,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             f"{runner.base_url}/api/session",
                             headers={"Cookie": session_cookie},
                         )
-                        session_body = json.loads(opener.open(session_request, timeout=3).read().decode("utf-8"))
+                        session_body = json.loads(opener.open(session_request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                         start_job_request = urllib.request.Request(
                             f"{runner.base_url}/api/jobs",
                             data=json.dumps({"type": "generate", "payload": payload}).encode("utf-8"),
@@ -9077,7 +9163,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                                 f"{runner.base_url}/api/jobs/{job_id}",
                                 headers={"Cookie": session_cookie},
                             )
-                            job_body = json.loads(opener.open(job_request, timeout=3).read().decode("utf-8"))
+                            job_body = json.loads(opener.open(job_request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                             if job_body["status"] in {"completed", "failed", "blocked", "needs_review"}:
                                 generate_body = job_body.get("result") or job_body
                                 break
@@ -9089,13 +9175,13 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         f"{runner.base_url}/api/quote-sessions",
                         headers={"Cookie": session_cookie},
                     )
-                    sessions_body = json.loads(opener.open(sessions_request, timeout=3).read().decode("utf-8"))
+                    sessions_body = json.loads(opener.open(sessions_request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
 
                     download_request = urllib.request.Request(
                         f"{runner.base_url}/api/quote-sessions/quote-platform-uat-smoke/download/xlsx",
                         headers={"Cookie": session_cookie},
                     )
-                    download_response = opener.open(download_request, timeout=3)
+                    download_response = opener.open(download_request, timeout=LOCAL_READ_LIMIT_SECONDS)
                     downloaded = download_response.read()
 
             connection = sqlite3.connect(db_path)
@@ -9381,7 +9467,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
 
         def raw_get_status(runner, path, *host_values):
             parsed = urllib.parse.urlparse(runner.base_url)
-            connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+            connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
             try:
                 connection.putrequest("GET", path, skip_host=True)
                 for host_value in host_values:
@@ -9834,7 +9920,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         method="POST",
                     )
                     with self.assertRaises(urllib.error.HTTPError) as error:
-                        opener.open(request, timeout=3)
+                        opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                     body = json.loads(error.exception.read().decode("utf-8"))
 
         self.assertEqual(error.exception.code, 400)
@@ -9879,7 +9965,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                 parsed = urllib.parse.urlparse(runner.base_url)
                 for label, service_headers in cases:
                     with self.subTest(label=label):
-                        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                         try:
                             connection.putrequest("POST", webapp.PLATFORM_LAUNCH_ENDPOINT)
                             connection.putheader(webapp.PLATFORM_LAUNCH_TOKEN_HEADER, raw_launch_token)
@@ -9932,7 +10018,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         method="POST",
                     )
                     with self.assertRaises(urllib.error.HTTPError) as error:
-                        opener.open(request, timeout=3)
+                        opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                     body = json.loads(error.exception.read().decode("utf-8"))
 
         self.assertEqual(error.exception.code, 403)
@@ -9970,7 +10056,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         method="POST",
                     )
                     with self.assertRaises(urllib.error.HTTPError) as error:
-                        opener.open(request, timeout=3)
+                        opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                     body = json.loads(error.exception.read().decode("utf-8"))
 
         self.assertEqual(error.exception.code, 502)
@@ -10033,7 +10119,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                     },
                     method="OPTIONS",
                 )
-                response = opener.open(allowed, timeout=3)
+                response = opener.open(allowed, timeout=LOCAL_READ_LIMIT_SECONDS)
                 self.assertEqual(response.status, 204)
                 self.assertEqual(response.headers["Access-Control-Allow-Origin"], env["SQAG_PLATFORM_BASE_URL"])
                 self.assertEqual(response.headers["Access-Control-Allow-Credentials"], "true")
@@ -10065,7 +10151,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             method="OPTIONS",
                         )
                         with self.assertRaises(urllib.error.HTTPError) as error:
-                            opener.open(denied, timeout=3)
+                            opener.open(denied, timeout=LOCAL_READ_LIMIT_SECONDS)
                         self.assertEqual(error.exception.code, 403)
                         self.assertIsNone(error.exception.headers.get("Access-Control-Allow-Origin"))
 
@@ -10114,7 +10200,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         method="POST",
                     )
                     with self.assertRaises(urllib.error.HTTPError) as error:
-                        opener.open(request, timeout=3)
+                        opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
         self.assertEqual(error.exception.code, 403)
         urlopen.assert_not_called()
         warm.assert_not_called()
@@ -10177,7 +10263,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                     )
                     for path, headers, expected_status in cases:
                         with self.subTest(path=path, expected_status=expected_status):
-                            connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                            connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                             try:
                                 connection.putrequest("POST", path)
                                 for name, value in headers:
@@ -10225,11 +10311,11 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             method="POST",
                         )
                         if expected_status == 200:
-                            response = opener.open(request, timeout=3)
+                            response = opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                             self.assertEqual(response.status, 200)
                         else:
                             with self.assertRaises(urllib.error.HTTPError) as error:
-                                opener.open(request, timeout=3)
+                                opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                             self.assertEqual(error.exception.code, expected_status)
 
         for field, value in (("appKey", "other"), ("workspaceId", ""), ("userId", "")):
@@ -10268,8 +10354,8 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         with mock.patch.dict(os.environ, env, clear=True):
             with mock.patch.object(webapp.urllib.request, "urlopen", side_effect=fake_urlopen):
                 with LocalRunnerServer() as runner:
-                    first = json.loads(opener.open(urllib.request.Request(f"{runner.base_url}/api/session", headers={"Cookie": session_cookie}), timeout=3).read())
-                    second = json.loads(opener.open(urllib.request.Request(f"{runner.base_url}/api/session", headers={"Cookie": session_cookie}), timeout=3).read())
+                    first = json.loads(opener.open(urllib.request.Request(f"{runner.base_url}/api/session", headers={"Cookie": session_cookie}), timeout=LOCAL_READ_LIMIT_SECONDS).read())
+                    second = json.loads(opener.open(urllib.request.Request(f"{runner.base_url}/api/session", headers={"Cookie": session_cookie}), timeout=LOCAL_READ_LIMIT_SECONDS).read())
 
         self.assertEqual(first["permissions"]["role"], "operator")
         self.assertEqual(second["permissions"]["role"], "viewer")
@@ -10303,7 +10389,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         with LocalRunnerServer() as runner:
                             request = urllib.request.Request(f"{runner.base_url}/api/session", headers={"Cookie": cookie})
                             with self.assertRaises(urllib.error.HTTPError) as error:
-                                opener.open(request, timeout=3)
+                                opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                             self.assertEqual(error.exception.code, 401)
 
     def test_platform_logout_revokes_grant_best_effort_and_always_clears_local_cookie(self):
@@ -10331,7 +10417,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         },
                         method="POST",
                     )
-                    response = opener.open(request, timeout=3)
+                    response = opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
         self.assertEqual(response.status, 204)
         self.assertEqual(response.headers["X-SQAG-Logout-Location"], "https://swooshz.com/")
         self.assertTrue(any(value.startswith(f"{webapp.SESSION_COOKIE_NAME}=") and "Max-Age=0" in value for value in response.headers.get_all("Set-Cookie")))
@@ -10362,7 +10448,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         },
                         method="POST",
                     )
-                    finalized = opener.open(request, timeout=3)
+                    finalized = opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                     cookie = finalized.headers["Set-Cookie"].split(";", 1)[0]
 
             with mock.patch.object(
@@ -10375,7 +10461,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         f"{replacement_runner.base_url}/api/session",
                         headers={"Cookie": cookie},
                     )
-                    body = json.loads(opener.open(request, timeout=3).read())
+                    body = json.loads(opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS).read())
 
         self.assertTrue(body["authenticated"])
         self.assertEqual(body["user"]["account"], "workspace-123")
@@ -10455,7 +10541,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             request=urllib.request.Request(runner.base_url + "/api/v1/quote-requests",
                 data=b"{}",method="POST")
             with self.assertRaises(urllib.error.HTTPError) as caught:
-                urllib.request.urlopen(request,timeout=3)
+                urllib.request.urlopen(request,timeout=LOCAL_READ_LIMIT_SECONDS)
             self.assertEqual(caught.exception.code,404)
 
     def test_quote_admission_flags_off_keep_legacy_and_close_internal_service_headers(self):
@@ -10465,7 +10551,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             webapp, "create_job", side_effect=AssertionError("disabled accepted work")
         ), LocalRunnerServer() as runner:
             before = dict(webapp.JOBS)
-            session = json.loads(urllib.request.urlopen(runner.base_url + "/api/session", timeout=3).read())
+            session = json.loads(urllib.request.urlopen(runner.base_url + "/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read())
             self.assertFalse(session["authenticated"])
             self.assertFalse(session["auth_required"])
             for method, path in (("GET", "/api/v1/jobs/job-test"),
@@ -10474,12 +10560,12 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                 request = urllib.request.Request(runner.base_url + path,
                     data=b"{}" if method == "POST" else None, method=method)
                 with self.subTest(method=method, path=path), self.assertRaises(urllib.error.HTTPError) as caught:
-                    urllib.request.urlopen(request, timeout=3)
+                    urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                 self.assertEqual(caught.exception.code, 404)
             request = urllib.request.Request(runner.base_url + "/api/session",
                 headers={"X-SQAG-Service-Authorization": "synthetic-invalid-test-token"})
             with self.assertRaises(urllib.error.HTTPError) as caught:
-                urllib.request.urlopen(request, timeout=3)
+                urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS)
             self.assertEqual(caught.exception.code, 401)
             self.assertEqual(before, webapp.JOBS)
 
@@ -10488,7 +10574,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             self.assertFalse(webapp.auth_required())
             with mock.patch.object(webapp, "trigger_runtime_database_warm") as warm:
                 with LocalRunnerServer() as runner:
-                    session_body = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                    session_body = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                     request = urllib.request.Request(
                         f"{runner.base_url}/api/platform/launch",
                         data=b"",
@@ -10496,7 +10582,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         method="POST",
                     )
                     with self.assertRaises(urllib.error.HTTPError) as error:
-                        urllib.request.urlopen(request, timeout=3)
+                        urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                     body = json.loads(error.exception.read().decode("utf-8"))
 
         self.assertFalse(session_body["auth_required"])
@@ -10517,7 +10603,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             ), LocalRunnerServer() as runner:
                 request = urllib.request.Request(f"{runner.base_url}/logout")
                 with self.assertRaises(urllib.error.HTTPError) as logout_error:
-                    opener.open(request, timeout=3)
+                    opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
         self.assertEqual(logout_error.exception.code, 405)
 
         with mock.patch.dict(os.environ, self.deploy_auth_env(OIDC_LOGOUT_URL="javascript:alert(1)"), clear=True):
@@ -11024,17 +11110,14 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(hanging["description"], "m run of hanging structure x 1m height; wooden construct in painted finished as per design proposal")
         self.assertEqual(hanging["remarks"], ["Wooden hanging structure", "PAINTED"])
         self.assertEqual(rigging["section"], "Rigging Point")
-        self.assertEqual(
-            rigging["description"],
-            "nos. rigging point for Overhead Structure or Aluminium Box Truss; Prices are not inclusive of truss",
-        )
+        self.assertEqual(rigging["description"], "nos. rigging point for Overhead Structure or Aluminium Box Truss")
         self.assertEqual(rigging["unit_hint"], "nos")
-        self.assertEqual(rigging["remarks"], [])
+        self.assertEqual(rigging["remarks"], ["Prices are not inclusive of truss"])
         self.assertIn("RIGGING POINT", rigging["aliases"])
         self.assertIn("truss", rigging["aliases"])
         self.assertEqual(result["tax"], {"label": "GST", "rate": 0.09})
 
-    def test_template_pricing_reference_import_moves_commercial_note_terms_from_remarks_to_description(self):
+    def test_template_pricing_reference_import_keeps_commercial_note_terms_in_remarks(self):
         rows = [{
             "section": "Hanging Structure",
             "description": "nos. rigging point for Overhead Structure or Aluminium Box Truss",
@@ -11051,11 +11134,8 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         )
 
         item = result["items"][0]
-        self.assertEqual(
-            item["description"],
-            "nos. rigging point for Overhead Structure or Aluminium Box Truss; Prices are not inclusive of truss",
-        )
-        self.assertEqual(item["remarks"], ["RIGGING POINT"])
+        self.assertEqual(item["description"], "nos. rigging point for Overhead Structure or Aluminium Box Truss")
+        self.assertEqual(item["remarks"], ["RIGGING POINT", "Prices are not inclusive of truss"])
 
     def test_markdown_pricing_reference_import_without_ai_is_clear_and_not_saved(self):
         raw = b"# Messy catalog\n\n- m run of hanging structure x 1m height"
@@ -11108,7 +11188,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertIn("painted walling", result["items"][0]["match_terms"])
         self.assertEqual(result["items"][0]["object_families"], ["wall_system"])
 
-    def test_messy_pricing_reference_import_keeps_description_cell_commercial_notes_out_of_remarks(self):
+    def test_messy_pricing_reference_import_keeps_a_note_the_ai_answers_as_a_remark_under_remarks(self):
         raw = (
             "Item,Cost,Markup\n"
             "\"nos. rigging point for Overhead Structure or Aluminium Box Truss\n"
@@ -11138,13 +11218,10 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(result["layout"], "ai-normalized-pricing-reference")
         self.assertEqual(result["errors"], [])
         item = result["items"][0]
-        self.assertEqual(
-            item["description"],
-            "nos. rigging point for Overhead Structure or Aluminium Box Truss; Prices are not inclusive of truss",
-        )
-        self.assertEqual(item["remarks"], ["RIGGING POINT"])
+        self.assertEqual(item["description"], "nos. rigging point for Overhead Structure or Aluminium Box Truss")
+        self.assertEqual(item["remarks"], ["RIGGING POINT", "Prices are not inclusive of truss"])
 
-    def test_ai_pricing_reference_import_repairs_xlsx_column_letter_description_notes(self):
+    def test_ai_pricing_reference_import_keeps_a_note_under_remarks_when_the_sheet_has_column_letters(self):
         parsed = {
             "items": [{
                 "section": "Hanging Structure",
@@ -11181,11 +11258,8 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             )
 
         item = result["items"][0]
-        self.assertEqual(
-            item["description"],
-            "rigging point for Overhead Structure or Aluminium Box Truss; Prices are not inclusive of truss",
-        )
-        self.assertEqual(item["remarks"], ["RIGGING POINT"])
+        self.assertEqual(item["description"], "rigging point for Overhead Structure or Aluminium Box Truss")
+        self.assertEqual(item["remarks"], ["RIGGING POINT", "Prices are not inclusive of truss"])
 
     def test_messy_pricing_reference_import_keeps_selected_currency_when_ai_invents_currency(self):
         raw = "Item,Price\nWhite painted walling per sqm,50\n".encode("utf-8")
@@ -11247,6 +11321,8 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(server_log["route"], "ai_normalization")
         self.assertTrue(server_log["used_ai"])
         self.assertEqual(server_log["layout"], "ai-normalized-pricing-reference")
+        self.assertEqual(server_log["extension"], "csv")
+        self.assertNotIn("messy", json.dumps(server_log))
         self.assertEqual(server_log["row_count"], 1)
         for key in ("template_validation", "decode_upload", "ai_context_extract", "ai_normalization_total", "total"):
             self.assertIsInstance(server_log["timings_ms"][key], int)
@@ -11416,7 +11492,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(powerpoint["unit_hint"], "nos")
         self.assertNotIn("data_url", result)
 
-    def test_sectioned_workbook_import_moves_commercial_note_terms_from_remarks_to_description(self):
+    def test_sectioned_workbook_import_keeps_commercial_note_terms_in_remarks(self):
         row = [""] * 12
         row[webapp.SECTIONED_WORKBOOK_COL_DESCRIPTION] = "nos. rigging point for Overhead Structure or Aluminium Box Truss"
         row[webapp.SECTIONED_WORKBOOK_COL_COST] = "300"
@@ -11425,11 +11501,8 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
 
         item = webapp.sectioned_workbook_row_to_pricing_reference_row("Hanging Structure", 4, 12, row)
 
-        self.assertEqual(
-            item["description"],
-            "nos. rigging point for Overhead Structure or Aluminium Box Truss; Prices are not inclusive of truss",
-        )
-        self.assertEqual(item["remarks"], ["RIGGING POINT"])
+        self.assertEqual(item["description"], "nos. rigging point for Overhead Structure or Aluminium Box Truss")
+        self.assertEqual(item["remarks"], ["RIGGING POINT", "\u2022 Prices are not inclusive of truss"])
 
     def test_v11_pricing_workbook_import_keeps_selected_currency_when_workbook_has_no_currency(self):
         raw = synthetic_sectioned_pricing_workbook_bytes()
@@ -12165,7 +12238,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             self.assertNotIn(customer_specific, template_text)
 
         with LocalRunnerServer() as runner:
-            with urllib.request.urlopen(f"{runner.base_url}/api/pricing-reference/template.xlsx", timeout=3) as response:
+            with urllib.request.urlopen(f"{runner.base_url}/api/pricing-reference/template.xlsx", timeout=LOCAL_READ_LIMIT_SECONDS) as response:
                 downloaded = response.read()
                 self.assertEqual(response.headers["Content-Type"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
                 self.assertIn("pricing-reference-template.xlsx", response.headers["Content-Disposition"])
@@ -12176,11 +12249,12 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
 
         self.assertRegex(html, r'/static/styles\.css\?v=\d+')
         self.assertRegex(html, r'/static/app\.js\?v=\d+')
+        self.assertRegex(html, r'/static/tab-open\.js\?v=\d+')
 
     def test_local_static_assets_are_served_no_store_for_uat_restarts(self):
         with LocalRunnerServer() as runner:
-            for path in ("/", "/static/app.js", "/static/styles.css"):
-                with urllib.request.urlopen(f"{runner.base_url}{path}", timeout=3) as response:
+            for path in ("/", "/static/tab-open.js", "/static/app.js", "/static/styles.css"):
+                with urllib.request.urlopen(f"{runner.base_url}{path}", timeout=LOCAL_READ_LIMIT_SECONDS) as response:
                     cache_control = response.headers.get("Cache-Control", "")
 
                 for directive in ("no-store", "no-cache", "must-revalidate", "max-age=0", "private"):
@@ -12242,7 +12316,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                     with LocalRunnerServer() as runner:
                         response = urllib.request.urlopen(
                             f"{runner.base_url}/api/settings/pricing-references/export-ref/export.xlsx",
-                            timeout=3,
+                            timeout=LOCAL_READ_LIMIT_SECONDS,
                         )
                         downloaded = response.read()
                         content_type = response.headers["Content-Type"]
@@ -12402,7 +12476,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             + base64.b64encode(raw).decode("ascii"),
         }).encode("utf-8")
         with LocalRunnerServer() as runner:
-            session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+            session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
             request = urllib.request.Request(
                 f"{runner.base_url}/api/pricing-reference/validate",
                 data=payload,
@@ -12413,7 +12487,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                     session["csrf_header"]: session["csrf_token"],
                 },
             )
-            response = json.loads(urllib.request.urlopen(request, timeout=3).read().decode("utf-8"))
+            response = json.loads(urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
 
         self.assertTrue(response["errors"])
         self.assertEqual(response["error_code"], "FILE_UNREADABLE")
@@ -12421,7 +12495,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
     def test_session_endpoint_includes_current_permissions(self):
         with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "viewer"}, clear=False):
             with LocalRunnerServer() as runner:
-                response = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                response = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
 
         self.assertEqual(response["permissions"]["role"], "viewer")
         self.assertFalse(response["permissions"]["canManageSettings"])
@@ -12632,7 +12706,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             for path in ("/api/samples", "/api/samples/kent-group"):
                 with self.subTest(path=path):
                     with self.assertRaises(urllib.error.HTTPError) as raised:
-                        urllib.request.urlopen(f"{runner.base_url}{path}", timeout=3)
+                        urllib.request.urlopen(f"{runner.base_url}{path}", timeout=LOCAL_READ_LIMIT_SECONDS)
                     self.assertEqual(raised.exception.code, 404)
 
     def test_reference_image_decoder_rejects_oversized_payload(self):
@@ -12851,7 +12925,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
 
         data_url = webapp.compressed_prompt_image_data_url(source.getvalue())
 
-        self.assertTrue(data_url.startswith("data:image/webp;base64,"))
+        self.assertTrue(data_url.startswith("data:image/jpeg;base64,"))
 
     def test_prompt_image_encoder_converts_rgba_to_bounded_jpeg(self):
         from PIL import Image
@@ -13629,7 +13703,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertIn("generic 'please confirm' placeholders", prompt)
         self.assertIn("Every basis line must name the observed", prompt)
         self.assertIn("do not include blocking_clarification_questions in first-pass analysis", prompt)
-        self.assertIn("so the app can show an analysis failure", prompt)
+        self.assertIn("When booth_shown is false, return empty quote_basis_sections and line_items.", prompt)
         self.assertIn("user_feedback", prompt)
         self.assertIn("change the quoted green carpet line to red", prompt)
         self.assertIn("Apply the revision directly", prompt)
@@ -13755,7 +13829,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             [
                 synthetic_image("JPEG", color="red"),
                 synthetic_image("JPEG", color="blue"),
-                synthetic_image("JPEG"),
+                webapp.ai_image_copy_for_upload(base64.b64decode(synthetic_image("JPEG").partition(",")[2])),
             ],
         )
         self.assertIn("Rendered PDF page images follow", json.dumps(content))
@@ -13812,7 +13886,8 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(len(input_files), 1)
         self.assertEqual(input_files[0]["filename"], "synthetic-deck.pdf")
         self.assertEqual(len(uploaded_images), 2)
-        self.assertEqual(uploaded_images[-1]["image_url"], synthetic_image("JPEG"))
+        self.assertEqual(uploaded_images[-1]["image_url"],
+                         webapp.ai_image_copy_for_upload(base64.b64decode(synthetic_image("JPEG").partition(",")[2])))
 
     def test_openai_request_ignores_local_catalog_visuals(self):
         response = FixtureHttpResponse(responses_envelope(SYNTHETIC_DRAFT_CONFIG["OPENROUTER_DRAFT_MODEL"], json.dumps({'quote_basis': {}, 'line_items': []})))
@@ -15335,7 +15410,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
 
     def test_http_post_requires_allowed_host_csrf_and_json_content_type(self):
         with LocalRunnerServer(allow_any_host=False, canonical_origin=False) as runner:
-            session_response = urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3)
+            session_response = urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS)
             cache_control = session_response.headers["Cache-Control"]
             for directive in ("no-store", "no-cache", "must-revalidate", "max-age=0", "private"):
                 self.assertIn(directive, cache_control)
@@ -15355,7 +15430,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                 headers={"Origin": "http://evil.example", "Access-Control-Request-Method": "POST"},
             )
             with self.assertRaises(urllib.error.HTTPError) as preflight_error:
-                urllib.request.urlopen(preflight, timeout=3)
+                urllib.request.urlopen(preflight, timeout=LOCAL_READ_LIMIT_SECONDS)
             self.assertEqual(preflight_error.exception.code, 403)
             self.assertIsNone(preflight_error.exception.headers.get("Access-Control-Allow-Origin"))
 
@@ -15366,7 +15441,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                 headers={"Content-Type": "application/json", "Origin": runner.base_url},
             )
             with self.assertRaises(urllib.error.HTTPError) as missing_error:
-                urllib.request.urlopen(missing_csrf, timeout=3)
+                urllib.request.urlopen(missing_csrf, timeout=LOCAL_READ_LIMIT_SECONDS)
             self.assertEqual(missing_error.exception.code, 403)
 
             bad_type = urllib.request.Request(
@@ -15380,7 +15455,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                 },
             )
             with self.assertRaises(urllib.error.HTTPError) as type_error:
-                urllib.request.urlopen(bad_type, timeout=3)
+                urllib.request.urlopen(bad_type, timeout=LOCAL_READ_LIMIT_SECONDS)
             self.assertEqual(type_error.exception.code, 415)
 
             bad_host = urllib.request.Request(
@@ -15388,7 +15463,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                 headers={"Host": "evil.example"},
             )
             with self.assertRaises(urllib.error.HTTPError) as host_error:
-                urllib.request.urlopen(bad_host, timeout=3)
+                urllib.request.urlopen(bad_host, timeout=LOCAL_READ_LIMIT_SECONDS)
             self.assertEqual(host_error.exception.code, 403)
 
             ignored = urllib.request.Request(
@@ -15401,7 +15476,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                     csrf_header: csrf_token,
                 },
             )
-            response = json.loads(urllib.request.urlopen(ignored, timeout=3).read().decode("utf-8"))
+            response = json.loads(urllib.request.urlopen(ignored, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
             self.assertEqual(response["status"], "ignored")
 
             valid = urllib.request.Request(
@@ -15414,7 +15489,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                     csrf_header: csrf_token,
                 },
             )
-            response = json.loads(urllib.request.urlopen(valid, timeout=3).read().decode("utf-8"))
+            response = json.loads(urllib.request.urlopen(valid, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
             self.assertEqual(response["status"], "logged")
 
     def test_structured_security_log_redacts_sensitive_request_targets(self):
@@ -15729,7 +15804,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                 with LocalRunnerServer() as runner:
                     with urllib.request.urlopen(
                         f"{runner.base_url}/api/jobs/job-local-download/files/quotation.xlsx",
-                        timeout=3,
+                        timeout=LOCAL_READ_LIMIT_SECONDS,
                     ) as response:
                         status = response.status
                         body = response.read()
@@ -15762,7 +15837,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                     parsed = urllib.parse.urlparse(runner.base_url)
                     for cookie in (owner_cookie, other_cookie):
                         with self.subTest(cookie=cookie[:20]):
-                            connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                            connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                             try:
                                 connection.request(
                                     "GET",
@@ -15818,7 +15893,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                     f"{runner.base_url}/api/jobs/{job_id}",
                     headers={"Cookie": owner_cookie},
                 )
-                owner_body = json.loads(opener.open(owner_request, timeout=3).read().decode("utf-8"))
+                owner_body = json.loads(opener.open(owner_request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
 
                 for cookie in (same_workspace_cookie, other_workspace_cookie):
                     with self.subTest(cookie=cookie[:20]):
@@ -15827,7 +15902,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                             headers={"Cookie": cookie},
                         )
                         with self.assertRaises(urllib.error.HTTPError) as error:
-                            opener.open(request, timeout=3)
+                            opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                         self.assertIn(error.exception.code, {403, 404})
 
         self.assertEqual(owner_body["job_id"], job_id)
@@ -17997,12 +18072,12 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
             with mock.patch.object(webapp, "configured_data_root", return_value=data_root):
                 with LocalRunnerServer() as runner:
                     empty = json.loads(
-                        urllib.request.urlopen(f"{runner.base_url}/api/quote-sessions", timeout=3).read().decode("utf-8")
+                        urllib.request.urlopen(f"{runner.base_url}/api/quote-sessions", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8")
                     )
                     self.assertEqual(empty["quote_sessions"], [])
 
                     session_response = json.loads(
-                        urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8")
+                        urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8")
                     )
                     create_request = urllib.request.Request(
                         f"{runner.base_url}/api/quote-sessions",
@@ -18017,7 +18092,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                             session_response["csrf_header"]: session_response["csrf_token"],
                         },
                     )
-                    created = json.loads(urllib.request.urlopen(create_request, timeout=3).read().decode("utf-8"))
+                    created = json.loads(urllib.request.urlopen(create_request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                     self.assertEqual(created["quote_session"]["session_id"], "quote-api")
 
                     exports_dir = webapp.quote_session_export_dir("quote-api")
@@ -18037,7 +18112,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                     with self.assertRaises(urllib.error.HTTPError) as legacy_error:
                         urllib.request.urlopen(
                             f"{runner.base_url}/api/quote-sessions/quote-api/download/xlsx",
-                            timeout=3,
+                            timeout=LOCAL_READ_LIMIT_SECONDS,
                         )
                     self.assertEqual(legacy_error.exception.code, 404)
 
@@ -18047,7 +18122,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                     with self.assertRaises(urllib.error.HTTPError) as stale_error:
                         urllib.request.urlopen(
                             f"{runner.base_url}/api/quote-sessions/quote-api/download/xlsx",
-                            timeout=3,
+                            timeout=LOCAL_READ_LIMIT_SECONDS,
                         )
                     self.assertEqual(stale_error.exception.code, 404)
 
@@ -18057,14 +18132,14 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                     ):
                         with self.subTest(path=path):
                             with self.assertRaises(urllib.error.HTTPError) as error:
-                                urllib.request.urlopen(f"{runner.base_url}{path}", timeout=3)
+                                urllib.request.urlopen(f"{runner.base_url}{path}", timeout=LOCAL_READ_LIMIT_SECONDS)
                             self.assertEqual(error.exception.code, 404)
 
                     metadata["exports"]["xlsx"]["filename"] = "../secret.xlsx"
                     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
                     (data_root / "secret.xlsx").write_bytes(b"secret")
                     with self.assertRaises(urllib.error.HTTPError) as error:
-                        urllib.request.urlopen(f"{runner.base_url}/api/quote-sessions/quote-api/download/xlsx", timeout=3)
+                        urllib.request.urlopen(f"{runner.base_url}/api/quote-sessions/quote-api/download/xlsx", timeout=LOCAL_READ_LIMIT_SECONDS)
                     self.assertEqual(error.exception.code, 404)
 
     def test_quote_session_delete_endpoint_rejects_invalid_ids_without_path_leakage(self):
@@ -18073,7 +18148,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
             with mock.patch.object(webapp, "configured_data_root", return_value=data_root):
                 with LocalRunnerServer() as runner:
                     session_response = json.loads(
-                        urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8")
+                        urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8")
                     )
                     headers = {
                         "Origin": runner.base_url,
@@ -18090,7 +18165,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                                 headers=headers,
                             )
                             with self.assertRaises(urllib.error.HTTPError) as error:
-                                urllib.request.urlopen(request, timeout=3)
+                                urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                             body = error.exception.read().decode("utf-8")
                             self.assertEqual(error.exception.code, 404)
                             self.assertNotIn(str(data_root), body)
@@ -18115,7 +18190,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
 
                 with LocalRunnerServer() as runner:
                     session_response = json.loads(
-                        urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8")
+                        urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8")
                     )
                     request = urllib.request.Request(
                         f"{runner.base_url}/api/quote-sessions/quote-delete",
@@ -18125,7 +18200,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                             session_response["csrf_header"]: session_response["csrf_token"],
                         },
                     )
-                    response = json.loads(urllib.request.urlopen(request, timeout=3).read().decode("utf-8"))
+                    response = json.loads(urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
 
                 response_text = json.dumps(response)
                 self.assertEqual(response["status"], "deleted")
@@ -19365,7 +19440,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertNotIn(f"{forbidden_source_term} context", html)
         self.assertNotIn(f"({forbidden_source_term})", js)
         self.assertIn("Profile template", html)
-        self.assertIn("Currently active: Default", html)
+        self.assertIn("No company profile chosen", html)
         self.assertNotIn("ADD_PROFILE_PRESET_VALUE", js)
         self.assertNotIn("EXPORT_PROFILE_PRESET_VALUE", js)
         self.assertNotIn("Add New Profile", html)
@@ -19800,6 +19875,7 @@ const firstImage = {
 };
 const state = {
   images: [firstImage],
+  blockingClarificationQuestions: [],
   originalAnalysisSnapshot: null,
   outputRows: [{ description: "Existing output" }],
   pricingReferenceId: "reference-a",
@@ -19842,6 +19918,17 @@ elements.profileSelect.value = "bundled::reference-a";
 state.pricingReferenceSelectionIntent = null;
 state.images = [{ ...firstImage, session_file_key: "replacement-key" }];
 assert.deepStrictEqual(quoteDependencyChangesForNext(), []);
+
+// The server keeps a long file name cut short: the same content under another name is not a changed file.
+state.images = [{ ...firstImage, name: firstImage.name.slice(0, 5) }];
+assert.deepStrictEqual(quoteDependencyChangesForNext(), []);
+// The AI reads the files in their order, so another order is a change.
+const secondImage = { ...firstImage, name: "second.png", content_fingerprint: `sha256:${"c".repeat(64)}`, session_file_key: "second-key" };
+const oneFile = state.originalAnalysisSnapshot;
+state.originalAnalysisSnapshot = { reference_file_signature: referenceFilesDependencySignature([firstImage, secondImage]) };
+state.images = [secondImage, firstImage];
+assert.deepStrictEqual(quoteDependencyChangesForNext(), ["reference_files"]);
+state.originalAnalysisSnapshot = oneFile;
 
 state.images = [{
   ...firstImage,
@@ -19906,11 +19993,12 @@ function legacySampledFingerprint(dataUrl = "") {
   return `${text.length}:${(hash >>> 0).toString(16)}`;
 }
 
-global.window = { crypto: webcrypto };
+global.window = { crypto: webcrypto, setTimeout, clearTimeout };
 const MAX_REFERENCE_IMAGES = 8;
 const SERVER_JOB_TYPES = new Set(["draft", "basis_chat", "generate", "generate_pdf"]);
 const state = {
   images: [],
+  blockingClarificationQuestions: [],
   originalAnalysisSnapshot: null,
   outputRows: [{ description: "Retained output" }],
   headerLogo: null,
@@ -19923,6 +20011,7 @@ function quoteDraftHasAiAnalysis() { return Boolean(state.originalAnalysisSnapsh
 function quoteDraftHasOutputState() { return Boolean(state.outputRows.length); }
 function isAcceptedReferenceFile() { return true; }
 function fileToDataUrl(file) { return Promise.resolve(file.dataUrl); }
+const FILE_READ_MAX_MS = 60000;
 function syncRichTextSources() {}
 function collectQuoteCompanyProfileDetails() { return { company: { name: quoteCompanyName } }; }
 function markOutputRowsDirty() {
@@ -19938,7 +20027,8 @@ eval([
   "contentFingerprintFromDataUrl",
   "ensureContentFingerprint",
   "referenceFileType",
-  "filesToImageEntries",
+  "readChosenFile",
+  "referenceFileEntry",
   "referenceFileDependencyKey",
   "referenceFilesDependencySignature",
   "referenceFileSignatureIsStrong",
@@ -19972,7 +20062,7 @@ eval([
   assert.strictEqual(normalizedContentFingerprint(fingerprintA.toUpperCase()), fingerprintA);
   assert.strictEqual(normalizedContentFingerprint("not-a-digest"), "");
 
-  const ingested = await filesToImageEntries([{
+  const ingested = await referenceFileEntry({
     name: "render.png",
     type: "image/png",
     size: Buffer.from(payloadA, "base64").length,
@@ -19981,9 +20071,8 @@ eval([
       const bytes = Buffer.from(payloadA, "base64");
       return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     },
-  }]);
-  assert.strictEqual(ingested.length, 1);
-  assert.strictEqual(ingested[0].content_fingerprint, fingerprintA);
+  });
+  assert.strictEqual(ingested.content_fingerprint, fingerprintA);
 
   const baseImage = {
     name: "render.png",
@@ -20231,6 +20320,8 @@ eval([
   "renderSelectedPricingReferenceSummary",
   "syncPricingReferenceContextPills",
   "renderPendingPricingReferenceBasis",
+  "quoteCommercialReviewRequired",
+  "pricingReferenceChoiceIsOwed", "pickedPricingReference", "shownPricingReferenceValue",
   "resetPendingPricingReferenceSelection",
   "handleProfileSelectionChange",
 ].map(extractFunction).join("\n"));
@@ -20296,7 +20387,9 @@ let saveCalls = 0;
 function appIsBusy() { return false; }
 async function withQuoteStepLoading(operation) { return await operation({}); }
 function hideQuoteDependencyConfirmModal() { state.pendingQuoteDependencyChanges = []; }
-function applyPendingPricingReferenceSelection() { return true; }
+const referenceSteps = [];
+async function readPricingReferencesBeforeChoice() { await null; referenceSteps.push("read"); }
+function applyPendingPricingReferenceSelection() { referenceSteps.push("apply"); return true; }
 function clearGeneratedQuoteState() {}
 function setWorkflowStage() {}
 function hasReferenceFilesForNavigation() { return true; }
@@ -20309,6 +20402,8 @@ eval(extractAsyncFunction("confirmQuoteDependencyChange"));
 
 (async () => {
   await confirmQuoteDependencyChange();
+  // The chosen reference is taken as the server has it now (PR 656 G2 L6).
+  assert.deepStrictEqual(referenceSteps, ["read", "apply"]);
   assert.strictEqual(routedPanel, "quote_company");
   assert.strictEqual(state.activeSidePanel, "quote_company");
   assert.strictEqual(nextCalls, 0);
@@ -20392,7 +20487,7 @@ eval(extractAsyncFunction("confirmQuoteDependencyChange"));
         self.assertNotIn(".settings-status-section", css)
         self.assertNotIn(".settings-status-grid", css)
 
-        self.assertIn('id="presetStatus">Currently active: Default</p>', html)
+        self.assertIn('id="presetStatus">No company profile chosen</p>', html)
         self.assertNotIn('id="presetFlowStatus"', html)
         self.assertNotIn("profile-management-section", html)
         self.assertNotIn("profile-management-controls", html)
@@ -20679,6 +20774,7 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.generationProfileIdForPayload = () => "synthetic-profile"; globalThis.NO_COMPANY_PROFILE_REASON = "";
 function extractFunction(name) {
   const marker = `function ${name}(`;
   const start = source.indexOf(marker);
@@ -20727,7 +20823,7 @@ const state = {
   basisConfirmed: false,
   aiFailed: false,
   blockingClarificationQuestions: [],
-  headerLogo: { data_url: "data:image/jpeg;base64,ZmFrZQ==" },
+  headerLogo: { data_url: "data:image/jpeg;base64,/9j/4AAQ" },
   isAnalysisRunning: false,
   isGenerating: false,
   quoteCommercialReview: null,
@@ -20773,6 +20869,7 @@ eval([
   "quoteDetailsWithFallbackDefaults",
   "currentPricingReference",
   "missingCustomerFields",
+  "pictureLogoDataUrl",
   "missingQuoteCompanyFields",
   "missingDetailFields",
   "customerDetailsBlockReason",
@@ -20785,7 +20882,7 @@ eval([
   "quoteOutputProgressForNavigation",
   "normalizeBasisLines",
   "normalizeQuoteBasisSections",
-  "basisConfirmBlockReason",
+  "hasOpenClarificationQuestion", "askedQuantityReason", "basisQuantityIsAsked", "basisConfirmBlockReason",
   "hasSubmittedQuoteBasis",
   "hasCompletedQuoteBasis",
   "sidePanelBlockReason",
@@ -21041,12 +21138,13 @@ assert.strictEqual(hasSubmittedQuoteBasis(), false);
         post_poll_prefix = resumed_generation_body.split("const polled = await pollJob(resumedJob.id);", 1)[1].split("if (isInterruptedJobPoll(polled))", 1)[0]
         self.assertNotIn("hideExcelGeneratingModal();", post_poll_prefix)
         finalizing_index = resumed_generation_body.index("showExcelGeneratingModal(generationFinalizingModalOptions(viewPdf));")
-        save_index = resumed_generation_body.index("await saveQuoteSessionDraftState({ quoteGenerated: true });")
-        terminal_clear_index = resumed_generation_body.index("clearActiveJob();", save_index)
+        terminal_clear_index = resumed_generation_body.index("clearActiveJob();", finalizing_index)
+        save_index = resumed_generation_body.index("else saveFinishedRun();")
         ready_index = resumed_generation_body.index("showGeneratedExportReadyModal(viewPdf)")
-        self.assertLess(finalizing_index, save_index)
-        self.assertLess(save_index, terminal_clear_index)
-        self.assertLess(terminal_clear_index, ready_index)
+        # The run is over before its last save, which staff do not wait for (#429).
+        self.assertLess(finalizing_index, terminal_clear_index)
+        self.assertLess(terminal_clear_index, save_index)
+        self.assertLess(save_index, ready_index)
         self.assertIn("showGeneratedExportReadyModal(viewPdf)", resumed_generation_body)
         self.assertIn("data.committed_files || []", resumed_generation_body)
         self.assertIn("data.files || []", resumed_generation_body)
@@ -21141,6 +21239,7 @@ const renderMessages = (items, tone, options) => messages.push({ items, tone, so
 const state = { downloadFileRevision: 1, outputRevision: 1 };
 eval(extractFunction("revisionNumber"));
 eval(extractFunction("downloadFileIsFresh"));
+eval(extractFunction("signInIsBeingRecovered"));
 eval(extractFunction("sessionAllowsDownload"));
 eval(extractFunction("filenameFromContentDisposition"));
 eval(extractFunction("downloadBlobFile"));
@@ -21181,11 +21280,12 @@ assert.strictEqual(await downloadCurrentExcelFile({}), false);
         self.assertIn("errors: genericFailureMessages({ error_reference: errorReference, fetch_failed: true })", js)
         self.assertIn("maxFetchFailures = 4", js)
         self.assertIn('getJson(url, { logFetchFailure: false })', js)
+        self.assertIn("ANALYSIS_UNREAD_MESSAGE", js)
         self.assertIn("return { ok, data, aborted: true }", js)
         self.assertIn("isInterruptedJobPoll", js)
         self.assertIn("handleInterruptedJobPoll", js)
         self.assertIn('handleInterruptedJobPoll("draft", polled)', js)
-        self.assertIn('showAiFailureBanner(genericFailureMessage(data, "CONNECTION_LOST"))', js)
+        self.assertIn('renderMessages([failureMessage(ANALYSIS_UNREAD_MESSAGE, data, "RESULT_NOT_READY")], "error"', js)
         self.assertIn('showExportFailure(genericFailureMessages(data, "CONNECTION_LOST"))', js)
         self.assertIn("fetchFailureLogDetails", js)
         self.assertIn('reason: "fetch_failed"', js)
@@ -21193,7 +21293,7 @@ assert.strictEqual(await downloadCurrentExcelFile({}), false);
         self.assertNotIn("Local server returned a non-JSON response", js)
         self.assertNotIn("error.message || String(error)", js)
         self.assertNotIn('message: data.message || "Failed to fetch"', js)
-        self.assertIn('window.addEventListener("pagehide", markPageUnloading)', js)
+        self.assertIn('window.addEventListener("pagehide", leaveQuotePage, true)', js)
         self.assertIn('window.addEventListener("beforeunload", handleBeforeUnload)', js)
         self.assertIn("pricingReferenceShouldWarnBeforeUnload", js)
 
@@ -21223,13 +21323,17 @@ function extractFunction(name) {
 
 const ERROR_CODES = eval(source.match(/const ERROR_CODES = (new Set\(\[[\s\S]*?\]\));/)[1]);
 const GENERIC_FAILURE_MESSAGE = "Failed. Please try again. Contact support if this keeps happening.";
+eval(["FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE"].map((name) => source.match(new RegExp(`^const ${name} = [^]*?;$`, "m"))[0].replace("const", "var")).join("\n"));
 let bannerMessage = "";
 let renderedMessages = [];
 let workflowStage = "";
 let synced = false;
 const state = { isAnalysisRunning: true, isGenerating: true };
+const ANALYSIS_UNREAD_MESSAGE = source.match(/const ANALYSIS_UNREAD_MESSAGE = "([^"]+)";/)[1];
 function showAiFailureBanner(message) { bannerMessage = message; }
-function setWorkflowStage(stage) { workflowStage = stage; }
+function clearAiFailureBanner() { bannerMessage = ""; }
+// The quote's own step, as it was before this analysis.
+function showQuoteBeforeAnalysis() { workflowStage = "basis_review"; }
 function setResultStatus() {}
 function renderMessages(messages) { renderedMessages = messages; }
 function showExportFailure(messages) { renderedMessages = messages; }
@@ -21247,11 +21351,18 @@ eval([
 
 const failedPoll = { data: { fetch_failed: true, error_reference: "ERR-1234ABCD" } };
 handleInterruptedJobPoll("draft", failedPoll);
-assert.strictEqual(bannerMessage, "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD. Code: CONNECTION_LOST.");
-assert.strictEqual(workflowStage, "analyzing");
+// The analysis may still be running, so it is not called failed, and checking it again starts no new one (#209). No
+// answer at all is a lost connection.
+assert.match(ANALYSIS_UNREAD_MESSAGE, /may still be running\. Press Re-Analyse to check it again\. This does not start a new analysis while the files and details stay the same\.$/);
+assert.deepStrictEqual(renderedMessages, [`${ANALYSIS_UNREAD_MESSAGE} Reference: ERR-1234ABCD. Code: CONNECTION_LOST.`]);
+assert.strictEqual(bannerMessage, "");
+assert.strictEqual(workflowStage, "basis_review");
+// An answer the page cannot read says the result is not read yet.
+handleInterruptedJobPoll("draft", { data: { response_parse_failed: true, error_reference: "ERR-5678ABCD" } });
+assert.deepStrictEqual(renderedMessages, [`${ANALYSIS_UNREAD_MESSAGE} Reference: ERR-5678ABCD. Code: RESULT_NOT_READY.`]);
 assert.strictEqual(state.isAnalysisRunning, false);
 handleInterruptedJobPoll("generate_pdf", failedPoll);
-assert.deepStrictEqual(renderedMessages, ["Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD. Code: CONNECTION_LOST."]);
+assert.deepStrictEqual(renderedMessages, ["The connection was interrupted. Check your internet connection, then try again. Reference: ERR-1234ABCD. Code: CONNECTION_LOST."]);
 assert.strictEqual(state.isGenerating, false);
 assert.strictEqual(synced, true);
 assert.strictEqual(
@@ -21292,14 +21403,14 @@ assert.strictEqual(
         self.assertIn("formatOutputTotalValue", js)
         self.assertIn("quoteFxMultiplier", js)
         self.assertIn("outputRowFxMultiplier", js)
-        self.assertIn("quoteAmountValue", js)
+        self.assertIn("convertedLineAmount", js)
         self.assertIn("+ ???", js)
         self.assertNotIn('? "???"', summary_body)
         self.assertIn('data-output-edit-field="${field}"', js)
         self.assertIn('renderOutputPriceCells(row, index)', table_body)
         self.assertIn("catalog_unit_price", js)
         self.assertIn("effectiveOutputUnitPrice", js)
-        self.assertIn("quoteAmountValue(row.amount, outputRowFxMultiplier(row))", js)
+        self.assertIn("outputRowQuoteAmount(row, { basisAmount: row.amount, unitPrice: price })", js)
         self.assertIn("outputPriceAuthority(row)", js)
         self.assertIn("Unit price must be a number or Included.", js)
         self.assertNotIn('renderOutputEditCell(row, index, "price_mode")', table_body)
@@ -21363,6 +21474,7 @@ eval(extractFunction("unitPriceEditKind"));
 eval(extractFunction("synchronizeOwnedOutputRowPrice"));
 eval(extractFunction("pricingSelectionReviewMessage"));
 eval(extractFunction("outputPricingIsDeferred"));
+function outputRowsShown(rows) { return rows; }
 eval(extractFunction("outputRowsValid"));
 eval(extractFunction("outputQuantityPartsFromPricingMatch"));
 eval(extractFunction("outputRowFromPricingMatch"));
@@ -21381,7 +21493,9 @@ function collectQuoteExchangeRate() {
 }
 eval(extractFunction("quoteFxMultiplier"));
 eval(extractFunction("outputRowFxMultiplier"));
-eval(extractFunction("quoteAmountValue"));
+eval(extractFunction("convertedLineAmount"));
+eval(extractFunction("outputRowQuoteAmount"));
+eval(extractFunction("quoteUnitPriceValue"));
 eval(extractFunction("formatSubtotalValue"));
 let taxLabel = "GST";
 let taxRate = 0.09;
@@ -21531,15 +21645,18 @@ assert.strictEqual(rowNeedsManualInput(manualDisplayZeroRow), false);
         clear_index = draft_body.index("clearBasisReviewSurface()")
         panel_index = draft_body.index('setSidePanel("basis", { force: true })')
         sync_index = draft_body.index("syncControlStates();", panel_index)
-        job_index = draft_body.index('const started = await startJob("draft"')
+        job_index = draft_body.index('const started = await startJobOnce("draft"')
 
         self.assertLess(banner_index, clear_index)
         self.assertLess(clear_index, panel_index)
         self.assertLess(panel_index, job_index)
         self.assertLess(sync_index, job_index)
         self.assertIn("const analysisRequestedAt = new Date().toISOString()", draft_body)
-        self.assertIn("started.data.created_at || analysisRequestedAt", draft_body)
-        self.assertIn('state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", startedAt }', draft_body)
+        # The clock runs from the press, also after the server took the job; tests.test_upload_reads_browser walks it.
+        self.assertIn("showAiRunningBanner(ANALYSIS_SENDING_MESSAGE, analysisRequestedAt)", draft_body)
+        self.assertIn("showAiRunningBanner(runningMessage, analysisRequestedAt)", draft_body)
+        self.assertNotIn("started.data.created_at", draft_body)
+        self.assertIn('state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", generationRunId: startedRunId }', draft_body)
         self.assertIn("const hasFeedback = Boolean(state.pendingFeedback.trim())", draft_body)
         self.assertIn("includeDraftContext: hasFeedback", draft_body)
         self.assertIn("const includeDraftContext = options.includeDraftContext !== false", js)
@@ -22553,10 +22670,15 @@ eval([
   extractFunction("scrollDashboardSessionIntoView"),
   extractFunction("setDashboardSelection"),
   extractFunction("handleDashboardSelectModeButton"),
+  extractFunction("onPhoneScreen"),
   extractFunction("handleDashboardSessionAction"),
   extractFunction("handleDashboardOutsideSelectionClick"),
   extractFunction("handleDashboardListArrowKey"),
 ].join("\n"));
+const FINGER_REACH_PX = Number(source.match(/^const FINGER_REACH_PX = (\d+);$/m)[1]);
+const jumpAt = source.indexOf("class PageJump {");
+const PageJump = eval("(" + source.slice(jumpAt, source.indexOf("\n}\n", jumpAt) + 2) + ")");
+const dashboardPanelJump = new PageJump();
 
 const originalDateNow = Date.now;
 Date.now = () => Date.parse("2026-06-24T12:00:00Z");
@@ -22697,6 +22819,45 @@ handleDashboardSessionAction({ target: activeCard });
 assert.strictEqual(state.dashboardSelectionMode, false);
 assert.deepStrictEqual(state.dashboardSelectedSessionIds, []);
 assert.strictEqual(state.dashboardActiveSessionId, "");
+// On a phone every tap on a quote chooses it and goes to its panel, until ticking is started another way.
+const panelMoves = [];
+let panelTop = 900;
+elements.dashboardSidePanel = {
+  scrollIntoView(options) { panelMoves.push(options); panelTop = 0; },
+  getBoundingClientRect: () => ({ top: panelTop }),
+};
+globalThis.matchMedia = (query) => ({ matches: query === "(max-width: 640px)" });
+for (let tap = 0; tap < 2; tap += 1) handleDashboardSessionAction({ target: activeCard });
+assert.deepStrictEqual(panelMoves, [{ block: "start" }, { block: "start" }]);
+// The second tap of a double tap meets the panel's buttons: it is told by its own time, also on a page that is slow to it.
+const wentAt = dashboardPanelJump.wentAt;
+assert.ok(wentAt > 0);
+for (const [press, second] of [[{ detail: 1, timeStamp: wentAt - 40 }, true], [{ detail: 2, timeStamp: wentAt + 250 }, true],
+  [{ detail: 1, timeStamp: wentAt + 900 }, false], [{ detail: 0, timeStamp: wentAt + 1 }, false]]) {
+  const calls = [];
+  dashboardPanelJump.guard(() => calls.push("pressed"))({ ...press, preventDefault: () => calls.push("stopped") });
+  assert.deepStrictEqual(calls, [second ? "stopped" : "pressed"], JSON.stringify(press));
+}
+// The panel was in its place already: nothing came under the finger, so every press counts.
+const inPlace = new PageJump();
+inPlace.go(elements.dashboardSidePanel, "start");
+assert.strictEqual(inPlace.isSecondTap({ detail: 1, timeStamp: performance.now() }), false);
+// It came without a scroll: a press counts at once, unless what came lies in a finger's reach of the press that asked for it.
+for (const [asked, second] of [[{ clientX: 60, clientY: 70 }, true], [{ clientX: 60, clientY: 140 }, false], [{ clientX: 300, clientY: 70 }, false]]) {
+  const came = new PageJump();
+  came.askedBy(asked);
+  came.go({ scrollIntoView() {}, getBoundingClientRect: () => ({ left: 0, right: 100, top: 80, bottom: 110 }) }, "nearest");
+  assert.strictEqual(came.isSecondTap({ detail: 1, timeStamp: performance.now() }), second, JSON.stringify(asked));
+  assert.strictEqual(came.isSecondTap({ detail: 0, timeStamp: performance.now() }), false);
+}
+panelMoves.pop();
+assert.strictEqual(state.dashboardSelectionMode, false);
+assert.strictEqual(state.dashboardActiveSessionId, "quote-first");
+handleDashboardSelectModeButton();
+handleDashboardSessionAction({ target: activeCard });
+assert.strictEqual(panelMoves.length, 2);
+assert.deepStrictEqual(state.dashboardSelectedSessionIds, []);
+delete globalThis.matchMedia;
 state.dashboardSelectionMode = true;
 state.dashboardSelectedSessionIds = ["quote-first"];
 state.dashboardActiveSessionId = "quote-first";
@@ -22738,6 +22899,22 @@ const modalClick = {
   },
 };
 handleDashboardOutsideSelectionClick(modalClick);
+assert.strictEqual(state.dashboardSelectionMode, true);
+assert.deepStrictEqual(state.dashboardSelectedSessionIds, ["quote-first"]);
+assert.strictEqual(state.dashboardActiveSessionId, "quote-first");
+
+// The X of a step message closes the message only (#250).
+const stepMessageCloseClick = {
+  target: {
+    closest() {
+      return null;
+    },
+  },
+  composedPath() {
+    return [{ id: "stepMessagePopupClose" }, { id: "stepMessagePopup" }];
+  },
+};
+handleDashboardOutsideSelectionClick(stepMessageCloseClick);
 assert.strictEqual(state.dashboardSelectionMode, true);
 assert.deepStrictEqual(state.dashboardSelectedSessionIds, ["quote-first"]);
 assert.strictEqual(state.dashboardActiveSessionId, "quote-first");
@@ -22928,9 +23105,11 @@ function quoteDraftHasAiAnalysis() { return Boolean(state.quoteBasisSections.len
 function quoteDraftHasOutputState() { return Boolean(state.outputRows.length); }
 function setWorkflowStage(stage) { workflowStage = stage; }
 function syncControlStates() {}
+function keepQuoteChange() { syncControlStates(); }
 function renderPresetStatus(message = "") { statusMessage = message; }
 function quoteCommercialReviewRequired() { return false; }
 
+function holdOpenedCompanyProfile() {}
 eval([
   "safeId",
   "safeProfileId",
@@ -22944,6 +23123,7 @@ eval([
   "companyProfilePresets",
   "presetOptionValue",
   "selectedPreset",
+  "emptyQuoteCompanyFields",
   "loadSelectedPreset",
 ].map(extractFunction).join("\n"));
 
@@ -23378,6 +23558,7 @@ function invalidateGeneratedExportsForPresentationChange() {}
 function setWorkflowStage(stage) { workflowStage = stage; }
 function updatePresetButtons() { buttonUpdates += 1; }
 function syncControlStates() { syncedControls += 1; }
+function keepQuoteChange() { syncControlStates(); }
 function renderPresetOptions() { renderedOptions += 1; }
 function persistLastProfilePresetSelection(value) { persistedSelection = value; }
 function appIsBusy() { return false; }
@@ -23387,9 +23568,12 @@ async function quoteDetailsWithStrongLogoFingerprint(details) { return details; 
 const window = { setTimeout(callback) { callback(); } };
 async function postJson(url, payload) {
   posted.push({ url, payload });
-  return { ok: true, data: { profile: { ...payload, saved_at: "2026-06-21T00:00:00Z" } } };
+  return { ok: true, data: { status: "saved", profile: { ...payload, saved_at: "2026-06-21T00:00:00Z" } } };
 }
 
+function holdOpenedCompanyProfile() {}
+function emptyQuoteCompanyFields() {}
+const COMPANY_PROFILE_FIELDS = eval(source.match(/^const COMPANY_PROFILE_FIELDS = (\[[^]*?^\]);/m)[1]);
 eval([
   "safeId",
   "safeProfileId",
@@ -23405,11 +23589,18 @@ eval([
   "hideProfileNameModal",
   "renderProfileNameModal",
   "openProfileNameModal",
+  "randomQuoteSessionToken",
   "profilePayloadForLabel",
   "existingCompanyProfileForLabel",
   "applySavedCompanyProfileProfile",
+  "isPlainObject",
+  "ownAnswer",
+  "profileDetailsKey",
+  "profileSaveAttempt",
+  "finishProfileSave",
   "saveNamedCompanyProfile",
   "confirmProfileNameSave",
+  "companyProfileHasContent",
   "normalizeImportedCompanyProfile",
   "handlePresetImportFileChange",
 ].map(extractFunction).join("\n"));
@@ -23580,11 +23771,13 @@ function collectQuoteCompanyProfileDetails() { return { company: { name: "Curren
 function renderPresetStatus(message = "") { statuses.push(message); }
 function updatePresetButtons() { buttonUpdates += 1; }
 function syncControlStates() { syncedControls += 1; }
+function keepQuoteChange() { syncControlStates(); }
 function renderPresetOptions() { renderedOptions += 1; }
 function persistLastProfilePresetSelection(value) { persistedSelection = value; }
 function appIsBusy() { return false; }
 function genericFailureMessages(value) { return value?.errors || ["Failed."]; }
 let importDefaultsApplied = null;
+function emptyQuoteCompanyFields() {}
 function applyQuoteDetails(defaults) {
   if (!state.importing) throw new Error("Import defaults should not apply for a normal save.");
   importDefaultsApplied = defaults;
@@ -23596,9 +23789,10 @@ async function quoteDetailsWithStrongLogoFingerprint(details) { return details; 
 const window = { setTimeout(callback) { callback(); } };
 async function postJson(url, payload) {
   posted.push({ url, payload });
-  return { ok: true, data: { profile: { ...payload, saved_at: "2026-06-21T00:00:00Z" } } };
+  return { ok: true, data: { status: "saved", profile: { ...payload, saved_at: "2026-06-21T00:00:00Z" } } };
 }
 
+function holdOpenedCompanyProfile() {}
 eval([
   "safeId",
   "safeProfileId",
@@ -23617,9 +23811,15 @@ eval([
   "confirmProfileOverwriteSave",
   "hideProfileNameModal",
   "renderProfileNameModal",
+  "randomQuoteSessionToken",
   "profilePayloadForLabel",
   "existingCompanyProfileForLabel",
   "applySavedCompanyProfileProfile",
+  "isPlainObject",
+  "ownAnswer",
+  "profileDetailsKey",
+  "profileSaveAttempt",
+  "finishProfileSave",
   "saveNamedCompanyProfile",
 ].map(extractFunction).join("\n"));
 
@@ -23649,6 +23849,7 @@ eval([
   assert.strictEqual(posted.length, 1);
   assert.strictEqual(posted[0].url, "/api/settings/profiles");
   assert.strictEqual(posted[0].payload.id, "legacy-profile-id");
+  assert.strictEqual("save_key" in posted[0].payload, false, "Only a new profile is sent with a save key");
   assert.strictEqual(posted[0].payload.label, "Existing Profile");
   assert.deepStrictEqual(posted[0].payload.defaults.company, { name: "Current Defaults" });
   assert.strictEqual(state.companyProfiles.length, 1);
@@ -23692,6 +23893,7 @@ eval([
   assert.strictEqual(posted.length, 3);
   assert.strictEqual(posted[2].payload.operation, "create");
   assert.strictEqual(posted[2].payload.revision, 0);
+  assert.match(posted[2].payload.save_key, /^[a-z0-9]{16,24}$/);
   // The same non-ASCII name typed again matches by name and asks first.
   await saveNamedCompanyProfile("展台公司", { mode: "import", profile: imported });
   assert.strictEqual(elements.profileOverwriteModal.hidden, false);
@@ -23851,7 +24053,8 @@ eval([
   "applyPricingReferenceCommercialDefaults",
   "renderSelectedPricingReferenceSummary",
   "quoteCommercialSnapshotPricingBasis",
-  "renderProfileOptions",
+  "renderProfileOptions", "renderPricingReferenceChoices",
+  "pricingReferenceChoiceIsOwed", "pickedPricingReference", "shownPricingReferenceValue",
   "nextStepBlockReason",
   "updateSidePanelNav",
   "customerNextBlockReason",
@@ -23937,6 +24140,7 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.analysisToRunAgain = () => "";
 function extractFunction(name) {
   const marker = `function ${name}(`;
   const start = source.indexOf(marker);
@@ -24222,6 +24426,8 @@ eval([
 
         script = r"""
 function commitActiveOutputEditor(){return "unchanged";}
+const loadProfiles = async () => true;
+function saySavedQuoteDiffers() {}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -24249,6 +24455,7 @@ function extractFunction(name) {
 
 const MAX_REFERENCE_IMAGES = 8;
 const QUOTE_SESSION_STATE_VERSION = 4;
+const window = { crypto: require("crypto").webcrypto };
 const state = {
   quoteSessionId: "quote-active123",
   quoteSessionRestoreBusy: false,
@@ -24322,6 +24529,11 @@ function showQuoteFlow() { shownQuoteFlow = true; }
 eval([
   "safeQuoteSessionId",
   "normalizedContentFingerprint",
+  "dataUrlBytes",
+  "sha256ContentFingerprint",
+  "contentFingerprintFromDataUrl",
+  "ensureContentFingerprint",
+  "fingerprintedServerFiles",
   "referenceFileType",
   "dashboardDraftImageFileFieldsMatch",
   "dashboardDraftImagePayloadMatches",
@@ -24331,7 +24543,7 @@ eval([
   "hydrateDashboardDraftImagePayloads",
   "mergeDashboardDraftSummaryDetails",
   "applySavedQuoteSession",
-  "modifyDashboardQuote",
+  "readReferencesToOpenQuote", "modifyDashboardQuote",
 ].map(extractFunction).join("\n"));
 
 (async () => {
@@ -24368,6 +24580,8 @@ eval([
 
         script = r"""
 function commitActiveOutputEditor(){return "unchanged";}
+const loadProfiles = async () => true;
+function saySavedQuoteDiffers() {}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -24462,7 +24676,7 @@ eval([
   "hydrateDashboardDraftImagePayloads",
   "mergeDashboardDraftSummaryDetails",
   "applySavedQuoteSession",
-  "modifyDashboardQuote",
+  "readReferencesToOpenQuote", "modifyDashboardQuote",
 ].map(extractFunction).join("\n"));
 
 (async () => {
@@ -24771,6 +24985,7 @@ const state = {
   pricingReferenceDeleteBusy: false,
   pricingReferenceDeleteError: "",
   pricingReferenceSettingsMode: "manage",
+  openedPricingReference: { id: "new-ref", source: "local", revision: "exact-order:abc" },
   quoteCommercialReview: null,
 };
 const elements = {};
@@ -24807,6 +25022,7 @@ global.fetch = async (url) => {
   return {
     ok: true,
     json: async () => ({
+      status: "deleted",
       pricing_references: [{ id: "default-ref", label: "Default Ref", source: "local" }],
     }),
   };
@@ -24823,12 +25039,16 @@ eval([
   "recoverFromAuthenticationResponse",
   "replyWasCut",
   "jsonFromResponse",
+  "isPlainObject",
+  "ownAnswer",
+  "deleteJson",
+  "openedPricingReferenceFor",
   "deleteRepoPricingReference",
 ].map(extractFunction).join("\n"));
 
 (async () => {
   await deleteRepoPricingReference("new-ref", "local");
-  assert.strictEqual(deleteUrl, "/api/settings/pricing-references/new-ref?source=local");
+  assert.strictEqual(deleteUrl, "/api/settings/pricing-references/new-ref?source=local&save_revision=exact-order%3Aabc");
   assert.strictEqual(state.pricingReferenceId, "new-ref");
   assert.strictEqual(state.pricingReferenceSource, "local");
   assert.strictEqual(state.quoteCommercialReview.status, QUOTE_COMMERCIAL_REVIEW_STATUS);
@@ -24990,8 +25210,11 @@ function extractFunction(name) {
 const SIDE_PANEL_SEQUENCE = ["images", "customer", "quote_company", "basis", "output"];
 let checkpointValid = true;
 function customerStepCheckpointIsCurrent() { return checkpointValid; }
+// These quotes have no line at all; the rule for undecided lines runs in tests/quote_truth_harness.cjs (opens).
+const normalizeQuoteBasisSections = () => [];
 eval([
   "furthestQuoteSessionSidePanel",
+  "openingQuoteSessionSidePanel", "undecidedLines",
   "restoredQuoteSessionSidePanel",
   "checkpointGatedSidePanel",
 ].map(extractFunction).join("\n"));
@@ -25120,7 +25343,11 @@ function extractFunction(name) {
 const QUOTE_SESSION_STATE_VERSION = 5;
 const QUOTE_SESSION_STORAGE_KEY = "swooshz_quote_session_v2";
 function tabRecordKey(key) { return `${key}:${"a".repeat(32)}`; }
+const browserTabRecovery = { touch() {} };
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
+let entryNotKept = null;
+const halfTypedReMessage = { now: () => null, restore() {} };
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 const MAX_REFERENCE_IMAGES = 8;
 const state = {
   isBooting: false,
@@ -25215,6 +25442,8 @@ function quoteBasisPersistenceProjection() {
   return { quote_basis: state.quoteBasis, quote_basis_sections: state.quoteBasisSections };
 }
 function saveWorkspaceViewState() {}
+function rowsAtQuoteRate(rows) { return rows; }
+const BASIS_CHAT_FROZEN_RECORDS = new WeakMap(); const quoteSaveConflict = { noteSize() {} }; const WAITING_STAGES = ["analyzing", "generating"];
 
 eval([
   "safeQuoteSessionId",
@@ -25233,13 +25462,15 @@ eval([
   "isPlainObject", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions",
   "currentReinclusionRows",
   "withoutReincludedSelection",
-  "buildSessionSnapshot",
+  "quoteWorkflowStage", "buildSessionSnapshot",
   "detachedBasisChatAuthorityValue",
   "basisChatBrowserSnapshot",
   "activeJobBrowserSnapshot",
   "currentBrowserRecoveryScope",
   "forgetRecoveryAcknowledgedDraft",
   "recoveryAcknowledgement",
+  "quoteCommercialReviewRequired",
+  "acknowledgePricingReviewInDraft",
   "recoveryWorkIsOpen",
   "buildRecoverySnapshot",
   "saveSessionState",
@@ -25979,6 +26210,7 @@ assert.strictEqual(sanitizeRichTextHtml("<blink>Plain <em>x</em></blink>"), "Pla
 
         script = r"""
 function applyPricingAuthorityProjection(row){return row;}
+function quoteFxMultiplier(){return 1;}
 function currentPricingReference(){return state.pricingReferences[0];}
 const fs = require("fs");
 const assert = require("assert");
@@ -26010,6 +26242,7 @@ const BASIS_FIELDS = [
   ["furniture", "Furniture / Plants / AV"],
   ["electrical", "Electrical"],
 ];
+eval(source.match(/^const PRICING_AUTHORITY_[A-Z_]+ = [^]*?;$/gm).join("\n").replace(/^const /gm, "var "));
 const PRICING_REFERENCE_SOURCES = new Set(["company", "local", "bundled"]);
 const state = {
   pricingReferenceId: "synthetic-exhibition-fixture-pricing",
@@ -26059,6 +26292,7 @@ const state = {
   outputSortMode: "category_name",
 };
 
+const PricingReferenceMemory = eval("(" + /\nclass PricingReferenceMemory [\s\S]*?\n}\n/.exec(source)[0].trim() + ")");
 eval([
   "normalizeTextNewlines",
   "splitLines",
@@ -26101,7 +26335,7 @@ eval([
   "pricingAuthorityNumber",
   "unitPriceEditKind",
   "effectiveOutputUnitPrice",
-  "roundCommercialCents",
+  "roundCommercialCents", "convertedLineAmount",
   "synchronizeOwnedOutputRowPrice",
   "recalculateOutputRow",
   "normalizeLineItem",
@@ -26109,7 +26343,6 @@ eval([
   "outputComparableText",
   "isInformationalDimensionText",
   "basisLineIsInformationalDimension",
-  "outputRowIsInformationalDimension",
   "outputRowSectionMatchesBasis",
   "outputRowCoversBasisLine",
   "outputRowCoversBasisEntry",
@@ -26127,6 +26360,7 @@ eval([
   "dedupeOutputRows",
   "outputRowBasisMatchRank",
   "basisLineRowText",
+  "canonicalPricingAuthorityText", "canonicalPricingAuthorityUnit", "pricingAuthorityContext", "buildPricingAuthority", "pricingReferenceCatalogItem", "pricingAuthorityPrice", "pricingAuthorityContextMatches", "pricingAuthorityVersionIsValid", "normalizePricingAuthority", "normalizeOutputPricingAuthority",
   "outputRowFromBasisEntry",
   "outputRowsAlignedToBasis",
   "includedBasisOutputRows",
@@ -26140,7 +26374,7 @@ eval([
   "ensureOutputRowsFromLineItems",
   "outputPricingIsDeferred",
   "outputRowsToLineItems",
-  "pricingSelectionReviewMessage", "outputRowsValid",
+  "pricingSelectionReviewMessage", "outputRowsValid", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 const plainCounter = {
@@ -26191,7 +26425,10 @@ refreshOutputRowsFromLineItems();
 assert.strictEqual(state.outputSortMode, "pricing_reference");
 assert.strictEqual(state.outputRows.length, 1);
 assert.strictEqual(state.outputRows[0].catalog_unit_price, 60);
-assert.strictEqual(state.outputRows[0].amount, 2160);
+// The server gave this line no row, so its cached catalogue price is not shown as the price: Output asks for one, by row
+// number, instead of an Excel that is refused with no row named (#445).
+assert.strictEqual(state.outputRows[0].amount, "");
+assert.deepStrictEqual(outputRowsValid(state.outputRows), { valid: false, errors: ["Row 1: Unit price is required."] });
 assert.strictEqual(state.outputRows[0].description, "sqm 100mm raised platform with aluminum edging");
 const selectedConfirmPayload = outputRowsToLineItems();
 assert.strictEqual(selectedConfirmPayload.length, 1);
@@ -26596,11 +26833,14 @@ function buildPricingAuthority(variant,row,options={}){return {variant,price:var
 function selectedPricingReferenceCurrency(){return "SGD";}
 function collectQuoteCurrency(){return "SGD";}
 function queueQuoteSessionDraftStateSave(){}
+const refusedQuoteSave = { say() {} };
 function testCommitOutputEditor(editor){editor.setAttribute=()=>{};editor.setCustomValidity=()=>{};editor.closest=()=>null;activeOutputEditor={editor,row:state.outputRows[Number(editor.dataset.outputRow)],revision:state.outputRevision,denomination:"reference",staged:false};return commitOutputEditor(editor);}
 const fs = require("fs");
+function normalizeOutputRow(row) { return row; }
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.blockedStepMessage = { refresh() {} }; globalThis.sayOpenPriceBox = () => {};
 function extractFunction(name) {
   const marker = `function ${name}`;
   const start = source.indexOf(marker);
@@ -26639,16 +26879,16 @@ eval([
   "formatAmount",
   "quoteFxMultiplier", "outputRowFxMultiplier",
   "roundCommercialCents",
-  "quoteAmountValue",
+  "convertedLineAmount", "outputRowQuoteAmount", "quoteUnitPriceValue",
   "recalculateOutputRow",
   "outputPriceAuthority", "outputPriceDenomination", "outputCellDisplayValue",
   "outputPricingIsDeferred",
   "outputEditorPlaceholder",
   "outputEditorHtml",
   "renderOutputEditCell",
-  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
+  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "appIsBusy", "applyOutputIncludedAction",
-  "handleOutputEditorCommit",
+  "handleOutputEditorCommit", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 const unitPriceCell = renderOutputEditCell(
@@ -26667,6 +26907,7 @@ const state = {
     { section: "B", description: "Second", quantity: "1", unit: "lot", price_mode: "Priced", unit_price_override: "45.50", catalog_unit_price: "45.50", amount: "45.50" },
   ],
   lineItems: [],
+  basisConfirmed: true,
   downloadFile: null,
 };
 let pendingFocusout = null;
@@ -26821,11 +27062,13 @@ function buildPricingAuthority(variant,row,options={}){return {variant,price:var
 function selectedPricingReferenceCurrency(){return "SGD";}
 function collectQuoteCurrency(){return "SGD";}
 function queueQuoteSessionDraftStateSave(){}
+const refusedQuoteSave = { say() {} };
 function testCommitOutputEditor(editor){editor.setAttribute=()=>{};editor.setCustomValidity=()=>{};editor.closest=()=>null;activeOutputEditor={editor,row:state.outputRows[Number(editor.dataset.outputRow)],revision:state.outputRevision,denomination:"reference",staged:false};return commitOutputEditor(editor);}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.sortOutputRows = (rows) => [...rows]; globalThis.blockedStepMessage = { refresh() {} }; globalThis.sayOpenPriceBox = () => {};
 function extractFunction(name) {
   const marker = `function ${name}`;
   const start = source.indexOf(marker);
@@ -26865,13 +27108,15 @@ eval([
   "markOutputRowsDirty",
   "downloadFileIsFresh",
   "pdfFileIsFresh",
-  "downloadButtonBlockReason",
+  "pricedFromOldReference", "pricesWaitForConfirm", "downloadButtonBlockReason", "pdfRowsValid",
   "updateDownloadButton",
-  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "outputPriceAuthority", "outputPriceDenomination", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "releaseDeletedReinclusionPrice",
+  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "outputPriceAuthority", "outputPriceDenomination", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "releaseDeletedReinclusionPrice",
   "hideOutputDeleteModal",
-  "confirmOutputRowDelete",
+  "confirmOutputRowDelete", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
+// What a deletion means for the next Confirm has its own tests (tests.test_deleted_rows_again_browser).
+const HeldOutput = { deleted() {} };
 let downloadButtonState = {};
 const elements = {
   sideDownloadButton: {
@@ -26887,6 +27132,7 @@ const elements = {
 };
 const state = {
   activeSidePanel: "output",
+  basisConfirmed: true,
   outputRows: [
     { section: "A", description: "First", quantity: "1", unit: "lot", price_mode: "Priced", unit_price_override: "10", catalog_unit_price: "", amount: 10 },
     { section: "B", description: "Second", quantity: "1", unit: "lot", price_mode: "Priced", unit_price_override: "20", catalog_unit_price: "", amount: 20 },
@@ -26980,9 +27226,13 @@ assert.strictEqual(elements.sideDownloadButton.href, "#");
         script = r"""
 function quoteCurrencyControlValue(){return elements.quoteCurrency.value;}
 function collectQuoteCurrency(){return "SGD";}
+function selectedPricingReferenceCurrency(){return "SGD";}
+function currentPricingReference(){return {};}
 let committedOutputCurrency="";
 function commitActiveOutputEditor(){return "unchanged";}
-function outputPriceAuthority(row){return row.pricing_authority || null;}
+function renderMessages() {}
+const CURRENCY_KEPT_SOURCE = "currency_kept";
+function rowsTypedInQuoteCurrency() { return []; }
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -27022,6 +27272,7 @@ const elements = {
   quoteExchangeRate: {},
 };
 const state = {
+  leftExchangeRates: {},
   lineItems: [],
   outputRows: [{ description: "Generated row", amount: 100 }],
   outputRevision: 0,
@@ -27034,6 +27285,7 @@ let saved = false;
 let setDownloadFilesCalls = 0;
 function setDownloadFiles() { setDownloadFilesCalls += 1; }
 function syncQuoteExchangeRateField() {}
+function settleQuoteRate() {}
 function invalidateGeneratedExportsForPresentationChange() {}
 function updateOutputHeader() {}
 function updateDownloadButton() {}
@@ -27042,6 +27294,7 @@ function quoteSessionDraftStateCanSave() { return false; }
 function queueQuoteSessionDraftStateSave() { saved = true; }
 
 eval([
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "revisionNumber",
   "markOutputRowsDirty",
   "emptyQuoteCommercialTouched",
@@ -27086,7 +27339,9 @@ assert.strictEqual(saved, false);
         script = r"""
 let committedOutputCurrency="";
 function commitActiveOutputEditor(){return "unchanged";}
-function outputPriceAuthority(row){return row.pricing_authority || null;}
+function renderMessages() {}
+const CURRENCY_KEPT_SOURCE = "currency_kept";
+function rowsTypedInQuoteCurrency() { return []; }
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -27129,6 +27384,7 @@ const elements = {
   selectedPricingReferenceTax: { textContent: "" },
 };
 const state = {
+  leftExchangeRates: {},
   lineItems: [],
   pricingReferenceId: "sgd-ref",
   pricingReferenceSource: "bundled",
@@ -27145,6 +27401,7 @@ function currentPricingReference() {
   return state.pricingReferences.find((reference) => reference.id === state.pricingReferenceId && reference.source === state.pricingReferenceSource) || null;
 }
 function syncPricingReferenceContextPills() {}
+function settleQuoteRate() {}
 function updatePricingReferenceDeleteButton() {}
 function updateOutputHeader() {}
 function syncControlStates() {}
@@ -27161,6 +27418,7 @@ function normalizeBoothDimensions(project = {}) { return project; }
 function linesValue(value) { return Array.isArray(value) ? value.join("\n") : String(value || ""); }
 
 eval([
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27179,7 +27437,7 @@ eval([
   "resetQuoteCommercialTouched",
   "quoteCommercialFieldKeyForElement",
   "quoteCommercialFieldIsTouched",
-  "markQuoteCommercialFieldTouched",
+  "markQuoteCommercialFieldTouched", "pricingReferenceTaxKey",
   "quoteCommercialFieldHasValue",
   "shouldApplyQuoteCommercialField",
   "quoteDetailsCommercialTouched",
@@ -27226,16 +27484,17 @@ assert.strictEqual(elements.quoteExchangeRate.value, "2");
 assert.strictEqual(elements.quoteTaxLabel.value, "VAT");
 assert.strictEqual(elements.quoteTaxRate.value, "8");
 
+// The typed 2 was for prices in SGD: with prices in AUD the AUD quote has a rate of 1.
 state.pricingReferenceId = "aud-ref";
 state.pricingReferenceSource = "local";
 renderSelectedPricingReferenceSummary();
 assert.strictEqual(elements.quoteCurrency.value, "AUD");
-assert.strictEqual(elements.quoteExchangeRate.value, "2");
+assert.strictEqual(elements.quoteExchangeRate.value, "1");
 assert.strictEqual(elements.quoteTaxLabel.value, "VAT");
 assert.strictEqual(elements.quoteTaxRate.value, "8");
 assert.deepStrictEqual(collectTaxDetails(), { label: "VAT", rate: 0.08 });
 assert.strictEqual(collectQuoteCurrency(), "AUD");
-assert.strictEqual(collectQuoteExchangeRate(), 2);
+assert.strictEqual(collectQuoteExchangeRate(), 1);
 
 assert.deepStrictEqual(state.quoteCommercialTouched, {
   quoteCurrency: true,
@@ -27343,6 +27602,7 @@ const elements = {
   selectedPricingReferenceTax: { textContent: "" },
 };
 const state = {
+  leftExchangeRates: {},
   pricingReferenceId: "koncept-eq",
   pricingReferenceSource: "local",
   pricingReferences: [
@@ -27373,11 +27633,13 @@ function clearGeneratedQuoteState() { generatedCleared = true; }
 function renderProfileOptions() { renderedProfiles = true; renderSelectedPricingReferenceSummary(); }
 function setWorkflowStage(stage) { workflowStage = stage; }
 function syncControlStates() {}
+function keepQuoteChange() { syncControlStates(); }
 function todayDateInputValue() { return "2026-07-02"; }
 function applyQuoteDateFormatFromHtml() {}
 function setInputValue(element, value = "") { if (element) element.value = String(value || ""); }
 
 eval([
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27453,6 +27715,7 @@ assert.strictEqual(workflowStage, "ready_to_analyze");
         script = r"""
 let committedOutputCurrency="";
 function commitActiveOutputEditor(){return "unchanged";}
+function renderMessages() {}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -27511,6 +27774,7 @@ const elements = {
   sideWorkspace: { setAttribute() {} },
 };
 const state = {
+  leftExchangeRates: {},
   activeSidePanel: "images",
   profileId: "",
   defaultPricingReferenceId: "",
@@ -27556,6 +27820,7 @@ function updatePricingReferenceDeleteButton() {}
 function setInputValue(element, value = "") { if (element) element.value = String(value || ""); }
 
 eval([
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27595,6 +27860,7 @@ eval([
   "renderSelectedPricingReferenceSummary",
   "initializeFreshPricingReferenceForCustomer",
   "activeSidePanelIndex",
+  "pricingReferenceChoiceIsOwed",
   "setSidePanel",
 ].map(extractFunction).join("\n"));
 
@@ -27700,7 +27966,9 @@ for (const references of [
         script = r"""
 let committedOutputCurrency="";
 function commitActiveOutputEditor(){return "unchanged";}
-function outputPriceAuthority(row){return row.pricing_authority || null;}
+function renderMessages() {}
+const CURRENCY_KEPT_SOURCE = "currency_kept";
+function rowsTypedInQuoteCurrency() { return []; }
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -27758,6 +28026,7 @@ const elements = {
   dateLabel: { value: "" },
 };
 const state = {
+  leftExchangeRates: {},
   lineItems: [],
   pricingReferenceId: "sgd-ref",
   pricingReferenceSource: "bundled",
@@ -27786,6 +28055,7 @@ function currentPricingReference() {
   return state.pricingReferences.find((reference) => reference.id === state.pricingReferenceId && reference.source === state.pricingReferenceSource) || null;
 }
 function syncPricingReferenceContextPills() {}
+function settleQuoteRate() {}
 function updatePricingReferenceDeleteButton() {}
 function updateOutputHeader() {}
 function syncControlStates() {}
@@ -27803,6 +28073,7 @@ function linesValue(value) { return Array.isArray(value) ? value.join("\n") : St
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
 
 eval([
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27821,7 +28092,7 @@ eval([
   "resetQuoteCommercialTouched",
   "quoteCommercialFieldKeyForElement",
   "quoteCommercialFieldIsTouched",
-  "markQuoteCommercialFieldTouched",
+  "markQuoteCommercialFieldTouched", "pricingReferenceTaxKey",
   "quoteCommercialFieldHasValue",
   "shouldApplyQuoteCommercialField",
   "quoteDetailsCommercialTouched",
@@ -27876,8 +28147,11 @@ assert.deepStrictEqual(snapshot.values, {
   quoteCurrencyCustom: "",
 });
 
-applyQuoteDetails({}, { clearLogo: true });
+// Quote Company's defaults leave what Customer shows; only a new quote goes back to its pricing reference's own.
 applyDefaultQuoteCompanyFields();
+assert.deepStrictEqual(quoteCommercialOverrideSnapshot().values, snapshot.values);
+applyQuoteDetails({}, { clearLogo: true });
+resetQuoteCommercialFieldsToSelectedPricingReference();
 renderSelectedPricingReferenceSummary();
 assert.strictEqual(elements.quoteCurrency.value, "SGD");
 assert.strictEqual(elements.quoteExchangeRate.value, "1");
@@ -27937,6 +28211,9 @@ function commitActiveOutputEditor(){return "unchanged";}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
+const SavedLineAmounts = eval("(" + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0] + ")");
+function quoteFxMultiplier() { return 1; }
 
 function extractFunction(name, isAsync = false) {
   const marker = `${isAsync ? "async " : ""}function ${name}(`;
@@ -28018,6 +28295,7 @@ const elements = {};
 const document = { activeElement: null };
 const window = { localStorage: { setItem() {} } };
 function rememberRecoveryAcknowledgedDraft() {}
+function recoveryEntryNotKept() { return null; }
 function forgetRecoveryAcknowledgedDraft() {}
 function tabRecordKey(key) { return key; }
 function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
@@ -28088,6 +28366,10 @@ function revisionNumber(value, fallback) { return Number.isFinite(Number(value))
 function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
+const refusedQuoteSave = { hold() {} };
+let entryNotKept = null;
+const halfTypedReMessage = { now: () => null, restore() {} };
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 function currentBrowserRecoveryScope() { return "scope"; }
 function persistSessionFiles() { return Promise.resolve(); }
 
@@ -28171,7 +28453,14 @@ assert.deepStrictEqual(normalizeQuoteCommercialReview(durableReview), durableRev
   assert.strictEqual(state.quoteCommercialReview.blocked_identity.id, savedBasis.id);
   assert.strictEqual(state.quoteCommercialReview.blocked_identity.source, savedBasis.source);
   assert.notStrictEqual(state.quoteCommercialReview.blocked_identity.id, "active-reference");
-})();
+  // After a refresh this tab still knows that a request that may have saved the quote got no answer (#445). Any other value
+  // and another tab's copy say nothing of it.
+  for (const [copy, why] of [[{ quoteSaveUnanswered: "CONNECTION_LOST" }, "CONNECTION_LOST"], [{ quoteSaveUnanswered: "ERR-SYNTHETIC" }, ""], [{}, ""],
+    [{ quoteSaveUnanswered: "CONNECTION_LOST", browserRecoveryScope: "another" }, ""]]) {
+    await applyQuoteSessionSnapshot({ ...saved, ...copy }, { forceQuoteView: true });
+    assert.strictEqual(state.quoteSaveUnanswered, why, JSON.stringify(copy));
+  }
+})().catch((error) => { console.error(error); process.exitCode = 1; });
 """
         completed = subprocess.run(
             [node, "-e", script],
@@ -28190,6 +28479,9 @@ function commitActiveOutputEditor(){return "unchanged";}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
+const SavedLineAmounts = eval("(" + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0] + ")");
+function quoteFxMultiplier() { return 1; }
 
 function extractFunction(name) {
   const marker = `function ${name}(`;
@@ -28297,6 +28589,7 @@ const elements = {
 };
 const window = { localStorage: { setItem() {} } };
 function rememberRecoveryAcknowledgedDraft() {}
+function recoveryEntryNotKept() { return null; }
 function forgetRecoveryAcknowledgedDraft() {}
 function tabRecordKey(key) { return key; }
 function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
@@ -28379,6 +28672,10 @@ function revisionNumber(value, fallback) { return Number.isFinite(Number(value))
 function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
+const refusedQuoteSave = { hold() {} };
+let entryNotKept = null;
+const halfTypedReMessage = { now: () => null, restore() {} };
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 function currentBrowserRecoveryScope() { return "scope"; }
 function persistSessionFiles() { return Promise.resolve(); }
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
@@ -28387,6 +28684,9 @@ function pendingPricingReferenceSelection() {
   return { pricingReferenceId: intent.id || intent.pricingReferenceId || "", source: intent.source || "" };
 }
 function clearQuoteCommercialReview() { state.quoteCommercialReview = null; state.quoteCommercialRecoveryError = ""; }
+// The currency and tax a new reference brings are covered by the rendered customer summary test.
+function takePricingReferenceCurrency() { return false; }
+function takePricingReferenceTax() { return false; }
 function persistLastPricingReferenceSelection() {}
 function clearGeneratedQuoteState() {}
 function canStartAnalysis() { return false; }
@@ -28402,7 +28702,8 @@ eval([
   "quoteCommercialRestorationReviewReason",
   "setQuoteCommercialReview",
   "syncSelectedPricingReference",
-  "renderProfileOptions",
+  "renderProfileOptions", "renderPricingReferenceChoices", "pricingReferenceFromSelectionValue",
+  "pricingReferenceChoiceIsOwed", "pickedPricingReference", "shownPricingReferenceValue",
   "quoteSessionSnapshotForRestoration",
   "validQuoteDraftVersion",
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches",
@@ -28504,6 +28805,9 @@ function commitActiveOutputEditor(){return "unchanged";}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
+const SavedLineAmounts = eval("(" + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0] + ")");
+function quoteFxMultiplier() { return 1; }
 
 function extractFunction(name) {
   const marker = `function ${name}(`;
@@ -28580,6 +28884,7 @@ const state = {
 const elements = {};
 const window = { localStorage: { setItem() {} } };
 function rememberRecoveryAcknowledgedDraft() {}
+function recoveryEntryNotKept() { return null; }
 function forgetRecoveryAcknowledgedDraft() {}
 function tabRecordKey(key) { return key; }
 function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
@@ -28651,6 +28956,10 @@ function revisionNumber(value, fallback) { return Number.isFinite(Number(value))
 function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
+const refusedQuoteSave = { hold() {} };
+let entryNotKept = null;
+const halfTypedReMessage = { now: () => null, restore() {} };
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 function persistSessionFiles() { return Promise.resolve(); }
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
 
@@ -28950,7 +29259,10 @@ assert.ok(!saveBody.includes("persistLastPricingReferenceSelection(savedReferenc
             handle_body.index("await saveQuoteSessionDraftState({ quoteGenerated: false })"),
         )
         self.assertIn("const quoteCommercialSnapshot = quoteCommercialOverrideSnapshot()", resume_body)
-        self.assertGreaterEqual(resume_body.count("restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot"), 4)
+        # A finished analysis restores it in the one completion both paths share (#209).
+        self.assertIn("await completeDraftJob(startedJob, polled, quoteCommercialSnapshot);", handle_body)
+        self.assertIn("await completeDraftJob(resumedJob, polled, quoteCommercialSnapshot);", resume_body)
+        self.assertGreaterEqual(resume_body.count("restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot"), 2)
 
     def test_static_quote_commercial_payload_and_draft_paths_use_quote_controls(self):
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
@@ -28975,6 +29287,12 @@ assert.ok(!saveBody.includes("persistLastPricingReferenceSelection(savedReferenc
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
+const SavedLineAmounts = eval("(" + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0] + ")");
+// These quotes have no exchange rate.
+const quoteFxMultiplier = () => 1;
+const numberOrNull = eval("(" + source.match(/^function numberOrNull\([^]*?^\}/m)[0] + ")");
+const rowsAtQuoteRate = rows => rows;
 const scenario = JSON.parse(process.argv[1]);
 function extractFunction(name) {
   let start = source.indexOf(`function ${name}(`);
@@ -28988,22 +29306,22 @@ function extractFunction(name) {
   }
   throw new Error(`Unclosed production function ${name}`);
 }
-const constantNames = ["CSRF_HEADER_NAME", "ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "PRICING_SELECTION_STALE_MESSAGE", "QUOTE_SAVE_CONFLICT_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_SCHEMA",
+const constantNames = ["CSRF_HEADER_NAME", "ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_LEAD", "PRICING_SELECTION_STALE_MESSAGE", "QUOTE_SAVE_CONFLICT_MESSAGE", "QUOTE_SAVE_UNANSWERED_MESSAGE", "QUOTE_SAVE_UNVERIFIED_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_SCHEMA",
   "QUOTE_COMMERCIAL_REVIEW_VERSION", "QUOTE_COMMERCIAL_REVIEW_STATUS", "QUOTE_COMMERCIAL_REVIEW_MESSAGE",
   "QUOTE_COMMERCIAL_REVIEW_REASONS", "PRICING_REFERENCE_ID_RE", "PRICING_REFERENCE_SOURCES",
   "PRICING_REFERENCE_ORDER_FIELDS",
-  "SERVER_JOB_TYPES", "ACTIVE_JOB_STARTING_MAX_AGE_MS", "ACTIVE_JOB_CLOCK_SKEW_MS",
+  "SERVER_JOB_TYPES", "FINAL_JOB_STATUSES", "ACTIVE_JOB_STARTING_MAX_AGE_MS", "ACTIVE_JOB_CLOCK_SKEW_MS",
   "ACTIVE_JOB_RUNNING_DRAFT_MAX_AGE_MS", "ACTIVE_JOB_RUNNING_BASIS_CHAT_MAX_AGE_MS",
   "ACTIVE_JOB_RUNNING_CONFIRM_BASIS_MAX_AGE_MS", "ACTIVE_JOB_RUNNING_GENERATION_MAX_AGE_MS"];
-if (scenario.kind === "excel") constantNames.push("FINAL_JOB_STATUSES");
-if (scenario.path === "duplicate") constantNames.push("QUOTE_SESSION_FILE_STORE_NAME",
+if (scenario.path === "duplicate") constantNames.push("CURRENCY_KEPT_SOURCE", "QUOTE_SESSION_FILE_STORE_NAME",
   "QUOTE_COMMERCIAL_SNAPSHOT_SCHEMA", "QUOTE_COMMERCIAL_SNAPSHOT_VERSION", "QUOTE_COMMERCIAL_LIFECYCLES",
   "QUOTE_COMMERCIAL_SNAPSHOT_ORIGINS", "QUOTE_COMMERCIAL_PRESENCE_VALUES",
   "QUOTE_COMMERCIAL_SNAPSHOT_PRESENCE_KEYS", "PRICING_REFERENCE_DIGEST_RE", "PRICING_REFERENCE_SETTINGS_MODE_MANAGE",
-  "DEFAULT_CURRENCY_LABEL", "CUSTOMER_STEP_CHECKPOINT_ADDED_FIELDS");
-if (scenario.originalBoundary || scenario.path === "duplicate") constantNames.push("QUOTE_SESSION_STORAGE_KEY", "QUOTE_SESSION_STATE_VERSION",
+  "DEFAULT_CURRENCY_LABEL", "CUSTOMER_STEP_CHECKPOINT_ADDED_FIELDS", "DUPLICATE_HAS_NO_FILES_MESSAGE");
+if (scenario.originalBoundary || scenario.path === "duplicate") constantNames.push("WAITING_STAGES", "QUOTE_SESSION_STORAGE_KEY", "QUOTE_SESSION_STATE_VERSION",
   "MAX_REFERENCE_IMAGES");
 constantNames.push("PRICING_AUTHORITY_VARIANTS");
+if (source.includes("const ANALYSIS_INPUTS_CHANGED_MESSAGE = ")) constantNames.push("ANALYSIS_INPUTS_CHANGED_MESSAGE");
 const constantSource = constantNames.map(name => {
   const match = source.match(new RegExp(`const ${name} = [\\s\\S]*?;`));
   assert(match, name);
@@ -29012,8 +29330,11 @@ const constantSource = constantNames.map(name => {
 const window = { clearTimeout, setTimeout, crypto: { getRandomValues: bytes => bytes.fill(17) } };
 let browserRecoveryEpoch = 0;
 // This page's tab id (#209): its recovery records and stored files carry it.
-const browserTabRecovery = { id: "b".repeat(32), key: name => `${name}:${"b".repeat(32)}` };
+const browserTabRecovery = { id: "b".repeat(32), touch: () => {}, key: name => `${name}:${"b".repeat(32)}` };
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
+let entryNotKept = null;
+const halfTypedReMessage = { now: () => null, restore() {} };
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 let quoteSessionDraftSaveTimer = null;
 let quoteSessionInitialSavePromise = null;
 let quoteSessionDraftSavePromise = null;
@@ -29062,7 +29383,8 @@ const state = {
   quoteSessionRestoredSessionId: scenario.path === "restored" ? "quote-synthetic-a" : "",
   quoteSessionDraftSaveStarted: true, quoteSessionLoadError: "OLD-REFERENCE-CANARY",
   quoteCommercialLifecycle: "EXISTING", quoteCommercialReview: null,
-  outputRows: [], originalOutputRows: [], basisConfirmed: true, lineItems: [{}],
+  pricingReferences: [{ id: "synthetic-price", source: "company" }], pricingReferenceId: "synthetic-price",
+  outputRows: [], originalOutputRows: [], basisConfirmed: true, lineItems: [{}], quoteBasisSections: [],
   isAnalysisRunning: false, isGenerating: false, isPageUnloading: scenario.originalBoundary ? false : Boolean(scenario.unloading),
   isRecoveryScopeTransitioning: false,
   // The page names exactly the files it sends, each with its content, until a case puts others in.
@@ -29109,7 +29431,10 @@ const resultStatuses = [];
 const setResultStatus = (label, tone) => resultStatuses.push({ label, tone });
 const renderQuoteCommercialReviewState = () => {};
 const fetchFailureLogDetails = (url, details) => ({ url, ...details });
+// The server does not know this analysis: its start never reached it (#209).
+const unknownJob = { error: "Not found" };
 const syntheticGetJson = async url => {
+  if (url === "/api/jobs/job-synthetic-stable") return { ok: false, status: 404, data: unknownJob };
   assert.strictEqual(url, "/api/session");
   calls.push({ url, method: "GET" });
   return { ok: scenario.refresh !== "fail", data: { csrf_token: "refreshed" } };
@@ -29124,10 +29449,11 @@ async function fetch(url, options) {
   }
   assert(["/api/quote-sessions", "/api/jobs", "/api/log", "/api/session", "/api/jobs/job-synthetic-stable", "/api/line-items/normalize"].includes(url), "Non-synthetic transport denied");
   if (url === "/api/quote-sessions" && !options) { calls.push({ url, method: "GET" }); return responseFor(200, { quote_sessions: persisted ? [persisted] : [] }); }
+  if (url === "/api/jobs/job-synthetic-stable" && scenario.kind !== "excel") return responseFor(404, unknownJob);
   if (url === "/api/jobs/job-synthetic-stable") {
     calls.push({ url, method: "GET" });
-    return responseFor(200, scenario.excelFault === "poll" ? { status: "failed", result: { status: "failed", error_reference: "ERR-1234ABCD" } } :
-      { status: "completed", result: { status: "completed",
+    return responseFor(200, scenario.excelFault === "poll" ? { job_id: "job-synthetic-stable", status: "failed", result: { status: "failed", error_reference: "ERR-1234ABCD" } } :
+      { job_id: "job-synthetic-stable", status: "completed", result: { status: "completed",
         quote_session: { session_id: persisted.session_id, draft_version: "f".repeat(64), pricing_ledger: { revision: 0, rows: {} } },
         output_rows: {schema:"swooshz.quote-output-rows.v1",rows:state.outputRows.map((row,index)=>({...row,diagnostic_row_id:`row-${index}`,source_basis_line_id:String(row.source_basis_line_id||"")}))}, files: [{ name: "quotation.xlsx", url: "/api/synthetic-current.xlsx" }] } });
   }
@@ -29143,12 +29469,14 @@ async function fetch(url, options) {
     return responseFor(200, { csrf_token: "refreshed", browser_recovery_scope: "a".repeat(64) });
   }
   const payload = JSON.parse(options.body);
-  if (url === "/api/line-items/normalize") return {ok:true,status:200,json:async()=>({line_items:payload.line_items})};
+  if (url === "/api/line-items/normalize") return {ok:true,status:200,json:async()=>({status:"normalized",line_items:payload.line_items})};
   if (url === "/api/log") { logs.push(payload); return responseFor(204, {}); }
   if (scenario.path === "duplicate") assert.strictEqual(state.quoteSessionLoadError, "", "Duplicate save did not reset its attempt error");
   calls.push({ url, payload });
   if (url === "/api/jobs") return scenario.kind === "excel" && scenario.excelFault !== "start"
-    ? responseFor(202, { job_id: payload.job_id, status: "queued" }) : responseFor(500, { errors: ["Synthetic job stop"] });
+    ? responseFor(202, { job_id: payload.job_id, status: "queued" }) : scenario.kind === "excel" ? responseFor(500, { errors: ["Synthetic job stop"] })
+    // The server refuses the analysis outright: a 500 would leave the page asking whether it started (#209).
+    : responseFor(400, { status: "blocked", errors: ["Synthetic job stop"] });
   sequence += 1;
   if (scenario.kind === "dashboard-order") {
     persisted = structuredClone(payload);
@@ -29174,6 +29502,7 @@ const normalizeAnalysisMode = value => value || "standard";
 let imageUploadStatus = "";
 const setImageUploadStatus = message => { imageUploadStatus = message; };
 const analysisRunningMessage = () => "Synthetic analysis";
+const ANALYSIS_SENDING_MESSAGE = "Synthetic sending";
 const currentGenerator = () => ({ imageNoun: "image" });
 const missingDetailFields = () => [];
 const newClientJobId = () => "job-synthetic-stable";
@@ -29193,7 +29522,6 @@ const showAiBlockedBanner = value => messages.push(value);
 const showBlockedAction = reasonNow => messages.push(reasonNow());
 const buildPayload = () => ({ synthetic: true, line_items: state.lineItems });
 const buildLineItemNormalizePayload = () => ({ line_items: state.lineItems });
-const applyDraftPricingReferenceReview = () => {};
 const safeGenerationRunId = value => String(value || "");
 const clearPricingReviewMessages = () => {};
 // Duplicate inputs have already passed the real backend tests; retain its real control/finally path.
@@ -29262,7 +29590,7 @@ const renderBasisFailureState = () => {};
 const updateQuoteBasisCard = () => {};
 const renderBasisEmptyState = () => {};
 const updateDownloadButton = () => {};
-const restoredWorkflowStage = saved => saved.workflowStage || "basis";
+const restoredWorkflowStage = (saved = {}) => saved.workflowStage || "basis";
 const restoredQuoteSessionSidePanel = () => "basis";
 const dashboardRestoreError = message => messages.push(message);
 const notSavedDialogs = [];
@@ -29270,38 +29598,55 @@ const showQuoteNotSavedModal = message => notSavedDialogs.push(message);
 const clearDashboardOperation = () => { state.dashboardOperation = null; };
 const renderQuoteDashboard = () => {};
 const scrollDashboardSessionIntoView = () => {};
+const loadProfiles = async () => true; // Duplicate reads the profiles and pricing references again: here they have not changed.
+const takePricingReferenceTax = () => false;
+const takePricingReferenceTaxToGoOn = () => false;
 // The step message popup is a screen effect (its own browser test covers it).
 const stepMessagePopup = { show() {}, close() {} };
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; this keeps the plain dialog.
-const quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };
+const otherTabHoldsChangesOf = async () => false; // Covered by tests/test_leaving_the_page_browser.py (typingOn).
+const quoteSaveConflict = { held() { return false; }, holdsNoChange() { return false; }, askToLeave() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; }, noteSize() {} };
+const quoteSavePace = new (eval("(" + source.match(/^class QuoteSavePace \{[^]*?^\}/m)[0] + ")"))();
+// A refused save (#209 row 30) is covered by the rendered saved-changes test.
+const refusedQuoteSave = { hold() {}, joined(options) { return options; }, waitMs() { return 0; }, refused() {}, say() {}, clear() {}, noteFiles() {} };
+// Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
+const openClosedTabCopy = async () => false;
+// A quote too long to save has its own tests (tests.test_long_quotes, tests.test_long_quote_browser); the quotes here are short.
+const quoteBasisIsTooLong = () => false;
 // Files this page has not loaded (#209) have their own tests (tests.test_tab_recovery_rows, tests.test_earlier_build_tab_browser); here every file is loaded.
 const draftFileContentsSource = source.slice(source.indexOf("class DraftFileContents {"), source.indexOf("\n}\n", source.indexOf("class DraftFileContents {")) + 3)
   + "const draftFileContents = new DraftFileContents();";
 const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "quoteCommercialReviewIdentity",
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
-  "adoptServerQuoteCommercialReview", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
-  "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage", "quoteSessionSaveFailureCode",
+  "adoptServerQuoteCommercialReview", "quoteCommercialReviewText", "newQuoteNotMadeMessage", "blockedAnalysisReason", "showDraftNotSaved", "showDraftRefused", "analysisJobFailureMessage", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
+  "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage", "quoteSessionSaveFailureCode", "quoteHeldCode", "quoteHeldMessage",
   "newClientErrorReference", "stringifyPricingReferenceJson", "replyWasCut", "jsonFromResponse", "fetchPostJsonResponse", "postJsonFetchFailure",
   "refreshSessionToken", "postJson", "logClientEvent", "ensureClientQuoteSessionId", "mergeDashboardQuoteSession",
   "currentQuoteSessionPayload", "currentQuoteSessionDraftState", "quoteSessionDraftComparisonKey",
   "recordSavedExclusions", "pendingReinclusionTagged", "pendingReinclusionDraftBasis", "restorePendingReinclusions",
-  "referenceFileHasPayload", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "waitForDraftFileReads",
+  "referenceFileHasPayload", "fingerprintedServerFiles", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "waitForDraftFileReads",
+  "draftApartFromPricingReview", "onlyPricingReviewChangedDraft", "acknowledgePricingReviewInDraft",
   "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "quoteSessionDraftStateCanSave",
-  "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "saveQuoteSessionDraftState", "ensureQuoteSession",
-  "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
-  "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow",
-  "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "priceDuplicatedOutput", "sameLineItemSourceIdentities", "adoptGenerationOutputRows", "authenticationRecoveryNavigating"];
+  "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "quoteHasRows", "takeChangedPricingReference", "openBoxHoldsSave", "saveQuoteSessionDraftState", "ensureQuoteSession",
+  "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startJobOnce", "showQuoteBeforeAnalysis", "handleDraftBasis", "handleGenerate", "giveExcelAlreadyMade", "downloadFileIsFresh", "lineItemsSayTheSame", "recoveryDraftValueFingerprint", "saveFinishedRun", "outputRowsAreTheLines", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
+  "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow", "copiedQuoteBasis", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "forgetConfirmedCopiedMatches",
+  "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "customerStepTextsAsSaved", "priceDuplicatedOutput",
+  "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "withTypedPricesInOtherCurrency", "typedPriceInOtherCurrency", "typedPriceCurrency", "copiedOutputRow", "copiedRowHasCataloguePrice", "includedBasisLines", "dropRefusedCopy",
+  "sameLineItemSourceIdentities", "sameLineItemSourceOrder", "copiedRowsMissingMessage", "adoptGenerationOutputRows", "authenticationRecoveryNavigating"];
 if (scenario.realRefresh || scenario.kind === "excel" || scenario.kind === "dashboard-failure") required.push("getJson", "applySessionData", "renderAuthState");
 if (scenario.refreshBoundary) required.push("markPageUnloading");
 if (scenario.tentativeBoundary) required.push("handleBeforeUnload");
 const pricingReferenceShouldWarnBeforeUnload = () => false;
-if (scenario.kind === "dashboard-failure") required.push("returnToDashboard", "restoredQuoteSessionHasChanged", "handleTopbarBrandClick", "setDashboardLoadingState", "showDashboard", "loadQuoteDashboard", "appIsBusy");
-if (scenario.kind === "excel") { constantNames.push(); required.push("downloadCurrentExcelFile", "sessionAllowsDownload", "downloadFileIsFresh", "pdfFileIsFresh", "quoteSessionHasFreshOutputExports", "markOutputRowsDirty", "revisionNumber", "setDownloadFiles", "pollJob", "isInterruptedJobPoll", "handleInterruptedJobPoll", "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage", "handleGeneratedExportReadyAction", "downloadSavedFile", "fetchFile", "downloadBlobFile", "filenameFromContentDisposition"); }
-if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "restoredQuoteSessionHasChanged");
+// What a kept analysis was started with (#209) has its own tests (KeptAnalysisInputsTest, tests.test_analysis_recovery_browser);
+// here the files and details stay the same.
+const analysisInputSignature = () => "synthetic-analysis-inputs";
+if (scenario.kind === "dashboard-failure") required.push("returnToDashboard", "workLostByLeaving", "askToLeaveQuote", "reMessageIsTyped", "saveQuoteBeforeLeaving", "restoredQuoteSessionHasChanged", "handleTopbarBrandClick", "setDashboardLoadingState", "showDashboard", "loadQuoteDashboard", "appIsBusy");
+if (scenario.kind === "excel") { constantNames.push(); required.push("signInIsBeingRecovered", "downloadCurrentExcelFile", "sessionAllowsDownload", "downloadFileIsFresh", "pdfFileIsFresh", "quoteSessionHasFreshOutputExports", "markOutputRowsDirty", "revisionNumber", "setDownloadFiles", "pollJob", "isInterruptedJobPoll", "handleInterruptedJobPoll", "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage", "handleGeneratedExportReadyAction", "downloadSavedFile", "fetchFile", "downloadBlobFile", "filenameFromContentDisposition"); }
+if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "workLostByLeaving", "askToLeaveQuote", "reMessageIsTyped", "saveQuoteBeforeLeaving", "restoredQuoteSessionHasChanged");
 // Optional only so the SAME regression executes against the unchanged baseline.
-for (const name of ["quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
+for (const name of ["heldBecause", "quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement",
-  "tabRecordKey", "sessionFileRecordKey", "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryAcknowledgement", "recoveryWorkIsOpen", "recoveryCleanDraftVersion", "buildRecoverySnapshot"]) {
+  "tabRecordKey", "sessionFileRecordKey", "recoveryCopyFingerprint", "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryAcknowledgement", "recoveryWorkIsOpen", "recoveryCleanDraftVersion", "buildRecoverySnapshot", "keptDraftJobForPage", "dropChangedDraftJob"]) {
   if (source.includes(`function ${name}(`)) required.push(name);
 }
 // These adapters supply only synthetic projection inputs and DOM/file effects.
@@ -29356,7 +29701,7 @@ const basisChatBrowserSnapshot = () => null;
 // Retain production validation and null handling rather than an identity adapter.
 required.push("normalizeActiveJob", "activeJobMaxAgeMs");
 if (scenario.originalBoundary) required.push("clearActiveJob", "activeJobBrowserSnapshot");
-if (scenario.originalBoundary || scenario.path === "duplicate") required.push("saveSessionState", "buildSessionSnapshot");
+if (scenario.originalBoundary || scenario.path === "duplicate") required.push("saveSessionState", "quoteWorkflowStage", "buildSessionSnapshot");
 if (scenario.path === "duplicate") required.push(
   "quoteSessionSnapshotForRestoration",
   "applyQuoteSessionSnapshot", "forgetQuoteErrors", "activeJobBrowserSnapshot", "mergeDashboardDraftImagesWithAvailablePayloads",
@@ -29382,12 +29727,12 @@ const program = constantSource + "\n" + adapterSource + "\n" + refreshAdapters +
   + (scenario.path === "duplicate" ? duplicateLoaderSource + "\n" : "") + required.map(name => {
     let fn = extractFunction(name);
     // Deliberate in-memory negative controls; production source is never changed.
-    if (name === "returnToDashboard" && ["bypass", "premature"].includes(scenario.queueFault)) {
+    if (name === "saveQuoteBeforeLeaving" && ["bypass", "premature"].includes(scenario.queueFault)) {
       // Leaving too early takes both: no wait for the save, and no look at what the server confirmed.
       const faults = scenario.queueFault === "bypass"
         ? [["const save = () => saveQuoteSessionDraftState({", "const save = () => saveCurrentQuoteSession({ includeDraftState: true, includeDraftFiles: true,"]]
         : [["let saved = await save();", "let saved = save();"], ["if (saved && draftFileContents.listIsOwed()", "if (false"],
-          ["if (!saved || draftFileContents.listIsOwed()) {", "if (!saved) {"]];
+          ["return Boolean(saved) && !draftFileContents.listIsOwed();", "return Boolean(saved);"]];
       for (const [marker, fault] of faults) { assert(fn.includes(marker)); fn = fn.replace(marker, fault); }
     }
     if (name === "saveQuoteSessionDraftState" && scenario.queueFault === "stale") {
@@ -29687,7 +30032,11 @@ async function act() {
       assert.strictEqual(startingActivity.analysis, scenario.consumer === "analyse");
       assert.strictEqual(startingActivity.generation, scenario.consumer === "generate");
     }
-    if (scenario.kind === "failure" && scenario.path !== "duplicate") {
+    if (scenario.kind === "failure" && scenario.consumer === "resume") {
+      // A refreshed page first asks whether the server holds this analysis (#209), then saves.
+      await tick();
+      assert.notStrictEqual(state.quoteSessionLoadError, "OLD-REFERENCE-CANARY", "Attempt did not reset prior save failure");
+    } else if (scenario.kind === "failure" && scenario.path !== "duplicate") {
       assert.strictEqual(state.quoteSessionLoadError, "", "Attempt did not reset prior save failure");
     }
     if (scenario.gated) {
@@ -29752,7 +30101,7 @@ async function act() {
     if (scenario.review && !scenario.invalidReview) {
       assert.deepStrictEqual(state.quoteCommercialReview, review);
       assert(snapshots.some(snapshot => snapshot.review?.reason_code === review.reason_code));
-      assert([...messages, ...(result?.data?.errors || [])].some(message => message.includes(QUOTE_COMMERCIAL_REVIEW_MESSAGE)));
+      assert([...messages, ...(result?.data?.errors || [])].some(message => message.includes(quoteCommercialReviewText(review))));
     }
     if (scenario.kind === "failure") {
       const display = messages.join(" ") + (result?.data?.errors || []).join(" ");
@@ -30256,6 +30605,9 @@ const state = {
   pricingDraftVersion: "a".repeat(64),
   basisConfirmed: true,
   outputRows: [],
+  lineItems: [],
+  quoteBasisSections: [],
+  quoteCommercialReview: null,
   images: [],
   headerLogo: null,
 };
@@ -30266,7 +30618,8 @@ const normalizedContentFingerprint = (value) => String(value || "");
 const quoteSessionDraftStateCanSave = () => true;
 const referenceFileHasPayload = (file) => Boolean(file?.data_url);
 const draftFileContents = new (eval("(" + source.slice(source.indexOf("class DraftFileContents {"), source.indexOf("\n}\n", source.indexOf("class DraftFileContents {")) + 2) + ")"))();
-const saveSessionState = () => {};
+const saveSessionState = () => {}, refusedQuoteSave = { say() {} };
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 const currentQuoteSessionDraftState = () => ({
   version: draftVersion,
   savedAt: `time-${draftVersion}`,
@@ -30305,9 +30658,13 @@ eval([
   "ensureClientQuoteSessionId",
   "quoteSessionDraftComparisonKey",
   "rememberConfirmedQuoteSessionDraft",
+  "quoteCommercialReviewRequired",
+  "onlyPricingReviewChangedDraft",
   "quoteSessionDraftIsConfirmed",
   "clearQuoteSessionDraftSaveTimer",
-  "saveQuoteSessionDraftState",
+  "quoteHasRows",
+  "takeChangedPricingReference",
+  "openBoxHoldsSave", "saveQuoteSessionDraftState",
   "ensureQuoteSession",
   "validQuoteDraftVersion",
 ].map(extractFunction).join("\n"));
@@ -30369,9 +30726,9 @@ eval([
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
 
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
-        for function_name in ("handleDraftBasis", "handleGenerate"):
+        for function_name, start in (("handleDraftBasis", 'await startJobOnce("draft"'), ("handleGenerate", "await startJob(")):
             body = js.split(f"async function {function_name}", 1)[1].split("\nasync function ", 1)[0]
-            self.assertLess(body.index("synchronizeDraft: true"), body.index("await startJob("))
+            self.assertLess(body.index("synchronizeDraft: true"), body.index(start))
             self.assertIn("if (!synchronizedSessionId)", body)
         resume_body = js.split("async function ensureSavedServerJobStarted", 1)[1].split("\nasync function ", 1)[0]
         self.assertLess(resume_body.index("synchronizeDraft: true"), resume_body.index("await startJob("))
@@ -30468,6 +30825,7 @@ eval([
   "setPricingReferenceModalAccessState",
   "blockPricingReferenceBusyInteraction",
   "markPageUnloading",
+  "leaveQuotePage",
   "pricingReferenceShouldWarnBeforeUnload",
   "handleBeforeUnload",
 ].map(extractFunction).join("\n"));
@@ -30579,7 +30937,9 @@ assert.strictEqual(unloadPrevented, false);
 assert.strictEqual(state.isPageUnloading, false, "A stopped tentative navigation must leave the live document usable");
 const registeredPagehide = new Map();
 const window = { addEventListener: (event, handler) => registeredPagehide.set(event, handler) };
-eval(normalizedSource.split("\n").find(line => line.includes('window.addEventListener("pagehide", markPageUnloading)')));
+// What leaving keeps and sends is covered by tests/test_leaving_the_page_browser.py.
+const keepOpenEntries = () => {}, sendWaitingQuoteSave = () => {}, saveSessionState = () => {};
+eval(normalizedSource.split("\n").find(line => line.includes('window.addEventListener("pagehide", leaveQuotePage, true)')));
 registeredPagehide.get("pagehide")({ persisted: false });
 assert.strictEqual(state.isPageUnloading, true, "Actual pagehide retains the recovery fence");
 """
@@ -30935,8 +31295,11 @@ assert.ok(saveStart > editStart);
 const editBody = normalizedSource.slice(editStart, saveStart);
 assert.ok(editBody.includes("status.classList.remove(\"is-saving\");") || normalizedSource.includes("status.classList.remove(\"is-saving\");"));
 assert.ok(editBody.includes('layout: "loading-pricing-reference"'));
-assert.ok(editBody.lastIndexOf("renderPricingReferencePreview(state.pendingPricingReference);") < editBody.indexOf("capturePricingReferenceEditSnapshot(state.pendingPricingReference);"));
-assert.ok(editBody.indexOf("capturePricingReferenceEditSnapshot(state.pendingPricingReference);") < editBody.lastIndexOf("renderPricingReferenceManageStatus(state.pendingPricingReference);"));
+const showBody = extractFunction("showPricingReferenceInEditor");
+assert.ok(showBody.indexOf("renderPricingReferencePreview(state.pendingPricingReference);") >= 0);
+assert.ok(showBody.indexOf("renderPricingReferencePreview(state.pendingPricingReference);") < showBody.indexOf("capturePricingReferenceEditSnapshot(state.pendingPricingReference);"));
+assert.ok(editBody.indexOf("showPricingReferenceInEditor(newest.reference, newest.revision);") >= 0);
+assert.ok(editBody.indexOf("showPricingReferenceInEditor(newest.reference, newest.revision);") < editBody.lastIndexOf("renderPricingReferenceManageStatus(state.pendingPricingReference);"));
 assert.ok(normalizedSource.includes("openPricingReferenceTableOverlay();"));
 assert.ok(normalizedSource.includes("event.target === elements.pricingReferenceTableOverlay"));
 """
@@ -31464,6 +31827,7 @@ eval([
   "pricingReferenceEditStatusText",
   "pricingReferenceDraftUndoSnapshot",
   "pricingReferenceSaveFailureErrors",
+  "pricingReferenceNamedRowsText",
   "renderPricingReferenceManageStatus",
 ].map(extractFunction).join("\n"));
 
@@ -31574,6 +31938,7 @@ eval([
   "sentenceLineBreakText",
   "pricingReferenceRowIssues",
   "pricingReferenceEditStatusText",
+  "pricingReferenceNamedRowsText",
   "renderPricingReferenceManageStatus",
 ].map(extractFunction).join("\n"));
 // Earlier builds drew the template notice inside the status function and kept no failed save.
@@ -31791,6 +32156,8 @@ const state = {
 };
 function escapeHtml(value = "") { return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[char])); }
 function outputPricingSourceLabel() { return "Pricing reference"; }
+// Typed prices of another currency have their own test (tests/test_changed_reference_prices.py).
+function typedPriceInOtherCurrency() { return null; }
 function quoteCommercialContextPillsHtml() { return '<span class="pricing-reference-pill-row pricing-reference-context-pills"><span>MYR</span><span>VAT 20%</span><span>FX 3</span></span>'; }
 function basisSections() { return state.quoteBasisSections; }
 function renderAnalysisFindings() { return ""; }
@@ -31817,8 +32184,10 @@ eval([
   "withBasisPricingIndex",
   "indexedBasisEntries",
   "basisAnalysisReferenceIsCurrentForPass",
-  "basisPricingRow",
+  "outputIsOlder", "basisPricingRow",
+  "formatQuantityNumber", "leadingNumber", "leadingQuantityPrefix", "normalizeQuantityPrefixUnit", "normalizedLineTextQuantityParts", "quantityUnitAliases", "sameWordsButTheirSize", "startsWithQuantityUnit", "stripLeadingQuantityCountFromLineText",
   "basisUnmatchedOffer",
+  "copiedCatalogueMatchHolds",
   "basisPricingGroup",
   "basisGroupsAsShown",
   "detectedBoothSizeText",
@@ -31868,6 +32237,7 @@ assert.ok(!standardHtml.includes(">High Quality<"));
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
 
 function extractFunction(name) {
   const marker = `function ${name}`;
@@ -31942,13 +32312,15 @@ function escapeHtml(value = "") {
   }[char]));
 }
 function outputPricingSourceLabel() { return "Pricing reference"; }
+// Typed prices of another currency have their own test (tests/test_changed_reference_prices.py).
+function typedPriceInOtherCurrency() { return null; }
 function quoteCommercialContextPillsHtml() { return '<span class="pricing-reference-pill-row pricing-reference-context-pills"><span>MYR</span><span>VAT 20%</span><span>FX 3</span></span>'; }
 function renderAnalysisFindings() { return ""; }
 function setDownloadFiles() { state.downloadFile = null; }
 function markOutputRowsDirty() { state.downloadFile = null; }
 let basisPricingIndex = null;
 const BASIS_PRICING_GROUPS = ["Matched", "Review", "Unmatched"];
-const catalogueReferenceKeyIndexes = new WeakMap();
+const PricingReferenceMemory = eval("(" + /\nclass PricingReferenceMemory [\s\S]*?\n}\n/.exec(source)[0].trim() + ")");
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
 // The shown rule size uses the same unit list and floor pattern as the app.
 for (const name of ["BASIS_FREE_QUANTITY_UNITS", "BASIS_FLOOR_SECTION_RE"]) {
@@ -32004,22 +32376,25 @@ eval([
   "basisOrderValue",
   "quoteBasisOutputEntries",
   "basisOutputLineCount",
-  "unresolvedConfirmLines",
+  "unresolvedConfirmLines", "undecidedLines",
   "quoteOutputProgressForNavigation",
-  "basisConfirmBlockReason",
+  "hasOpenClarificationQuestion", "askedQuantityReason", "basisQuantityIsAsked", "basisConfirmBlockReason",
   "outputComparableText",
   "basisTagLabel",
   "hasPricingReferenceDescription",
   "basisLineAcceptsAsAiProposal",
-  "basisPricingRow",
+  "outputIsOlder", "basisPricingRow",
   "currentPricingReference",
   "pricingReferenceAuthorityBasis",
   "normalizedDraftPricingReferenceBasis",
   "samePricingReferenceBasis",
+  "analysisPricingReference",
   "basisAnalysisReferenceIsCurrent",
   "canonicalPricingAuthorityText",
   "originalBasisLineForPricing",
+  "sameWordsButTheirSize",
   "basisUnmatchedOffer",
+  "copiedCatalogueMatchHolds",
   "basisPricingGroup",
   "basisGroupsAsShown",
   "basisRowsBySourceId",
@@ -32032,6 +32407,7 @@ eval([
             "basisLinePillLabel",
             "basisQuantityText",
             "basisQuantityDisplayLabel",
+            "basisQuantityClass",
             "basisConfidenceLabel",
             "basisTotalLineCount",
             "basisTotalLineLabel",
@@ -32042,9 +32418,10 @@ eval([
             "basisPillTitle",
             "catalogBackedBasisDisplayParts",
             "basisLineTextHtml",
+            "listPriceText",
+            "possibleMatchTexts",
             "basisPossibleMatchesHtml",
             "comparableCatalogueReferenceKey",
-            "catalogueItemsByReferenceKey",
             "basisCatalogueQuantityItem",
             "basisLineNeedsQuantity",
             "basisPredictedQuantity",
@@ -32080,8 +32457,10 @@ eval([
   "retagBasisLine",
   "retagBasisSectionConfirmLines",
   "applyBasisTag",
+  "basisRowIsFromAnalysis",
+  "withoutEndedPrices", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "copiedSourceRows", "copiedQuotePricingRow",
   "commitBasisTagPlan",
-  "planBasisTagChanges",
+  "planBasisTagChanges", "quoteBasisIsEmpty"
 ].map(extractFunction).join("\n"));
 
 assert.deepStrictEqual(unresolvedConfirmLines(state.quoteBasisSections), ["Floor Coverings: Finish colour."]);
@@ -32243,6 +32622,7 @@ state.quoteBasisSections = [{
     quantity: 94.5,
     unit: "sqm",
     custom_pricing: true,
+    booth_profile: true,
   }],
 }];
 assert.strictEqual(basisConfirmBlockReason(state.quoteBasisSections), "");
@@ -32262,6 +32642,7 @@ state.quoteBasisSections = [{
     quantity: 94.5,
     unit: "sqm",
     custom_pricing: true,
+    booth_profile: true,
   }, {
     tag: "Confirm",
     text: "sqm needle punch carpet in colour",
@@ -32367,7 +32748,8 @@ let rendered = 0;
 let synced = 0;
 let queuedDraftSaves = 0;
 function appIsBusy() { return false; }
-function queueQuoteSessionDraftStateSave() { queuedDraftSaves += 1; }
+let lastDraftSave = null;
+function queueQuoteSessionDraftStateSave(options) { queuedDraftSaves += 1; lastDraftSave = options; }
 function updateQuoteBasisCard(source) {
   assert.strictEqual(source, "edited");
   rendered += 1;
@@ -32375,6 +32757,10 @@ function updateQuoteBasisCard(source) {
 function updateBasisLines(lineIds, source) {
   assert.ok(Array.isArray(lineIds) && lineIds.length, "changed line ids");
   updateQuoteBasisCard(source);
+}
+function keepQuoteChange(options) {
+  syncControlStates();
+  queueQuoteSessionDraftStateSave(options);
 }
 function syncControlStates() {
   synced += 1;
@@ -32484,6 +32870,13 @@ assert.strictEqual(state.quoteBasisSections[0].lines[2].tag, "Include");
 assert.strictEqual(state.quoteBasisSections[0].lines[2].custom_confirmed, false);
 assert.strictEqual(state.quoteBasis.graphics, "Custom: manual graphic panel\nInclude: standard graphic panel\nInclude: invented graphic panel");
 
+// Only the changed lines are sent, or the whole quote when one of them has no id to send it by (#209 row 30).
+for (const [ids, sent] of [[["panel-1", "panel-2"], ["panel-1", "panel-2"]], [["panel-1", undefined], undefined]]) {
+  state.quoteBasisSections = [{ id: "graphics", title: "Graphics", lines: ids.map((id) => ({ ...(id ? { id } : {}), tag: "Include", text: "standard graphic panel" })) }];
+  retagBasisSectionConfirmLines("graphics", "Exclude");
+  assert.deepStrictEqual(lastDraftSave.lineDecisions, sent);
+}
+
 const syntheticOffer = "a".repeat(64);
 const reference = { id: "default-ref", source: "local", currency: "SGD", digest_sha256: "sha256:" + "b".repeat(64) };
 const originalUnmatched = { id: "synthetic-sculpture", tag: "Custom", text: "Kinetic sculpture", quantity: 2, unit: "nos" };
@@ -32491,7 +32884,7 @@ const unpricedRow = { source_basis_line_id: originalUnmatched.id, section: "Obje
   quantity: 2, unit: "nos", pricing_authority: { variant: "none" }, unmatched_pricing_offer: syntheticOffer };
 const sectionWith = (line) => ({ id: "objects", title: "Objects", lines: [line] });
 const resetUnmatched = (line = {}, row = {}, snapshotLine = {}, selected = reference) => {
-  state.pricingReferences = [selected];
+  Object.assign(state, { pricingReferences: [selected], pricingReferenceId: selected.id, pricingReferenceSource: selected.source });
   state.quoteBasisSections = [sectionWith({ ...originalUnmatched, ...line })];
   state.originalAnalysisSnapshot = {
     quote_basis_sections: [sectionWith({ ...originalUnmatched, ...snapshotLine })],
@@ -32525,19 +32918,35 @@ for (const [name, tick, exclude] of [
   for (const [reason, line, row, snapshotLine, selected] of [
     ["edited identity", { id: "edited" }, { source_basis_line_id: "edited" }],
     ["edited text", { text: "Edited object" }, { description: "Edited object" }],
-    ["edited quantity", { quantity: 3 }, { quantity: 3 }],
-    ["edited unit", { unit: "sets" }, { unit: "sets" }],
+    ["quantity on the line alone", { quantity: 3 }],
+    ["unit on the line alone", { unit: "sets" }],
     ["missing quantity", { quantity: null }, { quantity: null }, { quantity: null }],
     ["missing unit", { unit: "" }, { unit: "" }, { unit: "" }],
     ["possible match", { possible_pricing_matches: [{ pricing_keyword: "other", description: "Other object" }] }],
     ["no offer", {}, { unmatched_pricing_offer: "" }],
-    ["stale digest", {}, {}, {}, { ...reference, digest_sha256: "sha256:" + "c".repeat(64) }],
+    ["another reference", {}, {}, {}, { ...reference, source: "company" }],
     ["manual", {}, { pricing_authority: { variant: "manual" } }],
     ["included", {}, { pricing_authority: { variant: "included" } }],
   ]) {
     resetUnmatched(line, row, snapshotLine, selected);
     tick();
-    assert.ok(!hasDeferral() && !hasDeferralStatus() && queuedDraftSaves === 0, name + " granted deferral for " + reason);
+    assert.ok(!hasDeferral() && !hasDeferralStatus(), name + " granted deferral for " + reason);
+    assert.equal(queuedDraftSaves, 1, name + " did not save the tick: " + reason);
+  }
+  // A pricing reference changed since the analysis: the line may still be left to price later (#209 row 55). The server
+  // checks at Confirm that the changed reference does not list it.
+  resetUnmatched({}, {}, {}, { ...reference, digest_sha256: "sha256:" + "c".repeat(64) });
+  assert.equal(basisPricingGroup(currentUnmatched(), state.quoteBasisSections[0]), "Unmatched");
+  tick();
+  assert.ok(hasDeferral() && hasDeferralStatus() && queuedDraftSaves === 1, name + " refused a line under a changed reference");
+  // So it may at another size staff typed, also where the row lost its receipt then: the analysis still has it (#209 row 59).
+  for (const size of [{ quantity: 3 }, { unit: "sets" }, { quantity: 3, unit: "sets" }]) {
+    for (const lost of [false, true]) {
+      resetUnmatched(size, { ...size, ...(lost ? { unmatched_pricing_offer: undefined } : {}) });
+      state.originalAnalysisSnapshot.line_items = [unpricedRow];
+      tick();
+      assert.ok(hasDeferral() && hasDeferralStatus() && queuedDraftSaves === 1, name + " refused a typed size " + JSON.stringify([size, lost]));
+    }
   }
 }
 resetUnmatched({ custom_confirmed: true }, { unmatched_pricing_offer: undefined, deferred_pricing: syntheticOffer });
@@ -32548,6 +32957,8 @@ retagBasisLine("objects", 0, "Custom");
 assert.ok(hasDeferral() && hasDeferralStatus(), "legacy deferred draft could not be re-included");
 
 function normalizeLineItem(row) { return { ...row }; }
+function normalizeRestoredPricingRow(row) { return { ...row, pricing_authority: { variant: "historical" } }; }
+function pricingReferenceCatalogItem() { return null; }
 function outputPriceAuthority(row) { return row.pricing_authority; }
 function safeQuoteSessionId(value) { return value; }
 function isPlainObject(value) { return value && typeof value === "object"; }
@@ -32581,10 +32992,21 @@ for (const tick of [
     outputPriceAuthority = () => null;
     assert.deepStrictEqual(pendingPricingSelections(), []);
     outputPriceAuthority = admitted;
-    assert.equal(queuedDraftSaves, savedExcluded ? 1 : 0, "the tick is saved with the quote");
+    assert.equal(queuedDraftSaves, 1, "the tick is saved with the quote");
     retagBasisLine("objects", 0, "Exclude");
     assert.ok(!state.lineItems.some((row) => row.reincluded_catalog_selection), "X kept the selection");
-    assert.equal(queuedDraftSaves, savedExcluded ? 2 : 0, "the X is saved over the saved tick");
+    assert.equal(queuedDraftSaves, 2, "the X is saved too");
+    // A line whose row was deleted in Output has no saved row to prove an old price with: the X puts the analysis' row
+    // back without its price, the line stays matched, and the tick asks for the price as for any ticked line.
+    state.quoteBasisSections = [sectionWith({ ...catalogLine, tag: "Include" })];
+    Object.assign(state, { originalOutputRows: [catalogRow], outputRows: [], lineItems: [] });
+    retagBasisLine("objects", 0, "Exclude");
+    assert.equal(state.lineItems.length, 1, "the X did not put the row back");
+    assert.notEqual(state.lineItems[0].pricing_authority?.variant, "catalog", "an ended price came back with the row");
+    assert.deepStrictEqual(state.originalAnalysisSnapshot.copied_matches.map((note) => note.source_basis_line_id), [catalogLine.id]);
+    tick();
+    assert.deepStrictEqual(pendingPricingSelections(), [{ source_basis_line_id: catalogLine.id,
+      catalog_item_id: catalogLine.pricing_keyword, expected_revision: 3 }]);
   }
 }
 assert.ok(rendered >= 3);
@@ -32648,6 +33070,7 @@ const helperNames = [
 ];
 const ERROR_CODES = eval(source.match(/const ERROR_CODES = (new Set\(\[[\s\S]*?\]\));/)[1]);
 const GENERIC_FAILURE_MESSAGE = "Failed. Please try again. Contact support if this keeps happening.";
+eval(["FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE"].map((name) => source.match(new RegExp(`^const ${name} = [^]*?;$`, "m"))[0].replace("const", "var")).join("\n"));
 const reTexts = source.match(/const BASIS_CHAT_REPLY_UNUSABLE_CODE[\s\S]*?\]\);/);
 assert.ok(reTexts, "fixed Re texts are declared");
 eval(reTexts[0] + "\n" + helperNames.map(extractFunction).join("\n"));
@@ -32724,7 +33147,7 @@ assert.strictEqual(
   basisChatFriendlyError({ status: "blocked", errors: ["I could not use that question any more. Please send the full change in one message."] }),
   "I could not use that question any more. Please send the full change in one message. Code: NEEDS_INPUT."
 );
-assert.ok(source.includes('startJob("basis_chat", requestPayload, { jobId: operation.lineage.requestedJobId })'));
+assert.ok(source.includes('startJobOnce("basis_chat", requestPayload, operation.lineage.requestedJobId)'));
 assert.ok(!source.includes('startJob("draft", buildPayload())'));
 """
         completed = subprocess.run(
@@ -32743,6 +33166,7 @@ assert.ok(!source.includes('startJob("draft", buildPayload())'));
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
 
 function extractFunction(name) {
   const marker = `function ${name}`;
@@ -32765,7 +33189,7 @@ function extractFunction(name) {
 const EMPTY_BASIS = { surfaces: "", counters: "", platform: "", graphics: "", furniture: "", electrical: "" };
 const BASIS_CHAT_PROPOSAL_ORIGIN_VERSION = 1;
 const BASIS_CHAT_AUTHORITY_MAX_DEPTH = 40;
-const BASIS_CHAT_AUTHORITY_MAX_NODES = 20000;
+const BASIS_CHAT_AUTHORITY_MAX_NODES = eval(source.match(/const BASIS_CHAT_AUTHORITY_MAX_NODES = ([^;]+);/)[1]); const BASIS_CHAT_FROZEN_RECORDS = new WeakMap(), BASIS_CHAT_ORIGINS = new WeakSet();
 const BASIS_CHAT_LINEAGE_VERSION = 1;
 let basisChatRuntimeAuthority = null;
 const state = {
@@ -32835,9 +33259,11 @@ function setDownloadFiles(files = []) { state.downloadFiles = files; }
 function updateQuoteBasisCard(source) { state.updatedSource = source; }
 function setSidePanel(panelName, options = {}) { state.sidePanel = panelName; state.sidePanelOptions = options; }
 function resetBasisChatProposal() { state.basisChat.proposal = null; }
+const basisAnswerJump = { go() {} };
 function invalidateBasisChatAuthority() { state.activeJob = null; state.basisChat.proposal = null; state.basisChat.authorityOwner = null; state.basisChat.busyOwnerId = null; state.basisChat.completionNotice = null; }
 function closeBasisChatOverlay() { state.overlayClosed = true; }
 function syncControlStates() { state.synced = true; }
+function keepQuoteChange() { syncControlStates(); }
 function safeQuoteSessionId(value) { return String(value || ""); }
 function revisionNumber(value, fallback = 0) { return Number.isInteger(Number(value)) ? Number(value) : fallback; }
 const QUOTE_BASIS_LEGACY_ORDER = ["surfaces", "counters", "platform", "graphics", "furniture", "electrical"];
@@ -32893,7 +33319,7 @@ eval([
   "selectedBasisLine",
   "rawBasisChatTarget",
   "detachedBasisChatAuthorityValue",
-  "recursivelyFreezeBasisChatAuthority",
+  "freezeBasisChatRecord", "recursivelyFreezeBasisChatAuthority",
   "canonicalBasisChatProposalOrigin",
   "currentBasisChatAuthority",
   "basisChatProposalOrigin",
@@ -33067,7 +33493,7 @@ const BASIS_CHAT_PROPOSAL_ORIGIN_VERSION = 1;
 const BASIS_CHAT_LINEAGE_VERSION = 1;
 const BASIS_CHAT_OPERATION_VERSION = 1;
 const BASIS_CHAT_AUTHORITY_MAX_DEPTH = 40;
-const BASIS_CHAT_AUTHORITY_MAX_NODES = 20000;
+const BASIS_CHAT_AUTHORITY_MAX_NODES = eval(source.match(/const BASIS_CHAT_AUTHORITY_MAX_NODES = ([^;]+);/)[1]); const BASIS_CHAT_FROZEN_RECORDS = new WeakMap(), BASIS_CHAT_ORIGINS = new WeakSet();
 const ACTIVE_JOB_CLOCK_SKEW_MS = 60000;
 const FINAL_JOB_STATUSES = new Set(["completed", "degraded", "needs_review", "blocked", "failed"]);
 let basisChatRuntimeAuthority = null;
@@ -33116,7 +33542,7 @@ eval([
   "basisChatRuntimeToken", "basisChatRuntimeTokenIsCurrent", "basisChatRuntimeAuthorityMatches",
   "mintBasisChatRuntimeAuthority", "basisChatRuntimeOperationIsOwned", "bindBasisChatRuntimeOperation",
   "revokeBasisChatRuntimeAuthority", "renderBasisChatBusyControls",
-  "basisChatAuthorityRecordKeys", "detachedBasisChatAuthorityValue", "recursivelyFreezeBasisChatAuthority",
+  "basisChatAuthorityRecordKeys", "detachedBasisChatAuthorityValue", "freezeBasisChatRecord", "recursivelyFreezeBasisChatAuthority",
   "basisChatAuthorityStrictEqual", "basisChatRequireExactKeys", "admittedBasisChatSections",
   "admittedBasisChatMap", "canonicalBasisChatSelector", "rawBasisChatTarget",
   "canonicalBasisChatProposalOrigin", "currentBasisChatAuthority", "basisChatProposalOrigin",
@@ -33430,11 +33856,14 @@ function normalizeOutputPricingAuthority(raw){return raw || null;}
 function pricingAuthorityPrice(a){return a && ["included","manual","catalog"].includes(a.variant)?a.price:null;}
 function buildPricingAuthority(variant,row,options={}){return {variant,price:variant==="included"?0:options.price};}
 function queueQuoteSessionDraftStateSave(){}
+const refusedQuoteSave = { say() {} };
 function testCommitOutputEditor(editor){editor.setAttribute=()=>{};editor.setCustomValidity=()=>{};editor.closest=()=>null;activeOutputEditor={editor,row:state.outputRows[Number(editor.dataset.outputRow)],revision:state.outputRevision,denomination:"reference",staged:false};return commitOutputEditor(editor);}
 const fs = require("fs");
+function normalizeOutputRow(row) { return row; }
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
+globalThis.blockedStepMessage = { refresh() {} }; globalThis.sayOpenPriceBox = () => {};
 function extractFunction(name) {
   const marker = `function ${name}`;
   const start = source.indexOf(marker);
@@ -33480,7 +33909,7 @@ eval([
   "formatAmount",
   "quoteFxMultiplier", "outputRowFxMultiplier",
   "roundCommercialCents",
-  "quoteAmountValue",
+  "convertedLineAmount", "outputRowQuoteAmount", "quoteUnitPriceValue",
   "synchronizeOwnedOutputRowPrice",
   "recalculateOutputRow",
   "normalizeOutputRow",
@@ -33495,7 +33924,7 @@ eval([
   "outputPricingIsDeferred",
   "outputRowsToLineItems",
   "pricingSelectionReviewMessage", "outputRowsValid",
-  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
+  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 function selectedPricingReferenceCurrency() { return "SGD"; }
@@ -33516,6 +33945,7 @@ const elements = {
   pricingMatchesBody: { innerHTML: "", textContent: "" },
 };
 const state = {
+  basisConfirmed: true,
   outputRows: [],
   pricingMatches: [],
   lineItems: [],
@@ -33634,6 +34064,7 @@ assert.strictEqual(outputRowsToLineItems(state.outputRows)[0].description, manua
 
         script = r"""
 function applyPricingAuthorityProjection(row){return row;}
+function outputRowsShown(rows){return rows;}
 function currentPricingReference(){return {items:[]};}
 function pricingReferenceCatalogItem(){return null;}
 function normalizeOutputPricingAuthority(raw){return raw || null;}
@@ -33698,7 +34129,7 @@ eval([
   "formatAmount",
   "quoteFxMultiplier", "outputRowFxMultiplier",
   "roundCommercialCents",
-  "quoteAmountValue",
+  "convertedLineAmount", "outputRowQuoteAmount", "quoteUnitPriceValue",
   "synchronizeOwnedOutputRowPrice",
   "recalculateOutputRow",
   "normalizeOutputRow",
@@ -33822,25 +34253,26 @@ assert.strictEqual(formatOutputTotalValue(invalidOverrideStats), "SGD 0.00 + ???
         self.assertIn("quote_session: currentQuoteSessionPayload({", normalize_body)
         self.assertIn("includeDraftState: true", normalize_body)
         self.assertLess(
-            confirm_body.index("const refreshed = await refreshLineItemsFromServer({ waitForPaint: true });"),
+            confirm_body.index("const refreshed = await refreshLineItemsFromServer({ waitForPaint: true,"),
             confirm_body.index("refreshOutputRowsFromLineItems();"),
         )
         self.assertIn("if (!refreshed.ok)", confirm_body)
-        self.assertIn("state.basisConfirmed = false;", confirm_body)
         self.assertIn('refreshed.data?.status === "conflict"', confirm_body)
         self.assertIn("PRICING_SELECTION_STALE_MESSAGE", confirm_body)
         self.assertIn("showBlockedBasisAction(reasonNow, title, code);", confirm_body)
         self.assertNotIn("Pricing refresh unavailable", confirm_body)
         missing_branch = confirm_body.split("if (missing.length)", 1)[1].split("state.isPreparingOutput", 1)[0]
         confirm_block_branch = confirm_body.split("if (confirmBlockReason)", 1)[1].split("if (state.aiFailed)", 1)[0]
-        empty_items_branch = confirm_body.split("if (!state.lineItems.length)", 1)[1].split("const missing", 1)[0]
+        empty_items_branch = confirm_body.split("if (nothingToQuote())", 1)[1].split("const missing", 1)[0]
         self.assertIn("showBlockedBasisAction(() => basisConfirmBlockReason());", confirm_block_branch)
         self.assertIn("showBlockedBasisAction(", empty_items_branch)
         self.assertIn("await saveQuoteSessionDraftState({ quoteGenerated: false });", missing_branch)
         self.assertIn("showBlockedBasisAction(", missing_branch)
         self.assertIn("state.outputRows = snapshotOutputRows(state.originalOutputRows);", reset_body)
         self.assertIn("state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());", reset_body)
-        self.assertNotIn("refreshLineItemsFromServer", reset_body)
+        # The rows go back as the last Confirm gave them, never rebuilt from Quote Basis. A price the server has ended since is
+        # asked for in place; none is asked for when no row lost its price (tests/test_put_back_rows_browser.py).
+        self.assertIn("await askEndedOutputPrices(before);", reset_body)
         self.assertNotIn("refreshOutputRowsFromLineItems", reset_body)
 
     def test_run_quote_job_never_passes_payload_pdf_mode_to_generator(self):
@@ -34838,6 +35270,16 @@ assert.strictEqual(formatOutputTotalValue(invalidOverrideStats), "SGD 0.00 + ???
                 }
                 self.assertIsNone(webapp.pricing_reference_authority_review(payload))
 
+                # The digest does not hold the tax, so a page that names the one it has is told when it changed (#209).
+                current_tax = authority_a["tax"]
+                for page_tax, changed in (
+                    (current_tax, False), ({**current_tax, "rate": current_tax["rate"] + 0.01}, True),
+                    ({**current_tax, "label": "VAT"}, True), (None, False), ("9%", False),
+                ):
+                    with self.subTest(page_tax=page_tax):
+                        tax_review = webapp.pricing_reference_authority_review({**payload, "pricing_reference_tax": page_tax})
+                        self.assertEqual((tax_review or {}).get("reason_code"), "pricing_reference_digest_mismatch" if changed else None)
+
                 write_test_pricing_reference(pricing_root, reference_id, [with_required_pricing_metadata({
                     "id": "repair-row",
                     "section": "Graphics",
@@ -34991,6 +35433,7 @@ async function saveAuthoritativePricingReference(page, internalCost) {
     }],
     update_existing: true,
     editing_reference_id: referenceId,
+    save_revision: (await getJson(`/api/settings/pricing-references/${referenceId}?source=company`)).data.save_revision,
   }), { referenceId, internalCost });
 }
 
@@ -35184,10 +35627,11 @@ async function main() {
     const changedToB = await saveAuthoritativePricingReference(page, 11);
     assert.strictEqual(changedToB.ok, true, JSON.stringify(changedToB));
     assert.strictEqual(changedToB.data.status, "saved");
-    const serverMismatch = await page.evaluate(async () => postJson(
-      "/api/line-items/normalize",
-      buildLineItemNormalizePayload(),
-    ));
+    // The restoration run also changes the project number: the review is saved with what staff changed, never alone (#250).
+    const serverMismatch = await page.evaluate(async (staffChange) => {
+      if (staffChange) document.querySelector("#projectNumberEditor").textContent = "G3-CHANGED";
+      return postJson("/api/line-items/normalize", buildLineItemNormalizePayload());
+    }, exerciseRestoration);
     const mismatchReview = await expectReviewError(serverMismatch, "server catalogue mismatch");
     assert.strictEqual(mismatchReview.reason_code, "pricing_reference_digest_mismatch");
     const adoptedMismatch = await page.evaluate(() => {
@@ -35207,7 +35651,10 @@ async function main() {
     const blockedDetail = await responseJson(page, `/api/quote-sessions/${fresh.sessionId}`);
     assert.strictEqual(blockedDetail.status, 200, JSON.stringify(blockedDetail.body));
     const blockedDraft = blockedDetail.body.quote_session?.draft_state || {};
-    assert.deepStrictEqual(blockedDraft.quoteCommercialReview, mismatchReview);
+    // Staff changed nothing: the saved quote is as it was before the refusal, its total included (#250).
+    assert.deepStrictEqual(blockedDraft.quoteCommercialReview, exerciseRestoration ? mismatchReview : undefined);
+    assert.ok(savedDetail.body.quote_session.commercials.grand_total > 0);
+    assert.strictEqual(blockedDetail.body.quote_session.commercials.grand_total, exerciseRestoration ? null : savedDetail.body.quote_session.commercials.grand_total);
     assert.strictEqual(
       blockedDraft.quoteDetails?.commercial_snapshot?.pricing_basis?.digest,
       fresh.snapshot.pricing_basis.digest,
@@ -35227,7 +35674,8 @@ async function main() {
     });
     assert.deepStrictEqual(refreshedCatalogue.review, mismatchReview);
     assert.strictEqual(refreshedCatalogue.snapshot.pricing_basis.digest, fresh.snapshot.pricing_basis.digest);
-    assert.strictEqual(refreshedCatalogue.selected, referenceValue);
+    // Until staff choose, the list shows no reference (#250).
+    assert.strictEqual(refreshedCatalogue.selected, "");
 
     if (exerciseRestoration) {
       await page.locator("#backToDashboardButton", { hasText: "Dashboard" }).click();
@@ -35252,7 +35700,7 @@ async function main() {
     assert.strictEqual(blockedRestored.forwardLocked, true);
     assert.deepStrictEqual(blockedRestored.review, mismatchReview);
     assert.strictEqual(blockedRestored.output, unchangedBefore.output);
-    assert.strictEqual(blockedRestored.selected, referenceValue);
+    assert.strictEqual(blockedRestored.selected, "");
     if (exerciseRestoration) {
       await page.reload({ waitUntil: "domcontentloaded" });
       await page.waitForFunction(() => state.isBooting === false, null, { timeout: 30000 });
@@ -35295,10 +35743,19 @@ async function main() {
     }));
     assert.deepStrictEqual(afterPointerOpen.review, mismatchReview);
     assert.strictEqual(afterPointerOpen.intent, null);
-    assert.strictEqual(afterPointerOpen.selectedValue, referenceValue);
+    assert.strictEqual(afterPointerOpen.selectedValue, "");
     await page.locator("#profileSelect").press("Escape");
+    assert.deepStrictEqual(await page.locator("#profileSelect option").allTextContents(),
+      ["Choose a pricing reference", ...await page.evaluate(() => sortedPricingReferencesForDisplay(state.pricingReferences).map((reference) => reference.label))]);
     await page.locator("#profileSelect").focus();
     await page.locator("#profileSelect").press("Enter");
+    await page.locator("#profileSelect").press("Escape");
+    assert.strictEqual(await page.evaluate(() => state.pricingReferenceSelectionIntent), null, "opening the list by keyboard chose a reference");
+    await page.locator("#profileSelect").press("ArrowDown");
+    // The choice stays while staff look at another step.
+    await page.locator('button[data-side-panel="images"]').click();
+    await page.locator('button[data-side-panel="customer"]:not([disabled])').click();
+    await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
     const afterKeyboardReselection = await page.evaluate(() => ({
       review: state.quoteCommercialReview,
       intent: state.pricingReferenceSelectionIntent,
@@ -35672,7 +36129,7 @@ main().catch((error) => {
                 webapp.apply_sqag_storage_migrations(database_url)
                 storage = webapp.app_storage_for_auth_session(platform_session)
                 storage.save_pricing_reference(workspace_pricing_reference("deleted-pricing"))
-                self.assertTrue(storage.delete_pricing_reference("deleted-pricing"))
+                self.assertTrue(delete_opened_pricing_reference(storage, "deleted-pricing"))
 
                 self.assertEqual(storage.list_pricing_references(), [])
                 self.assertIsNone(storage.pricing_reference_detail("deleted-pricing"))
@@ -35746,7 +36203,7 @@ main().catch((error) => {
                 session_cookie = f"{webapp.SESSION_COOKIE_NAME}={cookie}"
                 with LocalRunnerServer() as runner:
                     parsed = urllib.parse.urlparse(runner.base_url)
-                    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                     try:
                         connection.request(
                             "POST",
@@ -35932,7 +36389,7 @@ main().catch((error) => {
                 })],
             }))
             storage.delete_profile("snapshot-profile", revision=storage.list_company_profiles()[0]["revision"])
-            storage.delete_pricing_reference("snapshot-pricing")
+            delete_opened_pricing_reference(storage, "snapshot-pricing")
             fetched = storage.get_quote_session("quote-snapshot", include_draft_state=True)
 
             with storage.connection() as connection:
@@ -36410,7 +36867,7 @@ main().catch((error) => {
                 session_cookie = f"{webapp.SESSION_COOKIE_NAME}={cookie}"
                 with LocalRunnerServer() as runner:
                     parsed = urllib.parse.urlparse(runner.base_url)
-                    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                     try:
                         connection.request(
                             "GET",
@@ -36431,7 +36888,7 @@ main().catch((error) => {
                             (json.dumps(metadata), storage.workspace_id, "quote-http-artifact"),
                         )
                         update_connection.commit()
-                    stale_connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                    stale_connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                     try:
                         stale_connection.request(
                             "GET",
@@ -36481,7 +36938,7 @@ main().catch((error) => {
             session_cookie = f"{webapp.SESSION_COOKIE_NAME}={cookie}"
             with LocalRunnerServer() as runner:
                 parsed = urllib.parse.urlparse(runner.base_url)
-                connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                 try:
                     connection.request(
                         "GET",
@@ -36493,14 +36950,14 @@ main().catch((error) => {
                 finally:
                     connection.close()
 
-                connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                 try:
                     connection.request("GET", "/api/session", headers={"Cookie": session_cookie})
                     session_http_response = connection.getresponse()
                     session_response = json.loads(session_http_response.read().decode("utf-8"))
                 finally:
                     connection.close()
-                connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                 try:
                     connection.request(
                         "DELETE",
@@ -36521,7 +36978,7 @@ main().catch((error) => {
                     "/api/jobs/job-db-delete/files/quotation.xlsx",
                 ):
                     with self.subTest(path=path):
-                        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                         try:
                             connection.request("GET", path, headers={"Cookie": session_cookie})
                             response = connection.getresponse()
@@ -36595,7 +37052,7 @@ main().catch((error) => {
             }
             edited = storage.create_or_update_quote_session(edit_payload)
             storage.save_profile(webapp.normalize_profile_payload({"id": "stale-profile", "label": "Renamed Current Profile"}), revision=storage.list_company_profiles()[0]["revision"])
-            storage.delete_pricing_reference("stale-pricing")
+            delete_opened_pricing_reference(storage, "stale-pricing")
             fetched = storage.get_quote_session("quote-db-stale", include_draft_state=True)
             artifact = storage.quote_session_export_artifact("quote-db-stale", "xlsx")
             pdf_artifact = storage.quote_session_export_artifact("quote-db-stale", "pdf")
@@ -37097,9 +37554,7 @@ main().catch((error) => {
             results, first_event = self._run_object_delete_save_race(
                 delete_storage=delete_storage,
                 save_storage=save_storage,
-                delete_operation=lambda: delete_storage.delete_pricing_reference(
-                    reference_id
-                ),
+                delete_operation=lambda: delete_opened_pricing_reference(delete_storage, reference_id),
                 save_operation=lambda: save_storage.save_pricing_reference(
                     pricing('Replacement Concurrent Pricing', b'replacement')
                 ),
@@ -38122,7 +38577,7 @@ main().catch((error) => {
             )
 
             self.assertTrue(storage.delete_profile("reusable-profile-id", revision=storage.list_company_profiles()[0]["revision"]))
-            self.assertTrue(storage.delete_pricing_reference("reusable-pricing-id"))
+            self.assertTrue(delete_opened_pricing_reference(storage, "reusable-pricing-id"))
             with self.assertRaises(webapp.SqagStorageAccessError) as deleted:
                 storage.save_profile(webapp.normalize_profile_payload({
                     "id": "reusable-profile-id",
@@ -38217,7 +38672,7 @@ main().catch((error) => {
             with self.assertRaises(webapp.SqagStorageAccessError) as profile_delete:
                 storage.delete_profile("protected-profile", revision=storage.list_company_profiles()[0]["revision"])
             with self.assertRaises(webapp.SqagStorageAccessError) as pricing_delete:
-                storage.delete_pricing_reference("protected-pricing")
+                delete_opened_pricing_reference(storage, "protected-pricing")
             with self.assertRaises(webapp.SqagStorageAccessError) as profile_replace:
                 storage.save_profile(webapp.normalize_profile_payload({
                     "id": "protected-profile",
@@ -38285,7 +38740,7 @@ main().catch((error) => {
             }))
 
             with self.assertRaises(webapp.SqagStorageAccessError):
-                storage.delete_pricing_reference("partial-delete-pricing")
+                delete_opened_pricing_reference(storage, "partial-delete-pricing")
             reference_after_failure = storage.pricing_reference_detail("partial-delete-pricing", source="company")
             with sqlite3.connect(db_path) as connection:
                 rows_after_failure = connection.execute(
@@ -38294,7 +38749,7 @@ main().catch((error) => {
                     ("workspace-object-partial-delete", "partial-delete-pricing"),
                 ).fetchall()
 
-            self.assertTrue(storage.delete_pricing_reference("partial-delete-pricing"))
+            self.assertTrue(delete_opened_pricing_reference(storage, "partial-delete-pricing"))
             reference_after_retry = storage.pricing_reference_detail("partial-delete-pricing", source="company")
 
         self.assertIsNotNone(reference_after_failure)
@@ -39467,7 +39922,7 @@ main().catch((error) => {
                 ),
                 self.assertRaises(webapp.SqagStorageAccessError) as raised,
             ):
-                storage.delete_pricing_reference("partial-tombstone-pricing")
+                delete_opened_pricing_reference(storage, "partial-tombstone-pricing")
 
             with storage.connection() as connection:
                 rows_after_failure = connection.execute(
@@ -39485,7 +39940,7 @@ main().catch((error) => {
             )
             objects_after_failure = copy.deepcopy(backend._objects)
             deletes_before_retry = list(backend.deleted_kinds)
-            retry = storage.delete_pricing_reference("partial-tombstone-pricing")
+            retry = delete_opened_pricing_reference(storage, "partial-tombstone-pricing")
 
         self.assertEqual(raised.exception.status, 503)
         self.assertIsNotNone(owner_after_failure)
@@ -40708,6 +41163,10 @@ main().catch((error) => {
                         "id": "postgres-object-profile", "_revision": 1,
                         "_access": {"version": 1, "owner_user_id": "postgres-delete-user", "visibility": "user"},
                     })}
+                elif "select payload_json from sqag_pricing_references" in sql.lower():
+                    result.fetchone = lambda: {"payload_json": json.dumps({
+                        "id": "postgres-object-pricing", "items": [], "_save_revision": "synthetic-revision",
+                    })}
                 elif "legal_hold = ?" in sql.lower():
                     result.fetchone = lambda: None
                 else:
@@ -40750,7 +41209,7 @@ main().catch((error) => {
             mock.patch.object(storage, "_quote_session_editable_by_current_user", return_value=True),
         ):
             self.assertTrue(storage.delete_profile("postgres-object-profile", revision=storage.list_company_profiles()[0]["revision"]))
-            self.assertTrue(storage.delete_pricing_reference("postgres-object-pricing"))
+            self.assertTrue(delete_opened_pricing_reference(storage, "postgres-object-pricing"))
             self.assertTrue(storage.delete_quote_session("quote-object-postgres-delete"))
 
         executed_sql = " ".join(sql.lower() for sql, _params in connection.queries)
@@ -40805,7 +41264,7 @@ main().catch((error) => {
             )
 
             self.assertTrue(storage.delete_profile("reusable-database-profile", revision=storage.list_company_profiles()[0]["revision"]))
-            self.assertTrue(storage.delete_pricing_reference("reusable-database-pricing"))
+            self.assertTrue(delete_opened_pricing_reference(storage, "reusable-database-pricing"))
             self.assertTrue(storage.delete_quote_session(quote_session["session_id"]))
             with self.assertRaises(webapp.SqagStorageAccessError) as deleted:
                 storage.save_profile(webapp.normalize_profile_payload({
@@ -41496,7 +41955,7 @@ main().catch((error) => {
             with mock.patch.object(webapp, "company_config_store", return_value=store):
                 with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin"}, clear=False):
                     with LocalRunnerServer() as runner:
-                        session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                        session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                         request = urllib.request.Request(
                             f"{runner.base_url}/api/settings/profiles",
                             data=json.dumps(exported_profile).encode("utf-8"),
@@ -41506,9 +41965,9 @@ main().catch((error) => {
                             },
                             method="POST",
                         )
-                        response = urllib.request.urlopen(request, timeout=3)
+                        response = urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                         body = json.loads(response.read().decode("utf-8"))
-                        settings_response = urllib.request.urlopen(f"{runner.base_url}/api/settings/profiles", timeout=3)
+                        settings_response = urllib.request.urlopen(f"{runner.base_url}/api/settings/profiles", timeout=LOCAL_READ_LIMIT_SECONDS)
                         settings_body = json.loads(settings_response.read().decode("utf-8"))
             default_store = Path(tmp) / "default" / "profiles.json"
             default_store_exists = default_store.exists()
@@ -41557,7 +42016,7 @@ main().catch((error) => {
                     with LocalRunnerServer() as runner:
                         response = urllib.request.urlopen(
                             f"{runner.base_url}/api/settings/profiles/portable-layout-profile/export.json",
-                            timeout=3,
+                            timeout=LOCAL_READ_LIMIT_SECONDS,
                         )
                         body = json.loads(response.read().decode("utf-8"))
                         content_type = response.headers["Content-Type"]
@@ -41588,7 +42047,7 @@ main().catch((error) => {
                     with self.assertRaises(urllib.error.HTTPError) as error:
                         urllib.request.urlopen(
                             f"{runner.base_url}/api/settings/profiles/missing-profile/export.json",
-                            timeout=3,
+                            timeout=LOCAL_READ_LIMIT_SECONDS,
                         )
                     body = json.loads(error.exception.read().decode("utf-8"))
 
@@ -42375,7 +42834,7 @@ async function run() {
       state.pricingReferenceId = reference.id;
       state.pricingReferenceSource = reference.source;
       state.outputSortMode = 'pricing_reference';
-      return sortOutputRows(reference.items.slice().reverse().map(item => ({
+      return sortOutputRows(state.pendingPricingReference.items.slice().reverse().map(item => ({
         section: item.section, description: item.description, pricing_keyword: item.id,
       }))).map(row => row.description);
     });
@@ -42504,7 +42963,9 @@ async function run() {
     assert.deepEqual(await browserOrders(), orders);
     assert.equal(await page.evaluate(() => pricingReferenceHasPendingChanges()), false);
     const quoteRequest = await page.evaluate(() => stringifyPricingReferenceJson({ type: 'draft', payload: buildPayload() }));
-    assert.deepEqual(exact(quoteRequest).payload.pricing_reference.items.map(item => item.item_order), orders);
+    // The rows opened in Settings stay there: the quotes go on with their own list, and send no rows with it (#429).
+    assert.equal(exact(quoteRequest).payload.pricing_reference.id, 'synthetic-exact-ordering');
+    assert.equal(exact(quoteRequest).payload.pricing_reference.items, undefined);
     const unchanged = await page.evaluate(async (posted) => postJson('/api/settings/pricing-references', {
       ...posted,
       items: state.pendingPricingReference.items,
@@ -42567,7 +43028,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             ):
                 with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin"}, clear=False):
                     with LocalRunnerServer() as runner:
-                        session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                        session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                         request = urllib.request.Request(
                             f"{runner.base_url}/api/settings/pricing-references",
                             data=json.dumps(payload).encode("utf-8"),
@@ -42645,6 +43106,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                         data=json.dumps({
                             **pricing_reference(30, width=3), "id": reference_id, "source": "local",
                             "update_existing": editing, "editing_reference_id": reference_id if editing else "",
+                            "save_revision": store.read()[1],
                         }).encode("utf-8"),
                         headers={"Content-Type": "application/json", session["csrf_header"]: session["csrf_token"]},
                         method="POST",
@@ -42715,6 +43177,11 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 session = json.load(response)
             host, port = runner.server.server_address
 
+            def opened(reference_id, source):
+                status, answer = request("GET", f"/{reference_id}?source={source}")
+                self.assertEqual(status, 200, answer)
+                return {"save_revision": answer["save_revision"]}
+
             def request(method, suffix="", body=None):
                 connection = http.client.HTTPConnection(host, port, timeout=12)
                 try:
@@ -42757,7 +43224,8 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                             "match_terms": ["synthetic panel"], "object_families": ["synthetic_panel"],
                         }]})
 
-                    older_payload = payload(reference_id, 20, update=update, source=source)
+                    version = opened(reference_id, source) if update else {}
+                    older_payload = {**payload(reference_id, 20, update=update, source=source), **version}
                     with (
                         mock.patch.object(webapp.urllib.request, "urlopen", side_effect=provider_reply) as send,
                         ThreadPoolExecutor(max_workers=1) as pool,
@@ -42766,13 +43234,13 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                         try:
                             self.assertTrue(started.wait(5), "First pricing save never reached enrichment")
                             if change in {"delete", "recreate"}:
-                                status, result = request("DELETE", f"/{reference_id}?source=local")
+                                status, result = request(
+                                    "DELETE", f"/{reference_id}?source=local&save_revision=" + urllib.parse.quote(version["save_revision"], safe=""))
                                 self.assertEqual(status, 200, result)
                             if change == "recreate":
                                 webapp.save_pricing_reference_pack(initial_reference)
                             if change == "save":
-                                winner = payload(reference_id, 30, update=update and source == "local",
-                                                 image_width=3)
+                                winner = {**payload(reference_id, 30, update=update and source == "local", image_width=3), **version}
                                 status, result = request("POST", "", winner)
                                 self.assertEqual(status, 200, result)
                                 self.assertEqual(result["status"], "saved")
@@ -42887,20 +43355,26 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             ("nonfinite-cost", wire("1e309", ("internal_cost",)), None),
             ("nonfinite-markup", wire("1e309", ("markup_multiplier",)), None),
         ]
+        answers = []  # what the import was given, for the answers it took
+        request_import = webapp.request_openai_pricing_catalog_import
+
+        def read_answer(*args, **kwargs):
+            answers.append(request_import(*args, **kwargs))
+            return answers[-1]
+
         self.addCleanup(self.reset_rate_limit_state)
         with (
             mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin", "SQAG_STORAGE_MODE": "local"}),
             mock.patch.object(webapp, "pricing_references_root", return_value=catalogue),
             mock.patch.object(webapp, "write_local_log"),
-            mock.patch.object(webapp, "repair_ai_pricing_import_source_placement",
-                              wraps=webapp.repair_ai_pricing_import_source_placement) as placement,
+            mock.patch.object(webapp, "request_openai_pricing_catalog_import", side_effect=read_answer),
             LocalRunnerServer() as runner,
         ):
-            with urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3) as response:
+            with urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS) as response:
                 session = json.load(response)
             for case, text, expected in cases:
                 self.reset_rate_limit_state()
-                placement.reset_mock()
+                answers.clear()
                 with self.subTest(case=case), mock.patch.object(
                     webapp.urllib.request, "urlopen",
                     return_value=FixtureHttpResponse(responses_envelope(model, text)),
@@ -42921,12 +43395,12 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     self.assertFalse(catalogue.exists())
                     self.assertEqual(preview["canSave"], expected is not None)
                     if expected is None:
-                        placement.assert_not_called()
+                        self.assertEqual(answers, [])
                         self.assertEqual(preview["items"], [])
                         self.assertEqual(preview["errors"], webapp.generic_referenced_errors(preview["error_reference"]))
                     else:
-                        placement.assert_called_once()
-                        self.assertTrue(placement.call_args.args[0][0]["source_row_index"] == expected)
+                        self.assertEqual(len(answers), 1)
+                        self.assertTrue(answers[0]["items"][0]["source_row_index"] == expected)
                         for field in ("category_order", "item_order"):
                             self.assertTrue(preview["items"][0][field] == expected)
 
@@ -42966,7 +43440,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             mock.patch.object(webapp, "write_local_log") as logs,
             LocalRunnerServer() as runner,
         ):
-            with urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3) as response:
+            with urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS) as response:
                 session = json.load(response)
             endpoint = "/api/settings/pricing-references"
 
@@ -43006,8 +43480,8 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                         self.assertTrue(preview["canSave"], preview)
                         self.assertEqual(preview["currency"], "MYR")
                         self.assertEqual([row["description"] for row in preview["items"]],
-                                         ["Synthetic panel; Prices are not inclusive of trim", "Synthetic rail"])
-                        self.assertEqual(preview["items"][0]["remarks"], [])
+                                         ["Synthetic panel", "Synthetic rail"])
+                        self.assertEqual(preview["items"][0]["remarks"], ["Prices are not inclusive of trim"])
             self.assertFalse(catalogue.exists())
 
             preview_rows = preview["items"]
@@ -43169,7 +43643,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 with mock.patch.object(webapp, "ai_pricing_reference_metadata_enrichment", side_effect=AssertionError("metadata should not run")):
                     with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin"}, clear=False):
                         with LocalRunnerServer() as runner:
-                            session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                            session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                             request = urllib.request.Request(
                                 f"{runner.base_url}/api/settings/pricing-references",
                                 data=json.dumps(payload).encode("utf-8"),
@@ -43179,7 +43653,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                                 },
                                 method="POST",
                             )
-                            response = urllib.request.urlopen(request, timeout=3)
+                            response = urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                             body = json.loads(response.read().decode("utf-8"))
 
         self.assertEqual(body["status"], "unchanged")
@@ -43226,11 +43700,11 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(webapp, "pricing_references_root", return_value=Path(tmp)):
-                webapp.save_pricing_reference_pack(reference)
+                edit_payload["save_revision"] = webapp.save_pricing_reference_pack(reference)["_save_revision"]
                 with mock_pricing_metadata_enrichment():
                     with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin"}, clear=False):
                         with LocalRunnerServer() as runner:
-                            session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                            session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                             headers = {
                                 "Content-Type": "application/json",
                                 session["csrf_header"]: session["csrf_token"],
@@ -43259,6 +43733,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
         self.assertEqual(blocked.exception.code, 400)
         self.assertIn("already exists", " ".join(blocked_body["errors"]))
+        self.assertEqual((blocked_body["reason"], blocked_body["error_code"]), ("pricing_reference_name_taken", "NEEDS_INPUT"))
         self.assertEqual(catalog_after_blocked["items"][0]["description"], "Printed graphics")
         self.assertEqual(allowed_body["status"], "saved")
 
@@ -43284,7 +43759,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 webapp.save_pricing_reference_pack(reference)
                 with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin"}, clear=False):
                     with LocalRunnerServer() as runner:
-                        response = urllib.request.urlopen(f"{runner.base_url}/api/settings/pricing-references/detail-ref?source=local", timeout=3)
+                        response = urllib.request.urlopen(f"{runner.base_url}/api/settings/pricing-references/detail-ref?source=local", timeout=LOCAL_READ_LIMIT_SECONDS)
                         body = json.loads(response.read().decode("utf-8"))
 
         detail = body["pricing_reference"]
@@ -43316,9 +43791,10 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 webapp.save_pricing_reference_pack(reference)
                 with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin"}, clear=False):
                     with LocalRunnerServer() as runner:
-                        session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                        session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
+                        save_revision = webapp.LocalPricingReferenceStore("delete-me-ref").read()[1]
                         request = urllib.request.Request(
-                            f"{runner.base_url}/api/settings/pricing-references/delete-me-ref?source=local",
+                            f"{runner.base_url}/api/settings/pricing-references/delete-me-ref?source=local&save_revision={urllib.parse.quote(save_revision, safe='')}",
                             headers={session["csrf_header"]: session["csrf_token"]},
                             method="DELETE",
                         )
@@ -43332,7 +43808,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
     def test_pricing_reference_delete_blocks_default_pack(self):
         with self.assertRaisesRegex(ValueError, "Default pricing references cannot be deleted"):
-            webapp.delete_pricing_reference_pack(webapp.DEFAULT_PRICING_REFERENCE_ID)
+            webapp.delete_pricing_reference_pack(webapp.DEFAULT_PRICING_REFERENCE_ID, save_revision=None)
 
     def test_default_pricing_reference_prefers_profile_default_over_alphabetical_pack(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -43384,7 +43860,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             ):
                 with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "viewer"}, clear=False):
                     with LocalRunnerServer() as runner:
-                        response = urllib.request.urlopen(f"{runner.base_url}/api/profiles", timeout=3)
+                        response = urllib.request.urlopen(f"{runner.base_url}/api/profiles", timeout=LOCAL_READ_LIMIT_SECONDS)
                         payload = json.loads(response.read().decode("utf-8"))
 
         serialized = json.dumps(payload["pricing_references"])
@@ -43416,7 +43892,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             ):
                 with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "viewer"}, clear=False):
                     with LocalRunnerServer() as runner:
-                        response = urllib.request.urlopen(f"{runner.base_url}/api/profiles", timeout=3)
+                        response = urllib.request.urlopen(f"{runner.base_url}/api/profiles", timeout=LOCAL_READ_LIMIT_SECONDS)
                         payload = json.loads(response.read().decode("utf-8"))
 
         workspace = payload["workspace"]
@@ -43450,7 +43926,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 for path in paths:
                     with self.subTest(path=path):
                         with self.assertRaises(urllib.error.HTTPError) as error:
-                            urllib.request.urlopen(f"{runner.base_url}{path}", timeout=3)
+                            urllib.request.urlopen(f"{runner.base_url}{path}", timeout=LOCAL_READ_LIMIT_SECONDS)
                         self.assertEqual(error.exception.code, 403)
 
     def test_line_item_normalize_endpoint_requires_quote_permission(self):
@@ -43467,7 +43943,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
         with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "viewer"}, clear=False):
             with LocalRunnerServer() as runner:
-                session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                 request = urllib.request.Request(
                     f"{runner.base_url}/api/line-items/normalize",
                     data=json.dumps(payload).encode("utf-8"),
@@ -43478,7 +43954,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     method="POST",
                 )
                 with self.assertRaises(urllib.error.HTTPError) as error:
-                    urllib.request.urlopen(request, timeout=3)
+                    urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                 body_text = error.exception.read().decode("utf-8")
 
         self.assertEqual(error.exception.code, 403)
@@ -43494,7 +43970,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
         with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "viewer"}, clear=False):
             with LocalRunnerServer() as runner:
-                session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                 for path, payload in cases:
                     with self.subTest(path=path):
                         request = urllib.request.Request(
@@ -43507,7 +43983,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                             method="POST",
                         )
                         with self.assertRaises(urllib.error.HTTPError) as error:
-                            urllib.request.urlopen(request, timeout=3)
+                            urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                         body_text = error.exception.read().decode("utf-8")
 
                         self.assertEqual(error.exception.code, 403)
@@ -43659,10 +44135,10 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 # The pre-commercial review shape reads the same server grant for the same quote.
                 fresh = {key: value for key, value in copy.deepcopy(payload).items() if key != "quote_session"}
                 fresh["quote_session"] = {"session_id": request["quote_session"]["session_id"]}
-                fresh["quote_exchange_rate"] = 0.7391
+                fresh.update({"quote_currency": "USD", "quote_exchange_rate": 0.7391})
                 [converted] = webapp.normalize_line_items_for_quote_basis_review(fresh)
                 self.assertEqual(converted["pricing_basis_amount"], 28.80)
-                self.assertEqual(converted["approved_quote_amount"], 21.29)  # 28.80 x 0.7391 = 21.28608
+                self.assertEqual(converted["approved_quote_amount"], 21.28)  # 14.40 x 0.7391 = 10.64304, so 2 x 10.64
                 repeated = {**fresh, "line_items": [converted]}
                 self.assertEqual(webapp.normalize_line_items_for_quote_basis_review(repeated), [converted])
 
@@ -43693,7 +44169,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
         self.assertEqual({row["id"] for row in result["u1"] if row.get("expected") is not None},
                          {"u1-count", "u1-graphic", "u1-carpet", "u1-historical", "u1-confirmed"})
         # Unselected HISTORICAL, review-only and lot-to-pieces rows stay unpriced.
-        self.assertEqual([row["quoted"] for row in result["u1"] if row["id"] in {"u1-review", "u1-legacy", "u1-video"}], ["???", "???", "???"])
+        self.assertEqual([row["quoted"] for row in result["u1"] if row["id"] in {"u1-review", "u1-legacy", "u1-video"}], ["-", "???", "???"])
         self.assertEqual(result["historicalReopen"]["variants"], ["historical", "historical"])
         self.assertEqual(result["historicalReopen"]["receiptFields"], 0)
         self.assertEqual([entry.split(" +")[0] for entry in result["confirm"]["networkDuringConfirm"]].count(
@@ -43951,7 +44427,9 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             ("excluded", "Counter-height stool", {"tag": "Exclude"}, "ineligible"),
             ("custom", "Counter-height stool", {"custom_pricing": True}, "ineligible"),
             ("different-keyword", "Counter-height stool", {"keyword": "synthetic-counter-unit"}, "ineligible"),
-            ("ambiguous-reference", "Counter-height stool", {"ambiguous": True}, "contradiction"),
+            # Two items share the name: the one staff pick is the one (#446 row 62).
+            ("shared-name", "Counter-height stool", {"ambiguous": True}, ""),
+            ("shared-name-conflict", "Counter unit", {"ambiguous": True}, "contradiction"),
             ("conflicting-colour", "Black stool", {"colour": True}, "contradiction"),
         ]
         for label, description, options, expected in cases:
@@ -44679,6 +45157,8 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             for row_id in ("carpet-row", "letters-row"):
                 self._ledger_line(request, row_id)["tag"] = "Include"
             self._ledger_sync(request)
+            self.assertFalse(self._ledger_line(request, "letters-row").get("pricing_keyword"))  # The draft takes the per-set item off.
+            self._ledger_click(request, "letters-row", letters)
             resaved = self._ledger_post(runner, headers, "/api/quote-sessions", request)
             selected = self._ledger_select(runner, headers, request, "letters-row", letters, self._ledger_revision(resaved, "letters-row"))
             self.assertEqual(selected["body"]["selections"],
@@ -45150,7 +45630,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
         with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "operator"}, clear=False):
             with LocalRunnerServer() as runner:
-                session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                 request = urllib.request.Request(
                     f"{runner.base_url}/api/line-items/normalize",
                     data=json.dumps(payload).encode("utf-8"),
@@ -45160,7 +45640,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     },
                     method="POST",
                 )
-                body = json.loads(urllib.request.urlopen(request, timeout=3).read().decode("utf-8"))
+                body = json.loads(urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
 
         self.assertEqual(body["status"], "normalized")
         self.assertEqual(len(body["line_items"]), 1)
@@ -45227,6 +45707,80 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
         payload["quote_basis_sections"][0]["lines"][0]["tag"] = "Exclude"
         self.assertEqual(webapp.normalize_line_items_for_quote_basis_review(payload), [])
 
+    def test_line_item_normalize_keeps_each_row_of_a_duplicated_quote(self):
+        # Duplicate Quote (#445) sends its source's Output rows with keep_rows_as_sent. A new quote's rows are otherwise
+        # rebuilt from its approved Quote Basis lines, which drops a row no longer tied to one (a re-analysed quote's
+        # earlier rows, a Custom line not yet confirmed) and rewrites the wording staff typed in Output. Kept rows come
+        # back as sent, in the order sent, and are granted no catalogue price, even when named.
+        table_keyword = "synthetic-rentals-synthetic-round-table"
+        payload = {
+            "profile_id": "synthetic-exhibition-fixture-template",
+            "pricing_reference_id": webapp.DEFAULT_PRICING_REFERENCE_ID,
+            "pricing_reference_source": "local",
+            "pricing_reference": {"id": webapp.DEFAULT_PRICING_REFERENCE_ID, "source": "local"},
+            "quote_basis_sections": [{
+                "id": "synthetic-rentals",
+                "title": "Synthetic Rentals",
+                "lines": [{
+                    "id": "basis-table", "tag": "Include", "text": "[ nos. synthetic round table ]", "quantity": 1, "unit": "nos",
+                    "pricing_keyword": table_keyword, "catalog_description": "nos. synthetic round table",
+                    "pricing_reference_description": "nos. synthetic round table",
+                }, {
+                    "id": "basis-lounge", "tag": "Custom", "custom_pricing": True, "text": "Lounge surround panel", "quantity": 2, "unit": "nos",
+                }],
+            }],
+            "line_items": [{
+                "section": "Synthetic Rentals", "quantity": 1, "unit": "nos", "description": "Round table, walnut top, by the counter",
+                "pricing_keyword": table_keyword, "source_basis_line_id": "basis-table",
+            }, {
+                "section": "Synthetic Rentals", "quantity": 2, "unit": "nos", "description": "Lounge surround panel",
+                "pricing_keyword": "", "source_basis_line_id": "basis-lounge", "price_mode": "Priced", "unit_price_override": 40,
+            }, {
+                "section": "Synthetic Rentals", "quantity": 4, "unit": "nos", "description": "Cafe chairs from the first analysis",
+                "pricing_keyword": "", "source_basis_line_id": "first-analysis-chair",
+            }, {
+                # Words staff cleared in Output, and a unit and section of their own on a catalogue row.
+                "section": "Synthetic Rentals", "quantity": 1, "unit": "nos", "description": "",
+                "pricing_keyword": "", "source_basis_line_id": "blank-words",
+            }, {
+                "section": "Front Counter", "quantity": 5, "unit": "days", "description": "nos. synthetic cafe chair",
+                "pricing_keyword": "synthetic-rentals-synthetic-cafe-chair", "source_basis_line_id": "own-unit",
+            }],
+        }
+        for row in payload["line_items"]:
+            row["pricing_authority"] = webapp.build_pricing_authority("historical", row)
+        manual = payload["line_items"][1]
+        manual["pricing_authority"] = webapp.build_pricing_authority(
+            "manual", manual, price=40, reference_authority=webapp.exact_pricing_reference_authority(payload))
+
+        def normalize(body):
+            with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "operator"}, clear=False):
+                with LocalRunnerServer() as runner:
+                    session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
+                    request = urllib.request.Request(
+                        f"{runner.base_url}/api/line-items/normalize",
+                        data=json.dumps(body).encode("utf-8"),
+                        headers={"Content-Type": "application/json", session["csrf_header"]: session["csrf_token"]},
+                        method="POST",
+                    )
+                    return json.loads(urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
+
+        rebuilt = [item["source_basis_line_id"] for item in normalize(payload)["line_items"]]
+        self.assertNotIn("basis-lounge", rebuilt)
+        self.assertNotIn("first-analysis-chair", rebuilt)
+
+        kept = normalize({**payload, "keep_rows_as_sent": True})
+        self.assertEqual(kept["status"], "normalized")
+        self.assertNotIn("unquoted_line_ids", kept)
+        fields = ("source_basis_line_id", "section", "description", "quantity", "unit", "pricing_keyword")
+        self.assertEqual([[item[field] for field in fields] for item in kept["line_items"]],
+                         [[row[field] for field in fields] for row in payload["line_items"]])
+        self.assertEqual(kept["line_items"][1]["unit_price_override"], 40)
+        self.assertEqual([item.get("unit_price_override") for item in kept["line_items"] if item is not kept["line_items"][1]], [None] * 4)
+        for item in kept["line_items"]:
+            self.assertNotEqual((item.get("pricing_authority") or {}).get("variant"), "catalog", item)
+            self.assertNotIn("catalog_unit_price", item)
+
     def test_line_item_normalize_keeps_custom_confirmed_line_without_selector_unpriced(self):
         partition_keyword = "synthetic-structures-synthetic-double-side-partition"
         partition_description = "m length synthetic double side partition"
@@ -45270,7 +45824,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
         with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "operator"}, clear=False):
             with LocalRunnerServer() as runner:
-                session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                 request = urllib.request.Request(
                     f"{runner.base_url}/api/line-items/normalize",
                     data=json.dumps(payload).encode("utf-8"),
@@ -45280,7 +45834,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     },
                     method="POST",
                 )
-                body = json.loads(urllib.request.urlopen(request, timeout=3).read().decode("utf-8"))
+                body = json.loads(urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
 
         self.assertEqual(body["status"], "normalized")
         self.assertEqual(len(body["line_items"]), 1)
@@ -45714,12 +46268,18 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
     def test_static_repeated_clarification_blockers_keep_clarification_ui(self):
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
         self.assertIn("openBlockingClarifications(data.blocking_clarification_questions", js)
-        # An analysis that only asks questions shows them, also when the page was refreshed while it ran (#569).
+        # An analysis that only asks questions shows them, also when the page was refreshed while it ran (#569): the
+        # start and the resume both finish in the one completeDraftJob, which asks them (#209).
         for owner in ("async function handleDraftBasis(", "async function resumeSavedJob("):
             body = js[js.index(owner):]
-            self.assertIn("if (await askBlockingClarifications(data, quoteCommercialSnapshot, ", body[:body.index("\n}\n")])
-        self.assertIn("const hasFinalBasis", js)
-        self.assertIn("if (options.finalAfterClarifications && !hasFinalBasis)", js)
+            self.assertIn("await completeDraftJob(", body[:body.index("\n}\n")])
+        completion = js[js.index("async function completeDraftJob("):]
+        completion = completion[:completion.index("\n}\n")]
+        self.assertIn("if (await askBlockingClarifications(data, quoteCommercialSnapshot, ", completion)
+        self.assertIn("applyAnalysedDraft(data);", completion)
+        # A result with no usable basis leaves the questions on screen; tests.test_analysis_results_browser walks it.
+        self.assertIn("if (aiFailed || !usable) {\n    showQuoteBeforeAnalysis();", js)
+        self.assertIn("if ((state.blockingClarificationQuestions || []).length) {\n    setWorkflowStage(\"basis_review\");\n    renderClarificationQuestions();", js)
         self.assertIn("const hasClarificationQuestions = (state.blockingClarificationQuestions || []).length > 0;", js)
         self.assertIn("hasClarificationQuestions || state.lineItems.length > 0", js)
         self.assertIn("renderClarificationQuestionText", js)
@@ -46018,7 +46578,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                         connection = http.client.HTTPConnection(
                             runner.server.server_address[0],
                             runner.server.server_address[1],
-                            timeout=3,
+                            timeout=LOCAL_READ_LIMIT_SECONDS,
                         )
                         try:
                             connection.request("GET", path)
@@ -47721,12 +48281,13 @@ function normalizeUnit(value = "") {
   return text;
 }
 function normalizeCurrencyLabel(value = "") { return String(value || "").trim().toUpperCase(); }
-function roundCommercialCents(value) { return Math.round(Number(value) * 100) / 100; }
 function numberOrNull(value) { const number = Number(value); return Number.isFinite(number) ? number : null; }
-function quoteAmountValue(value) { return roundCommercialCents(value); }
+function outputRowQuoteAmount(row, { basisAmount }) { return roundCommercialCents(basisAmount); }
 function quoteFxMultiplier() { return 1; }
 function collectQuoteCurrency() { return "SGD"; }
+const PricingReferenceMemory = eval("(" + /\nclass PricingReferenceMemory [\s\S]*?\n}\n/.exec(source)[0].trim() + ")");
 eval([
+  "roundCommercialCents",
   "cleanCustomerQuoteLineText",
   "bracketedCatalogReferenceParts",
   "canonicalPricingAuthorityText",
@@ -47930,10 +48491,11 @@ function normalizeUnit(value = "") {
   return text;
 }
 function normalizeCurrencyLabel(value = "") { return String(value || "").trim().toUpperCase(); }
-function roundCommercialCents(value) { return Math.round(Number(value) * 100) / 100; }
 function numberOrNull(value) { const number = Number(value); return Number.isFinite(number) ? number : null; }
 function quoteCommercialStateIsOwned() { return false; }
+const PricingReferenceMemory = eval("(" + /\nclass PricingReferenceMemory [\s\S]*?\n}\n/.exec(source)[0].trim() + ")");
 eval([
+  "roundCommercialCents",
   "cleanCustomerQuoteLineText",
   "bracketedCatalogReferenceParts",
   "canonicalPricingAuthorityText",
@@ -49890,9 +50452,10 @@ class PricingDraftG3Regression(unittest.TestCase):
             }],
         }
 
+        # No listed item has that id, so the row takes the words and size of its line and holds no item (#446 row 49).
         normalized = webapp.normalize_ai_draft(provider_draft, payload)
         [normalized_row] = normalized["line_items"]
-        self.assertEqual(normalized_row["pricing_keyword"], "nonexistent-selector")
+        self.assertEqual(normalized_row["pricing_keyword"], "")
         self.assertEqual(normalized_row["pricing_authority"]["variant"], "none")
         self.assertEqual(normalized_row["status"], "unmatched")
         self.assertNotIn("effective_unit_price", normalized_row)
@@ -49906,7 +50469,7 @@ class PricingDraftG3Regression(unittest.TestCase):
             [],
         )
         [finalized_row] = finalized["line_items"]
-        self.assertEqual(finalized_row["pricing_keyword"], "nonexistent-selector")
+        self.assertEqual(finalized_row["pricing_keyword"], "")
         self.assertEqual(finalized_row["pricing_authority"]["variant"], "none")
         self.assertEqual(finalized_row["status"], "unmatched")
         self.assertNotIn("effective_unit_price", finalized_row)
@@ -49923,7 +50486,7 @@ class PricingDraftG3Regression(unittest.TestCase):
             "quote_basis_sections": review_sections,
         }
         [review_row] = webapp.normalize_line_items_for_quote_basis_review(review_payload)
-        self.assertEqual(review_row["pricing_keyword"], "nonexistent-selector")
+        self.assertEqual(review_row["pricing_keyword"], "")
         self.assertEqual(review_row["pricing_authority"]["variant"], "none")
         self.assertNotIn("effective_unit_price", review_row)
         self.assertNotIn("catalog_unit_price", review_row)
@@ -49939,7 +50502,7 @@ class PricingDraftG3Regression(unittest.TestCase):
             [],
         )
         [repeated_row] = repeated_finalized["line_items"]
-        self.assertEqual(repeated_row["pricing_keyword"], "nonexistent-selector")
+        self.assertEqual(repeated_row["pricing_keyword"], "")
         self.assertEqual(repeated_row["pricing_authority"]["variant"], "none")
         self.assertEqual(repeated_row["status"], "unmatched")
         self.assertNotIn("effective_unit_price", repeated_row)

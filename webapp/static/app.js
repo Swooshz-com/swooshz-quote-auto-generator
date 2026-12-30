@@ -9,6 +9,7 @@ const QUOTE_SESSION_STORAGE_KEY = "swooshz_quote_session_v2";
 const WORKSPACE_VIEW_STORAGE_KEY = "swooshz_workspace_view_v2";
 const DASHBOARD_OPERATION_STORAGE_KEY = "swooshz_dashboard_operation_v2";
 const AUTH_RECOVERY_STORAGE_KEY = "swooshz_auth_recovery_v2";
+const OWN_SAVES_STORAGE_KEY = "swooshz_own_quote_saves_v1";
 // The earlier build's one shared copy of each, adopted once by the first new tab that opens after the update.
 const LEGACY_TAB_RECORD_KEYS = Object.freeze({
   [QUOTE_SESSION_STORAGE_KEY]: "swooshz_quote_session_v1",
@@ -19,12 +20,20 @@ const LEGACY_TAB_RECORD_KEYS = Object.freeze({
 const TAB_SEEN_STORAGE_KEY = "swooshz_tab_seen_v1";
 const TAB_ID_SESSION_KEY = "swooshz_tab_id_v1";
 const TAB_LIVE_SESSION_KEY = "swooshz_tab_live_v1";
+// The closed tab whose quote copy this tab takes over as it loads again.
+const TAB_TAKE_OVER_SESSION_KEY = "swooshz_tab_take_over_v1";
 const TAB_CHANNEL_NAME = "swooshz_tab_identity_v1";
 // How long a tab that opens with a copied id waits for its source tab to answer before it keeps the id.
 const TAB_DUPLICATE_PROBE_MS = 400;
 // Copies of tabs not seen for a day are removed when another tab opens; open tabs refresh their mark meanwhile.
 const TAB_RECORD_MAX_IDLE_MS = 24 * 60 * 60 * 1000;
+// A copy that is all there is of some work (dropSettledIdleCopies) is kept longer, but not for ever.
+const ONLY_COPY_MAX_IDLE_MS = 30 * TAB_RECORD_MAX_IDLE_MS;
 const TAB_SEEN_INTERVAL_MS = 10 * 60 * 1000;
+// A tab seen this short a time ago may be one that loads again, on a line too slow for even its first script.
+const TAB_JUST_SEEN_MS = 5000;
+// How long a page that loads again to take a closed tab's quote waits for another page that is taking it.
+const TAB_TAKE_OVER_WAIT_MS = 2000;
 const DASHBOARD_OPERATION_MAX_AGE_MS = 15 * 60 * 1000;
 // Recovery windows are deliberately phase/type specific: a request that never received a
 // server acknowledgement is retried only briefly, while 10-15 minute draft analysis gets
@@ -39,7 +48,9 @@ const BASIS_CHAT_PROPOSAL_ORIGIN_VERSION = 1;
 const BASIS_CHAT_LINEAGE_VERSION = 1;
 const BASIS_CHAT_OPERATION_VERSION = 1;
 const BASIS_CHAT_AUTHORITY_MAX_DEPTH = 40;
-const BASIS_CHAT_AUTHORITY_MAX_NODES = 20000;
+// Re holds the quote three times at most: with the change, and twice as it was asked about. Each is a quote that can be
+// saved: 20,000 values and 100,000 of kept choices (AUTHORITATIVE_BASIS_LIMITS). The rest is room for the line itself.
+const BASIS_CHAT_AUTHORITY_MAX_NODES = 4 * (20000 + 100000);
 // Starting work should survive only an immediate refresh. Draft analysis gets 30 minutes
 // for the documented 10-15 minute AI window; chat, local normalization, and exports use
 // shorter limits that cover realistic completion without replaying abandoned work later.
@@ -52,6 +63,8 @@ const QUOTE_SESSION_FILE_STORE_NAME = "reference_files";
 const QUOTE_SESSION_FILE_DB_VERSION = 1;
 // How long a page waits for the earlier build's file store (EarlierSessionFileStore) before it goes on without it.
 const EARLIER_SESSION_FILES_WAIT_MS = 2000;
+// How long a page that signs out, or that leaves for somebody else's sign-in, waits for the browser to clear its files.
+const CLEAR_STORED_WORK_LIMIT_MS = 5000;
 const QUOTE_SESSION_STATE_VERSION = 5;
 const QUOTE_COMMERCIAL_SNAPSHOT_SCHEMA = "swooshz.quote-commercial-snapshot.v2";
 const QUOTE_COMMERCIAL_SNAPSHOT_VERSION = 2;
@@ -84,6 +97,7 @@ const PRICING_AUTHORITY_CONTEXT_FIELDS = [
 const QUOTE_COMMERCIAL_REVIEW_SCHEMA = "swooshz.quote-commercial-review.v1";
 const QUOTE_COMMERCIAL_REVIEW_VERSION = 1;
 const QUOTE_COMMERCIAL_REVIEW_STATUS = "REVIEW_REQUIRED";
+const QUOTE_COMMERCIAL_REVIEW_LEAD = "Pricing review required:";
 const QUOTE_COMMERCIAL_REVIEW_MESSAGE = "Pricing review required: saved quote commercial state requires review before generation.";
 const QUOTE_EXCHANGE_RATE_INVALID_MESSAGE = "Enter an exchange rate above 0.";
 const QUOTE_COMMERCIAL_REVIEW_REASONS = new Set([
@@ -126,6 +140,9 @@ const ANALYSIS_CREDIT_COSTS = {
   [ANALYSIS_MODE_HIGH_QUALITY]: 3,
 };
 const ANALYSIS_WAIT_ESTIMATE = "This will take about 10 to 15 mins.";
+// The banner's words from the press until the server has taken the job: with large files that takes a while.
+const ANALYSIS_SENDING_MESSAGE = "Sending your files.";
+const FILE_BEING_READ_MESSAGE = "A file is still being read.";
 const PRICING_REFERENCE_SETTINGS_MODE_MANAGE = "manage";
 const PRICING_REFERENCE_SETTINGS_MODE_IMPORT = "import";
 const FINAL_JOB_STATUSES = new Set(["completed", "degraded", "needs_review", "blocked", "failed"]);
@@ -146,6 +163,7 @@ const MAX_PRICING_REFERENCE_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_REFERENCE_IMAGES = 8;
 const MAX_REFERENCE_IMAGE_MIB = 48;
 const MAX_REFERENCE_PDF_MIB = 48;
+const FILE_READ_MAX_MS = 60000;
 const MAX_REFERENCE_TOTAL_MIB = 128;
 const MAX_REFERENCE_PDF_PAGES = 96;
 const DEFAULT_DATE_LABEL = "Date:";
@@ -159,6 +177,8 @@ const DEFAULT_TAX_RATE = 0.09;
 const DEFAULT_CURRENCY_LABEL = "SGD";
 const DASHBOARD_DEFAULT_PAGE_SIZE = 5;
 const DASHBOARD_PAGE_SIZE_OPTIONS = [5, 10, 20, 0];
+const CHOOSE_PRICING_REFERENCE_OPTION = "Choose a pricing reference";
+const CHOOSE_PRICING_REFERENCE_MESSAGE = "Choose a pricing reference, then press Next.";
 const MISSING_PRICING_REFERENCES_MESSAGE = "No pricing references found. Please contact an admin or import a pricing reference in Settings before generating a quote.";
 const CUSTOM_CURRENCY_VALUE = "__CUSTOM__";
 const CURRENCY_OPTIONS = [
@@ -282,11 +302,14 @@ const state = {
   companyProfiles: [],
   workspace: null,
   pricingReferences: [],
+  // The references the server has but could not read, as { id, source }; null when its answer did not say.
+  unavailablePricingReferences: null,
   defaultProfileId: DEFAULT_PROFILE_ID,
   defaultPricingReferenceId: DEFAULT_PRICING_REFERENCE_ID,
   images: [],
   headerLogo: null,
   workflowStage: "needs_images",
+  stageBeforeWaiting: "",
   activeAppView: "dashboard",
   restorableOverlay: "",
   dashboardOperation: null,
@@ -322,6 +345,7 @@ const state = {
   dashboardSelectedSessionIds: [],
   dashboardActiveSessionId: "",
   quoteSessionDeletePendingIds: [],
+  quoteSessionDeletePicked: [],
   quoteSessionDeleteBulk: false,
   quoteSessionDeleteBusy: false,
   quoteBasis: { ...EMPTY_BASIS },
@@ -330,9 +354,16 @@ const state = {
   outputRows: [],
   originalOutputRows: [],
   outputErrors: [],
+  // The quote whose last Excel or PDF stopped at its rows (outputRowsValid). Page state, not saved.
+  excelStoppedFor: "",
+  heldOutput: null,
+  // SavedLineAmounts, null where no quote was opened. Page state, not saved: the saved rows say it again.
+  savedLineAmounts: null,
   outputSortMode: "pricing_reference",
   analysisFindings: [],
   blockingClarificationQuestions: [],
+  // The reference files the open clarification questions were asked about: cleared with them.
+  clarificationFileSignature: "",
   boothDimensions: { ...DEFAULT_BOOTH_DIMENSIONS },
   // Known details booth size the AI read: a proposal staff Apply or Discard, and their last decision.
   knownDetailsSize: { proposal: null, decision: null },
@@ -342,6 +373,7 @@ const state = {
   pricingDraftVersion: "",
   olderRecoveryCopyHoldNotice: "",
   quoteSaveConflictAnnounced: false,
+  quoteSaveUnanswered: "",
   pendingQuoteDependencyChanges: [],
   basisConfirmed: false,
   isAnalysisRunning: false,
@@ -349,12 +381,21 @@ const state = {
   isPreparingOutput: false,
   outputReferenceSelection: null,
   aiFailed: false,
+  // The failed analysis's own message, with its support reference; a quote reopened after one has none (#250).
+  aiFailureMessage: "",
+  // The popup's words for an analysis that was refused or failed; see analysisToRunAgain.
+  analysisNotDone: "",
   draftSource: "",
   lastAnalysisMode: ANALYSIS_MODE_STANDARD,
   pendingAnalysisMode: ANALYSIS_MODE_STANDARD,
   isBooting: true,
   isPageUnloading: false,
   isSigningOut: false,
+  // Logout is saving or asking (#209); a sign-in that ends meanwhile waits for staff's answer.
+  isAskingToLogOut: false,
+  signInEndedAtLogout: false,
+  // Another window of this browser signed out, and nobody has signed in there again as far as this page knows (#209).
+  signedOutElsewhere: false,
   authenticationRecoveryRequested: false,
   authenticationRecoveryBoot: false,
   browserRecoveryFileOperations: 0,
@@ -383,12 +424,22 @@ const state = {
   // A quote made by another staff member, open for reading (the server's view_only). Nothing on it is saved.
   quoteViewOnly: false,
   activeJob: null,
+  // The rate the quote had in each currency staff left since (exchangeRateKey). Kept in this tab only.
+  leftExchangeRates: {},
+  // The rate the opened quote was saved with in its reference's own currency, where it is 1 (CU-03). Kept in this tab only.
+  replacedExchangeRate: null,
   quoteCommercialTouched: {
     quoteCurrency: false,
     quoteExchangeRate: false,
     quoteTaxLabel: false,
     quoteTaxRate: false,
   },
+  // The pricing reference's tax (pricingReferenceTaxKey) that staff typed the quote's own beside, or were last asked to
+  // check it against. Not saved: a quote opened again asks once.
+  typedTaxCheckedWith: "",
+  // The typed prices Confirm last held for, as they no longer count (uncountedTypedRows). Not saved: a quote opened again
+  // is told once more.
+  uncountedPricesSaid: [],
   pendingPricingReference: null,
   editingPricingReferenceId: "",
   editingPricingReferenceSource: "",
@@ -400,13 +451,17 @@ const state = {
   pricingReferenceEditSnapshot: "",
   pricingReferenceEditUndoStack: [],
   pricingReferenceEditPendingUndoSnapshot: "",
+  pricingReferenceRowBeforeEdit: null,
   pricingReferenceTableOpenedSnapshot: "",
   pricingReferenceEditNotice: "",
   pricingReferenceAutoLoadToken: "",
   pricingReferenceSavedNotice: "",
   pricingReferenceSaveFailure: null,
+  openedPricingReference: null,
+  openedCompanyProfile: null,
   pricingReferenceDeleteConfirmId: "",
   pricingReferenceDeleteConfirmSource: "",
+  pricingReferenceDeleteVersion: null,
   pricingReferenceDeleteError: "",
   pricingReferenceDeleteBusy: false,
   profileDeleteConfirmId: "",
@@ -416,6 +471,7 @@ const state = {
   profileOverwriteConfirmLabel: "",
   profileOverwriteConfirmOptions: null,
   profileSaveBusy: false,
+  profileSaveUnconfirmed: null,
   profileDeleteBusy: false,
   pendingProfilePack: null,
   profileNameMode: "",
@@ -730,6 +786,9 @@ const elements = {
   cancelQuoteDependencyConfirmButton: qs("#cancelQuoteDependencyConfirmButton"),
   confirmQuoteDependencyChangeButton: qs("#confirmQuoteDependencyChangeButton"),
   resetDraftConfirmModal: qs("#resetDraftConfirmModal"),
+  resetDraftConfirmEyebrow: qs("#resetDraftConfirmModal .basis-chat-eyebrow"),
+  resetDraftConfirmTitle: qs("#resetDraftConfirmTitle"),
+  resetDraftConfirmLoss: qs("#resetDraftConfirmText strong"),
   resetDraftConfirmDetail: qs("#resetDraftConfirmDetail"),
   cancelResetDraftButton: qs("#cancelResetDraftButton"),
   confirmResetDraftButton: qs("#confirmResetDraftButton"),
@@ -863,6 +922,7 @@ function transitionGenerationContext(sessionId = "", runId = "") {
   state.quoteSessionId = safeSessionId;
   if (previousContext.session_id !== safeSessionId) {
     state.pricingDraftVersion = safeSessionId ? false : "";
+    state.quoteSaveUnanswered = "";
   }
   state.lastGenerationRunId = safeRunId;
   state.lastGenerationRunSessionId = safeRunId ? safeSessionId : "";
@@ -1103,55 +1163,129 @@ function exactPricingReferenceSectionTitle(value = "") {
       && String(item?.source || "") === selectedSource
     ))
     : null;
-  const items = Array.isArray(reference?.items) ? reference.items : [];
-  const lookup = new Map();
-  const sectionEvidence = new Map();
-  items.forEach((item) => {
-    const title = basisDisplayTitle(item?.reference_section || item?.source_section || item?.section || "");
-    if (!title) return;
-    referenceSectionTitleAliases(title).forEach((candidate) => {
-      const key = sectionTitleKey(candidate);
-      if (key && !lookup.has(key)) lookup.set(key, title);
+  return reference ? PricingReferenceMemory.of(reference).sectionTitle(text) : "";
+}
+
+// What is worked out from a pricing reference, once for as long as the page has it (#429). It belongs to the loaded
+// object, which is never changed: a newer list is a new object, starts with nothing here, and the old one's goes with it.
+class PricingReferenceMemory {
+  static #memories = new WeakMap();
+
+  static of(reference) {
+    const memories = PricingReferenceMemory.#memories;
+    if (!memories.has(reference)) memories.set(reference, new PricingReferenceMemory(reference));
+    return memories.get(reference);
+  }
+
+  #reference;
+  #keys = new Map();
+  #titles = new Map();
+  #sections = null;
+  #itemsById = null;
+  #itemsByWords = null;
+
+  constructor(reference) {
+    this.#reference = reference;
+  }
+
+  static #once(memory, key, make) {
+    if (!memory.has(key)) memory.set(key, make());
+    return memory.get(key);
+  }
+
+  static #grouped(items, keysOf) {
+    const groups = new Map();
+    items.filter((item) => item && typeof item === "object").forEach((item) => {
+      new Set(keysOf(item)).forEach((key) => {
+        if (key) PricingReferenceMemory.#once(groups, key, () => []).push(item);
+      });
     });
-    const evidenceValues = [
-      item?.reference_section,
-      item?.source_section,
-      item?.section,
-      item?.description,
-      ...(Array.isArray(item?.aliases) ? item.aliases : []),
-      ...(Array.isArray(item?.match_terms) ? item.match_terms : []),
-      ...(Array.isArray(item?.object_families) ? item.object_families : []),
-      ...(Array.isArray(item?.remarks) ? item.remarks : []),
-    ];
-    const evidenceTokens = sectionEvidence.get(title) || new Set();
-    evidenceValues.forEach((evidence) => {
-      sectionTitleKey(evidence).split(/\s+/).filter(Boolean).forEach((token) => evidenceTokens.add(token));
+    return groups;
+  }
+
+  get #catalogue() {
+    const { authority_items: authorityItems, items } = this.#reference;
+    return [authorityItems, items].find(Array.isArray) || [];
+  }
+
+  sectionKey(title) {
+    return PricingReferenceMemory.#once(this.#keys, title, () => sectionTitleKey(title));
+  }
+
+  // The reference's own title for these words, or "".
+  sectionTitle(text) {
+    return PricingReferenceMemory.#once(this.#titles, text, () => this.#findSectionTitle(text));
+  }
+
+  itemsWithId(id) {
+    this.#itemsById ??= PricingReferenceMemory.#grouped(this.#catalogue, (item) => [canonicalPricingAuthorityText(item.id || item.pricing_keyword || "")]);
+    return this.#itemsById.get(id) || [];
+  }
+
+  itemsWithWords(key) {
+    this.#itemsByWords ??= PricingReferenceMemory.#grouped(this.#catalogue, (item) => (
+      [item.description, item.catalog_description, item.pricing_reference_description].filter(Boolean).map(comparableCatalogueReferenceKey)
+    ));
+    return this.#itemsByWords.get(key) || [];
+  }
+
+  #readSections() {
+    const lookup = new Map();
+    const evidence = new Map();
+    const words = new Map();
+    const wordsOf = (value) => PricingReferenceMemory.#once(words, value, () => sectionTitleKey(value).split(/\s+/).filter(Boolean));
+    (Array.isArray(this.#reference.items) ? this.#reference.items : []).forEach((item) => {
+      const title = basisDisplayTitle(item?.reference_section || item?.source_section || item?.section || "");
+      if (!title) return;
+      if (!evidence.has(title)) {
+        evidence.set(title, new Set());
+        referenceSectionTitleAliases(title).forEach((candidate) => {
+          const key = sectionTitleKey(candidate);
+          if (key && !lookup.has(key)) lookup.set(key, title);
+        });
+      }
+      const tokens = evidence.get(title);
+      [
+        item?.reference_section,
+        item?.source_section,
+        item?.section,
+        item?.description,
+        ...(Array.isArray(item?.aliases) ? item.aliases : []),
+        ...(Array.isArray(item?.match_terms) ? item.match_terms : []),
+        ...(Array.isArray(item?.object_families) ? item.object_families : []),
+        ...(Array.isArray(item?.remarks) ? item.remarks : []),
+      ].forEach((value) => wordsOf(value).forEach((token) => tokens.add(token)));
     });
-    sectionEvidence.set(title, evidenceTokens);
-  });
-  const inputKeys = referenceSectionTitleAliases(text).map(sectionTitleKey).filter(Boolean);
-  const exact = inputKeys.map((key) => lookup.get(key)).find(Boolean);
-  if (exact) return exact;
-  const inputTokens = new Set(inputKeys.join(" ").split(/\s+/).filter(Boolean));
-  if (!inputTokens.size) return "";
-  let bestTitle = "";
-  let bestScore = 0;
-  let tied = false;
-  sectionEvidence.forEach((tokens, title) => {
-    let overlap = 0;
-    inputTokens.forEach((token) => {
-      if (tokens.has(token)) overlap += 1;
+    return { lookup, evidence };
+  }
+
+  #findSectionTitle(text) {
+    this.#sections ??= this.#readSections();
+    const { lookup, evidence } = this.#sections;
+    const inputKeys = referenceSectionTitleAliases(text).map((alias) => this.sectionKey(alias)).filter(Boolean);
+    const exact = inputKeys.map((key) => lookup.get(key)).find(Boolean);
+    if (exact) return exact;
+    const inputTokens = new Set(inputKeys.join(" ").split(/\s+/).filter(Boolean));
+    if (!inputTokens.size) return "";
+    let bestTitle = "";
+    let bestScore = 0;
+    let tied = false;
+    evidence.forEach((tokens, title) => {
+      let overlap = 0;
+      inputTokens.forEach((token) => {
+        if (tokens.has(token)) overlap += 1;
+      });
+      const score = overlap / inputTokens.size;
+      if (score >= 0.6 && score > bestScore) {
+        bestTitle = title;
+        bestScore = score;
+        tied = false;
+      } else if (score >= 0.6 && score === bestScore && title !== bestTitle) {
+        tied = true;
+      }
     });
-    const score = inputTokens.size ? overlap / inputTokens.size : 0;
-    if (score >= 0.6 && score > bestScore) {
-      bestTitle = title;
-      bestScore = score;
-      tied = false;
-    } else if (score >= 0.6 && score === bestScore && title !== bestTitle) {
-      tied = true;
-    }
-  });
-  return tied ? "" : bestTitle;
+    return tied ? "" : bestTitle;
+  }
 }
 
 function normalizeQuoteBasisTitle(value = "") {
@@ -1433,8 +1567,9 @@ function safeLastSelectionJson() {
   }
 }
 
-function clearLastSelectionState() {
+function clearLastSelectionState(keepScope = "") {
   try {
+    if (keepScope && BrowserTabRecovery.scopeOf(window.localStorage, LAST_SELECTION_STORAGE_KEY) === keepScope) return;
     window.localStorage.removeItem(LAST_SELECTION_STORAGE_KEY);
   } catch {
     // Ignore storage failures; the quote flow does not depend on last-used defaults.
@@ -1517,7 +1652,14 @@ function generationProfileIdForPayload() {
 }
 
 function syncSelectedPricingReference() {
-  if (quoteCommercialReviewRequired()) return;
+  if (quoteCommercialReviewRequired()) {
+    // A changed reference that was deleted since: staff are told that it is gone.
+    const { reason_code: reason, blocked_identity: blocked } = state.quoteCommercialReview;
+    if (reason === "pricing_reference_digest_mismatch" && !currentPricingReference()) {
+      setQuoteCommercialReview("pricing_reference_unavailable", blocked?.id, blocked?.source);
+    }
+    return;
+  }
   const establishedBasis = quoteCommercialSnapshotPricingBasis();
   if (establishedBasis) {
     state.pricingReferenceId = establishedBasis.id;
@@ -1592,9 +1734,20 @@ function updateGeneratorCopy() {
     : generator.dropMeta;
 }
 
+// The page only waits in these: for an analysis, or for an Excel or PDF.
+const WAITING_STAGES = ["analyzing", "generating"];
+
 function setWorkflowStage(stage) {
+  if (WAITING_STAGES.includes(stage) && !WAITING_STAGES.includes(state.workflowStage)) state.stageBeforeWaiting = state.workflowStage;
   state.workflowStage = stage;
   document.body.dataset.workflowStage = stage;
+}
+
+// The step the quote is at, as it is saved. While this page only waits, the quote keeps the step from before until a result
+// is there, so an analysis that is refused, or never starts, leaves it as it was (#250), and an Excel or PDF of a saved
+// quote starts without saving it again (#429).
+function quoteWorkflowStage() {
+  return WAITING_STAGES.includes(state.workflowStage) ? state.stageBeforeWaiting : state.workflowStage;
 }
 
 function parseTimestampMs(value) {
@@ -1663,6 +1816,9 @@ function startAnalysisElapsedTimer(startedAt = activeJobStartedAt()) {
 }
 
 const GENERIC_FAILURE_MESSAGE = "Failed. Please try again. Contact support if this keeps happening.";
+const ANALYSIS_UNREAD_MESSAGE = "The analysis result could not be read. It may still be running. Press Re-Analyse to check it again. This does not start a new analysis while the files and details stay the same.";
+// A kept analysis whose files or details staff changed since it started is not used (#209).
+const ANALYSIS_INPUTS_CHANGED_MESSAGE = "The files or details changed after the last analysis started, so its result was not used.";
 // An analysis that found nothing quotable in the uploads (owner, #250): AGENTS.md's request for booth renders.
 const NO_QUOTE_BASIS_MESSAGE = "Please upload the booth render images first so I can analyze the design and prepare the quote. This analysis was still charged.";
 // Fixed Re texts the server may send; any other server text is never shown (#430 R2).
@@ -1670,11 +1826,28 @@ const BASIS_CHAT_REPLY_UNUSABLE_CODE = "basis_chat_reply_unusable";
 const BASIS_CHAT_REPLY_UNUSABLE_MESSAGE = "The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it.";
 // #430 R3: the server refuses a reply to an old, used-up or foreign question with this one text.
 const BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE = "I could not use that question any more. Please send the full change in one message.";
+// The Re message is kept, not sent again: Re on its line, or a refresh, reads its reply (#209).
+const BASIS_CHAT_UNREAD_ADVICE = "It may still be running. Press Re on that line to check it again. This does not send your message again. If you change or leave this quote first, the reply is not used.";
+const BASIS_CHAT_DROPPED_MESSAGE = "The reply to your last Re message was not used, because the quote changed first or it was not read in time. Send it again if you still need it.";
+// A save or delete whose answer, and then the list that would show it, could not be read (#209).
+const PROFILE_SAVE_UNCONFIRMED_MESSAGE = "The profile may have been saved, but the profile list could not be read to check. Press Save to check again.";
+const PROFILE_NEWEST_UNREAD_MESSAGE = "Not saved: a newer version of this company profile was saved after you loaded it, and it could not be read. Your changes are still here. Press Save to try again.";
+const PROFILE_DELETE_UNCONFIRMED_MESSAGE = "The profile may have been deleted, but the profile list could not be read to check. Press Delete to check again.";
+const PRICING_REFERENCE_SAVE_UNCONFIRMED_MESSAGE = "The pricing reference may have been saved, but the list could not be read to check. Press Save to check again.";
+// A delete names the version that was open when staff asked for it (#209).
+const PRICING_REFERENCE_DELETE_UNREAD_MESSAGE = "This pricing reference could not be read, so it was not deleted. Press Delete to try again.";
+const PRICING_REFERENCE_DELETE_CONFLICT_MESSAGE = "Not deleted: a newer version of this pricing reference was saved after you opened it. The newest version is now loaded. Check it, then press Delete again if it should still go.";
+const PRICING_REFERENCE_DELETE_NEWER_MESSAGE = "Not deleted: a newer version of this pricing reference was saved after you pressed Delete. Press Delete again if it should still go.";
+const PRICING_REFERENCE_DELETE_CONFLICT_UNREAD_MESSAGE = "Not deleted: a newer version of this pricing reference was saved after you opened it, and it could not be loaded. Press Delete to try again.";
+const PRICING_REFERENCE_DELETE_UNCONFIRMED_MESSAGE = "The pricing reference may have been deleted, but the list could not be read to check. Press Delete to check again.";
+// The server's words (QUOTE_TOO_LONG_MESSAGE), for a save this page refuses before it is sent.
+const QUOTE_TOO_LONG_MESSAGE = "This quote is too long to save: its Quote Basis is over the size one quote can hold. Split it into two quotes.";
 const BASIS_CHAT_ADMISSION_MESSAGES = new Set([
   "Please type a message about the selected line.",
   "Please keep the message to 1,000 characters or fewer.",
   "This line has changed since it was selected. Close Re, open it again on the line and resend.",
   BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE,
+  QUOTE_TOO_LONG_MESSAGE,
 ]);
 
 function errorReferenceFrom(data = {}) {
@@ -1740,11 +1913,58 @@ function newClientErrorReference() {
 const PRICING_SELECTION_STALE_MESSAGE = "This quote changed in another tab or session. Reopen it to see the latest version, then select the match again.";
 // A save refused because another tab or session saved the quote first (#209). The page keeps its work until staff choose.
 const QUOTE_SAVE_CONFLICT_MESSAGE = "This quote changed in another tab or session. Reopen it to see the latest version, or save your work as a new quote. Reopen drops the changes on this page. Save as a new quote keeps them and leaves the other quote as it is.";
+// A save that went through without its files or logo, because the server's own could not be read (#209 row 34). After a
+// refresh the page cannot tell whether one of them changed, so it never says that one did.
+const QUOTE_FILES_UNREAD_MESSAGE = "Any files or logo you added, replaced or removed may not be saved yet, because the files already saved with this quote could not be read. Your other changes are saved. Keep this page open and try again.";
+// The same dialog after a request that may have saved the quote got no answer: no other tab need have changed it (#445).
+const QUOTE_SAVE_UNANSWERED_MESSAGE = "The server did not answer, so this page cannot tell whether your last change was saved. Reopen the quote and make that change again, or save your work as a new quote. Reopen drops the changes on this page. Save as a new quote keeps them and leaves the other quote as it is.";
+// The quote was saved before, and the app itself says that it has no such quote now (#209).
+const QUOTE_GONE_MESSAGE = "This quote is no longer in the Dashboard: it was deleted, or you can no longer open it. Your work is still on this page. Save as a new quote to keep it.";
+// A save was answered, but the answer does not say that the quote was saved.
+const QUOTE_SAVE_UNVERIFIED_MESSAGE = "Quote could not be saved with a verified acknowledgement. Reopen the saved quote before trying again.";
 // A later Excel run was admitted on this quote, so this run stopped before publishing (#209 owner answer Q4).
 const GENERATION_SUPERSEDED_MESSAGE = "A newer Excel for this quote was started in another tab or session. Reopen the quote to get it.";
 
+// The failures staff can fix, in their own words: what is wrong and what to do (#250). First by the reason the server
+// gives (its answer never says more than the reason), then by the code. Every other failure keeps the general words.
+// docs/error-codes.md sorts every code into one of the two; tests/test_fixable_failures.py holds this page to it.
+const FAILURE_REASON_MESSAGES = new Map([
+  ["pricing_reference_revision_conflict", "A newer version of this pricing reference was saved after you opened it, and it could not be loaded. Your changes are still here. Press Save to try again."],
+  ["pricing_reference_missing", "This pricing reference was deleted or is not available. Refresh the page to see the current list."],
+  ["pricing_reference_name_taken", "A pricing reference with this name already exists. Choose a different pricing reference name, or refresh the page and switch to Manage to edit it."],
+  ["pricing_reference_is_default", "This is the default pricing reference, so it cannot be deleted."],
+  ["profile_revision_conflict", "This company profile changed in another tab or session. Refresh the page, load it again, then make your change again."],
+  ["profile_revision_required", "This company profile changed in another tab or session. Refresh the page, load it again, then make your change again."],
+  ["profile_collision", "A company profile with this name already exists. Choose a different name, or press Save again to replace it if it is yours."],
+  ["profile_unavailable", "This company profile was deleted or is no longer shared with you. Refresh the page to see the current list."],
+  ["profile_logo_refused", "The logo of this company profile cannot be kept. Use a PNG or JPEG logo of 2 MB or less, then save again."],
+]);
+const FAILURE_CODE_MESSAGES = new Map([
+  ["CONNECTION_LOST", "The connection was interrupted. Check your internet connection, then try again."],
+  ["RATE_LIMITED", "Too many requests in a short time. Wait a minute, then try again."],
+  ["AUTH_REQUIRED", "You are signed out. Sign in, then try again."],
+  ["CSRF_INVALID", "This page is out of date. Refresh it, then try again."],
+  ["SCOPE_DENIED", "You do not have permission to do this. Ask an admin if you need it."],
+  ["NOT_FOUND", "This is no longer there, or you do not have access to it. Refresh the page to see the current list."],
+  ["UPLOAD_LIMIT_EXCEEDED", "This upload is too large. Use a smaller file, or fewer files, then try again."],
+  ["BASIS_STALE", "This quote changed in another tab or session. Reopen it to see the latest version, then try again."],
+  ["PROFILE_UNAVAILABLE", "The company profile was deleted or is not available. Choose another company profile, or save a new one, then try again."],
+]);
+// The server knows no such Re message, and this page never heard that it had arrived.
+const RE_NOT_SENT_MESSAGE = "Your Re message was not sent, or its reply is no longer there. Send it again.";
+// An analysis, Re message, Excel or PDF run the server no longer knows, or one of a quote deleted since.
+const JOB_GONE_MESSAGE = "This run or its quote is no longer there. Open the quote again from the Dashboard, then start it again.";
+
+// The message of a failure with no words of its own at the place that shows it: a fixable cause says what to do.
 function genericFailureMessage(data = {}, fallback = "INTERNAL_ERROR") {
-  return failureMessage(GENERIC_FAILURE_MESSAGE, data, fallback);
+  const answer = data && typeof data === "object" ? data : {};
+  // The server's own words on a size limit name the limit.
+  const limitMessage = typeof answer.limit_message === "string" ? answer.limit_message.trim() : "";
+  if (limitMessage) return failureMessage(limitMessage, data, "UPLOAD_LIMIT_EXCEEDED");
+  const code = errorCodeFrom(data, fallback);
+  const runGone = code === "NOT_FOUND" && ["ANALYSIS_FAILED", "EXPORT_FAILED"].includes(fallback);
+  const message = FAILURE_REASON_MESSAGES.get(answer.reason) || (runGone ? JOB_GONE_MESSAGE : FAILURE_CODE_MESSAGES.get(code));
+  return failureMessage(message || GENERIC_FAILURE_MESSAGE, data, fallback);
 }
 
 function genericFailureMessages(data = {}, fallback = "INTERNAL_ERROR") {
@@ -1778,13 +1998,15 @@ function analysisJobFailureMessage(data = {}) {
   if (data && typeof data === "object" && data.reason_code === "no_quote_basis") {
     return failureMessage(NO_QUOTE_BASIS_MESSAGE, data, "DESIGN_REQUIRED");
   }
-  const limitMessage = data && typeof data === "object" && typeof data.limit_message === "string" ? data.limit_message.trim() : "";
-  return limitMessage ? failureMessage(limitMessage, data, "UPLOAD_LIMIT_EXCEEDED") : genericFailureMessage(data, "ANALYSIS_FAILED");
+  if (errorCodeFrom(data) === "IDEMPOTENCY_CONFLICT") {
+    return failureMessage("This analysis was already started once, and its result is no longer there. Start the analysis again: it is a new AI run and is charged.", data);
+  }
+  return genericFailureMessage(data, "ANALYSIS_FAILED");
 }
 
 function aiAnalysisFailureMessage(data = {}) {
   const invalidReferenceMessage = aiAnalysisInvalidReferenceMessage(data);
-  return failureMessage(invalidReferenceMessage || GENERIC_FAILURE_MESSAGE, data, "ANALYSIS_FAILED");
+  return invalidReferenceMessage ? failureMessage(invalidReferenceMessage, data, "ANALYSIS_FAILED") : genericFailureMessage(data, "ANALYSIS_FAILED");
 }
 
 function fetchFailureLogDetails(url, details = {}) {
@@ -1795,6 +2017,7 @@ function fetchFailureLogDetails(url, details = {}) {
 // shows on every step: Quote Basis and all in it are hidden on the others.
 function showAiRunningBanner(message = ANALYSIS_WAIT_ESTIMATE, startedAt = activeJobStartedAt()) {
   // A new analysis replaces the last one's error, and what kept it from starting.
+  state.analysisNotDone = "";
   renderMessages([], "", { source: "analysis" });
   blockedStepMessage.forget();
   elements.aiFailureBanner.hidden = false;
@@ -1807,12 +2030,28 @@ function showAiRunningBanner(message = ANALYSIS_WAIT_ESTIMATE, startedAt = activ
   startAnalysisElapsedTimer(startedAt);
 }
 
+// What staff read for a failed analysis, with its code: the popup, and Next's tooltip while the failure stands (#250).
+function aiFailureText(message = "") {
+  const detail = String(message || "").replace(/^AI analysis failed\.?\s*/i, "").trim() || genericFailureMessage({}, "ANALYSIS_FAILED");
+  const text = detail.startsWith(NO_QUOTE_BASIS_MESSAGE) ? detail : `AI analysis failed. ${detail.replace(/^Failed\.\s*/, "")}`;
+  return withErrorCode(text, "ANALYSIS_FAILED");
+}
+
 // A failed analysis is an error in the step message popup, not a banner in the page (owner, #250).
 function showAiFailureBanner(message = "") {
-  const detail = String(message || "").replace(/^AI analysis failed\.?\s*/i, "").trim() || genericFailureMessage({}, "ANALYSIS_FAILED");
   clearAiFailureBanner();
-  const text = detail.startsWith(NO_QUOTE_BASIS_MESSAGE) ? detail : `AI analysis failed. ${detail.replace(/^Failed\.\s*/, "")}`;
-  renderMessages([withErrorCode(text, "ANALYSIS_FAILED")], "error", { source: "analysis" });
+  sayAnalysisNotDone(aiFailureText(message));
+}
+
+function sayAnalysisNotDone(text) {
+  state.analysisNotDone = text;
+  renderMessages([text], "error", { source: "analysis" });
+}
+
+// While Quote Basis holds nothing to confirm: how the last analysis was refused or failed, which is what Confirm says (#250).
+function analysisToRunAgain() {
+  if (state.aiFailed) return aiFailureText(state.aiFailureMessage);
+  return quoteBasisIsEmpty() ? state.analysisNotDone : "";
 }
 
 const AI_ANALYSIS_BLOCKED_TITLE = "AI analysis blocked.";
@@ -1820,7 +2059,12 @@ const AI_ANALYSIS_BLOCKED_TITLE = "AI analysis blocked.";
 const STEP_BLOCKED_TITLE = "This step is blocked.";
 const ADD_FILES_FOR_STEP_REASON = "Add reference files before opening this step.";
 const ADD_FILES_FOR_ANALYSIS_REASON = "Add at least one reference file before starting analysis.";
+const NO_COMPANY_PROFILE_REASON = "Choose a company profile under Current Profile before starting analysis.";
+// The server knows no such analysis, and this page never heard that it had started: the sign-in ended first or the start
+// never got there, or, rarely, the server started again since and forgot it.
+const ANALYSIS_NOT_STARTED_MESSAGE = "The analysis did not start, or its result is no longer there. Press Re-Analyse to start it.";
 const COMMERCIAL_DETAILS_REASON = "Check the quote's commercial details first.";
+const COPY_REFERENCES_UNREAD_MESSAGE = "The new quote was not made: the pricing references could not be read. Nothing was changed. Try again.";
 const VIEW_ONLY_FILE_REASON = "Only an existing file can be opened in a view-only quote.";
 // A view-only quote whose next step has no content yet: staff cannot add it, the quote is not that far.
 const VIEW_ONLY_NO_BASIS_REASON = "This quote has no Quote Basis yet.";
@@ -1829,28 +2073,77 @@ const VIEW_ONLY_NO_OUTPUT_REASON = "This quote has no Output yet.";
 const BLOCKED_STEP_CODES = new Map([
   [ADD_FILES_FOR_STEP_REASON, "DESIGN_REQUIRED"],
   [ADD_FILES_FOR_ANALYSIS_REASON, "DESIGN_REQUIRED"],
-  [QUOTE_COMMERCIAL_REVIEW_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE"],
   [COMMERCIAL_DETAILS_REASON, "PRICING_REFERENCE_UNAVAILABLE"],
+  [MISSING_PRICING_REFERENCES_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE"],
   [VIEW_ONLY_FILE_REASON, "SCOPE_DENIED"],
   [VIEW_ONLY_NO_BASIS_REASON, "STATE_CONFLICT"],
   [VIEW_ONLY_NO_OUTPUT_REASON, "STATE_CONFLICT"],
 ]);
 
 function blockedStepCode(reason = "") {
+  if (String(reason).startsWith(QUOTE_COMMERCIAL_REVIEW_LEAD)) return "PRICING_REFERENCE_UNAVAILABLE";
   return BLOCKED_STEP_CODES.get(reason) || "NEEDS_INPUT";
+}
+
+// Why the server refused an analysis. Its words for a pricing review never say which: the review its answer carries does.
+function blockedAnalysisReason(data = {}, errors = []) {
+  const review = serverQuoteCommercialReviewFromResponse(data);
+  return review ? quoteCommercialReviewText(review) : errors.join(" ");
 }
 
 // An analysis the server refused, or whose answer needs a review first.
 function showAiBlockedBanner(message = "Complete the required details, then retry analysis.", code = "") {
   const detail = String(message || "").replace(/^AI analysis blocked\.?\s*/i, "").trim() || "Complete the required details, then retry analysis.";
   clearAiFailureBanner();
-  renderMessages([withErrorCode(`${AI_ANALYSIS_BLOCKED_TITLE} ${detail}`, code || blockedStepCode(detail))], "error", { source: "analysis" });
+  sayAnalysisNotDone(withErrorCode(`${AI_ANALYSIS_BLOCKED_TITLE} ${detail}`, code || blockedStepCode(detail)));
 }
+
+// The save before an analysis did not go through, so nothing was analysed or charged. A quote changed elsewhere, or one too
+// long to save, is the "Quote not saved" dialog, not an analysis failure.
+function showDraftNotSaved(failure) {
+  if (quoteSaveConflict.report()) clearAiFailureBanner();
+  else if (failure?.quote_too_long) {
+    clearAiFailureBanner();
+    showQuoteNotSavedModal(`The AI was not asked, so nothing was analysed. ${quoteSessionDraftSynchronizationFailureMessage(failure)}`);
+  } else showAiFailureBanner(quoteSessionDraftSynchronizationFailureMessage(failure));
+}
+
+// What staff read when an analysis is refused or fails: the same at its start, at its end and after a refresh in between
+// (#250). An answer with a support reference, for a start sent before or to a page that is out of date is an error of the
+// analysis; any other refusal says what the analysis still needs.
+function showDraftRefused(data = {}) {
+  const answer = data.result || data;
+  const blocked = data.status === "blocked" && !errorReferenceFrom(answer)
+    && !["IDEMPOTENCY_CONFLICT", "CSRF_INVALID"].includes(errorCodeFrom(data));
+  showQuoteBeforeAnalysis(blocked ? "details_review" : "ready_to_analyze");
+  if (blocked) showAiBlockedBanner(blockedAnalysisReason(data, data.errors || answer.errors || ["Draft failed."]), errorCodeFrom(data, "INVALID_REQUEST"));
+  else showAiFailureBanner(analysisJobFailureMessage(answer));
+}
+
+// A finger is wider than a point: a phone gives a tap to a button up to 16 px beside it. What a second press must not meet
+// stands this far from the first, with some room to spare.
+const FINGER_REACH_PX = 24;
 
 // Why a step was refused, in the step message popup on whichever step staff are, on every press (#250). `reasonNow`
 // gives the reason as it is now and "" once it is gone, so the message follows its cause and closes with it.
 class BlockedStepMessage {
   static SOURCE = "blocked_step";
+  // The box of each detail that missingCustomerFields and missingQuoteCompanyFields name, as they stand on the page.
+  static BOXES = {
+    "Quote Pricing Reference": "#profileSelect", "Exchange rate above 0": "#quoteExchangeRate", "Client name": "#clientNameEditor",
+    "Client address": "#clientAddressEditor", "Attention person": "#clientAttentionEditor", "Attention title": "#clientTitleEditor",
+    "Quote date": "#quoteDate", "Quotation Title": "#projectTitleEditor", "Show name": "#showName", "Project number": "#projectNumberEditor",
+    "Header logo": "#headerLogoPreview", "Header details": "#headerDetailsEditor", "Quotation Company": "#quoteCompanyNameEditor",
+    "Company signatory": "#companySignatoryEditor", "Signatory title": "#companyTitleEditor", "Acceptance text": "#acceptanceTextEditor",
+    "Person label": "#personLabelEditor", "Stamp label": "#stampLabelEditor",
+  };
+
+  // The boxes a text names that staff can see, from the top of the page down. A longer name, such as "Header logo in PNG
+  // or JPEG", holds the name of its box.
+  static boxesNamedIn(text) {
+    return Object.entries(BlockedStepMessage.BOXES).filter(([name]) => text.includes(name))
+      .map(([, box]) => document.querySelector(box)).filter((box) => box?.getClientRects().length);
+  }
 
   constructor(popup) {
     this.popup = popup;
@@ -1865,6 +2158,26 @@ class BlockedStepMessage {
     this.options = options;
     const reason = reasonNow();
     if (reason) this.show(reason);
+  }
+
+  // On a phone the message covers the page from side to side: where it lies over the first box it names, or that box is
+  // out of the window, the box goes to the top. The room this needs below the last box stays until the step changes, so
+  // neither the button staff pressed nor the box they type in moves under them.
+  uncover() {
+    if (!onPhoneScreen() || !this.popup.isOpen() || this.popup.source !== BlockedStepMessage.SOURCE) return;
+    const [box] = BlockedStepMessage.boxesNamedIn(this.popup.text);
+    if (!box) return;
+    const place = box.getBoundingClientRect();
+    if (place.top >= 0 && place.bottom <= this.popup.popup.getBoundingClientRect().top) return;
+    const pressed = elements.sideNextButton.getBoundingClientRect();
+    document.querySelector(".workspace-pane-scroll").classList.add("has-message-room");
+    box.scrollIntoView({ block: "start" });
+    // Back stands above Next. After an earlier refusal the room is there already and the page moves less, so Back can come
+    // to lie where Next was pressed: then the page goes on until Back is out of a finger's reach, and a second press leaves
+    // no step.
+    const back = elements.sideBackButton.getBoundingClientRect();
+    const clear = pressed.bottom + FINGER_REACH_PX;
+    if (back.top < clear && back.bottom > pressed.top) window.scrollBy(0, back.top - clear);
   }
 
   // The page changed: the message keeps up with its reason while it is open. One staff closed stays closed.
@@ -1892,9 +2205,52 @@ class BlockedStepMessage {
   }
 }
 
+// The width at which the stylesheet lays the page out for a phone.
+function onPhoneScreen() {
+  return Boolean(globalThis.matchMedia?.("(max-width: 640px)").matches);
+}
+
+// The page goes by itself to something staff asked for. A button of it can then lie where they pressed, and the second tap
+// of a double tap would press what nobody has seen yet: `guard` leaves such a press out.
+class PageJump {
+  static SEEN_AFTER_MS = 700;
+
+  constructor() {
+    this.wentAt = -Infinity;
+    this.asked = null;
+  }
+
+  // The press that asked for it: what comes can also lie there without a scroll.
+  askedBy({ clientX, clientY }) {
+    this.asked = { x: clientX, y: clientY };
+  }
+
+  go(element, block) {
+    const { top } = element.getBoundingClientRect();
+    element.scrollIntoView({ block });
+    const place = element.getBoundingClientRect();
+    if (place.top !== top || this.reachesInto(place)) this.wentAt = performance.now();
+  }
+
+  reachesInto({ left, right, top, bottom }) {
+    return Boolean(this.asked) && this.asked.x > left - FINGER_REACH_PX && this.asked.x < right + FINGER_REACH_PX
+      && this.asked.y > top - FINGER_REACH_PX && this.asked.y < bottom + FINGER_REACH_PX;
+  }
+
+  // Judged by the press's own time, as a slow page gets to it later. A key or a screen reader's press (detail 0) counts.
+  isSecondTap(event) {
+    return event.detail > 0 && event.timeStamp - this.wentAt < PageJump.SEEN_AFTER_MS;
+  }
+
+  guard(action) {
+    return (event) => (this.isSecondTap(event) ? event.preventDefault() : action(event));
+  }
+}
+
 function showBlockedAction(reasonNow, options = {}) {
   blockedStepMessage.say(reasonNow, options);
   if (options.details !== false && missingDetailFields().length) setDetailsDrawer(true);
+  blockedStepMessage.uncover();
 }
 
 function clearAiFailureBanner() {
@@ -1906,7 +2262,8 @@ function clearAiFailureBanner() {
 
 // Another quote is on the page: an error staff closed on the last one does not stay closed on this one.
 function forgetQuoteErrors() {
-  ["analysis", "file", "export", "download"].forEach((source) => renderMessages([], "", { source }));
+  state.analysisNotDone = "";
+  ["analysis", "file", "export", "download", CURRENCY_KEPT_SOURCE].forEach((source) => renderMessages([], "", { source }));
   blockedStepMessage.forget();
 }
 
@@ -1952,23 +2309,37 @@ const PROFILE_LOGO_TYPES = new Set(["image/png", "image/jpeg"]);
 function profileLogoFileRefusal(file = {}) {
   const type = String(file.type || "").toLowerCase();
   if (!PROFILE_LOGO_TYPES.has(type) || !(Number(file.size) <= PROFILE_LOGO_MAX_BYTES)) {
-    return "Use a PNG or JPEG logo of 2 MB or less.";
+    return PROFILE_LOGO_REFUSAL;
   }
   return "";
+}
+
+const PROFILE_LOGO_REFUSAL = "Use a PNG or JPEG logo of 2 MB or less.";
+
+// A logo's data under the type its first bytes have, or "" when it is neither a PNG nor a JPEG: a renamed file keeps the
+// type of its new name, and the Excel would hold a picture that no program can show.
+function pictureLogoDataUrl(dataUrl = "") {
+  const content = String(dataUrl || "").replace(/^data:[^,]*,/, "");
+  const type = content.startsWith("iVBORw0KGgo") ? "image/png" : content.startsWith("/9j/") ? "image/jpeg" : "";
+  return type ? `data:${type};base64,${content}` : "";
 }
 
 // The analysis takes these types only (the server refuses others, such as GIF, when it starts).
 const ACCEPTED_REFERENCE_FILE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
 const ACCEPTED_REFERENCE_FILES_MESSAGE = "Add JPG, PNG, WebP or PDF files only.";
 
+// The last file that was not taken, as staff were told of it: an analysis that waited for its read does not start.
+let refusedFileMessage = "";
+
 // A file staff chose that was not taken, in Upload, the company profile or Settings: said in the popup.
 function showFileRefusal(message, code) {
-  renderMessages([withErrorCode(message, code)], "error", { source: "file", anyView: true });
+  refusedFileMessage = withErrorCode(message, code);
+  renderMessages([refusedFileMessage], "error", { source: "file", anyView: true });
 }
 
 // The same beside the upload.
 function refuseReferenceFiles(message, code) {
-  setImageUploadStatus(message);
+  sayUploadResult(message);
   showFileRefusal(message, code);
 }
 
@@ -2000,7 +2371,11 @@ function dataUrlBytes(dataUrl = "") {
   try {
     if (/;base64(?:;|$)/i.test(metadata)) {
       const binary = window.atob ? window.atob(payload) : atob(payload);
-      return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+      // A plain loop: Uint8Array.from with a function takes about 15 times as long, which stopped the page for seconds
+      // on a quote with large files.
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+      return bytes;
     }
     return new TextEncoder().encode(decodeURIComponent(payload));
   } catch {
@@ -2030,6 +2405,15 @@ async function ensureContentFingerprint(entry = {}) {
   if (existing) return { ...entry, content_fingerprint: existing };
   const fingerprint = await contentFingerprintFromDataUrl(entry.data_url || "");
   return { ...entry, content_fingerprint: fingerprint };
+}
+
+// The server's answer lists a quote's files without a fingerprint of their content. Each gets one from its own content
+// before it is matched with the files the draft names, so another file of the same name, type and size never takes its
+// content (PR 568 G2 L4). One file at a time, so the page answers between large files and holds the bytes of one only.
+async function fingerprintedServerFiles(files = []) {
+  const fingerprinted = [];
+  for (const file of files.filter(isPlainObject)) fingerprinted.push(await ensureContentFingerprint(file));
+  return fingerprinted;
 }
 
 function referenceFileDependencyKey(image = {}) {
@@ -2303,29 +2687,37 @@ async function referencePdfPages(images) {
   return pages;
 }
 
-async function filesToImageEntries(files, limit = MAX_REFERENCE_IMAGES) {
-  return Promise.all(
-    Array.from(files)
-      .filter(isAcceptedReferenceFile)
-      .slice(0, limit)
-      .map(async (file) => {
-        const [dataUrl, arrayBuffer] = await Promise.all([
-          fileToDataUrl(file),
-          typeof file.arrayBuffer === "function" ? file.arrayBuffer() : Promise.resolve(null),
-        ]);
-        const contentFingerprint = arrayBuffer
-          ? await sha256ContentFingerprint(arrayBuffer)
-          : await contentFingerprintFromDataUrl(dataUrl);
-        if (!contentFingerprint) throw new Error("Reference file content could not be verified.");
-        return {
-          name: file.name,
-          type: referenceFileType({ name: file.name, type: file.type, data_url: dataUrl }),
-          size: file.size,
-          content_fingerprint: contentFingerprint,
-          data_url: dataUrl,
-        };
-      })
-  );
+// What staff chose, read whole, with the fingerprint of its content. A read that never ends fails at the limit, so
+// nothing waits on it for good; what it gives later is not used.
+async function readChosenFile(file) {
+  let timer = 0;
+  try {
+    const limit = new Promise((_resolve, reject) => {
+      timer = window.setTimeout(() => reject(new Error("The file took too long to read.")), FILE_READ_MAX_MS);
+    });
+    const [dataUrl, arrayBuffer] = await Promise.race([limit, Promise.all([
+      fileToDataUrl(file),
+      typeof file.arrayBuffer === "function" ? file.arrayBuffer() : Promise.resolve(null),
+    ])]);
+    const contentFingerprint = arrayBuffer
+      ? await sha256ContentFingerprint(arrayBuffer)
+      : await contentFingerprintFromDataUrl(dataUrl);
+    if (!contentFingerprint) throw new Error("Reference file content could not be verified.");
+    return { dataUrl, contentFingerprint };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function referenceFileEntry(file) {
+  const { dataUrl, contentFingerprint } = await readChosenFile(file);
+  return {
+    name: file.name,
+    type: referenceFileType({ name: file.name, type: file.type, data_url: dataUrl }),
+    size: file.size,
+    content_fingerprint: contentFingerprint,
+    data_url: dataUrl,
+  };
 }
 
 function imageDuplicateKey(image = {}) {
@@ -2359,8 +2751,33 @@ function imageCapacity(existingImages = state.images) {
   return Math.max(0, MAX_REFERENCE_IMAGES - existingImages.length);
 }
 
+// The line under the upload box: what was said last, and that a file is being read for as long as one is. The reads are
+// counted here because state.browserRecoveryFileOperations counts a logo too.
+const uploadLine = { reads: 0, said: "" };
+
+function showUploadLine() {
+  if (!elements.imageUploadStatus) return;
+  elements.imageUploadStatus.textContent = [uploadLine.said, uploadLine.reads ? FILE_BEING_READ_MESSAGE : ""].filter(Boolean).join(" ");
+}
+
 function setImageUploadStatus(message = "") {
-  if (elements.imageUploadStatus) elements.imageUploadStatus.textContent = message;
+  uploadLine.said = message;
+  showUploadLine();
+}
+
+// What became of the files chosen. While reads overlap each adds its own, so none hides what another left out.
+function sayUploadResult(message) {
+  setImageUploadStatus(uploadLine.reads ? [uploadLine.said, message].filter(Boolean).join(" ") : message);
+}
+
+async function withReferenceFileRead(read) {
+  if (!uploadLine.reads) uploadLine.said = "";
+  uploadLine.reads += 1;
+  showUploadLine();
+  try { return await read(); } finally {
+    uploadLine.reads -= 1;
+    showUploadLine();
+  }
 }
 
 async function addImagesFromFiles(files) {
@@ -2375,67 +2792,90 @@ async function withBrowserRecoveryFileOperation(operation) {
   try { return await operation(); } finally { state.browserRecoveryFileOperations -= 1; }
 }
 
+// The last file that could not be read, as staff were told of it.
+let unreadFileMessage = "";
+
 // A file staff chose counts as a change of the quote from then on, so the quote is not left or copied while the page
 // reads it. This comes first in what leaves or copies the quote: the sign-in can end and the quote can change during the
-// wait, so whatever the caller decides by is read after it.
-async function waitForDraftFileReads(loading) {
-  if (!state.browserRecoveryFileOperations || appIsBusy()) return;
+// wait, so whatever the caller decides by is read after it. Returns the message of a file that could not be read meanwhile.
+async function waitForDraftFileReads(loading, until = Infinity) {
+  if (!state.browserRecoveryFileOperations || appIsBusy()) return "";
+  unreadFileMessage = "";
   setDashboardLoadingState(true, loading);
-  while (state.browserRecoveryFileOperations) await new Promise((resolve) => window.setTimeout(resolve, 50));
+  while (state.browserRecoveryFileOperations && Date.now() < until) await new Promise((resolve) => window.setTimeout(resolve, 50));
   setDashboardLoadingState(false);
+  return unreadFileMessage;
+}
+
+function referenceFileIsTooLarge(file) {
+  const limit = referenceFileType(file) === "application/pdf" ? MAX_REFERENCE_PDF_MIB : MAX_REFERENCE_IMAGE_MIB;
+  return file.size > limit * 1024 * 1024;
 }
 
 // Returns whether a file was added.
 async function readImagesFromFiles(files) {
-  const referenceFiles = Array.from(files).filter(isAcceptedReferenceFile);
-  const refusedTypeMessage = referenceFiles.length < Array.from(files).length ? ` ${ACCEPTED_REFERENCE_FILES_MESSAGE}` : "";
+  const chosen = Array.from(files);
+  const referenceFiles = chosen.filter(isAcceptedReferenceFile);
   renderMessages([], "", { source: "file" });
   if (!referenceFiles.length) {
-    if (Array.from(files).length) refuseReferenceFiles(ACCEPTED_REFERENCE_FILES_MESSAGE, "UNSUPPORTED_MEDIA");
+    if (chosen.length) refuseReferenceFiles(ACCEPTED_REFERENCE_FILES_MESSAGE, "UNSUPPORTED_MEDIA");
     return;
   }
-  const capacity = imageCapacity();
-  if (!capacity) {
+  if (!imageCapacity()) {
     refuseReferenceFiles(`Maximum ${MAX_REFERENCE_IMAGES} reference files reached. Remove one before adding more.`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
-  const overflowCount = Math.max(0, referenceFiles.length - capacity);
-  const oversizedFile = referenceFiles.slice(0, capacity).find((file) => {
-    const limit = referenceFileType(file) === "application/pdf" ? MAX_REFERENCE_PDF_MIB : MAX_REFERENCE_IMAGE_MIB;
-    return file.size > limit * 1024 * 1024;
+  const withinSize = referenceFiles.filter((file) => !referenceFileIsTooLarge(file));
+  const toRead = withinSize.slice(0, MAX_REFERENCE_IMAGES);
+  const add = () => addReferenceFiles(toRead, {
+    tooLarge: referenceFiles.length - withinSize.length,
+    tooMany: withinSize.length - toRead.length,
+    wrongType: chosen.length > referenceFiles.length,
   });
-  if (oversizedFile) {
-    refuseReferenceFiles(`Choose files up to ${MAX_REFERENCE_IMAGE_MIB} MiB each.`, "UPLOAD_LIMIT_EXCEEDED");
-    return;
-  }
-  let images;
-  try {
-    images = await filesToImageEntries(referenceFiles, capacity);
-  } catch {
-    refuseReferenceFiles("The selected file could not be securely verified. Please try adding it again.", "FILE_UNREADABLE");
-    return;
-  }
-  if (!images.length) return;
+  return toRead.length ? withReferenceFileRead(add) : add();
+}
+
+// Reads these files and adds those the quote has room for. leftOut: what of the same choice is not read at all. Returns
+// whether a file was added.
+async function addReferenceFiles(files, leftOut) {
+  // One that cannot be read is left out alone.
+  const read = await Promise.all(files.map((file) => referenceFileEntry(file).catch(() => null)));
+  const images = read.filter(Boolean);
   // Only adding a PDF can be refused: a quote saved before the limit keeps the pages it has.
   const pdfPages = images.some(isPdfReference) ? await referencePdfPages([...state.images, ...images]) : new Map();
+  // Nothing is waited for from here on: other files may have been added during the reads, so the free places count now.
   const { unique, duplicateCount } = uniqueImageEntries(images);
+  const added = unique.slice(0, imageCapacity());
+  const overflowCount = unique.length - added.length + leftOut.tooMany;
+  const unreadable = read.length - images.length;
+  const unreadableMessage = "The selected file could not be securely verified. Please try adding it again.";
+  if (unreadable) unreadFileMessage = withErrorCode(unreadableMessage, "FILE_UNREADABLE");
   const duplicateMessage = duplicateCount ? ` ${duplicateCount} duplicate file${duplicateCount === 1 ? "" : "s"} skipped.` : "";
   const overflowMessage = overflowCount ? ` ${overflowCount} file${overflowCount === 1 ? "" : "s"} skipped because the maximum is ${MAX_REFERENCE_IMAGES}.` : "";
+  // Beside files that are taken, how many are not comes first: the sentence alone does not say that one was left out.
+  const refused = (count, sentence, counted) => (count ? `${counted ? ` ${count} file${count === 1 ? "" : "s"} skipped.` : ""} ${sentence}` : "");
+  const leftOutMessage = (counted) => overflowMessage + refused(leftOut.tooLarge, `Choose files up to ${MAX_REFERENCE_IMAGE_MIB} MiB each.`, counted)
+    + refused(unreadable, unreadableMessage, counted) + (leftOut.wrongType ? ` ${ACCEPTED_REFERENCE_FILES_MESSAGE}` : "");
+  const leftOutCode = leftOut.wrongType ? "UNSUPPORTED_MEDIA" : unreadable ? "FILE_UNREADABLE" : "UPLOAD_LIMIT_EXCEEDED";
+  if (!images.length) {
+    refuseReferenceFiles(leftOutMessage(false).trim(), leftOutCode);
+    return;
+  }
   const sayLeftOut = () => {
-    if (refusedTypeMessage || overflowMessage) showFileRefusal(`${overflowMessage}${refusedTypeMessage}`, refusedTypeMessage ? "UNSUPPORTED_MEDIA" : "UPLOAD_LIMIT_EXCEEDED");
+    if (leftOutMessage(true)) showFileRefusal(leftOutMessage(true).trim(), leftOutCode);
   };
-  if (!unique.length) {
+  if (!added.length) {
     sayLeftOut();
-    setImageUploadStatus(`${duplicateMessage}${overflowMessage}${refusedTypeMessage}`.trim());
+    sayUploadResult(`${duplicateMessage}${leftOutMessage(true)}`.trim());
     return;
   }
-  const nextImages = [...state.images, ...unique];
+  const nextImages = [...state.images, ...added];
   if (nextImages.reduce((total, image) => total + (Number(image.size) || 0), 0) > MAX_REFERENCE_TOTAL_MIB * 1024 * 1024) {
-    refuseReferenceFiles(`Choose up to ${MAX_REFERENCE_TOTAL_MIB} MiB of reference files in total.`, "UPLOAD_LIMIT_EXCEEDED");
+    refuseReferenceFiles(`Choose up to ${MAX_REFERENCE_TOTAL_MIB} MiB of reference files in total.${leftOutMessage(false)}`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
-  if (unique.some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
-    refuseReferenceFiles(`PDF references can have up to ${MAX_REFERENCE_PDF_PAGES} pages in total across PDFs.`, "UPLOAD_LIMIT_EXCEEDED");
+  if (added.some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
+    refuseReferenceFiles(`PDF references can have up to ${MAX_REFERENCE_PDF_PAGES} pages in total across PDFs.${leftOutMessage(false)}`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
   state.images = nextImages;
@@ -2443,8 +2883,8 @@ async function readImagesFromFiles(files) {
   if (!quoteHasDerivedResults()) setWorkflowStage("ready_to_analyze");
   const generator = currentGenerator();
   sayLeftOut();
-  setImageUploadStatus(`${unique.length} new ${generator.imageNoun}${unique.length === 1 ? "" : "s"} added.${duplicateMessage}${overflowMessage}${refusedTypeMessage}`);
-  syncControlStates();
+  sayUploadResult(`${added.length} new ${generator.imageNoun}${added.length === 1 ? "" : "s"} added.${duplicateMessage}${leftOutMessage(true)}`);
+  keepQuoteChange();
   return true;
 }
 
@@ -2456,9 +2896,10 @@ function removeImageAt(index) {
     if (!quoteHasDerivedResults()) setWorkflowStage("needs_images");
     setImageUploadStatus("");
   } else {
-    setImageUploadStatus(`${state.images.length} reference file${state.images.length === 1 ? "" : "s"} loaded.`);
+    // Not while files are read: the count would stand before what is said of them, and be old by then.
+    setImageUploadStatus(uploadLine.reads ? "" : `${state.images.length} reference file${state.images.length === 1 ? "" : "s"} loaded.`);
   }
-  syncControlStates();
+  keepQuoteChange();
 }
 
 function escapeHtml(value) {
@@ -2724,10 +3165,45 @@ function renderPendingPricingReferenceBasis() {
   renderSelectedPricingReferenceSummary({ previewOnly: true, pendingReference: preview });
 }
 
+// Whether staff must choose the pricing reference again: it changed or was deleted after the quote took its prices (#250).
+function pricingReferenceChoiceIsOwed() {
+  return quoteCommercialReviewRequired() && !state.quoteViewOnly
+    && ["pricing_reference_digest_mismatch", "pricing_reference_unavailable"].includes(state.quoteCommercialReview.reason_code);
+}
+
+// The pricing reference staff picked and Next has not taken yet.
+function pickedPricingReference() {
+  const { pricingReferenceId, source } = pendingPricingReferenceSelection();
+  return pricingReferenceId && source ? pricingReferenceFromSelectionValue(`${source}::${pricingReferenceId}`) : null;
+}
+
+// What the list shows as chosen: the quote's own reference, or, while a choice is owed, only what staff picked.
+function shownPricingReferenceValue() {
+  return pricingReferenceSelectValue((pricingReferenceChoiceIsOwed() ? pickedPricingReference() : currentPricingReference()) || {});
+}
+
+// The list of pricing references. While a choice is owed it starts with an entry that is none of them, so picking the
+// reference the quote had counts as a choice too, also when it is the only one.
+function renderPricingReferenceChoices() {
+  const references = sortedPricingReferencesForDisplay(state.pricingReferences);
+  const option = (value, label) => `<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`;
+  const options = references.map((reference) => option(pricingReferenceSelectValue(reference), reference.label || String(reference.id || "").trim()));
+  if (!references.length) options.push(option("", MISSING_PRICING_REFERENCES_MESSAGE));
+  else if (pricingReferenceChoiceIsOwed()) options.unshift(option("", CHOOSE_PRICING_REFERENCE_OPTION));
+  elements.profileSelect.innerHTML = options.join("");
+  elements.profileSelect.value = shownPricingReferenceValue();
+}
+
+// A review that starts or ends anywhere, by the server's refusal say, adds or takes away the entry to choose from.
+function syncPricingReferenceChoices() {
+  if (!elements.profileSelect || !state.pricingReferences.length) return;
+  if ((elements.profileSelect.options[0]?.value === "") !== pricingReferenceChoiceIsOwed()) renderPricingReferenceChoices();
+}
+
 function resetPendingPricingReferenceSelection() {
   if (!elements.profileSelect) return false;
   state.pricingReferenceSelectionIntent = null;
-  const appliedValue = pricingReferenceSelectValue(currentPricingReference() || {});
+  const appliedValue = shownPricingReferenceValue();
   const changed = elements.profileSelect.value !== appliedValue;
   if (changed) elements.profileSelect.value = appliedValue;
   renderPendingPricingReferenceBasis();
@@ -3079,15 +3555,31 @@ function normalizedDraftPricingReferenceBasis(value = null) {
   });
 }
 
-function applyDraftPricingReferenceReview(result = null) {
-  const review = normalizeQuoteCommercialReview(result?.quoteCommercialReview);
-  if (!review) return false;
-  setQuoteCommercialReview(
-    review.reason_code,
-    review.blocked_identity.id,
-    review.blocked_identity.source,
-  );
-  return true;
+// The server refused this quote because its pricing reference changed since the quote took it. A quote that holds no price
+// from the old one (its caller knows) goes on with the reference as it is now, read again here (#209). The exchange rate was
+// set for the old currency, so a reference in another currency stays a review, as does every other reason. A tax staff
+// typed stays, and they are asked to check it.
+async function takeChangedPricingReference() {
+  const review = state.quoteCommercialReview;
+  if (review?.reason_code !== "pricing_reference_digest_mismatch") return false;
+  const sessionId = state.quoteSessionId;
+  const { id, source } = review.blocked_identity;
+  const before = quoteCommercialSnapshotPricingBasis() || pricingReferenceAuthorityBasis(currentPricingReference());
+  if (!before || before.id !== id || before.source !== source || !await loadProfiles()) return false;
+  const reference = pricingReferenceFromSelectionValue(`${source}::${id}`);
+  if (state.quoteSessionId !== sessionId || pricingReferenceAuthorityBasis(reference)?.currency !== before.currency) return false;
+  const typedTaxStays = takePricingReferenceTax();
+  const details = collectQuoteDetails(); // read while the review holds: without it, reading checks the old reference again
+  clearQuoteCommercialReview();
+  const snapshot = normalizeQuoteCommercialSnapshot(
+    quoteCommercialSnapshotForDetails(details, { reference, replacePricingAuthority: true }), state.quoteCommercialLifecycle, details);
+  if (snapshot) state.quoteCommercialSnapshot = snapshot;
+  else setQuoteCommercialReview(review.reason_code, id, source);
+  renderQuoteCommercialReviewState();
+  renderProfileOptions();
+  syncControlStates();
+  if (snapshot && typedTaxStays) askToCheckTypedCommercials();
+  return Boolean(snapshot);
 }
 
 async function draftPricingReferenceBasisIsCurrent(value = null) {
@@ -3197,14 +3689,8 @@ function pricingAuthorityNumber(value) {
 
 function pricingReferenceCatalogItem(reference = currentPricingReference(), itemId = "") {
   const canonicalId = canonicalPricingAuthorityText(itemId);
-  const items = Array.isArray(reference?.authority_items)
-    ? reference.authority_items
-    : reference?.items;
-  if (!reference || !canonicalId || !Array.isArray(items)) return null;
-  const matches = items.filter((item) => (
-    item && typeof item === "object"
-    && canonicalPricingAuthorityText(item.id || item.pricing_keyword || "") === canonicalId
-  ));
+  if (!reference || !canonicalId) return null;
+  const matches = PricingReferenceMemory.of(reference).itemsWithId(canonicalId);
   return matches.length === 1 ? matches[0] : null;
 }
 
@@ -3278,9 +3764,15 @@ function normalizePricingAuthority(raw, row = {}, options = {}) {
   if (!PRICING_AUTHORITY_TRUSTED_VARIANTS.has(variant)) return normalized;
   const price = pricingAuthorityNumber(raw.price);
   if (price === null || (variant === "included" && price !== 0)) return null;
-  const basis = pricingReferenceAuthorityBasis(options.reference || currentPricingReference());
-  if (!basis || typeof raw.currency !== "string" || raw.currency !== basis.currency) return null;
-  const currency = raw.currency;
+  // A typed price and Included are not the pricing reference's: while it is gone they stand in the currency the quote took
+  // from it, so they are still there if it comes back (#250).
+  const basis = pricingReferenceAuthorityBasis(options.reference || currentPricingReference())
+    || (variant === "catalog" ? null : quoteCommercialSnapshotPricingBasis());
+  // Included has no currency, and a price typed in the quote's currency names it (price_currency): only a price in the
+  // reference's own currency ends when that changes (#209).
+  const inReferenceCurrency = variant === "catalog" || (variant === "manual" && !Object.hasOwn(raw, "price_currency"));
+  if (!basis || typeof raw.currency !== "string" || (inReferenceCurrency && raw.currency !== basis.currency)) return null;
+  const currency = basis.currency;
   normalized.price = variant === "included" ? 0 : price;
   normalized.currency = currency;
   if (variant === "manual" && Object.prototype.hasOwnProperty.call(raw, "price_currency")) {
@@ -3308,6 +3800,35 @@ function normalizePricingAuthority(raw, row = {}, options = {}) {
   normalized.catalog_description = pricingAuthorityCatalogDescription(item);
   normalized.catalog_unit = canonicalPricingAuthorityUnit(item.unit || item.unit_hint || "");
   return normalized;
+}
+
+// A price staff typed that only its currency stops from counting, as the pricing reference changed currency (an older one
+// names no currency of its own and is in the reference's). It reads "???", but its row keeps it, so staff are told of it
+// by name and no Confirm prices the row over it.
+function typedPriceInOtherCurrency(row = {}) {
+  const typed = row?.pricing_authority;
+  if (typed?.variant !== "manual" || !typedPriceCurrency(typed) || normalizePricingAuthority(typed, row)) return null;
+  // The basis normalizePricingAuthority reads it by, so a price is not lost while the reference is deleted.
+  const basis = pricingReferenceAuthorityBasis(currentPricingReference()) || quoteCommercialSnapshotPricingBasis();
+  const now = { ...typed, currency: basis?.currency,
+    ...(Object.hasOwn(typed, "price_currency") ? { price_currency: collectQuoteCurrency() } : {}) };
+  return normalizePricingAuthority(now, row) ? typed : null;
+}
+
+function typedPriceCurrency(typed) {
+  const currency = Object.hasOwn(typed, "price_currency") ? typed.price_currency : typed.currency;
+  return typeof currency === "string" ? currency : "";
+}
+
+// The server knows no use for such a price and answers its row without one, or with the reference's: the row keeps what
+// staff typed on it until they price it themselves.
+function withTypedPricesInOtherCurrency(rows, before) {
+  const typedOf = copiedSourceRows(before.filter(typedPriceInOtherCurrency));
+  return rows.map((row) => {
+    const { effective_unit_price, unit_price_override, pricing_basis_amount, approved_quote_amount, display_price, ...unpriced } = row;
+    const kept = { ...unpriced, price_mode: "Priced", pricing_authority: typedOf(row)?.pricing_authority };
+    return typedPriceInOtherCurrency(kept) ? normalizeLineItem(kept) : row;
+  });
 }
 
 function pricingAuthorityPresentationRow(raw = {}, row = {}, catalogItem = null) {
@@ -3367,8 +3888,8 @@ function applyPricingAuthorityProjection(row = {}, authority = null) {
   if (variant === "catalog") row.catalog_unit_price = price;
   const quantity = numberOrNull(row.quantity);
   if (quantity !== null && quantity > 0) {
-    row.pricing_basis_amount = roundCommercialCents(quantity * price);
-    row.approved_quote_amount = quoteAmountValue(row.pricing_basis_amount, outputRowFxMultiplier(row));
+    row.pricing_basis_amount = roundCommercialCents(quantity, price, row.pricing_basis_amount);
+    row.approved_quote_amount = outputRowQuoteAmount(row, { unitPrice: price });
   }
   return row;
 }
@@ -3525,6 +4046,32 @@ function quoteCommercialReviewRequired() {
   );
 }
 
+// Whether this page lists a pricing reference staff can choose instead of a deleted one (#250). An open page keeps listing
+// the deleted one and never lists one added since, until it is refreshed or opened in a new tab.
+function anotherPricingReferenceListed(deleted) {
+  const { id, source } = deleted?.id ? deleted : { id: state.pricingReferenceId, source: state.pricingReferenceSource };
+  return (Array.isArray(state.pricingReferences) ? state.pricingReferences : [])
+    .some((reference) => reference?.id !== id || reference?.source !== source);
+}
+
+// Why the quote waits for a pricing review and what ends it (#250). The list then shows no reference until staff choose
+// one, and the new prices arrive only at Confirm. A quote they can only view gives no steps: they cannot change its reference.
+function quoteCommercialReviewText(review = state.quoteCommercialReview) {
+  if (state.quoteViewOnly) return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
+  // A new quote in a workspace without a pricing reference took no prices that could have changed.
+  if (!state.pricingReferences?.length && !review?.blocked_identity?.id && !state.pricingReferenceId) return MISSING_PRICING_REFERENCES_MESSAGE;
+  if (review?.reason_code === "pricing_reference_digest_mismatch") {
+    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} the pricing reference changed after this quote took its prices. On the Customer step, choose the pricing reference, then press Next. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step.`;
+  }
+  if (review?.reason_code === "pricing_reference_unavailable") {
+    const steps = anotherPricingReferenceListed(review.blocked_identity)
+      ? "On the Customer step, choose another pricing reference, then press Next."
+      : "Ask an admin to add a pricing reference, then open this quote in a new tab and choose it on the Customer step.";
+    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} this quote's pricing reference is no longer available. ${steps} This clears the Quote Basis and Output, so analyse again after it.`;
+  }
+  return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
+}
+
 function setQuoteCommercialReview(reason = "invalid_snapshot", id = state.pricingReferenceId, source = state.pricingReferenceSource) {
   const reasonCode = QUOTE_COMMERCIAL_REVIEW_REASONS.has(reason) ? reason : "review_state_invalid";
   state.quoteCommercialReview = {
@@ -3539,12 +4086,13 @@ function setQuoteCommercialReview(reason = "invalid_snapshot", id = state.pricin
 }
 
 function renderQuoteCommercialReviewState() {
+  syncPricingReferenceChoices();
   if (!quoteCommercialReviewRequired()) {
     renderMessages([], "", { source: "commercial_review" });
     return false;
   }
   const review = state.quoteCommercialReview || {};
-  renderMessages([withErrorCode(QUOTE_COMMERCIAL_REVIEW_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE")], "error", {
+  renderMessages([withErrorCode(quoteCommercialReviewText(review), "PRICING_REFERENCE_UNAVAILABLE")], "error", {
     source: "commercial_review", key: JSON.stringify([review.reason_code, review.blocked_identity]),
   });
   setResultStatus("Pricing review required", "is-warn");
@@ -3577,7 +4125,9 @@ async function adoptServerQuoteCommercialReview(data = {}, options = {}) {
   renderQuoteCommercialReviewState();
   syncControlStates();
   saveSessionState();
-  if (options.persistSession !== false && quoteSessionDraftStateCanSave()) {
+  // What staff changed is saved with the review; the review alone is no change of theirs. During Confirm the quote is held as
+  // it was sent, so nothing is saved until it is put back (#250).
+  if (options.persistSession !== false && !state.isPreparingOutput && quoteSessionDraftStateCanSave()) {
     try {
       await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
     } catch {
@@ -3608,6 +4158,8 @@ function normalizeQuoteCommercialTouched(touched = {}) {
 
 function resetQuoteCommercialTouched() {
   state.quoteCommercialTouched = emptyQuoteCommercialTouched();
+  state.typedTaxCheckedWith = "";
+  state.uncountedPricesSaid = [];
 }
 
 function quoteCommercialFieldKeyForElement(target = null) {
@@ -3626,6 +4178,7 @@ function markQuoteCommercialFieldTouched(target = null) {
   if (!key) return false;
   state.quoteCommercialTouched = normalizeQuoteCommercialTouched(state.quoteCommercialTouched || {});
   state.quoteCommercialTouched[key] = true;
+  if (key === "quoteTaxLabel" || key === "quoteTaxRate") state.typedTaxCheckedWith = pricingReferenceTaxKey();
   return true;
 }
 
@@ -3732,25 +4285,48 @@ function collectQuoteCurrency() {
   return normalizeCurrencyLabel(value || selectedPricingReferenceCurrency());
 }
 
+// The currency the quote's prices are in, or "" when that is not known: the quote's own record of its prices comes first, as
+// the server reads it, as the pricing reference may have changed or be gone since.
+function quotePricesCurrency() {
+  const recorded = quoteCommercialSnapshotPricingBasis()?.currency;
+  if (recorded) return normalizeCurrencyLabel(recorded);
+  return currentPricingReference() ? selectedPricingReferenceCurrency() : "";
+}
+
+// In the currency its prices are in, a quote's exchange rate is always 1 (CU-03).
+function quoteIsInReferenceCurrency() {
+  const pricesIn = quotePricesCurrency();
+  return Boolean(pricesIn) && collectQuoteCurrency() === pricesIn;
+}
+
+// What a rate is for: from the currency of the prices to the quote's.
+function exchangeRateKey() {
+  return `${quotePricesCurrency()} ${collectQuoteCurrency()}`;
+}
+
 function collectQuoteExchangeRate() {
+  if (quoteIsInReferenceCurrency()) return 1;
   const value = Number(String(elements.quoteExchangeRate?.value || "").trim());
-  if (["EXISTING", "RECOVERED"].includes(String(state.quoteCommercialLifecycle || ""))) {
-    return Number.isFinite(value) && value > 0 ? value : null;
-  }
-  if (collectQuoteCurrency() === selectedPricingReferenceCurrency() && !quoteCommercialFieldIsTouched("quoteExchangeRate")) return 1;
   return Number.isFinite(value) && value > 0 ? value : null;
 }
 
 function syncQuoteExchangeRateField() {
   if (elements.quoteExchangeRateField) elements.quoteExchangeRateField.hidden = false;
-  if (["EXISTING", "RECOVERED"].includes(String(state.quoteCommercialLifecycle || ""))) return;
-  if (
-    elements.quoteExchangeRate
-    && collectQuoteCurrency() === selectedPricingReferenceCurrency()
-    && !quoteCommercialFieldIsTouched("quoteExchangeRate")
-  ) {
+  if (!elements.quoteExchangeRate) return;
+  if (quoteIsInReferenceCurrency()) {
     elements.quoteExchangeRate.value = "1";
+    return;
   }
+  // Back in a currency staff left: its rate is there again, once, so one they type over it stays.
+  const { [exchangeRateKey()]: left, ...others } = state.leftExchangeRates;
+  if (left === undefined) return;
+  elements.quoteExchangeRate.value = left;
+  state.leftExchangeRates = others;
+}
+
+// What staff read when a rate other than 1 does not count.
+function ownCurrencyRateMessage() {
+  return `This quote is in ${collectQuoteCurrency()}, the currency of its pricing reference, so its exchange rate is 1.`;
 }
 
 function quoteCommercialTaxText(tax = collectTaxDetails()) {
@@ -3801,7 +4377,9 @@ function applyPricingReferenceCommercialDefaults() {
   const selectedQuoteCurrency = String(elements.quoteCurrency?.value || "").trim();
   const selectedQuoteTaxLabel = String(elements.quoteTaxLabel?.value || "").trim();
   const quoteCurrencyCanUseReferenceDefault = !selectedQuoteCurrency || selectedQuoteCurrency === DEFAULT_CURRENCY_LABEL;
-  const quoteTaxLabelCanUseReferenceDefault = !selectedQuoteTaxLabel || selectedQuoteTaxLabel === DEFAULT_TAX_LABEL;
+  // The tax's name and rate are a pair: a quote that has a rate keeps its name with it (takePricingReferenceTax changes both).
+  const quoteTaxLabelCanUseReferenceDefault = !selectedQuoteTaxLabel
+    || (selectedQuoteTaxLabel === DEFAULT_TAX_LABEL && !String(elements.quoteTaxRate?.value || "").trim());
   if (elements.quoteCurrency && quoteCurrencyCanUseReferenceDefault && !quoteCommercialFieldIsTouched("quoteCurrency")) {
     setQuoteCurrencyControls(currency);
   }
@@ -3812,6 +4390,97 @@ function applyPricingReferenceCommercialDefaults() {
     elements.quoteTaxRate.value = taxRatePercentText(tax.rate);
   }
   syncQuoteExchangeRateField();
+}
+
+// The quote's tax is its pricing reference's as it is now, as a new browser shows it, except one staff typed (its name or
+// its rate, kept as a pair) and one a saved quote left empty, which stays for review. Returns whether a typed tax stays
+// that is not the reference's. Every place a quote goes on with a changed reference calls this: the reference's digest
+// does not hold its tax, so nothing else notices one that changed alone (#209).
+function takePricingReferenceTax() {
+  const taxes = taxesThatDiffer();
+  if (!taxes) return false;
+  if (quoteTaxIsTyped()) return true;
+  const { quote, reference } = taxes;
+  if (!quote.label || quote.rate === null) return false;
+  elements.quoteTaxLabel.value = reference.label;
+  setInputValue(elements.quoteTaxRate, taxRatePercentText(reference.rate));
+  syncQuoteCommercialContextPills();
+  if (state.outputRows.length) markOutputRowsDirty();
+  updateOutputHeader();
+  return false;
+}
+
+// The quote's tax and its pricing reference's as that is now, or null when they are the same.
+function taxesThatDiffer() {
+  if (!currentPricingReference() || !elements.quoteTaxLabel || !elements.quoteTaxRate) return null;
+  const reference = selectedPricingReferenceTax();
+  const quote = collectTaxDetails();
+  return quote.label !== reference.label || quote.rate !== taxRateFromPercentInput(taxRatePercentText(reference.rate)) ? { quote, reference } : null;
+}
+
+function quoteTaxIsTyped() {
+  return quoteCommercialFieldIsTouched("quoteTaxLabel") || quoteCommercialFieldIsTouched("quoteTaxRate");
+}
+
+// A quote with rows keeps its own tax, so staff who open one are told when its pricing reference has another by now. It
+// is only said: nothing changes or waits for it (#209).
+function pricingReferenceTaxChangedMessage() {
+  if (state.quoteViewOnly || !quoteHasRows() || quoteCommercialReviewRequired() || quoteTaxIsTyped()) return "";
+  const taxes = taxesThatDiffer();
+  if (!taxes || !taxes.quote.label || taxes.quote.rate === null) return "";
+  const [quote, reference] = [taxes.quote, taxes.reference].map(({ label, rate }) => `${label} ${taxRatePercentText(rate)}%`);
+  return `This quote uses ${quote}. Its pricing reference now has ${reference}. Change it on Customer if this quote should use the new tax.`;
+}
+
+// A file made before the quote was opened may have the prices of the saved rate: a page from before this rule made it so.
+function replacedExchangeRateMessage() {
+  const rate = state.replacedExchangeRate;
+  if (!rate) return "";
+  const files = [state.downloadFile?.url && "Excel", state.pdfFile?.url && "PDF"].filter(Boolean).join(" and ");
+  return `${ownCurrencyRateMessage()} It was saved with ${rate}.${files ? ` The files made before (${files}) may still have the prices at ${rate}${state.quoteViewOnly ? "" : " until you make them again"}.` : ""}`;
+}
+
+// What an opened quote shows otherwise than it was saved: one popup holds it all.
+function saySavedQuoteDiffers({ referencesRead = true } = {}) {
+  const messages = [replacedExchangeRateMessage(), referencesRead ? pricingReferenceTaxChangedMessage() : ""].filter(Boolean);
+  if (messages.length) renderMessages(messages, "warn", { source: "saved_quote_differs" });
+}
+
+// The quote's currency is that of its prices, at rate 1, except a currency or rate staff typed, and a currency a saved
+// quote left empty, which stays for review. previousCurrency is the one its prices were in until now. Returns whether one
+// staff typed stays beside prices in another currency: a rate they typed was for the old one.
+function takePricingReferenceCurrency(previousCurrency = "") {
+  if (!currentPricingReference() || !collectQuoteCurrency()) return false;
+  const currency = selectedPricingReferenceCurrency();
+  const typedCurrency = quoteCommercialFieldIsTouched("quoteCurrency");
+  const typedRate = quoteCommercialFieldIsTouched("quoteExchangeRate");
+  const differs = collectQuoteCurrency() !== currency || collectQuoteExchangeRate() !== 1;
+  if (!typedCurrency) setQuoteCurrencyControls(currency);
+  if (collectQuoteCurrency() === currency) {
+    setInputValue(elements.quoteExchangeRate, "1");
+    syncQuoteCommercialContextPills();
+    if (differs && state.outputRows.length) markOutputRowsDirty();
+    updateOutputHeader();
+  }
+  return currency !== previousCurrency && (typedCurrency || typedRate);
+}
+
+function pricingReferenceTaxKey() {
+  const { label, rate } = selectedPricingReferenceTax();
+  return JSON.stringify([state.pricingReferenceId, state.pricingReferenceSource, label, rate]);
+}
+
+// Customer's Next and Start Analysis: a quote without rows goes on with its reference's tax as it is now, also one saved
+// with the tax of then. Returns whether to ask staff about a tax they typed: it stays, and is not the one of the reference,
+// whose tax changed since they typed it or were last asked, or the quote was opened again.
+function takePricingReferenceTaxToGoOn() {
+  return !quoteHasRows() && takePricingReferenceTax() && state.typedTaxCheckedWith !== pricingReferenceTaxKey();
+}
+
+function askToCheckTypedCommercials() {
+  renderMessages([COMMERCIAL_DETAILS_REASON], "warn", { source: "typed_commercials" });
+  // An error staff have not closed stays on screen instead: they are asked the next time.
+  if (stepMessagePopup.source === "typed_commercials") state.typedTaxCheckedWith = pricingReferenceTaxKey();
 }
 
 function resetQuoteCommercialFieldsToSelectedPricingReference(options = {}) {
@@ -3826,6 +4495,7 @@ function resetQuoteCommercialFieldsToSelectedPricingReference(options = {}) {
   setInputValue(elements.taxRate, taxRatePercentText(tax.rate ?? DEFAULT_TAX_RATE));
   setQuoteCurrencyControls(currency);
   setInputValue(elements.quoteExchangeRate, "1");
+  state.leftExchangeRates = {};
   setInputValue(elements.quoteTaxLabel, normalizeTaxLabel(tax.label || DEFAULT_TAX_LABEL));
   setInputValue(elements.quoteTaxRate, taxRatePercentText(tax.rate ?? DEFAULT_TAX_RATE));
   if (quoteCommercialReviewRequired()) {
@@ -3927,6 +4597,11 @@ function updateQuoteDateFormatButtons() {
     button.classList.toggle("is-selected", Boolean(state.quoteDateFormat[command]));
     button.setAttribute("aria-pressed", String(Boolean(state.quoteDateFormat[command])));
   });
+  // The box shows its format, as the formatted boxes beside it do.
+  const { bold, italic, underline } = state.quoteDateFormat;
+  Object.assign(elements.quoteDate?.style || {}, {
+    fontWeight: bold ? "700" : "", fontStyle: italic ? "italic" : "", textDecorationLine: underline ? "underline" : "",
+  });
 }
 
 function applyDefaultQuoteDate() {
@@ -4016,7 +4691,7 @@ function normalizeLineItem(item = {}) {
       ? normalizeOutputPricingAuthority(item.pricing_authority, normalized, { reference, catalogItem })
       : null;
     const fallbackAuthority = typeof buildPricingAuthority === "function"
-      ? buildPricingAuthority("historical", normalized)
+      ? typedPriceInOtherCurrency({ ...normalized, pricing_authority: item.pricing_authority }) || buildPricingAuthority("historical", normalized)
       : null;
     if (authority || fallbackAuthority) {
       normalized.pricing_authority = authority || fallbackAuthority;
@@ -4254,10 +4929,15 @@ function runRichTextCommand(editor, command) {
 function wireRichTextEditors() {
   elements.richTextEditors.forEach((editor) => {
     syncRichTextEditor(qs(`#${editor.dataset.richTextSource}`));
+    // Staff's own edit (typing, or bold, italic and underline) goes on as a plain box's does: its hidden box says it
+    // changed, so the change is marked and the quote is saved to the server soon after (#209).
     editor.addEventListener("input", () => {
       syncRichTextSource(editor);
       syncControlStates();
+      qs(`#${editor.dataset.richTextSource}`)?.dispatchEvent(new Event("input"));
     });
+    // Left, a one-line box shows its first words again, as a plain box does.
+    editor.addEventListener("blur", () => { editor.scrollLeft = 0; });
     editor.addEventListener("keydown", (event) => {
       if (!(event.ctrlKey || event.metaKey)) return;
       const key = event.key.toLowerCase();
@@ -4285,6 +4965,8 @@ function wireRichTextEditors() {
       state.quoteDateFormat[command] = !state.quoteDateFormat[command];
       updateQuoteDateFormatButtons();
       syncControlStates();
+      // As in a formatted box: the date's new format is saved soon after.
+      elements.quoteDate?.dispatchEvent(new Event("input"));
     });
   });
   updateQuoteDateFormatButtons();
@@ -4410,6 +5092,8 @@ function applyQuoteDetails(details = {}, options = {}) {
   const signature = details.signature || {};
   const tax = details.tax || quoteText.tax || {};
   const partial = Boolean(options.partial);
+  // Another quote's details, or none: Quote Company no longer shows the profile that was loaded into it.
+  if (!partial) state.openedCompanyProfile = null;
   const hasQuoteTaxLabel = hasOwnValue(details, "tax") || hasOwnValue(quoteText, "tax") || hasOwnValue(quoteText, "tax_label");
   const hasQuoteTaxRate = hasOwnValue(details, "tax") || hasOwnValue(quoteText, "tax") || hasOwnValue(quoteText, "tax_rate");
 
@@ -4471,12 +5155,13 @@ function applyQuoteDetails(details = {}, options = {}) {
     }
   }
   if (shouldApplyQuoteCommercialField("quoteExchangeRate", hasOwnValue(details, "exchange_rate"), partial, options)) {
-    const savedExchangeRate = Number(details.exchange_rate);
-    setInputValue(elements.quoteExchangeRate, ownedCommercial
-      ? (Number.isFinite(savedExchangeRate) && savedExchangeRate > 0 ? quoteExchangeRateText(savedExchangeRate) : "")
-      : quoteExchangeRateText(details.exchange_rate ?? 1));
+    // The number itself: the display text has thousands separators, which a number field drops, and four decimals.
+    // Only a new quote that never had a rate starts at 1; one saved without, as staff emptied the box, still waits for it.
+    const savedExchangeRate = Number(hasOwnValue(details, "exchange_rate") || ownedCommercial ? details.exchange_rate : 1);
+    setInputValue(elements.quoteExchangeRate, Number.isFinite(savedExchangeRate) && savedExchangeRate > 0 ? String(savedExchangeRate) : "");
   }
-  if (!ownedCommercial) syncQuoteExchangeRateField();
+  if (!partial) state.leftExchangeRates = {};
+  syncQuoteExchangeRateField();
   syncQuoteCommercialContextPills();
   if (shouldApply(quoteText, "terms_heading", partial)) setInputValue(elements.termsHeading, quoteText.terms_heading);
   if (shouldApply(quoteText, "payment_terms", partial)) setInputValue(elements.paymentTerms, linesValue(quoteText.payment_terms));
@@ -4512,8 +5197,9 @@ function applyQuoteDetails(details = {}, options = {}) {
   renderPresetStatus();
 }
 
+// Only what Quote Company shows: the currency, exchange rate and tax are Customer's, and stay as staff chose them.
 function applyDefaultQuoteCompanyFields() {
-  resetQuoteCommercialFieldsToSelectedPricingReference();
+  state.quoteCommercialPreservedQuoteText = {};
   setInputValue(elements.termsHeading, DEFAULT_TERMS_HEADING);
   setInputValue(elements.notesHeading, DEFAULT_NOTES_HEADING);
   setInputValue(elements.acceptanceText, DEFAULT_ACCEPTANCE_TEXT);
@@ -4524,23 +5210,41 @@ function applyDefaultQuoteCompanyFields() {
   restoreRichTextDetails(DEFAULT_QUOTE_COMPANY_RICH_TEXT, { partial: true });
 }
 
+// A profile takes the place of every Quote Company field. Emptied first, a field the profile lacks is empty, or has the
+// app's own label, and never keeps the words of the company before it. Customer's fields, currency and tax are left alone.
+function emptyQuoteCompanyFields() {
+  ["headerDetails", "paymentTerms", "standardNotes", "quoteCompanyName", "companySignatory", "companyTitle"]
+    .forEach((field) => setInputValue(elements[field], ""));
+  applyDefaultQuoteCompanyFields();
+  state.headerLogo = null;
+  if (elements.headerLogoInput) elements.headerLogoInput.value = "";
+}
+
 // The browser copy of a quote belongs to one tab (#209 row 4). The tab keeps an opaque id in its own sessionStorage,
 // which survives a refresh and a new sign-in in that tab; every localStorage record and stored file carries the id,
 // so a refresh brings back only this tab's quote. A new tab has no id and opens the Dashboard. A browser's "Duplicate
 // tab" copies the id: the copy asks on a BroadcastChannel and, when the source tab answers, takes a new id and opens
-// the Dashboard. Logout and a change of signed-in user remove every tab's records (removeAllRecords).
+// the Dashboard. Logout removes every tab's records, and a change of signed-in user those of everyone else (removeRecords).
 class BrowserTabRecovery {
-  // isHeldQuote(record): the quote record holds work its quote refused ("Quote not saved"); the idle clean-up keeps it.
-  constructor({ recordKeys, legacyKeys, quoteRecordKey, isHeldQuote = () => false, windowRef = window, now = () => Date.now() }) {
+  // quoteRecordKeys: the records that go with a quote copy, the copy itself (quoteRecordKey) included.
+  // isHeldQuote(record, tabId): the quote record holds work its quote lacks; the idle clean-up keeps it.
+  // isHalfDone(scope): this page holds something under that sign-in that no record has.
+  // onSignIn(scope): a page of this browser opened under this sign-in's scope. onSignOut(scope): one signed out of it.
+  constructor({ recordKeys, legacyKeys, quoteRecordKey, quoteRecordKeys = [quoteRecordKey], isHeldQuote = () => false, isHalfDone = () => false, onSignIn = () => {}, onSignOut = () => {}, windowRef = window, now = () => Date.now() }) {
     this.recordKeys = recordKeys;
     this.legacyKeys = legacyKeys;
     this.quoteRecordKey = quoteRecordKey;
+    this.quoteRecordKeys = quoteRecordKeys;
     this.isHeldQuote = isHeldQuote;
+    this.isHalfDone = isHalfDone;
+    this.onSignIn = onSignIn;
+    this.onSignOut = onSignOut;
     this.window = windowRef;
     this.now = now;
     this.tabId = "";
     this.channel = null;
     this.seenTimer = null;
+    this.letGoOfClosed = () => {};
   }
 
   get id() {
@@ -4551,7 +5255,8 @@ class BrowserTabRecovery {
     return `${name}:${this.tabId}`;
   }
 
-  // Sets this tab's id before anything reads a record. Returns whether this tab opened as a duplicate.
+  // Sets this tab's id before anything reads a record. Returns whether this tab opened as a duplicate, and the closed tab
+  // whose quote copy it took over ("" for none).
   async start() {
     const session = this.sessionStore();
     let id = BrowserTabRecovery.validId(this.read(session, TAB_ID_SESSION_KEY));
@@ -4562,23 +5267,112 @@ class BrowserTabRecovery {
       duplicate = true;
     }
     this.tabId = id || BrowserTabRecovery.newId(this.window);
-    this.write(session, TAB_ID_SESSION_KEY, this.tabId);
-    this.write(session, TAB_LIVE_SESSION_KEY, "1");
+    this.window.openTabLock?.hold(this.tabId);
     this.window.addEventListener("pagehide", () => this.write(this.sessionStore(), TAB_LIVE_SESSION_KEY, "0"));
     this.window.addEventListener("pageshow", (event) => {
-      if (!event.persisted) return;
-      this.write(this.sessionStore(), TAB_LIVE_SESSION_KEY, "1");
-      this.touch();
+      if (event.persisted) this.touch();
     });
     this.answerProbes();
     this.touch();
     this.seenTimer = this.window.setInterval(() => this.touch(), TAB_SEEN_INTERVAL_MS);
-    return { duplicate };
+    const closed = BrowserTabRecovery.validId(this.read(session, TAB_TAKE_OVER_SESSION_KEY));
+    try { session?.removeItem(TAB_TAKE_OVER_SESSION_KEY); } catch { /* Without sessionStorage nothing was asked. */ }
+    const takenFrom = closed && !duplicate && await this.claim(closed, TAB_TAKE_OVER_WAIT_MS) && this.takeQuoteOf(closed) ? closed : "";
+    if (!takenFrom) this.letGoOfClosed();
+    return { duplicate, takenFrom };
   }
 
-  // Marks this tab as open, so another tab's clean-up keeps its records.
+  // Whether the tab with this id is "open", "closed", or "unsure". An open one holds its lock, also while it is busy or asleep;
+  // one opened before the page had locks answers. Silence alone proves nothing: a tab that loads again is without its lock for
+  // a moment, so the lock is looked at twice, and a tab seen just now stays unsure. So does every silent tab in a browser
+  // without locks.
+  async find(id) {
+    const lock = this.window.openTabLock;
+    if (await lock?.isHeld(id) || await this.answeredElsewhere(id)) return "open";
+    const held = lock ? await lock.isHeld(id) : null;
+    if (held) return "open";
+    const since = this.now() - Number(this.seenAt(id));
+    return held === null || (since >= 0 && since < TAB_JUST_SEEN_MS) ? "unsure" : "closed";
+  }
+
+  // True once this page alone may take a closed tab's quote, until letGoOfClosed. onlyIfSure: not while the tab may be open. A
+  // page that takes one marks the tab as seen: that tells a page that looked before it, also while the first one loads again.
+  async claimClosed(id, { onlyIfSure = false } = {}) {
+    const seen = this.seenAt(id);
+    const found = await this.find(id);
+    if (found === "open" || (onlyIfSure && found === "unsure") || !await this.claim(id)) return false;
+    if (this.seenAt(id) !== seen) {
+      this.letGoOfClosed();
+      return false;
+    }
+    try { this.window.localStorage.setItem(`${TAB_SEEN_STORAGE_KEY}:${id}`, String(this.now())); } catch { /* Best-effort mark. */ }
+    return true;
+  }
+
+  // The tab's lock, for one page at a time. A browser without locks cannot tell, so there every page gets it.
+  async claim(id, waitMs = 0) {
+    const lock = this.window.openTabLock;
+    const canTell = Boolean(lock) && await lock.isHeld(id) !== null;
+    const letGo = canTell ? await lock.claim(id, waitMs) : () => {};
+    this.letGoOfClosed = letGo || (() => {});
+    return Boolean(letGo);
+  }
+
+  seenAt(id) {
+    return this.read(this.window.localStorage, `${TAB_SEEN_STORAGE_KEY}:${id}`);
+  }
+
+  // This tab loads again and takes over a closed tab's quote copy. False when the browser cannot keep that for the reload.
+  takeOver(tabId) {
+    this.write(this.sessionStore(), TAB_TAKE_OVER_SESSION_KEY, tabId);
+    if (this.read(this.sessionStore(), TAB_TAKE_OVER_SESSION_KEY) !== tabId) return false;
+    this.window.location.reload();
+    return true;
+  }
+
+  // The closed tab's copy becomes this tab's own and is gone from the closed one: the browser's "Reopen closed tab" brings
+  // that tab back with its id, and two tabs writing one copy would each lose the other's work (#209).
+  takeQuoteOf(tabId) {
+    const storage = this.window.localStorage;
+    const taken = [];
+    try {
+      if (storage.getItem(`${this.quoteRecordKey}:${tabId}`) === null) return false;
+      for (const name of this.quoteRecordKeys) {
+        const value = storage.getItem(`${name}:${tabId}`);
+        storage.removeItem(this.key(name));
+        storage.removeItem(`${name}:${tabId}`);
+        if (value === null) continue;
+        taken.push([name, value]);
+        storage.setItem(this.key(name), value);
+      }
+    } catch {
+      // Without room for it here, the copy stays the closed tab's.
+      try { taken.forEach(([name, value]) => { storage.removeItem(this.key(name)); storage.setItem(`${name}:${tabId}`, value); }); } catch { /* Best-effort. */ }
+      return false;
+    }
+    this.removeTabRecords(tabId);
+    return true;
+  }
+
+  removeTabRecords(tabId) {
+    try {
+      for (const name of [...this.recordKeys, TAB_SEEN_STORAGE_KEY]) this.window.localStorage.removeItem(`${name}:${tabId}`);
+    } catch { /* Every read still checks its own tab id and scope. */ }
+  }
+
+  // Marks this tab as open, so another tab's clean-up keeps its records, and keeps its id for the next page load. Signing
+  // out in another window clears both, so they are written again whenever this tab stores a copy.
   touch() {
+    this.write(this.sessionStore(), TAB_ID_SESSION_KEY, this.tabId);
+    this.write(this.sessionStore(), TAB_LIVE_SESSION_KEY, "1");
     try { this.window.localStorage.setItem(this.key(TAB_SEEN_STORAGE_KEY), String(this.now())); } catch { /* Best-effort mark. */ }
+  }
+
+  // This tab goes on as a new one: what is stored under its earlier id stays there, files included.
+  leaveRecords() {
+    this.tabId = BrowserTabRecovery.newId(this.window);
+    this.window.openTabLock?.hold(this.tabId);
+    this.touch();
   }
 
   // The earlier build kept one shared copy; a new tab without a quote of its own adopts it once and removes it.
@@ -4601,23 +5395,15 @@ class BrowserTabRecovery {
   }
 
   // Removes the records of tabs not seen for a day. Returns their ids, so their stored files go too. A tab holding work
-  // its quote refused keeps everything: that tab (one the browser discarded or froze, or a computer asleep for a day)
-  // reopens it with the "Quote not saved" dialog. Logout and another sign-in still remove it (removeAllRecords).
+  // its quote lacks keeps everything: that tab (one the browser discarded or froze, or a computer asleep for a day)
+  // reopens it, and so does Modify quote, or New Quote for one never saved. So does a tab whose copy cannot be read.
+  // Logout and another sign-in still remove both (removeRecords).
   removeIdleTabRecords() {
     const storage = this.window.localStorage;
     const idle = new Set();
     try {
-      const byTab = new Map();
-      for (const key of BrowserTabRecovery.storageKeys(storage)) {
-        const tabId = this.tabIdOfKey(key);
-        if (!tabId || tabId === this.tabId) continue;
-        if (!byTab.has(tabId)) byTab.set(tabId, []);
-        byTab.get(tabId).push(key);
-      }
-      for (const [tabId, keys] of byTab) {
-        const seen = Number(storage.getItem(`${TAB_SEEN_STORAGE_KEY}:${tabId}`));
-        if (Number.isFinite(seen) && seen > 0 && this.now() - seen <= TAB_RECORD_MAX_IDLE_MS) continue;
-        if (this.holdsHeldQuote(storage, tabId)) continue;
+      for (const [tabId, keys] of this.keysByTab(storage)) {
+        if (tabId === this.tabId || !this.isIdle(tabId) || this.holdsKeptQuote(storage, tabId)) continue;
         keys.forEach((key) => storage.removeItem(key));
         idle.add(tabId);
       }
@@ -4627,29 +5413,55 @@ class BrowserTabRecovery {
     return [...idle];
   }
 
-  holdsHeldQuote(storage, tabId) {
-    let record = null;
-    try { record = JSON.parse(storage.getItem(`${this.quoteRecordKey}:${tabId}`)); } catch { return false; }
-    return Boolean(record && typeof record === "object" && this.isHeldQuote(record));
+  // Not seen for a day, or for the time given; an open tab marks itself as seen meanwhile.
+  isIdle(tabId, limitMs = TAB_RECORD_MAX_IDLE_MS) {
+    const seen = Number(this.window.localStorage.getItem(`${TAB_SEEN_STORAGE_KEY}:${tabId}`));
+    return !(Number.isFinite(seen) && seen > 0 && this.now() - seen <= limitMs);
   }
 
-  // Every tab's records and the earlier build's copy: Logout and a change of signed-in user. keepOwn leaves this tab's
-  // records. Returns the ids of the tabs whose records went.
-  removeAllRecords({ keepOwn = false } = {}) {
+  holdsKeptQuote(storage, tabId) {
+    const { unreadable, value } = BrowserTabRecovery.readRecord(storage, `${this.quoteRecordKey}:${tabId}`);
+    return unreadable || Boolean(value && this.isHeldQuote(value, tabId));
+  }
+
+  // Other tabs' quote copies for which isWanted(record, tabId) holds, the newest first: [{ tabId, record }]; own: this tab's too.
+  // A copy that cannot be read says nothing either way, so it is left out.
+  otherTabCopies(isWanted, { own = false } = {}) {
     const storage = this.window.localStorage;
-    const removed = new Set();
+    const found = [];
     try {
       for (const key of BrowserTabRecovery.storageKeys(storage)) {
-        const tabId = this.tabIdOfKey(key);
-        if (!tabId || (keepOwn && tabId === this.tabId)) continue;
-        storage.removeItem(key);
-        removed.add(tabId);
+        const tabId = key.startsWith(`${this.quoteRecordKey}:`) ? this.tabIdOfKey(key) : "";
+        const record = tabId && (own || tabId !== this.tabId) ? BrowserTabRecovery.readRecord(storage, key).value : null;
+        if (record && isWanted(record, tabId)) found.push({ tabId, record });
+      }
+    } catch { /* Without the records nothing is known of other tabs. */ }
+    return found.sort((a, b) => String(b.record.savedAt).localeCompare(String(a.record.savedAt)));
+  }
+
+  // Every tab's records and the earlier build's copy: Logout. With keepScope, the tabs of that sign-in keep theirs: somebody
+  // else signed in, and what is theirs is not for the earlier person's window to clear (#209).
+  removeRecords(keepScope = "") {
+    try {
+      const storage = this.window.localStorage;
+      for (const keys of this.keysByTab(storage).values()) {
+        const scopes = keys.map((key) => BrowserTabRecovery.scopeOf(storage, key)).filter(Boolean);
+        if (!keepScope || !scopes.length || scopes.some((scope) => scope !== keepScope)) keys.forEach((key) => storage.removeItem(key));
       }
       Object.values(this.legacyKeys).forEach((key) => storage.removeItem(key));
     } catch {
       // Scope checks still deny restoring anything left behind.
     }
-    return [...removed];
+  }
+
+  // The keys of every tab's records, by tab id.
+  keysByTab(storage) {
+    const byTab = new Map();
+    for (const key of BrowserTabRecovery.storageKeys(storage)) {
+      const tabId = this.tabIdOfKey(key);
+      if (tabId) byTab.set(tabId, [...(byTab.get(tabId) || []), key]);
+    }
+    return byTab;
   }
 
   // True when any tab's record, or the earlier build's copy, was saved under another sign-in's scope.
@@ -4659,10 +5471,8 @@ class BrowserTabRecovery {
     try {
       for (const key of BrowserTabRecovery.storageKeys(storage)) {
         if (!legacy.has(key) && !this.tabIdOfKey(key)) continue;
-        let record = null;
-        try { record = JSON.parse(storage.getItem(key)); } catch { continue; }
-        const recordScope = record && typeof record === "object" ? record.browserRecoveryScope : "";
-        if (typeof recordScope === "string" && recordScope && recordScope !== scope) return true;
+        const recordScope = BrowserTabRecovery.scopeOf(storage, key);
+        if (recordScope && recordScope !== scope) return true;
       }
     } catch {
       // Unreadable storage restores nothing either; each read still checks its own scope.
@@ -4683,8 +5493,14 @@ class BrowserTabRecovery {
       this.channel = new this.window.BroadcastChannel(TAB_CHANNEL_NAME);
       this.channel.onmessage = (event) => {
         const message = event.data;
+        if (message?.type === "signed-in" && typeof message.scope === "string") this.onSignIn(message.scope);
+        if (message?.type === "signed-out" && typeof message.scope === "string") this.onSignOut(message.scope);
         if (message?.type === "tab-probe" && message.id === this.tabId && typeof message.nonce === "string") {
           this.channel.postMessage({ type: "tab-live", id: this.tabId, nonce: message.nonce });
+        }
+        // The question goes out on a channel of its own, so the page that asks hears it too.
+        if (message?.type === "half-done-probe" && message.from !== this.tabId && typeof message.nonce === "string" && this.isHalfDone(message.scope)) {
+          this.channel.postMessage({ type: "half-done", nonce: message.nonce });
         }
       };
     } catch {
@@ -4692,8 +5508,35 @@ class BrowserTabRecovery {
     }
   }
 
+  // Tells this browser's other open pages which sign-in this one opened under, or signed out of.
+  announceSignIn(scope) {
+    this.announce({ type: "signed-in", scope });
+  }
+
+  announceSignOut(scope) {
+    this.announce({ type: "signed-out", scope });
+  }
+
+  announce(message) {
+    try { this.channel?.postMessage(message); } catch { /* Their next request finds it out. */ }
+  }
+
   // True when another open tab answers that it holds this id (this tab is its copy).
   answeredElsewhere(id) {
+    return this.askOpenTabs({ type: "tab-probe", id }, (answer) => answer.type === "tab-live" && answer.id === id);
+  }
+
+  // True when another open tab of this sign-in answers that it holds something half done. Without the record of another tab
+  // there is nobody to wait for.
+  halfDoneElsewhere(scope) {
+    try {
+      if (![...this.keysByTab(this.window.localStorage).keys()].some((tabId) => tabId !== this.tabId)) return Promise.resolve(false);
+    } catch { /* Without the records the tabs are asked all the same. */ }
+    return this.askOpenTabs({ type: "half-done-probe", scope, from: this.tabId }, (answer) => answer.type === "half-done");
+  }
+
+  // Asks this browser's open tabs. True once one gives the wanted answer, false when none has by TAB_DUPLICATE_PROBE_MS.
+  askOpenTabs(question, isWanted) {
     if (typeof this.window.BroadcastChannel !== "function") return Promise.resolve(false);
     return new Promise((resolve) => {
       let channel = null;
@@ -4707,9 +5550,9 @@ class BrowserTabRecovery {
       try {
         channel = new this.window.BroadcastChannel(TAB_CHANNEL_NAME);
         channel.onmessage = (event) => {
-          if (event.data?.type === "tab-live" && event.data.id === id && event.data.nonce === nonce) finish(true);
+          if (event.data?.nonce === nonce && isWanted(event.data)) finish(true);
         };
-        channel.postMessage({ type: "tab-probe", id, nonce });
+        channel.postMessage({ ...question, nonce });
       } catch {
         finish(false);
       }
@@ -4726,6 +5569,25 @@ class BrowserTabRecovery {
 
   write(store, key, value) {
     try { store?.setItem(key, value); } catch { /* Without sessionStorage each page load is a new tab. */ }
+  }
+
+  // What is stored under key. value is the record, or null; unreadable says something is, or may be, there that is not
+  // one: cut short, not an object, or kept back by the browser.
+  static readRecord(storage, key) {
+    let text = null;
+    try { text = storage.getItem(key); } catch { return { value: null, text: "", unreadable: true }; }
+    if (!text || text === "null") return { value: null, text: "", unreadable: false };
+    let value = null;
+    try { value = JSON.parse(text); } catch { /* Unreadable below. */ }
+    if (!value || typeof value !== "object" || Array.isArray(value)) value = null;
+    return { value, text, unreadable: !value };
+  }
+
+  // The sign-in a stored record names, or "". One cut short still names it near its start.
+  static scopeOf(storage, key) {
+    const { value, text } = BrowserTabRecovery.readRecord(storage, key);
+    const scope = value ? value.browserRecoveryScope : text.match(/"browserRecoveryScope":"([^"\\]+)"/)?.[1];
+    return typeof scope === "string" ? scope : "";
   }
 
   static storageKeys(storage) {
@@ -4746,12 +5608,82 @@ class BrowserTabRecovery {
   }
 }
 
+// The copy of a new quote that was never saved, with work in it: nothing but this browser has it, and New Quote brings it back.
+function newQuoteCopyHasWork(record) {
+  return record.browserRecoveryScope === currentBrowserRecoveryScope() && record.quoteViewOnly !== true && record.activeAppView !== "dashboard"
+    && !record.quoteSessionDraftSaveStarted && newQuoteHasWork(record.images, record.quoteDetails?.project?.known_details);
+}
+
+// A quote record of this sign-in with work the server lacks: refused, an answer still to come or to apply, a new quote
+// not saved yet, or changes its marker does not cover.
+function recoveryRecordIsUnsaved(record, tabId) {
+  if (record.browserRecoveryScope !== currentBrowserRecoveryScope() || record.quoteViewOnly === true) return false;
+  if (recoveryRecordIsHeld(record) || recoveryRecordAwaitsAnswer(record)) return true;
+  if (record.activeAppView === "dashboard") return false;
+  if (!record.quoteSessionDraftSaveStarted) return newQuoteCopyHasWork(record);
+  return recoveryRecordHasUnsavedDraft(record, tabId);
+}
+
+// An analysis or a Re message whose answer only that tab takes.
+function recoveryRecordAwaitsAnswer(record) {
+  return ["draft", "basis_chat"].includes(record.activeJob?.type) || basisChatReplyWaits(record.basisChat, record.activeJob);
+}
+
+// The copy's draft has changes its marker does not cover, something typed that the quote could not take, or a change kept
+// beside it whose save has no answer: the server may hold that one, also when staff put the old words back since.
+function recoveryRecordHasUnsavedDraft(record, tabId) {
+  if (recoveryEntryNotKept(record) || OwnQuoteSaves.beside(record, tabId)?.change === true) return true;
+  try {
+    if (record.quoteSessionRestoredDraftKey && record.quoteSessionRestoredSessionId === record.quoteSessionId
+      && record.quoteSessionRestoredDraftKey === quoteSessionDraftComparisonKey(currentQuoteSessionDraftState({ snapshot: record }))) return false;
+    return record.cleanAt?.version !== record.pricingDraftVersion || record.cleanAt?.draft !== recoveryCopyFingerprint(record);
+  } catch {
+    return true;
+  }
+}
+
+// A copy of a saved quote with work the server lacks, as far as the copy itself tells: Modify quote brings it back.
+function savedQuoteCopyIsUnsaved(record, tabId) {
+  return recoveryRecordIsHeld(record) || (record.browserRecoveryScope === currentBrowserRecoveryScope() && record.quoteViewOnly !== true
+    && record.quoteSessionDraftSaveStarted === true && record.activeAppView !== "dashboard"
+    && Boolean(safeQuoteSessionId(record.quoteSessionId || "")) && recoveryRecordHasUnsavedDraft(record, tabId));
+}
+
 const browserTabRecovery = new BrowserTabRecovery({
-  recordKeys: [QUOTE_SESSION_STORAGE_KEY, WORKSPACE_VIEW_STORAGE_KEY, DASHBOARD_OPERATION_STORAGE_KEY, AUTH_RECOVERY_STORAGE_KEY],
+  recordKeys: [QUOTE_SESSION_STORAGE_KEY, WORKSPACE_VIEW_STORAGE_KEY, DASHBOARD_OPERATION_STORAGE_KEY, AUTH_RECOVERY_STORAGE_KEY, OWN_SAVES_STORAGE_KEY],
   legacyKeys: LEGACY_TAB_RECORD_KEYS,
   quoteRecordKey: QUOTE_SESSION_STORAGE_KEY,
-  isHeldQuote: recoveryRecordIsHeld,
+  quoteRecordKeys: [QUOTE_SESSION_STORAGE_KEY, OWN_SAVES_STORAGE_KEY],
+  isHalfDone: (scope) => scope === currentBrowserRecoveryScope() && entryIsHalfDone(),
+  isHeldQuote: (record, tabId) => savedQuoteCopyIsUnsaved(record, tabId) || newQuoteCopyHasWork(record),
+  onSignIn: (scope) => {
+    if (scope === currentBrowserRecoveryScope()) goOnUnderNewSignIn();
+    else if (currentBrowserRecoveryScope()) leaveForAnotherSignIn(scope);
+  },
+  // Asking who is signed in takes this page to the Signed out page, as any ended sign-in takes it to the sign-in form. A
+  // message that comes late, to a window the browser had put to sleep, may find the same person signed in again: then the
+  // page stays as it is. So does one with something half done, which can go on once the same person is signed in again.
+  onSignOut: (scope) => {
+    if (!scope || scope !== currentBrowserRecoveryScope()) return;
+    state.signedOutElsewhere = true;
+    if (!entryIsHalfDone()) logout.session();
+  },
 });
+
+// The same person is signed in again in another window, so nothing here still says otherwise (#209): Logout's Cancel stays on
+// the quote, and a window that stayed open with something half done sends again, which a request refused while signed out
+// had stopped. What was changed meanwhile is saved.
+async function goOnUnderNewSignIn() {
+  state.signedOutElsewhere = false;
+  state.signInEndedAtLogout = false;
+  // A request refused just now may still be finding out whether this page can go to the sign-in.
+  await authenticationRecoveryPromise;
+  if (!state.authenticationRecoveryRequested || state.isPageUnloading || state.isSigningOut) return;
+  if (!await refreshSessionToken({ entriesStayOpen: true })) return;
+  state.authenticationRecoveryRequested = false;
+  renderMessages([], "", { source: "sign_in" });
+  if (logout.quoteIsUnsent()) queueQuoteSessionDraftStateSave();
+}
 
 // A stored quote copy that QuoteSaveConflict.held() would hold once restored.
 function recoveryRecordIsHeld(record) {
@@ -4763,13 +5695,12 @@ function tabRecordKey(name) {
   return browserTabRecovery.key(name);
 }
 
+function savedQuoteCopy() {
+  return BrowserTabRecovery.readRecord(window.localStorage, tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
+}
+
 function safeSessionJson() {
-  try {
-    const parsed = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "null");
-    return parsed && typeof parsed === "object" ? parsed : null;
-  } catch {
-    return null;
-  }
+  return savedQuoteCopy().value;
 }
 
 function buildWorkspaceViewSnapshot() {
@@ -4869,9 +5800,22 @@ function applyWorkspaceViewState(saved = {}, options = {}) {
   return true;
 }
 
+// One connection for the page. Signing out in another window clears this site's storage and closes it under an open page
+// (#209), so a kept connection is checked at each use and opened again when it is closed.
 function openSessionFileDb() {
   if (!window.indexedDB) return Promise.reject(new Error("IndexedDB unavailable"));
-  if (sessionFileDbPromise) return sessionFileDbPromise;
+  const kept = sessionFileDbPromise;
+  if (kept) {
+    return kept.then((db) => {
+      try {
+        db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readonly");
+        return db;
+      } catch {
+        if (sessionFileDbPromise === kept) sessionFileDbPromise = null;
+        return openSessionFileDb();
+      }
+    });
+  }
   sessionFileDbPromise = new Promise((resolve, reject) => {
     const request = window.indexedDB.open(QUOTE_SESSION_FILE_DB_NAME, QUOTE_SESSION_FILE_DB_VERSION);
     request.onupgradeneeded = () => {
@@ -4910,6 +5854,26 @@ function clearSessionFiles(tabIds = [browserTabRecovery.id]) {
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => reject(transaction.error || new Error("Could not clear session files"));
     transaction.onabort = () => reject(transaction.error || new Error("Session file clearing aborted"));
+  }));
+}
+
+// A closed tab's stored files become this tab's own, with the quote copy it took over (takeQuoteOf).
+function takeSessionFilesOf(tabId) {
+  return openSessionFileDb().then((db) => new Promise((resolve, reject) => {
+    const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite");
+    const store = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME);
+    store.delete(sessionFileTabRange());
+    const reading = store.openCursor(sessionFileTabRange(tabId));
+    reading.onsuccess = () => {
+      const cursor = reading.result;
+      if (!cursor) return;
+      store.put({ ...cursor.value, browserRecoveryTabId: browserTabRecovery.id, record_key: sessionFileRecordKey(cursor.value.record_key.slice(tabId.length + 1)) });
+      cursor.delete();
+      cursor.continue();
+    };
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error || new Error("Could not take over session files"));
+    transaction.onabort = () => reject(transaction.error || new Error("Session file take-over aborted"));
   }));
 }
 
@@ -4997,6 +5961,7 @@ function sessionFileKeysOfCopy(copy) {
 }
 
 // The stored-file keys every tab's quote copy, and the earlier build's copy, still names; exceptOwn leaves out this tab's.
+// Null when a copy, or the storage, cannot be read: any file may then still be named.
 function sessionFileKeysNamedByCopies({ exceptOwn = false } = {}) {
   const keys = new Set();
   const legacyQuoteKey = LEGACY_TAB_RECORD_KEYS[QUOTE_SESSION_STORAGE_KEY];
@@ -5004,12 +5969,12 @@ function sessionFileKeysNamedByCopies({ exceptOwn = false } = {}) {
     for (const storageKey of BrowserTabRecovery.storageKeys(window.localStorage)) {
       if (!storageKey.startsWith(`${QUOTE_SESSION_STORAGE_KEY}:`) && storageKey !== legacyQuoteKey) continue;
       if (exceptOwn && storageKey === tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) continue;
-      let copy = null;
-      try { copy = JSON.parse(window.localStorage.getItem(storageKey)); } catch { continue; }
-      sessionFileKeysOfCopy(copy).forEach((key) => keys.add(key));
+      const { value, unreadable } = BrowserTabRecovery.readRecord(window.localStorage, storageKey);
+      if (unreadable) return null;
+      sessionFileKeysOfCopy(value).forEach((key) => keys.add(key));
     }
   } catch {
-    // Unreadable storage names nothing; the earlier build's files then all go.
+    return null;
   }
   return keys;
 }
@@ -5062,7 +6027,7 @@ class EarlierSessionFileStore {
   }
 
   // Reads the whole store once and tells whether it holds a file saved under another sign-in's scope. When it holds none,
-  // the files no quote copy names (named, read when the store answers) are removed.
+  // the files no quote copy names (named, read when the store answers; null when that is not known) are removed.
   async sweep(scope, named) {
     let otherScope = false;
     await this.run((store) => {
@@ -5076,7 +6041,7 @@ class EarlierSessionFileStore {
           otherScope = true;
           return;
         }
-        if (!kept.has(String(cursor.value?.session_file_key || ""))) cursor.delete();
+        if (kept && !kept.has(String(cursor.value?.session_file_key || ""))) cursor.delete();
         cursor.continue();
       };
     });
@@ -5109,16 +6074,19 @@ const earlierSessionFiles = new EarlierSessionFileStore({
 // The earlier build's files at boot (#209): { otherScope, files }. The files this tab's copy names (adoptLegacyRecords)
 // are read first, by key, and moved to this tab's own files, so however much the store holds they do not wait for the
 // pass over all of it. That pass then removes what no copy names, and tells whether a file was saved under another
-// sign-in's scope (otherScope): the caller then purges every tab's copies and files. A store that answers late never
-// holds the page: files gives what was read once it is, for the open page to load (DraftFileContents), files not moved
-// stay for the next refresh, and another sign-in's file still purges what other tabs left.
+// sign-in's scope (otherScope): the caller then clears what other sign-ins left. A store that answers late never holds the
+// page: files gives what was read once it is, for the open page to load (DraftFileContents), files not moved stay for the
+// next refresh, and another sign-in's file still clears what they left.
 async function settleEarlierSessionFiles(scope) {
   const recoveryEpoch = browserRecoveryEpoch;
   const files = earlierSessionFiles.read(sessionFileKeysOfCopy(safeSessionJson()), scope);
   const sweep = earlierSessionFiles.sweep(scope, sessionFileKeysNamedByCopies);
   const moved = files.then((read) => moveEarlierSessionFiles(read, scope, recoveryEpoch));
   const otherScope = await earlierSessionFiles.soon(Promise.all([sweep, moved]).then(([found]) => found));
-  if (otherScope === null) sweep.then((late) => (late ? purgeOtherTabsRecoveryState(scope) : null)).catch(() => {});
+  if (otherScope === null) {
+    sweep.then((late) => (late && currentBrowserRecoveryScope() === scope && !state.isSigningOut && !state.isRecoveryScopeTransitioning
+      ? clearStoredWork(scope) : null));
+  }
   return { otherScope: otherScope === true, files };
 }
 
@@ -5132,16 +6100,26 @@ async function moveEarlierSessionFiles(files, scope, recoveryEpoch) {
     return; // Not moved: the files stay for the next refresh.
   }
   const namedElsewhere = sessionFileKeysNamedByCopies({ exceptOwn: true });
+  if (!namedElsewhere) return;
   await earlierSessionFiles.remove(files.map((file) => file.session_file_key).filter((key) => !namedElsewhere.has(key)));
 }
 
-// Every tab's stored files and the earlier build's: Logout and a change of signed-in user.
-function clearAllSessionFiles() {
+// Every tab's stored files and the earlier build's: Logout. With keepScope, a change of signed-in user, the files saved under
+// that sign-in stay; each file names its own.
+function clearAllSessionFiles(keepScope = "") {
   sessionFileScopes.forget();
   const earlierCleared = earlierSessionFiles.soon(earlierSessionFiles.clear());
   return openSessionFileDb().then((db) => new Promise((resolve, reject) => {
     const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite");
-    transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME).clear();
+    const store = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME);
+    if (!keepScope) store.clear();
+    else {
+      store.openCursor().onsuccess = ({ target: { result: cursor } }) => {
+        if (!cursor) return;
+        if (cursor.value.browserRecoveryScope !== keepScope) cursor.delete();
+        cursor.continue();
+      };
+    }
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => reject(transaction.error || new Error("Could not clear session files"));
     transaction.onabort = () => reject(transaction.error || new Error("Session file clearing aborted"));
@@ -5249,19 +6227,26 @@ function sessionFileRecordsFromDraft() {
 // save sends, so while one it may still hold is not loaded here, a save sends no list and the server keeps what it has.
 class DraftFileContents {
   // A save waits saveWaitMs for the server's files, then goes on without them. One read may take readLimitMs, so a large
-  // quote on a slow connection still gets its files after the save that asked for them.
+  // quote on a slow connection still gets its files after the save that asked for them. Each read stopped at its limit
+  // gives the next one twice as long, up to eight times, so a server slower than the limit still answers one (PR 568 G2 L6).
+  // The next quote starts at the first limit again.
   // onLateAnswer: the server's files came after the save that asked for them had gone on without its list.
-  constructor({ saveWaitMs = 8000, readLimitMs = 60000, onLateAnswer = () => {} } = {}) {
+  constructor({ saveWaitMs = 8000, readLimitMs = 60000, onLateAnswer = () => {}, onNoAnswer = () => {} } = {}) {
     this.saveWaitMs = saveWaitMs;
     this.readLimitMs = readLimitMs;
+    this.slowReads = { sessionId: "", count: 0 };
     this.onLateAnswer = onLateAnswer;
+    this.onNoAnswer = onNoAnswer;
     // The file list the server holds for a quote: the one record of what is saved. Whether a change is still owed is
     // always the page's files compared with it, whatever answered first. files: without their content, or null when this
     // tab cannot tell. said: the server itself said so; otherwise it is the list this tab's copy names, which the server
     // acknowledged. logo: the header logo it holds while the page names another one that neither has the content of.
     this.server = { sessionId: "", files: null, said: false, logo: null };
-    // The read of the server's files still running: { sessionId, done, soon }.
+    // The read of the server's files still running: { sessionId, startedAt, done, soon }, and the one started beside it.
     this.reading = null;
+    this.secondReading = null;
+    // Why the last read gave no files, for the words staff see; null while a read has no answer yet.
+    this.readFailure = null;
     // The copy not saved yet, and the quote it was made from.
     this.copy = { sessionId: "", sourceSessionId: "" };
   }
@@ -5315,17 +6300,32 @@ class DraftFileContents {
   }
 
   // Compares a list with the one the server holds for this quote. The server's own answers carry no content
-  // fingerprints, so those count only when both have them.
+  // fingerprints, so those count only when both have them, and it keeps a long file name cut short, so names never count.
   serverHolds(sessionId, files) {
     const server = this.server;
     if (!server.files || !server.sessionId || server.sessionId !== safeQuoteSessionId(sessionId || "") || server.files.length !== files.length) return false;
-    const fingerprint = (file) => normalizedContentFingerprint(file.content_fingerprint);
-    return files.every((file, index) => {
-      const held = server.files[index];
-      return this.keyOf(file) === this.keyOf(held) && ["name", "type"].every((field) => String(file[field] || "") === String(held[field] || ""))
-        && (Number(file.size) || 0) === (Number(held.size) || 0)
-        && (!fingerprint(file) || !fingerprint(held) || fingerprint(file) === fingerprint(held));
+    return files.every((file, index) => this.isSameFile(file, server.files[index]));
+  }
+
+  isSameFile(file, held) {
+    const fingerprint = (one) => normalizedContentFingerprint(one.content_fingerprint);
+    return this.keyOf(file) === this.keyOf(held) && String(file.type || "") === String(held.type || "")
+      && (Number(file.size) || 0) === (Number(held.size) || 0)
+      && (!fingerprint(file) || !fingerprint(held) || fingerprint(file) === fingerprint(held));
+  }
+
+  // These pictures as a job of the open quote sends them: one the server holds goes by its key, without its contents (#429).
+  // The same list when there is none to name.
+  byKey(images) {
+    const { sessionId, files } = this.server;
+    if (!images?.some(referenceFileHasPayload) || !files || !sessionId || sessionId !== safeQuoteSessionId(state.quoteSessionId || "")) return images;
+    const held = new Map(files.map((file) => [this.keyOf(file), file]));
+    const sent = images.map((image, index) => {
+      const named = sessionImageMetadata(image, index);
+      const record = referenceFileHasPayload(image) && held.get(this.keyOf(named));
+      return record && this.isSameFile(named, record) ? { ...image, session_file_key: named.session_file_key, data_url: "" } : image;
     });
+    return sent.every((image, index) => image === images[index]) ? images : sent;
   }
 
   // The server said it holds exactly the list a save of these files would send, so a save need not send it.
@@ -5399,12 +6399,16 @@ class DraftFileContents {
     return Array.isArray(files) && files.every((file) => file?.session_file_key && referenceFileHasPayload(file)) ? files : null;
   }
 
-  // Asks the server for the saved quote's files when one is not loaded. False when it did not answer; true with nothing
-  // loaded when it has no such quote.
+  // Asks the server for the saved quote's files when one is not loaded. False when it did not answer within readLimitMs;
+  // true with nothing loaded when it has no such quote.
   async loadFromServer() {
     const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
     if (!sessionId || !this.unloaded().length) return true;
-    return this.readServerFiles(sessionId).done;
+    let timer = null;
+    const late = new Promise((resolve) => { timer = window.setTimeout(resolve, this.readLimitMs, false); });
+    const answered = await Promise.race([this.readServerFiles(sessionId).done, late]);
+    window.clearTimeout(timer);
+    return answered || (safeQuoteSessionId(state.quoteSessionId || "") === sessionId && !this.unloaded().length);
   }
 
   // Before a save that would hold its list back: the server is asked for the files. With its answer the list can be
@@ -5413,29 +6417,57 @@ class DraftFileContents {
     if (this.holdsBackList()) await this.readServerFiles(safeQuoteSessionId(state.quoteSessionId || "")).soon;
   }
 
-  // One read at a time for a quote. done: whether the server answered. soon: settles then, or after saveWaitMs.
+  // One read at a time for a quote. When it is older than readLimitMs, whatever needs the files next gets a new one beside
+  // it, so they come soon after the server is well again; the older one goes on for a slow connection. The first answer
+  // counts, also for what waits on the other read.
   readServerFiles(sessionId) {
-    if (this.reading?.sessionId === sessionId) return this.reading;
-    const done = this.askServer(sessionId);
+    const { reading } = this;
+    if (reading?.sessionId !== sessionId) this.reading = this.startRead(sessionId);
+    else if (Date.now() - reading.startedAt >= this.readLimitMs) {
+      if (this.secondReading?.sessionId !== sessionId) this.secondReading = this.startRead(sessionId, true);
+      return this.secondReading;
+    }
+    return this.reading;
+  }
+
+  // done: whether the server answered this read, or the one beside it first. soon: settles then, or after saveWaitMs.
+  startRead(sessionId, second = false) {
     let late = false;
-    const reading = { sessionId, done, soon: new Promise((resolve) => {
+    const reading = { sessionId, startedAt: Date.now() };
+    reading.done = new Promise((resolve) => { reading.settle = resolve; });
+    reading.soon = new Promise((resolve) => {
       const timer = window.setTimeout(() => { late = true; resolve(); }, this.saveWaitMs);
-      const finish = (answered) => {
-        window.clearTimeout(timer);
-        if (this.reading === reading) this.reading = null;
-        resolve();
-        if (late && answered && !this.holdsBackList() && this.listIsOwed()) this.onLateAnswer();
-      };
-      done.then(finish, () => finish(false));
-    }) };
-    this.reading = reading;
+      reading.done.then(() => { window.clearTimeout(timer); resolve(); });
+    });
+    const finish = (answered) => {
+      const both = [this.reading, this.secondReading];
+      if (this.reading === reading) this.reading = null;
+      if (this.secondReading === reading) this.secondReading = null;
+      reading.settle(answered);
+      // The first answer counts for both.
+      if (answered) both.forEach((other) => { if (other?.sessionId === sessionId) other.settle(true); });
+      if (late && !answered) this.onNoAnswer();
+      else if (late && !this.holdsBackList() && this.listIsOwed()) this.onLateAnswer();
+    };
+    this.askServer(sessionId, second).then(finish, () => finish(false));
     return reading;
   }
 
-  async askServer(sessionId) {
+  // A file change waits for the server's files, and no read that may still answer in its first readLimitMs is running.
+  changeIsHeldBack() {
+    return !this.secondReading && !(this.reading && Date.now() - this.reading.startedAt < this.readLimitMs)
+      && this.holdsBackList() && this.listIsOwed();
+  }
+
+  async askServer(sessionId, second = false) {
     const known = this.server;
+    this.readFailure = null;
+    const slowReads = !second && this.slowReads.sessionId === sessionId ? this.slowReads.count : 0;
+    const signal = AbortSignal.timeout(this.readLimitMs * 2 ** Math.min(slowReads, 3));
     const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`,
-      { persistSession: false, sessionId, expectedStatus: 404, signal: AbortSignal.timeout(this.readLimitMs) });
+      { persistSession: false, sessionId, expectedStatus: 404, signal });
+    if (!second) this.slowReads = { sessionId, count: signal.aborted ? slowReads + 1 : 0 };
+    this.readFailure = { fetch_failed: data?.fetch_failed === true || signal.aborted, error_code: data?.error_code, error_reference: data?.error_reference };
     // Another quote was opened, or this one's files were saved or read again meanwhile: the answer is out of date.
     if (safeQuoteSessionId(state.quoteSessionId || "") !== sessionId || this.server !== known) return false;
     // Only the app's own "Not found" says the server has no such quote; a web proxy's 404 says nothing about it. Neither
@@ -5449,7 +6481,7 @@ class DraftFileContents {
 // app is busy: a running Excel or analysis is bound to the saved version, and Back to Dashboard sends the list itself.
 const draftFileContents = new DraftFileContents({ onLateAnswer: () => {
   if (state.activeAppView === "quote" && state.pricingDraftVersion !== false && !appIsBusy()) queueQuoteSessionDraftStateSave();
-} });
+}, onNoAnswer: () => refusedQuoteSave.noteFiles() });
 
 // The reference files this page last wrote to the browser file store, for one recovery scope and
 // epoch. A save with unchanged files skips their put, which would structured-clone every data URL on
@@ -5550,6 +6582,15 @@ function basisChatBrowserSnapshot() {
   return detachedBasisChatAuthorityValue(snapshot);
 }
 
+// The browser copy without Re's open message, change or question, each of which holds the quote again.
+function withoutBasisChatWork(snapshot) {
+  return {
+    ...snapshot,
+    basisChat: { ...snapshot.basisChat, proposal: null, authorityOwner: null, busyOwnerId: null, completionNotice: null },
+    activeJob: snapshot.activeJob?.type === "basis_chat" ? null : snapshot.activeJob,
+  };
+}
+
 function activeJobBrowserSnapshot() {
   const activeJob = normalizeActiveJob(state.activeJob || {});
   if (!activeJob) return null;
@@ -5563,8 +6604,7 @@ function canonicalBasisChatContinuation(continuation) {
   const supplied = detachedBasisChatAuthorityValue(continuation);
   basisChatRequireExactKeys(supplied, ["jobId", "origin"], "Basis continuation");
   if (typeof supplied.jobId !== "string" || !/^job-[A-Za-z0-9_-]{8,80}$/.test(supplied.jobId)) throw new TypeError("Basis continuation is invalid.");
-  supplied.origin = canonicalBasisChatProposalOrigin(supplied.origin);
-  return recursivelyFreezeBasisChatAuthority(supplied);
+  return recursivelyFreezeBasisChatAuthority({ ...supplied, origin: canonicalBasisChatProposalOrigin(supplied.origin) });
 }
 
 function canonicalBasisChatCompletionNotice(notice) {
@@ -5575,8 +6615,8 @@ function canonicalBasisChatCompletionNotice(notice) {
     || !["answer", "error", "clarification"].includes(supplied.kind)
     || (supplied.kind === "clarification" && !hasContinuation) || (supplied.kind === "answer" && hasContinuation)
     || typeof supplied.message !== "string" || !supplied.message) throw new TypeError("Basis completion notice is invalid.");
-  if (hasContinuation) supplied.continuation = canonicalBasisChatContinuation(supplied.continuation);
-  return recursivelyFreezeBasisChatAuthority(supplied);
+  return recursivelyFreezeBasisChatAuthority(hasContinuation
+    ? { ...supplied, continuation: canonicalBasisChatContinuation(supplied.continuation) } : supplied);
 }
 
 // The open question a new message replies to: only the latest result's, only on the basis it was asked on.
@@ -5669,7 +6709,7 @@ function buildSessionSnapshot() {
     quoteSessionId: state.quoteSessionId,
     generationContext: currentGenerationContext(),
     quoteSessionDraftSaveStarted: state.quoteSessionDraftSaveStarted,
-    ...(state.quoteViewOnly ? { quoteViewOnly: true } : {}),
+    ...(state.quoteViewOnly ? { quoteViewOnly: true, replacedExchangeRate: state.replacedExchangeRate } : {}),
     customerStepCheckpoint: state.customerStepCheckpoint,
     quoteSessionRestoredSessionId: state.quoteSessionRestoredSessionId,
     quoteSessionRestoredDraftKey: state.quoteSessionRestoredDraftKey,
@@ -5678,23 +6718,27 @@ function buildSessionSnapshot() {
     quoteCommercialTouched: normalizeQuoteCommercialTouched(state.quoteCommercialTouched || {}),
     images: state.images.slice(0, MAX_REFERENCE_IMAGES).map(sessionImageMetadata),
     quoteDetails: quoteDetailsWithSessionLogoMetadata(collectQuoteDetails()),
-    workflowStage: state.workflowStage,
+    workflowStage: quoteWorkflowStage(),
     quoteBasis: persistedBasis.quote_basis,
     quoteBasisSections: persistedBasis.quote_basis_sections,
-    lineItems: currentReinclusionRows(),
-    outputRows: state.outputRows,
-    originalOutputRows: state.originalOutputRows,
+    lineItems: rowsAtQuoteRate(currentReinclusionRows()),
+    outputRows: rowsAtQuoteRate(state.outputRows),
+    originalOutputRows: rowsAtQuoteRate(state.originalOutputRows),
     outputErrors: state.outputErrors,
+    ...(state.heldOutput ? { heldOutput: heldOutputAtQuoteRate(state.heldOutput) } : {}),
     outputSortMode: state.outputSortMode,
     analysisFindings: state.analysisFindings,
     blockingClarificationQuestions: state.blockingClarificationQuestions,
+    clarificationFileSignature: state.clarificationFileSignature,
     boothDimensions: state.boothDimensions,
     knownDetailsSize: state.knownDetailsSize,
+    leftExchangeRates: state.leftExchangeRates,
     originalAnalysisSnapshot: state.originalAnalysisSnapshot,
     // Only quotes started from #363 carry this record; older drafts keep their saved shape.
     ...standardServiceDecisionsForSave(),
     pricingLedgerRevisions: state.pricingLedgerRevisions,
     pricingDraftVersion: state.pricingDraftVersion,
+    ...(state.quoteSaveUnanswered ? { quoteSaveUnanswered: state.quoteSaveUnanswered } : {}),
     basisConfirmed: state.basisConfirmed,
     aiFailed: state.aiFailed,
     draftSource: state.draftSource,
@@ -5780,7 +6824,7 @@ function recoveryDraftValueFingerprint(value) {
 
 function setRecoveryAcknowledgedDraft(sessionId, version, fingerprint, draft = "") {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
-  if (!safeSessionId || !validQuoteDraftVersion(version) || typeof fingerprint !== "string" || !fingerprint) {
+  if (!safeSessionId || !(validQuoteDraftVersion(version) || version === false) || typeof fingerprint !== "string" || !fingerprint) {
     forgetRecoveryAcknowledgedDraft();
     return;
   }
@@ -5820,6 +6864,10 @@ function lineDecisionServerDraft(acknowledged, payload) {
     for (const key of ["custom_pricing", "custom_confirmed"]) {
       if (Object.hasOwn(decision, key)) matches[0][key] = decision[key];
     }
+    // A standard row's decision is also kept by its id, as every whole save writes it.
+    if (isPlainObject(draft.standardServiceRows) && Object.hasOwn(draft.standardServiceRows, decision.id)) {
+      draft.standardServiceRows[decision.id] = standardServiceDecision(decision.tag);
+    }
   }
   for (const decision of payload.line_items) {
     const matches = rows.filter((row) => isPlainObject(row) && row.source_basis_line_id === decision.source_basis_line_id);
@@ -5844,12 +6892,248 @@ function lineDecisionServerDraft(acknowledged, payload) {
   return draft;
 }
 
+// The fingerprint of a browser copy's draft: as the page that wrote it worked it out when it was left, or worked out now. A
+// release that saves another field gives an unchanged draft another fingerprint, so the copy's own word counts first.
+function recoveryCopyFingerprint(copy) {
+  return typeof copy.draftFingerprint === "string" && copy.draftFingerprint ? copy.draftFingerprint
+    : recoveryDraftFingerprint(quoteSessionDraftComparisonKey(currentQuoteSessionDraftState({ snapshot: copy })));
+}
+
+// This page's own saves of its quote, and the one place that tells them from another tab's or person's (#209). Each page load
+// has an id and numbers what it sends that can save the quote. The saves sent from the version the page holds and not
+// answered yet are named in the header of the next one, so when one of them did reach the server that one goes on from it;
+// the server alone decides that (PageSaves in server.py), and refuses it once anyone else has saved. The saves sent since
+// the version of the tab's browser copy are also kept beside the copy, for the page after a refresh, for Modify quote and
+// for Logout.
+class OwnQuoteSaves {
+  static HEADER = "X-SQAG-Page-Saves";
+  static MAX_RANGES = 50;
+
+  constructor() {
+    this.page = BrowserTabRecovery.newId(window);
+    // Never used twice, so a late older save never goes over a newer one.
+    this.number = 0;
+    // The unanswered ones: { sessionId, version, ranges, covers, older }, or null. version: the draft version they were sent
+    // from, "create" for a new quote. ranges: [page, first number, last number], the last one sent last. covers: the
+    // fingerprint of the draft the server holds once the last one arrived, "" when this page cannot tell. older: the page
+    // took over a copy from before what the last one took to the server.
+    this.sent = null;
+    // What is kept beside the copy: the same, with the page that wrote the copy (page).
+    this.kept = null;
+    this.changeMayBeOwn = false;
+  }
+
+  static record(value) {
+    return isPlainObject(value) && safeQuoteSessionId(value.sessionId || "") && (value.version === "create" || validQuoteDraftVersion(value.version))
+      && Array.isArray(value.ranges) && value.ranges.length > 0 && value.ranges.every((range) => Array.isArray(range) && range.length === 3
+        && BrowserTabRecovery.validId(range[0]) && Number.isSafeInteger(range[1]) && Number.isSafeInteger(range[2])) ? value : null;
+  }
+
+  // The saves kept beside a tab's copy, or null. Those beside a copy that another page wrote since are not the copy's.
+  static beside(copy, tabId) {
+    const { value } = BrowserTabRecovery.readRecord(window.localStorage, `${OWN_SAVES_STORAGE_KEY}:${tabId}`);
+    const kept = OwnQuoteSaves.record(value);
+    return kept && kept.browserRecoveryScope === currentBrowserRecoveryScope() && kept.page === copy.page
+      && kept.sessionId === safeQuoteSessionId(copy.quoteSessionId || "") && kept.version === copy.pricingDraftVersion ? kept : null;
+  }
+
+  static headers(saves) {
+    return saves ? { [OwnQuoteSaves.HEADER]: saves.ranges.map(([page, first, last]) => `${page}:${first}-${last}`).join(",") } : {};
+  }
+
+  // Whose work the server's newer quote is, from its answer (told) about the saves named: "saved": all that a copy with this
+  // fingerprint holds is there, whoever saved since; "own": only this page's work; "other": someone else's; "unknown": an
+  // older server does not say.
+  static whose(saves, fingerprint, told) {
+    if (!isPlainObject(told)) return saves ? "unknown" : "other";
+    if (saves.older ? told.arrived === true || told.wrote_last === true
+      : told.arrived === true && Boolean(saves.covers) && saves.covers === fingerprint) return "saved";
+    return told.wrote_last === true ? "own" : "other";
+  }
+
+  unanswered() {
+    return this.sent && this.sent.sessionId === safeQuoteSessionId(state.quoteSessionId || "") && this.sent.version === state.pricingDraftVersion
+      ? this.sent : null;
+  }
+
+  // A save of a change has no answer yet: the server may hold words that staff have put back since.
+  changeIsUnheard() {
+    return this.unanswered()?.change === true;
+  }
+
+  // Called as a request that can save the quote is sent, from the version the page holds. Returns what answered() needs, with
+  // the request's headers. change: false for one that saves the quote as it already is on the server: an Excel or PDF run,
+  // and the save before an analysis when staff changed nothing.
+  send(covers = "", { change = true } = {}) {
+    const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+    const before = { sent: this.unanswered(), kept: this.kept };
+    this.number += 1;
+    const add = (saves) => {
+      const own = saves.ranges.at(-1)?.[0] === this.page ? saves.ranges.at(-1) : null;
+      const ranges = [...(own ? saves.ranges.slice(0, -1) : saves.ranges), [this.page, own ? own[1] : this.number, this.number]];
+      return { ...saves, ranges: ranges.slice(-OwnQuoteSaves.MAX_RANGES), covers, change: change || saves.change === true };
+    };
+    this.sent = { ...add(before.sent || { sessionId, version: state.pricingDraftVersion, ranges: [] }), older: false };
+    if (this.kept?.sessionId === sessionId) {
+      this.kept = add(this.kept);
+      this.store();
+    }
+    return { before, sent: this.sent, headers: OwnQuoteSaves.headers(this.sent) };
+  }
+
+  // No answer, or a server failure: the save may be there, so it stays unanswered. Refused, it never will be. One that went
+  // through is settled by accepted(), once the page has read its version.
+  answered(sending, { ok, status, data } = {}) {
+    if (this.sent !== sending.sent || data?.fetch_failed || data?.request_superseded || !status || status === 408 || status >= 500
+      || (ok && data?.status !== "unsaved")) return;
+    this.sent = sending.before.sent;
+    this.kept = sending.before.kept;
+    this.store();
+    // Refused for a changed quote by a server that does not look for this page's saves (one from before them): with one
+    // still unanswered, the change may be this page's own.
+    this.changeMayBeOwn = status === 409 && Boolean(this.sent) && data?.basis_undecided !== true && data?.page_saves_checked !== true;
+  }
+
+  accepted() {
+    this.sent = null;
+  }
+
+  // Staff put back a change whose save got no answer, while the quote's prices need a review: sending the page now takes the
+  // prices off the quote, so it is sent only when that save did arrive, which took them off already. Nothing arrived when
+  // the quote is still at the version it was sent from. unread: the server did not say.
+  async settleWhenNoneArrived() {
+    const { sent } = this;
+    const answer = await getJson(`/api/quote-sessions/${encodeURIComponent(sent.sessionId)}`,
+      { persistSession: false, sessionId: sent.sessionId, expectedStatus: 404, headers: OwnQuoteSaves.headers(sent) });
+    if (this.unanswered() !== sent) return { current: false };
+    // A quote that is gone, or changed: the save that follows is told so.
+    if (!answer.ok) return answer.status === 404 ? {} : { unread: answer };
+    if (answer.data?.quote_session?.draft_version === sent.version) {
+      // Still named with the next save, should it arrive after all.
+      this.sent = { ...sent, change: false };
+      saveSessionState();
+    }
+    return {};
+  }
+
+  // The browser copy was written, or could not be: then it is older than the page.
+  copyWritten(written = true) {
+    if (!written) {
+      if (this.kept) this.kept = { ...this.kept, older: true };
+    } else {
+      const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+      const version = state.pricingDraftVersion;
+      this.kept = sessionId && version ? { ranges: [], covers: "", older: false, ...this.unanswered(), sessionId, version, page: this.page } : null;
+    }
+    this.store();
+  }
+
+  store() {
+    try {
+      const key = tabRecordKey(OWN_SAVES_STORAGE_KEY);
+      if (!this.kept?.ranges.length) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, JSON.stringify({ ...this.kept, browserRecoveryScope: currentBrowserRecoveryScope() }));
+    } catch { /* A refresh then asks, as for someone else's change. */ }
+  }
+
+  // The page goes on from this tab's own copy, or (null) from another draft.
+  restore(copy = null) {
+    this.kept = copy ? OwnQuoteSaves.beside(copy, browserTabRecovery.id) : null;
+    this.sent = this.kept ? { sessionId: this.kept.sessionId, version: this.kept.version, ranges: this.kept.ranges, covers: this.kept.covers, older: this.kept.older === true, change: this.kept.change === true } : null;
+    this.changeMayBeOwn = false;
+  }
+
+  // Restoring a copy tidies its draft: a save that held all of the copy then holds all of the page.
+  coversRestoredCopy(copy, fingerprintNow) {
+    try {
+      if (this.sent?.covers && this.sent.covers === recoveryCopyFingerprint(copy)) this.sent.covers = fingerprintNow();
+    } catch { /* The next save is sent, which is safe. */ }
+  }
+
+  forget() {
+    this.restore();
+    this.store();
+  }
+}
+
+const ownQuoteSaves = new OwnQuoteSaves();
+
+// What the server says of another tab's copy: "saved" (all it holds is in the quote), "unsaved", "gone" (there is no such
+// quote for this person), or "unknown".
+async function askAboutOtherTabCopy({ tabId, record }) {
+  const sessionId = safeQuoteSessionId(record.quoteSessionId || "");
+  if (!sessionId) return "unknown";
+  const saves = OwnQuoteSaves.beside(record, tabId);
+  const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`,
+    { persistSession: false, sessionId, expectedStatus: 404, logFetchFailure: false, signal: AbortSignal.timeout(8000), headers: OwnQuoteSaves.headers(saves) });
+  if (status === 404 && data?.error === "Not found") return "gone";
+  if (!ok) return "unknown";
+  if (!saves || recoveryEntryNotKept(record)) return "unsaved";
+  try {
+    return OwnQuoteSaves.whose(saves, recoveryCopyFingerprint(record), data.page_saves) === "saved" ? "saved" : "unsaved";
+  } catch {
+    return "unsaved";
+  }
+}
+
+function removeOtherTabCopy(tabId) {
+  browserTabRecovery.removeTabRecords(tabId);
+  clearSessionFiles([tabId]).catch(() => {});
+}
+
+// Whether the copy is of a quote the server had. It knows nothing of one whose first save never arrived, so "gone" then
+// says nothing.
+function otherTabCopyWasSaved({ record }) {
+  return record.pricingDraftVersion !== "create";
+}
+
+// Copies of tabs closed for more than a day whose work reached the server are not kept any longer. When the quote is gone, or
+// was never saved, nothing else has that work, whether staff were told so or not: it stays for ONLY_COPY_MAX_IDLE_MS. The
+// server is not asked about one still on Upload: it has no such quote.
+async function dropSettledIdleCopies() {
+  browserTabRecovery.otherTabCopies((record, tabId) => newQuoteCopyHasWork(record) && browserTabRecovery.isIdle(tabId, ONLY_COPY_MAX_IDLE_MS))
+    .forEach(({ tabId }) => removeOtherTabCopy(tabId));
+  for (const copy of browserTabRecovery.otherTabCopies((record, tabId) => browserTabRecovery.isIdle(tabId) && savedQuoteCopyIsUnsaved(record, tabId))) {
+    const said = await askAboutOtherTabCopy(copy);
+    if (said === "saved" || (said === "gone" && browserTabRecovery.isIdle(copy.tabId, ONLY_COPY_MAX_IDLE_MS))) removeOtherTabCopy(copy.tabId);
+  }
+}
+
 // The acknowledgement for the quote and version on screen, or null (none, or another quote or version).
 function recoveryAcknowledgement() {
   const acknowledged = recoveryAcknowledgedDraft;
   if (!acknowledged.fingerprint || acknowledged.sessionId !== safeQuoteSessionId(state.quoteSessionId || "")
     || acknowledged.version !== state.pricingDraftVersion) return null;
   return { version: acknowledged.version, draft: acknowledged.fingerprint };
+}
+
+// A draft as it is apart from its pricing review: the review ends prices, and so amounts, but changes nothing that staff
+// typed or chose. A row's own fields still show a price typed or cleared and Included set. A restore fills in empty fields.
+function draftApartFromPricingReview(draft) {
+  const row = (item) => (isPlainObject(item) ? Object.fromEntries(Object.entries(item).filter(([key, value]) => (
+    !["pricing_authority", "amount", "display_price"].includes(key) && value !== "" && value !== null && value !== undefined
+  ))) : item);
+  const rows = (holder, keys) => ({ ...holder, ...Object.fromEntries(keys.filter((key) => Array.isArray(holder[key])).map((key) => [key, holder[key].map(row)])) });
+  const { quoteCommercialReview: _review, ...rest } = rows(draft, ["lineItems", "outputRows", "originalOutputRows", "pricingMatches"]);
+  return isPlainObject(rest.heldOutput) ? { ...rest, heldOutput: rows(rest.heldOutput, ["rows", "confirmedRows"]) } : rest;
+}
+
+// Whether the pricing review alone made this draft (a comparison key) differ from the one the server acknowledged: staff
+// changed nothing, so nothing is saved, and the server keeps the quote's prices, total and files (#250).
+function onlyPricingReviewChangedDraft(draftKey) {
+  if (!quoteCommercialReviewRequired() || !recoveryAcknowledgement() || !recoveryAcknowledgedDraft.draft) return false;
+  const { draft } = recoveryAcknowledgedDraft;
+  const apart = (value) => recoveryDraftValueFingerprint(draftApartFromPricingReview(value));
+  return draft === draftKey || apart(typeof draft === "string" ? JSON.parse(draft) : draft) === apart(JSON.parse(draftKey));
+}
+
+// The browser copy then counts as saved as it is, so a refresh or a new sign-in does not take the review for a change.
+function acknowledgePricingReviewInDraft() {
+  if (!quoteCommercialReviewRequired() || !recoveryAcknowledgement()) return;
+  const draftKey = quoteSessionDraftComparisonKey();
+  if (draftKey !== recoveryAcknowledgedDraft.draft && onlyPricingReviewChangedDraft(draftKey)) {
+    rememberRecoveryAcknowledgedDraft(state.quoteSessionId, state.pricingDraftVersion, draftKey);
+  }
 }
 
 // True while the page holds work beside its draft: a job running, or a Quote Basis chat proposal not yet applied or
@@ -5859,9 +7143,10 @@ function recoveryWorkIsOpen(basisChat = state.basisChat) {
 }
 
 // The version this tab's draft matches on the server, or "" when it may hold something the server lacks: an edit not
-// yet acknowledged, a refused save, or open work. Serialises the draft once; used after a refresh only.
-function recoveryCleanDraftVersion() {
-  const acknowledged = recoveryWorkIsOpen() ? null : recoveryAcknowledgement();
+// yet acknowledged, a refused save, or open work (besideOpenWork: the draft alone, whatever work is open beside it).
+// Serialises the draft once; used after a refresh and at Logout only.
+function recoveryCleanDraftVersion({ besideOpenWork = false } = {}) {
+  const acknowledged = !besideOpenWork && recoveryWorkIsOpen() ? null : recoveryAcknowledgement();
   return acknowledged && recoveryDraftFingerprint(quoteSessionDraftComparisonKey()) === acknowledged.draft ? acknowledged.version : "";
 }
 
@@ -5869,13 +7154,22 @@ function recoveryCleanDraftVersion() {
 // marked beside the acknowledgement, not instead of it: once a proposal is discarded the copy is as saved as before.
 function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) {
   const acknowledged = recoveryAcknowledgement();
-  return { ...snapshot, cleanAt: acknowledged ? { ...acknowledged, open: recoveryWorkIsOpen(snapshot.basisChat) } : null };
+  const copy = { ...snapshot, page: ownQuoteSaves.page, cleanAt: acknowledged ? { ...acknowledged, open: recoveryWorkIsOpen(snapshot.basisChat) } : null };
+  if (entryNotKept && entryNotKept.sessionId === safeQuoteSessionId(state.quoteSessionId || "")) copy.entryNotKept = entryNotKept;
+  const reMessage = halfTypedReMessage.now();
+  if (reMessage) copy.reMessage = reMessage;
+  // A page being left, hidden or signed in again may next be read by a newer release (recoveryCopyFingerprint).
+  if (state.quoteSessionDraftSaveStarted && (state.isPageUnloading || state.authenticationRecoveryRequested || document.visibilityState === "hidden")) {
+    copy.draftFingerprint = recoveryCopyFingerprint(copy);
+  }
+  return copy;
 }
 
 // This tab's quote copy and files only: other tabs keep theirs (#209).
 function clearSessionState() {
   browserRecoveryEpoch += 1;
   forgetRecoveryAcknowledgedDraft();
+  ownQuoteSaves.forget();
   try {
     window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
   } catch {
@@ -5884,41 +7178,58 @@ function clearSessionState() {
   clearSessionFiles().catch(() => {});
 }
 
-// Every tab's copies, views, unfinished Dashboard actions, sign-in markers and files, and the earlier build's.
-async function purgeBrowserRecoveryState() {
-  browserRecoveryEpoch += 1;
-  forgetRecoveryAcknowledgedDraft();
-  browserTabRecovery.removeAllRecords();
-  clearLastSelectionState();
-  await clearAllSessionFiles().catch(() => {});
+// Every tab's copies, views, unfinished Dashboard actions, sign-in markers and files, and the earlier build's. With
+// keepScope, that sign-in's own stay. Browser storage that cannot be cleared stops nothing: every read checks its sign-in.
+async function clearStoredWork(keepScope = "") {
+  browserTabRecovery.removeRecords(keepScope);
+  clearLastSelectionState(keepScope);
+  try { await clearAllSessionFiles(keepScope); } catch { /* The next page of this browser clears them. */ }
 }
 
-// Another sign-in's file found in the earlier build's store after this page opened: other tabs' copies and files and the
-// earlier build's go, as at boot. This tab's copy was checked against its own sign-in at boot, so it and its work stay.
-async function purgeOtherTabsRecoveryState(scope) {
-  if (currentBrowserRecoveryScope() !== scope || state.isSigningOut || state.isRecoveryScopeTransitioning) return;
-  const tabIds = browserTabRecovery.removeAllRecords({ keepOwn: true });
-  await Promise.all([clearSessionFiles(tabIds), earlierSessionFiles.clear()]);
+// The person on this page leaves it, by Logout or as somebody else signed in (keepScope): the page keeps nothing of its
+// quote, nor does the browser. A file store that another window holds is waited for only so long; the next page of this
+// browser reads whose files are left (sessionFileScopes) and clears them.
+async function purgeBrowserRecoveryState(keepScope = "") {
+  browserRecoveryEpoch += 1;
+  forgetRecoveryAcknowledgedDraft();
+  ownQuoteSaves.forget();
+  await Promise.race([clearStoredWork(keepScope), new Promise((resolve) => { window.setTimeout(resolve, CLEAR_STORED_WORK_LIMIT_MS); })]);
 }
 
 function saveSessionState() {
   if (state.authenticationRecoveryRequested || state.isSigningOut || state.isRecoveryScopeTransitioning) return;
+  // The copy already holds everything from before the box that is open.
   if (commitActiveOutputEditor({ commit: false }) === "blocked") return;
   if (state.isBooting || !currentBrowserRecoveryScope()) return;
+  browserTabRecovery.touch();
   try {
     if (state.activeAppView === "dashboard" && !safeQuoteSessionId(state.quoteSessionId) && !quoteDraftShouldPersistToDashboard()) {
       window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
+      ownQuoteSaves.forget();
       saveWorkspaceViewState();
       return;
     }
     const fileRecords = sessionFileRecordsFromDraft();
+    acknowledgePricingReviewInDraft();
     const snapshot = buildRecoverySnapshot();
-    window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(snapshot));
+    const keep = (copy) => window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(copy));
+    try {
+      keep(snapshot);
+    } catch (error) {
+      // No room for a long quote beside Re's open work: that is not kept for a refresh, so it never stops the quote itself being kept.
+      if (!snapshot.basisChat?.authorityOwner && !snapshot.basisChat?.completionNotice) throw error;
+      keep(buildRecoverySnapshot(withoutBasisChatWork(snapshot)));
+    }
+    ownQuoteSaves.copyWritten();
     saveWorkspaceViewState();
     persistSessionFiles(fileRecords).catch(() => {});
+    quoteSaveConflict.onlyOnThisPage = false;
   } catch {
-    // Refresh recovery is best-effort; the local workflow can continue without persisted state.
+    // Refresh recovery is best-effort: the server has a quote that can be saved. One that cannot is only on this page now.
+    quoteSaveConflict.onlyOnThisPage = true;
+    ownQuoteSaves.copyWritten(false);
   }
+  quoteSaveConflict.noteSize();
 }
 
 async function restoreSessionImages(savedImages = [], serverFiles = null) {
@@ -6053,7 +7364,8 @@ function restoredWorkflowStage(saved = {}) {
     || state.quoteBasisSections.length
     || Object.values(state.quoteBasis || {}).some((value) => splitLines(value).length > 0)
   );
-  const savedStage = String(saved.workflowStage || "").trim();
+  // An earlier page saved "analyzing" for a quote that was only waiting for its analysis: no step of its own (#250).
+  const savedStage = String(saved.workflowStage || "").trim().replace(/^analyzing$/, "");
   if (quoteOutputProgressForNavigation() || state.basisConfirmed) {
     return ["generating", "pricing_review", "completed"].includes(savedStage) ? savedStage : "pricing_review";
   }
@@ -6061,6 +7373,13 @@ function restoredWorkflowStage(saved = {}) {
   if (hasRestoredProgress) return "basis_review";
   if (state.images.length) return "ready_to_analyze";
   return "needs_images";
+}
+
+// The step after a new sign-in, or when the work under way cannot be taken up again: a confirmed, finished quote is still
+// finished (#250), and any other step is worked out again from what the quote holds.
+function restoredIdleStage(saved = {}) {
+  const finished = saved.basisConfirmed === true && saved.workflowStage === "completed";
+  return restoredWorkflowStage({ ...saved, workflowStage: finished ? "completed" : "" });
 }
 
 function furthestQuoteSessionSidePanel(saved = {}) {
@@ -6091,11 +7410,32 @@ function furthestQuoteSessionSidePanel(saved = {}) {
   return SIDE_PANEL_SEQUENCE[Math.max(0, furthestIndex)] || "images";
 }
 
+// Where a saved quote opens: the furthest step its work has reached. An older quote can be confirmed with lines nobody
+// decided, and so can a copy of one: Quote Basis, where they are, comes before its Output (#334, INT-SQAG-202612170006).
+// A quote saved without any line has none to decide. Read only when a quote opens, as reading every line takes time.
+function openingQuoteSessionSidePanel(saved = {}) {
+  const panel = furthestQuoteSessionSidePanel(saved);
+  if (panel !== "output") return panel;
+  const sections = normalizeQuoteBasisSections(saved.quoteBasisSections?.length ? saved.quoteBasisSections : saved.quoteBasis || {});
+  return undecidedLines(sections).length ? "basis" : panel;
+}
+
+// After a refresh the step staff were on stays the open one, unless the quote, changed elsewhere meanwhile, does not go that
+// far any more: then the last step up to there that is not blocked opens (#250). Upload never is.
+function keptOrFurthestSidePanel(saved, openPanel) {
+  const furthest = SIDE_PANEL_SEQUENCE.indexOf(openingQuoteSessionSidePanel(saved));
+  let index = SIDE_PANEL_SEQUENCE.indexOf(openPanel);
+  if (["basis", "output"].includes(openPanel)) index = Math.min(index, furthest);
+  while (sidePanelBlockReason(SIDE_PANEL_SEQUENCE[index])) index -= 1;
+  return SIDE_PANEL_SEQUENCE[index];
+}
+
 function restoredQuoteSessionSidePanel(saved = {}, options = {}) {
-  const panel = options.restoreFurthestPanel === true ? furthestQuoteSessionSidePanel(saved)
+  const panel = SIDE_PANEL_SEQUENCE.includes(options.openPanel) ? keptOrFurthestSidePanel(saved, options.openPanel)
+    : options.restoreFurthestPanel === true ? openingQuoteSessionSidePanel(saved)
     : SIDE_PANEL_SEQUENCE.includes(saved.activeSidePanel)
     ? saved.activeSidePanel
-    : furthestQuoteSessionSidePanel(saved);
+    : openingQuoteSessionSidePanel(saved);
   return options.viewOnly === true ? panel : checkpointGatedSidePanel(panel);
 }
 
@@ -6220,9 +7560,10 @@ function quoteCommercialRestorationReviewReason(saved = {}, normalizedSnapshot =
   ));
   if (containerMalformed) return "invalid_snapshot";
   if (normalizedReview) return normalizedReview.reason_code;
-  if (!detailCandidates.length && !hasProgress && ["", "NEW_UNINITIALISED"].includes(savedLifecycle)) return "";
-  if (!detailCandidates.length) return "missing_snapshot";
-  if (!hasOwn(details, "commercial_snapshot")) return "missing_snapshot";
+  const hasSnapshot = detailCandidates.length > 0 && hasOwn(details, "commercial_snapshot");
+  // A new quote with nothing in it yet has no prices to review.
+  if (!hasSnapshot && !hasProgress && ["", "NEW_UNINITIALISED"].includes(savedLifecycle)) return "";
+  if (!hasSnapshot) return "missing_snapshot";
   const rawSnapshot = details.commercial_snapshot;
   if (!isPlainObject(rawSnapshot) || !normalizedSnapshot) return "invalid_snapshot";
   if (!QUOTE_COMMERCIAL_LIFECYCLES.has(savedLifecycle) || normalizedSnapshot.lifecycle !== savedLifecycle) {
@@ -6308,6 +7649,8 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     && !options.sessionId
     && savedState.browserRecoveryScope === currentBrowserRecoveryScope();
   const canRestoreBrowserTransientAuthority = isOwnedBrowserSnapshot && options.suppressAutomaticOperations !== true;
+  const canRestoreBasisChat = canRestoreBrowserTransientAuthority || (isOwnedBrowserSnapshot
+    && (restoredState.activeJob?.type === "basis_chat" || basisChatReplyWaits(restoredState.basisChat, restoredState.activeJob)));
   invalidateAuthorityProfileRequests();
   let rejectedRestoredActiveJob = false;
   state.profileId = typeof restoredState.profileId === "string" ? restoredState.profileId : "";
@@ -6425,7 +7768,13 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   state.quoteCommercialTouched = normalizeQuoteCommercialTouched(
     restoredState.quoteCommercialTouched || quoteDetailsCommercialTouched(savedQuoteDetails)
   );
+  state.typedTaxCheckedWith = "";
+  state.uncountedPricesSaid = [];
   syncSelectedPricingReference();
+  // A new quote chooses its pricing reference before its first save. One already being saved without any keeps the review it
+  // always had: the server refuses a quote with neither prices nor a review, and what staff typed would not be saved.
+  if (state.quoteSessionDraftSaveStarted && !state.quoteCommercialReview && detailValues.length && !normalizedCommercialSnapshot
+    && !pricingReferenceAuthorityBasis(currentPricingReference())) setQuoteCommercialReview("missing_snapshot", "", "");
   renderProfileOptions();
   renderPresetOptions();
   state.pendingFeedback = String(restoredState.pendingFeedback || "");
@@ -6450,6 +7799,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     ? canonicalQuoteBasisForPersistence(restoredBasis, restoredSections)
     : restoredBasis;
   state.quoteBasisSections = restoredSections;
+  state.savedLineAmounts = SavedLineAmounts.ofDraft(restoredState, quoteFxMultiplier());
   state.lineItems = Array.isArray(restoredState.lineItems)
     ? restoredState.lineItems.map((row) => normalizeRestoredPricingRow(row, normalizeLineItem))
     : [];
@@ -6460,16 +7810,24 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     : [];
   state.originalOutputRows = Array.isArray(restoredState.originalOutputRows) ? restoredState.originalOutputRows.map(normalizeOutputRow) : [];
   state.outputErrors = Array.isArray(restoredState.outputErrors) ? restoredState.outputErrors : [];
+  state.heldOutput = HeldOutput.restored(restoredState.heldOutput);
   state.outputSortMode = "pricing_reference";
   state.analysisFindings = Array.isArray(restoredState.analysisFindings) ? restoredState.analysisFindings : [];
   state.blockingClarificationQuestions = Array.isArray(restoredState.blockingClarificationQuestions) ? restoredState.blockingClarificationQuestions : [];
+  state.clarificationFileSignature = typeof restoredState.clarificationFileSignature === "string" ? restoredState.clarificationFileSignature : "";
   state.boothDimensions = normalizeBoothDimensions(restoredState.boothDimensions || savedQuoteDetails.project || {});
   state.knownDetailsSize = normalizeKnownDetailsSize(restoredState.knownDetailsSize);
   state.originalAnalysisSnapshot = restoredState.originalAnalysisSnapshot || null;
   state.standardServiceRows = normalizeStandardServiceDecisions(restoredState.standardServiceRows);
+  ownQuoteSaves.restore(isOwnedBrowserSnapshot ? savedState : null);
+  if (isOwnedBrowserSnapshot) {
+    entryNotKept = recoveryEntryNotKept(savedState);
+    halfTypedReMessage.restore(savedState);
+  }
   const recoveredVersion = isOwnedBrowserSnapshot ? savedState.pricingDraftVersion : options.serverDraftVersion;
   state.pricingDraftVersion = targetSessionId ? false : "";
   state.quoteSaveConflictAnnounced = false;
+  state.quoteSaveUnanswered = isOwnedBrowserSnapshot && ["CONNECTION_LOST", "INTERNAL_ERROR", "NOT_FOUND", "RESULT_NOT_READY"].includes(savedState.quoteSaveUnanswered) ? savedState.quoteSaveUnanswered : "";
   state.pricingLedgerRevisions = {};
   // Old snapshots could reserve an ID before the first save reached the server.
   if (targetSessionId && (options.createDraft === true || (isOwnedBrowserSnapshot
@@ -6487,7 +7845,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   state.draftSource = restoredState.draftSource || "";
   state.lastAnalysisMode = normalizeAnalysisMode(restoredState.lastAnalysisMode || restoredState.originalAnalysisSnapshot?.analysis_mode);
   state.pendingAnalysisMode = normalizeAnalysisMode(restoredState.pendingAnalysisMode || state.lastAnalysisMode);
-  const savedBasisChat = canRestoreBrowserTransientAuthority ? restoredState.basisChat : null;
+  const savedBasisChat = canRestoreBasisChat ? restoredState.basisChat : null;
   if (typeof revokeBasisChatRuntimeAuthority === "function") revokeBasisChatRuntimeAuthority();
   state.basisChat = {
     scope: "quote",
@@ -6504,6 +7862,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     completionNotice: null,
   };
   state.aiFailed = Boolean(restoredState.aiFailed || state.draftSource === "local");
+  state.aiFailureMessage = "";
   state.downloadFile = restoredState.downloadFile || null;
   state.pdfFile = restoredState.pdfFile || null;
   state.outputRevision = revisionNumber(restoredState.outputRevision, 0);
@@ -6515,11 +7874,19 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     restoredState.pdfFileRevision ?? restoredState.pdfFile?.output_revision,
     -1
   );
+  if (isOwnedBrowserSnapshot && isPlainObject(savedState.leftExchangeRates)) state.leftExchangeRates = { ...savedState.leftExchangeRates };
+  // Saved with a rate other than 1 in its reference's currency: Output shows its prices at 1 now, so a file made before is
+  // no longer this quote's. The file and the saved quote stay as they are until staff save or download again. A quote opened
+  // for reading keeps offering its file, so this tab's copy of it, at 1 by then, holds the saved rate for the message.
+  const savedRate = Number((isOwnedBrowserSnapshot && state.quoteViewOnly && savedState.replacedExchangeRate) || savedQuoteDetails.exchange_rate);
+  state.replacedExchangeRate = savedRate > 0 && savedRate !== 1 && quoteIsInReferenceCurrency() ? savedRate : null;
+  if (state.replacedExchangeRate && state.outputRows.length && !state.quoteViewOnly) state.outputRevision += 1;
   state.pricingMatches = Array.isArray(restoredState.pricingMatches) ? restoredState.pricingMatches : [];
   state.pricingIssues = [];
-  state.activeJob = null;
-  rejectedRestoredActiveJob = options.suppressAutomaticOperations === true && Boolean(restoredState.activeJob);
-  if (canRestoreBrowserTransientAuthority && savedBasisChat && Reflect.ownKeys(savedBasisChat).length) {
+  state.activeJob = options.suppressAutomaticOperations === true && isOwnedBrowserSnapshot && !canRestoreBasisChat
+    ? normalizeActiveJob(jobKeptForSignIn(restoredState.activeJob), { restoring: true }) : null;
+  rejectedRestoredActiveJob = options.suppressAutomaticOperations === true && Boolean(restoredState.activeJob) && !state.activeJob && !canRestoreBasisChat;
+  if (canRestoreBasisChat && savedBasisChat && Reflect.ownKeys(savedBasisChat).length) {
     try {
       const detachedActiveJob = restoredState.activeJob === undefined || restoredState.activeJob === null
         ? null : detachedBasisChatAuthorityValue(restoredState.activeJob);
@@ -6549,8 +7916,12 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     state.restorableOverlay = "";
   }
   renderFiles();
-  renderPricingMatches(state.outputRows.length ? state.outputRows : state.pricingMatches, { fromPricingMatches: !state.outputRows.length && state.pricingMatches.length });
-  renderMatchSummary({ pricing_matches: state.pricingMatches });
+  // A re-analysed quote not confirmed again has its earlier Output rows only here; the first pricing results had no price_mode.
+  // They are restored as saved Output rows are, so the total below adds up what the table shows (#209).
+  renderPricingMatches(state.outputRows.length ? state.outputRows : state.pricingMatches.map((row) => (
+    normalizeRestoredPricingRow(row.price_mode ? row : outputRowFromPricingMatch(row), normalizeOutputRow)
+  )));
+  renderMatchSummary({ pricing_matches: state.outputRows });
   clearPricingReviewMessages();
   if (state.aiFailed) {
     clearAiFailedDraftState();
@@ -6562,8 +7933,10 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   }
   updateDownloadButton();
   setResultStatus(state.aiFailed ? "No usable AI draft" : state.downloadFile ? "Completed" : "No job yet", state.aiFailed ? "is-bad" : state.downloadFile ? "is-ok" : "");
-  setWorkflowStage(restoredWorkflowStage(rejectedRestoredActiveJob || options.suppressAutomaticOperations === true
-    ? { ...restoredState, workflowStage: "" } : restoredState));
+  setWorkflowStage(rejectedRestoredActiveJob || options.suppressAutomaticOperations === true
+    ? restoredIdleStage(restoredState) : restoredWorkflowStage(restoredState));
+  // An earlier release saved "generating" as the quote's step, and did not say which one was before it.
+  if (state.workflowStage === "generating") state.stageBeforeWaiting = "generating";
   forgetQuoteErrors();
   if (state.aiFailed) {
     showAiFailureBanner();
@@ -6584,36 +7957,49 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   if (!loadedFromServer && savedMarker && savedMarker.version === restoredVersion && typeof savedMarker.draft === "string"
     && (savedMarker.open !== true || recoveryWorkIsOpen())) {
     try {
-      copyMatchesMarker = recoveryDraftFingerprint(quoteSessionDraftComparisonKey(currentQuoteSessionDraftState({ snapshot: savedState })))
-        === savedMarker.draft;
+      // Not while a change sent from there has no answer: the server may hold something else.
+      copyMatchesMarker = !ownQuoteSaves.changeIsUnheard() && recoveryCopyFingerprint(savedState) === savedMarker.draft;
     } catch {
       copyMatchesMarker = false;
     }
   }
+  // Nothing of it is unsent any more, whatever an earlier copy of it held.
+  if (loadedFromServer) refusedQuoteSave.clear();
   if (loadedFromServer || copyMatchesMarker) rememberRecoveryAcknowledgedDraft(targetSessionId, restoredVersion, quoteSessionDraftComparisonKey());
   else {
     forgetRecoveryAcknowledgedDraft();
-    if (!options.sessionId) draftFileContents.noteUnsavedCopy();
+    if (!options.sessionId) {
+      draftFileContents.noteUnsavedCopy();
+      // What it holds beyond the server's copy is not known, so the next save sends the whole quote, also for a tick (#209).
+      refusedQuoteSave.hold({});
+    }
   }
+  if (isOwnedBrowserSnapshot) ownQuoteSaves.coversRestoredCopy(savedState, () => recoveryDraftFingerprint(quoteSessionDraftComparisonKey()));
   if (loadedFromServer && Array.isArray(options.serverFiles)) confirmServerLoadedQuoteSessionDraft(targetSessionId);
   if (!state.authenticationRecoveryRequested && !state.isSigningOut && !state.isRecoveryScopeTransitioning) try {
     window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(buildRecoverySnapshot()));
+    ownQuoteSaves.copyWritten();
     persistSessionFiles(sessionFileRecordsFromDraft()).catch(() => {});
   } catch {
     // Restored state remains valid in memory when upgraded metadata cannot be persisted.
+    ownQuoteSaves.copyWritten(false);
   }
   return true;
 }
 
 async function restoreSessionState() {
-  const saved = safeSessionJson();
-  const currentScope = currentBrowserRecoveryScope();
-  if (!saved) {
-    await clearSessionFiles().catch(() => {});
+  const { value: saved, unreadable } = savedQuoteCopy();
+  if (saved && saved.browserRecoveryScope !== currentBrowserRecoveryScope()) {
+    await clearStoredWork(currentBrowserRecoveryScope());
     return false;
   }
-  if (saved.version !== QUOTE_SESSION_STATE_VERSION || saved.browserRecoveryScope !== currentScope) {
-    await purgeBrowserRecoveryState();
+  if (unreadable || (saved && saved.version !== QUOTE_SESSION_STATE_VERSION)) {
+    // Work this page cannot read is not this page's to delete (#209).
+    browserTabRecovery.leaveRecords();
+    return false;
+  }
+  if (!saved) {
+    await clearSessionFiles().catch(() => {});
     return false;
   }
   const restored = await applyQuoteSessionSnapshot(saved, { suppressAutomaticOperations: authenticationRecoveryMarkerPresent() });
@@ -6648,10 +8034,14 @@ function showOlderRecoveryCopyHoldNotice() {
 
 // After a refresh or a new sign-in in this tab, the server's copy of the restored quote wins (#209 row 4). The same
 // version keeps this tab's copy. A newer server version replaces a copy that holds nothing the server lacks, as Modify
-// quote opens it. A copy with changes the server never acknowledged, or a job still running, is kept and held: the quote
-// opens with "Quote not saved" and its two ways out. A copy already held keeps its hold where it opened, except one the
-// earlier build left over the Dashboard: it opens on the quote, so the dialog is shown instead of the copy being
-// replaced unseen. A copy older than draft versions keeps its own quiet hold (holdOlderRecoveryCopyOfSavedQuote).
+// quote opens it: nothing was changed, or the last save reached the server though its answer did not reach this page. A newer
+// version that is only this page's own work (OwnQuoteSaves) keeps the copy, and the next save goes on from it. A copy with
+// changes the server never acknowledged, or a job still running, is kept and held when someone else saved: the quote opens
+// with "Quote not saved" and its two ways out. So is one whose quote is gone, also for a question the AI asked back or an
+// entry the quote could not take; without any of these the Dashboard opens. A
+// copy already held keeps its hold where it opened, except one the earlier build left over the Dashboard: it opens on the
+// quote, so the dialog is shown instead of the copy being replaced unseen. A copy older than draft versions keeps its own
+// quiet hold (holdOlderRecoveryCopyOfSavedQuote).
 async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = {}) {
   const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
   if (!sessionId || state.olderRecoveryCopyHoldNotice === sessionId) return;
@@ -6660,30 +8050,52 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
     return;
   }
   const version = state.pricingDraftVersion;
-  if (!validQuoteDraftVersion(version)) return;
-  const clean = recoveryCleanDraftVersion() === version;
+  const own = ownQuoteSaves.unanswered();
+  if (!validQuoteDraftVersion(version) && !(version === "create" && own)) return;
+  const clean = !ownQuoteSaves.changeIsUnheard() && recoveryCleanDraftVersion() === version;
   const recoveryEpoch = browserRecoveryEpoch;
-  const { ok, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`, { persistSession: false, sessionId, expectedStatus: 404 });
+  const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`,
+    { persistSession: false, sessionId, expectedStatus: 404, headers: OwnQuoteSaves.headers(own) });
+  if (recoveryEpoch !== browserRecoveryEpoch || safeQuoteSessionId(state.quoteSessionId || "") !== sessionId || state.pricingDraftVersion !== version) return;
+  const hold = (reason) => {
+    requireQuoteDraftReopen(reason);
+    state.activeAppView = "quote";
+  };
+  if (status === 404 && data?.error === "Not found") {
+    // Only the app itself says so, and only of a quote saved before; on the Dashboard nothing is at stake.
+    if (version === "create" || state.activeAppView !== "quote") return;
+    if (!clean || entryNotKept || basisChatReplyWaits(state.basisChat, state.activeJob)) {
+      hold("NOT_FOUND");
+      return;
+    }
+    // Nothing of this page is lost with it: the Dashboard opens, without a box that belongs to the quote.
+    state.activeAppView = "dashboard";
+    if (state.restorableOverlay !== "pricing_reference_settings") state.restorableOverlay = "";
+    return;
+  }
   const session = isPlainObject(data?.quote_session) ? data.quote_session : null;
-  if (!ok || !session || safeQuoteSessionId(session.session_id || "") !== sessionId || recoveryEpoch !== browserRecoveryEpoch
-    || safeQuoteSessionId(state.quoteSessionId || "") !== sessionId || state.pricingDraftVersion !== version
-    || !validQuoteDraftVersion(session.draft_version)) return;
+  if (!ok || !session || safeQuoteSessionId(session.session_id || "") !== sessionId || !validQuoteDraftVersion(session.draft_version)) {
+    // This copy is from before a save that may be there: going on from it could undo that one.
+    if (own?.older) hold("CONNECTION_LOST");
+    return;
+  }
   if (session.draft_version === version) {
     // The same draft: the server's files fill in those this browser could not give.
     await draftFileContents.takeServerFiles(session, sessionId);
     return;
   }
-  if (clean) {
+  const whose = own ? OwnQuoteSaves.whose(own, recoveryDraftFingerprint(quoteSessionDraftComparisonKey()), data.page_saves) : "other";
+  if (clean || (whose === "saved" && !recoveryWorkIsOpen())) {
     const view = state.activeAppView;
-    if (await applySavedQuoteSession(session, sessionId, { forceQuoteView: view === "quote" }) === true) {
+    if (await applySavedQuoteSession(session, sessionId, { forceQuoteView: view === "quote", openPanel: state.activeSidePanel }) === true) {
       mergeDashboardQuoteSession({ ...session, has_draft_state: true });
       rememberRestoredQuoteSessionBaseline(sessionId);
       state.activeAppView = view;
       return;
     }
   }
-  requireQuoteDraftReopen();
-  state.activeAppView = "quote";
+  if (own && !own.older && data.page_saves?.wrote_last === true) return;
+  hold(whose === "unknown" ? "CONNECTION_LOST" : "");
 }
 
 function clearLegacyLocalCompanyPresets() {
@@ -6865,7 +8277,8 @@ function persistLastProfilePresetSelection(value = state.selectedPresetValue) {
 
 function renderPresetStatus(message = "") {
   if (!elements.presetStatus) return;
-  elements.presetStatus.textContent = message || "Currently active: Default";
+  const name = selectedPreset()?.name;
+  elements.presetStatus.textContent = message || (name ? `Currently active: ${name}` : "No company profile chosen");
 }
 
 function profileActionsMenuIsOpen() {
@@ -7202,10 +8615,12 @@ function openProfileNameModal(options = {}) {
 function profilePayloadForLabel(label = "", options = {}) {
   const sourceProfile = options.profile || null;
   const existingProfile = options.existingProfile || null;
-  const profileId = safeProfileId(existingProfile?.id || label, sourceProfile?.id || `profile-${Date.now().toString(36)}`);
+  const profileId = safeProfileId(existingProfile?.id || label, sourceProfile?.id || `profile-${options.saveKey}`);
   const payload = {
     // An import whose name is taken overwrites that profile only after the overwrite question.
     operation: existingProfile ? "update" : "create",
+    // The server makes one profile per key, however often a new profile is sent.
+    ...(existingProfile ? {} : { save_key: options.saveKey }),
     revision: existingProfile?.revision ?? existingProfile?._revision ?? 0,
     id: profileId,
     label,
@@ -7300,10 +8715,142 @@ async function confirmProfileOverwriteSave(event) {
 function applySavedCompanyProfileProfile(profile = {}) {
   const defaults = profile.defaults && typeof profile.defaults === "object" ? profile.defaults : {};
   if (Object.keys(defaults).length) {
+    emptyQuoteCompanyFields();
     applyQuoteDetails(defaults, { includeLogo: true, clearLogo: true, partial: true });
   }
   // A replaced layout also invalidates exports when its company defaults are unchanged.
   invalidateGeneratedExportsForPresentationChange();
+}
+
+// The values of a profile's details as the server stores them, in one order, to compare what was sent with what is listed.
+function profileDetailsKey(details = {}) {
+  const stored = (value) => {
+    if (Array.isArray(value)) return value.map(stored);
+    if (isPlainObject(value)) return Object.keys(value).sort().map((key) => [key, stored(value[key])]);
+    return typeof value === "string" ? neutralizeFormulaText(value) : value;
+  };
+  return JSON.stringify(stored(JSON.parse(JSON.stringify(details))));
+}
+
+// What one save sends, kept until the page knows whether it was done.
+async function profileSaveAttempt(payload) {
+  const details = async (value) => profileDetailsKey(await quoteDetailsWithStrongLogoFingerprint(value || {}));
+  return {
+    label: payload.label,
+    details: await details(payload.defaults),
+    pack: JSON.stringify(payload.pack || null),
+    updates: payload.operation === "update" ? { id: payload.id, revision: payload.revision } : null,
+    saveKey: payload.save_key,
+    knownIds: new Set(state.companyProfiles.map((profile) => profile.id)),
+  };
+}
+
+// The listed profile this save made or changed, or null. A profile of that name with other details is not this save.
+function profileSavedBy(attempt) {
+  return state.companyProfiles.find((profile) => (attempt.updates
+    ? profile.id === attempt.updates.id && Number(profile.revision ?? profile._revision ?? 0) > attempt.updates.revision
+    : !attempt.knownIds.has(profile.id))
+    && profile.label === attempt.label && profileDetailsKey(profile.defaults) === attempt.details) || null;
+}
+
+// How a save whose outcome is unknown goes out again under the same name: as the same save, so the server never makes a
+// second profile when the first is still on its way, and over the same profile without asking again while nobody else
+// changed it.
+function profileResendOptions(attempt, label, options) {
+  if (attempt.label !== label) return {};
+  const target = attempt.updates ? existingCompanyProfileForLabel(label, options) : null;
+  return { saveKey: attempt.saveKey, overwriteConfirmed: target !== null && target.id === attempt.updates.id
+    && Number(target.revision ?? target._revision ?? 0) === attempt.updates.revision };
+}
+
+function showProfileSaveFailure(message) {
+  state.profileNameError = message;
+  renderPresetStatus(message);
+}
+
+// The fields of Quote Company: where a profile keeps each one, and its name on the page.
+const COMPANY_PROFILE_FIELDS = [
+  ["headerDetails", "company", "header_details", "Header details"],
+  ["termsHeading", "quote_text", "terms_heading", "Terms heading"],
+  ["paymentTerms", "quote_text", "payment_terms", "Payment terms"],
+  ["notesHeading", "quote_text", "notes_heading", "Notes heading"],
+  ["standardNotes", "quote_text", "standard_notes", "Standard notes"],
+  ["quoteCompanyName", "company", "name", "Quotation Company"],
+  ["companySignatory", "signature", "company_signatory", "Company signatory"],
+  ["companyTitle", "signature", "company_title", "Signatory title"],
+  ["companyDateLabel", "signature", "company_date_label", "Date label (company)"],
+  ["acceptanceText", "quote_text", "acceptance_text", "Acceptance text"],
+  ["personLabel", "quote_text", "person_label", "Person label"],
+  ["stampLabel", "quote_text", "stamp_label", "Stamp label"],
+  ["dateLabel", "quote_text", "date_label", "Date label (client)"],
+];
+
+// Remembers which version of a company profile Quote Company was filled from or saved as, with the fields as they then
+// stood: a later save of it is made on that version, not on the newest one in the list (#209). null: from no profile.
+function holdOpenedCompanyProfile(profile) {
+  state.openedCompanyProfile = profile ? {
+    id: safeProfileId(profile.id, ""),
+    revision: profile.revision ?? profile._revision ?? 0,
+    fields: collectQuoteCompanyProfileDetails(),
+  } : null;
+}
+
+// Loads the newest version of the opened profile into Quote Company and puts back on top what was changed here since it
+// was opened. Returns the names of the fields that both versions changed to something else.
+function takeNewestCompanyProfile(newest) {
+  const opened = state.openedCompanyProfile.fields;
+  const before = quoteCompanyPresentationSignature();
+  const mine = collectQuoteCompanyProfileDetails();
+  const myLogo = state.headerLogo;
+  emptyQuoteCompanyFields();
+  applyQuoteDetails(newest.defaults, { includeLogo: true, clearLogo: true, partial: true });
+  holdOpenedCompanyProfile(newest);
+  const saved = state.openedCompanyProfile.fields;
+  const logo = (details) => details.company.logo_content_fingerprint || details.company.logo_data_url || "";
+  // A blank text is the same whatever markup it holds: typing a letter and deleting it again leaves other markup.
+  const field = ([id, part, key]) => (details) => ([details[part][key]].flat().join("").trim()
+    ? JSON.stringify([details[part][key], details.rich_text[id]]) : "");
+  const ownChange = (value) => value(mine) !== value(opened);
+  const clash = (value) => ownChange(value) && value(saved) !== value(opened) && value(saved) !== value(mine);
+  const own = COMPANY_PROFILE_FIELDS.filter((entry) => ownChange(field(entry)));
+  const both = COMPANY_PROFILE_FIELDS.filter((entry) => clash(field(entry))).map((entry) => entry[3]);
+  if (clash(logo)) both.unshift("Header logo");
+  const changes = { company: {}, quote_text: {}, signature: {}, rich_text: {} };
+  own.forEach(([id, part, key]) => {
+    changes[part][key] = mine[part][key];
+    changes.rich_text[id] = mine.rich_text[id];
+  });
+  if (ownChange(logo)) state.headerLogo = myLogo;
+  applyQuoteDetails(changes, { partial: true });
+  invalidateGeneratedExportsIfPresentationChanged(before);
+  if (quoteSessionDraftStateCanSave()) queueQuoteSessionDraftStateSave({ quoteGenerated: quoteSessionHasFreshOutputExports() });
+  return both;
+}
+
+function companyProfileMergedNotice(both) {
+  return [
+    "Not saved: a newer version of this company profile was saved after you loaded it. Quote Company now shows the newest version, with your changes put back on top.",
+    both.length ? `Changed in both versions, yours is shown: ${both.join(", ")}.` : "",
+    "Check it on Quote Company, then save again.",
+  ].filter(Boolean).join(" ");
+}
+
+function finishProfileSave(saved, safeLabel, isImport, layoutCopy) {
+  state.companyProfiles = [
+    ...state.companyProfiles.filter((profile) => safeProfileId(profile.id || profile.label, "") !== saved.id),
+    saved,
+  ].sort((left, right) => String(left.label || left.id || "").localeCompare(String(right.label || right.id || ""), undefined, { sensitivity: "base" }));
+  state.selectedPresetValue = companyProfileOptionValue(saved.id);
+  persistLastProfilePresetSelection(state.selectedPresetValue);
+  if (isImport) applySavedCompanyProfileProfile(saved);
+  // An import is saved over the name as asked, never on a version opened here.
+  holdOpenedCompanyProfile(isImport ? null : saved);
+  clearPendingProfilePack();
+  hideProfileNameModal({ force: true });
+  renderPresetOptions();
+  renderPresetStatus(`${isImport ? "Imported and saved" : "Saved"} "${saved.label || safeLabel}".${isImport ? layoutCopy : ""}`);
+  // The quote names its company profile, and an import fills Quote Company.
+  keepQuoteChange();
 }
 
 async function saveNamedCompanyProfile(label = "", options = {}) {
@@ -7315,51 +8862,79 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
     elements.profileNameInput?.focus();
     return;
   }
-  const existingProfile = existingCompanyProfileForLabel(safeLabel, options);
+  const unconfirmed = state.profileSaveUnconfirmed;
+  const existingProfile = unconfirmed ? null : existingCompanyProfileForLabel(safeLabel, options);
   if (existingProfile && !options.overwriteConfirmed) {
     requestProfileOverwriteConfirmation(safeLabel, { ...options, existingProfile });
     return;
   }
-  const payload = profilePayloadForLabel(safeLabel, { ...options, existingProfile });
+  const payload = profilePayloadForLabel(safeLabel, { ...options, existingProfile, saveKey: options.saveKey || randomQuoteSessionToken() });
   const isImport = options.mode === "import";
+  // Saved on the version that was opened, so the server refuses it when someone else saved since.
+  const opened = !isImport && existingProfile && state.openedCompanyProfile?.id === payload.id ? state.openedCompanyProfile : null;
+  if (opened) payload.revision = opened.revision;
   const layoutCopy = profilePackPayloadForSave()?.quotation_layout ? " Layout workbook included." : "";
+  let resend = null;
   state.profileSaveBusy = true;
   state.profileNameError = "";
   renderPresetStatus(`${isImport ? "Importing and saving" : "Saving"} "${safeLabel}"...${isImport ? layoutCopy : ""}`);
   renderProfileNameModal();
   updatePresetButtons();
   try {
-    const { ok, data } = await postJson("/api/settings/profiles", payload);
-    if (!ok) {
-      const message = genericFailureMessages(data).join(" ");
-      state.profileNameError = message;
-      renderPresetStatus(message);
-      renderProfileNameModal();
+    const attempt = await profileSaveAttempt(payload);
+    // An earlier save may have been done: the profile list is read before anything is sent again (#209).
+    if (unconfirmed) {
+      if (!await loadCompanyProfiles()) {
+        showProfileSaveFailure(withErrorCode(PROFILE_SAVE_UNCONFIRMED_MESSAGE, "CONNECTION_LOST"));
+        return;
+      }
+      state.profileSaveUnconfirmed = null;
+      const saved = ["label", "details", "pack"].every((key) => unconfirmed[key] === attempt[key]) ? profileSavedBy(unconfirmed) : null;
+      if (saved) finishProfileSave(saved, safeLabel, isImport, layoutCopy);
+      else resend = { ...options, ...profileResendOptions(unconfirmed, safeLabel, options) };
       return;
     }
-    const saved = normalizeCompanyProfile(data.profile || payload);
-    saved.defaults = await quoteDetailsWithStrongLogoFingerprint(saved.defaults || {});
-    state.companyProfiles = [
-      ...state.companyProfiles.filter((profile) => safeProfileId(profile.id || profile.label, "") !== saved.id),
-      saved,
-    ].sort((left, right) => String(left.label || left.id || "").localeCompare(String(right.label || right.id || ""), undefined, { sensitivity: "base" }));
-    state.selectedPresetValue = companyProfileOptionValue(saved.id);
-    persistLastProfilePresetSelection(state.selectedPresetValue);
-    if (isImport) applySavedCompanyProfileProfile(saved);
-    clearPendingProfilePack();
-    hideProfileNameModal({ force: true });
-    renderPresetOptions();
-    renderPresetStatus(`${isImport ? "Imported and saved" : "Saved"} "${saved.label || safeLabel}".${isImport ? layoutCopy : ""}`);
+    const url = "/api/settings/profiles";
+    const { ok, data, status, unread } = ownAnswer(url, await postJson(url, payload), (answer) => answer.status === "saved"
+      && typeof answer.profile?.id === "string" && Boolean(answer.profile.id) && isPlainObject(answer.profile.defaults));
+    if (ok) {
+      const saved = normalizeCompanyProfile(data.profile);
+      saved.defaults = await quoteDetailsWithStrongLogoFingerprint(saved.defaults || {});
+      finishProfileSave(saved, safeLabel, isImport, layoutCopy);
+      return;
+    }
+    // No answer from the app, its own failure part way, or a profile changed meanwhile: the profile list says whether the
+    // save was done. Without an answer the server may still be saving, so the next press reads the list again first.
+    const inDoubt = (unread || status >= 500) && !data.page_unloading;
+    if (inDoubt || status === 409) {
+      if (inDoubt) state.profileSaveUnconfirmed = attempt;
+      const listRead = await loadCompanyProfiles();
+      if (!listRead && inDoubt) {
+        showProfileSaveFailure(failureMessage(PROFILE_SAVE_UNCONFIRMED_MESSAGE, data));
+        return;
+      }
+      const saved = inDoubt ? profileSavedBy(attempt) : null;
+      if (saved) {
+        state.profileSaveUnconfirmed = null;
+        finishProfileSave(saved, safeLabel, isImport, layoutCopy);
+        return;
+      }
+      if (opened && data.reason === "profile_revision_conflict") {
+        const newest = listRead ? state.companyProfiles.find((profile) => profile.id === opened.id) : null;
+        showProfileSaveFailure(failureMessage(newest ? companyProfileMergedNotice(takeNewestCompanyProfile(newest)) : PROFILE_NEWEST_UNREAD_MESSAGE, data));
+        return;
+      }
+    }
+    showProfileSaveFailure(genericFailureMessages(data).join(" "));
   } catch (error) {
-    const message = genericFailureMessages(error).join(" ");
-    state.profileNameError = message;
-    renderPresetStatus(message);
-    renderProfileNameModal();
+    showProfileSaveFailure(genericFailureMessages(error).join(" "));
   } finally {
     state.profileSaveBusy = false;
     renderProfileNameModal();
     updatePresetButtons();
     syncControlStates();
+    // Sent only once this pass has ended: that save must run on a free page.
+    if (resend) await saveNamedCompanyProfile(label, resend);
   }
 }
 
@@ -7481,22 +9056,12 @@ function loadSelectedPreset(options = {}) {
     if (options.silent !== true && !quoteCommercialReviewRequired()) {
       state.quoteCommercialLifecycle = "EXISTING";
       state.quoteCommercialRecoveryError = "";
-      state.quoteCommercialPreservedQuoteText = {};
     }
+    // Start-up and New Quote load it silently, into fields that are empty already.
+    if (options.silent !== true || emptyDefaultProfilePreset) emptyQuoteCompanyFields();
     const clearsLogo = Boolean(details.company && typeof details.company === "object");
     applyQuoteDetails(details, { includeLogo: true, clearLogo: clearsLogo, partial: true });
-    if (emptyDefaultProfilePreset) {
-      setInputValue(elements.headerDetails, "");
-      setInputValue(elements.paymentTerms, "");
-      setInputValue(elements.standardNotes, "");
-      setInputValue(elements.quoteCompanyName, "");
-      setInputValue(elements.companySignatory, "");
-      setInputValue(elements.companyTitle, "");
-      state.headerLogo = null;
-      if (elements.headerLogoInput) elements.headerLogoInput.value = "";
-      applyDefaultQuoteCompanyFields();
-      renderHeaderLogoPreview();
-    }
+    holdOpenedCompanyProfile(preset.source === "company" ? preset : null);
   }
   const shouldInvalidateGeneratedExports = options.resetGeneratedState !== false
     && !shouldPreserveExistingQuoteState
@@ -7504,7 +9069,9 @@ function loadSelectedPreset(options = {}) {
   if (shouldInvalidateGeneratedExports) {
     invalidateGeneratedExportsIfPresentationChanged(presentationBeforeLoad);
   }
-  syncControlStates();
+  // Start-up and New Quote load it silently: that is not a change staff made.
+  if (options.silent === true) syncControlStates();
+  else keepQuoteChange();
   renderPresetStatus(`Loaded "${preset.name}".`);
 }
 
@@ -7565,7 +9132,7 @@ function clearCustomerDetails() {
   clearGeneratedQuoteState();
   renderProfileOptions();
   setWorkflowStage(state.images.length ? "ready_to_analyze" : "needs_images");
-  syncControlStates();
+  keepQuoteChange();
 }
 
 function clearQuoteCompanyDetails() {
@@ -7587,6 +9154,7 @@ function clearQuoteCompanyDetails() {
   state.headerLogo = null;
   elements.headerLogoInput.value = "";
   state.selectedPresetValue = "";
+  holdOpenedCompanyProfile(null);
   clearPendingProfilePack();
   hideProfileNameModal({ force: true });
   updatePresetButtons();
@@ -7606,19 +9174,36 @@ function resetImagesDraft() {
   state.images = [];
   if (elements.imageInput) elements.imageInput.value = "";
   setImageUploadStatus("");
+  // The booth size goes with the text it came from, else the next analysis is sent the old one.
+  setInputValue(elements.knownDetails, "");
+  state.knownDetailsSize = { proposal: null, decision: null };
+  state.boothDimensions = { ...DEFAULT_BOOTH_DIMENSIONS };
   clearGeneratedQuoteState();
   renderFiles();
   setWorkflowStage("needs_images");
-  syncControlStates();
+  keepQuoteChange();
 }
 
 async function startNewQuote() {
   if (commitActiveOutputEditor() === "blocked") return false;
   if (appIsBusy()) return;
+  // Nobody asked for that quote by name, so one that may still be open in its tab is not taken: this one starts empty.
+  if (await openClosedTabCopy(newQuoteCopyHasWork, { onlyIfSure: true })) return;
   clearSessionState();
   resetCurrentQuoteDraftState();
   showQuoteFlow();
   syncControlStates();
+}
+
+// The new quote on this page came from another tab (openClosedTabCopy), which staff did not ask for by name. An empty one is
+// promised only when no other one waits: an open tab keeps its own.
+async function sayNewQuoteWasLeft() {
+  const step = state.activeSidePanel;
+  let another = false;
+  for (const { tabId } of browserTabRecovery.otherTabCopies(newQuoteCopyHasWork)) another = another || await browserTabRecovery.find(tabId) !== "open";
+  if (state.activeSidePanel !== step || stepMessagePopup.isOpen()) return;
+  renderMessages([`This new quote was left in another tab. ${another ? "Another new quote left the same way opens at the next New Quote."
+    : "To start an empty one, press Dashboard, then New Quote."}`], "warn", { source: "left_new_quote" });
 }
 
 function resetCurrentQuoteDraftState() {
@@ -7659,6 +9244,7 @@ function resetCurrentQuoteDraftState() {
   clearPendingProfilePack();
   hideProfileNameModal({ force: true });
   applyQuoteDetails({}, { clearLogo: true });
+  resetQuoteCommercialFieldsToSelectedPricingReference();
   applyDefaultQuoteCompanyFields();
   clearGeneratedQuoteState();
   renderFiles();
@@ -7780,28 +9366,31 @@ async function deleteSelectedPreset() {
   renderProfileDeleteModal();
   try {
     const url = `/api/settings/profiles/${encodeURIComponent(preset.id)}?revision=${encodeURIComponent(preset.revision ?? 0)}`;
-    const response = await fetch(url, {
-      method: "DELETE",
-      headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {},
-    }).catch(() => null);
-    if (!response) throw postJsonFetchFailure(url).data;
-    const data = await jsonFromResponse(response);
-    if (await recoverFromAuthenticationResponse(response, data)) {
+    const reply = await deleteJson(url);
+    if (await recoverFromAuthenticationResponse(reply, reply.data)) {
       state.profileDeleteBusy = false;
       hideProfileDeleteModal({ force: true });
       return;
     }
-    if (!response.ok) {
-      const message = genericFailureMessages(data).join(" ");
+    const { ok, data, status, unread } = ownAnswer(url, reply, (answer) => answer.status === "deleted");
+    // No answer from the app, its own failure part way, or not found: the profile list says whether it is gone (#209).
+    const inDoubt = !ok && !data.page_unloading && (unread || status >= 500 || status === 404);
+    const listRead = inDoubt && await loadCompanyProfiles();
+    if (!ok && !(listRead && !state.companyProfiles.some((profile) => profile.id === preset.id))) {
+      const message = inDoubt && !listRead ? failureMessage(PROFILE_DELETE_UNCONFIRMED_MESSAGE, data) : genericFailureMessages(data).join(" ");
       state.profileDeleteError = message;
       renderPresetStatus(message);
       return;
     }
     state.companyProfiles = state.companyProfiles.filter((profile) => safeProfileId(profile.id || profile.label, "") !== preset.id);
+    // The profile of a save still in doubt is deleted with it: saving that name again is a new save.
+    const unconfirmed = state.profileSaveUnconfirmed;
+    if (unconfirmed?.label === preset.name && !unconfirmed.knownIds.has(preset.id)) state.profileSaveUnconfirmed = null;
     state.selectedPresetValue = lastSelectedPresetValue() || "";
     renderPresetOptions();
-    renderPresetStatus(response.status === 404 ? withErrorCode(`"${label}" was not found.`, "NOT_FOUND") : `Deleted "${label}".`);
+    renderPresetStatus(status === 404 ? withErrorCode(`"${label}" was not found.`, "NOT_FOUND") : `Deleted "${label}".`);
     hideProfileDeleteModal();
+    keepQuoteChange();
   } catch (error) {
     const message = genericFailureMessages(error).join(" ");
     state.profileDeleteError = message;
@@ -7904,7 +9493,7 @@ async function fetchFile(url, fallbackName) {
       status: response.status,
       error_reference: errorReferenceFrom(data),
       errors: data.errors || [],
-    });
+    }, data);
     return { ok: false, data, status: response.status };
   }
   let blob;
@@ -7915,6 +9504,7 @@ async function fetchFile(url, fallbackName) {
   }
   return {
     ok: true,
+    status: response.status,
     blob,
     filename: filenameFromContentDisposition(response.headers.get("Content-Disposition"), fallbackName),
   };
@@ -7948,11 +9538,17 @@ async function exportCurrentPreset(event) {
   renderPresetStatus(`Exported "${payload.profile.label}".`);
 }
 
+// Whether a profile holds anything Quote Company can show: a file of blank parts only would empty the step.
+function companyProfileHasContent(details = {}) {
+  const filled = (value) => [value].flat().some((part) => typeof part === "string" && part.trim());
+  // Any character outside a tag that is not a space.
+  const shows = (html) => typeof html === "string" && /(?:^|>)(?:\s|&nbsp;)*(?!&nbsp;)[^<\s]/.test(html);
+  return filled(details.company?.logo_data_url)
+    || COMPANY_PROFILE_FIELDS.some(([id, part, key]) => filled(details[part]?.[key]) || shows(details.rich_text?.[id]));
+}
+
 function normalizeImportedCompanyProfile(data = {}, fallbackLabel = "Imported Company Profile") {
   const profile = data.profile && typeof data.profile === "object" ? data.profile : data;
-  const directDetails = ["company", "quote_text", "signature", "rich_text"].some((key) => (
-    profile[key] && typeof profile[key] === "object"
-  ));
   const defaults = profile.defaults && typeof profile.defaults === "object"
     ? profile.defaults
     : profile.details && typeof profile.details === "object"
@@ -7961,10 +9557,8 @@ function normalizeImportedCompanyProfile(data = {}, fallbackLabel = "Imported Co
         ? data.defaults
         : data.details && typeof data.details === "object"
           ? data.details
-          : directDetails
-            ? profile
-            : {};
-  if (!Object.keys(defaults).length) {
+          : profile;
+  if (!companyProfileHasContent(defaults)) {
     throw new Error("The selected file does not contain importable company profile defaults.");
   }
   const label = safeProfileLabel(profile.label || profile.name || data.label || fallbackLabel, fallbackLabel);
@@ -8065,14 +9659,6 @@ function renderProfileOptions() {
     || (savedBasis && typeof savedBasis === "object" && String(savedBasis.id || "").trim())
   ) || reviewRequired || Boolean(establishedBasis);
   const references = sortedPricingReferencesForDisplay(state.pricingReferences);
-  const selectedValue = currentPricingReference() ? pricingReferenceSelectValue(currentPricingReference()) : "";
-  const referenceOption = (reference) => {
-    const referenceId = String(reference.id || "").trim();
-    return `<option value="${escapeHtml(pricingReferenceSelectValue(reference))}">${escapeHtml(reference.label || referenceId)}</option>`;
-  };
-  elements.profileSelect.innerHTML = references.length
-    ? references.map(referenceOption).join("")
-    : `<option value="">${escapeHtml(MISSING_PRICING_REFERENCES_MESSAGE)}</option>`;
   const preferredReference = currentPricingReference();
   if (establishedBasis) {
     state.pricingReferenceId = establishedBasis.id;
@@ -8084,10 +9670,7 @@ function renderProfileOptions() {
     state.pricingReferenceId = "";
     state.pricingReferenceSource = "";
   }
-  const selectedReference = currentPricingReference();
-  elements.profileSelect.value = selectedReference
-    ? pricingReferenceSelectValue(selectedReference)
-    : preserveOwnedReference ? "" : selectedValue;
+  renderPricingReferenceChoices();
   elements.profileSelect.disabled = references.length === 0;
   elements.profileSelect.title = references.length ? "" : MISSING_PRICING_REFERENCES_MESSAGE;
   elements.profileSelect.setAttribute("aria-disabled", String(elements.profileSelect.disabled));
@@ -8279,10 +9862,11 @@ function renderPricingReferenceManageStatus(result = state.pendingPricingReferen
   const hasChanges = pricingReferenceHasPendingChanges(result);
   const savedNotice = String(state.pricingReferenceSavedNotice || "").trim();
   const editNotice = String(state.pricingReferenceEditNotice || "").trim();
+  const namedRows = pricingReferenceNamedRowsText(result);
   const rowIssues = pricingReferenceRowIssues(result.items || []);
   const noUnsavedChanges = !savedNotice && !editNotice && !hasChanges;
   // A pack save notice gives way only to the answer of a template pick made after it.
-  const packQuiet = !resultErrors.length && !rowIssues.length && !editNotice && !hasChanges;
+  const packQuiet = !resultErrors.length && !rowIssues.length && !editNotice && !hasChanges && !namedRows;
   if (tagNotice && packQuiet && (!savedNotice || pricingReferenceTemplateTag.isPickNotice(tagNotice))) {
     renderPricingReferenceTemplateTagStatus(status, tagNotice, result);
     return;
@@ -8316,7 +9900,7 @@ function renderPricingReferenceManageStatus(result = state.pendingPricingReferen
     <div>
       <span>${savedNotice ? "Saved reference" : state.editingPricingReferenceId ? "Editing reference" : "Reference unavailable"}</span>
       <strong>${escapeHtml(label)}</strong>
-      <p>${escapeHtml(sentenceLineBreakText(statusText))}</p>
+      <p>${escapeHtml(sentenceLineBreakText(statusText.includes(namedRows) ? statusText : `${statusText} ${namedRows}`))}</p>
     </div>
     ${rowCount > 0 ? '<button class="secondary-button pricing-reference-table-open" type="button" data-pricing-reference-table-open>Review</button>' : ""}
   `;
@@ -8419,6 +10003,7 @@ function clearPricingReferenceDraft(options = {}) {
   state.pricingReferenceEditNotice = "";
   state.pricingReferenceAutoLoadToken = "";
   state.pricingReferenceSavedNotice = "";
+  state.openedPricingReference = null;
   hidePricingReferenceDeleteConfirm();
   if (options.clearFile) {
     if (elements.pricingReferenceFile) elements.pricingReferenceFile.value = "";
@@ -8476,6 +10061,7 @@ function pricingReferenceDeleteConfirmReference() {
 function hidePricingReferenceDeleteConfirm() {
   state.pricingReferenceDeleteConfirmId = "";
   state.pricingReferenceDeleteConfirmSource = "";
+  state.pricingReferenceDeleteVersion = null;
   state.pricingReferenceDeleteError = "";
   if (elements.pricingReferenceDeleteConfirm) elements.pricingReferenceDeleteConfirm.hidden = true;
   if (elements.pricingReferenceDeleteError) {
@@ -8515,10 +10101,18 @@ function renderPricingReferenceDeleteConfirm() {
   }
 }
 
+// The version a delete names: the one in the editor, else the one read when the delete is asked for (#209). Never one
+// read as Delete is pressed, which would be another admin's newer one.
+function holdPricingReferenceDeleteVersion(reference) {
+  const opened = openedPricingReferenceFor(reference);
+  state.pricingReferenceDeleteVersion = opened ? Promise.resolve(opened) : fetchPricingReferenceDetail(reference).catch(() => null);
+}
+
 function showPricingReferenceDeleteConfirm(reference) {
   if (!reference) return;
   state.pricingReferenceDeleteConfirmId = reference.id || "";
   state.pricingReferenceDeleteConfirmSource = String(reference.source || "").trim();
+  holdPricingReferenceDeleteVersion(reference);
   state.pricingReferenceDeleteError = "";
   renderPricingReferenceDeleteConfirm();
   queueActionButtonFocus(elements.confirmPricingReferenceDeleteButton);
@@ -8526,7 +10120,7 @@ function showPricingReferenceDeleteConfirm(reference) {
 
 function openSettingsModal() {
   if (!canManagePricingReferences()) return;
-  if (state.activeSidePanel === "customer") resetPendingPricingReferenceSelection();
+  if (state.activeSidePanel === "customer" && !pricingReferenceChoiceIsOwed()) resetPendingPricingReferenceSelection();
   openPricingReferenceModal();
 }
 
@@ -8549,7 +10143,7 @@ const PRICING_REFERENCE_PREVIEW_PLACEHOLDERS = {
   unit_hint: "e.g. day",
   internal_cost: "e.g. 150.00",
   markup_multiplier: "e.g. 1.25",
-  remarks: "e.g. Delivery excluded",
+  remarks: "e.g. Supplier A, internal only",
 };
 
 // Hover hints on the import preview cells. Cost is what the company pays, so a list that is
@@ -8601,6 +10195,177 @@ function capturePricingReferenceEditSnapshot(result = state.pendingPricingRefere
   state.pricingReferenceEditUndoStack = [];
   state.pricingReferenceEditPendingUndoSnapshot = "";
   updatePricingReferenceUndoButton();
+}
+
+// The version of the pricing reference in the editor, with the rows it held (#209). A save or delete names this
+// revision, so the server refuses one made on an older version. The rows tell this admin's changes from another's; the
+// name, tax and currency are set at import and cannot be changed here. `named` lists the rows both admins changed when
+// this version was merged in.
+function holdOpenedPricingReference(reference, revision) {
+  state.openedPricingReference = {
+    id: reference.id || "",
+    source: String(reference.source || "").trim(),
+    revision,
+    items: state.pendingPricingReference.items.map((item) => ({ ...item })),
+    named: [],
+  };
+}
+
+function openedPricingReferenceFor(reference = {}) {
+  const opened = state.openedPricingReference;
+  return opened && opened.id === String(reference.id || "").trim() && opened.source === String(reference.source || "").trim() ? opened : null;
+}
+
+const PRICING_REFERENCE_ROW_LABELS = {
+  section: "section",
+  description: "description",
+  unit_hint: "unit",
+  internal_cost: "cost",
+  markup_multiplier: "markup",
+  remarks: "remarks",
+};
+
+const pricingReferenceVisibleRow = (item) => (item ? pricingReferenceSnapshotItem(item) : {});
+
+// Rows by their id. A saved pricing reference has each id once; an older one that has not pairs repeats in order.
+function pricingReferenceRowsById(items = []) {
+  const rows = new Map();
+  items.forEach((item) => {
+    const id = String(item?.id || "").trim();
+    let key = id;
+    for (let repeat = 2; rows.has(key); repeat += 1) key = `${id}\u001f${repeat}`;
+    rows.set(key, item);
+  });
+  return rows;
+}
+
+// One admin's rows, edited from the version they opened, put on top of a newer version (#209). Only what they changed
+// is taken from them, field by field, so nothing newer is lost without being named. `named` lists every row both of
+// them changed, by its key. A row one of them removed and the other changed stays.
+function mergePricingReferenceRows(opened, mine, newest) {
+  const fields = Object.keys(PRICING_REFERENCE_ROW_LABELS);
+  const visible = pricingReferenceVisibleRow;
+  const changed = (before, after) => {
+    const [old, now] = [visible(before), visible(after)];
+    return fields.filter((field) => old[field] !== now[field]);
+  };
+  const nameOf = (item) => `"${String(item.description || item.id || "").trim()}"`;
+  const named = [];
+  const mergedRow = (key, before, own, saved) => {
+    const ownFields = changed(before, own).filter((field) => visible(own)[field] !== visible(saved)[field]);
+    const savedFields = changed(before, saved);
+    const row = { ...saved };
+    ownFields.forEach((field) => { row[field] = own[field]; });
+    if (ownFields.includes("section")) {
+      row.category_order = own.category_order;
+      row.category_order_tie = own.category_order_tie;
+    }
+    // Matching clues follow the wording they were made for, as when a row is edited.
+    if (ownFields.some((field) => PRICING_REFERENCE_METADATA_STALE_FIELDS.has(field))) {
+      row.match_terms = "";
+      row.object_families = "";
+    }
+    if (ownFields.length && savedFields.length) {
+      named.push({ key, name: nameOf(saved), clashes: ownFields.filter((field) => savedFields.includes(field)) });
+    }
+    return row;
+  };
+
+  const [openedRows, ownRows, newestRows] = [opened, mine, newest].map(pricingReferenceRowsById);
+  const items = [];
+  const addedByOthers = new Set();
+  newestRows.forEach((saved, key) => {
+    const before = openedRows.get(key);
+    const own = ownRows.get(key);
+    if (own) {
+      items.push(mergedRow(key, before, own, saved));
+      return;
+    }
+    if (!before) addedByOthers.add(pricingReferenceDuplicateRowKey(saved));
+    if (before && !changed(before, saved).length) return;
+    if (before) named.push({ key, name: nameOf(saved), kept: "you removed it, the newest version changed it" });
+    items.push({ ...saved });
+  });
+  ownRows.forEach((own, key) => {
+    if (newestRows.has(key)) return;
+    const before = openedRows.get(key);
+    if (before) {
+      if (!changed(before, own).length) return;
+      named.push({ key, name: nameOf(own), kept: "the newest version removed it, you changed it" });
+      items.push({ ...own });
+      return;
+    }
+    // Both added the same row: once is enough.
+    if (addedByOthers.has(pricingReferenceDuplicateRowKey(own))) return;
+    const taken = items.some((item) => String(item.item_order) === String(own.item_order)
+      && pricingReferenceOrderTie(item, "item_order") === pricingReferenceOrderTie(own, "item_order"));
+    const { item_order_tie: _tie, ...row } = own;
+    items.push(taken ? { ...row, ...nextPricingReferencePosition(items, "item_order") } : { ...own });
+  });
+
+  return { items, named };
+}
+
+// The sentences about the rows both admins changed. They stay until the save, or until another reference is opened, and
+// follow the rows as this admin works through them, so they never give a value or a row that is no longer there.
+function pricingReferenceNamedRowsText(result = state.pendingPricingReference) {
+  const opened = state.openedPricingReference;
+  if (!opened?.named.length || opened.id !== state.editingPricingReferenceId) return "";
+  const [savedRows, rows] = [opened.items, result?.items || []].map(pricingReferenceRowsById);
+  const shown = (value) => (value === null || value === undefined || value === "" ? "empty" : String(value));
+  const both = opened.named.filter((entry) => entry.clashes).map(({ key, name, clashes }) => {
+    if (!rows.has(key)) return `${name} (you removed it)`;
+    const [saved, own] = [savedRows, rows].map((list) => pricingReferenceVisibleRow(list.get(key)));
+    const values = clashes.map((field) => `${PRICING_REFERENCE_ROW_LABELS[field]}: saved ${shown(saved[field])}, yours ${shown(own[field])}`);
+    return values.length ? `${name} (${values.join("; ")})` : name;
+  });
+  const kept = opened.named.filter((entry) => entry.kept && rows.has(entry.key)).map(({ name, kept: why }) => `${name} (${why})`);
+  return [
+    both.length ? `Changed in both versions: ${both.join(", ")}.` : "",
+    kept.length ? `Still in the list: ${kept.join(", ")}.` : "",
+  ].filter(Boolean).join(" ");
+}
+
+// Shows one saved version in the editor, and holds it as the version opened. The list the quotes use stays as it is (#429):
+// it is read again after a save.
+function showPricingReferenceInEditor(reference, revision) {
+  state.editingPricingReferenceId = reference.id || "";
+  state.pendingPricingReference = pricingReferencePreviewFromReference(reference);
+  if (elements.pricingReferenceName) elements.pricingReferenceName.value = reference.label || reference.id || "";
+  if (elements.pricingReferenceFile) elements.pricingReferenceFile.value = "";
+  if (elements.pricingReferenceFileName) elements.pricingReferenceFileName.textContent = "Editing existing reference";
+  setPricingReferenceTaxControls(state.pendingPricingReference.tax);
+  setPricingReferenceCurrencyControls(state.pendingPricingReference.currency);
+  renderPricingReferencePreview(state.pendingPricingReference);
+  capturePricingReferenceEditSnapshot(state.pendingPricingReference);
+  holdOpenedPricingReference(reference, revision);
+}
+
+// Loads the newest version into the editor and puts what this admin typed back on top. Returns false when the newest
+// version could not be loaded: then nothing on screen changes.
+async function takeNewestPricingReference(opened) {
+  const summary = state.pricingReferences.find((item) => openedPricingReferenceFor(item) === opened) || opened;
+  const newest = await fetchPricingReferenceDetail({ ...summary, id: opened.id, source: opened.source }).catch(() => null);
+  if (!newest?.reference.items?.length || state.openedPricingReference !== opened) return false;
+  const mine = state.pendingPricingReference.items;
+  showPricingReferenceInEditor(newest.reference, newest.revision);
+  const merged = mergePricingReferenceRows(opened.items, mine, state.openedPricingReference.items);
+  state.pendingPricingReference.items = merged.items;
+  refreshPricingReferencePreviewValidity(state.pendingPricingReference);
+  // Rows named by an earlier refusal stay named too, unless this one names them itself or they are gone from the newest
+  // version and from here.
+  const inEither = new Map([...pricingReferenceRowsById(state.openedPricingReference.items), ...pricingReferenceRowsById(merged.items)]);
+  const earlier = opened.named.filter(({ key }) => inEither.has(key) && !merged.named.some((entry) => entry.key === key));
+  state.openedPricingReference.named = [...earlier, ...merged.named];
+  return true;
+}
+
+function pricingReferenceMergedNotice(result = state.pendingPricingReference) {
+  return [
+    "The newest version is now loaded, with your changes put back on top.",
+    pricingReferenceNamedRowsText(result),
+    pricingReferenceHasPendingChanges(result) ? "Check them, then press Save again." : "Nothing of yours is left to save.",
+  ].filter(Boolean).join(" ");
 }
 
 function pricingReferenceHasPendingChanges(result = state.pendingPricingReference) {
@@ -8696,8 +10461,11 @@ function markPricingReferenceDraftChanged() {
   renderPricingReferenceManageStatus(state.pendingPricingReference);
 }
 
+// The id a new pricing reference of this name gets. The same name always gives the same one, also without any ASCII
+// letter or digit, so the server never makes a repeated save twice (#209).
 function pricingReferenceNameId(value = "") {
-  return safeId(value, "");
+  const name = String(value || "").trim();
+  return name ? safeId(name, `pricing-ref-${changeDigest(name.toLowerCase())}`) : "";
 }
 
 function pricingReferenceById(referenceId = "") {
@@ -8790,6 +10558,8 @@ function pricingReferencePreviewFromReference(reference = {}) {
   };
 }
 
+// One pricing reference as saved now: { reference, revision }, or null when it could not be read. The revision stays
+// beside the reference, whose fields quotes keep copies of.
 async function fetchPricingReferenceDetail(reference = {}) {
   const referenceId = String(reference.id || "").trim();
   if (!referenceId) return null;
@@ -8802,13 +10572,16 @@ async function fetchPricingReferenceDetail(reference = {}) {
     return null;
   }
   return {
-    ...reference,
-    ...data.pricing_reference,
-    source: typeof reference.source === "string" && reference.source.trim()
-      ? reference.source.trim()
-      : typeof data.pricing_reference.source === "string"
-        ? data.pricing_reference.source.trim()
-        : "",
+    reference: {
+      ...reference,
+      ...data.pricing_reference,
+      source: typeof reference.source === "string" && reference.source.trim()
+        ? reference.source.trim()
+        : typeof data.pricing_reference.source === "string"
+          ? data.pricing_reference.source.trim()
+          : "",
+    },
+    revision: data.save_revision,
   };
 }
 
@@ -8891,7 +10664,7 @@ function normalizedQuantityEstimate(value) {
   const quantity = Number(value.quantity);
   const unit = String(value.unit ?? "").trim();
   if (!(Number.isFinite(quantity) && quantity > 0 && quantity <= 100000) || !unit) return null;
-  return { quantity, unit: unit.slice(0, 40) };
+  return { quantity, unit: unit.slice(0, 40), ...(value.asked === true ? { asked: true } : {}) };
 }
 
 function basisQuantityIsEstimate(line = {}) {
@@ -8900,6 +10673,13 @@ function basisQuantityIsEstimate(line = {}) {
   return Boolean(estimate) && basisQuantityText(line.quantity) !== "" && Number.isFinite(quantity)
     && Math.abs(quantity - estimate.quantity) < 0.0005
     && normalizeUnit(line.unit || "") === normalizeUnit(estimate.unit);
+}
+
+// A line the AI gave two sizes for, or a number without a unit (server.py `ask_staff_about_two_sizes`): it shows one as Est.,
+// and staff type the right one before Confirm. The server refuses the Confirm too (`basis_line_size_is_asked`).
+function basisQuantityIsAsked(line = {}) {
+  return line.quantity_estimate?.asked === true && normalizeBasisTag(line.tag) !== "Exclude"
+    && !basisLineIsInformationalDimension(line) && basisQuantityIsEstimate(line);
 }
 
 function normalizeBasisLines(line = "") {
@@ -8931,7 +10711,7 @@ function normalizeBasisLines(line = "") {
       if (quantityParts.unit) next.unit = quantityParts.unit;
       const estimate = normalizedQuantityEstimate(line.quantity_estimate);
       if (estimate && next.quantity !== undefined) next.quantity_estimate = estimate;
-      if (line.booth_profile === true) next.booth_profile = true;
+      if (typeof line.booth_profile === "boolean") next.booth_profile = line.booth_profile;
       if (line.note === true) next.note = true;
       if (confidence !== null) next.confidence = confidence;
       if (hasCustomPricing || normalizeBasisTag(parsed.tag) === "Custom") next.custom_pricing = true;
@@ -8957,7 +10737,14 @@ const AUTHORITATIVE_BASIS_LIMITS = Object.freeze({
   stringBytes: 262144,
   nodes: 20000,
   textBytes: 1048576,
+  choiceNodes: 100000,
+  choiceTextBytes: 4194304,
+  confirmBytes: 23068672,
 });
+// The choices a line keeps from the price list are counted apart from the lines, so they never use up the quote's size.
+// A Confirm sends the lines about 13 times (as text, as rows, as they were and in a booth size card that still waits) and
+// the choices four times, so lines and choices together are held to what one request can carry (confirmBytes, under MAX_REQUEST_BYTES). Lines alone always fit.
+const BASIS_CHOICE_FIELDS = new Set(["possible_pricing_matches", "possible_catalog_matches"]);
 const AUTHORITATIVE_BASIS_BLOCKED_KEYS = new Set([
   "__proto__", "constructor", "prototype", "auth_code", "authorization_code", "oauth_code",
   "state", "auth_state", "oauth_state", "session_state", "runtime_auth", "session_auth",
@@ -9005,19 +10792,30 @@ function authoritativeBasisUtf8Length(text) {
   return length;
 }
 
-function admitAuthoritativeBasisValue(value) {
-  const budget = { nodes: 0, bytes: 0 };
+// A Quote Basis over one of the size limits, not a damaged one.
+class QuoteBasisTooLarge extends TypeError {}
+
+// anySize: this page shows and edits a quote of any size, so staff can shorten one that is too long. Only its save is
+// held to the size limits (quoteBasisIsTooLong, and the server).
+// No field may be named like a secret or like the app's own state. textBySection: the value's quote_basis is the text of
+// the sections beside it, so its keys are section ids, made from names such as Cookie Counter, and no field names. Only
+// for a caller that then holds that text to its sections and keeps nothing of it.
+function admitAuthoritativeBasisValue(value, { anySize = false, textBySection = false } = {}) {
+  const tooLarge = (reason) => { if (!anySize) throw new QuoteBasisTooLarge(reason); };
+  const lines = { nodes: 0, bytes: 0, escaped: 0, maxNodes: AUTHORITATIVE_BASIS_LIMITS.nodes, maxBytes: AUTHORITATIVE_BASIS_LIMITS.textBytes };
+  const choices = { nodes: 0, bytes: 0, escaped: 0, maxNodes: AUTHORITATIVE_BASIS_LIMITS.choiceNodes, maxBytes: AUTHORITATIVE_BASIS_LIMITS.choiceTextBytes };
   const byteLength = authoritativeBasisUtf8Length;
-  const admit = (current, depth) => {
+  const admit = (current, depth, budget, sectionIds = false) => {
     if (depth > AUTHORITATIVE_BASIS_LIMITS.depth) throw new TypeError("Quote basis exceeds the maximum depth.");
     budget.nodes += 1;
-    if (budget.nodes > AUTHORITATIVE_BASIS_LIMITS.nodes) throw new TypeError("Quote basis exceeds the aggregate node limit.");
+    if (budget.nodes > budget.maxNodes) tooLarge("Quote basis exceeds the aggregate node limit.");
     if (current === null || typeof current === "boolean") return current;
     if (typeof current === "string") {
       const length = byteLength(current);
-      if (length > AUTHORITATIVE_BASIS_LIMITS.stringBytes) throw new TypeError("Quote basis contains an oversized string.");
+      if (length > AUTHORITATIVE_BASIS_LIMITS.stringBytes) tooLarge("Quote basis contains an oversized string.");
       budget.bytes += length;
-      if (budget.bytes > AUTHORITATIVE_BASIS_LIMITS.textBytes) throw new TypeError("Quote basis exceeds the aggregate text limit.");
+      budget.escaped += current.match(/["\\\n]/g)?.length || 0;
+      if (budget.bytes > budget.maxBytes) tooLarge("Quote basis exceeds the aggregate text limit.");
       return current;
     }
     if (typeof current === "number") {
@@ -9026,8 +10824,8 @@ function admitAuthoritativeBasisValue(value) {
       return Object.is(current, -0) ? 0 : current;
     }
     if (Array.isArray(current)) {
-      if (current.length > AUTHORITATIVE_BASIS_LIMITS.arrayElements) throw new TypeError("Quote basis contains an oversized array.");
-      return current.map((item) => admit(item, depth + 1));
+      if (current.length > AUTHORITATIVE_BASIS_LIMITS.arrayElements) tooLarge("Quote basis contains an oversized array.");
+      return current.map((item) => admit(item, depth + 1, budget));
     }
     if (!current || typeof current !== "object") throw new TypeError("Quote basis contains an unsupported runtime value.");
     const prototype = Object.getPrototypeOf(current);
@@ -9042,13 +10840,16 @@ function admitAuthoritativeBasisValue(value) {
       const length = byteLength(key);
       if (length > AUTHORITATIVE_BASIS_LIMITS.keyBytes) throw new TypeError("Quote basis contains an oversized key.");
       budget.bytes += length;
-      if (budget.bytes > AUTHORITATIVE_BASIS_LIMITS.textBytes) throw new TypeError("Quote basis exceeds the aggregate text limit.");
-      if (authoritativeBasisKeyIsUnsafe(key)) throw new TypeError("Quote basis contains unsafe metadata.");
-      admitted[key] = admit(descriptor.value, depth + 1);
+      if (budget.bytes > budget.maxBytes) tooLarge("Quote basis exceeds the aggregate text limit.");
+      if (sectionIds ? QUOTE_BASIS_UNSAFE_KEYS.has(key) : authoritativeBasisKeyIsUnsafe(key)) throw new TypeError("Quote basis contains unsafe metadata.");
+      admitted[key] = admit(descriptor.value, depth + 1, BASIS_CHOICE_FIELDS.has(key) ? choices : budget, textBySection && depth === 0 && key === "quote_basis");
     });
     return admitted;
   };
-  return admit(value, 0);
+  const admittedValue = admit(value, 0, lines);
+  const confirmBytes = 520 * lines.nodes + 13 * (lines.bytes + lines.escaped) + 27 * choices.nodes + 4 * (choices.bytes + choices.escaped);
+  if (choices.nodes && confirmBytes > AUTHORITATIVE_BASIS_LIMITS.confirmBytes) tooLarge("Quote basis exceeds the size of one Confirm.");
+  return admittedValue;
 }
 
 function canonicalBasisAliasText(value, aliases, defaultValue = "") {
@@ -9066,7 +10867,7 @@ function pythonWhitespaceText(value = "") {
 }
 
 function canonicalBasisSectionLine(value = "") {
-  value = admitAuthoritativeBasisValue(value);
+  value = admitAuthoritativeBasisValue(value, { anySize: true });
   if (typeof value === "string") {
     const text = canonicalBasisSectionText(value);
     if (text === "") throw new TypeError("Quote basis line text must not be empty.");
@@ -9095,7 +10896,8 @@ function canonicalQuoteBasisSections(value = {}) {
     : value && typeof value === "object"
       ? Object.fromEntries(["quote_basis_sections", "quote_basis"].filter((key) => Object.prototype.hasOwnProperty.call(value, key)).map((key) => [key, value[key]]))
       : {};
-  const admittedSource = admitAuthoritativeBasisValue(source);
+  const textBySection = Array.isArray(source.quote_basis_sections) && source.quote_basis_sections.length > 0;
+  const admittedSource = admitAuthoritativeBasisValue(source, { anySize: true, textBySection });
   const sectionsSupplied = Object.prototype.hasOwnProperty.call(admittedSource, "quote_basis_sections");
   const rawSections = sectionsSupplied ? admittedSource.quote_basis_sections : null;
   if (sectionsSupplied && !Array.isArray(rawSections)) throw new TypeError("Quote basis sections must be a list.");
@@ -9138,7 +10940,7 @@ function canonicalQuoteBasisSections(value = {}) {
       const supplied = canonicalQuoteBasis(admittedSource.quote_basis);
       if (Object.keys(supplied).length && !basisChatAuthorityStrictEqual(supplied, derived)) throw new TypeError("Quote basis sections do not agree with quote basis.");
     }
-    return admitAuthoritativeBasisValue(sections);
+    return admitAuthoritativeBasisValue(sections, { anySize: true });
   }
   const basis = Object.prototype.hasOwnProperty.call(admittedSource, "quote_basis") ? admittedSource.quote_basis : {};
   const admittedBasis = canonicalQuoteBasis(basis);
@@ -9232,71 +11034,104 @@ function standardServiceDecisionsForSave() {
 }
 
 // The words a standard row's section title and line share ("project management", "waste disposal").
-// A suggested line whose own words contain all of them offers the same service. The section title is not
-// used: every unrelated line under a title such as "Project Management" would match and lose its price.
 function standardServiceCoreTerms(row) {
   const lineTerms = new Set(sectionTitleKey(row.text).split(" ").filter(Boolean));
   return sectionTitleKey(row.title).split(" ").filter((term) => term && lineTerms.has(term));
 }
 
+// A suggested line is the standard service only when it says nothing the standard row does not: it has all the words
+// above, no word the row's title and line lack, and no larger quantity. Any other word (an item, other work, who does
+// it) keeps the line for staff to decide, as a line left out here is named nowhere (#446). The line's section title is
+// not used: every unrelated line under a title such as "Project Management" would match and lose its price.
 function standardServiceDuplicate(line = {}) {
   if (basisLineIsInformationalDimension(line)) return false;
-  const terms = new Set(sectionTitleKey(line.text || "").split(" ").filter(Boolean));
+  const text = String(line.text || "");
+  // sectionTitleKey leaves these out: letters of another script, and "by", which says who does the work.
+  if (/\p{L}/u.test(text.replace(/[a-z]/gi, "")) || /\bby\b/i.test(text)) return false;
+  const terms = new Set(sectionTitleKey(text).split(" ").filter(Boolean));
   return STANDARD_SERVICE_ROWS.some((row) => {
     const core = standardServiceCoreTerms(row);
-    return core.length > 0 && core.every((term) => terms.has(term));
+    const said = new Set(sectionTitleKey(`${row.title} ${row.text}`).split(" "));
+    return core.length > 0 && core.every((term) => terms.has(term)) && [...terms].every((term) => said.has(term))
+      && !(numberOrNull(line.quantity) > row.quantity);
   });
 }
 
-function standardServiceLineItem(row) {
-  const item = normalizeLineItem({
+function standardServiceOwnRow(row, rows) {
+  return (Array.isArray(rows) ? rows : []).find((item) => item?.source_basis_line_id === row.id);
+}
+
+// A standard row as the quote's rows until now (before) have it. The AI is never sent these rows, so nothing else keeps what
+// staff did there (#445): their words, section, quantity and unit stay, with a price they typed and with Included, and a row
+// that asks for a price goes on asking, never Included without a word.
+function standardServiceRowNow(row, before) {
+  const own = standardServiceOwnRow(row, before);
+  const held = own && heldPriceAuthority(own);
+  const asks = own?.price_mode === "Priced" && (!held || ["none", "historical"].includes(held.variant));
+  const priced = held?.variant === "manual" || asks;
+  if (!priced && held?.variant !== "included") return row;
+  const kept = { ...row, title: own.section || row.title, text: own.description || row.text, quantity: own.quantity, unit: own.unit };
+  return priced ? { ...kept, held, priced } : kept;
+}
+
+function standardServiceLineItem({ held, priced = false, ...row }) {
+  const item = {
     section: row.title,
     quantity: row.quantity,
     unit: row.unit,
     description: row.text,
     pricing_keyword: "",
-    price_mode: "Included",
-    display_price: "Included",
     source_basis_line_id: row.id,
-    status: "included",
-  });
-  const authority = buildPricingAuthority("included", item);
-  return authority ? normalizeLineItem({ ...item, pricing_authority: authority }) : item;
+  };
+  if (priced) {
+    const typed = normalizeLineItem({ ...item, price_mode: "Priced" });
+    return normalizeLineItem({ ...typed, pricing_authority: typedPriceAuthority(held, typed) || buildPricingAuthority("historical", typed) });
+  }
+  const included = normalizeLineItem({ ...item, price_mode: "Included", display_price: "Included", status: "included" });
+  const authority = buildPricingAuthority("included", included);
+  return authority ? normalizeLineItem({ ...included, pricing_authority: authority }) : included;
 }
 
 // Puts the standard rows, with the given decisions, after an analysis result or a Reset. Suggested
-// lines offering the same service, and their pricing rows, are dropped so neither row is duplicated.
-function withStandardServiceRows(sections = [], lineItems = [], decisions = null) {
+// lines offering the same service, and their pricing rows, are dropped so neither row is duplicated. onScreen: the lines
+// as staff have them, by id, when they apply a booth size. One of those is no suggestion: it stays whatever its words now
+// say (#446). A standard row there stays as it is, its line too: a size does not change it, and a line written here from
+// what was typed in Output would count as a change staff made on Quote Basis, which ends what they typed (#445). So would
+// another title over it: its section keeps the one it has there.
+// before: the rows the quote has until now, for what staff did on a standard row.
+function withStandardServiceRows(sections = [], lineItems = [], decisions = null, onScreen = new Map(), before = lineItems) {
   if (!decisions) return { sections, lineItems };
   const reservedIds = new Set(STANDARD_SERVICE_ROWS.map((row) => row.id));
   const removedIds = new Set(reservedIds);
   const keptSections = (Array.isArray(sections) ? sections : []).flatMap((section) => {
     if (reservedIds.has(section?.id)) return [];
     const lines = (section?.lines || []).filter((line) => {
-      if (!reservedIds.has(line?.id) && !standardServiceDuplicate(line)) return true;
+      if (!reservedIds.has(line?.id) && (onScreen.has(line?.id) || !standardServiceDuplicate(line))) return true;
       [line?.id, line?.source_line_item_id].filter(Boolean).forEach((id) => removedIds.add(String(id)));
       return false;
     });
     return lines.length ? [{ ...section, lines }] : [];
   });
-  const standardSections = STANDARD_SERVICE_ROWS.map((row) => ({
+  const standardRows = STANDARD_SERVICE_ROWS.map((row) => standardServiceRowNow(row, before));
+  const titleOnScreen = (id) => onScreen.has(id) && sections.find((section) => section?.id === id)?.title;
+  const standardSections = standardRows.map((row) => ({
     id: row.id,
-    title: row.title,
-    lines: [{ id: row.id, tag: decisions[row.id] || "Confirm", text: row.text, quantity: row.quantity, unit: row.unit, confidence: 100 }],
+    title: titleOnScreen(row.id) || row.title,
+    lines: [{ ...(onScreen.get(row.id) || { id: row.id, text: row.text, quantity: row.quantity, unit: row.unit, confidence: 100 }), tag: decisions[row.id] || "Confirm" }],
   }));
   return {
     sections: canonicalQuoteBasisSections([...keptSections, ...standardSections]),
     lineItems: [
       ...(Array.isArray(lineItems) ? lineItems : []).filter((item) => !removedIds.has(String(item?.source_basis_line_id || ""))),
-      ...STANDARD_SERVICE_ROWS.map(standardServiceLineItem),
+      ...standardRows.map((row) => (onScreen.has(row.id) && standardServiceOwnRow(row, before)) || standardServiceLineItem(row)),
     ],
   };
 }
 
-function applyStandardServiceRows(decisions) {
+function applyStandardServiceRows(decisions, onScreen, before = state.lineItems) {
   state.standardServiceRows = normalizeStandardServiceDecisions(decisions);
   if (!state.standardServiceRows) return;
-  const merged = withStandardServiceRows(state.quoteBasisSections, state.lineItems, state.standardServiceRows);
+  const merged = withStandardServiceRows(state.quoteBasisSections, state.lineItems, state.standardServiceRows, onScreen, before);
   state.quoteBasisSections = merged.sections;
   state.quoteBasis = quoteBasisFromSections(merged.sections);
   state.lineItems = merged.lineItems;
@@ -9318,6 +11153,16 @@ function quoteBasisFromSections(sections = []) {
       .join("\n");
     return basis;
   }, {});
+}
+
+// Counted as the server counts it: the lines with their copy as text (quote_basis_is_too_large).
+function quoteBasisIsTooLong(sections) {
+  try {
+    admitAuthoritativeBasisValue({ quote_basis_sections: sections, quote_basis: canonicalQuoteBasis(quoteBasisFromSections(sections)) }, { textBySection: true });
+    return false;
+  } catch (error) {
+    return error instanceof QuoteBasisTooLarge;
+  }
 }
 
 function cloneQuoteBasisSections(sections = []) {
@@ -9471,7 +11316,8 @@ function normalizeOutputRow(row = {}) {
     const reference = currentPricingReference();
     const catalogItem = pricingReferenceCatalogItem(reference, row.pricing_authority?.catalog_item_id || normalized.pricing_keyword || "");
     const authority = normalizeOutputPricingAuthority(row.pricing_authority, normalized, { reference, catalogItem });
-    normalized.pricing_authority = authority || buildPricingAuthority("historical", normalized);
+    normalized.pricing_authority = authority || typedPriceInOtherCurrency({ ...normalized, pricing_authority: row.pricing_authority })
+      || buildPricingAuthority("historical", normalized);
     if (authority) applyPricingAuthorityProjection(normalized, authority);
   }
   if (normalized.price_mode !== "Included" && normalized.effective_unit_price == null) {
@@ -9650,6 +11496,22 @@ function sortPricingReferencePreviewItems(items = [], { preserveOrder = false } 
     return String(a.item?.id || "").toLowerCase().localeCompare(String(b.item?.id || "").toLowerCase()) || a.index - b.index;
   });
   return ordered.map(({ item }) => item);
+}
+
+// Where a row stands under the section typed into it, worked out from the row as it was before this edit, so the sections
+// its letters pass through leave no trace. With the rows of that section; else, as a new section, where the row was.
+function pricingReferencePlaceInSection(items, rowIndex, before, section) {
+  const sectionKey = pricingReferencePreviewSectionKey(section, rowIndex);
+  const beforeKey = pricingReferencePreviewSectionKey(before.section, rowIndex);
+  const { category_order, category_order_tie } = before;
+  if (sectionKey === beforeKey) return { category_order, category_order_tie };
+  const others = items.filter((_, index) => index !== rowIndex);
+  const peerIn = (key) => items.find((item, index) => index !== rowIndex && pricingReferencePreviewSectionKey(item.section, index) === key);
+  const target = peerIn(sectionKey);
+  if (target) return { category_order: target.category_order, category_order_tie: target.category_order_tie };
+  // At the order limit a new section cannot share the number of the section it leaves.
+  if (String(category_order) === pricingReferenceOrderCeiling() && peerIn(beforeKey)) return nextPricingReferencePosition(others, "category_order");
+  return { category_order, category_order_tie };
 }
 
 function pricingReferenceRowStatus(row = {}) {
@@ -9907,7 +11769,8 @@ function blankPricingReferencePreviewItem(index = 0) {
 function addPricingReferenceTableRow() {
   if (!state.pendingPricingReference || pricingReferenceOperationBusy()) return;
   pushPricingReferenceUndoSnapshot(pricingReferenceDraftUndoSnapshot(state.pendingPricingReference));
-  state.pendingPricingReference.items = Array.isArray(state.pendingPricingReference.items) ? state.pendingPricingReference.items : [];
+  // In order first: the new row copies the last row and stands after it.
+  refreshPricingReferencePreviewValidity(state.pendingPricingReference);
   state.pendingPricingReference.items.push(blankPricingReferencePreviewItem(state.pendingPricingReference.items.length));
   state.pricingReferenceSavedNotice = "";
   state.pricingReferenceEditNotice = "Added 1 editable pricing row.";
@@ -9915,9 +11778,8 @@ function addPricingReferenceTableRow() {
   renderPricingReferencePreview(state.pendingPricingReference);
   renderPricingReferenceTableOverlay(state.pendingPricingReference);
   renderPricingReferenceManageStatus(state.pendingPricingReference);
-  window.setTimeout(() => {
-    elements.pricingReferenceTableBody?.querySelector("tr:last-child [data-preview-field='description']")?.focus();
-  }, 0);
+  // At once: a later focus would take the typing away from a box the admin has gone on to.
+  elements.pricingReferenceTableBody?.querySelector("tr:last-child [data-preview-field='description']")?.focus();
 }
 
 function removePricingReferenceTableRow(rowIndex) {
@@ -10133,11 +11995,14 @@ function renderPricingReferenceTableOverlay(result = state.pendingPricingReferen
 
 function openPricingReferenceTableOverlay() {
   if (!elements.pricingReferenceTableOverlay || pricingReferenceOperationBusy()) return;
+  // Rows whose section changed last time take their place now.
+  refreshPricingReferencePreviewValidity(state.pendingPricingReference);
   renderPricingReferenceTableOverlay(state.pendingPricingReference);
   state.pricingReferenceTableOpenedSnapshot = pricingReferenceDraftUndoSnapshot(state.pendingPricingReference);
   elements.pricingReferenceTableOverlay.hidden = false;
   elements.pricingReferenceTableOverlay.classList.add("is-open");
-  window.setTimeout(() => elements.pricingReferenceTableCloseButton?.focus(), 0);
+  // At once, as in addPricingReferenceTableRow.
+  elements.pricingReferenceTableCloseButton?.focus();
 }
 
 function closePricingReferenceTableOverlay() {
@@ -10156,6 +12021,7 @@ function handlePricingReferencePreviewFocus(event) {
   const input = event.target.closest("[data-preview-field]");
   if (!input || !state.pendingPricingReference?.items) return;
   state.pricingReferenceEditPendingUndoSnapshot = pricingReferenceDraftUndoSnapshot(state.pendingPricingReference);
+  state.pricingReferenceRowBeforeEdit = { ...state.pendingPricingReference.items[Number(input.dataset.previewRow)] };
 }
 
 function handlePricingReferencePreviewInput(event) {
@@ -10170,27 +12036,9 @@ function handlePricingReferencePreviewInput(event) {
   }
   const items = state.pendingPricingReference.items;
   const item = items[rowIndex];
-  const ceiling = pricingReferenceOrderCeiling();
-  const hasSaturatedOrder = ceiling && items.some((row) =>
-    String(row.category_order) === ceiling || String(row.item_order) === ceiling
-      || row.category_order_tie || row.item_order_tie
-  );
-  if (field === "section" && hasSaturatedOrder) {
-    const previousSection = pricingReferencePreviewSectionKey(item.section, rowIndex);
-    const nextSection = pricingReferencePreviewSectionKey(input.value, rowIndex);
-    if (previousSection !== nextSection) {
-      const peers = items.filter((_, index) => index !== rowIndex);
-      const target = items.find((peer, index) => index !== rowIndex
-        && pricingReferencePreviewSectionKey(peer.section, index) === nextSection);
-      if (target) {
-        item.category_order = target.category_order;
-        item.category_order_tie = target.category_order_tie;
-      } else if (String(item.category_order) === ceiling && items.some((peer, index) => (
-        index !== rowIndex && pricingReferencePreviewSectionKey(peer.section, index) === previousSection
-      ))) {
-        Object.assign(item, nextPricingReferencePosition(peers, "category_order"));
-      }
-    }
+  if (field === "section") {
+    const before = state.pricingReferenceRowBeforeEdit?.id === item.id ? state.pricingReferenceRowBeforeEdit : item;
+    Object.assign(item, pricingReferencePlaceInSection(items, rowIndex, before, input.value));
   }
   item[field] = input.value;
   if (PRICING_REFERENCE_METADATA_STALE_FIELDS.has(field)) {
@@ -10198,8 +12046,8 @@ function handlePricingReferencePreviewInput(event) {
     state.pendingPricingReference.items[rowIndex].object_families = "";
   }
   state.pricingReferenceSavedNotice = "";
-  // Keep input indexes stable when moving a row between categories at the limit.
-  refreshPricingReferencePreviewValidity(state.pendingPricingReference, { preserveOrder: hasSaturatedOrder });
+  // The table keeps its row numbers until it is drawn again, so the held rows keep their order until then.
+  refreshPricingReferencePreviewValidity(state.pendingPricingReference, { preserveOrder: true });
   const row = input.closest("tr");
   const status = row?.querySelector(".pricing-preview-status");
   if (status) {
@@ -10384,8 +12232,6 @@ async function handlePricingReferenceFileChange() {
   if (!file) {
     return;
   }
-  const previousEditingReferenceId = state.editingPricingReferenceId;
-  const currentNameId = pricingReferenceNameId(elements.pricingReferenceName?.value || "");
   state.pricingReferenceImportFileSelected = true;
   state.pricingReferenceSaveBusy = false;
   stopElapsedTimer("pricingReferenceSaveElapsed");
@@ -10394,10 +12240,11 @@ async function handlePricingReferenceFileChange() {
   if (elements.pricingReferenceFileName) {
     elements.pricingReferenceFileName.textContent = file.name || "Selected file";
   }
-  if (previousEditingReferenceId && currentNameId === previousEditingReferenceId && elements.pricingReferenceName) {
-    elements.pricingReferenceName.value = "";
-  }
+  // The name in the box is the open list's, not this file's.
+  if (state.editingPricingReferenceId && elements.pricingReferenceName) elements.pricingReferenceName.value = "";
   state.editingPricingReferenceId = "";
+  // A list still loading for Manage is dropped: its rows and name would replace this file's.
+  state.pricingReferenceAutoLoadToken = "";
   renderMessages([], "", { source: "file" });
   const importToken = `${Date.now()}-${file.name}-${file.size}`;
   state.pricingReferenceImportToken = importToken;
@@ -10503,6 +12350,7 @@ function openPricingReferenceModal(options = {}) {
   state.pricingReferenceEditNotice = "";
   state.pricingReferenceAutoLoadToken = "";
   state.pricingReferenceSavedNotice = "";
+  state.openedPricingReference = null;
   hidePricingReferenceDeleteConfirm();
   if (elements.pricingReferenceName) elements.pricingReferenceName.value = "";
   if (elements.pricingReferenceFile) elements.pricingReferenceFile.value = "";
@@ -10551,6 +12399,7 @@ function closePricingReferenceModal() {
   state.pricingReferenceEditNotice = "";
   state.pricingReferenceAutoLoadToken = "";
   state.pricingReferenceSavedNotice = "";
+  state.openedPricingReference = null;
   hidePricingReferenceDeleteConfirm();
   state.restorableOverlay = "";
   saveSessionState();
@@ -10582,6 +12431,9 @@ async function editSelectedPricingReference(options = {}) {
   state.pricingReferenceAutoLoadToken = loadToken;
   state.editingPricingReferenceId = summaryReference.id || "";
   state.editingPricingReferenceSource = summaryReference.source || "";
+  state.openedPricingReference = null;
+  // The list that was open before gives up its name now, so a load that fails leaves no name behind.
+  if (elements.pricingReferenceName) elements.pricingReferenceName.value = "";
   state.pendingPricingReference = {
     sourceName: summaryReference.label || summaryReference.id || "Pricing reference",
     items: [],
@@ -10599,9 +12451,9 @@ async function editSelectedPricingReference(options = {}) {
   stopElapsedTimer("pricingReferenceSaveElapsed");
   state.pricingReferenceEditNotice = "";
   renderPricingReferenceManageStatus(state.pendingPricingReference);
-  const reference = await fetchPricingReferenceDetail(summaryReference).catch(() => null);
+  const newest = await fetchPricingReferenceDetail(summaryReference).catch(() => null);
   if (state.pricingReferenceAutoLoadToken !== loadToken) return;
-  if (!reference || !Array.isArray(reference.items) || !reference.items.length) {
+  if (!newest || !Array.isArray(newest.reference.items) || !newest.reference.items.length) {
     state.editingPricingReferenceId = "";
     state.pendingPricingReference = {
       ...pricingReferenceValidationResult([], [], 0, summaryReference?.label || "Pricing reference"),
@@ -10613,20 +12465,7 @@ async function editSelectedPricingReference(options = {}) {
     syncControlStates();
     return;
   }
-  const existingIndex = state.pricingReferences.findIndex((item) => (
-    item.id === reference.id && pricingReferenceSelectValue(item) === pricingReferenceSelectValue(summaryReference)
-  ));
-  if (existingIndex >= 0) state.pricingReferences[existingIndex] = reference;
-  state.editingPricingReferenceId = reference.id || "";
-  state.pendingPricingReference = pricingReferencePreviewFromReference(reference);
-  if (elements.pricingReferenceName) elements.pricingReferenceName.value = reference.label || reference.id || "";
-  if (elements.pricingReferenceFile) elements.pricingReferenceFile.value = "";
-  if (elements.pricingReferenceFileName) elements.pricingReferenceFileName.textContent = "Editing existing reference";
-  setPricingReferenceTaxControls(state.pendingPricingReference.tax);
-  setPricingReferenceCurrencyControls(state.pendingPricingReference.currency);
-  setPricingReferenceSettingsMode(PRICING_REFERENCE_SETTINGS_MODE_MANAGE);
-  renderPricingReferencePreview(state.pendingPricingReference);
-  capturePricingReferenceEditSnapshot(state.pendingPricingReference);
+  showPricingReferenceInEditor(newest.reference, newest.revision);
   setPricingReferenceSaveButtonState({
     canSave: Boolean(state.pendingPricingReference?.canSave),
     reason: pricingReferenceSaveBlockReason(state.pendingPricingReference),
@@ -10687,8 +12526,8 @@ async function savePricingReferenceFromModal(event) {
   startElapsedTimer("pricingReferenceSaveElapsed", saveStartedAt);
   let didSave = false;
   try {
-    const { ok, data } = await postJson("/api/settings/pricing-references", {
-      id: state.editingPricingReferenceId || safeId(name, `pricing-ref-${Date.now().toString(36)}`),
+    const reference = {
+      id: state.editingPricingReferenceId || pricingReferenceNameId(name),
       source: state.editingPricingReferenceSource || "",
       label: name,
       description: result.description || `Imported from ${result.sourceName || "settings upload"}`,
@@ -10697,13 +12536,31 @@ async function savePricingReferenceFromModal(event) {
       items: result.items,
       update_existing: Boolean(state.editingPricingReferenceId),
       editing_reference_id: state.editingPricingReferenceId || "",
-    }, { pricingReferenceOrders: true });
-    if (!ok) {
+      save_revision: state.editingPricingReferenceId ? state.openedPricingReference?.revision : undefined,
+    };
+    const { ok, data, status, unread } = await postPricingReference(reference);
+    // No answer from the app, or its own failure part way: the server says whether it was saved (#209).
+    const stored = !ok && !data.page_unloading && (unread || status >= 500) ? await storedPricingReference(reference) : null;
+    // Someone saved a newer version after this one was opened: nothing was written. The newest one is loaded with this
+    // admin's changes on top, and they look before they save again (#209).
+    const opened = !ok && data.reason === "pricing_reference_revision_conflict" ? state.openedPricingReference : null;
+    if (opened) {
+      if (await takeNewestPricingReference(opened)) {
+        state.pricingReferenceSaveBusy = false;
+        stopElapsedTimer("pricingReferenceSaveElapsed");
+        state.pricingReferenceEditNotice = failureMessage(`Not saved: a newer version of this pricing reference was saved after you opened it. ${pricingReferenceMergedNotice()}`, data);
+        renderPricingReferencePreview(state.pendingPricingReference);
+        syncControlStates();
+        return;
+      }
+    }
+    if (!ok && !stored?.saved) {
+      const errors = stored?.unsure ? [failureMessage(PRICING_REFERENCE_SAVE_UNCONFIRMED_MESSAGE, data)] : genericFailureMessages(data);
       state.pricingReferenceSaveBusy = false;
       stopElapsedTimer("pricingReferenceSaveElapsed");
-      rememberPricingReferenceSaveFailure(genericFailureMessages(data));
-      renderPricingReferencePreview({ ...result, errors: genericFailureMessages(data), error_reference: errorReferenceFrom(data) });
-      renderPricingReferenceManageStatus({ ...result, errors: genericFailureMessages(data), error_reference: errorReferenceFrom(data) });
+      rememberPricingReferenceSaveFailure(errors);
+      renderPricingReferencePreview({ ...result, errors, error_reference: errorReferenceFrom(data) });
+      renderPricingReferenceManageStatus({ ...result, errors, error_reference: errorReferenceFrom(data) });
       setPricingReferenceSaveButtonState({
         canSave: Boolean(result?.canSave),
         reason: pricingReferenceSaveBlockReason(result),
@@ -10712,7 +12569,9 @@ async function savePricingReferenceFromModal(event) {
       return;
     }
     didSave = true;
-    const savedReference = data.pricing_reference || {};
+    const savedReference = ok ? data.pricing_reference : stored.saved;
+    const savedRevision = ok ? data.save_revision : stored.revision;
+    holdOpenedPricingReference(savedReference, savedRevision);
     // A new or replaced pack keeps the tag its row has; read the tags again rather than guess.
     pricingReferenceTemplateTag.load();
     if (!await loadProfiles()) throw new Error("settings_list_refresh_failed");
@@ -10749,6 +12608,7 @@ async function savePricingReferenceFromModal(event) {
     updatePricingReferenceDeleteButton();
     renderPricingReferencePreview(state.pendingPricingReference);
     capturePricingReferenceEditSnapshot(state.pendingPricingReference);
+    holdOpenedPricingReference(savedReference, savedRevision);
     const metadataEnrichmentStatus = String(data.metadata_enrichment_status || "").trim();
     state.pricingReferenceSavedNotice = data.unchanged
       ? "No file changes were needed."
@@ -10787,6 +12647,37 @@ async function savePricingReferenceFromModal(event) {
   }
 }
 
+// The pricing references as the server has them now, or null when they could not be read.
+async function readPricingReferenceList() {
+  const url = "/api/profiles";
+  const { ok, data } = ownAnswer(url, await getJson(url, { logFetchFailure: false }), (answer) => Array.isArray(answer.pricing_references)
+    && answer.pricing_references.every((item) => isPlainObject(item) && typeof item.id === "string" && typeof item.source === "string"));
+  return ok ? data.pricing_references : null;
+}
+
+// Saves a pricing reference. Never an answer that is not the app's own.
+async function postPricingReference(reference) {
+  const url = "/api/settings/pricing-references";
+  return ownAnswer(url, await postJson(url, reference, { pricingReferenceOrders: true }), (answer) => ["saved", "unchanged"].includes(answer.status)
+    && typeof answer.pricing_reference?.id === "string" && Boolean(answer.pricing_reference.id));
+}
+
+// Whether the server already holds this pricing reference as it was sent: { saved, revision }, its own copy, or {} when it does
+// not: it is not listed, or still listed as the page had it before the save. unsure: it could not be asked. A pricing
+// reference that is listed and sent as a new one is only compared: the server answers unchanged or refuses it, and
+// writes nothing.
+async function storedPricingReference(reference) {
+  const listed = await readPricingReferenceList();
+  if (!listed) return { unsure: true };
+  const entry = (references) => references.find((item) => item.id === reference.id && (!reference.source || item.source === reference.source));
+  const contents = (item) => JSON.stringify([item.label, item.tax?.label, item.tax?.rate, item.currency, item.digest_sha256]);
+  const now = entry(listed);
+  const before = reference.update_existing ? entry(state.pricingReferences) : null;
+  if (!now || (before && contents(now) === contents(before))) return {};
+  const { ok, data, status, unread } = await postPricingReference({ ...reference, update_existing: false, editing_reference_id: "" });
+  return ok ? { saved: data.pricing_reference, revision: data.save_revision } : { unsure: unread || status >= 500 };
+}
+
 async function deleteRepoPricingReference(referenceId, source = "") {
   const normalizedSource = String(source || "").trim();
   if (!PRICING_REFERENCE_SOURCES.has(normalizedSource)) return;
@@ -10806,24 +12697,44 @@ async function deleteRepoPricingReference(referenceId, source = "") {
   setPricingReferenceModalBusyState(true, "Deleting pricing reference...");
   updatePricingReferenceDeleteButton();
   try {
-    const query = `?source=${encodeURIComponent(normalizedSource)}`;
+    const version = openedPricingReferenceFor(reference) || await state.pricingReferenceDeleteVersion;
+    // Without a version the server deletes only a damaged pricing reference, which nobody can open.
+    const revision = version?.revision ? `&save_revision=${encodeURIComponent(version.revision)}` : "";
+    const query = `?source=${encodeURIComponent(normalizedSource)}${revision}`;
     const url = `/api/settings/pricing-references/${encodeURIComponent(reference.id)}${query}`;
-    const { ok, data, response } = await fetch(url, {
-      method: "DELETE",
-      headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {},
-    }).then(async (response) => ({ ok: response.ok, response, data: await jsonFromResponse(response) }),
-      () => { throw postJsonFetchFailure(url).data; });
-    if (await recoverFromAuthenticationResponse(response, data)) {
+    const reply = await deleteJson(url);
+    if (await recoverFromAuthenticationResponse(reply, reply.data)) {
       hidePricingReferenceDeleteConfirm();
       return;
     }
-    if (!ok) {
-      state.pricingReferenceDeleteError = genericFailureMessages(data).join(" ");
+    const { ok, data, status, unread } = ownAnswer(url, reply, (answer) => answer.status === "deleted" && Array.isArray(answer.pricing_references));
+    // No answer from the app, its own failure part way, or not found: the list says whether it is gone (#209).
+    const inDoubt = !ok && !data.page_unloading && (unread || status >= 500 || status === 404);
+    const listed = inDoubt ? await readPricingReferenceList() : null;
+    const isGone = listed && !listed.some((item) => item.id === reference.id && String(item.source || "").trim() === normalizedSource);
+    if (!ok && data.reason === "pricing_reference_revision_conflict") {
+      const opened = openedPricingReferenceFor(reference);
+      const loaded = opened ? await takeNewestPricingReference(opened) : false;
+      // The delete has ended: the editor drawn here is free to save again.
+      state.pricingReferenceDeleteBusy = false;
+      if (loaded) {
+        if (pricingReferenceHasPendingChanges() || pricingReferenceNamedRowsText()) state.pricingReferenceEditNotice = pricingReferenceMergedNotice();
+        renderPricingReferencePreview(state.pendingPricingReference);
+      }
+      holdPricingReferenceDeleteVersion(reference);
+      // Not in the editor: the version sent, if any, was the one read for the delete question.
+      const refusal = !opened ? (revision ? PRICING_REFERENCE_DELETE_NEWER_MESSAGE : PRICING_REFERENCE_DELETE_UNREAD_MESSAGE)
+        : loaded ? PRICING_REFERENCE_DELETE_CONFLICT_MESSAGE : PRICING_REFERENCE_DELETE_CONFLICT_UNREAD_MESSAGE;
+      state.pricingReferenceDeleteError = failureMessage(refusal, data);
+      return;
+    }
+    if (!ok && !isGone) {
+      state.pricingReferenceDeleteError = inDoubt && !listed
+        ? failureMessage(PRICING_REFERENCE_DELETE_UNCONFIRMED_MESSAGE, data) : genericFailureMessages(data).join(" ");
       renderPricingReferenceDeleteConfirm();
       return;
     }
-    if (!Array.isArray(data.pricing_references)) throw new Error("settings_list_refresh_failed");
-    state.pricingReferences = mergePricingReferences(data.pricing_references);
+    state.pricingReferences = mergePricingReferences(ok ? data.pricing_references : listed);
     if (
       state.pricingReferenceId === reference.id
       && String(state.pricingReferenceSource || "").trim() === normalizedSource
@@ -10916,6 +12827,7 @@ async function loadProfiles() {
   state.defaultProfileId = defaultProfileId;
   state.defaultPricingReferenceId = defaultPricingReferenceId;
   state.pricingReferences = pricingReferences;
+  state.unavailablePricingReferences = Array.isArray(data.pricing_references_unavailable) ? data.pricing_references_unavailable : null;
   syncSelectedPricingReference();
   // The checked response owns these synchronous workspace/default-selection
   // changes. Rebind them without accepting a newer request sequence.
@@ -10931,9 +12843,11 @@ async function loadCompanyProfiles() {
     return false;
   }
   const context = beginAuthorityProfileRequest();
-  const { ok, data } = await getJson("/api/settings/profiles", { logFetchFailure: false });
+  const url = "/api/settings/profiles";
+  const { ok, data } = ownAnswer(url, await getJson(url, { logFetchFailure: false }), (answer) => Array.isArray(answer.company_profiles)
+    && answer.company_profiles.every((profile) => isPlainObject(profile) && typeof profile.id === "string" && Boolean(profile.id)));
   if (!ok || !authorityProfileRequestIsFresh(context)) return false;
-  const companyProfiles = (Array.isArray(data.company_profiles) ? data.company_profiles : [])
+  const companyProfiles = data.company_profiles
     .map(normalizeCompanyProfile)
     .sort((left, right) => String(left.label || left.id || "").localeCompare(String(right.label || right.id || ""), undefined, { sensitivity: "base" }));
   const refreshedContext = refreshAuthorityProfileRequestContext(context);
@@ -10957,8 +12871,11 @@ function quoteHasDerivedResults() {
   return quoteDraftHasAiAnalysis() || quoteDraftHasOutputState();
 }
 
+// The files the quote's results were made from. Open questions come from the newest analysis, so theirs count before the
+// ones of an earlier analysis with a basis.
 function analyzedReferenceFileSignature() {
-  return String(state.originalAnalysisSnapshot?.reference_file_signature || "").trim();
+  const asked = state.blockingClarificationQuestions.length ? state.clarificationFileSignature : "";
+  return String(asked || state.originalAnalysisSnapshot?.reference_file_signature || "").trim();
 }
 
 function referenceFilesChangedSinceAnalysis() {
@@ -10966,7 +12883,9 @@ function referenceFilesChangedSinceAnalysis() {
   const baseline = analyzedReferenceFileSignature();
   const current = referenceFilesDependencySignature();
   if (!referenceFileSignatureIsStrong(baseline) || !current) return true;
-  return current !== baseline;
+  // By content, in order: the server keeps a long file name cut short, so the same file can come back under another name.
+  const contents = (signature) => JSON.stringify(JSON.parse(signature).map((key) => key.slice(key.lastIndexOf(":sha256:"))));
+  return contents(current) !== contents(baseline);
 }
 
 function pendingPricingReferenceSelectionChanged() {
@@ -11044,6 +12963,7 @@ async function confirmQuoteDependencyChange() {
     hideQuoteDependencyConfirmModal();
     let generatedStateCleared = false;
     if (changes.includes("pricing_reference")) {
+      await readPricingReferencesBeforeChoice();
       generatedStateCleared = applyPendingPricingReferenceSelection();
     }
     if (changes.includes("reference_files") && !generatedStateCleared) {
@@ -11111,10 +13031,13 @@ function clearGeneratedQuoteState() {
   state.lineItems = [];
   state.outputRows = [];
   state.originalOutputRows = [];
+  state.heldOutput = null;
+  state.savedLineAmounts = null;
   state.outputErrors = [];
   state.outputRevision = 0;
   state.analysisFindings = [];
   state.blockingClarificationQuestions = [];
+  state.clarificationFileSignature = "";
   state.basisConfirmed = false;
   state.aiFailed = false;
   state.draftSource = "";
@@ -11142,13 +13065,15 @@ function pendingPricingReferenceSelection() {
   };
 }
 
+// A pricing reference chosen while the quote's pricing review stands is taken as the server has it now: the page reads the
+// list again first, as it may still hold the reference from before an admin changed it (PR 656 G2 L6).
+async function readPricingReferencesBeforeChoice() {
+  if (!pendingPricingReferenceSelection().pricingReferenceId || !quoteCommercialReviewRequired()) return;
+  await loadProfiles();
+}
+
 function applyPendingPricingReferenceSelection() {
-  const nextSelection = pendingPricingReferenceSelection();
-  const nextReference = pricingReferenceFromSelectionValue(
-    nextSelection.source && nextSelection.pricingReferenceId
-      ? `${nextSelection.source}::${nextSelection.pricingReferenceId}`
-      : "",
-  );
+  const nextReference = pickedPricingReference();
   state.pricingReferenceSelectionIntent = null;
   if (!nextReference) return false;
   const unchanged = nextReference.id === state.pricingReferenceId
@@ -11156,7 +13081,11 @@ function applyPendingPricingReferenceSelection() {
   if (unchanged && !quoteCommercialReviewRequired()) {
     return false;
   }
+  // What the quote's prices were in until now: read from the quote, as the page may already hold the changed reference.
+  const previousCurrency = quoteCommercialSnapshotPricingBasis()?.currency || "";
   if (unchanged && quoteCommercialReviewRequired()) {
+    const typedTaxStays = takePricingReferenceTax();
+    const typedCurrencyStays = takePricingReferenceCurrency(previousCurrency);
     const details = collectQuoteDetails();
     clearQuoteCommercialReview();
     state.quoteCommercialLifecycle = "RECOVERED";
@@ -11180,9 +13109,11 @@ function applyPendingPricingReferenceSelection() {
     }
     state.quoteCommercialSnapshot = normalizedSnapshot;
     state.quoteCommercialRecoveryError = "";
+    keepTypedPricesWithReference();
     persistLastPricingReferenceSelection();
     renderProfileOptions();
     syncControlStates();
+    if (typedTaxStays || typedCurrencyStays) askToCheckTypedCommercials();
     return false;
   }
   state.pricingReferenceId = nextReference.id;
@@ -11191,12 +13122,25 @@ function applyPendingPricingReferenceSelection() {
   state.quoteCommercialLifecycle = "NEW_UNINITIALISED";
   state.quoteCommercialSnapshot = null;
   syncSelectedPricingReference();
+  // The old reference's currency and tax go with it; what staff typed stays, and they are asked to check it.
+  const typedTaxStays = takePricingReferenceTax();
+  const typedCurrencyStays = takePricingReferenceCurrency(previousCurrency);
   persistLastPricingReferenceSelection();
   renderProfileOptions();
   clearGeneratedQuoteState();
   setWorkflowStage(state.images.length ? (canStartAnalysis() ? "ready_to_analyze" : "details_review") : "needs_images");
   syncControlStates();
+  if (typedTaxStays || typedCurrencyStays) askToCheckTypedCommercials();
   return true;
+}
+
+// A typed price and Included are not the pricing reference's, so their rows go on with it as it is now. The others keep
+// what they had from it until Confirm prices them again.
+function keepTypedPricesWithReference() {
+  const goOn = (normalizer) => (row) => (["manual", "included"].includes(row.pricing_authority?.variant)
+    ? normalizeRestoredPricingRow(row, normalizer) : row);
+  state.lineItems = state.lineItems.map(goOn(normalizeLineItem));
+  state.outputRows = state.outputRows.map(goOn(normalizeOutputRow));
 }
 
 function handleProfileSelectionChange() {
@@ -11296,9 +13240,11 @@ function buildPayload(options = {}) {
     user_feedback: state.pendingFeedback,
     quote_basis: persistedBasis.quote_basis,
     quote_basis_sections: persistedBasis.quote_basis_sections,
-    line_items: includeDraftContext ? (state.outputRows.length ? outputRowsToLineItems(state.outputRows) : state.lineItems) : [],
+    line_items: includeDraftContext ? quoteLineItems() : [],
+    ...(includeDraftContext && outputRowsAreTheLines() ? { line_item_places: outputRowPlaces() } : {}),
     ...(isPlainObject(state.originalAnalysisSnapshot?.pricing_analysis_seal) ? { pricing_analysis_seal: state.originalAnalysisSnapshot.pricing_analysis_seal } : {}),
-    analysis_findings: state.analysisFindings,
+    // What staff priced is not for the AI.
+    analysis_findings: currentAnalysisFindings().filter((finding) => finding.id !== TYPED_PRICES_FINDING),
     blocking_clarification_questions: state.blockingClarificationQuestions,
     view_pdf: options.viewPdf === true,
     quote_text: {
@@ -11328,6 +13274,7 @@ function buildLineItemNormalizePayload({ admitReinclusions = false } = {}) {
   const persistedBasis = quoteBasisPersistenceProjection();
   return {
     profile_id: profileId,
+    quote_currency: collectQuoteCurrency(),
     quote_exchange_rate: collectQuoteExchangeRate(),
     pricing_reference_id: pricingReferenceId,
     pricing_reference: pricingReference ? {
@@ -11566,10 +13513,35 @@ function waitForUiPaint() {
   });
 }
 
+const PRICE_CHANGED_REASON = "The pricing reference changed. On the Quote Basis step, press Confirm Quotation Basis to bring in its new prices.";
+const OLDER_OUTPUT_REASON = "Quote Basis changed since this Output was made. On the Quote Basis step, press Confirm Quotation Basis.";
+const QUESTIONS_FIRST_REASON = "On the Quote Basis step, answer all clarification questions, then press Generate final Quote Basis.";
+
+// Whether a row here has no price only because its pricing reference changed: Confirm brings in the new one (#250). A
+// quote opened again since then no longer holds the old price, only that its last confirmed row had one. On an older
+// Output (outputIsOlder) no row is final before Confirm, whether its reference changed or not.
+function pricesWaitForConfirm() {
+  if (state.quoteViewOnly || quoteCommercialReviewRequired()) return false;
+  if (outputIsOlder() || outputWaitsForConfirm()) return true;
+  const confirmed = new Map((state.originalOutputRows || []).map((row) => [row.source_basis_line_id, row]));
+  const chosenAgain = state.quoteCommercialSnapshot?.origin === "explicit_reselection";
+  // A typed price that no longer counts is staff's to give again: Confirm brings in none for its row (#209).
+  const lostItsPrice = (row) => pricedFromOldReference(row) || Boolean(chosenAgain && row?.pricing_authority?.variant === "historical"
+    && pricingReferenceCatalogItem(currentPricingReference(), row.pricing_keyword));
+  return state.outputRows.some((row) => pricedFromOldReference(row)
+    || (row.price_mode !== "Included" && !outputPricingIsDeferred(row) && effectiveOutputUnitPrice(row) === null
+      && !typedPriceInOtherCurrency(row) && lostItsPrice(confirmed.get(row.source_basis_line_id))));
+}
+
 // Hover text saying why Download Excel or View PDF is greyed out; "" when nothing blocks it.
 function downloadButtonBlockReason(validation, fileReady) {
   if (state.activeSidePanel !== "output") return "";
-  if (!validation.valid) return "Price every row first.";
+  if (!validation.valid) {
+    if (!pricesWaitForConfirm()) return "Price every row first.";
+    // An analysis that only asked left no lines for Confirm to take, also once its questions are answered.
+    if ((state.blockingClarificationQuestions || []).length) return QUESTIONS_FIRST_REASON;
+    return outputIsOlder() || outputWaitsForConfirm() ? OLDER_OUTPUT_REASON : PRICE_CHANGED_REASON;
+  }
   if (quoteCommercialReviewRequired()) return COMMERCIAL_DETAILS_REASON;
   if (state.isGenerating || state.isPreparingOutput) return "Preparing the quote...";
   // Opened to read: only a file that is already there can be downloaded, nothing is generated.
@@ -11578,12 +13550,20 @@ function downloadButtonBlockReason(validation, fileReady) {
 }
 
 // Download Excel or View PDF pressed while it is off: the reason in view, and each row to price above the table.
-function sayDownloadBlocked(fileReady = () => downloadFileIsFresh(state.downloadFile)) {
+function sayDownloadBlocked(fileReady = () => downloadFileIsFresh(state.downloadFile), rowsValid = outputRowsValid) {
   // Work in progress shows its own state.
   if (appIsBusy()) return;
-  const validation = outputRowsValid();
-  if (!validation.valid) renderOutputValidationMessages(validation.errors);
-  showBlockedAction(() => downloadButtonBlockReason(outputRowsValid(), fileReady()), { details: false, title: STEP_BLOCKED_TITLE });
+  const validation = rowsValid();
+  // Rows that wait for Confirm need no price typed, so they are not listed as rows to price.
+  const errors = pricesWaitForConfirm() ? validation.errors.filter((error) => !error.endsWith("Unit price is required.")) : validation.errors;
+  if (!validation.valid) renderOutputValidationMessages(errors);
+  showBlockedAction(() => downloadButtonBlockReason(rowsValid(), fileReady()), { details: false, title: STEP_BLOCKED_TITLE });
+}
+
+// A PDF already made for these rows opens as it is. Download Excel gives the Excel already made only when the server says a
+// run now would make the same one, else it makes a new one, so its rows are read as for a new file.
+function pdfRowsValid() {
+  return outputRowsValid(state.outputRows, { newFile: !pdfFileIsFresh(state.pdfFile) });
 }
 
 function updateDownloadButton() {
@@ -11593,7 +13573,7 @@ function updateDownloadButton() {
   const validation = outputRowsValid();
   const onOutput = state.activeSidePanel === "output";
   const downloadReason = downloadButtonBlockReason(validation, Boolean(freshFile));
-  const pdfReason = downloadButtonBlockReason(validation, Boolean(freshPdfFile));
+  const pdfReason = downloadButtonBlockReason(pdfRowsValid(), Boolean(freshPdfFile));
   const enabled = onOutput && !downloadReason;
   const pdfEnabled = onOutput && !pdfReason;
   if (elements.sideDownloadButton) {
@@ -11761,13 +13741,14 @@ async function downloadCurrentExcelFile(file = state.downloadFile) {
 // the press is answered: the file saved, or why not said.
 async function downloadSavedFile(url, fallbackName) {
   renderMessages([], "", { source: "download" });
-  if (!await sessionAllowsDownload()) return false;
+  if (await signInIsBeingRecovered()) return false;
+  // An ended sign-in is found by the file's own answer (fetchFile).
   const { ok, data, blob, filename, authenticationRecovery } = await fetchFile(url, fallbackName);
   if (authenticationRecovery || data?.page_unloading) return false;
   if (!ok) {
     // The same words as a View PDF tab reads (server.py SAVED_FILE_GONE_MESSAGE and SAVED_FILE_FAILED_MESSAGE).
     const message = errorCodeFrom(data) === "NOT_FOUND"
-      ? failureMessage("This file is no longer available: a newer file replaced it, or the quote was deleted. Open the quote again to get its current file.", data)
+      ? failureMessage("This file is no longer available: a newer file replaced it, its pricing reference changed, or the quote was deleted. Open the quote again to get a current file.", data)
       : failureMessage("The file could not be downloaded. Please try again. Contact support if this keeps happening.", data);
     renderMessages([message], "error", { source: "download", anyView: true });
     return true;
@@ -11808,7 +13789,7 @@ async function closePdfTabIfSessionEnded(opened) {
 async function handleViewPdf(event) {
   event.preventDefault();
   if (elements.sideViewPdfButton.getAttribute("aria-disabled") === "true") {
-    sayDownloadBlocked(() => pdfFileIsFresh(state.pdfFile));
+    sayDownloadBlocked(() => pdfFileIsFresh(state.pdfFile), pdfRowsValid);
     return;
   }
   if (commitActiveOutputEditor() === "blocked") return;
@@ -11822,8 +13803,8 @@ async function handleViewPdf(event) {
     if (generated) pdfReady = showGeneratedExportReadyModal(true);
   } finally {
     if (!pdfReady) hideExcelGeneratingModal();
-    // A refused save or a stopped run is said once "Generating PDF" closes (#209).
-    if (!pdfReady) quoteSaveConflict.reportAfterRun();
+    // A refused save or a stopped run is said once "Generating PDF" closes, or "PDF ready" after it (#209).
+    quoteSaveConflict.reportAfterRun();
   }
 }
 
@@ -11935,33 +13916,26 @@ function formatAmount(value) {
   return numeric.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-// Commercial amounts use explicit decimal half-up rounding, matching Python's
-// round_commercial_cents. BigInt avoids binary floating-point tie surprises such
-// as 1.005 becoming 1.00 in some runtimes.
-function roundCommercialCents(value) {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) return null;
-  const text = numeric.toString().toLowerCase();
-  const negative = text.startsWith("-");
-  const unsigned = text.replace(/^[+-]/, "");
-  const parts = unsigned.split("e");
-  const coefficient = parts[0] || "0";
-  const exponent = parts.length > 1 ? Number(parts[1]) : 0;
-  if (!Number.isInteger(exponent) || !/^\d*(?:\.\d*)?$/.test(coefficient)) return null;
-  const digits = coefficient.replace(".", "") || "0";
-  const decimalPlaces = coefficient.includes(".") ? coefficient.length - coefficient.indexOf(".") - 1 : 0;
-  let cents = BigInt(digits);
-  const centShift = exponent + 2 - decimalPlaces;
-  if (centShift >= 0) {
-    cents *= 10n ** BigInt(centShift);
-  } else {
-    const divisor = 10n ** BigInt(-centShift);
-    const quotient = cents / divisor;
-    const remainder = cents % divisor;
-    cents = quotient + (remainder * 2n >= divisor ? 1n : 0n);
+// The page's copy of round_commercial_cents (scripts/commercial_amounts.py): value times multiplier as on paper, then to the
+// cent, half a cent up. BigInt, because as binary numbers 40.5 x 2,946.45 falls a hair short of its half cent. saved is the
+// amount the quote already holds for the same two numbers: one that lost its half cent in the old way stays as it was saved.
+function roundCommercialCents(value, multiplier = 1, saved = null) {
+  let digits = 1n;
+  let exponent = 0;
+  let negative = false;
+  for (const number of [Number(value), Number(multiplier)]) {
+    if (!Number.isFinite(number)) return null;
+    const [coefficient, power = "0"] = Math.abs(number).toString().split("e");
+    const [whole, decimals = ""] = coefficient.split(".");
+    digits *= BigInt(whole + decimals);
+    exponent += Number(power) - decimals.length;
+    negative = negative !== number < 0;
   }
-  if (cents === 0n) return 0;
-  return (negative ? -1 : 1) * Number(cents) / 100;
+  const shift = 10n ** BigInt(Math.abs(exponent + 2));
+  const cents = exponent + 2 >= 0 ? digits * shift : (digits * 2n + shift) / (shift * 2n);
+  const amount = cents === 0n ? 0 : (negative ? -1 : 1) * Number(cents) / 100;
+  const kept = saved === null || saved === "" ? amount : Number(saved);
+  return kept !== amount && kept === roundCommercialCents(Number(value) * Number(multiplier)) ? kept : amount;
 }
 
 // Manual quote-currency edits are explicit; untagged saved prices retain their
@@ -11972,11 +13946,76 @@ function outputRowFxMultiplier(row = {}) {
     ? 1 : quoteFxMultiplier();
 }
 
-function quoteAmountValue(value, multiplier = quoteFxMultiplier()) {
-  const numeric = numberOrNull(value);
-  if (numeric === null) return null;
-  const fx = quoteFxMultiplier(multiplier);
-  return roundCommercialCents(numeric * fx);
+// The page's copy of converted_line_amount (scripts/commercial_amounts.py): a line in the quote's currency is its quantity
+// times the unit price as the quote shows it. basisAmount is the line in its price list's currency. saved is the amount the
+// quote holds for these same numbers (SavedLineAmounts): where an earlier release got it by converting the whole line, it stays.
+function convertedLineAmount({ quantity, unitPrice, rate, basisAmount, saved = null }) {
+  const [count, price, basis] = [quantity, unitPrice, basisAmount].map(numberOrNull);
+  if (basis === null) return null;
+  const earlier = roundCommercialCents(basis, rate, saved);
+  const kept = saved !== null && saved !== "" && Number(saved) === earlier;
+  if (earlier === null || count === null || price === null || Number(rate) === 1 || kept) return earlier;
+  return roundCommercialCents(count, roundCommercialCents(price, rate));
+}
+
+// The amounts a quote was saved with in its own currency, and the exchange rate they are for (#334). Its customer may have
+// them, so a line keeps its amount, but only while its quantity, its unit price and the rate are the ones it was saved with.
+class SavedLineAmounts {
+  constructor(rate, rows = []) {
+    this.rate = rate;
+    this.lines = new Set(rows.filter(Boolean).map((row) => SavedLineAmounts.key(
+      row, numberOrNull(row.effective_unit_price) ?? numberOrNull(row.unit_price_override) ?? numberOrNull(row.pricing_authority?.price),
+    )));
+  }
+
+  // Every row a saved quote holds, with those of an Output held back since a new analysis.
+  static ofDraft(draft, rate) {
+    const lists = ["lineItems", "outputRows", "originalOutputRows"].map((list) => draft[list]);
+    return new SavedLineAmounts(rate, [...lists, draft.heldOutput?.rows, draft.heldOutput?.confirmedRows].filter(Array.isArray).flat());
+  }
+
+  static key(row, unitPrice) {
+    return JSON.stringify([String(row.source_basis_line_id || ""), numberOrNull(row.quantity), unitPrice, numberOrNull(row.approved_quote_amount)]);
+  }
+
+  // The amount the row was saved with, or null once one of its numbers is another.
+  of(row, unitPrice, rate) {
+    return rate === this.rate && this.lines.has(SavedLineAmounts.key(row, numberOrNull(unitPrice))) ? row.approved_quote_amount : null;
+  }
+}
+
+function outputRowQuoteAmount(row = {}, { basisAmount = row.pricing_basis_amount, unitPrice = effectiveOutputUnitPrice(row) } = {}) {
+  const rate = outputRowFxMultiplier(row);
+  return convertedLineAmount({ quantity: row.quantity, unitPrice, rate, basisAmount, saved: state.savedLineAmounts?.of(row, unitPrice, rate) });
+}
+
+// The rows with their amounts at the rate as it is now. Rows hold those of the rate they were last worked out at, and a rate
+// being typed can be saved before staff are done with it.
+function rowsAtQuoteRate(rows) {
+  if (!Array.isArray(rows) || state.savedLineAmounts?.rate === quoteFxMultiplier()) return rows;
+  return rows.map((row) => {
+    const unitPrice = row?.approved_quote_amount == null || row.price_mode === "Included" ? null : effectiveOutputUnitPrice(row);
+    const amount = unitPrice === null ? null : outputRowQuoteAmount(row, { unitPrice });
+    return amount === null || amount === row.approved_quote_amount ? row : preserveOutputRowIdentity(row, { ...row, approved_quote_amount: amount });
+  });
+}
+
+function heldOutputAtQuoteRate(held) {
+  return held && { ...held, rows: rowsAtQuoteRate(held.rows), confirmedRows: rowsAtQuoteRate(held.confirmedRows) };
+}
+
+// Staff are done with the rate: another one than the saved amounts are for ends them, also when the old rate comes back.
+function settleQuoteRate() {
+  const rate = quoteFxMultiplier();
+  if (Number.isNaN(rate) || rate === state.savedLineAmounts?.rate) return;
+  ["lineItems", "outputRows", "originalOutputRows"].forEach((list) => { state[list] = rowsAtQuoteRate(state[list]); });
+  state.heldOutput = heldOutputAtQuoteRate(state.heldOutput);
+  state.savedLineAmounts = new SavedLineAmounts(rate);
+}
+
+function quoteUnitPriceValue(price, row = {}) {
+  const numeric = numberOrNull(price);
+  return numeric === null ? null : roundCommercialCents(numeric, outputRowFxMultiplier(row));
 }
 
 function recalculateOutputRow(row = {}) {
@@ -11987,7 +14026,7 @@ function recalculateOutputRow(row = {}) {
   return {
     ...row,
     price_mode: priceMode,
-    amount: priceMode === "Included" ? 0 : (quantity !== null && hasUsablePrice ? roundCommercialCents(quantity * unitPrice) : ""),
+    amount: priceMode === "Included" ? 0 : (quantity !== null && hasUsablePrice ? roundCommercialCents(quantity, unitPrice, row.pricing_basis_amount) : ""),
   };
 }
 
@@ -12010,8 +14049,9 @@ function synchronizeOwnedOutputRowPrice(row = {}, value = row.unit_price_overrid
     delete next.pricing_authority;
   }
   if (quantity !== null && quantity > 0) {
-    next.pricing_basis_amount = roundCommercialCents(quantity * unitPrice);
-    next.approved_quote_amount = quoteAmountValue(next.pricing_basis_amount, outputRowFxMultiplier(next));
+    next.pricing_basis_amount = roundCommercialCents(quantity, unitPrice);
+    // A price staff type, also the same one again, makes the line anew.
+    next.approved_quote_amount = convertedLineAmount({ quantity, unitPrice, rate: outputRowFxMultiplier(next), basisAmount: next.pricing_basis_amount });
   } else {
     next.pricing_basis_amount = null;
     next.approved_quote_amount = null;
@@ -12042,19 +14082,18 @@ function isInformationalDimensionText(value = "") {
 function basisLineIsInformationalDimension(line = {}) {
   if (line.pricing_keyword || line.pricing_reference_description || line.catalog_description) return false;
   // The server marks the booth profile (#334): it shows under Detected booth and is never a quote line.
-  return line.booth_profile === true || isInformationalDimensionText(line.text || line.description || "");
-}
-
-function outputRowIsInformationalDimension(row = {}) {
-  if (row.pricing_keyword || row.pricing_reference_description || row.catalog_description) return false;
-  return isInformationalDimensionText(row.description || "");
+  // Without a mark, as on the server's own size reminders, only a line with no quantity can be one.
+  return line.booth_profile === true
+    || (line.booth_profile !== false && !(numberOrNull(line.quantity) > 0) && isInformationalDimensionText(line.text || line.description || ""));
 }
 
 function outputRowSectionMatchesBasis(row = {}, sectionTitle = "") {
   if (!String(sectionTitle || "").trim()) return true;
-  const basisSection = sectionTitleKey(normalizeQuoteBasisTitle(sectionTitle));
+  const reference = currentPricingReference();
+  const keyOf = (title) => (reference ? PricingReferenceMemory.of(reference).sectionKey(title) : sectionTitleKey(title));
+  const basisSection = keyOf(normalizeQuoteBasisTitle(sectionTitle));
   if (!basisSection) return true;
-  const rowSection = sectionTitleKey(row.section);
+  const rowSection = keyOf(row.section);
   if (!rowSection) return true;
   return rowSection === basisSection;
 }
@@ -12108,7 +14147,6 @@ function basisLineAllowsOutput(line = {}) {
 }
 
 function outputRowAllowedByBasis(row = {}) {
-  if (outputRowIsInformationalDimension(row)) return false;
   const reviewedSections = normalizeQuoteBasisSections(state.quoteBasisSections);
   const hasReviewedBasis = reviewedSections.some((section) => (section.lines || []).length > 0);
   const sections = hasReviewedBasis ? reviewedSections : basisSections(state.quoteBasisSections);
@@ -12258,7 +14296,7 @@ function outputRowFromBasisEntry(basisEntry = null) {
   const description = basisLineRowText(line);
   // Owner answer Q4 (INT-SQAG-202612130012): a billable row with no size starts at 1 nos, editable like any value.
   const quantity = numberOrNull(line.quantity);
-  return normalizeOutputRow({
+  const row = {
     section: normalizeCategoryTitle(section.title || section.id || "Quote Basis"),
     description,
     quantity: quantity !== null && quantity > 0 ? line.quantity : 1,
@@ -12274,7 +14312,9 @@ function outputRowFromBasisEntry(basisEntry = null) {
     item_order: line.item_order ?? "",
     basis_order: basisEntry.basis_order,
     status: customPricing ? "custom" : "needs-pricing",
-  });
+  };
+  // The server gave this row no price, so Output asks for one instead of showing the catalogue's, which the Excel refuses.
+  return normalizeOutputRow({ ...row, pricing_authority: buildPricingAuthority("none", row) });
 }
 
 function outputRowsAlignedToBasis(generatedRows = []) {
@@ -12316,18 +14356,18 @@ function outputRowsAlignedToBasis(generatedRows = []) {
   }).filter(Boolean);
 }
 
+// An unpriced row for each line Output is to show that these rows hold none for: its row was deleted in Output, or it
+// never had one. A row of an older quote may name no line; it is then the line's its words or catalogue item match.
 function includedBasisOutputRows(existingRows = []) {
-  const rows = [];
-  quoteBasisOutputEntries().forEach((basisEntry) => {
-    const { line, section } = basisEntry;
-    const sectionTitle = section.title || section.id || "";
-    const duplicate = existingRows.some((row) => outputRowCoversBasisEntry(row, line, sectionTitle))
-      || rows.some((row) => outputRowCoversBasisEntry(row, line, sectionTitle));
-    if (duplicate) return;
-    const row = outputRowFromBasisEntry(basisEntry);
-    if (row) rows.push(row);
-  });
-  return rows;
+  const idsOf = (line) => [line.id, line.source_line_item_id].map((id) => String(id || "").trim()).filter(Boolean);
+  const lineIds = new Set((state.quoteBasisSections || []).flatMap((section) => (section.lines || []).flatMap(idsOf)));
+  const rowIdOf = (row) => String(row?.source_basis_line_id || "").trim();
+  const rowIds = new Set(existingRows.map(rowIdOf));
+  const unnamed = existingRows.filter((row) => !lineIds.has(rowIdOf(row)));
+  return quoteBasisOutputEntries()
+    .filter((entry) => !idsOf(entry.line).some((id) => rowIds.has(id))
+      && !unnamed.some((row) => outputRowBasisMatchRank(row, entry, lineIds)))
+    .map(outputRowFromBasisEntry).filter(Boolean);
 }
 
 function outputRowFromLineItem(item = {}) {
@@ -12348,10 +14388,10 @@ function outputRowFromLineItem(item = {}) {
     : null;
   const quantity = numberOrNull(normalized.quantity);
   const capturedBasisAmount = capturedUnitPrice !== null && quantity !== null && quantity > 0
-    ? roundCommercialCents(quantity * capturedUnitPrice)
+    ? roundCommercialCents(quantity, capturedUnitPrice)
     : null;
   const capturedApprovedAmount = capturedBasisAmount !== null
-    ? (typeof quoteAmountValue === "function" ? quoteAmountValue(capturedBasisAmount) : capturedBasisAmount)
+    ? convertedLineAmount({ quantity, unitPrice: capturedUnitPrice, rate: quoteFxMultiplier(), basisAmount: capturedBasisAmount })
     : null;
   return normalizeOutputRow({
     section: normalized.section,
@@ -12417,6 +14457,7 @@ function outputRowFromPricingMatch(row = {}) {
     && ["matched", "matched-from-ambiguous"].includes(status)
     && numberOrNull(unitPrice) !== null;
   const capturedUnitPrice = canCaptureCurrentCatalogPrice ? numberOrNull(unitPrice) : null;
+  const capturedBasisAmount = capturedUnitPrice !== null && quantity !== null && quantity > 0 ? roundCommercialCents(quantity, capturedUnitPrice) : null;
   const referenceDescription = pricingReferenceLineText(row.pricing_reference_description || row.catalog_description || "");
   return normalizeOutputRow({
     section: row.section,
@@ -12437,8 +14478,8 @@ function outputRowFromPricingMatch(row = {}) {
     status: row.status,
     ...(capturedUnitPrice !== null ? {
       effective_unit_price: capturedUnitPrice,
-      pricing_basis_amount: quantity !== null && quantity > 0 ? roundCommercialCents(quantity * capturedUnitPrice) : null,
-      approved_quote_amount: quantity !== null && quantity > 0 ? quoteAmountValue(roundCommercialCents(quantity * capturedUnitPrice)) : null,
+      pricing_basis_amount: capturedBasisAmount,
+      approved_quote_amount: convertedLineAmount({ quantity, unitPrice: capturedUnitPrice, rate: quoteFxMultiplier(), basisAmount: capturedBasisAmount }),
     } : {}),
   });
 }
@@ -12474,10 +14515,11 @@ function compareOrderValues(left = [], right = []) {
   return 0;
 }
 
-function sortOutputRows(rows = state.outputRows) {
+// The quote keeps its rows in pricing reference order; Sort by only changes the order they are shown in (outputRowsShown).
+function sortOutputRows(rows = state.outputRows, mode = "pricing_reference") {
   const copy = rows.map((row, index) => ({ row, index }));
   const appendedOrders = new Map();
-  if (state.outputSortMode === "pricing_reference") {
+  if (mode === "pricing_reference") {
     for (const item of currentPricingReference()?.authority_items || []) {
       if (Array.isArray(item.sort_order) && item.sort_order.length === 5
         && item.sort_order.every((value) => typeof value === "string" && /^[0-9]+$/.test(value))) {
@@ -12489,17 +14531,17 @@ function sortOutputRows(rows = state.outputRows) {
   copy.sort((a, b) => {
     const sectionCompare = compareText(a.row.section).localeCompare(compareText(b.row.section));
     const descriptionCompare = compareText(a.row.description).localeCompare(compareText(b.row.description));
-    if (state.outputSortMode === "pricing_reference") {
+    if (mode === "pricing_reference") {
       const aBasisOrder = orderNumber(a.row.basis_order);
       const bBasisOrder = orderNumber(b.row.basis_order);
       if (aBasisOrder !== null || bBasisOrder !== null) {
-        return compareOrderValues([
-          aBasisOrder ?? 999999,
-          ...pricingReferenceOrder(a.row, a.index, appendedOrders),
-        ], [
-          bBasisOrder ?? 999999,
-          ...pricingReferenceOrder(b.row, b.index, appendedOrders),
-        ])
+        // Within a section by the pricing reference, as the files are (server.py `line_item_pricing_reference_order`), so a line
+        // whose item was picked on Quote Basis stands where the quote prints it; then as Quote Basis has them.
+        const basisOrder = (order, row, index) => [
+          order === null ? 999999 : Math.floor(order / 100000), // the section, see basisOrderValue
+          ...pricingReferenceOrder(row, order ?? 999999, appendedOrders), index,
+        ];
+        return compareOrderValues(basisOrder(aBasisOrder, a.row, a.index), basisOrder(bBasisOrder, b.row, b.index))
           || sectionCompare
           || descriptionCompare
           || a.index - b.index;
@@ -12509,13 +14551,27 @@ function sortOutputRows(rows = state.outputRows) {
         || descriptionCompare
         || a.index - b.index;
     }
-    if (state.outputSortMode === "name") {
+    if (mode === "name") {
       return descriptionCompare || a.index - b.index;
     }
-    if (state.outputSortMode === "category") return sectionCompare || a.index - b.index;
+    if (mode === "category") return sectionCompare || a.index - b.index;
     return sectionCompare || descriptionCompare || a.index - b.index;
   });
   return copy.map((item) => item.row);
+}
+
+function outputRowsShown(rows = state.outputRows) {
+  return sortOutputRows(rows, state.outputSortMode);
+}
+
+// "Row 3" is the third row on the screen: the place each row, in the quote's own order, is shown at.
+function outputRowPlaces(rows = state.outputRows) {
+  const shown = outputRowsShown(rows);
+  return rows.map((row) => shown.indexOf(row) + 1);
+}
+
+function outputRowLabel(row) {
+  return `Row ${outputRowPlaces()[state.outputRows.indexOf(row)]}`;
 }
 
 function resetOutputSortModeToPricingReference() {
@@ -12554,8 +14610,8 @@ function outputCellDisplayValue(row = {}, field = "") {
     // An Included row shows the word in the amount column too; its amount stays 0 in every total (owner, INT-SQAG-202611200003).
     if (authority.variant === "included") return "Included";
     if (field === "unit_price_override") return outputPriceDenomination(row) === "quote" ? "Inactive" : formatAmount(price);
-    if (field === "quoted_unit_price") return formatAmount(quoteAmountValue(price, outputRowFxMultiplier(row)));
-    return formatAmount(quoteAmountValue(row.amount, outputRowFxMultiplier(row))) || "???";
+    if (field === "quoted_unit_price") return formatAmount(quoteUnitPriceValue(price, row));
+    return formatAmount(outputRowQuoteAmount(row, { basisAmount: row.amount, unitPrice: price })) || "???";
   }
   return String(row[field] ?? "").trim() || "???";
 }
@@ -12576,6 +14632,14 @@ function admittedOutputPrice(text) {
   return normalized !== null && canonical(value) === canonical(String(normalized)) ? normalized : null;
 }
 
+// A price box in Output with no price in it, or an unfinished currency, holds this save of the page back: it goes once the box
+// is closed (resumeBlockedOutputDraftSave).
+function openBoxHoldsSave(options) {
+  if (commitActiveOutputEditor({ commit: false }) !== "blocked") return false;
+  blockedOutputDraftSaveOptions = mergedQuoteSessionSaveOptions(blockedOutputDraftSaveOptions, options);
+  return true;
+}
+
 function resumeBlockedOutputDraftSave() {
   if (!blockedOutputDraftSaveOptions || commitActiveOutputEditor() === "blocked") return;
   const options = blockedOutputDraftSaveOptions;
@@ -12587,6 +14651,7 @@ function revokeOutputEditor() {
   const pending = activeOutputEditor;
   activeOutputEditor = null;
   if (pending?.editor?.dataset) pending.editor.dataset.outputCommitSuperseded = "true";
+  blockedStepMessage.refresh();
 }
 
 function blockOutputEditor(editor, message) {
@@ -12602,6 +14667,15 @@ function blockOutputEditor(editor, message) {
   }
   if (error) error.textContent = message;
   return "blocked";
+}
+
+// A press that waits for the open price box says why where staff look, and goes back to the box, so that Escape cancels it.
+function sayOpenPriceBox() {
+  const editor = activeOutputEditor?.editor;
+  if (!editor) return;
+  showBlockedAction(() => (activeOutputEditor?.editor === editor ? editor.validationMessage || "" : ""), { title: STEP_BLOCKED_TITLE, details: false });
+  editor.scrollIntoView?.({ block: "center" });
+  editor.focus();
 }
 
 function outputEditorPlaceholder(field = "") {
@@ -12779,6 +14853,37 @@ function retainExcludedBasisPricingRows(rows, { confirmed = false } = {}) {
   return [...projected.filter((row) => !retainedIds.has(row.source_basis_line_id)), ...retained];
 }
 
+// Whether Output only shows the rows of before a change in Quote Basis that is not confirmed yet, as a re-analysed quote
+// opened again does: they are no longer the quote's lines, which state.lineItems holds (#209).
+function outputIsOlder(draft = state) {
+  return !draft.basisConfirmed && Boolean(draft.outputRows?.length) && !draft.originalOutputRows?.length;
+}
+
+// A Quote Basis change that rebuilds the lines (a typed quantity, Re, Add line) takes the rows out of Output until Confirm.
+function outputWaitsForConfirm(draft = state) {
+  return !draft.basisConfirmed && !draft.outputRows?.length && Boolean(draft.heldOutput);
+}
+
+function outputRowsAreTheLines() {
+  return state.outputRows.length > 0 && !outputIsOlder();
+}
+
+function quoteLineItems() {
+  return rowsAtQuoteRate(outputRowsAreTheLines() ? outputRowsToLineItems() : state.lineItems);
+}
+
+// Staff changed a row of Output, or deleted it (no row given). Rows of an older Output stay out of the quote's lines:
+// the next Confirm puts what staff did there on the line it was done for (HeldOutput).
+function changeOutputRow(index, changed = null) {
+  // As Output shows it, so the quote's lines are saved with it as they are, and not once more when its Excel starts (#429).
+  const row = changed && preserveOutputRowIdentity(changed, normalizeOutputRow(changed));
+  const older = outputIsOlder();
+  if (older) HeldOutput.holdOlder();
+  const [before] = state.outputRows.splice(index, 1, ...(row ? [row] : []));
+  if (!row) HeldOutput.deleted(before, older);
+  state.lineItems = older ? HeldOutput.lineItemsPricedBy(row) : retainExcludedBasisPricingRows(outputRowsToLineItems());
+}
+
 function outputRowsToLineItems(rows = state.outputRows) {
   const ownedCommercial = ["EXISTING", "RECOVERED"].includes(String(state.quoteCommercialLifecycle || ""));
   return rows.map((inputRow) => {
@@ -12832,10 +14937,10 @@ function outputRowsToLineItems(rows = state.outputRows) {
       const historicalEffectivePrice = effectiveOutputUnitPrice(row);
       const quantity = numberOrNull(row.quantity);
       if (next.pricing_basis_amount == null && historicalEffectivePrice !== null && quantity !== null && quantity > 0) {
-        next.pricing_basis_amount = roundCommercialCents(quantity * historicalEffectivePrice);
+        next.pricing_basis_amount = roundCommercialCents(quantity, historicalEffectivePrice);
       }
       if (next.approved_quote_amount == null && next.pricing_basis_amount != null) {
-        next.approved_quote_amount = quoteAmountValue(next.pricing_basis_amount, outputRowFxMultiplier(next));
+        next.approved_quote_amount = outputRowQuoteAmount(next, { unitPrice: historicalEffectivePrice });
       }
     }
     if (next.price_mode === "Included") {
@@ -12860,12 +14965,18 @@ function pricingSelectionReviewMessage(row, rows) {
   if (issues.length !== 1) return "";
   const messages = {
     unit_review_required: "The selected reference uses a different quantity unit. Review the unit and enter a price manually if needed.",
+    unit_missing: "The analysis gave this item's quantity no unit, so the reference price was not used. Check the quantity and unit, then enter a price manually.",
     contradiction: "The selected reference does not match this item's details. Review the item and choose another reference or enter a price manually.",
     not_in_catalogue: "The selected reference is unavailable. Choose another reference or enter a price manually.",
     reference_changed: "The pricing reference has changed. Select a current reference or enter a price manually.",
     ineligible: "This item needs pricing review. Choose a reference or enter a price manually.",
   };
   return Object.prototype.hasOwnProperty.call(messages, issues[0].reason) ? messages[issues[0].reason] : "";
+}
+
+// The row left to price later at the size it has now. The server proves it from the quote's analysis, whatever the receipt.
+function rowPricedLater(row, receipt) {
+  return { ...row, pricing_authority: buildPricingAuthority("none", row), deferred_pricing: receipt };
 }
 
 function outputPricingIsDeferred(row) {
@@ -12875,10 +14986,23 @@ function outputPricingIsDeferred(row) {
     && (row.unit_price_override === "" || row.unit_price_override == null);
 }
 
-function outputRowsValid(rows = state.outputRows) {
+// An Included row the server refuses to export: its Included was given for other words, or before rows kept a price
+// record (an older draft), so it shows "???" (#569). The server checks this before it starts only once the quote owns its
+// commercial details; before that the Excel itself stops at the row (`stopped`: it did, #445). A quote opened to
+// read makes no file, so nothing is asked there.
+function includedRowIsRefused(row, stopped = false) {
+  return row.price_mode === "Included" && (stopped || quoteCommercialStateIsOwned()) && !state.quoteViewOnly
+    && pricingAuthorityPrice(outputPriceAuthority(row)) === null;
+}
+
+// `newFile`: false when the rows are read for a file already made, which opens without the server checking them again.
+// `messages`: true when the errors are Output's messages. After an Excel or PDF stopped at this quote's rows, those keep
+// naming each Included row that would stop it again, until the next try or Confirm (#445). The buttons do not go by it.
+function outputRowsValid(rows = state.outputRows, { newFile = true, messages = false } = {}) {
+  const stopped = messages && Boolean(state.excelStoppedFor) && state.excelStoppedFor === state.quoteSessionId;
   const ownedCommercial = typeof quoteCommercialStateIsOwned === "function" && quoteCommercialStateIsOwned();
   const errors = [];
-  rows.forEach((row, index) => {
+  outputRowsShown(rows).forEach((row, index) => {
     const label = `Row ${index + 1}`;
     if (!String(row.description || "").trim()) errors.push(`${label}: Description is required.`);
     const quantity = numberOrNull(row.quantity);
@@ -12886,7 +15010,9 @@ function outputRowsValid(rows = state.outputRows) {
     if (quantity === null || quantity <= 0) {
       errors.push(`${label}: Quantity must be greater than 0.`);
     }
-    if (row.price_mode !== "Included" && !outputPricingIsDeferred(row)) {
+    if (row.price_mode === "Included") {
+      if (newFile && includedRowIsRefused(row, stopped)) errors.push(`${label}: Unit price is required. Choose Included again or enter a price.`);
+    } else if (!outputPricingIsDeferred(row)) {
       // A row the server priced holds its price in its authority, which is what Output shows; its cached
       // catalogue price is display only, so a row showing "???" always needs a price here too.
       const authorityPriced = ownedCommercial || Object.hasOwn(row, "pricing_authority");
@@ -12912,7 +15038,7 @@ function outputDeleteRowLabel(index) {
   if (!Number.isInteger(index) || index < 0 || !state.outputRows[index]) return;
   const row = state.outputRows[index];
   const description = String(row.description || "").trim();
-  return description || `Row ${index + 1}`;
+  return description || outputRowLabel(row);
 }
 
 function hideOutputDeleteModal() {
@@ -12955,14 +15081,14 @@ function confirmOutputRowDelete() {
     hideOutputDeleteModal();
     return;
   }
-  const [deleted] = state.outputRows.splice(index, 1);
-  state.lineItems = releaseDeletedReinclusionPrice(retainExcludedBasisPricingRows(outputRowsToLineItems()), deleted.source_basis_line_id);
+  const deleted = state.outputRows[index];
+  changeOutputRow(index);
+  state.lineItems = releaseDeletedReinclusionPrice(state.lineItems, deleted.source_basis_line_id);
   markOutputRowsDirty();
   hideOutputDeleteModal();
-  const validation = outputRowsValid();
   renderPricingMatches(state.outputRows);
   renderMatchSummary({ pricing_matches: state.outputRows });
-  renderOutputValidationMessages(validation.valid ? [] : validation.errors);
+  renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
   syncControlStates();
   if (typeof queueQuoteSessionDraftStateSave === "function") queueQuoteSessionDraftStateSave({ quoteGenerated: true });
 }
@@ -12993,12 +15119,23 @@ function renderOutputValidationMessages(errors = state.outputErrors) {
     .join("");
 }
 
+// Sort by moves the rows under the numbers these messages give them, so each message is given its row's new number.
+// placesBefore: outputRowPlaces() before the sort.
+function renumberOutputValidationMessages(placesBefore) {
+  const places = outputRowPlaces();
+  const placeOf = (error) => places[placesBefore.indexOf(Number(/^Row (\d+): /.exec(error)?.[1]))];
+  const moved = state.outputErrors.filter(placeOf).sort((a, b) => placeOf(a) - placeOf(b))
+    .map((error) => error.replace(/^Row \d+/, `Row ${placeOf(error)}`));
+  if (moved.length) renderOutputValidationMessages(state.outputErrors.map((error) => (placeOf(error) ? moved.shift() : error)));
+}
+
 function rowNeedsManualInput(row = {}) {
   if (!String(row.description || "").trim()) return true;
   // As outputRowsValid: every row needs a size, an Included one too.
   const quantity = numberOrNull(row.quantity);
   if (quantity === null || quantity <= 0 || !String(row.unit || "").trim()) return true;
-  if (row.price_mode === "Included" || outputPricingIsDeferred(row)) return false;
+  if (row.price_mode === "Included") return includedRowIsRefused(row);
+  if (outputPricingIsDeferred(row)) return false;
   const unitPrice = effectiveOutputUnitPrice(row);
   const hasPricingKeyword = Boolean(String(row.pricing_keyword || "").trim());
   const amountMissing = outputCellDisplayValue(row, "amount") === "???";
@@ -13023,7 +15160,7 @@ function matchSummaryStats(rows = []) {
   );
   const totalPending = needsManualInput > 0 || commercialIncomplete || (safeRows.length > 0 && safeRows.every(outputPricingIsDeferred));
   const total = safeRows.reduce((sum, row) => {
-    const amount = quoteAmountValue(row.amount, outputRowFxMultiplier(row));
+    const amount = outputRowQuoteAmount(row, { basisAmount: row.amount });
     return Number.isFinite(amount) ? sum + amount : sum;
   }, 0);
   return { sections, pricedRows, needsManualInput, total: roundCommercialCents(total), totalPending };
@@ -13044,7 +15181,7 @@ function formatOutputTotalValue(stats = {}) {
   const taxIncomplete = ownedCommercial && (!String(tax?.label || "").trim() || taxRate === null);
   const resolvedTaxRate = taxRate ?? (ownedCommercial ? Number.NaN : DEFAULT_TAX_RATE);
   const grandTotal = Number.isFinite(resolvedTaxRate)
-    ? roundCommercialCents(subtotal + roundCommercialCents(subtotal * resolvedTaxRate))
+    ? roundCommercialCents(subtotal + roundCommercialCents(subtotal, resolvedTaxRate.toFixed(6)))
     : null;
   const totalText = grandTotal === null
     ? `${collectQuoteCurrency()} -`
@@ -13060,14 +15197,17 @@ function outputPricingSourceLabel() {
 
 function outputHeaderStatus(rows = state.outputRows) {
   const safeRows = Array.isArray(rows) ? rows : [];
-  if (!safeRows.length) return { label: "Draft", className: "is-empty" };
-  // Rows built before the latest Quote Basis edits are not ready until Quote Basis is confirmed again.
+  if (!safeRows.length && !outputWaitsForConfirm()) return { label: "Draft", className: "is-empty" };
+  // Rows built before the latest Quote Basis edits, or taken out by them, are not ready until Quote Basis is confirmed again.
   if (!state.basisConfirmed) return { label: "Confirm Quote Basis", className: "is-warn" };
   const stats = matchSummaryStats(safeRows);
   return stats.totalPending
     ? { label: "Needs pricing", className: "is-warn" }
     : { label: "Ready", className: "is-ok" };
 }
+
+// The empty Output's own words (index.html), and those of one a Quote Basis change emptied.
+const NO_OUTPUT_ROWS_TEXT = ["No output rows yet", "Confirm the quotation basis to review pricing rows before Excel download."];
 
 function updateOutputHeader(rows = state.outputRows) {
   const headings = elements.pricingMatchesBody?.closest?.("table")?.querySelectorAll("thead th");
@@ -13084,6 +15224,11 @@ function updateOutputHeader(rows = state.outputRows) {
   if (elements.outputStatusPill) {
     elements.outputStatusPill.textContent = status.label;
     elements.outputStatusPill.className = `output-status-pill ${status.className}`;
+  }
+  const [title, text] = outputWaitsForConfirm() ? [status.label, OLDER_OUTPUT_REASON] : NO_OUTPUT_ROWS_TEXT;
+  for (const [part, words] of [["strong", title], ["p", text]]) {
+    const element = elements.pricingEmptyState?.querySelector(part);
+    if (element) element.textContent = words;
   }
   if (elements.outputSourceLabel) {
     elements.outputSourceLabel.textContent = outputPricingSourceLabel();
@@ -13138,7 +15283,7 @@ function renderMatchSummary(result = {}) {
   `;
 }
 
-function renderPricingMatches(rows = [], options = {}) {
+function renderPricingMatches(rows = []) {
   if (activeOutputEditor) {
     commitActiveOutputEditor({ commit: false });
     return false;
@@ -13146,9 +15291,7 @@ function renderPricingMatches(rows = [], options = {}) {
   state.pricingMatches = (Array.isArray(rows) ? rows : []).map((row) => (
     preserveOutputRowIdentity(row, typeof canonicalizePrimaryOrderFields === "function" ? canonicalizePrimaryOrderFields(row) : row)
   ));
-  if (options.fromPricingMatches) {
-    state.outputRows = state.pricingMatches.map(outputRowFromPricingMatch);
-  } else if (state.pricingMatches.length && state.pricingMatches[0]?.price_mode) {
+  if (state.pricingMatches.length && state.pricingMatches[0]?.price_mode) {
     state.outputRows = state.pricingMatches.map((row) => preserveOutputRowIdentity(row, normalizeOutputRow(row)));
   }
   state.outputRows = sortOutputRows(state.outputRows);
@@ -13162,8 +15305,9 @@ function renderPricingMatches(rows = [], options = {}) {
     updateDownloadButton();
     return;
   }
-  elements.pricingMatchesBody.innerHTML = outputRows
-    .map((row, index) => `
+  elements.pricingMatchesBody.innerHTML = outputRowsShown(outputRows)
+    .map((row) => [row, outputRows.indexOf(row)])
+    .map(([row, index]) => `
       <tr data-output-row="${index}">
         ${renderOutputEditCell(row, index, "section")}
         ${renderOutputEditCell(row, index, "description", "output-description-cell")}
@@ -13187,20 +15331,6 @@ function clearPricingReviewMessages() {
   const pricingText = (elements.pricingMatchesBody.textContent || "").trim();
   const hasRows = Boolean(pricingText) && !/No pricing matches yet/i.test(pricingText);
   elements.pricingEmptyState.hidden = hasRows;
-}
-
-function handleOutputRowEdit(event) {
-  if (appIsBusy()) return;
-  const input = event.target.closest("[data-output-field]");
-  if (!input) return;
-  if (!activeOutputEditor || activeOutputEditor.editor !== input) {
-    if (commitActiveOutputEditor() === "blocked") return;
-    const row = state.outputRows[Number(input.dataset.outputRow)];
-    if (!row) return;
-    input.dataset.outputEditorField = input.dataset.outputField;
-    activeOutputEditor = { editor: input, row, revision: state.outputRevision, denomination: outputPriceDenomination(row), staged: false };
-  }
-  commitOutputEditor(input);
 }
 
 function commitOutputEditor(editor, { commit = true } = {}) {
@@ -13243,16 +15373,20 @@ function commitOutputEditor(editor, { commit = true } = {}) {
       renderPricingMatches(state.outputRows);
       return "unchanged";
     }
-    if (["source_basis_line_id", "section", "description", "unit", "pricing_keyword"].includes(field)) nextRow.pricing_authority = buildPricingAuthority("historical", nextRow);
+    // A price belongs to the row's wording, so new wording needs a price again. An Included row stays Included: it adds
+    // nothing whatever it says, and Included is one click away anyway (#569: edited standard service wording).
+    if (["source_basis_line_id", "section", "description", "unit", "pricing_keyword"].includes(field)) {
+      nextRow.pricing_authority = buildPricingAuthority(outputPriceAuthority(currentRow)?.variant === "included" ? "included" : "historical", nextRow);
+    }
   }
   // Consume before rerender, so synchronous focusout/change cannot replay.
   delete nextRow.deferred_pricing;
+  // A row left to price later stays so at another size (#209); other words ask for a price.
+  if (["quantity", "unit"].includes(field) && outputPricingIsDeferred(currentRow)) nextRow = rowPricedLater(nextRow, currentRow.deferred_pricing);
   revokeOutputEditor();
-  state.outputRows[index] = preserveOutputRowIdentity(currentRow, recalculateOutputRow(nextRow));
-  state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+  changeOutputRow(index, preserveOutputRowIdentity(currentRow, recalculateOutputRow(nextRow)));
   markOutputRowsDirty();
-  const validation = outputRowsValid();
-  renderOutputValidationMessages(validation.valid ? [] : validation.errors);
+  renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
   renderPricingMatches(state.outputRows);
   renderMatchSummary({ pricing_matches: state.outputRows });
   syncControlStates();
@@ -13270,14 +15404,18 @@ function applyOutputIncludedAction(button) {
   const row = state.outputRows[index];
   const unchanged = outputPriceAuthority(row)?.variant === "included";
   revokeOutputEditor();
-  if (unchanged) { renderPricingMatches(state.outputRows); return "unchanged"; }
+  if (unchanged) {
+    renderPricingMatches(state.outputRows);
+    resumeBlockedOutputDraftSave();
+    return "unchanged";
+  }
   const next = { ...row, price_mode: "Included", unit_price_override: "" };
   delete next.deferred_pricing;
   delete next.display_price;
   next.pricing_authority = buildPricingAuthority("included", next);
-  state.outputRows[index] = recalculateOutputRow(next);
-  state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+  changeOutputRow(index, recalculateOutputRow(next));
   markOutputRowsDirty();
+  renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
   renderPricingMatches(state.outputRows);
   renderMatchSummary({ pricing_matches: state.outputRows });
   syncControlStates();
@@ -13287,7 +15425,7 @@ function applyOutputIncludedAction(button) {
 
 // "Use reference price" never does nothing: a row it cannot price says why, and the price can still be typed.
 function refuseOutputReferencePricing(index, reason, code = "NEEDS_INPUT") {
-  const label = Number.isInteger(index) && index >= 0 ? `Row ${index + 1}: ` : "";
+  const label = state.outputRows[index] ? `${outputRowLabel(state.outputRows[index])}: ` : "";
   renderOutputValidationMessages([withErrorCode(label + reason, code)]);
   return "unchanged";
 }
@@ -13308,10 +15446,13 @@ async function applyOutputReferencePricing(button) {
   const item = outputReferenceCatalogItem(row, reference);
   if (price === null || !item) return refuseOutputReferencePricing(index, "No catalogue price in the current pricing reference matches this row. Enter its price instead.");
   const rowId = String(row.source_basis_line_id || "");
-  if (!rowId || state.outputRows.filter((entry) => entry.source_basis_line_id === rowId).length !== 1) {
+  // In an older Output the price is asked for the quote's own line, which the row must still be about.
+  const older = outputIsOlder();
+  const line = older ? HeldOutput.lineItemOf(row) : null;
+  if (!rowId || state.outputRows.filter((entry) => entry.source_basis_line_id === rowId).length !== 1 || (older && !line)) {
     return refuseOutputReferencePricing(index, "This row is not linked to exactly one Quote Basis line, so its reference price cannot be confirmed. Enter its price instead.");
   }
-  const next = { ...row, pricing_keyword: item.id, price_mode: "Priced" };
+  const next = { ...(line ? outputRowFromLineItem(line) : row), pricing_keyword: item.id, price_mode: "Priced" };
   delete next.deferred_pricing;
   delete next.display_price;
   const authority = normalizeOutputPricingAuthority(
@@ -13349,11 +15490,16 @@ async function applyOutputReferencePricing(button) {
     // using the revision acknowledged by the preceding save. Keep the candidate
     // off the visible rows until the conditional server operation accepts it.
     const candidate = recalculateOutputRow(applyPricingAuthorityProjection(next, authority));
-    const rows = state.outputRows.map((entry) => entry === row ? candidate : entry);
     const payload = buildLineItemNormalizePayload();
-    payload.line_items = outputRowsToLineItems(rows);
-    payload.quote_session.draft_state.lineItems = retainExcludedBasisPricingRows(payload.line_items);
-    payload.quote_session.draft_state.outputRows = rows;
+    if (older) {
+      payload.line_items = state.lineItems.map((entry) => entry === line ? outputRowsToLineItems([candidate])[0] : entry);
+      payload.quote_session.draft_state.lineItems = payload.line_items;
+    } else {
+      const rows = state.outputRows.map((entry) => entry === row ? candidate : entry);
+      payload.line_items = outputRowsToLineItems(rows);
+      payload.quote_session.draft_state.lineItems = retainExcludedBasisPricingRows(payload.line_items);
+      payload.quote_session.draft_state.outputRows = rows;
+    }
     const expected = state.pricingLedgerRevisions?.[sessionId]?.[rowId];
     const expectedVersion = state.pricingDraftVersion;
     if (!validQuoteDraftVersion(expectedVersion)) {
@@ -13381,13 +15527,14 @@ async function applyOutputReferencePricing(button) {
       && selectedCatalogueAuthorityMatches(normalizedRow, selection);
     let selectionDraftKey = "";
     if (result.ok && result.data?.status === "normalized" && normalized.length === 1 && !restored) {
-      requireQuoteDraftReopen();
       selectionDraftKey = quoteSessionDraftComparisonKey(payload.quote_session.draft_state);
+      const sending = ownQuoteSaves.send();
       result = await postJson("/api/quote-sessions/pricing-selections", {
         ...payload,
         expected_draft_version: expectedVersion,
         pricing_selections: [selection],
-      }, requestOptions);
+      }, { ...requestOptions, headers: sending.headers });
+      if (operation.current()) settlePricingSelection(result, expectedVersion, sending);
     }
     if (!operation.current()) return "blocked";
     const data = result.data || {};
@@ -13400,21 +15547,23 @@ async function applyOutputReferencePricing(button) {
       rememberPricingSelectionAcknowledgement(acknowledgement, selectionDraftKey);
     }
     if (!restored && acknowledgement?.outcome !== "selected") {
-      if (acknowledgement) saveSessionState();
-      const message = data.status === "conflict" ? PRICING_SELECTION_STALE_MESSAGE
+      if (acknowledgement || selectionDraftKey) saveSessionState();
+      const reason = FAILURE_CODE_MESSAGES.get(errorCodeFrom(data, ""));
+      const message = heldBecause(data) ? QUOTE_GONE_MESSAGE
+        : data.status === "conflict" ? PRICING_SELECTION_STALE_MESSAGE
         : state.pricingDraftVersion === false ? "Reference price could not be confirmed. Reopen the saved quote before trying again."
+        : reason ? `Reference price could not be confirmed. ${reason}`
         : "Reference price could not be confirmed. Review this row before exporting.";
-      renderOutputValidationMessages([withErrorCode(message, data.status === "conflict" ? "BASIS_STALE"
+      renderOutputValidationMessages([withErrorCode(message, data.status === "conflict" ? heldBecause(data) || "BASIS_STALE"
         : errorCodeFrom(data, "PRICING_REFERENCE_UNAVAILABLE"))]);
       return "blocked";
     }
     if (restored && outputPriceAuthority(row)?.variant === "catalog"
       && JSON.stringify(outputPriceAuthority(row)) === JSON.stringify(selected.pricing_authority)) return "unchanged";
-    state.outputRows[index] = preserveOutputRowIdentity(row, selected);
-    state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+    changeOutputRow(index, preserveOutputRowIdentity(row, older ? copiedOutputRow(row, selected) : selected));
+    if (older) state.lineItems = state.lineItems.map((entry) => entry === line ? outputRowsToLineItems([selected])[0] : entry);
     markOutputRowsDirty();
-    const validation = outputRowsValid();
-    renderOutputValidationMessages(validation.valid ? [] : validation.errors);
+    renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
     queueQuoteSessionDraftStateSave({ quoteGenerated: true });
     return "committed";
   } catch {
@@ -13511,11 +15660,13 @@ function handleOutputCellKeydown(event) {
       revokeOutputEditor();
       renderPricingMatches(state.outputRows);
       resumeBlockedOutputDraftSave();
+      refusedQuoteSave.say();
       return;
     }
     if (event.key === "Enter" && editor.tagName !== "TEXTAREA") {
       event.preventDefault();
-      commitOutputEditor(editor);
+      if (commitOutputEditor(editor) === "blocked") sayOpenPriceBox();
+      refusedQuoteSave.say();
     }
     return;
   }
@@ -13539,13 +15690,17 @@ function handleOutputEditorCommit(event) {
   if (!editor) return;
   if (editor.dataset.outputCommitSuperseded === "true") return;
   commitOutputEditor(editor);
+  refusedQuoteSave.say();
 }
 
 function commitActiveOutputEditor(options = {}) {
   const outcome = activeOutputEditor
     ? commitOutputEditor(activeOutputEditor.editor, { commit: options.commit !== false })
     : "unchanged";
-  if (outcome === "blocked") return outcome;
+  if (outcome === "blocked") {
+    if (options.commit !== false) sayOpenPriceBox();
+    return outcome;
+  }
   if (!options.currencyChange && committedOutputCurrency && quoteCurrencyControlValue() !== committedOutputCurrency) {
     elements.quoteCurrency?.setCustomValidity("Complete or cancel the prospective quote currency before continuing.");
     elements.quoteCurrency?.reportValidity();
@@ -13584,40 +15739,68 @@ function basisSections(sections = state.quoteBasisSections) {
 }
 
 const UNRESOLVED_BASIS_LINES_MESSAGE = "Resolve all review lines before confirming quotation basis.";
+const EVERY_ROW_DELETED_MESSAGE = "Every row was deleted in Output, so there is nothing to confirm. To bring a row back, change its line on Quote Basis, or X the line and tick it again.";
 // Confirm stopped by rows staff still have to settle, not by the AI analysis. The wording waits for the owner.
 const BASIS_ROWS_NEED_DECISION_TITLE = "Rows need a decision.";
 
+// No line and no question: an analysis has yet to give this quote its basis.
+function quoteBasisIsEmpty(sections = state.quoteBasisSections) {
+  return !(state.blockingClarificationQuestions || []).length
+    && !normalizeQuoteBasisSections(sections.length ? sections : state.quoteBasis).some((section) => (section.lines || []).length);
+}
+
 function unresolvedConfirmLines(sections = state.quoteBasisSections) {
-  return basisSections(sections)
+  return undecidedLines(basisSections(sections));
+}
+
+// Of sections already read once: read again, a line's own words, such as "Extra: socket", would become its decision.
+function undecidedLines(sections) {
+  return sections
     .flatMap((section) => (section.lines || [])
       .filter((line) => !basisLineIsInformationalDimension(line))
       .filter((line) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line))
       .map((line) => `${section.title}: ${line.text}`));
 }
 
+function hasOpenClarificationQuestion() {
+  return (state.blockingClarificationQuestions || []).some((question) => question.status !== "answered" && !String(question.answer || "").trim());
+}
+
+function askedQuantityReason(sections = state.quoteBasisSections) {
+  const line = basisSections(sections).flatMap((section) => section.lines || []).find(basisQuantityIsAsked);
+  return line ? `The size of "${line.text}" is not clear from the files. Click its quantity and type the right one with its unit.` : "";
+}
+
 function basisConfirmBlockReason(sections = state.quoteBasisSections) {
-  if (quoteCommercialReviewRequired()) return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
+  if (quoteCommercialReviewRequired()) return quoteCommercialReviewText();
   if (quoteOutputProgressForNavigation()) {
     // Confirm rebuilds Output without the undecided lines, so one is refused here too (#569). An older quote saved
     // with no Quote Basis lines at all has none to decide.
     const hasLines = normalizeQuoteBasisSections(sections.length ? sections : state.quoteBasis).length > 0;
-    return hasLines && unresolvedConfirmLines(sections).length ? UNRESOLVED_BASIS_LINES_MESSAGE : "";
+    if (!hasLines) return "";
+    return unresolvedConfirmLines(sections).length ? UNRESOLVED_BASIS_LINES_MESSAGE : askedQuantityReason(sections);
   }
-  if ((state.blockingClarificationQuestions || []).some((question) => question.status !== "answered" && !String(question.answer || "").trim())) {
+  if (hasOpenClarificationQuestion()) {
     return "Answer all clarification questions before confirming quotation basis.";
   }
+  if (quoteBasisIsEmpty(sections)) return "There is no quotation basis to confirm yet. Press Re-Analyse to run the analysis.";
   if (unresolvedConfirmLines(sections).length) return UNRESOLVED_BASIS_LINES_MESSAGE;
+  const askedQuantity = askedQuantityReason(sections);
+  if (askedQuantity) return askedQuantity;
   // Confirm fills a blank line with its shown rule size; only a line it cannot fill (more than one output row) blocks.
   return basisSections(sections).some((section) => (section.lines || []).some((line) => basisLineNeedsQuantity(line) && !basisLineQuantityFillable(line)))
     ? "Enter a quantity for every line before confirming quotation basis."
     : "";
 }
 
-// The first line still to decide as staff read the card, top to bottom.
+// The first line still to decide as staff read the card, top to bottom; with none, the first whose quantity is asked.
 function firstUnresolvedBasisLineRef(sections = state.quoteBasisSections) {
+  const holdsConfirm = unresolvedConfirmLines(sections).length
+    ? (line) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line)
+    : basisQuantityIsAsked;
   for (const { sections: shownSections } of basisGroupsAsShown(basisSections(sections))) {
     for (const section of shownSections) {
-      const entry = section.reviewLineEntries.find(({ line }) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line));
+      const entry = section.reviewLineEntries.find(({ line }) => holdsConfirm(line));
       if (entry) return { sectionId: String(section.id || "").trim(), lineIndex: entry.index };
     }
   }
@@ -13684,6 +15867,11 @@ function basisQuantityDisplayLabel(line = {}) {
   return `${quantityText}${unit ? ` ${unit}` : " (unit needed)"}`;
 }
 
+// "7 (unit needed)" is wider than its column and takes a second line; a quantity with its unit keeps to one.
+function basisQuantityClass(name, label) {
+  return label.endsWith("(unit needed)") ? `${name} is-unit-needed` : name;
+}
+
 function basisChatLineContext(line = {}) {
   const tag = normalizeBasisTag(line.tag);
   const text = String(line.text ?? "");
@@ -13696,12 +15884,12 @@ function hasPricingReferenceDescription(line = {}) {
 
 function basisLinePillLabel(line = {}, pricingRow = basisPricingRow(line)) {
   const tag = normalizeBasisTag(line.tag);
-  const variant = pricingRow?.pricing_authority?.variant;
-  if (tag !== "Exclude" && variant === "manual") return "Manual price";
-  // An undecided standard row asks for a decision (owner, 25 Nov 2026); a tick makes it Included.
-  if (tag !== "Exclude" && variant === "included"
-    && (tag !== "Confirm" || !STANDARD_SERVICE_ROWS.some((row) => row.id === line.id))) return "Included";
   if (isPendingAiProposalLine(line)) return "AI Confirm";
+  // An undecided line asks for its decision, also one that kept a typed price or Included: the tick says which it has.
+  if (tag === "Confirm") return basisTagLabel(tag);
+  const variant = pricingRow?.pricing_authority?.variant;
+  if (tag !== "Exclude" && variant === "manual" && !typedPriceInOtherCurrency(pricingRow)) return "Manual price";
+  if (tag !== "Exclude" && variant === "included") return "Included";
   return basisTagLabel(tag);
 }
 
@@ -13781,7 +15969,7 @@ function basisPricingRow(line, section) {
   const matches = (rows, indexName) => (basisPricingIndex
     ? indexedBasisEntries(basisPricingIndex[indexName], ids)
     : (rows || []).filter((row) => ids.has(row?.source_basis_line_id)));
-  for (const [rows, indexName] of [[state.outputRows, "outputRows"], [state.lineItems, "lineItems"]]) {
+  for (const [rows, indexName] of [...(outputIsOlder() ? [] : [[state.outputRows, "outputRows"]]), [state.lineItems, "lineItems"]]) {
     const active = matches(rows, indexName);
     if (active.length) return active.length === 1 ? active[0] : null;
   }
@@ -13789,25 +15977,45 @@ function basisPricingRow(line, section) {
   if (!section || !Array.isArray(snapshot?.line_items) || !basisAnalysisReferenceIsCurrentForPass()) return null;
   const original = originalBasisLineForPricing(line, section, ids);
   const rows = matches(snapshot.line_items, "snapshotRows");
-  if (!original || rows.length !== 1
-    || original.text !== line.text || (original.pricing_keyword || "") !== (line.pricing_keyword || "")
-    || numberOrNull(original.quantity) !== numberOrNull(line.quantity)
-    || normalizeUnit(original.unit) !== normalizeUnit(line.unit)) return null;
+  if (!original || rows.length !== 1) return null;
+  // The same catalogue item at another size, or with other details, still has the analysis' row (#445); in another unit, or
+  // with an item picked since, the row holds no price. A line that names no item has it only as analysed.
+  const reworded = original.text !== line.text;
+  const otherUnit = normalizeUnit(original.unit) !== normalizeUnit(line.unit);
+  const otherItem = (original.pricing_keyword || "") !== (line.pricing_keyword || "");
+  const changed = reworded || otherUnit || otherItem || numberOrNull(original.quantity) !== numberOrNull(line.quantity);
+  if (changed && !line.pricing_keyword) return null;
   const row = normalizeLineItem(rows[0]);
   const basisDescription = cleanCustomerQuoteLineText(original.text);
   if (canonicalPricingAuthorityText(row.section) !== canonicalPricingAuthorityText(section.title)
-    || numberOrNull(row.quantity) !== numberOrNull(line.quantity)
-    || normalizeUnit(row.unit) !== normalizeUnit(line.unit)
-    || (row.pricing_keyword || "") !== (original.pricing_keyword || "")
+    || numberOrNull(row.quantity) !== numberOrNull(original.quantity)
+    || normalizeUnit(row.unit) !== normalizeUnit(original.unit)
+    // A copy's analysis row names no item (copiedQuotePricingRow); the copy's note says which line held one.
+    || ((row.pricing_keyword || "") !== (original.pricing_keyword || "") && (row.pricing_keyword || !(otherUnit || otherItem || copiedCatalogueMatchHolds(line))))
     || (row.description !== basisDescription && row.description !== outputCatalogDescription(original))) return null;
   // The original analysis can recover a classification and offer, never a deferral decision.
   delete row.deferred_pricing;
-  return row;
+  if (!changed) return row;
+  return normalizeLineItem({ ...(otherItem ? copiedQuotePricingRow(row) : row), quantity: line.quantity, unit: line.unit,
+    ...(reworded ? { description: outputCatalogDescription(line) } : {}) });
+}
+
+// Whether basisPricingRow gives the analysis' row: the line has none of its own, in Output or beside Quote Basis.
+function basisRowIsFromAnalysis(line) {
+  const ids = [line.id, line.source_line_item_id].filter(Boolean);
+  return !(basisPricingIndex ? ids.some((id) => basisPricingIndex.outputRows.has(id) || basisPricingIndex.lineItems.has(id))
+    : [...state.outputRows, ...state.lineItems].some((row) => ids.includes(row?.source_basis_line_id)));
+}
+
+// The pricing reference an analysis was made against: the one its seal names, or, in a copy (whose source keeps the
+// seal), the one noted when it was copied. It only says which rows the page offers; the server checks every receipt.
+function analysisPricingReference(snapshot) {
+  return snapshot?.pricing_analysis_seal?.reference || snapshot?.pricing_reference || null;
 }
 
 function basisAnalysisReferenceIsCurrent() {
   return samePricingReferenceBasis(
-    normalizedDraftPricingReferenceBasis(state.originalAnalysisSnapshot?.pricing_analysis_seal?.reference),
+    normalizedDraftPricingReferenceBasis(analysisPricingReference(state.originalAnalysisSnapshot)),
     pricingReferenceAuthorityBasis(currentPricingReference()),
   );
 }
@@ -13818,19 +16026,119 @@ function basisAnalysisReferenceIsCurrentForPass() {
 
 function basisUnmatchedOffer(line, row, section) {
   if (!row || row.pricing_authority?.variant !== "none" || line.pricing_keyword
-    || line.possible_pricing_matches?.length || !basisAnalysisReferenceIsCurrentForPass()) return "";
+    || line.possible_pricing_matches?.length) return "";
   const quantity = numberOrNull(line.quantity);
   const unit = normalizeUnit(line.unit);
   if (!(quantity > 0) || !unit) return "";
   if (canonicalPricingAuthorityText(row.section) !== canonicalPricingAuthorityText(section.title)
-    || cleanCustomerQuoteLineText(line.text) !== row.description
+    || !sameWordsButTheirSize(line.text, row.description, unit)
     || quantity !== numberOrNull(row.quantity) || unit !== normalizeUnit(row.unit)) return "";
-  const receipt = row.unmatched_pricing_offer || row.deferred_pricing || "";
-  if (!/^[0-9a-f]{64}$/.test(receipt)) return "";
+  // The receipt is for the pricing reference the quote was analysed with, also after an admin changed it: at Confirm the
+  // server checks the line against it as it is then (#209). Another reference takes none.
+  const analysed = analysisPricingReference(state.originalAnalysisSnapshot);
+  const now = pricingReferenceAuthorityBasis(currentPricingReference());
+  if (!analysed || !now || analysed.source !== now.source || analysed.id !== now.id) return "";
+  // A row that lost its receipt when staff typed another size, as in an earlier release, has the analysis' one again.
   const ids = new Set([line.id, line.source_line_item_id].filter(Boolean));
+  const [analysisRow] = basisPricingIndex ? indexedBasisEntries(basisPricingIndex.snapshotRows, ids)
+    : (state.originalAnalysisSnapshot?.line_items || []).filter((item) => ids.has(item?.source_basis_line_id));
+  const receipt = row.unmatched_pricing_offer || row.deferred_pricing || analysisRow?.unmatched_pricing_offer || analysisRow?.deferred_pricing || "";
+  if (!/^[0-9a-f]{64}$/.test(receipt)) return "";
+  // At any size staff typed since: the server checks the line at the size it has now (`project_deferred_pricing`).
   const original = originalBasisLineForPricing(line, section, ids);
-  return original && original.text === line.text && numberOrNull(original.quantity) === quantity
-    && normalizeUnit(original.unit) === unit ? receipt : "";
+  return original && sameWordsButTheirSize(original.text, line.text, unit) ? receipt : "";
+}
+
+// Whether two texts are one line's words: the same, or one is the other without the size it begins with, which goes out
+// once staff type it, in a row before or after its line ("6 nos bar stool" at 6 nos; server.py `same_words_but_their_size`).
+function sameWordsButTheirSize(first, second, unit) {
+  const forms = (text) => [text, normalizedLineTextQuantityParts(text).text, normalizedLineTextQuantityParts(text, leadingNumber(text), unit).text].map(cleanCustomerQuoteLineText);
+  const [firstForms, secondForms] = [first, second].map(forms);
+  return secondForms.includes(firstForms[0]) || firstForms.includes(secondForms[0]);
+}
+
+// The lines of a quote that hold their catalogue price, noted for its copy (which has no price until its own Confirm)
+// with the words, unit and price they hold it for: match for the row the line has now, analysed for its analysis' row, which
+// a line without a row (deleted in Output) goes by, as in basisPricingRow. A copy of a copy keeps the notes its source still
+// goes by (#445). A list, as rows are: the server keeps a saved record's fields by their names, which a line's id, the AI's
+// own words, must never be.
+function copiedCatalogueMatches(draftState) {
+  const snapshot = draftState.originalAnalysisSnapshot;
+  const [output, lineItems, analysis] = [draftState.outputRows, draftState.lineItems, snapshot?.line_items].map(copiedSourceRows);
+  const matches = new Map((snapshot?.copied_matches || []).map((note) => [note.source_basis_line_id, note]));
+  const analysedLines = analysedBasisLines(snapshot);
+  (draftState.quoteBasisSections || []).forEach((section) => (section.lines || []).forEach((line) => {
+    if (!line.id) return;
+    const ids = [line.id, line.source_line_item_id].filter(Boolean).map((id) => ({ source_basis_line_id: id }));
+    const original = analysedLines.get(line.id);
+    const match = catalogueMatchKey({ ...line, text: original?.text ?? line.text }, ids.map((id) => output(id) || lineItems(id)).find(Boolean));
+    const analysed = original && catalogueMatchKey(original, ids.map(analysis).find(Boolean));
+    if (match || analysed) matches.set(line.id, { ...matches.get(line.id), source_basis_line_id: line.id, ...(match ? { match } : {}), ...(analysed ? { analysed } : {}) });
+  }));
+  return [...matches.values()];
+}
+
+function analysedBasisLines(snapshot) {
+  return new Map((snapshot?.quote_basis_sections || []).flatMap((section) => section.lines || []).map((line) => [line.id, line]));
+}
+
+// The note for a line whose row is at the catalogue price of the line's own item; "" for any other row.
+function catalogueMatchKey(line, row) {
+  const own = row?.pricing_authority;
+  return own?.variant === "catalog" && own.catalog_item_id === line.pricing_keyword ? copiedMatchKey(line, own.price) : "";
+}
+
+function copiedMatchKey(line, price) {
+  return shortTextKey([line.text, normalizeUnit(line.unit || ""), line.pricing_keyword, price].join("\u001f"));
+}
+
+// Whether the line is the item and unit its note is for, in the words of the note or, once a Confirm has noted the line as
+// analysed, with other details since, and the catalogue still has that item at that price. It only says where Quote Basis
+// shows the line: the row has no price until the server gives one at Confirm. A copy an earlier release made has one note
+// (match) for either row.
+function copiedCatalogueMatchHolds(line) {
+  const noted = line.pricing_keyword && state.originalAnalysisSnapshot?.copied_matches?.find((entry) => entry.source_basis_line_id === line.id);
+  const note = noted && ((basisRowIsFromAnalysis(line) && noted.analysed) || noted.match);
+  if (!note) return false;
+  const item = pricingReferenceCatalogItem(currentPricingReference(), line.pricing_keyword);
+  if (!item) return false;
+  const price = pricingAuthorityNumber(item.sale_unit_price ?? item.catalog_unit_price ?? item.unit_price);
+  if (note === copiedMatchKey(line, price)) return true;
+  const analysed = analysedBasisLines(state.originalAnalysisSnapshot).get(line.id);
+  return Boolean(analysed) && note === copiedMatchKey({ ...line, text: analysed.text }, price);
+}
+
+// Confirm answers for every included line that has a row: from then on the row itself says whether its line is matched, and
+// the note only what the analysis held, for when that row is deleted or Reset Draft puts the line back. A line whose row
+// staff deleted in Output still goes by its note.
+function forgetConfirmedCopiedMatches() {
+  const snapshot = state.originalAnalysisSnapshot;
+  if (!snapshot?.copied_matches) return;
+  const [included, rows, analysedLines] = [includedBasisLines(), copiedSourceRows(state.outputRows), analysedBasisLines(snapshot)];
+  const confirmedNote = (note) => {
+    const id = note.source_basis_line_id;
+    const line = included.get(id);
+    const row = line && [id, line.source_line_item_id].map((own) => rows({ source_basis_line_id: own })).find(Boolean);
+    if (!row) return note;
+    const original = analysedLines.get(id);
+    const analysed = original && (catalogueMatchKey(original, row) || note.analysed || (copiedCatalogueMatchHolds(original) && note.match));
+    return analysed ? { source_basis_line_id: id, analysed } : null;
+  };
+  state.originalAnalysisSnapshot = { ...snapshot, copied_matches: snapshot.copied_matches.map(confirmedNote).filter(Boolean) };
+}
+
+// Rows that Reset Draft, a tick or an X puts back, without the catalogue price the server has ended (ended: a row's
+// line id): it ends one when the line is saved as X'd or its row is deleted in Output. Each is noted as matched, as in a
+// copy, so its line stays in its group and the next Confirm asks for its price like any ticked line's (#445). In a copy
+// the row held none already: what the analysis held is noted for it. Every other row goes back as it is, its offer to be
+// priced later included.
+function withoutEndedPrices(rows, sections, ended) {
+  const isEnded = (row) => row.pricing_authority?.variant === "catalog" && ended.has(row.source_basis_line_id);
+  const snapshot = state.originalAnalysisSnapshot;
+  const notes = copiedCatalogueMatches({ originalAnalysisSnapshot: { copied_matches: snapshot?.copied_matches, quote_basis_sections: snapshot?.quote_basis_sections }, quoteBasisSections: sections, lineItems: rows.filter(isEnded) })
+    .map((note) => (note.analysed && ended.has(note.source_basis_line_id) ? { ...note, match: note.analysed } : note));
+  if (notes.length) state.originalAnalysisSnapshot = { ...snapshot, copied_matches: notes };
+  return rows.map((row) => (isEnded(row) ? copiedQuotePricingRow(row) : row));
 }
 
 const BASIS_PRICING_GROUPS = Object.freeze(["Matched", "Review", "Unmatched"]);
@@ -13839,8 +16147,9 @@ function basisPricingGroup(line, section) {
   const row = basisPricingRow(line, section);
   const quantity = numberOrNull(line.quantity ?? row?.quantity);
   const unit = normalizeUnit(line.unit || row?.unit || "");
-  const variant = row?.pricing_authority?.variant;
-  if (variant === "included" || (quantity > 0 && unit && ["catalog", "manual"].includes(variant))) return "Matched";
+  const variant = typedPriceInOtherCurrency(row) ? "" : row?.pricing_authority?.variant;
+  if (variant === "included" || (quantity > 0 && unit && (["catalog", "manual"].includes(variant)
+    || (variant === "historical" && copiedCatalogueMatchHolds(line))))) return "Matched";
   return basisUnmatchedOffer(line, row, section) ? "Unmatched" : "Review";
 }
 
@@ -13937,14 +16246,28 @@ function basisLineTextHtml(line = {}) {
   `;
 }
 
+function listPriceText(price, unit) {
+  return `${formatAmount(price)} ${selectedPricingReferenceCurrency()}${unit ? ` per ${unit}` : ""}`;
+}
+
+// The words of each offer: the item's name and, only while two of them read alike, its list price and then its section.
+function possibleMatchTexts(matches) {
+  const details = [(match) => (numberOrNull(match.catalog_unit_price) === null ? match.unit : listPriceText(match.catalog_unit_price, match.unit)), (match) => match.section];
+  return details.reduce((texts, detailOf) => texts.map((text, index) => {
+    const alike = texts.some((other, at) => at !== index && other.toLowerCase() === text.toLowerCase());
+    return [text, alike ? detailOf(matches[index]) : ""].filter(Boolean).join(", ");
+  }), matches.map((match) => match.description));
+}
+
 function basisPossibleMatchesHtml(section, line, index) {
   const matches = normalizePossiblePricingMatches(line.possible_pricing_matches || []);
   if (!matches.length || normalizeBasisTag(line.tag) === "Exclude" || !basisLineAcceptsAsAiProposal(line)) return "";
+  const texts = possibleMatchTexts(matches);
   return `
     <span class="basis-line-possible-matches" aria-label="Possible pricing reference matches">
       ${matches.map((match, matchIndex) => `
         <button class="basis-line-possible-match" type="button" data-basis-section="${escapeHtml(section.id)}" data-basis-line-index="${index}" data-basis-possible-match-index="${matchIndex}" title="Use this pricing reference match">
-          <strong>Possible match:</strong> ${escapeHtml(match.description)}
+          <strong>Possible match:</strong> ${escapeHtml(texts[matchIndex])}
         </button>
       `).join("")}
     </span>
@@ -13957,27 +16280,6 @@ function comparableCatalogueReferenceKey(value = "") {
   return tokens.join(" ").replace(/^(?:m2|sqm|m length|m run|m|nos|no|lot|sets?)\s+/, "").trim();
 }
 
-// Index each loaded catalogue once (keyed by its items array) so every render stays O(lines).
-const catalogueReferenceKeyIndexes = new WeakMap();
-
-function catalogueItemsByReferenceKey(items) {
-  const cached = catalogueReferenceKeyIndexes.get(items);
-  if (cached && cached.length === items.length) return cached.index;
-  const index = new Map();
-  items.forEach((item) => {
-    if (!item || typeof item !== "object") return;
-    new Set([item.description, item.catalog_description, item.pricing_reference_description]
-      .filter(Boolean).map((value) => comparableCatalogueReferenceKey(value)).filter(Boolean))
-      .forEach((key) => {
-        const list = index.get(key);
-        if (list) list.push(item);
-        else index.set(key, [item]);
-      });
-  });
-  catalogueReferenceKeyIndexes.set(items, { length: items.length, index });
-  return index;
-}
-
 // The AI named one exact catalogue item of the selected reference but measured nothing.
 // Show that item and its catalogue price and ask only for the quantity. This is display
 // only: an entered quantity goes through the normal server pricing admission.
@@ -13987,9 +16289,8 @@ function basisCatalogueQuantityItem(line = {}) {
   const bracketed = bracketedCatalogReferenceParts(line.text || "");
   const key = bracketed ? comparableCatalogueReferenceKey(bracketed.reference) : "";
   const reference = currentPricingReference();
-  const items = Array.isArray(reference?.authority_items) ? reference.authority_items : reference?.items;
-  if (!key || !Array.isArray(items)) return null;
-  const matches = catalogueItemsByReferenceKey(items).get(key) || [];
+  if (!key || !reference) return null;
+  const matches = PricingReferenceMemory.of(reference).itemsWithWords(key);
   if (matches.length !== 1) return null;
   const item = matches[0];
   const id = String(item.id || item.pricing_keyword || "").trim();
@@ -14079,13 +16380,14 @@ function basisQuantityEditButtonHtml(section, line, index, label) {
 
 function basisQuantityEditorHtml(section, line, index) {
   const item = basisCatalogueQuantityItem(line);
-  const unit = item ? item.unit : basisQuantityUnitText(line);
-  // With no unit yet the box takes "6 sqm", so the phone keyboard must allow letters.
+  const asked = !item && basisSizeWasAsked(line);
+  const unit = item ? item.unit : asked ? "" : basisQuantityUnitText(line);
+  // With no unit yet, or one of two to choose, the box takes "6 sqm", so the phone keyboard must allow letters.
   const label = unit ? `Quantity in ${unit}` : "Quantity and unit, for example 6 sqm";
   const target = item ? `data-basis-quantity-item="${escapeHtml(item.id)}"` : `data-basis-quantity-free="1"`;
   const predicted = basisPredictedQuantity(line);
-  const value = basisQuantityText(line.quantity) || (predicted ? (unit ? String(predicted.quantity) : predicted.quantity + " " + predicted.unit) : "");
-  return `<input class="basis-quantity-input" type="text" inputmode="${unit ? "decimal" : "text"}" value="${escapeHtml(value)}" placeholder="${unit ? "Qty" : "6 sqm"}" data-basis-section="${escapeHtml(section.id)}" data-basis-line-index="${index}" ${target} required aria-label="${escapeHtml(label)}" title="Enter to save, Esc to cancel">${unit ? ` ${escapeHtml(unit)}` : ""}`;
+  const value = asked ? askedQuantityText(line) : basisQuantityText(line.quantity) || (predicted ? (unit ? String(predicted.quantity) : predicted.quantity + " " + predicted.unit) : "");
+  return `<input class="basis-quantity-input${asked ? " basis-quantity-input-asked" : ""}" type="text" inputmode="${unit ? "decimal" : "text"}" value="${escapeHtml(value)}" placeholder="${unit ? "Qty" : "6 sqm"}" data-basis-section="${escapeHtml(section.id)}" data-basis-line-index="${index}" ${target} required aria-label="${escapeHtml(label)}" title="Enter to save, Esc to cancel">${unit ? ` ${escapeHtml(unit)}` : ""}`;
 }
 
 const BASIS_FREE_QUANTITY_UNITS = new Set(["sqm", "m", "m run", "m length", "nos", "lot", "sets"]);
@@ -14104,11 +16406,79 @@ function parseBasisFreeQuantity(value, lineUnit = "") {
   return { quantity, unit };
 }
 
+// The size an asked line shows, as its box holds it.
+function askedQuantityText(line = {}) {
+  return `${Number(String(line.quantity).replaceAll(",", ""))} ${basisQuantityUnitText(line)}`;
+}
+
+// Whether a line shows this size, or it is one of those the finding that asks for it names, after the item's quoted words.
+function askedSizeIsShown(typed, line) {
+  const plain = (text) => String(text || "").replace(/(\d),(?=\d{3})/g, "$1").replace(/\s+/g, " ").toLowerCase();
+  if (plain(typed) === plain(askedQuantityText(line))) return true;
+  if (/ and \d/.test(plain(typed))) return false;  // Two of its sizes.
+  const finding = (state.analysisFindings || []).find((entry) => entry?.asked_line_id && entry.asked_line_id === line.id);
+  const named = ` and ${plain(finding?.text).split('": ').at(-1)}`;
+  return [" and ", ". "].some((after) => named.includes(` and ${plain(typed)}${after}`));
+}
+
+// Whether the AI left this line's size open: until Confirm its answer, unit and all, can be corrected in the same box.
+function basisSizeWasAsked(line = {}) {
+  return basisQuantityIsAsked(line) || analysedBasisLines(state.originalAnalysisSnapshot).get(line.id)?.quantity_estimate?.asked === true;
+}
+
+// An answer holds one number, in digits, at its front: no other number in digits or words, and no fraction in words, unless it
+// is part of the unit, since the quote prints the whole answer and charges its first number.
+// Part of the unit is a square or cubic length ("ft2"), a first word that is a code or the size of what the next words count
+// ("A1 sheets", "20ft containers", "4x4 trucks"), a pack's count at the end ("sets of 4", "sets of four"), a number word joined
+// to another word ("half-days") or that could be ("one way trips", "half days"), and a closing "(one side)". A sign to reckon
+// with, an x of its own and "and", "or", "to" or "by" before a number word stand between two numbers.
+function askedUnitIsOneSize(unit, apart) {
+  if (unit.length > 40) return false;
+  // The words that are numbers here: those Re reads (REVISE_NUMBER_WORDS in webapp/server.py; tests/test_quote_truth.py holds
+  // the two lists together), and the other multipliers and fractions, with the "k" of "5k".
+  const counts = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    + "eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety").replaceAll(" ", "|");
+  const parts = ("hundreds? thousands? millions? billions? mil k twice thrice half halves quarters? thirds? fourths? fifths? sixths? sevenths? "
+    + "eighths? ninths? tenths?").replaceAll(" ", "|");
+  const inWords = `${counts}|${parts}`;
+  const number = new RegExp(`\\p{N}|(?<![\\p{L}-])(?:${inWords})(?:-(?:and-)?(?:an?-)?(?:${inWords}))*(?![\\p{L}-])`, "iu");
+  // "3 and" goes on with the number, and so does "3 days and a half-day".
+  if (new RegExp(`^and(?!\\p{L})|^(?:plus|or|to|by)(?![\\p{L}-])|\\s(?:and|plus|or|to|by|&)[\\s-]+(?:an?[\\s-]+)?(?:${inWords})(?!\\p{L})`, "iu").test(unit)) return false;
+  // "one way trips" is read as "one-way trips", and "half days" as "half-days": only before a word that makes one thing with the
+  // number. Before any other word the number word is a second number: "half mtr length", "three men on site". Words that are
+  // also counted themselves are left out: "three man days", "five part time crew".
+  const joined = unit.replace(new RegExp(`^(half(?=\\s+(?:days?(?!\\S)|(?:size|height)\\s+\\p{L}))|(?:${counts})(?:-(?:${counts}))*(?=\\s+(?:way|phase|tier|seater|sided|storey)\\s+\\p{L}))\\s+`, "iu"), "$1-");
+  const words = (apart ? joined : unit).replace(new RegExp(`(?<=\\S)\\s+of\\s+(?:\\d+|(?:${counts})(?:-(?:${counts}))*)$`, "i"), "")
+    .replace(/(?<=\S)\s+\(one (?:side|end|way)\)$/i, "").split(/\s+/);
+  const between = /[+*\u00d7=@%]|^x$/i;
+  const area = /^(?:[cdkm]?m|ft)[23\u00b2\u00b3]$/i;
+  const code = /^[a-wyz]\d+$/i;
+  const size = /^(?![\d.]+$)\d+(?:\.\d+)?[a-wyz]*(?:[x\u00d7]\d+(?:\.\d+)?[a-wyz]*)*$/i;
+  const first = (text) => area.test(text) || (apart && words.length > 1 && (code.test(text) || size.test(text)));
+  return /^[\p{L}\d]/u.test(unit)
+    && words.every((text, index) => (index === 0 && first(text)) || !(number.test(text) || between.test(text)));
+}
+
+// The answer to an asked line: always a number with its unit. A size the page itself shows is always taken; for the rest,
+// when in doubt it is refused, since a wrong size reaches the customer.
+function parseAskedQuantity(value, line = {}) {
+  const typed = String(value ?? "").trim();
+  const match = typed.match(/^((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?![\d.,])(\s*)(\S.*)$/u);
+  const quantity = match ? Number(match[1].replaceAll(",", "")) : 0;
+  if (!(Number.isFinite(quantity) && quantity > 0)) return null;
+  const [, , space, words] = match;
+  if (!askedUnitIsOneSize(words, Boolean(space)) && !askedSizeIsShown(typed, line)) return null;
+  const unit = normalizeUnit(words);
+  // "m" is how the page shows a line in "m length".
+  return { quantity, unit: unit === basisQuantityUnitText(line) ? normalizeUnit(line.unit || "") : unit };
+}
+
 function basisFreeQuantityRefusal(line = {}) {
   const ids = new Set([line.id, line.source_line_item_id].filter(Boolean));
   if (state.lineItems.filter((row) => ids.has(row?.source_basis_line_id)).length > 1) {
     return "This line has more than one output row. Use Re to change its quantity.";
   }
+  if (basisSizeWasAsked(line)) return "Enter one number with its unit, for example 6.5 sqm or 3 days.";
   const unit = basisQuantityUnitText(line);
   return unit ? `Enter a quantity above 0 in ${unit}.` : "Enter a quantity above 0 with its unit: sqm, m, nos, lot or sets.";
 }
@@ -14120,7 +16490,9 @@ function applyBasisFreeQuantity(sectionId, lineIndex, value) {
   const lineNumber = Number(lineIndex);
   const currentLine = Number.isInteger(lineNumber) ? section?.lines?.[lineNumber] : null;
   if (!currentLine || !basisLineQuantityEditable(currentLine) || basisCatalogueQuantityItem(currentLine)) return false;
-  const parsed = parseBasisFreeQuantity(value, currentLine.unit);
+  // A line still asked takes no number alone; an answered one keeps its unit then, as every other line does.
+  const parsed = (basisSizeWasAsked(currentLine) && parseAskedQuantity(value, currentLine))
+    || (basisQuantityIsAsked(currentLine) ? null : parseBasisFreeQuantity(value, currentLine.unit));
   if (!parsed) return false;
   const ids = new Set([currentLine.id, currentLine.source_line_item_id].filter(Boolean));
   const linked = state.lineItems.filter((row) => ids.has(row?.source_basis_line_id));
@@ -14137,20 +16509,20 @@ function applyBasisFreeQuantity(sectionId, lineIndex, value) {
       ...normalizeLineItem({ ...(unitChanged ? rest : previous), quantity: parsed.quantity, unit: parsed.unit }),
       ...(!unitChanged && previous.reincluded_catalog_selection ? { reincluded_catalog_selection: previous.reincluded_catalog_selection } : {}),
     };
+    // A row without a price has none in the new unit either, and can still be priced later.
+    if (unitChanged && pricing_authority?.variant === "none") nextRow.pricing_authority = buildPricingAuthority("none", nextRow);
     state.lineItems = state.lineItems.map((row) => (row === previous ? nextRow : row));
   }
-  const outputsCleared = Boolean(state.outputRows.length || state.originalOutputRows.length);
+  const outputsCleared = HeldOutput.clearForBasisChange();
   state.quoteBasisSections = sections;
   state.quoteBasis = quoteBasisFromSections(sections);
   state.basisConfirmed = false;
-  state.outputRows = [];
-  state.originalOutputRows = [];
   setDownloadFiles([]);
   markOutputRowsDirty();
   // Clearing Output can move other lines between groups, so that redraws the whole card.
   if (outputsCleared) updateQuoteBasisCard("edited");
   else updateBasisLines([currentLine.id || currentLine.source_line_item_id], "edited");
-  syncControlStates();
+  keepQuoteChange();
   return true;
 }
 
@@ -14207,19 +16579,23 @@ function applyBasisCatalogueQuantity(sectionId, lineIndex, itemId, value) {
   state.lineItems = existing.length
     ? state.lineItems.map((row) => (row === existing[0] ? nextRow : row))
     : [...state.lineItems, nextRow];
+  // Same as choosing a possible match: the server admits the selection on Confirm.
+  const outputsCleared = HeldOutput.clearForBasisChange();
   state.quoteBasisSections = sections;
   state.quoteBasis = quoteBasisFromSections(sections);
   state.basisConfirmed = false;
-  // Same as choosing a possible match: the server admits the selection on Confirm.
-  const outputsCleared = Boolean(state.outputRows.length || state.originalOutputRows.length);
-  state.outputRows = [];
-  state.originalOutputRows = [];
   setDownloadFiles([]);
   markOutputRowsDirty();
   if (outputsCleared) updateQuoteBasisCard("edited");
   else updateBasisLines([currentLine.id || currentLine.source_line_item_id], "edited");
-  syncControlStates();
+  keepQuoteChange();
   return true;
+}
+
+const BASIS_QUANTITY_BOX = "[data-basis-quantity-item], [data-basis-quantity-free]";
+
+function openBasisQuantityBox() {
+  return elements.basisReviewSurface?.querySelector(BASIS_QUANTITY_BOX) || null;
 }
 
 function basisQuantityEditTarget(element) {
@@ -14252,7 +16628,11 @@ function commitBasisQuantityEditor(input, { report = true } = {}) {
   if (input.dataset.basisQuantityDone) return;
   const target = basisQuantityEditTarget(input);
   const text = String(input.value ?? "").trim();
-  if (!target || text === basisQuantityText(target.line.quantity)) {
+  // Enter on the size an asked line shows says it is the right one; leaving the box (no report) says nothing.
+  const unchanged = target && (basisQuantityIsAsked(target.line)
+    ? !report && text === input.defaultValue
+    : text === (basisSizeWasAsked(target.line) ? input.defaultValue : basisQuantityText(target.line.quantity)));
+  if (!target || unchanged) {
     closeBasisQuantityEditor(input);
     return;
   }
@@ -14264,19 +16644,27 @@ function commitBasisQuantityEditor(input, { report = true } = {}) {
   if (applied) return;
   delete input.dataset.basisQuantityDone;
   if (report && typeof input.reportValidity === "function") {
-    input.setCustomValidity(input.dataset.basisQuantityFree ? basisFreeQuantityRefusal(target.line) : "Enter a quantity above 0.");
+    input.setCustomValidity(basisQuantityRefusal(input));
     input.reportValidity();
     input.setCustomValidity("");
   }
 }
 
+function basisQuantityRefusal(input) {
+  return input.dataset.basisQuantityFree ? basisFreeQuantityRefusal(basisQuantityEditTarget(input)?.line) : "Enter a quantity above 0.";
+}
+
 function handleQuoteBasisQuantity(event) {
-  const input = event.target.closest?.("[data-basis-quantity-item], [data-basis-quantity-free]");
+  const input = event.target.closest?.(BASIS_QUANTITY_BOX);
   if (!input) return;
+  refusedQuoteSave.say();
   if (event.type === "focusout") {
-    // Leaving the box saves a changed value; an invalid value is put back rather than kept half-typed.
+    // Leaving the box saves a changed value; an invalid value is put back rather than kept half-typed, and staff are told.
     commitBasisQuantityEditor(input, { report: false });
-    if (!input.dataset.basisQuantityDone && input.isConnected) closeBasisQuantityEditor(input);
+    if (input.dataset.basisQuantityDone || !input.isConnected) return;
+    const typed = String(input.value ?? "").trim().slice(0, 80);
+    renderMessages([`${typed ? `"${typed}" was not entered. ` : ""}${basisQuantityRefusal(input)}`], "warn", { source: "basis_quantity" });
+    closeBasisQuantityEditor(input);
     return;
   }
   if (event.key === "Escape") {
@@ -14321,12 +16709,12 @@ function renderBasisLine(section, line, index) {
       <span class="basis-line-meta">
         <span class="basis-line-pill"${pillTitleAttribute}>${escapeHtml(pillLabel)}</span>
         <span class="basis-confidence-pill" title="AI confidence">${escapeHtml(confidenceLabel)}</span>
-        <span class="basis-quantity-text">${basisLineQuantityEditable(line) ? basisQuantityEditButtonHtml(section, line, index, quantityLabel) : escapeHtml(quantityLabel)}</span>
+        <span class="${basisQuantityClass("basis-quantity-text", quantityLabel)}">${basisLineQuantityEditable(line) ? basisQuantityEditButtonHtml(section, line, index, quantityLabel) : escapeHtml(quantityLabel)}</span>
       </span>
       <span class="basis-line-text"${lineTitleAttribute}>
         ${basisLineTextHtml(line)}${basisPossibleMatchesHtml(section, line, index)}
         ${deferredPricing ? "<small>Price to be discussed</small>" : ""}
-        ${catalogueQuantityItem ? `<small>Catalogue price ${escapeHtml(formatAmount(catalogueQuantityItem.price))} ${escapeHtml(selectedPricingReferenceCurrency())} per ${escapeHtml(catalogueQuantityItem.unit)}.</small>` : ""}
+        ${catalogueQuantityItem ? `<small>Catalogue price ${escapeHtml(listPriceText(catalogueQuantityItem.price, catalogueQuantityItem.unit))}.</small>` : ""}
       </span>
       <span class="basis-line-actions">
         ${primaryAction}
@@ -14392,10 +16780,15 @@ function detectedBoothSizeText(dimensionLines = []) {
 // applies until staff press Apply; the server sends the draft as it would be with the size applied.
 function normalizeKnownDetailsSizeProposal(value) {
   if (!isPlainObject(value) || !isPlainObject(value.applied)) return null;
+  // An earlier build's card (this browser's copy, or an analysis it finished) resized any line as large as the booth, a wall
+  // too, and names none. It is no card, and Re-Analyse makes a new one.
+  if (value.floor_checked !== true) return null;
   const boothSize = String(value.booth_size || "").trim().slice(0, 40);
   const applied = value.applied;
   if (!boothSize || !Array.isArray(applied.quote_basis_sections) || !Array.isArray(applied.line_items)
     || !isPlainObject(applied.project)) return null;
+  // A stored card is only as good as what was sent: one with an empty row is no card.
+  if (![...applied.quote_basis_sections, ...applied.line_items].every((entry) => isPlainObject(entry) && Object.keys(entry).length)) return null;
   const size = (key) => (Number.isFinite(Number(value[key])) && Number(value[key]) > 0 ? Number(value[key]) : null);
   // The full-floor lines the applied draft resized, and its resize note for each number of them staff had changed.
   const resized = value.resized_lines;
@@ -14403,9 +16796,17 @@ function normalizeKnownDetailsSizeProposal(value) {
     && resized.notes.length === resized.line_ids.length + 1
     ? { line_ids: resized.line_ids.map(String), notes: resized.notes.map(String) }
     : null;
+  // The price list items whose name holds a size the booth passes, and how the note about their lines starts, for one line and for more.
+  const passed = value.passed_items;
+  const passedItems = isPlainObject(passed) && Array.isArray(passed.notes) && passed.notes.length === 2 && passed.finding_id
+    ? { items: normalizePossiblePricingMatches(passed.items), finding_id: String(passed.finding_id), notes: passed.notes.map((note) => String(note).trim()) }
+    : null;
   return {
-    booth_width: size("booth_width"), booth_depth: size("booth_depth"), booth_area_sqm: size("booth_area_sqm"), booth_size: boothSize, applied,
+    booth_width: size("booth_width"), booth_depth: size("booth_depth"), booth_area_sqm: size("booth_area_sqm"), booth_size: boothSize,
+    floor_checked: true,
+    applied: { ...applied, quote_basis_sections: savedAnalysisSections(applied.quote_basis_sections) },
     ...(resizedLines ? { resized_lines: resizedLines } : {}),
+    ...(passedItems?.items.length ? { passed_items: passedItems } : {}),
   };
 }
 
@@ -14452,8 +16853,9 @@ function knownDetailsSizeProposalHtml() {
 
 // Apply merges the applied draft into the current basis (G2 round 3 B1/B2). The applied draft differs
 // from the analysis only where the Known details size changes it (resized area lines, size notes), so
-// those differences go in; staff ticks and edits stay, and lines staff or standard service rows added
-// are kept. A line the applied draft no longer has is a note about the old size and is removed.
+// those differences go in; staff edits stay, and so do lines staff or standard service rows added. A tick
+// stays unless Apply changed that line's quantity or took its item off: staff tick it once more (#385).
+// A line the applied draft no longer has is a note about the old size and is removed.
 function knownDetailsLineKey(sectionId, line = {}) {
   const id = String(line?.id || "").trim();
   return id ? `id:${id}` : `note:${sectionId}:${String(line?.text || "")}`;
@@ -14474,18 +16876,63 @@ function knownDetailsEntriesByKey(entries, keyOf) {
   return byKey;
 }
 
+// A saved quote comes back with its fields in another order, and Confirm writes 36 as "36" and an empty field as "":
+// none of these is a change staff made.
+function knownDetailsSameValue(left, right) {
+  const said = (value) => (Array.isArray(value) ? value.map(said) : isPlainObject(value)
+    ? Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, said(entry)]).filter(([, entry]) => entry !== ""))
+    : value === null || value === undefined ? "" : typeof value === "number" ? String(value) : value);
+  return basisChatAuthorityStrictEqual(said(left), said(right));
+}
+
 // Field by field: a field staff left as analysed takes the applied value; a field they changed stays.
 function knownDetailsMergedFields(current = {}, base = {}, applied = {}) {
   const merged = { ...current };
   new Set([...Object.keys(base), ...Object.keys(applied)]).forEach((field) => {
-    if (JSON.stringify(current[field]) !== JSON.stringify(base[field])) return;
+    if (!knownDetailsSameValue(current[field], base[field])) return;
     if (applied[field] === undefined) delete merged[field];
     else merged[field] = applied[field];
   });
   return merged;
 }
 
-function knownDetailsMergedSections(currentSections = [], baseSections = [], appliedSections = []) {
+// Whether a line's quantity is one staff gave it. The analysis writes it as text and Re's quantity box as a number, so
+// that is also where staff typed the analysed quantity again.
+function knownDetailsQuantityIsStaffs(line, before) {
+  return typeof line.quantity !== typeof before.quantity || !knownDetailsSameValue(line.quantity, before.quantity);
+}
+
+function knownDetailsMergedLine(line, before, after) {
+  const staffs = knownDetailsQuantityIsStaffs(line, before);
+  // The applied draft took the item off for the new size, and this line stays at the size staff gave it.
+  if (staffs && before.pricing_keyword && !after.pricing_keyword) return line;
+  const merged = { ...knownDetailsMergedFields(line, before, after), ...(staffs ? { quantity: line.quantity } : {}) };
+  if (!basisLineAllowsOutput(line) || knownDetailsSameValue(merged.quantity, line.quantity)) return merged;
+  // Ticked at the old quantity: open again, as the applied draft has it or, with an item staff chose, as an open line.
+  const { custom_confirmed, ...open } = merged;
+  if (!knownDetailsSameValue(line.pricing_keyword, before.pricing_keyword)) return { ...open, tag: open.custom_pricing ? "Custom" : "Confirm" };
+  const { custom_pricing, ...rest } = open;
+  return { ...rest, tag: after.tag, ...(after.custom_pricing ? { custom_pricing: true } : {}) };
+}
+
+// The booth passed a size in the name of the line's item, so its price is listed for another size (owner, INT-SQAG-202612250013).
+// The line loses the item, whatever it is sold by and whoever chose it, and offers it again first. Staff's words and quantity stay.
+function knownDetailsLineWithoutItem(line, item, before = {}, after = {}) {
+  const { pricing_keyword, catalog_description, pricing_reference_description, catalog_unit_price, custom_confirmed, ...open } = {
+    ...knownDetailsMergedFields(line, before, after), unit: line.unit,
+    ...(knownDetailsQuantityIsStaffs(line, before) ? { quantity: line.quantity } : {}) };
+  if (line.text !== before.text) {
+    // Choosing an item writes its name in front of the line's words. Where Re changed those words, the name stays: they can be a detail of it.
+    const named = bracketedCatalogReferenceParts(line.text);
+    if (!named?.detail) open.text = named?.reference || line.text;
+    else if (named.detail !== possibleMatchBasisDetailText(before)) open.text = `${named.reference} - ${named.detail}`;
+    else open.text = after.text || named.detail;
+  }
+  const others = normalizePossiblePricingMatches(after.possible_pricing_matches).filter((match) => match.pricing_keyword !== item.pricing_keyword);
+  return { ...open, tag: normalizeBasisTag(line.tag) === "Exclude" ? line.tag : "Custom", custom_pricing: true, possible_pricing_matches: [item, ...others] };
+}
+
+function knownDetailsMergedSections(currentSections = [], baseSections = [], appliedSections = [], passedItems = new Map()) {
   const flatten = (sections) => sections.flatMap((section) => (section.lines || []).map((line) => ({ section, line })));
   const lineKey = ({ section, line }) => knownDetailsLineKey(section.id, line);
   const base = knownDetailsEntriesByKey(flatten(baseSections), lineKey);
@@ -14497,10 +16944,12 @@ function knownDetailsMergedSections(currentSections = [], baseSections = [], app
       const key = knownDetailsLineKey(section.id, line);
       kept.add(key);
       const before = base.get(key);
-      if (!before) return [line];
       const after = applied.get(key);
+      const passed = passedItems.get(line.pricing_keyword);
+      if (passed) return [knownDetailsLineWithoutItem(line, passed, before?.line, after?.line)];
+      if (!before) return [line];
       if (after === undefined) return [];
-      return after ? [knownDetailsMergedFields(line, before.line, after.line)] : [line];
+      return after ? [knownDetailsMergedLine(line, before.line, after.line)] : [line];
     }),
   }));
   // New applied lines (the resize note) go after the line that precedes them in the applied draft.
@@ -14524,7 +16973,24 @@ function knownDetailsMergedSections(currentSections = [], baseSections = [], app
   return sections.filter((section) => (section.lines || []).length);
 }
 
-function knownDetailsMergedRows(currentRows = [], baseRows = [], appliedRows = []) {
+// A price-later receipt is for one size: the row takes the applied draft's, also where staff took up the old one. An open
+// line gets it at its next tick. A price staff typed, and Included, stay whatever Apply changed in the row's words or item.
+function knownDetailsMergedRow(row, before, after, lineIsOpen) {
+  const merged = knownDetailsMergedFields(row, before, after);
+  const offer = before.unmatched_pricing_offer;
+  if (offer && after.unmatched_pricing_offer && [row.unmatched_pricing_offer, row.deferred_pricing].includes(offer)) {
+    merged.unmatched_pricing_offer = after.unmatched_pricing_offer;
+    if (row.deferred_pricing) merged.deferred_pricing = after.unmatched_pricing_offer;
+  }
+  if (lineIsOpen) delete merged.deferred_pricing;
+  const typed = typedPriceAuthority(heldPriceAuthority(row), merged, {
+    unitChanged: canonicalPricingAuthorityUnit(merged.unit || "") !== canonicalPricingAuthorityUnit(row.unit || "") });
+  return normalizeLineItem(typed ? { ...merged, pricing_authority: typed } : merged);
+}
+
+// Each row follows its line in linesBefore and linesAfter, { line id: the line }: where the line keeps the quantity staff
+// gave it, the row keeps its own quantity and price, and where Apply took the line's item off, the row loses that price.
+function knownDetailsMergedRows(currentRows = [], baseRows = [], appliedRows = [], linesBefore = new Map(), linesAfter = new Map(), passedItems = new Map()) {
   const base = knownDetailsEntriesByKey(baseRows, knownDetailsRowKey);
   const applied = knownDetailsEntriesByKey(appliedRows, knownDetailsRowKey);
   const kept = new Set();
@@ -14532,13 +16998,21 @@ function knownDetailsMergedRows(currentRows = [], baseRows = [], appliedRows = [
     const key = knownDetailsRowKey(row);
     kept.add(key);
     const before = base.get(key);
+    const [lineBefore, lineAfter] = [linesBefore, linesAfter].map((lines) => lines.get(row.source_basis_line_id));
+    if (lineAfter && passedItems.has(lineBefore?.pricing_keyword)) {
+      return [withoutReincludedSelection(revisedQuoteRowForApply(row, lineBefore, lineAfter))];
+    }
     if (!before) return [row];
     const after = applied.get(key);
-    if (after === undefined) return JSON.stringify(row) === JSON.stringify(before) ? [] : [row];
-    return after ? [{
-      ...normalizeLineItem(knownDetailsMergedFields(row, before, after)),
+    if (after === undefined) return knownDetailsSameValue(row, before) ? [] : [row];
+    if (!after) return [row];
+    if (lineBefore && lineAfter && lineBefore.quantity === lineAfter.quantity && !knownDetailsSameValue(before.quantity, after.quantity)) {
+      return [revisedQuoteRowForApply(row, lineBefore, lineAfter)];
+    }
+    return [{
+      ...knownDetailsMergedRow(row, before, after, Boolean(lineBefore && lineAfter) && basisLineAllowsOutput(lineBefore) && !basisLineAllowsOutput(lineAfter)),
       ...(row.reincluded_catalog_selection ? { reincluded_catalog_selection: row.reincluded_catalog_selection } : {}),
-    }] : [row];
+    }];
   });
   appliedRows.forEach((row) => {
     const key = knownDetailsRowKey(row);
@@ -14565,38 +17039,65 @@ function knownDetailsCountedResizeNote(sections, currentSections = [], resized =
   }));
 }
 
+// The note that names the lines whose item Apply took off. The applied draft names those the analysis gave such an item;
+// staff can have chosen one for another line, or another item for one of these.
+function knownDetailsPassedItemFindings(findings, linesBefore, sections, passed) {
+  if (!passed) return findings;
+  const items = new Set(passed.items.map((item) => item.pricing_keyword));
+  const names = sections.flatMap((section) => section.lines
+    .filter((line) => items.has(linesBefore.get(line.id)?.pricing_keyword) && normalizeBasisTag(line.tag) !== "Exclude")
+    .map((line) => `"${line.text.length <= 120 ? line.text : `${line.text.slice(0, 117).trimEnd()}...`}"${section.title ? ` (${section.title})` : ""}`));
+  // As many names as a saved quote keeps of one text (SAVED_DRAFT_TEXT_MAX_CHARS on the server), then how many more there are.
+  let shown = names.length;
+  const text = () => `${passed.notes[names.length === 1 ? 0 : 1]} ${names.slice(0, shown).join("; ")}${shown < names.length ? `; and ${names.length - shown} more` : ""}`;
+  while (text().length > 5000) shown -= 1;
+  return [...findings.filter((finding) => finding.id !== passed.finding_id), ...(names.length ? [{ id: passed.finding_id, text: text() }] : [])];
+}
+
 function applyKnownDetailsSize(proposal) {
   const snapshot = isPlainObject(state.originalAnalysisSnapshot) ? state.originalAnalysisSnapshot : null;
   const applied = proposal.applied;
   const standardDecisions = currentStandardServiceDecisions();
-  // The applied draft as the analysis itself would have shown it: Confirm tags and standard rows.
-  const appliedSections = confirmOnlyQuoteBasisSections(applied.quote_basis_sections);
-  const appliedRows = withStandardServiceRows(appliedSections, applied.line_items.map((item) => (
-    typeof canonicalizePrimaryOrderFields === "function" ? canonicalizePrimaryOrderFields(item) : item
-  )).map(normalizeLineItem), standardDecisions).lineItems.map(normalizeLineItem);
+  const linesById = (list) => new Map(list.flatMap((section) => section.lines || []).filter((line) => line.id).map((line) => [line.id, line]));
+  const linesBefore = linesById(state.quoteBasisSections);
   // Without an analysis snapshot there is nothing staff changed to keep.
   const baseSections = snapshot ? confirmOnlyQuoteBasisSections(snapshot.quote_basis_sections || []) : state.quoteBasisSections;
   const baseRows = snapshot && Array.isArray(snapshot.line_items) ? snapshot.line_items : state.lineItems;
+  // The applied draft as the analysis itself would have shown it: Confirm tags and standard rows, which a size does not change.
+  const appliedSections = confirmOnlyQuoteBasisSections(applied.quote_basis_sections);
+  const appliedRows = withStandardServiceRows(appliedSections, applied.line_items.map((item) => (
+    typeof canonicalizePrimaryOrderFields === "function" ? canonicalizePrimaryOrderFields(item) : item
+  )).map(normalizeLineItem), standardDecisions, linesBefore, baseRows).lineItems.map(normalizeLineItem);
+  const passedItems = new Map((proposal.passed_items?.items || []).map((item) => [item.pricing_keyword, item]));
   const sections = canonicalQuoteBasisSections(knownDetailsCountedResizeNote(
-    knownDetailsMergedSections(state.quoteBasisSections, baseSections, appliedSections), state.quoteBasisSections, proposal.resized_lines));
+    knownDetailsMergedSections(state.quoteBasisSections, baseSections, appliedSections, passedItems), state.quoteBasisSections, proposal.resized_lines));
+  const linesAfter = linesById(sections);
+  state.lineItems = knownDetailsMergedRows(state.lineItems, baseRows, appliedRows, linesBefore, linesAfter, passedItems);
   state.quoteBasisSections = sections;
   state.quoteBasis = { ...state.quoteBasis, ...quoteBasisFromSections(sections) };
-  state.lineItems = knownDetailsMergedRows(state.lineItems, baseRows, appliedRows);
-  applyStandardServiceRows(standardDecisions);
+  applyStandardServiceRows(standardDecisions, new Map([...linesBefore].map(([id, line]) => [id, linesAfter.get(id) || line])));
   state.boothDimensions = normalizeBoothDimensions(applied.project);
+  // A size changes no price staff gave, so what the analysis said about those stays.
+  state.analysisFindings = [...knownDetailsPassedItemFindings(applied.analysis_findings || [], linesBefore, sections, proposal.passed_items),
+    ...typedPriceFindings(state.analysisFindings)];
   captureOriginalAnalysisSnapshot({
     ...applied, source: snapshot?.source, analysis_mode: snapshot?.analysis_mode, warnings: snapshot?.warnings,
   }, appliedRows);
+  // In a copy: which pricing reference and which lines' catalogue prices the applied draft goes by (copiedAnalysis).
+  if (applied.copied_matches) {
+    Object.assign(state.originalAnalysisSnapshot, { pricing_reference: snapshot?.pricing_reference || applied.pricing_reference, copied_matches: applied.copied_matches });
+  }
 }
 
 async function decideKnownDetailsSize(action) {
   const proposal = state.knownDetailsSize?.proposal;
   if (!proposal || appIsBusy() || !["apply", "discard"].includes(action)) return;
   if (action === "apply") {
+    HeldOutput.clearForBasisChange();
+    // Staff applied it, so a quote too long to save says so again.
+    quoteSaveConflict.tooLongSaid = "";
     applyKnownDetailsSize(proposal);
     state.basisConfirmed = false;
-    state.outputRows = [];
-    state.originalOutputRows = [];
     setDownloadFiles([]);
     markOutputRowsDirty();
   }
@@ -14758,7 +17259,12 @@ function patchBasisLines(lineIds, source) {
   const outputLineCount = reviewLines.filter((line) => basisLineAllowsOutput(line)).length;
   const nextHeader = patchedNodeFromHtml(quoteBasisHeaderHtml(source, reviewLines.length, outputLineCount));
   if (!nextHeader) return false;
+  // A duplicate note follows its lines; the whole card is redrawn when the findings list comes or goes.
+  const findings = card.querySelector(":scope > .analysis-findings-card");
+  const nextFindings = patchedNodeFromHtml(renderAnalysisFindings());
+  if (Boolean(findings) !== Boolean(nextFindings)) return false;
   patches.forEach(([row, next]) => patchNodeInPlace(row, next));
+  if (findings) patchNodeInPlace(findings, nextFindings);
   patchNodeInPlace(header, nextHeader);
   return true;
 }
@@ -14839,7 +17345,9 @@ function possibleMatchBasisDetailText(line = {}) {
 
 function catalogBackedPossibleMatchText(line = {}, match = {}) {
   const reference = pricingReferenceLineText(match.description || match.pricing_reference_description || match.catalog_description || "");
-  const detail = possibleMatchBasisDetailText(line) || reference;
+  const said = possibleMatchBasisDetailText(line);
+  // A line whose item Apply took off still says that item's name in front of its detail.
+  const detail = (said.startsWith(`${reference} - `) ? said.slice(reference.length + 3) : said) || reference;
   return `[ ${reference} ] - ${detail}`;
 }
 
@@ -14886,17 +17394,16 @@ function applyPossiblePricingMatch(sectionId, lineIndex, matchIndex) {
   delete nextLine.possible_pricing_matches;
   delete nextLine.possible_catalog_matches;
   section.lines[lineNumber] = nextLine;
+  // Preserve the unpriced input until the server admits this explicit selection.
+  // Projecting through old output first invalidates its pricing authority.
+  HeldOutput.clearForBasisChange();
   state.quoteBasisSections = sections;
   state.quoteBasis = quoteBasisFromSections(sections);
   state.basisConfirmed = false;
-  // Preserve the unpriced input until the server admits this explicit selection.
-  // Projecting through old output first invalidates its pricing authority.
-  state.outputRows = [];
-  state.originalOutputRows = [];
   setDownloadFiles([]);
   markOutputRowsDirty();
   updateQuoteBasisCard("edited");
-  syncControlStates();
+  keepQuoteChange();
 }
 
 function reincludedCatalogueSelectionKey(line, section, row) {
@@ -15031,19 +17538,16 @@ function applyBasisTag(sectionId, nextTag, lineIndex = null, group = null) {
 
 // The tick and X, and Re's Include or Exclude after Apply, all save a tag change through here.
 function commitBasisTagPlan(plan) {
-  const { sections, deferralChanged, pricingChanges, changedLineIds } = plan;
-  const outputsCleared = deferralChanged && Boolean(state.outputRows.length || state.originalOutputRows.length);
+  const { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack } = plan;
+  const outputsCleared = deferralChanged && HeldOutput.clearForBasisChange();
+  const deletedRowsBack = HeldOutput.tagged(changedLineIds);
   if (pricingChanges.size) {
-    state.lineItems = [...state.lineItems.filter((row) => !pricingChanges.has(row.source_basis_line_id)), ...pricingChanges.values()];
-  }
-  if (deferralChanged) {
-    state.outputRows = [];
-    state.originalOutputRows = [];
+    state.lineItems = [...state.lineItems.filter((row) => !pricingChanges.has(row.source_basis_line_id)),
+      ...withoutEndedPrices([...pricingChanges.values()], sections, rowsBack)];
   }
   state.quoteBasisSections = sections;
   state.quoteBasis = quoteBasisFromSections(sections);
   const rows = currentReinclusionRows();
-  const reinclusionChanged = plan.reinclusionChanged || rows !== state.lineItems;
   // Rows that lost a re-include mark are saved with the lines the click changed.
   const unmarked = rows === state.lineItems ? [] : rows.filter((row, index) => row !== state.lineItems[index]).map((row) => row.source_basis_line_id);
   state.lineItems = rows;
@@ -15052,16 +17556,13 @@ function commitBasisTagPlan(plan) {
   // Clearing Output can move other lines between groups, so that redraws the whole card.
   if (outputsCleared) updateQuoteBasisCard("edited");
   else updateBasisLines([...changedLineIds, ...pricingChanges.keys()], "edited");
-  syncControlStates();
-  if (deferralChanged || reinclusionChanged) {
-    // syncControlStates has just written the browser copy. Only the changed lines are sent (#429).
-    queueQuoteSessionDraftStateSave({
-      quoteGenerated: false,
-      sessionStateSaved: true,
-      lineDecisions: [...new Set([...changedLineIds, ...pricingChanges.keys(), ...unmarked].filter(Boolean))],
-      clearOutput: outputsCleared,
-    });
-  }
+  // Only the changed lines are sent (#429), or the whole quote when this click set Output aside or brings back a row
+  // deleted there (what staff did there is saved with it), or changed a line that has no id to send it by.
+  const wholeQuote = outputsCleared || deletedRowsBack || rowsBack.size > 0 || changedLineIds.some((id) => !id);
+  keepQuoteChange({
+    quoteGenerated: false,
+    ...(wholeQuote ? {} : { lineDecisions: [...new Set([...changedLineIds, ...pricingChanges.keys(), ...unmarked].filter(Boolean))] }),
+  });
 }
 
 function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null) {
@@ -15070,9 +17571,11 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
   if (!section) return null;
   let changed = false;
   let deferralChanged = false;
-  let reinclusionChanged = false;
   const pricingChanges = new Map();
   const changedLineIds = [];
+  // Lines X'd or ticked that lost their row when it was deleted in Output: the analysis' row comes back with the line.
+  const rowsBack = new Set();
+  const deleted = new Set(HeldOutput.deletedIds());
   section.lines = (section.lines || []).map((line, index) => {
     if (lineIndex !== null && lineIndex !== index) return line;
     if (group && (basisLineIsInformationalDimension(line) || basisPricingGroup(line, section) !== group)) return line;
@@ -15088,11 +17591,14 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     }
     const acceptsCustom = Boolean(offer) || (nextTag === "Include" && basisLineAcceptsAsAiProposal(line));
     const resolvedTag = acceptsCustom ? "Custom" : nextTag;
-    const reincluded = rememberReincludedCatalogueSelection(line, section, resolvedTag, row);
-    if (reincluded) {
-      reinclusionChanged = true;
-      pricingChanges.set(reincluded.source_basis_line_id, reincluded);
+    const rowIsBack = Boolean(row) && normalizeBasisTag(line.tag) !== resolvedTag && basisRowIsFromAnalysis(line)
+      && ((Boolean(line.pricing_keyword) && deleted.has(row.source_basis_line_id)) || copiedCatalogueMatchHolds(line));
+    if (rowIsBack) {
+      pricingChanges.set(row.source_basis_line_id, row);
+      [line.id, row.source_basis_line_id].filter(Boolean).forEach((id) => rowsBack.add(id));
     }
+    const reincluded = !rowIsBack && rememberReincludedCatalogueSelection(line, section, resolvedTag, row);
+    if (reincluded) pricingChanges.set(reincluded.source_basis_line_id, reincluded);
     const customPricing = isCustomPricingBasisLine(line) || resolvedTag === "Custom";
     const customConfirmed = customPricing && nextTag !== "Exclude";
     const currentTag = normalizeBasisTag(line.tag);
@@ -15106,7 +17612,7 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     };
   });
   if (!changed && !pricingChanges.size) return null;
-  return { sections, deferralChanged, reinclusionChanged, pricingChanges, changedLineIds };
+  return { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack };
 }
 
 function basisChatIntroMessage() {
@@ -15192,10 +17698,11 @@ function basisChatAuthorityRecordKeys(value) {
 function detachedBasisChatAuthorityValue(value, depth = 0, budget = { nodes: 0 }) {
   const maxDepth = typeof BASIS_CHAT_AUTHORITY_MAX_DEPTH === "number" ? BASIS_CHAT_AUTHORITY_MAX_DEPTH : 40;
   const maxNodes = typeof BASIS_CHAT_AUTHORITY_MAX_NODES === "number" ? BASIS_CHAT_AUTHORITY_MAX_NODES : 20000;
-  if (depth > maxDepth || budget.nodes >= maxNodes) {
-    throw new TypeError("Basis authority exceeds its admission limits.");
-  }
-  budget.nodes += 1;
+  if (depth > maxDepth) throw new TypeError("Basis authority exceeds its admission limits.");
+  const frozen = value && typeof value === "object" ? BASIS_CHAT_FROZEN_RECORDS.get(value) || 0 : 0;
+  budget.nodes += frozen || 1;
+  if (budget.nodes > maxNodes) throw new QuoteBasisTooLarge("Basis authority exceeds its admission limits.");
+  if (frozen) return value;
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number") {
     if (!Number.isFinite(value)) throw new TypeError("Basis authority contains a non-finite number.");
@@ -15256,13 +17763,24 @@ function detachedBasisChatAuthorityValue(value, depth = 0, budget = { nodes: 0 }
   return copy;
 }
 
+// A record frozen here, and every record in it, cannot change any more, so it is walked once: later checks take it as it
+// is, by its counted size. The quote on the page can change, so it is walked every time.
+const BASIS_CHAT_FROZEN_RECORDS = new WeakMap();
+const BASIS_CHAT_ORIGINS = new WeakSet();
+
 function recursivelyFreezeBasisChatAuthority(value) {
-  if (!value || typeof value !== "object" || Object.isFrozen(value)) return value;
-  Reflect.ownKeys(value).forEach((key) => {
-    const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    if (descriptor && "value" in descriptor) recursivelyFreezeBasisChatAuthority(descriptor.value);
-  });
-  return Object.freeze(value);
+  freezeBasisChatRecord(value);
+  return value;
+}
+
+function freezeBasisChatRecord(value) {
+  if (!value || typeof value !== "object") return 1;
+  let nodes = BASIS_CHAT_FROZEN_RECORDS.get(value) || 0;
+  if (nodes) return nodes;
+  nodes = 1;
+  Object.keys(value).forEach((key) => { nodes += freezeBasisChatRecord(value[key]); });
+  BASIS_CHAT_FROZEN_RECORDS.set(Object.freeze(value), nodes);
+  return nodes;
 }
 
 function basisChatAuthorityStrictEqual(left, right) {
@@ -15351,6 +17869,7 @@ function rawBasisChatTarget(sections = state.quoteBasisSections, selector = stat
 }
 
 function canonicalBasisChatProposalOrigin(origin) {
+  if (BASIS_CHAT_ORIGINS.has(origin)) return origin;
   const supplied = detachedBasisChatAuthorityValue(origin);
   basisChatRequireExactKeys(supplied, ["_originVersion", "quoteSessionId", "outputRevision", "quoteBasisSections", "quoteBasis", "selector", "selectedLine"], "Basis origin");
   if (supplied._originVersion !== BASIS_CHAT_PROPOSAL_ORIGIN_VERSION
@@ -15374,6 +17893,7 @@ function canonicalBasisChatProposalOrigin(origin) {
     ["selector", selector],
     ["selectedLine", selectedLine],
   ].forEach(([key, value]) => Object.defineProperty(canonical, key, { value, enumerable: true, configurable: true, writable: true }));
+  BASIS_CHAT_ORIGINS.add(canonical);
   return recursivelyFreezeBasisChatAuthority(canonical);
 }
 
@@ -15445,9 +17965,9 @@ function canonicalBasisChatAuthorityOwner(owner) {
   const supplied = detachedBasisChatAuthorityValue(owner);
   basisChatRequireExactKeys(supplied, ["status", "origin", "lineage"], "Basis authority owner");
   if (!["running", "proposal"].includes(supplied.status)) throw new TypeError("Basis authority owner status is invalid.");
-  supplied.origin = canonicalBasisChatProposalOrigin(supplied.origin);
-  supplied.lineage = canonicalBasisChatLineage(supplied.lineage);
-  return recursivelyFreezeBasisChatAuthority(supplied);
+  return recursivelyFreezeBasisChatAuthority({
+    ...supplied, origin: canonicalBasisChatProposalOrigin(supplied.origin), lineage: canonicalBasisChatLineage(supplied.lineage),
+  });
 }
 
 function basisChatIsoTimestamp(value) {
@@ -15489,9 +18009,7 @@ function canonicalBasisChatOperation(operation, options = {}) {
       throw new TypeError("Saved basis operation is stale.");
     }
   }
-  supplied.proposalOrigin = origin;
-  supplied.lineage = lineage;
-  return recursivelyFreezeBasisChatAuthority(supplied);
+  return recursivelyFreezeBasisChatAuthority({ ...supplied, proposalOrigin: origin, lineage });
 }
 
 function basisChatOperationIsCurrent(operation, token) {
@@ -15534,9 +18052,40 @@ function bindBasisChatServerOperation(operation, jobResponse, token) {
   return running;
 }
 
+// A Re message whose reply could not be read is kept: the page is free again, and the message still owns its job (#209).
+function basisChatIsKept() {
+  return Boolean(state.basisChat.busyOwnerId) && basisChatRuntimeAuthority?.controlOwner === false;
+}
+
+function keptBasisChatLine() {
+  const text = String((selectedBasisLine() || parseBasisLine(state.basisChat.line)).text || "").trim();
+  return `"${text.length > 80 ? `${text.slice(0, 77)}...` : text}"`;
+}
+
+// A kept message another job replaced, or whose quote changed or whose time ran out, can no longer be used: say so.
+function dropSupersededBasisChat() {
+  if (!basisChatIsKept()) return;
+  if (state.activeJob?.type === "basis_chat" && normalizeActiveJob(state.activeJob, { restoring: true })) return;
+  invalidateBasisChatAuthority();
+}
+
+// Re while a message is kept: on its own line it reads that reply again, on another it names the line to check first.
+function checkKeptBasisChat(sectionId, lineIndex) {
+  if (state.basisChat.sectionId === sectionId && state.basisChat.lineIndex === lineIndex) {
+    state.restorableOverlay = "basis_chat";
+    void resumeSavedJob();
+    return;
+  }
+  // The same message, closed with its x, is a new press: said again.
+  renderMessages([], "", { source: "basis_chat" });
+  renderMessages([withErrorCode(`Your last Re message was about ${keptBasisChatLine()} and its reply is not read yet. Press Re on that line first.`, "RESULT_NOT_READY")],
+    "error", { source: "basis_chat" });
+}
+
 function invalidateBasisChatAuthority(expectedToken = null) {
   if (expectedToken !== null && !basisChatRuntimeTokenIsCurrent(expectedToken)) return false;
   const hadBusyOwner = Boolean(state.basisChat.busyOwnerId);
+  const wasKept = basisChatIsKept();
   if (hadBusyOwner) {
     stopElapsedTimer("basisChatElapsed");
     elements.basisChatMessages?.querySelectorAll("[data-basis-chat-typing]").forEach((item) => item.remove());
@@ -15546,9 +18095,13 @@ function invalidateBasisChatAuthority(expectedToken = null) {
   state.basisChat.authorityOwner = null;
   state.basisChat.busyOwnerId = null;
   state.basisChat.completionNotice = null;
-  if (hadBusyOwner) state.isAnalysisRunning = false;
+  if (hadBusyOwner && !wasKept) state.isAnalysisRunning = false;
   renderBasisChatBusyControls(false);
   revokeBasisChatRuntimeAuthority(expectedToken);
+  if (wasKept) {
+    renderMessages([], "", { source: "basis_chat" });
+    renderMessages([BASIS_CHAT_DROPPED_MESSAGE], "warn", { source: "basis_chat_dropped" });
+  }
   return true;
 }
 
@@ -15657,14 +18210,13 @@ function canonicalTargetOnlyBasisChatProposal(proposal, authoritativeOrigin, aut
     });
   });
   const admitted = Object.create(null);
-  Reflect.ownKeys(supplied).filter((key) => !["quote_basis", "quote_basis_sections", "line_items", "_origin", "_lineage"].includes(key)).forEach((key) => {
+  Reflect.ownKeys(supplied).filter((key) => !["quote_basis", "quote_basis_sections", "lineItems", "line_items", "_origin", "_lineage"].includes(key)).forEach((key) => {
     Object.defineProperty(admitted, key, { value: supplied[key], enumerable: true, configurable: true, writable: true });
   });
   Object.defineProperties(admitted, {
     message: { value: typeof supplied.message === "string" && supplied.message.trim() ? supplied.message.trim() : "AI drafted a proposed quote basis update.", enumerable: true },
     quoteBasis: { value: nextBasis, enumerable: true },
     quoteBasisSections: { value: nextSections, enumerable: true },
-    lineItems: { value: detachedBasisChatAuthorityValue(state.lineItems), enumerable: true },
     _origin: { value: origin, enumerable: true },
     _lineage: { value: lineage, enumerable: true },
   });
@@ -15813,6 +18365,9 @@ function clearBasisChatOperation(operation, token) {
   return true;
 }
 
+// The answer's Discard and Apply can come to lie where Send was pressed: Re scrolls to them in a low window, and grows for them.
+const basisAnswerJump = new PageJump();
+
 function setBasisChatProposal(proposal, authoritativeLineage, token) {
   let admitted;
   try {
@@ -15839,6 +18394,7 @@ function setBasisChatProposal(proposal, authoritativeLineage, token) {
   elements.basisChatApplyButton.disabled = false;
   elements.basisChatKeepButton.disabled = false;
   appendBasisChatMessage("assistant", "I drafted a proposed update below. Review it, then apply or discard.");
+  basisAnswerJump.go(elements.basisChatProposalActions, "nearest");
   saveSessionState();
   return true;
 }
@@ -15928,7 +18484,7 @@ function openBasisChatOverlay(scope = "line", options = {}) {
         <span class="basis-confidence-pill" title="AI confidence">${escapeHtml(confidenceLabel)}</span>
       </span>
       <span class="basis-chat-selected-body">
-        <span class="basis-chat-selected-quantity">${escapeHtml(displayQuantityLabel)}</span>
+        <span class="${basisQuantityClass("basis-chat-selected-quantity", displayQuantityLabel)}">${escapeHtml(displayQuantityLabel)}</span>
         <span class="basis-chat-selected-text">${escapeHtml(line.text || state.basisChat.line)}</span>
       </span>
     </span>
@@ -15973,8 +18529,40 @@ function restoreBasisChatOverlay() {
     quantityLabel: saved.quantityLabel,
     preserveState: true,
   });
+  halfTypedReMessage.putBack();
   return true;
 }
+
+// The Re message staff were typing when the page was left: kept in the tab's browser copy and put back in its box, on the
+// line it was for. When the box does not open again, staff are told what was in it (sayEntryNotKept).
+const halfTypedReMessage = {
+  kept: null,
+
+  now() {
+    if (!reMessageIsTyped()) return this.kept;
+    const { sectionId, lineIndex } = state.basisChat;
+    return { text: String(elements.basisChatPrompt.value).slice(0, 1000), sectionId, lineIndex, sessionId: safeQuoteSessionId(state.quoteSessionId || "") };
+  },
+
+  restore({ reMessage, quoteSessionId }) {
+    this.kept = isPlainObject(reMessage) && typeof reMessage.text === "string" && reMessage.text.trim() && reMessage.sessionId
+      && reMessage.sessionId === safeQuoteSessionId(quoteSessionId || "") ? reMessage : null;
+  },
+
+  putBack() {
+    const { kept } = this;
+    if (!kept || kept.sectionId !== state.basisChat.sectionId || kept.lineIndex !== state.basisChat.lineIndex) return;
+    this.kept = null;
+    elements.basisChatPrompt.value = kept.text;
+  },
+
+  // Called once the page has opened again.
+  sayIfNotPutBack() {
+    if (!this.kept) return;
+    entryNotKept ||= { text: this.kept.text.trim(), sessionId: this.kept.sessionId };
+    this.kept = null;
+  },
+};
 
 function closeBasisChatOverlay() {
   basisChatOverlayGeneration += 1;
@@ -16029,16 +18617,15 @@ function normalizeServerBasisChatProposal(proposal, operation, jobResponse, toke
 async function pollBasisChatOperation(operation, token) {
   let current = canonicalBasisChatOperation(operation);
   while (basisChatOperationIsCurrent(current, token)) {
-    const response = await getJson(`/api/jobs/${encodeURIComponent(current.lineage.serverJobId)}`, { logFetchFailure: false });
+    const answer = await readJob(current.lineage.serverJobId);
     if (!basisChatOperationIsCurrent(current, token)) return { superseded: true };
-    if (!response.ok) return response.data?.fetch_failed || response.data?.page_unloading
-      ? { preserved: true }
-      : { invalid: true, response };
+    if (isInterruptedJobPoll(answer)) return { preserved: true, answer };
+    if (!answer.ok) return { invalid: true };
     let job;
     try {
-      job = canonicalBasisChatJobResponse(response.data, current.lineage.serverJobId);
+      job = canonicalBasisChatJobResponse(answer.data, current.lineage.serverJobId);
     } catch (_error) {
-      return { invalid: true, response };
+      return { invalid: true };
     }
     if (FINAL_JOB_STATUSES.has(job.status)) return { job };
     await delay(900);
@@ -16062,7 +18649,16 @@ async function buildAiBasisChatResponse(text, options = {}) {
   const failedNotice = (message) => [message, message.startsWith(BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE) ? null : continuation];
   if (!operation && !canStartAnalysis()) return null;
   if (!operation) {
-    const origin = basisChatProposalOrigin();
+    let origin;
+    try {
+      // Refused before the AI is asked: a change to a quote that cannot be saved could not be kept.
+      if (quoteBasisIsTooLong(state.quoteBasisSections)) throw new QuoteBasisTooLarge("Basis authority exceeds its admission limits.");
+      origin = basisChatProposalOrigin();
+    } catch (error) {
+      if (!(error instanceof QuoteBasisTooLarge)) throw error;
+      appendBasisChatMessage("assistant", withErrorCode(QUOTE_TOO_LONG_MESSAGE, "NEEDS_INPUT"));
+      return { errorDisplayed: true };
+    }
     invalidateBasisChatAuthority();
     const lineage = newBasisChatLineage();
     token = mintBasisChatRuntimeAuthority("running", origin, lineage);
@@ -16092,20 +18688,34 @@ async function buildAiBasisChatResponse(text, options = {}) {
   }
   saveSessionState();
   if (!setBasisChatBusy(true, token)) return { superseded: true };
+  renderMessages([], "", { source: "basis_chat" });
   syncControlStates();
   const typingMessage = elements.basisChatOverlay.hidden ? null : appendBasisChatTyping();
   if (typingMessage) startElapsedTimer("basisChatElapsed", Date.now());
   let preserveOwnership = false;
+  // No answer about this message's job: it stays this page's. At the limit the page is free again and says how to read it.
+  const keepOperation = (answer) => {
+    preserveOwnership = true;
+    if (!answer.unanswered) return { preserved: true };
+    stopElapsedTimer("basisChatElapsed");
+    removeBasisChatTyping(typingMessage);
+    setBasisChatBusy(false, token);
+    syncControlStates();
+    // Asked to sign in, staff read that message first.
+    if (!state.authenticationRecoveryRequested) {
+      const message = failureMessage(`The AI reply about ${keptBasisChatLine()} could not be read. ${BASIS_CHAT_UNREAD_ADVICE}`, answer.data, "RESULT_NOT_READY");
+      if (elements.basisChatOverlay.hidden) renderMessages([message], "error", { source: "basis_chat" });
+      else appendBasisChatMessage("assistant", message);
+    }
+    return { preserved: true };
+  };
   try {
     if (operation.phase === "starting" && options.resume === true) {
-      const lookup = await getJson(`/api/jobs/${encodeURIComponent(operation.lineage.requestedJobId)}`, { logFetchFailure: false });
+      const lookup = await readJob(operation.lineage.requestedJobId);
       if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
+      if (isInterruptedJobPoll(lookup)) return keepOperation(lookup);
       if (!lookup.ok) {
-        if (lookup.data?.fetch_failed || lookup.data?.page_unloading) {
-          preserveOwnership = true;
-          return { preserved: true };
-        }
-        const [message, kept] = failedNotice(basisChatFriendlyError(lookup.data));
+        const [message, kept] = failedNotice(lookup.unknown ? failureMessage(RE_NOT_SENT_MESSAGE, lookup.data, "NOT_FOUND") : basisChatFriendlyError(lookup.data));
         finishBasisChatNotice(operation, "error", message, typingMessage, token, kept);
         return { errorDisplayed: true };
       }
@@ -16114,13 +18724,10 @@ async function buildAiBasisChatResponse(text, options = {}) {
       saveSessionState();
     } else if (operation.phase === "starting") {
       const requestPayload = basisChatPayload(text, continuation);
-      const started = await startJob("basis_chat", requestPayload, { jobId: operation.lineage.requestedJobId });
+      const started = await startJobOnce("basis_chat", requestPayload, operation.lineage.requestedJobId);
       if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
+      if (isInterruptedJobPoll(started) || started.data?.page_unloading) return keepOperation(started);
       if (!started.ok) {
-        if (started.data?.fetch_failed || started.data?.page_unloading) {
-          preserveOwnership = true;
-          return { preserved: true };
-        }
         const [message, kept] = failedNotice(basisChatFriendlyError(started.data));
         finishBasisChatNotice(operation, "error", message, typingMessage, token, kept);
         return { errorDisplayed: true };
@@ -16131,10 +18738,7 @@ async function buildAiBasisChatResponse(text, options = {}) {
     }
     const polled = await pollBasisChatOperation(operation, token);
     if (polled.superseded) return { superseded: true };
-    if (polled.preserved) {
-      preserveOwnership = true;
-      return { preserved: true };
-    }
+    if (polled.preserved) return keepOperation(polled.answer);
     if (!basisChatOperationIsCurrent(operation, token) || polled.invalid) {
       if (basisChatOperationIsCurrent(operation, token)) finishBasisChatNotice(operation, "error", basisChatFriendlyError(), typingMessage, token, continuation);
       return { errorDisplayed: true };
@@ -16147,7 +18751,9 @@ async function buildAiBasisChatResponse(text, options = {}) {
       return { errorDisplayed: true };
     }
     if (Object.prototype.hasOwnProperty.call(result, "proposal")) {
+      // Counted as setBasisChatProposal counts it: the change is held with the quote before and after it, and its rows.
       const proposal = normalizeServerBasisChatProposal(result.proposal, operation, job, token);
+      detachedBasisChatAuthorityValue(proposal);
       return { proposal, lineage: operation.lineage, token };
     }
     // A clarification is the AI's question back, shown like an answer; Apply stays off. The operator's next
@@ -16159,9 +18765,10 @@ async function buildAiBasisChatResponse(text, options = {}) {
     if (answer && !finishBasisChatNotice(operation, isQuestion ? "clarification" : "answer", answer, typingMessage, token, asked)) return { superseded: true };
     if (!answer && !finishBasisChatNotice(operation, "error", basisChatFriendlyError(), typingMessage, token, continuation)) return { superseded: true };
     return answer ? { answer, noticeDisplayed: true } : { errorDisplayed: true };
-  } catch (_error) {
+  } catch (error) {
     if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
-    finishBasisChatNotice(operation, "error", basisChatFriendlyError(), typingMessage, token, continuation);
+    finishBasisChatNotice(operation, "error", error instanceof QuoteBasisTooLarge ? withErrorCode(QUOTE_TOO_LONG_MESSAGE, "NEEDS_INPUT") : basisChatFriendlyError(),
+      typingMessage, token, continuation);
     return { errorDisplayed: true };
   } finally {
     if (!preserveOwnership && basisChatOperationIsCurrent(operation, token)) {
@@ -16233,11 +18840,10 @@ function applyBasisChatProposal() {
     return;
   }
   state.basisConfirmed = false;
+  HeldOutput.clearForBasisChange();
   state.quoteBasisSections = revised.sections;
   state.quoteBasis = quoteBasisFromSections(revised.sections);
   state.lineItems = revised.lineItems;
-  state.outputRows = [];
-  state.originalOutputRows = [];
   state.outputErrors = [];
   setDownloadFiles([]);
   if (typeof renderPricingMatches === "function") renderPricingMatches([]);
@@ -16248,7 +18854,7 @@ function applyBasisChatProposal() {
   invalidateBasisChatAuthority();
   resetBasisChatProposal();
   closeBasisChatOverlay();
-  syncControlStates();
+  keepQuoteChange();
   // Include or Exclude is the line's own tick or X, so the saved tag, mark and price are the tick's.
   if (revised.nextTag) {
     const plan = withBasisPricingIndex(() => planBasisTagChanges(revised.sectionId, revised.nextTag, revised.lineIndex));
@@ -16283,12 +18889,27 @@ function applyRevisedRow(admitted) {
   return { sections, lineItems, sectionId, lineIndex, nextTag: tickTag };
 }
 
+// The price staff gave a row, for the row as it reads now: Included stays, and a typed price stays for the same unit.
+function typedPriceAuthority(held, row, { reference = currentPricingReference(), unitChanged = false } = {}) {
+  if (held?.variant === "included") return buildPricingAuthority("included", row, { reference });
+  if (held?.variant !== "manual" || unitChanged) return null;
+  const kept = { ...held, context: pricingAuthorityContext(row) };
+  if (typedPriceInOtherCurrency({ ...row, pricing_authority: kept })) return kept;
+  return buildPricingAuthority("manual", row, { reference, price: held.price,
+    ...(Object.prototype.hasOwnProperty.call(held, "price_currency") ? { priceCurrency: held.price_currency } : {}) });
+}
+
+// The price a row holds: one that counts, or one typed in a currency the quote no longer has.
+function heldPriceAuthority(row, reference = currentPricingReference()) {
+  return normalizeOutputPricingAuthority(row.pricing_authority, row, { reference }) || typedPriceInOtherCurrency(row);
+}
+
 // The row keeps only a price it already held, checked against the row before the change: a typed
 // price and Included stay, a catalogue price stays for the same item; a new unit, another item and a
 // price to be discussed (its receipt names the old line) ask again. Nothing comes from the proposal.
 function revisedQuoteRowForApply(row, before, line) {
   const reference = currentPricingReference();
-  const held = normalizeOutputPricingAuthority(row.pricing_authority, row, { reference });
+  const held = heldPriceAuthority(row, reference);
   const { pricing_authority, deferred_pricing, unmatched_pricing_offer, ...rest } = row;
   const next = {
     ...rest,
@@ -16306,13 +18927,8 @@ function revisedQuoteRowForApply(row, before, line) {
   const unitChanged = canonicalPricingAuthorityUnit(next.unit) !== canonicalPricingAuthorityUnit(row.unit || "");
   // Only the tag changed: the row stays as it is and the tick decides its price.
   if (!reworded && !unitChanged && numberOrNull(next.quantity) === numberOrNull(row.quantity)) return row;
-  let authority = null;
-  if (held?.variant === "included") {
-    authority = buildPricingAuthority("included", next, { reference });
-  } else if (held?.variant === "manual" && !unitChanged) {
-    authority = buildPricingAuthority("manual", next, { reference, price: held.price,
-      ...(Object.prototype.hasOwnProperty.call(held, "price_currency") ? { priceCurrency: held.price_currency } : {}) });
-  } else if (held?.variant === "catalog" && !unitChanged && !differentItem) {
+  let authority = typedPriceAuthority(held, next, { reference, unitChanged });
+  if (held?.variant === "catalog" && !unitChanged && !differentItem) {
     authority = buildPricingAuthority("catalog", next, { reference, price: held.price,
       catalogItem: pricingReferenceCatalogItem(reference, held.catalog_item_id) });
   }
@@ -16325,17 +18941,19 @@ function revisedQuoteRowForApply(row, before, line) {
   // Confirm restores the price only while the mark matches the line (dropUnusableReinclusions, the server).
   // A waiting row whose price staff took away (deleted or retyped in Output) stays that way whatever Re
   // changes, so Confirm still drops it and Output asks for a price; only a new tick or Reset Output undoes it.
-  const released = !authority && Boolean(row.reincluded_catalog_selection) && row.pricing_authority?.variant === "historical";
+  // So does a row whose catalogue price waits for the next Confirm (on a copy, or put back by Reset Draft).
+  const waiting = !authority && row.pricing_authority?.variant === "historical"
+    && (Boolean(row.reincluded_catalog_selection) || copiedCatalogueMatchHolds(line));
   return {
-    ...normalizeLineItem({ ...next, pricing_authority: authority || buildPricingAuthority(released ? "historical" : "none", next) }),
-    ...((released || !unitChanged) && row.reincluded_catalog_selection ? { reincluded_catalog_selection: row.reincluded_catalog_selection } : {}),
+    ...normalizeLineItem({ ...next, pricing_authority: authority || buildPricingAuthority(waiting ? "historical" : "none", next) }),
+    ...((waiting || !unitChanged) && row.reincluded_catalog_selection ? { reincluded_catalog_selection: row.reincluded_catalog_selection } : {}),
   };
 }
 
 // A catalogue line Re turns into another item loses its catalogue price (a typed price and Included stay).
 function revisedLineDropsCataloguePrice(before, after, row = null) {
   if (!before?.pricing_keyword || String(after?.pricing_keyword || "") === String(before.pricing_keyword)) return false;
-  const held = row ? normalizeOutputPricingAuthority(row.pricing_authority, row) : null;
+  const held = row ? heldPriceAuthority(row) : null;
   return !["manual", "included"].includes(held?.variant);
 }
 
@@ -16356,6 +18974,8 @@ function missingCustomerFields() {
   if (!elements.projectTitle.value.trim()) missing.push("Quotation Title");
   if (!elements.showName.value.trim()) missing.push("Show name");
   if (!elements.quoteDate.value.trim()) missing.push("Quote date");
+  // A year typed as 27 stays the year 27, which no Excel date can be (the server's QUOTE_DATE_YEARS).
+  else if (!/^20\d{2}-/.test(elements.quoteDate.value.trim())) missing.push("Quote date with a year from 2000 to 2099");
   if (!elements.projectNumber.value.trim()) missing.push("Project number");
   // A rate that is needed and not above 0 is refused, never read as 1 (#442).
   if (collectQuoteExchangeRate() === null) missing.push("Exchange rate above 0");
@@ -16367,6 +18987,7 @@ function missingQuoteCompanyFields() {
   const missing = [];
   const hasLines = (value) => splitLines(value).length > 0;
   if (!state.headerLogo?.data_url) missing.push("Header logo");
+  else if (!pictureLogoDataUrl(state.headerLogo.data_url)) missing.push("Header logo in PNG or JPEG");
   if (!hasLines(elements.headerDetails.value)) missing.push("Header details");
   if (!elements.quoteCompanyName.value.trim()) missing.push("Quotation Company");
   if (!elements.acceptanceText.value.trim()) missing.push("Acceptance text");
@@ -16400,15 +19021,18 @@ function firstMissingDetailsPanel() {
   return missingCustomerFields().length ? "customer" : "quote_company";
 }
 
-function startAnalysisBlockReason() {
-  if (quoteCommercialReviewRequired()) return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
+// `starting`: an analysis starts, rather than Next going on to the results a quote already has.
+function startAnalysisBlockReason({ starting = false } = {}) {
+  if (quoteCommercialReviewRequired()) return quoteCommercialReviewText();
   if (state.isAnalysisRunning) return "Analysis is already running.";
   if (state.isGenerating) return "Quotation generation is already running.";
   if (state.isPreparingOutput) return "Output is being prepared.";
   if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_ANALYSIS_REASON;
   if (!hasReferenceFilesForAnalysis()) return "Reference files from this saved quote are unavailable in this browser. Upload the reference images again before starting analysis.";
   return customerDetailsBlockReason("Complete Customer details before starting analysis")
-    || quoteCompanyDetailsBlockReason("Complete Quote Company details before starting analysis");
+    || quoteCompanyDetailsBlockReason("Complete Quote Company details before starting analysis")
+    // The server refuses an analysis without one.
+    || (generationProfileIdForPayload() || (!starting && quoteHasDerivedResults()) ? "" : NO_COMPANY_PROFILE_REASON);
 }
 
 function canStartAnalysis() {
@@ -16435,21 +19059,145 @@ function applyDraftBasis(basis = {}) {
 }
 
 function applyDraftLineItems(lineItems = []) {
+  const before = state.outputRows.length && !outputIsOlder() ? state.outputRows : state.lineItems;
   state.basisConfirmed = false;
-  state.lineItems = lineItems.map((item) => (
+  state.lineItems = withTypedPricesInOtherCurrency(lineItems.map((item) => (
     typeof canonicalizePrimaryOrderFields === "function" ? canonicalizePrimaryOrderFields(item) : item
-  )).map(normalizeLineItem);
+  )).map(normalizeLineItem), before);
   state.outputRows = [];
   state.originalOutputRows = [];
+  state.heldOutput = null;
   state.outputErrors = [];
 }
 
+// The price staff gave a row counts for the row as it read then, and an analysis writes every row anew. The server gives a
+// price back only where the rows it was sent read as the new ones; here one goes back where staff had changed the row's own
+// words or section, or Reset Draft had set Output aside (#445 row 50): the line reads as in the last analysis (analysed),
+// with the same item and, for a typed price, the same unit. before: the quote's rows with staff's prices, the latest first.
+function withTypedPricesAfterAnalysis(rows, before, analysed) {
+  const [givenOf, analysedOf] = [firstRowOfEachLine(before), copiedSourceRows(analysed)];
+  const words = ({ section, description, unit }) => JSON.stringify([section, description, unit]);
+  return rows.map((row) => {
+    const [given, was] = [givenOf.get(HeldOutput.idOf(row)), analysedOf(row)];
+    if (!staffPriceOf(given) || staffPriceOf(row) || !was) return row;
+    const [now, own, then] = [row, given, was].map(pricingAuthorityContext);
+    if (words(now) !== words(then) || now.pricing_keyword !== own.pricing_keyword) return row;
+    const authority = typedPriceAuthority(heldPriceAuthority(given), row, { unitChanged: own.unit !== now.unit });
+    if (!authority) return row;
+    const { deferred_pricing, unmatched_pricing_offer, ...rest } = row;
+    return normalizeLineItem({ ...rest, status: authority.variant === "manual" ? "manual-price" : "", pricing_authority: authority });
+  });
+}
+
+function firstRowOfEachLine(rows) {
+  const byLine = new Map();
+  rows.forEach((row) => { if (!byLine.has(HeldOutput.idOf(row))) byLine.set(HeldOutput.idOf(row), row); });
+  return byLine;
+}
+
+// The price staff gave this row, "" for none: typed, in any currency, or Included.
+function staffPriceOf(row) {
+  const held = row && heldPriceAuthority(row);
+  return ["manual", "included"].includes(held?.variant) ? HeldOutput.price({ pricing_authority: held }) : "";
+}
+
 // A successful analysis replaces every line, so the standard rows are back at Confirm like the others (owner,
-// INT-SQAG-202612170011).
+// INT-SQAG-202612170011). A price staff gave a line that reads as before stays.
 function applyAnalysedDraft(data = {}) {
+  // Output has no row for an X'd line; the quote's own rows still do. What staff typed in an Output that a change of Quote
+  // Basis set aside is still theirs, as at the next Confirm (#445).
+  const before = [...(state.heldOutput ? HeldOutput.typedBack(state.lineItems) : quoteLineItems()), ...state.lineItems];
+  const notPriced = new Set([...STANDARD_SERVICE_ROWS.map((row) => row.id), ""]);
+  const pricedRows = (rows) => rows.filter((row) => !notPriced.has(HeldOutput.idOf(row)));
+  const typedIn = pricedRows([...(state.outputRows.length ? state.outputRows : state.heldOutput?.rows || []), ...before]);
+  const analysed = state.originalAnalysisSnapshot;
+  // Until staff confirm, or price a row again, the prices that the last analysis' notes name are still to be answered for.
+  const named = state.originalOutputRows.length || state.heldOutput ? [] : typedPriceFindings(analysed?.analysis_findings).flatMap((finding) => finding.rows || []);
+  // A line staff gave other words in Quote Basis is another line: its price is not for the one the analysis writes.
+  const [lineNow, lineThen] = [HeldOutput.lines(), HeldOutput.lines(analysed?.quote_basis_sections)].map(HeldOutput.byId);
+  const reworded = (id) => lineNow.get(id)?.text !== lineThen.get(id)?.text;
+  // A refused currency's message names lines and prices this analysis may write anew, and an Output it closes.
+  renderMessages([], "", { source: CURRENCY_KEPT_SOURCE });
   applyDraftBasis(data);
   applyDraftLineItems(data.line_items || []);
-  applyStandardServiceRows(undecidedStandardServiceRows());
+  state.lineItems = withTypedPricesAfterAnalysis(state.lineItems, pricedRows(before).filter((row) => !reworded(HeldOutput.idOf(row))), analysed?.line_items || []);
+  applyStandardServiceRows(undecidedStandardServiceRows(), undefined, before);
+  state.analysisFindings = [...state.analysisFindings, ...typedPricesAfterAnalysisFindings(pricesStaffGave(typedIn, named))];
+}
+
+const TYPED_PRICES_FINDING = "typed-prices";
+
+function typedPriceFindings(findings) {
+  return (Array.isArray(findings) ? findings : []).filter((finding) => finding?.id === TYPED_PRICES_FINDING);
+}
+
+// The price staff gave each line and the words they gave it for: for one that a note of the last analysis names, those noted there.
+function pricesStaffGave(rows, named) {
+  const givenOf = new Map();
+  firstRowOfEachLine(rows).forEach((row, id) => {
+    if (!staffPriceOf(row)) return;
+    const { variant, price, currency, price_currency } = heldPriceAuthority(row);
+    givenOf.set(id, { source_basis_line_id: id, section: row.section, description: row.description,
+      pricing_authority: { variant, price, currency, ...(price_currency === undefined ? {} : { price_currency }) } });
+  });
+  named.forEach((given) => givenOf.set(HeldOutput.idOf(given), given));
+  return givenOf;
+}
+
+// What Analysis Findings say of the prices staff gave (givenOf: by line), now that the analysis has written every line: which
+// one is on a row that reads differently from the one it was given for, which one was not kept, and which line is gone.
+// Each note holds the prices it names (rows), so the next analysis writes it anew: a note is true for the quote as it stands.
+function typedPricesAfterAnalysisFindings(givenOf) {
+  const nowOf = firstRowOfEachLine(state.lineItems);
+  const reads = (row) => JSON.stringify([row.section, row.description].map((words) => canonicalPricingAuthorityText(words || "")));
+  const inBasis = HeldOutput.byId(HeldOutput.lines());
+  const readsNow = new Set(state.lineItems.map(reads));
+  const [reworded, notKept, gone] = [[], [], []];
+  givenOf.forEach((given, id) => {
+    const now = nowOf.get(id);
+    if (staffPriceOf(now) === HeldOutput.price(given)) {
+      if (reads(now) !== reads(given)) reworded.push({ given, now });
+    } else (now || inBasis.has(id) || readsNow.has(reads(given)) ? notKept : gone).push(given);
+  });
+  const one = (rows, single, several) => (rows.length === 1 ? single : several);
+  // More room than the message box has, within what a saved quote keeps of one text (SAVED_DRAFT_TEXT_MAX_CHARS on the server).
+  const words = (text) => shortRowWords({ description: text }, 60);
+  const givenFor = ({ given, now }) => (now.description === given.description ? "it" : words(given.description))
+    + (now.section === given.section ? "" : ` in ${words(given.section)}`);
+  return [
+    [reworded.map(({ given }) => given), () => `Re-Analyse put its own words or section back and kept the ${one(reworded, "price", "prices")} given for yours: ${
+      namedInMessage(reworded, (row) => `${words(row.now.description)} (${typedPriceText(row.given)}, given for ${givenFor(row)})`)}. Check ${one(reworded, "its price", "their prices")} in Output after Confirm.`],
+    [notKept, () => `Re-Analyse wrote the ${one(notKept, "line", "lines")} anew, so the ${one(notKept, "price given in Output was", "prices given in Output were")} not kept for ${
+      typedPriceNames(notKept, 60)}. Check ${one(notKept, "its price", "their prices")} in Output after Confirm.`],
+    [gone, () => `Re-Analyse found no ${one(gone, "line", "lines")} for ${typedPriceNames(gone, 60)}, so ${one(gone, "its price is", "their prices are")} not in the quote.`],
+  ].filter(([rows]) => rows.length).map(([rows, text]) => ({ id: TYPED_PRICES_FINDING, text: text(), rows }));
+}
+
+// The rows of the last analysis with a price staff gave, where staff have chosen the line's list price since (rowsNow: the
+// quote's rows): by line, with that list price. The later choice holds, also when Reset Draft goes back to the analysis
+// (#445). A price from the reference as it was before a change does not count on the row: the next Confirm asks for today's.
+// So it does in a copy, whose rows hold no list price: its notes say which line held one (copiedCatalogueMatches).
+function listPricesChosenSince(rows, rowsNow, copiedMatches = []) {
+  const nowOf = firstRowOfEachLine(rowsNow);
+  const heldInSource = new Set(copiedMatches.filter((note) => note.match).map((note) => note.source_basis_line_id));
+  return new Map(rows.flatMap((row) => {
+    const [id, chosen] = [HeldOutput.idOf(row), staffPriceOf(row) && nowOf.get(HeldOutput.idOf(row))];
+    if (!chosen) return [];
+    const [now, own] = [chosen, row].map(pricingAuthorityContext);
+    const atListPrice = (authority) => ({ ...row, price_mode: "Priced", display_price: "", unit_price_override: "", status: "", pricing_authority: authority });
+    if (now.unit !== own.unit) return [];
+    if (heldInSource.has(id) && !now.pricing_keyword && !staffPriceOf(chosen)) return [[id, copiedQuotePricingRow(atListPrice({ variant: "catalog" }))]];
+    return chosen.pricing_authority?.variant === "catalog" && now.pricing_keyword === own.pricing_keyword
+      ? [[id, normalizeLineItem(atListPrice({ ...chosen.pricing_authority, context: own }))]] : [];
+  }));
+}
+
+// The notes of the last analysis without the prices of these lines, written anew for the quote's rows as they are now.
+function findingsWithoutPricesOf(findings, lines) {
+  if (!lines.size) return findings;
+  const named = typedPriceFindings(findings).flatMap((finding) => finding.rows || []).filter((given) => !lines.has(HeldOutput.idOf(given)));
+  return [...findings.filter((finding) => finding?.id !== TYPED_PRICES_FINDING),
+    ...typedPricesAfterAnalysisFindings(new Map(named.map((given) => [HeldOutput.idOf(given), given])))];
 }
 
 function validQuoteDraftVersion(version) {
@@ -16463,6 +19211,12 @@ function validPricingLedgerReceipt(ledger) {
 
 function pricingSelectionRefusalReason(reason) {
   return ["unit_review_required", "contradiction", "not_in_catalogue", "reference_changed", "ineligible"].includes(reason);
+}
+
+// The refused selection as Output keeps it. `selection_reasons` has the reason that pages opened before it was known
+// cannot take: the size had no unit.
+function pricingSelectionIssue(data, { source_basis_line_id, reason }) {
+  return { source_basis_line_id, reason: data.selection_reasons?.[source_basis_line_id] === "unit_missing" ? "unit_missing" : reason };
 }
 
 function unchangedDraftLedgerMatches(session, submittedVersion) {
@@ -16514,21 +19268,43 @@ function pricingSelectionAcknowledgement(data, sessionId, submittedVersion, requ
 function rememberPricingSelectionAcknowledgement({ session }, draftKey) {
   state.pricingLedgerRevisions = { [session.session_id]: session.pricing_ledger.rows };
   state.pricingDraftVersion = session.draft_version;
+  state.quoteSaveUnanswered = "";
+  ownQuoteSaves.accepted();
   if (draftKey) rememberConfirmedQuoteSessionDraft(session.session_id, draftKey);
   rememberSavedDraftAsAcknowledged(session.session_id, session.draft_version, draftKey);
 }
 
 // The server took this draft. While this page has a file change the server lacks, the copy does not count as saved: a
 // refresh then keeps it and asks, instead of replacing it or letting staff leave without the change.
-function rememberSavedDraftAsAcknowledged(sessionId, version, draftKey) {
+function rememberSavedDraftAsAcknowledged(sessionId, version, draftKey, fingerprint = draftKey ? recoveryDraftFingerprint(draftKey) : "") {
   if (draftFileContents.listIsOwed()) forgetRecoveryAcknowledgedDraft();
-  else rememberRecoveryAcknowledgedDraft(sessionId, version, draftKey);
+  else setRecoveryAcknowledgedDraft(sessionId, version, fingerprint, draftKey || "");
 }
 
-function requireQuoteDraftReopen() {
-  if (state.pricingDraftVersion !== false) state.quoteSaveConflictAnnounced = false;
+// unanswered: the code of an answer this page never got or could not read, or of a quote that is gone. "" when the quote
+// changed elsewhere, as far as the server can tell.
+function requireQuoteDraftReopen(unanswered = "") {
+  if (!unanswered && ownQuoteSaves.changeMayBeOwn) unanswered = "CONNECTION_LOST";
+  ownQuoteSaves.changeMayBeOwn = false;
+  if (state.pricingDraftVersion !== false) {
+    Object.assign(state, { quoteSaveConflictAnnounced: false, quoteSaveUnanswered: unanswered });
+    // What the server took from this page last stays known under the hold (QuoteSaveConflict.holdsNoChange).
+    if (recoveryAcknowledgement() && !ownQuoteSaves.changeIsUnheard()) recoveryAcknowledgedDraft = { ...recoveryAcknowledgedDraft, version: false };
+    else forgetRecoveryAcknowledgedDraft();
+  }
   state.pricingDraftVersion = false;
   saveSessionState();
+}
+
+// Why this page can no longer save to its quote, in the words and code of the first dialog that said so. Every step that
+// finds the quote held asks here.
+function quoteHeldCode() {
+  return state.quoteSaveUnanswered || "BASIS_STALE";
+}
+
+function quoteHeldMessage() {
+  if (quoteHeldCode() === "BASIS_STALE" && quoteSaveConflict.holdsNoChange()) return FAILURE_CODE_MESSAGES.get("BASIS_STALE");
+  return { BASIS_STALE: QUOTE_SAVE_CONFLICT_MESSAGE, NOT_FOUND: QUOTE_GONE_MESSAGE, RESULT_NOT_READY: QUOTE_SAVE_UNVERIFIED_MESSAGE }[quoteHeldCode()] || QUOTE_SAVE_UNANSWERED_MESSAGE;
 }
 
 function acknowledgeGeneratedQuoteDraft(session, submittedVersion) {
@@ -16544,7 +19320,64 @@ function acknowledgeGeneratedQuoteDraft(session, submittedVersion) {
   }
 }
 
-async function refreshLineItemsFromServer({ waitForPaint = false } = {}) {
+// Whether a row's catalogue price is from the pricing reference as it was before an admin changed it (#250).
+function pricedFromOldReference(row) {
+  const authority = row?.pricing_authority;
+  const digest = authority?.variant === "catalog" ? pricingReferenceAuthorityBasis(currentPricingReference())?.digest : "";
+  return Boolean(digest) && authority.catalog_digest !== digest;
+}
+
+// copiedPrices is a Duplicate's own request: it says which rows ask for their catalogue price, and the server answers
+// with the rows as sent (keep_rows_as_sent) instead of rebuilding a new quote's rows from Quote Basis.
+// One request does not always price every catalogue row: it asks for up to 100, and a row Reset Draft put back from the
+// last Confirm is sent as priced and comes back without its price, which the server ended when staff changed the row. So
+// does a row priced from the reference as it was before a change, which the first request may have asked for already (#250).
+// Output would ask staff for prices the next press of Confirm fills in, so those rows are asked for here, each once,
+// until none is left (#445). A line ticked back in whose old price is refused, or whose row staff changed or deleted,
+// still asks for one.
+async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices = null, isSettled = () => false } = {}) {
+  const wanted = copiedPrices || ((row) => !isSettled(row));
+  const idOf = (row) => String(row?.source_basis_line_id || "");
+  const atLastConfirm = new Set(state.originalOutputRows.filter((row) => row.pricing_authority?.variant === "catalog").map(idOf));
+  const sent = new Set(state.lineItems.filter((row) => pricedFromOldReference(row) || (!row.reincluded_catalog_selection
+    && (row.pricing_authority?.variant === "catalog" ? atLastConfirm.has(idOf(row)) : !["manual", "included"].includes(row.pricing_authority?.variant)))).map(idOf));
+  const asked = new Set();
+  const request = { keepRowsAsSent: Boolean(copiedPrices), asked };
+  const { outputRows, outputErrors } = state;
+  let result = await requestLineItemPrices({ ...request, waitForPaint, asks: wanted });
+  let issues = state.pricingIssues;
+  const asks = (row) => wanted(row) && sent.has(idOf(row)) && !asked.has(idOf(row));
+  while (result.ok && !state.lineItems.some((row) => row.reincluded_catalog_selection)
+    && pendingPricingSelections(asks).some((entry) => !entry.reinclude)) {
+    // The draft each request saves, and a request that fails, keep Output as it was.
+    Object.assign(state, { outputRows, outputErrors });
+    result = await requestLineItemPrices({ ...request, asks });
+    if (result.ok) state.pricingIssues = issues = [...issues, ...state.pricingIssues];
+  }
+  return result;
+}
+
+// What the answer to a request that saves the quote with its prices says about the quote. Refused before anything was saved:
+// the draft is still the one the server holds, so staff go on with it, and the refusal keeps its own words. No answer or a
+// server failure: saved or not, the next save goes on from it (OwnQuoteSaves). Either way that save is a whole one, and until
+// the server takes it nothing says that the rest is saved. A changed quote is held. So is one whose answer went through,
+// until the caller has read its version: an answer it cannot read keeps it held (#445).
+function settlePricingSelection(result, expectedVersion, sending) {
+  const { status, data } = result;
+  const refused = !result.ok && (data?.basis_undecided === true || (status >= 400 && status < 500 && status !== 409 && data?.status !== "conflict")
+    || Boolean(serverQuoteCommercialReviewFromResponse(data)) || data?.reason_code === "exchange_rate_invalid");
+  ownQuoteSaves.answered(sending, result);
+  if (result.ok || (!refused && (status === 409 || data?.status === "conflict"))) {
+    Object.assign(state, { pricingDraftVersion: false, quoteSaveConflictAnnounced: false, quoteSaveUnanswered: result.ok ? "INTERNAL_ERROR" : heldBecause(data) });
+    return false;
+  }
+  state.pricingDraftVersion = expectedVersion;
+  refusedQuoteSave.hold({});
+  return refused;
+}
+
+// One request of the above. `asks` says which rows may ask for a catalogue price; those sent are added to `asked`.
+async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = false, asks, asked }) {
   const conflict = (requestSuperseded = false) => ({
     ok: false,
     data: { status: "conflict", ...(requestSuperseded ? { request_superseded: true } : {}) },
@@ -16558,7 +19391,8 @@ async function refreshLineItemsFromServer({ waitForPaint = false } = {}) {
     reinclusionRowsAtLineQuantity();
     dropUnusableReinclusions();
   }
-  let selections = quoteSessionDraftStateCanSave() ? pendingPricingSelections() : [];
+  const keepRows = keepRowsAsSent ? { keep_rows_as_sent: true } : {};
+  let selections = quoteSessionDraftStateCanSave() ? pendingPricingSelections(asks) : [];
   const reinclusions = state.lineItems.filter((row) => row.reincluded_catalog_selection).length;
   const reinclusionsReady = () => selections.filter((entry) => entry.reinclude).length === reinclusions;
   const requireReopen = () => {
@@ -16571,9 +19405,10 @@ async function refreshLineItemsFromServer({ waitForPaint = false } = {}) {
   const recoveryEpoch = browserRecoveryEpoch;
   const isSessionCurrent = () => browserRecoveryEpoch === recoveryEpoch
     && safeQuoteSessionId(state.quoteSessionId || "") === sessionId;
-  if (reinclusions) {
+  if (reinclusions || (sessionId && ownQuoteSaves.unanswered() && quoteSessionDraftStateCanSave())) {
     // The server proves each line ticked back in against its saved excluded row, so the draft on
-    // screen (a typed quantity included) is saved before the selection is sent.
+    // screen (a typed quantity included) is saved before the selection is sent. So is one whose last save has no
+    // answer: the selection needs the version and the row revisions the server has now.
     const saveFailure = {};
     const saved = await saveQuoteSessionDraftState({ quoteGenerated: false, saveFailure });
     if (!isSessionCurrent()) return conflict(true);
@@ -16583,7 +19418,7 @@ async function refreshLineItemsFromServer({ waitForPaint = false } = {}) {
         status: "failed", page_unloading: saveFailure.failure?.page_unloading === true, quote_session_save_failure: saveFailure.failure || null,
       } };
     }
-    selections = pendingPricingSelections();
+    selections = pendingPricingSelections(asks);
     if (!reinclusionsReady()) return requireReopen();
   }
   // Selection checks revisions before saving its draft. Let it carry any queued draft,
@@ -16600,49 +19435,56 @@ async function refreshLineItemsFromServer({ waitForPaint = false } = {}) {
       while (quoteSessionDraftSavePromise && isCurrent()) await quoteSessionDraftSavePromise.catch(() => null);
       if (!isCurrent()) return conflict(true);
       if (state.pricingDraftVersion === false) return conflict();
-      selections = quoteSessionDraftStateCanSave() ? pendingPricingSelections() : [];
+      selections = quoteSessionDraftStateCanSave() ? pendingPricingSelections(asks) : [];
       if (!reinclusionsReady()) return requireReopen();
       if (selections.length) {
         const expectedVersion = state.pricingDraftVersion;
         if (!validQuoteDraftVersion(expectedVersion)) return requireReopen();
-        // A reload during the request cannot tell whether it committed.
-        requireQuoteDraftReopen();
         // Confirm is the one request that saves a line ticked back in as included, with its price.
-        const payload = buildLineItemNormalizePayload({ admitReinclusions: true });
+        const payload = { ...buildLineItemNormalizePayload({ admitReinclusions: true }), ...keepRows };
         const selectionDraft = payload.quote_session?.draft_state;
         const draftKey = selectionDraft ? quoteSessionDraftComparisonKey(selectionDraft) : "";
         if (selectionDraft) recordSavedExclusions(sessionId, selectionDraft.quoteBasisSections);
+        selections.forEach((entry) => asked.add(entry.source_basis_line_id));
+        saveSessionState();
+        const sending = ownQuoteSaves.send();
         result = await postJson("/api/quote-sessions/pricing-selections", {
           ...payload,
           pricing_selections: selections,
           expected_draft_version: expectedVersion,
-        }, { isCurrent, sessionId, persistSession: false });
+        }, { isCurrent, sessionId, persistSession: false, headers: sending.headers });
         if (!isCurrent()) return conflict(true);
+        const refusedUnsaved = settlePricingSelection(result, expectedVersion, sending);
         if (result.ok) {
-          const rows = result.data?.line_items;
-          if (!Array.isArray(rows) || !rows.every(isPlainObject)) return conflict();
-          acknowledgedRows = rows.map(normalizeLineItem);
+          const unreadable = () => { saveSessionState(); return conflict(); };
+          if (!pricedRowsAreComplete(payload.line_items)(result.data || {})) return unreadable();
+          acknowledgedRows = result.data.line_items.map(normalizeLineItem);
           const acknowledgement = pricingSelectionAcknowledgement(result.data, sessionId, expectedVersion, selections, acknowledgedRows);
-          if (!acknowledgement) return conflict();
+          if (!acknowledgement) return unreadable();
           rememberPricingSelectionAcknowledgement(acknowledgement, draftKey);
         } else {
-          if (result?.data?.basis_undecided === true) {
-            // The server found a line undecided and saved nothing (#334): the draft is still the one it holds.
-            state.pricingDraftVersion = expectedVersion;
+          if (refusedUnsaved) {
             saveSessionState();
-            return result;
+            // Over a size limit: the quote, the request or PDF pages.
+            return result.status === 413 ? { ...result, data: { ...result.data, quote_session_save_failure: quoteSessionSaveFailureFrom(result) } } : result;
           }
           const refused = refusedReinclusions(result, selections);
           if (refused.length) {
             // Refused before anything was saved: the draft is still the one on the server, so staff
             // go on editing it. The refused lines stay ticked without a price for Output to ask for.
             state.pricingDraftVersion = expectedVersion;
+            refusedQuoteSave.hold({});
             const ids = new Set(refused.map((entry) => entry.source_basis_line_id));
             state.lineItems = state.lineItems.map((row) => (ids.has(row.source_basis_line_id) ? withoutReincludedSelection(row) : row));
+            // An older Output may still hold the line: the price the server refused is not one to put back or ask for.
+            const ended = (row) => (ids.has(row.source_basis_line_id) && row.pricing_authority?.variant === "catalog"
+              ? normalizeOutputRow({ ...row, pricing_authority: buildPricingAuthority("historical", row) }) : row);
+            Object.assign(state, { outputRows: state.outputRows.map(ended), originalOutputRows: state.originalOutputRows.map(ended) });
             state.pricingIssues = refused;
             saveSessionState();
             return { ...result, data: { ...result.data, refused_reinclusions: refused } };
           }
+          saveSessionState();
         }
       }
     }
@@ -16653,33 +19495,45 @@ async function refreshLineItemsFromServer({ waitForPaint = false } = {}) {
       if (state.pricingDraftVersion !== false && !reinclusions && hold.options && !result?.ok
         && (result?.data?.basis_undecided === true || (result?.status !== 409 && result?.data?.status !== "conflict"))
         && isSessionCurrent() && !state.isPageUnloading) {
-        if (commitActiveOutputEditor({ commit: false }) === "blocked") blockedOutputDraftSaveOptions = hold.options;
-        else queueQuoteSessionDraftStateSave(hold.options);
+        queueQuoteSessionDraftStateSave(hold.options);
       }
     }
   }
   if (!result) {
-    result = await postJson("/api/line-items/normalize", buildLineItemNormalizePayload(), { isCurrent: isSessionCurrent, sessionId });
+    const url = "/api/line-items/normalize";
+    const payload = { ...buildLineItemNormalizePayload(), ...keepRows };
+    result = ownAnswer(url, await postJson(url, payload, { isCurrent: isSessionCurrent, sessionId }), pricedRowsAreComplete(payload.line_items));
     if (!isSessionCurrent()) return conflict(true);
   }
-  if (!result.ok || !Array.isArray(result.data.line_items)) return result;
+  if (!result.ok) return result;
   state.pricingIssues = (Array.isArray(result.data.selections) ? result.data.selections : [])
     .filter((entry) => entry?.status === "refused" && typeof entry.source_basis_line_id === "string" && pricingSelectionRefusalReason(entry.reason))
-    .map((entry) => ({ source_basis_line_id: entry.source_basis_line_id, reason: entry.reason }));
-  state.lineItems = retainExcludedBasisPricingRows(acknowledgedRows || result.data.line_items.map(normalizeLineItem), { confirmed: true });
+    .map((entry) => pricingSelectionIssue(result.data, entry));
+  state.lineItems = retainExcludedBasisPricingRows(
+    withTypedPricesInOtherCurrency(acknowledgedRows || result.data.line_items.map(normalizeLineItem), state.lineItems), { confirmed: true });
   state.outputRows = [];
   state.outputErrors = [];
   if (hold) saveSessionState();
   return result;
 }
 
+// An analysis' lines as they are saved beside the quote's own (its Reset Draft copy, its booth size card), held to the same
+// size. The price choices of an analysis too long to save stay on the quote's lines only, so a quote staff shorten by
+// choosing them can be saved; Reset Draft and Apply then give the lines without them.
+function savedAnalysisSections(sections) {
+  return quoteBasisIsTooLong(sections)
+    ? sections.map((section) => ({ ...section, lines: section.lines.map(({ possible_pricing_matches, possible_catalog_matches, ...line }) => line) }))
+    : sections;
+}
+
 function captureOriginalAnalysisSnapshot(data = {}, lineItems = state.lineItems) {
-  const sections = canonicalQuoteBasisSections(data.quote_basis_sections || data.quote_basis || state.quoteBasisSections);
+  const sections = savedAnalysisSections(canonicalQuoteBasisSections(data.quote_basis_sections || data.quote_basis || state.quoteBasisSections));
   state.originalAnalysisSnapshot = {
     quote_basis_sections: cloneQuoteBasisSections(sections),
     quote_basis: { ...state.quoteBasis, ...quoteBasisFromSections(sections) },
     line_items: lineItems.map(normalizeLineItem),
     boothDimensions: { ...state.boothDimensions },
+    analysis_findings: state.analysisFindings,
     source: data.source || state.draftSource || "",
     analysis_mode: normalizeAnalysisMode(data.analysis_mode || state.lastAnalysisMode),
     reference_file_signature: referenceFilesDependencySignature(),
@@ -16690,8 +19544,9 @@ function captureOriginalAnalysisSnapshot(data = {}, lineItems = state.lineItems)
 }
 
 
-// Explicit catalogue selections from Possible Match or from re-including a retained priced row.
-function pendingPricingSelections() {
+// Explicit catalogue selections from Possible Match or from re-including a retained priced row. `asks` leaves out the
+// rows that may not ask for a price.
+function pendingPricingSelections(asks = null) {
   const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
   const revisions = isPlainObject(state.pricingLedgerRevisions?.[sessionId]) ? state.pricingLedgerRevisions[sessionId] : {};
   const rows = new Map();
@@ -16705,7 +19560,8 @@ function pendingPricingSelections() {
     if (!itemId || line.custom_pricing || normalizeBasisTag(line.tag) !== "Include") return;
     const rowId = [line.id, line.source_line_item_id].map((value) => String(value || "")).find((value) => rows.get(value));
     const row = rowId ? rows.get(rowId) : null;
-    if (!row || ["manual", "included"].includes(row.pricing_authority?.variant) || selections.has(rowId)) return;
+    // A row marked Included asks for no catalogue price, also when the record of it is gone (an earlier release's quote).
+    if (!row || (asks && !asks(row)) || row.price_mode === "Included" || row.pricing_authority?.variant === "manual" || selections.has(rowId)) return;
     const revision = revisions[rowId];
     const reinclude = Boolean(row.reincluded_catalog_selection) || row.pricing_authority?.variant === "catalog";
     if (reinclude && (!row.reincluded_catalog_selection || (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 0))
@@ -16716,18 +19572,23 @@ function pendingPricingSelections() {
       ...(reinclude ? { reinclude: true } : {}),
     });
   }));
-  let ordinaryCount = 0;
-  return [...selections.values()].filter((entry) => entry.reinclude || ordinaryCount++ < 100);
+  return [...selections.values()];
 }
 
-// Confirm prices every line at its Quote Basis quantity, so a typed quantity keeps the selection. A waiting
-// row can still hold another count (the older Output's, or one typed in Output): it goes at its line's.
-function reinclusionRowsAtLineQuantity() {
+// Each included Quote Basis line by the ids its Output row may name it by; an id two lines share names none.
+function includedBasisLines() {
   const lines = new Map();
   (state.quoteBasisSections || []).forEach((section) => (section.lines || []).forEach((line) => {
     if (normalizeBasisTag(line.tag) !== "Include") return;
     new Set([line.id, line.source_line_item_id].filter(Boolean)).forEach((id) => lines.set(id, lines.has(id) ? null : line));
   }));
+  return lines;
+}
+
+// Confirm prices every line at its Quote Basis quantity, so a typed quantity keeps the selection. A waiting
+// row can still hold another count (the older Output's, or one typed in Output): it goes at its line's.
+function reinclusionRowsAtLineQuantity() {
+  const lines = includedBasisLines();
   const rows = state.lineItems.map((row) => {
     const line = row.reincluded_catalog_selection && row.pricing_authority?.variant === "catalog" ? lines.get(row.source_basis_line_id) : null;
     if (!line) return row;
@@ -16759,17 +19620,19 @@ function refusedReinclusions(result, selections) {
   const requested = new Set(selections.filter((entry) => entry.reinclude).map((entry) => entry.source_basis_line_id));
   return refused.every((entry) => isPlainObject(entry) && entry.status === "refused"
     && requested.has(entry.source_basis_line_id) && pricingSelectionRefusalReason(entry.reason))
-    ? refused.map(({ source_basis_line_id, reason }) => ({ source_basis_line_id, reason })) : [];
+    ? refused.map((entry) => pricingSelectionIssue(result.data, entry)) : [];
 }
 
 function openBlockingClarifications(questions = [], findings = [], project = {}) {
   state.analysisFindings = Array.isArray(findings) ? findings : [];
   state.blockingClarificationQuestions = Array.isArray(questions) ? questions : [];
+  state.clarificationFileSignature = referenceFilesDependencySignature();
   state.quoteBasis = { ...EMPTY_BASIS };
   state.quoteBasisSections = [];
   state.lineItems = [];
   state.outputRows = [];
   state.originalOutputRows = [];
+  state.heldOutput = null;
   state.basisConfirmed = false;
   state.boothDimensions = normalizeBoothDimensions(project || state.boothDimensions);
   state.knownDetailsSize = { proposal: null, decision: state.knownDetailsSize?.decision || null };
@@ -16781,8 +19644,9 @@ function openBlockingClarifications(questions = [], findings = [], project = {})
 }
 
 // An analysis that only asks questions gives no basis: staff answer first, and their earlier decisions on the standard rows stay.
-async function askBlockingClarifications(data, quoteCommercialSnapshot, reason) {
+async function askBlockingClarifications(data, quoteCommercialSnapshot, reason, analysisMode) {
   if (!Array.isArray(data.blocking_clarification_questions) || !data.blocking_clarification_questions.length) return false;
+  state.lastAnalysisMode = analysisMode;
   clearAiFailureBanner();
   openBlockingClarifications(data.blocking_clarification_questions, data.analysis_findings || state.analysisFindings || [], data.project || state.boothDimensions || {});
   restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason });
@@ -16790,8 +19654,45 @@ async function askBlockingClarifications(data, quoteCommercialSnapshot, reason) 
   return true;
 }
 
-function renderAnalysisFindings(findings = state.analysisFindings || []) {
-  const visibleFindings = (Array.isArray(findings) ? findings : [])
+// The lines a duplicate note names that still look alike, grouped as DuplicateRowCheck (webapp/duplicate_rows.py)
+// groups them: the same pricing reference row (or none), words, quantity and unit, and not excluded.
+function duplicateLineGroups(lineIds) {
+  const groups = new Map();
+  state.quoteBasisSections.flatMap((section) => section.lines || []).forEach((line) => {
+    if (!lineIds.includes(line.id) || normalizeBasisTag(line.tag) === "Exclude") return;
+    // The words in any script, as the server reads them (webapp/duplicate_rows.py `line_words`).
+    const words = new Set(String(line.text || "").toLowerCase().match(/[\p{L}\p{M}\p{N}]+(?:\.[0-9]+)?/gu));
+    const key = JSON.stringify([line.pricing_keyword || "", [...words].sort(), numberOrNull(line.quantity), normalizeUnit(line.unit)]);
+    groups.set(key, [...(groups.get(key) || []), line]);
+  });
+  return [...groups.values()].filter((lines) => lines.length > 1);
+}
+
+function duplicateLinesNote(lines) {
+  const words = String(lines[0].text || "").replace(/\s+/g, " ").trim();
+  const text = words.length > 120 ? `${words.slice(0, 117).trimEnd()}...` : words;
+  const quantity = numberOrNull(lines[0].quantity);
+  const measure = quantity > 0 ? ` (${[quantity, String(lines[0].unit || "").trim()].filter(Boolean).join(" ")} each)` : "";
+  return `Possible duplicate: ${lines.length} lines read "${text}" with the same quantity${measure}. `
+    + "If they are one item shown in more than one view, exclude all but one. "
+    + "If they are separate items, keep them and say where each one stands.";
+}
+
+// The findings as they read now. A duplicate note is kept as the ids of its lines only and worded here, so it follows
+// every change to them (X and back, quantity, Re, a chosen match, Known details size, Reset) and goes when they differ.
+function currentAnalysisFindings() {
+  const asks = (id) => (state.quoteBasisSections || []).some((section) => (section.lines || [])
+    .some((line) => [line.id, line.source_line_item_id].includes(id) && basisQuantityIsAsked(line)));
+  return (Array.isArray(state.analysisFindings) ? state.analysisFindings : []).flatMap((finding) => (
+    // A note that asks for a line's size goes once staff typed it, or left the line out.
+    finding?.asked_line_id ? (asks(finding.asked_line_id) ? [finding] : [])
+    : Array.isArray(finding?.line_ids)
+      ? duplicateLineGroups(finding.line_ids).map((lines) => ({ ...finding, text: duplicateLinesNote(lines) }))
+      : [finding]));
+}
+
+function renderAnalysisFindings() {
+  const visibleFindings = currentAnalysisFindings()
     .filter((finding) => String(finding?.text || "").trim());
   if (!visibleFindings.length) return "";
   return `
@@ -16856,17 +19757,27 @@ function renderClarificationQuestions() {
   `;
   const form = qs("#clarificationForm");
   form?.addEventListener("submit", handleClarificationSubmit);
+  form?.addEventListener("input", () => {
+    readClarificationAnswers(form);
+    keepQuoteChange();
+  });
 }
 
-async function handleClarificationSubmit(event) {
-  event.preventDefault();
-  const inputs = Array.from(event.currentTarget.querySelectorAll("[data-clarification-index]"));
-  inputs.forEach((input) => {
+function readClarificationAnswers(form = qs("#clarificationForm")) {
+  form?.querySelectorAll("[data-clarification-index]").forEach((input) => {
     const index = Number(input.dataset.clarificationIndex);
     if (!Number.isInteger(index) || !state.blockingClarificationQuestions[index]) return;
     state.blockingClarificationQuestions[index].answer = input.value.trim();
     state.blockingClarificationQuestions[index].status = input.value.trim() ? "answered" : "open";
   });
+}
+
+async function handleClarificationSubmit(event) {
+  event.preventDefault();
+  // Pressed again while the first press waits for a file: this one changes nothing that the first still sends.
+  if (appIsBusy()) return;
+  if (state.browserRecoveryFileOperations && !await filesAreReadForAnalysis()) return;
+  readClarificationAnswers();
   if ((state.blockingClarificationQuestions || []).some((question) => !String(question.answer || "").trim())) {
     renderClarificationQuestions();
     return;
@@ -16883,6 +19794,7 @@ function clearAiFailedDraftState() {
   state.lineItems = [];
   state.outputRows = [];
   state.originalOutputRows = [];
+  state.heldOutput = null;
   state.outputErrors = [];
   state.originalAnalysisSnapshot = null;
   state.basisConfirmed = false;
@@ -16900,6 +19812,7 @@ function showAiFailedDraftState(data = {}) {
   state.draftSource = data.source || "local";
   state.lastAnalysisMode = normalizeAnalysisMode(data.analysis_mode || state.lastAnalysisMode);
   const message = aiAnalysisFailureMessage(data);
+  state.aiFailureMessage = message;
   setWorkflowStage("basis_review");
   showAiFailureBanner(message);
   renderBasisFailureState(message);
@@ -16912,38 +19825,152 @@ function resetQuoteBasisToOriginal() {
   const snapshot = state.originalAnalysisSnapshot;
   if (!snapshot) return;
   invalidateBasisChatAuthority();
+  // Output has its own Reset Draft: this one leaves what was typed there to the next Confirm, like any basis change.
+  const deleted = HeldOutput.deletedIds();
+  const changed = new Map(state.quoteBasisSections.flatMap((section) => section.lines || []).map((line) => [line.id, line]));
+  HeldOutput.clearForBasisChange();
   state.quoteBasisSections = cloneQuoteBasisSections(snapshot.quote_basis_sections || snapshot.quote_basis || []);
   state.quoteBasis = cloneQuoteBasis(snapshot.quote_basis || quoteBasisFromSections(state.quoteBasisSections));
-  state.lineItems = Array.isArray(snapshot.line_items) ? snapshot.line_items.map(normalizeLineItem) : [];
+  // X'd lines, and lines turned into another item or unit since the analysis, have lost their price on the server too.
+  const lostPrice = (line) => basisLineIsSavedExcluded(line) || (changed.get(line.id)?.pricing_keyword || "") !== (line.pricing_keyword || "")
+    || normalizeUnit(changed.get(line.id)?.unit) !== normalizeUnit(line.unit);
+  const ended = new Set([...deleted, ...(snapshot.copied_matches || []).map((note) => note.source_basis_line_id),
+    ...state.quoteBasisSections.flatMap((section) => (section.lines || []).filter(lostPrice)
+      .flatMap((line) => [line.id, line.source_line_item_id].filter(Boolean)))]);
+  const analysed = Array.isArray(snapshot.line_items) ? snapshot.line_items.map(normalizeLineItem) : [];
+  const listPriceChosen = listPricesChosenSince(analysed, state.lineItems, snapshot.copied_matches);
+  state.lineItems = withoutEndedPrices(analysed.map((row) => listPriceChosen.get(HeldOutput.idOf(row)) || row), state.quoteBasisSections, ended);
   // Reset returns the standard rows to Confirm like every other line (owner, INT-SQAG-202611200003).
   applyStandardServiceRows(undecidedStandardServiceRows());
   state.boothDimensions = normalizeBoothDimensions(snapshot.boothDimensions || state.boothDimensions);
   state.lastAnalysisMode = normalizeAnalysisMode(snapshot.analysis_mode || state.lastAnalysisMode);
-  state.outputRows = [];
-  state.originalOutputRows = [];
   state.outputErrors = [];
-  state.analysisFindings = [];
+  state.analysisFindings = findingsWithoutPricesOf(Array.isArray(snapshot.analysis_findings) ? snapshot.analysis_findings : [], listPriceChosen);
   state.blockingClarificationQuestions = [];
+  state.clarificationFileSignature = "";
   state.basisConfirmed = false;
   setDownloadFiles([]);
   clearPricingReviewMessages();
   setWorkflowStage("basis_review");
   updateQuoteBasisCard(snapshot.source || "restored");
-  syncControlStates();
+  keepQuoteChange();
 }
 
 async function resetOutputDraft() {
   if (commitActiveOutputEditor() === "blocked") return;
   if (appIsBusy() || !state.originalOutputRows.length) return;
+  const before = state.outputRows;
   state.outputRows = snapshotOutputRows(state.originalOutputRows);
   state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
   state.outputErrors = [];
   markOutputRowsDirty();
   renderPricingMatches(state.outputRows);
   renderMatchSummary({ pricing_matches: state.outputRows });
-  renderOutputValidationMessages(outputRowsValid().errors);
+  renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
   setResultStatus("Output reset to confirmed basis", "is-warn");
+  const copied = noteCopiedRowsPutBack();
+  keepQuoteChange();
+  const answered = (state.basisConfirmed || copied) && await askEndedOutputPrices(before);
+  if (copied && answered) forgetConfirmedCopiedMatches();
+}
+
+// A copy's rows of its source's last Confirm come back without item or price, also while Quote Basis waits for Confirm
+// again. Until the server gives the copy's own price, which it may refuse or never do, and for a line that is X'd, each is
+// noted as its line's match, as a line the other Reset Draft puts back is (withoutEndedPrices): its line stays in its group
+// (#445). Returns whether there is such a row.
+function noteCopiedRowsPutBack() {
+  const snapshot = state.originalAnalysisSnapshot;
+  const back = new Set(state.outputRows.filter((row) => !row.pricing_keyword && row.pricing_authority?.variant === "historical").map(HeldOutput.idOf));
+  if (!snapshot?.copied_matches || !back.size) return false;
+  state.originalAnalysisSnapshot = { ...snapshot, copied_matches: snapshot.copied_matches.map((note) => (
+    note.analysed && back.has(note.source_basis_line_id) ? { ...note, match: note.analysed } : note)) };
+  return true;
+}
+
+// Why the rows Reset Draft put back have no price. A quote changed or deleted elsewhere is said in the "Quote not saved" dialog.
+function resetPricesNotGiven(answer) {
+  if (!answer || (answer.data?.status === "conflict" && (!state.quoteSaveUnanswered || state.quoteSaveUnanswered === "NOT_FOUND"))) return [];
+  const notGiven = "The prices of the rows Reset Draft put back were not given.";
+  if (state.quoteSaveUnanswered) return [withErrorCode(`${notGiven} The server did not answer. Reopen the quote, then press Reset Draft again.`, state.quoteSaveUnanswered)];
+  if (answer.data?.fetch_failed || answer.status >= 500) return [failureMessage(`${notGiven} The server did not answer. Press Reset Draft again.`, answer.data)];
+  if (answer.status === 429) return [withErrorCode(`${notGiven} Too many requests in a short time. Wait a minute, then press Reset Draft again.`, errorCodeFrom(answer.data))];
+  const review = serverQuoteCommercialReviewFromResponse(answer.data);
+  return [`${notGiven} ${review ? quoteCommercialReviewText(review) : genericFailureMessage(answer.data)}`];
+}
+
+// Reset Draft on Output put the last Confirm's rows back, and the server may have ended the catalogue price of a row staff
+// had deleted or changed (before: Output as it was). Those are asked for again in place, so the rows hold in the saved
+// quote and in its Excel; a row the server gives no price asks staff for one (#445). Nothing is sent when every catalogue
+// row was still at its price. Returns whether the server answered with prices.
+async function askEndedOutputPrices(before) {
+  const { idOf } = HeldOutput;
+  const [lines, rowBefore] = [includedBasisLines(), copiedSourceRows(before)];
+  // Until its own Confirm, a copy's Reset Draft gives its source's catalogue rows, without the item and price they had
+  // (copiedQuotePricingRow). Each is its line's item again, and asks for the copy's own price.
+  const copied = new Set();
+  const rows = state.outputRows.map((row) => {
+    const line = lines.get(idOf(row));
+    if (!line?.pricing_keyword || row.pricing_keyword || row.pricing_authority?.variant !== "historical" || row.price_mode === "Included") return row;
+    copied.add(idOf(row));
+    const { pricing_keyword, catalog_description, pricing_reference_description } = line;
+    return { ...row, pricing_keyword, catalog_description, pricing_reference_description, status: "matched" };
+  });
+  const catalogue = rows.filter((row) => copied.has(idOf(row)) || (row.pricing_authority?.variant === "catalog" && lines.get(idOf(row))));
+  const unitChanged = (row, was) => normalizeUnit(was.unit || "") !== normalizeUnit(row.unit || "");
+  const changed = catalogue.filter((row) => {
+    const was = rowBefore(row);
+    return copied.has(idOf(row)) || !was || unitChanged(row, was) || HeldOutput.price(was) !== HeldOutput.price(row);
+  });
+  if (!changed.length) return false;
+  // A typed or Included price leaves the catalogue's in place on the server, so only the rest is known to have ended.
+  const ended = new Set(changed.filter((row) => {
+    const was = rowBefore(row);
+    return !was || unitChanged(row, was) || !["manual", "included"].includes(was.pricing_authority?.variant);
+  }).map(idOf));
+  const unpriced = (row) => copiedOutputRow(row, { price_mode: "Priced", pricing_authority: { variant: "historical" } });
+  // Until the server answers, and if it does not or the tab is closed first, the quote holds no price that has ended.
+  const withoutAnswer = rows.map((row) => (ended.has(idOf(row)) ? unpriced(row) : row));
+  state.outputRows = withoutAnswer;
+  const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+  const recoveryEpoch = browserRecoveryEpoch;
+  const isCurrent = () => browserRecoveryEpoch === recoveryEpoch && safeQuoteSessionId(state.quoteSessionId || "") === sessionId;
+  const failure = {};
+  let priced = null;
+  state.isPreparingOutput = true;
   syncControlStates();
+  try {
+    // A deletion on its way to the server ends its price there first.
+    while (quoteSessionDraftSavePromise && isCurrent()) await quoteSessionDraftSavePromise.catch(() => null);
+    if (!isCurrent()) return false;
+    state.lineItems = state.lineItems.map((row) => (ended.has(idOf(row)) ? copiedQuotePricingRow(row) : row));
+    const wanted = new Set(catalogue.map(idOf));
+    priced = quoteCommercialReviewRequired() ? null
+      : await rowsPricedByServer(rows.map((row) => (wanted.has(idOf(row)) ? unpriced(row) : row)), rows, wanted, isCurrent, failure);
+    if (!isCurrent()) return false;
+    state.outputRows = priced || withoutAnswer;
+    state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+    markOutputRowsDirty();
+  } finally {
+    state.isPreparingOutput = false;
+    syncControlStates();
+  }
+  renderPricingMatches(state.outputRows);
+  renderMatchSummary({ pricing_matches: state.outputRows });
+  renderOutputValidationMessages([...resetPricesNotGiven(failure.answer), ...outputRowsValid(state.outputRows, { messages: true }).errors]);
+  keepQuoteChange({ quoteGenerated: true });
+  return Boolean(priced);
+}
+
+// A DELETE and its answer; a dropped connection comes back as a failed answer, and a new token is taken once, like postJson.
+async function deleteJson(url, { tokenRenewed = false } = {}) {
+  let response;
+  try {
+    response = await fetch(url, { method: "DELETE", headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {} });
+  } catch (_error) {
+    return postJsonFetchFailure(url);
+  }
+  if (response.status === 403 && !tokenRenewed && await refreshSessionToken()) return deleteJson(url, { tokenRenewed: true });
+  return { ok: response.ok, data: await jsonFromResponse(response), status: response.status };
 }
 
 function postJsonFetchFailure(url) {
@@ -16966,13 +19993,12 @@ function postJsonFetchFailure(url) {
 }
 
 async function fetchPostJsonResponse(url, payload, options = {}) {
-  const headers = { "Content-Type": "application/json" };
+  const headers = { "Content-Type": "application/json", ...options.headers };
   if (state.csrfToken) headers[state.csrfHeaderName] = state.csrfToken;
-  return fetch(url, {
-    method: "POST",
-    headers,
-    body: stringifyPricingReferenceJson(payload, options.pricingReferenceOrders),
-  });
+  const body = stringifyPricingReferenceJson(payload, options.pricingReferenceOrders);
+  // A browser finishes a request of a page it is closing only with keepalive, and refuses one of more than 64 KiB.
+  const keepalive = (state.isPageUnloading || document.visibilityState === "hidden") && new TextEncoder().encode(body).length <= 60 * 1024;
+  return fetch(url, { method: "POST", headers, body, ...(keepalive ? { keepalive } : {}) });
 }
 
 
@@ -17134,27 +20160,75 @@ async function jsonFromResponse(response, options = {}) {
         errors: genericFailureMessages({ error_reference: errorReference, fetch_failed: cut }),
       };
     }
-    return { status: "failed", fetch_failed: cut, page_unloading: cut && state.isPageUnloading, errors: genericFailureMessages({ fetch_failed: cut }) };
+    return { status: "failed", response_parse_failed: true, fetch_failed: cut, page_unloading: cut && state.isPageUnloading,
+      errors: genericFailureMessages({ fetch_failed: cut }) };
   }
 }
 
+// The app's own complete answer, or a failure (#209). isComplete(data) says whether a success holds everything this
+// request is answered with. An answer that is not the app's JSON, is cut short or lacks a part (a proxy's page, {}, a
+// 404 from something else) tells nothing about what the server did: it comes back failed, with `unread` true and no
+// status, so the caller keeps what staff had. The app's own refusal (its status or error text) passes through.
+function ownAnswer(url, result, isComplete) {
+  const { ok, data, status } = result;
+  const read = isPlainObject(data) && data.fetch_failed !== true && data.response_parse_failed !== true;
+  const refusal = () => typeof data.status === "string"
+    || (typeof data.error === "string" && (status !== 404 || data.error === "Not found"));
+  if (read && (ok ? isComplete(data) : refusal())) return { ...result, unread: false };
+  if (data?.fetch_failed === true) return { ...result, ok: false, status: 0, unread: true };
+  const errorReference = newClientErrorReference();
+  logClientEvent("client_error", { url, reason: "unreadable_answer", status, error_reference: errorReference });
+  return {
+    ok: false,
+    status: 0,
+    unread: true,
+    data: { status: "failed", error_reference: errorReference, errors: genericFailureMessages({ error_reference: errorReference }) },
+  };
+}
 
-async function applySessionData(data = {}) {
-  if (commitActiveOutputEditor() === "blocked") return false;
+// The app's answer to pricing the sent rows is whole when each one is priced or named as left out on purpose.
+function pricedRowsAreComplete(sentRows) {
+  const idOf = (row) => String(row?.source_basis_line_id || "");
+  return (data) => {
+    if (data.status !== "normalized" || !Array.isArray(data.line_items) || !data.line_items.every(isPlainObject)) return false;
+    const answered = [...data.line_items.map(idOf), ...(Array.isArray(data.unquoted_line_ids) ? data.unquoted_line_ids : [])];
+    const counts = new Map();
+    answered.forEach((id) => counts.set(id, (counts.get(id) || 0) + 1));
+    return sentRows.every((row) => {
+      const left = counts.get(idOf(row)) || 0;
+      counts.set(idOf(row), left - 1);
+      return left > 0;
+    });
+  };
+}
+
+// Another person (scope) signed in on this browser: this page's quote, and every copy but theirs, goes from the screen and
+// the browser.
+async function leaveForAnotherSignIn(scope) {
+  if (state.isRecoveryScopeTransitioning) return;
+  state.isRecoveryScopeTransitioning = true;
+  state.isBooting = true;
+  state.csrfToken = "";
+  clearQuoteSessionDraftSaveTimer();
+  markPageUnloading();
+  try {
+    await purgeBrowserRecoveryState(scope);
+  } finally {
+    window.location.reload();
+  }
+}
+
+async function applySessionData(data = {}, { entriesStayOpen = false } = {}) {
+  if (!entriesStayOpen && commitActiveOutputEditor() === "blocked") return false;
   const nextRecoveryScope = String(data.browser_recovery_scope || "").trim();
   if (!data.csrf_token || !nextRecoveryScope) return false;
   const previousRecoveryScope = currentBrowserRecoveryScope();
   if (previousRecoveryScope && previousRecoveryScope !== nextRecoveryScope) {
-    state.isRecoveryScopeTransitioning = true;
-    state.isBooting = true;
-    state.csrfToken = "";
-    clearQuoteSessionDraftSaveTimer();
-    markPageUnloading();
-    await purgeBrowserRecoveryState();
-    window.location.reload();
+    await leaveForAnotherSignIn(nextRecoveryScope);
     return false;
   }
   state.isRecoveryScopeTransitioning = false;
+  state.signedOutElsewhere = false;
   state.csrfHeaderName = data.csrf_header || CSRF_HEADER_NAME;
   state.csrfToken = data.csrf_token;
   state.authRequired = Boolean(data.auth_required);
@@ -17196,19 +20270,39 @@ function renderAuthState() {
 async function refreshSessionToken(options = {}) {
   const { ok, data } = await getJson("/api/session", { ...options, logFetchFailure: false });
   if (options.refreshFailure && data?.fetch_failed === true) options.refreshFailure.failure = data;
-  return ok && isPlainObject(data) && data.response_parse_failed !== true && await applySessionData(data);
+  return ok && isPlainObject(data) && data.response_parse_failed !== true && await applySessionData(data, options);
 }
 
 function authenticationRecoveryMarkerPresent() {
   try { return window.localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) === "1"; } catch { return true; }
 }
 
+// An analysis or a Re message goes on while staff sign in again (#209), and the page then only asks for its result: the
+// analysis comes back as already started, and a Re message is never sent again, also one not known to have started.
+// Every other running step is left behind, as staff press it again.
+function jobKeptForSignIn(activeJob) {
+  if (activeJob?.type === "basis_chat") return activeJob;
+  return activeJob?.type === "draft" ? { ...activeJob, phase: "running" } : null;
+}
+
+// A Re reply that has arrived and waits for staff, to Apply it or to answer its question, with nothing running: it is kept
+// over the sign-in like one still on its way.
+function basisChatReplyWaits(basisChat, activeJob) {
+  return !activeJob && ((basisChat?.authorityOwner?.status === "proposal" && Boolean(basisChat.proposal))
+    || basisChat?.completionNotice?.kind === "clarification");
+}
+
+// The Re chat stays open over the sign-in only with its own message still waiting or its reply waiting for staff.
+function overlayKeptForSignIn(overlay, activeJob, basisChat = null) {
+  return overlay === "basis_chat" && (activeJob?.type === "basis_chat" || basisChatReplyWaits(basisChat, activeJob)) ? overlay : "";
+}
+
 function authenticationRecoveryDraftSnapshot() {
   const snapshot = buildSessionSnapshot();
-  snapshot.activeJob = null;
-  snapshot.basisChat = null;
-  snapshot.restorableOverlay = "";
-  snapshot.workflowStage = restoredWorkflowStage({ ...snapshot, workflowStage: "" });
+  snapshot.activeJob = jobKeptForSignIn(snapshot.activeJob);
+  if (snapshot.activeJob?.type !== "basis_chat" && !basisChatReplyWaits(snapshot.basisChat, snapshot.activeJob)) snapshot.basisChat = null;
+  snapshot.restorableOverlay = overlayKeptForSignIn(snapshot.restorableOverlay, snapshot.activeJob, snapshot.basisChat);
+  snapshot.workflowStage = restoredIdleStage(snapshot);
   return snapshot;
 }
 
@@ -17217,8 +20311,11 @@ function finishAuthenticationRecovery() {
   try {
     const raw = window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
     const saved = raw ? JSON.parse(raw) : null;
+    const keptRe = saved?.activeJob?.type === "basis_chat";
+    const keptReply = basisChatReplyWaits(saved?.basisChat, saved?.activeJob);
     if (saved && (saved.browserRecoveryScope !== currentBrowserRecoveryScope()
-      || saved.activeJob || saved.basisChat?.authorityOwner || saved.basisChat?.proposal)) return;
+      || (saved.activeJob && !keptRe && !(saved.activeJob.type === "draft" && saved.activeJob.phase === "running"))
+      || (saved.basisChat?.authorityOwner && !keptRe && !keptReply) || (saved.basisChat?.proposal && !keptReply))) return;
     if (window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== null) return;
     window.localStorage.removeItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY));
   } catch { /* Retain the replay fence until a verified idle snapshot is durable. */ }
@@ -17237,21 +20334,41 @@ async function recoverFromAuthenticationResponse(response, data) {
   return recoverRequiredAuthentication(401, body);
 }
 
+// True when the page is on its way to a new sign-in already, which this goes on with: nothing is asked for meanwhile.
+async function signInIsBeingRecovered() {
+  if (!state.authenticationRecoveryRequested) return false;
+  await recoverRequiredAuthentication(401, { status: "auth_required" });
+  return true;
+}
+
 // Plain-navigation downloads never reach JavaScript, so a 401 would surface as
 // a failed download. Check the session first; only a 401 stops the download.
 async function sessionAllowsDownload() {
-  if (state.authenticationRecoveryRequested) {
-    await recoverRequiredAuthentication(401, { status: "auth_required" });
-    return false;
-  }
+  if (await signInIsBeingRecovered()) return false;
   if (!state.authRequired) return true;
   const { status } = await getJson("/api/session", { logFetchFailure: false });
   return status !== 401;
 }
 
+// Words in the open Re box that were not sent. A closed box opens empty again, so what it still holds is no message.
+function reMessageIsTyped() {
+  return elements.basisChatOverlay?.hidden === false && Boolean(String(elements.basisChatPrompt?.value || "").trim());
+}
+
+// Something half typed or half done that neither the quote nor the browser's copy of it holds: a window with it stays open.
+function entryIsHalfDone() {
+  return Boolean(state.browserRecoveryFileOperations || pricingReferenceShouldWarnBeforeUnload() || reMessageIsTyped()
+    || (elements.profileNameModal?.hidden === false && elements.profileNameInput.value.trim()));
+}
+
 async function recoverRequiredAuthentication(status, data = {}) {
   if (status !== 401 || data?.status !== "auth_required") return false;
   if (state.isSigningOut || state.isRecoveryScopeTransitioning || state.isPageUnloading) return true;
+  if (state.isAskingToLogOut) {
+    // Staff pressed Logout, so they choose first whether this browser keeps the work for the next sign-in.
+    state.signInEndedAtLogout = true;
+    return true;
+  }
   if (authenticationRecoveryPromise) { await authenticationRecoveryPromise; return true; }
   // Keep the rejected-session write barrier after a blocked checkpoint, while
   // allowing local edits and an explicit retry through the existing Dashboard.
@@ -17272,6 +20389,9 @@ async function recoverRequiredAuthentication(status, data = {}) {
     && !state.isSigningOut && !state.isRecoveryScopeTransitioning && !state.isPageUnloading;
   authenticationRecoveryPromise = (async () => {
     try {
+      // A copy kept now would be cleared with what the other window is still clearing.
+      if (!await Logout.settledElsewhere()) throw new Error("Another window is still signing out.");
+      const { signedOutElsewhere } = state;
       // Clean boot has not adopted a draft: retain existing records verbatim,
       // but fence their operation intents until verified-scope restoration.
       const cleanBoot = (state.isBooting || state.authenticationRecoveryBoot) && !scope && !state.quoteSessionId
@@ -17279,40 +20399,49 @@ async function recoverRequiredAuthentication(status, data = {}) {
         && !state.quoteBasisSections.length && !state.activeJob && !activeOutputEditor && !state.browserRecoveryFileOperations
         && !["clientName", "projectTitle", "showName", "projectNumber"].some(name => String(elements[name]?.value || "").trim());
       if (cleanBoot) state.authenticationRecoveryBoot = true;
-      if (!cleanBoot && (state.isBooting || !scope || state.browserRecoveryFileOperations || pricingReferenceShouldWarnBeforeUnload()
-        || String(elements.basisChatPrompt?.value || "").trim()
-        || commitActiveOutputEditor() === "blocked")) throw new Error("Recovery checkpoint blocked.");
+      else if (!state.isBooting && !appIsBusy()) keepOpenEntries();
+      if (!cleanBoot && (state.isBooting || !scope || entryIsHalfDone() || commitActiveOutputEditor() === "blocked")) throw new Error("Recovery checkpoint blocked.");
       clearQuoteSessionDraftSaveTimer();
       if (!isCurrent()) return false;
-      window.localStorage.setItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY), "1");
-      if (window.localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) !== "1") throw new Error("Recovery marker failed.");
-      if (!cleanBoot) {
+      browserTabRecovery.touch();
+      // Logout in another window cleared the browser: with nothing unsaved here, it stays cleared.
+      const nothingToKeep = signedOutElsewhere && clearedCopyStaysCleared();
+      if (!nothingToKeep) {
+        window.localStorage.setItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY), "1");
+        if (window.localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) !== "1") throw new Error("Recovery marker failed.");
+      }
+      if (!cleanBoot && !nothingToKeep) {
         const snapshot = authenticationRecoveryDraftSnapshot();
         const draftKey = JSON.stringify({ ...snapshot, savedAt: "" });
         const fileRecords = sessionFileRecordsFromDraft();
         const fileKey = JSON.stringify(fileRecords);
-        const basisPromptText = elements.basisChatPrompt?.value;
         const snapshotText = JSON.stringify(buildRecoverySnapshot(snapshot));
-        const workspaceText = JSON.stringify({ ...buildWorkspaceViewSnapshot(), restorableOverlay: "" });
+        const workspaceText = JSON.stringify({ ...buildWorkspaceViewSnapshot(), restorableOverlay: snapshot.restorableOverlay });
         window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), snapshotText);
         window.localStorage.setItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY), workspaceText);
         window.localStorage.removeItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY));
         if (window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) !== snapshotText
           || window.localStorage.getItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY)) !== workspaceText
           || window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== null) throw new Error("Recovery storage failed.");
+        ownQuoteSaves.copyWritten();
         await persistSessionFiles(fileRecords);
         if (!isCurrent()) return false;
-        if (activeOutputEditor || state.browserRecoveryFileOperations || pricingReferenceShouldWarnBeforeUnload()
-          || elements.basisChatPrompt?.value !== basisPromptText
+        if (activeOutputEditor || entryIsHalfDone()
           || JSON.stringify({ ...authenticationRecoveryDraftSnapshot(), savedAt: "" }) !== draftKey
           || JSON.stringify(sessionFileRecordsFromDraft()) !== fileKey) throw new Error("Draft changed during recovery checkpoint.");
       }
       if (!isCurrent()) return false;
       markPageUnloading();
-      window.location.assign("/login");
+      // A sign-in form works for 10 minutes and only the last one a browser opened does, so after a Logout in another window
+      // this one opens none until staff press Sign in again.
+      window.location.assign(signedOutElsewhere ? "/signed-out" : "/login");
       return true;
     } catch (_error) {
-      if (isCurrent()) renderMessages([withErrorCode("Sign in is required. Keep this page open, resolve pending edits or browser storage, then try Dashboard again.", "AUTH_REQUIRED")], "error", { anyView: true });
+      if (isCurrent()) {
+        // Each try says it, also when staff closed the last one's.
+        renderMessages([], "", { source: "sign_in" });
+        renderMessages([withErrorCode("Sign in is required. Keep this page open, resolve pending edits or browser storage, then try Dashboard again.", "AUTH_REQUIRED")], "error", { source: "sign_in", anyView: true });
+      }
       return false;
     } finally {
       clearQuoteSessionDraftSaveTimer();
@@ -17330,11 +20459,24 @@ async function postJson(url, payload, options = {}) {
   const superseded = () => ({ ok: false, status: 409, data: { status: "conflict", request_superseded: true } });
   if (!requestIsCurrent()) return superseded();
   if (state.authenticationRecoveryRequested || state.isSigningOut || state.isRecoveryScopeTransitioning) return { ok: false, status: 401, data: { status: "auth_required" } };
+  const sentToken = state.csrfToken;
   let response;
   try {
     response = await fetchPostJsonResponse(url, payload, options);
   } catch (error) {
     if (!requestIsCurrent()) return superseded();
+    // A signed-out request is refused before its body is read, which cuts off a large one, such as a save with a new
+    // picture, before the refusal arrives. A small request tells, and starts the sign-in recovery. So is one with the token
+    // of before the same person signed in again in another window: it is sent once more with the new one, as after a 403.
+    if (state.authRequired && !state.isPageUnloading) {
+      const session = await getJson("/api/session", { logFetchFailure: false, signal: AbortSignal.timeout(5000) });
+      if (session.status === 401) return session;
+      if (!requestIsCurrent()) return superseded();
+      const newToken = session.ok ? session.data?.csrf_token : "";
+      if (newToken && newToken !== sentToken && !options.tokenRenewed && await applySessionData(session.data)) {
+        return postJson(url, payload, { ...options, tokenRenewed: true });
+      }
+    }
     return postJsonFetchFailure(url, error);
   }
 
@@ -17373,8 +20515,8 @@ async function postJson(url, payload, options = {}) {
       status: response.status,
       ...(failure
         ? { error_reference: failure.error_reference, errors: [quoteSessionDraftSynchronizationFailureMessage(failure)] }
-        : { errors: data.errors || [] }),
-    });
+        : { errors: data?.errors || [] }),
+    }, data);
   }
   return { ok: response.ok, data, status: response.status };
 }
@@ -17382,7 +20524,8 @@ async function postJson(url, payload, options = {}) {
 async function getJson(url, options = {}) {
   let response;
   try {
-    response = await (options.signal ? fetch(url, { signal: options.signal }) : fetch(url));
+    const { signal, headers } = options;
+    response = await (signal || headers ? fetch(url, { ...(signal ? { signal } : {}), ...(headers ? { headers } : {}) }) : fetch(url));
   } catch (error) {
     const errorReference = newClientErrorReference();
     if (!state.isPageUnloading && options.logFetchFailure !== false) {
@@ -17413,8 +20556,8 @@ async function getJson(url, options = {}) {
       status: response.status,
       ...(failure
         ? { error_reference: failure.error_reference, errors: [quoteSessionDraftSynchronizationFailureMessage(failure)] }
-        : { error_reference: errorReferenceFrom(data), errors: data.errors || [] }),
-    });
+        : { error_reference: errorReferenceFrom(data), errors: data?.errors || [] }),
+    }, data);
   }
   return { ok: response.ok, data, status: response.status };
 }
@@ -17479,7 +20622,7 @@ function dashboardCommercialsFromState() {
   const taxRate = capturedTaxRate ?? (ownedCommercial ? Number.NaN : DEFAULT_TAX_RATE);
   const taxAmount = subtotal === null || !Number.isFinite(taxRate)
     ? null
-    : roundCommercialCents(subtotal * taxRate);
+    : roundCommercialCents(subtotal, taxRate.toFixed(6));
   return {
     currency: collectQuoteCurrency(),
     tax_label: ownedCommercial ? tax.label : (tax.label || DEFAULT_TAX_LABEL),
@@ -17495,6 +20638,11 @@ function quoteDraftHasReferenceFiles() {
   return state.images.some((image) => (
     String(image?.data_url || image?.session_file_key || image?.name || "").trim()
   ));
+}
+
+// A new quote is first saved on the Customer step; until then its files and known details are only in this browser.
+function newQuoteHasWork(images, knownDetails) {
+  return Boolean((Array.isArray(images) && images.length) || String(knownDetails || "").trim());
 }
 
 function quoteDraftHasAiAnalysis() {
@@ -17550,6 +20698,7 @@ function quoteDraftShouldPersistToDashboard() {
 // The quote draft as saved to the server, from the page or from a stored browser copy (snapshot).
 function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot = buildSessionSnapshot() } = {}) {
   const savedBasis = admitReinclusions ? snapshot : pendingReinclusionDraftBasis(snapshot);
+  const heldOutput = HeldOutput.besideOutput(snapshot.heldOutput, snapshot.originalOutputRows);
   return {
     version: snapshot.version,
     savedAt: snapshot.savedAt,
@@ -17572,10 +20721,14 @@ function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot = b
     outputRows: snapshot.outputRows,
     originalOutputRows: snapshot.originalOutputRows,
     outputErrors: snapshot.outputErrors,
+    ...(heldOutput ? { heldOutput } : {}),
     outputSortMode: snapshot.outputSortMode,
     analysisFindings: snapshot.analysisFindings,
     blockingClarificationQuestions: snapshot.blockingClarificationQuestions,
+    clarificationFileSignature: snapshot.clarificationFileSignature,
     boothDimensions: snapshot.boothDimensions,
+    // The booth size card and its answer. Sent only when there is one, so any other saved quote stays as it was saved.
+    ...(snapshot.knownDetailsSize?.proposal || snapshot.knownDetailsSize?.decision ? { knownDetailsSize: snapshot.knownDetailsSize } : {}),
     originalAnalysisSnapshot: snapshot.originalAnalysisSnapshot,
     ...(snapshot.standardServiceRows ? { standardServiceRows: snapshot.standardServiceRows } : {}),
     basisConfirmed: snapshot.basisConfirmed,
@@ -17588,7 +20741,8 @@ function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot = b
     outputRevision: snapshot.outputRevision,
     downloadFileRevision: snapshot.downloadFileRevision,
     pdfFileRevision: snapshot.pdfFileRevision,
-    pricingMatches: snapshot.pricingMatches,
+    // The rows on Output again, read only for a quote without any: not sent twice, so the longest quote's Confirm fits a request.
+    pricingMatches: snapshot.outputRows?.length ? [] : snapshot.pricingMatches,
   };
 }
 
@@ -17617,13 +20771,16 @@ function confirmServerLoadedQuoteSessionDraft(sessionId) {
 }
 
 // Nothing is left to send. A file list held back (DraftFileContents) is not confirmed, but it cannot be sent now, so
-// the same draft is saved once; when it can be sent again it is still owed.
+// the same draft is saved once; when it can be sent again it is still owed. What a pricing review removed is no change.
 function quoteSessionDraftIsConfirmed(sessionId, draftKey, draftFiles) {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
+  if (safeSessionId && safeSessionId === safeQuoteSessionId(state.quoteSessionId || "")
+    && onlyPricingReviewChangedDraft(draftKey) && !draftFileContents.listIsOwed() && !ownQuoteSaves.changeIsUnheard()) return true;
   return Boolean(
     safeSessionId
     && quoteSessionConfirmedDraftSessionId === safeSessionId
     && quoteSessionConfirmedDraftKey === String(draftKey)
+    && !ownQuoteSaves.unanswered()
     && (draftFileContents.holdsBackList() || draftFileContents.listIsConfirmed(safeSessionId, draftFiles)),
   );
 }
@@ -17647,7 +20804,7 @@ function currentQuoteSessionIsRestoredFromDashboard() {
 }
 
 function restoredQuoteSessionHasChanged() {
-  if (!currentQuoteSessionIsRestoredFromDashboard()) return true;
+  if (!currentQuoteSessionIsRestoredFromDashboard() || ownQuoteSaves.changeIsUnheard()) return true;
   const baseline = String(state.quoteSessionRestoredDraftKey || "");
   if (!baseline) return true;
   return quoteSessionDraftComparisonKey() !== baseline;
@@ -17668,7 +20825,6 @@ function currentQuoteSessionPayload(options = {}) {
   const details = collectQuoteDetails();
   const selectedProfile = selectedPreset();
   const selectedReference = currentPricingReference();
-  const profile = currentProfile();
   const quoteGenerated = Boolean(options.quoteGenerated ?? quoteSessionHasFreshOutputExports()) && quoteSessionHasFreshOutputExports();
   const payload = {
     session_id: safeQuoteSessionId(options.sessionId || state.quoteSessionId || ""),
@@ -17681,7 +20837,8 @@ function currentQuoteSessionPayload(options = {}) {
     },
     quote_company_profile: {
       id: generationProfileIdForPayload(),
-      display_name: selectedProfile?.name || profile?.label || details.company?.name || "",
+      // Never another profile's name: one the quote does not use says nothing about it.
+      display_name: selectedProfile?.name || details.company?.name || "",
     },
     pricing_reference: {
       id: selectedReference?.id || state.pricingReferenceId || "",
@@ -17706,28 +20863,41 @@ function currentQuoteSessionPayload(options = {}) {
   return payload;
 }
 
-// Every save of the quote that the server refuses or answers without a valid acknowledgement ends here.
-function refuseQuoteSessionSave(result, url, saveFailure = null) {
+// The server's own answer to a quote too long to save, for one this page does not send.
+const QUOTE_TOO_LONG_ANSWER = Object.freeze({ ok: false, status: 413, data: Object.freeze({ status: "blocked", errors: [QUOTE_TOO_LONG_MESSAGE],
+  limit_message: QUOTE_TOO_LONG_MESSAGE, reason_code: "quote_too_long", error_code: "NEEDS_INPUT" }) });
+
+// Every save of the quote that is refused, or answered without a valid acknowledgement, ends here. saveFailure: the
+// caller says the failure itself. sent: what the save was queued with, kept for the next one.
+function refuseQuoteSessionSave(result, url, saveFailure = null, sent = {}) {
   const failure = quoteSessionSaveFailureFrom(result);
-  if (failure.limit_message) setImageUploadStatus(failure.limit_message);
+  // The Upload step says the limits of its files; a quote too long is not changed there.
+  if (failure.limit_message && !failure.quote_too_long) setImageUploadStatus(failure.limit_message);
   // A transport interruption retains the last proved baseline. A later
   // explicit save still compares that version before it can write.
   if (failure.draft_stale || (result.ok && !failure.fetch_failed)) {
     if (result.ok) failure.draft_reopen = true;
-    requireQuoteDraftReopen();
+    requireQuoteDraftReopen(result.ok ? "RESULT_NOT_READY" : failure.held_because);
   }
   if (result.ok) {
     failure.error_reference ||= newClientErrorReference();
     if (!state.isPageUnloading) logClientEvent("server_error", {
       url, status: failure.status,
       error_reference: failure.error_reference, errors: [quoteSessionDraftSynchronizationFailureMessage(failure)],
-    });
+    }, failure);
   }
   if (saveFailure) saveFailure.failure = failure;
   state.quoteSessionLoadError = quoteSessionDraftSynchronizationFailureMessage(failure);
   // A refused save is said at once, from whichever save it was (#209).
   quoteSaveConflict.report({ message: state.quoteSessionLoadError });
+  if (failure.quote_too_long && !saveFailure) quoteSaveConflict.reportTooLong("save");
+  refusedQuoteSave.hold(sent);
+  if (!saveFailure) refusedQuoteSave.refused(failure);
   return null;
+}
+
+function quoteHasRows() {
+  return Boolean(state.lineItems.length || state.outputRows.length || state.quoteBasisSections.length);
 }
 
 async function saveCurrentQuoteSession(options = {}) {
@@ -17753,17 +20923,28 @@ async function saveCurrentQuoteSession(options = {}) {
     return null;
   }
   payload.expected_draft_version = expectedVersion === "create" ? "" : expectedVersion;
+  // Until the quote has a row it follows its reference's tax: the server compares the tax this page has with the saved one.
+  if (payload.draft_state && !quoteHasRows() && currentPricingReference()) payload.pricing_reference_tax = selectedPricingReferenceTax();
   state.quoteSessionLoadError = "";
   if (payload.draft_state) recordSavedExclusions(payload.session_id, payload.draft_state.quoteBasisSections);
   const payloadDraftKey = payload.draft_state
     ? quoteSessionDraftComparisonKey(payload.draft_state)
     : "";
+  const payloadFingerprint = payloadDraftKey ? recoveryDraftFingerprint(payloadDraftKey) : "";
   if (payload.draft_files) payload.draft_files = draftFileContents.listToSend(payload.draft_files);
   const savePromise = (async () => {
-    const result = await postJson("/api/quote-sessions", payload, {
-      persistSession: false,
-      sessionId: requestedContextSessionId,
-    });
+    let result;
+    if (payload.draft_state && quoteBasisIsTooLong(payload.draft_state.quoteBasisSections)) {
+      result = QUOTE_TOO_LONG_ANSWER;
+    } else {
+      quoteSavePace.sent();
+      // Without its file list, a save does not hold everything while a file change is owed.
+      const holdsAll = Boolean(payload.draft_files) || !draftFileContents.listIsOwed();
+      const holdsNothingNew = holdsAll && !payload.draft_files && Boolean(payloadFingerprint) && recoveryAcknowledgement()?.draft === payloadFingerprint;
+      const sending = ownQuoteSaves.send(holdsAll ? payloadFingerprint : "", { change: !holdsNothingNew });
+      result = await postJson("/api/quote-sessions", payload, { persistSession: false, sessionId: requestedContextSessionId, headers: sending.headers });
+      ownQuoteSaves.answered(sending, result);
+    }
     const { ok, data } = result;
     // A response for an abandoned session must not adopt, confirm or relabel its replacement.
     if (browserRecoveryEpoch !== recoveryEpoch || safeQuoteSessionId(state.quoteSessionId || "") !== requestedContextSessionId
@@ -17775,6 +20956,9 @@ async function saveCurrentQuoteSession(options = {}) {
       && unchangedDraftLedgerMatches(session, expectedVersion));
     if (!validAcknowledgement) return refuseQuoteSessionSave(result, "/api/quote-sessions", options.saveFailure);
     state.quoteSessionLoadError = "";
+    quoteSaveConflict.tooLongSaid = "";
+    refusedQuoteSave.clear();
+    ownQuoteSaves.accepted();
     const savedSessionId = safeQuoteSessionId(session.session_id);
     const currentContext = currentGenerationContext();
     transitionGenerationContext(
@@ -17787,8 +20971,9 @@ async function saveCurrentQuoteSession(options = {}) {
     if (payloadDraftKey) rememberConfirmedQuoteSessionDraft(savedSessionId, payloadDraftKey);
     // Only a list this save sent is confirmed by its answer: one held back, or changed since, is still owed.
     if (Array.isArray(payload.draft_files)) draftFileContents.noteServerFiles(savedSessionId, payload.draft_files);
+    refusedQuoteSave.noteFiles();
     // A save without the draft leaves the server's draft as it was, so an acknowledged draft stays acknowledged.
-    if (payloadDraftKey) rememberSavedDraftAsAcknowledged(savedSessionId, session.draft_version, payloadDraftKey);
+    if (payloadDraftKey) rememberSavedDraftAsAcknowledged(savedSessionId, session.draft_version, payloadDraftKey, payloadFingerprint);
     else {
       const kept = recoveryAcknowledgedDraft.sessionId === savedSessionId && recoveryAcknowledgedDraft.version === expectedVersion
         ? recoveryAcknowledgedDraft : { fingerprint: "", draft: "" };
@@ -17817,12 +21002,16 @@ async function ensureQuoteSession(options = {}) {
   }
   if (options.synchronizeDraft === true && quoteSessionDraftStateCanSave()) {
     clearQuoteSessionDraftSaveTimer();
+    let referenceTaken = false;
+    // Before an analysis also a quote with nothing new is sent once, so one changed elsewhere is refused before the AI is
+    // paid. Not with a pricing review: the server would drop the quote's prices, and refuses the analysis itself (#250).
+    let sendUnchanged = options.sendUnchanged === true && !quoteCommercialReviewRequired();
     while (true) {
       const draftState = currentQuoteSessionDraftState();
       const draftFiles = sessionFileRecordsFromDraft();
       const draftKey = quoteSessionDraftComparisonKey(draftState);
       const currentSessionId = safeQuoteSessionId(state.quoteSessionId || "");
-      if (quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
+      if (!sendUnchanged && quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
         state.quoteSessionLoadError = "";
         return currentSessionId;
       }
@@ -17831,8 +21020,17 @@ async function ensureQuoteSession(options = {}) {
         draftState,
         draftFiles,
         saveFailure: options.saveFailure,
+        referenceTaken,
+        sendUnchanged,
       });
+      // The save took the pricing reference's new tax: the draft is made again with it, once. New items or prices also
+      // end the Customer step's own save, so staff press Next there first.
+      if (!session && !referenceTaken && options.saveFailure?.referenceTaken && customerStepCheckpointIsCurrent()) {
+        referenceTaken = true;
+        continue;
+      }
       if (!session || !safeQuoteSessionId(session.session_id || state.quoteSessionId)) return "";
+      sendUnchanged = false;
     }
   }
   if (safeQuoteSessionId(state.quoteSessionId) && validQuoteDraftVersion(state.pricingDraftVersion)) return state.quoteSessionId;
@@ -17841,7 +21039,7 @@ async function ensureQuoteSession(options = {}) {
 }
 
 async function saveQuoteSessionDraftState(options = {}) {
-  if (commitActiveOutputEditor({ commit: options.commitEditor !== false }) === "blocked") return null;
+  if (options.commitEditor !== false && commitActiveOutputEditor() === "blocked") return null;
   if (options.saveFailure) options.saveFailure.failure = null;
   if (!quoteSessionDraftStateCanSave()) return null;
   if (options.sessionStateSaved !== true) saveSessionState();
@@ -17881,10 +21079,17 @@ async function saveQuoteSessionDraftState(options = {}) {
     if (listIncomplete || (priorSave && !options.draftState && !Array.isArray(options.draftFiles))) {
       draftFiles = copyFileRecords(sessionFileRecordsFromDraft());
     }
-    if (quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
+    if (ownQuoteSaves.changeIsUnheard() && onlyPricingReviewChangedDraft(draftKey)) {
+      const asked = await ownQuoteSaves.settleWhenNoneArrived();
+      if (asked.current === false) return null;
+      if (asked.unread) return refuseQuoteSessionSave(asked.unread, "/api/quote-sessions", options.saveFailure);
+    }
+    if (!options.sendUnchanged && !(options.withOwedList && draftFileContents.listIsOwed()) && quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
       return { session_id: currentSessionId };
     }
-    const session = await saveCurrentQuoteSession({
+    // A box may have been opened while this one waited its turn.
+    if (openBoxHoldsSave({ quoteGenerated: options.quoteGenerated })) return null;
+    const send = () => saveCurrentQuoteSession({
       quoteGenerated: Boolean(options.quoteGenerated ?? (state.basisConfirmed || state.outputRows.length)),
       includeDraftState: true,
       commitEditor: options.commitEditor !== false,
@@ -17893,6 +21098,17 @@ async function saveQuoteSessionDraftState(options = {}) {
       draftFiles,
       saveFailure: options.saveFailure,
     });
+    let session = await send();
+    // Refused because the pricing reference changed, with no row priced from it yet: sent once more with the reference as
+    // it is now. A caller that made the draft itself makes it again, told so by its saveFailure.
+    if (!session && options.referenceTaken !== true && !quoteHasRows() && await takeChangedPricingReference()) {
+      if (options.draftState) {
+        if (options.saveFailure) options.saveFailure.referenceTaken = true;
+      } else {
+        draftState = JSON.parse(JSON.stringify(currentQuoteSessionDraftState()));
+        session = await send();
+      }
+    }
     if (session) saveSessionState();
     return session;
   })();
@@ -17901,6 +21117,7 @@ async function saveQuoteSessionDraftState(options = {}) {
     return await savePromise;
   } finally {
     if (quoteSessionDraftSavePromise === savePromise) quoteSessionDraftSavePromise = null;
+    refusedQuoteSave.say();
   }
 }
 
@@ -17922,14 +21139,23 @@ function quoteSessionSaveFailureFrom(result = {}) {
     draft_stale: data.status === "conflict" && data.reason_code === "quote_draft_stale" && data.basis_undecided !== true,
     basis_undecided: data.basis_undecided === true,
     exchange_rate_invalid: data.reason_code === "exchange_rate_invalid",
-    // One of the server's fixed file-limit messages (PDF pages, picture size): shown as it is.
+    // The server's own words on a file limit (PDF pages, picture size) or on a picture it cannot read, shown as they are.
+    // The last one names staff's file, so it is never logged (logClientEvent).
     limit_message: result.status === 413 && typeof data.limit_message === "string" ? data.limit_message.trim() : "",
+    quote_too_long: data.reason_code === "quote_too_long",
+    held_because: heldBecause(data),
   };
+}
+
+// Why a refused request holds the quote (requireQuoteDraftReopen): the server says when it has no such quote any more, also
+// when it was deleted while its Excel was made (reason_code). An older server never does, and Reopen then finds out.
+function heldBecause(data) {
+  return data?.quote_gone === true || data?.reason_code === "quote_gone" ? "NOT_FOUND" : "";
 }
 
 // The code of a save that did not go through: what this page found out about it, else what the server said.
 function quoteSessionSaveFailureCode(failure = null) {
-  if (failure?.draft_stale) return "BASIS_STALE";
+  if (failure?.draft_stale) return quoteHeldCode();
   if (failure?.draft_reopen) return "RESULT_NOT_READY";
   if (QUOTE_COMMERCIAL_REVIEW_REASONS.has(failure?.review_reason)) return "PRICING_REFERENCE_UNAVAILABLE";
   if (failure?.exchange_rate_invalid) return "NEEDS_INPUT";
@@ -17938,18 +21164,20 @@ function quoteSessionSaveFailureCode(failure = null) {
 
 function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
   let message = "Quote could not be saved. Please try again before generating the quote.";
-  if (failure?.draft_stale) {
-    message = QUOTE_SAVE_CONFLICT_MESSAGE;
+  if (failure?.files_unread) {
+    message = QUOTE_FILES_UNREAD_MESSAGE;
+  } else if (failure?.draft_stale) {
+    message = quoteHeldMessage();
   } else if (failure?.basis_undecided) {
     message = UNRESOLVED_BASIS_LINES_MESSAGE;
   } else if (failure?.draft_reopen) {
-    message = "Quote could not be saved with a verified acknowledgement. Reopen the saved quote before trying again.";
+    message = QUOTE_SAVE_UNVERIFIED_MESSAGE;
   } else if (QUOTE_COMMERCIAL_REVIEW_REASONS.has(failure?.review_reason)) {
-    message = QUOTE_COMMERCIAL_REVIEW_MESSAGE;
+    message = quoteCommercialReviewText({ reason_code: failure.review_reason });
   } else if (failure?.exchange_rate_invalid) {
     message = "Quote could not be saved. Enter an exchange rate above 0 on the Customer step.";
   } else if (failure?.fetch_failed) {
-    message = "Quote could not be saved because the connection was interrupted. Please try again.";
+    message = "The connection was interrupted, so this page cannot tell whether your last change was saved. Please try again.";
   } else if (failure?.status === 400) {
     message = "Quote could not be saved. Check the quote details and try again.";
   } else if (failure?.status === 401) {
@@ -17958,8 +21186,9 @@ function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
     message = "Quote could not be saved. Check your permission to save quotes and try again.";
   } else if (failure?.limit_message) {
     message = `Quote could not be saved. ${failure.limit_message}`;
+    if (failure.quote_too_long && quoteSaveConflict.onlyOnThisPage) message += " It is also too long for this browser to keep: refreshing or closing this page loses it.";
   } else if (failure?.status === 413) {
-    message = "Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files and try again.";
+    message = "Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files, or split a very long quote into two, and try again.";
   } else if (failure?.status === 429) {
     message = "Quote could not be saved because there were too many requests. Wait a moment and try again.";
   }
@@ -17975,10 +21204,168 @@ function clearQuoteSessionDraftSaveTimer() {
   return pending.options;
 }
 
+// Every change staff make to the quote ends here: the page and its browser copy, then the save that takes it to the
+// server, so it is in the quote on any computer (#209). lineDecisions: only these lines are sent.
+function keepQuoteChange(options = {}) {
+  syncControlStates();
+  // syncControlStates has just written the browser copy.
+  queueQuoteSessionDraftStateSave({ ...options, sessionStateSaved: true });
+}
+
+const REFUSED_SAVE_RETRY_MS = 20000;
+
+// How long the page's next own save waits, so that one quick person stays under the server's 30 saves a minute: the first
+// 8 saves of a minute go at once, the ones after that keep 3.5 s from the last. That is at most 25 in any minute. Saves of
+// a step staff pressed are counted and never wait.
+class QuoteSavePace {
+  static AT_ONCE = 8;
+  static SPACING_MS = 3500;
+  times = [];
+
+  sent() {
+    this.times = [...this.times.filter((at) => at > Date.now() - 60000), Date.now()];
+  }
+
+  waitMs() {
+    const recent = this.times.filter((at) => at > Date.now() - 60000);
+    return recent.length < QuoteSavePace.AT_ONCE ? 0 : Math.max(0, recent.at(-1) + QuoteSavePace.SPACING_MS - Date.now());
+  }
+}
+
+const quoteSavePace = new QuoteSavePace();
+
+// What a refused save did not get to the server. The next save takes it along, whatever that save is for. Too many
+// saves in a minute (429) are sent once more after a wait. A second refusal in a row, a server error or a lost
+// connection is not sent again by itself: staff are told once in "Quote not saved", when the page is free to show it.
+class RefusedQuoteSave {
+  constructor() {
+    this.reset("");
+    this.files = { toSay: "", said: "" };
+  }
+
+  reset(sessionId) {
+    Object.assign(this, { sessionId, unsent: null, refusals: 0, retryAt: 0, toSay: "", said: "" });
+  }
+
+  // It belongs to one quote: another quote starts without it.
+  own() {
+    const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+    if (this.sessionId !== sessionId) {
+      this.reset(sessionId);
+      this.files = { toSay: "", said: "" };
+    }
+    return this;
+  }
+
+  hold(sent) {
+    const own = this.own();
+    own.unsent = own.unsent ? mergedQuoteSessionSaveOptions(own.unsent, sent) : sent;
+  }
+
+  joined(options) {
+    const { unsent } = this.own();
+    return unsent ? mergedQuoteSessionSaveOptions(unsent, options) : options;
+  }
+
+  waitMs() {
+    return Math.max(0, this.own().retryAt - Date.now());
+  }
+
+  refused(failure) {
+    if (failure.page_unloading || !(failure.status === 429 || failure.status >= 500 || failure.fetch_failed)) return;
+    this.own().refusals += 1;
+    if (failure.status === 429 && this.refusals === 1) {
+      this.retryAt = Date.now() + REFUSED_SAVE_RETRY_MS;
+      queueQuoteSessionDraftStateSave(this.unsent || {});
+      return;
+    }
+    this.retryAt = 0;
+    if (!this.said) this.toSay = quoteSessionDraftSynchronizationFailureMessage(failure);
+    this.say();
+  }
+
+  // The files or logo staff changed that a save had to leave out, because the server's files could not be read: said once,
+  // until the server holds them. told: the caller says it itself. Asked when a save goes through and when a read of the
+  // server's files ends without an answer.
+  noteFiles({ told = false } = {}) {
+    const { files } = this.own();
+    if (!draftFileContents.listIsOwed()) {
+      this.takeBack(files.said);
+      this.files = { toSay: "", said: "" };
+    } else if (told) {
+      this.files = { toSay: "", said: filesUnreadMessage() };
+    } else if (!files.said && draftFileContents.changeIsHeldBack()) {
+      files.toSay = filesUnreadMessage();
+      this.say();
+    }
+  }
+
+  // Also called when a save ends, whenever the page's controls are drawn again, so when a run ends, and when another box
+  // closes. It never opens beside another box. The files message waits until the rest is saved, as it says so.
+  say({ stepEnded = false } = {}) {
+    const { toSay, files } = this.own();
+    // Read again meanwhile by a save that had nothing to send: nothing is held back any more.
+    if (files.toSay && !draftFileContents.listIsOwed()) files.toSay = "";
+    // Steps call this halfway too, before they queue their save or while the Escape that closed a box still runs: what
+    // says that the rest is saved waits for the step's end.
+    if (!stepEnded && !toSay && (files.toSay || waitingQuoteNotice.notices.length)) {
+      window.setTimeout(() => this.say({ stepEnded: true }), 0);
+      return;
+    }
+    if (waitingQuoteNotice.show()) return;
+    const message = toSay || (quoteHasUnsentChange() ? "" : files.toSay);
+    if (!message) return;
+    if (quoteSaveConflict.held()) {
+      // Nothing can be sent any more: the box with the two ways out says that instead.
+      this.toSay = "";
+      files.toSay = "";
+      return;
+    }
+    if (appIsBusy() || !quoteSaveConflict.staffAreOnQuote() || !elements.excelGeneratingModal.hidden || otherBoxIsOpen()) return;
+    if (toSay) Object.assign(this, { said: toSay, toSay: "" });
+    else this.files = { toSay: "", said: message };
+    showQuoteNotSavedModal(message);
+  }
+
+  // Closes "Quote not saved" when what it says is no longer true.
+  takeBack(said) {
+    if (said && !elements.excelGeneratingModal.hidden && elements.excelGeneratingMessage.textContent.startsWith(said)) hideExcelGeneratingModal();
+  }
+
+  // The server accepted a save: it holds everything this page has.
+  clear() {
+    const { said } = this.own();
+    this.reset(this.sessionId);
+    waitingQuoteNotice.dropRefusals();
+    this.takeBack(said);
+  }
+}
+
+const refusedQuoteSave = new RefusedQuoteSave();
+
+// A change of the quote is not on the server yet: a save was refused, waits for its turn or is on its way, or the change
+// is still being typed in Output or as a quantity on Quote Basis. A file list held back is not one: DraftFileContents
+// knows about that.
+function quoteHasUnsentChange() {
+  return Boolean(refusedQuoteSave.own().unsent || quoteSessionDraftSaveTimer || quoteSessionDraftSavePromise
+    || blockedOutputDraftSaveOptions || activeOutputEditor || openBasisQuantityBox());
+}
+
+// The files message that a step says itself. It holds while a change of the files may not be saved and this page can
+// still save it, and it waits until the rest is saved, as it says so.
+const FILES_UNREAD_NOTICE = {
+  isTrue: () => draftFileContents.listIsOwed() && !quoteSaveConflict.held(),
+  waits: quoteHasUnsentChange,
+};
+
+function filesUnreadMessage() {
+  return quoteSessionDraftSynchronizationFailureMessage({ ...(draftFileContents.readFailure || { fetch_failed: true }), files_unread: true });
+}
+
 // sessionStateSaved: the caller has just written the browser copy, so it is not written twice. It is
 // not kept with the queued options, which can be replayed later.
 function queueQuoteSessionDraftStateSave({ sessionStateSaved = false, ...options } = {}) {
-  if (commitActiveOutputEditor({ commit: false }) === "blocked") return;
+  if (openBoxHoldsSave(options)) return;
   blockedOutputDraftSaveOptions = null;
   if (!quoteSessionDraftStateCanSave()) return;
   if (sessionStateSaved !== true) saveSessionState();
@@ -17993,20 +21380,122 @@ function queueQuoteSessionDraftStateSave({ sessionStateSaved = false, ...options
     return;
   }
   options = mergedQuoteSessionSaveOptions(clearQuoteSessionDraftSaveTimer(), options);
-  const delay = Number.isFinite(Number(options.delay)) ? Math.max(0, Number(options.delay)) : 650;
+  const delay = Math.max(Number.isFinite(Number(options.delay)) ? Math.max(0, Number(options.delay)) : 650,
+    quoteSavePace.waitMs(), refusedQuoteSave.waitMs());
   const scheduled = { kind: "timer", id: null, options };
   scheduled.id = window.setTimeout(() => {
     if (quoteSessionDraftSaveTimer !== scheduled) return;
     quoteSessionDraftSaveTimer = null;
-    if (commitActiveOutputEditor({ commit: false }) === "blocked") {
-      blockedOutputDraftSaveOptions = options;
+    // A save now would change the version that a running analysis, Re, Confirm or Excel started from.
+    if (appIsBusy()) {
+      queueQuoteSessionDraftStateSave({ ...options, sessionStateSaved: true });
       return;
     }
-    // The browser copy was written when this save was queued, and is written again once the server accepts it.
-    const save = options.lineDecisions ? saveQuoteSessionLineDecisions : saveQuoteSessionDraftState;
-    save({ ...options, commitEditor: false, sessionStateSaved: true }).catch(() => {});
+    sendQueuedQuoteSave(options);
   }, delay);
   quoteSessionDraftSaveTimer = scheduled;
+}
+
+// The browser copy was written when this save was queued, and is written again once the server accepts it.
+function sendQueuedQuoteSave(options) {
+  if (openBoxHoldsSave(options)) return;
+  const save = options.lineDecisions ? saveQuoteSessionLineDecisions : saveQuoteSessionDraftState;
+  save({ ...options, commitEditor: false, sessionStateSaved: true }).catch(() => {});
+}
+
+// The page is being left, or hidden, where a phone may end it: a save still waiting for its moment goes now (#209). Only a
+// page really being left goes ahead of the pace (quoteSavePace). A run, a save already on its way or a wait the server asked
+// for keeps it waiting; the browser copy holds the change either way.
+function sendWaitingQuoteSave({ leaving = false } = {}) {
+  if (quoteSessionDraftSaveTimer?.kind !== "timer" || appIsBusy() || quoteSessionDraftSavePromise || refusedQuoteSave.waitMs()
+    || (!leaving && quoteSavePace.waitMs())) return;
+  // Nobody is there to read a refusal of the last one; it stays with what the next save takes along.
+  sendQueuedQuoteSave({ ...clearQuoteSessionDraftSaveTimer(), ...(leaving ? { saveFailure: {} } : {}) });
+}
+
+// What was typed in a box when the page was left and the quote could not take, { text, sessionId }: kept with the tab's
+// browser copy until staff have been shown it.
+let entryNotKept = null;
+
+function recoveryEntryNotKept(copy) {
+  const { text, sessionId } = isPlainObject(copy.entryNotKept) ? copy.entryNotKept : {};
+  return typeof text === "string" && text && sessionId && sessionId === safeQuoteSessionId(copy.quoteSessionId || "") ? { text, sessionId } : null;
+}
+
+// What staff are typing as the page is left counts as entered, as when they click elsewhere.
+function keepOpenEntries() {
+  const notKept = (box) => {
+    entryNotKept = { text: String(box?.value ?? "").trim().slice(0, 80), sessionId: safeQuoteSessionId(state.quoteSessionId || "") };
+  };
+  if (commitActiveOutputEditor() === "blocked") {
+    notKept(activeOutputEditor?.editor || elements.quoteCurrencyCustom);
+    // Without it, the quote and its browser copy take everything else.
+    revokeOutputEditor();
+    if (commitActiveOutputEditor() === "blocked") setQuoteCurrencyControls(committedOutputCurrency);
+    renderPricingMatches(state.outputRows);
+    resumeBlockedOutputDraftSave();
+  }
+  const size = openBasisQuantityBox();
+  if (!size) return;
+  commitBasisQuantityEditor(size, { report: false });
+  if (size.dataset.basisQuantityDone) return;
+  notKept(size);
+  closeBasisQuantityEditor(size);
+}
+
+function sayEntryNotKept() {
+  const entry = entryNotKept;
+  if (!entry?.text) return;
+  const onItsQuote = state.activeAppView === "quote" && safeQuoteSessionId(state.quoteSessionId || "") === entry.sessionId;
+  const where = onItsQuote ? "" : ` in quote Ref ${dashboardShortSessionReference({ session_id: entry.sessionId })}`;
+  showQuoteNotSavedModal(withErrorCode(`You were typing "${entry.text}"${where} when this page was left, and it was not saved. Enter it again.`, "NEEDS_INPUT"), "Not saved", {
+    isTrue: () => entryNotKept === entry,
+    // After a message that is on the screen already.
+    waits: () => !elements.excelGeneratingModal.hidden,
+    anyView: true,
+    shown: () => {
+      entryNotKept = null;
+      saveSessionState();
+    },
+  });
+}
+
+// Signing out in another window cleared this one's copy as well: with nothing unsaved here, it stays cleared (#209).
+function clearedCopyStaysCleared() {
+  try {
+    return window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) === null
+      && !entryNotKept && !recoveryWorkIsOpen() && !basisChatReplyWaits(state.basisChat, state.activeJob) && !logout.quoteIsUnsent();
+  } catch {
+    return false;
+  }
+}
+
+function leaveQuotePage() {
+  markPageUnloading();
+  if (state.activeAppView !== "quote" || state.isBooting || state.isSigningOut || state.isRecoveryScopeTransitioning || state.authenticationRecoveryRequested
+    || state.quoteViewOnly) return;
+  if (!appIsBusy()) keepOpenEntries();
+  if (clearedCopyStaysCleared()) return;
+  saveSessionState();
+  sendWaitingQuoteSave({ leaving: true });
+}
+
+// Back or Forward brought this same page back as it was left.
+async function returnToQuotePage(event) {
+  if (!event.persisted) return;
+  state.isPageUnloading = false;
+  // The browser may have dropped the last save of the page it put away.
+  await quoteSessionDraftSavePromise?.catch(() => null);
+  if (refusedQuoteSave.own().unsent) queueQuoteSessionDraftStateSave({ sessionStateSaved: true });
+  quoteSaveConflict.report({ once: true });
+  sayEntryNotKept();
+}
+
+function handlePageVisibility() {
+  // A page going away is hidden too, after it kept and sent what it had.
+  if (state.isPageUnloading || document.visibilityState !== "hidden" || state.activeAppView !== "quote" || state.isBooting || clearedCopyStaysCleared()) return;
+  saveSessionState();
+  sendWaitingQuoteSave();
 }
 
 // Saves waiting together: a whole-quote save carries every line, so the lines of a tick or X (#429) add up
@@ -18014,13 +21503,12 @@ function queueQuoteSessionDraftStateSave({ sessionStateSaved = false, ...options
 function mergedQuoteSessionSaveOptions(previous, next) {
   if (!next.lineDecisions || !previous) return next;
   if (!previous.lineDecisions) {
-    const { lineDecisions, clearOutput, ...whole } = next;
+    const { lineDecisions, ...whole } = next;
     return whole;
   }
   return {
     ...next,
     lineDecisions: [...new Set([...previous.lineDecisions, ...next.lineDecisions])],
-    clearOutput: Boolean(previous.clearOutput || next.clearOutput),
   };
 }
 
@@ -18028,12 +21516,11 @@ function mergedQuoteSessionSaveOptions(previous, next) {
 // would hold them (a line ticked back in stays saved as excluded until Confirm), its row's pricing deferral
 // and re-include mark, and what the click did to the draft as a whole. Null when only the whole quote can
 // carry the change; the server merges the rest under the draft version this page holds.
-function quoteLineDecisionRequest(ids, { clearOutput = false } = {}) {
+function quoteLineDecisionRequest(ids) {
   const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
   const expectedVersion = state.pricingDraftVersion;
   if (!sessionId || !validQuoteDraftVersion(expectedVersion) || state.basisConfirmed !== false) return null;
   if (!Number.isSafeInteger(state.outputRevision) || state.outputRevision < 0) return null;
-  if (clearOutput && (state.outputRows.length || state.originalOutputRows.length)) return null;
   const wanted = new Set(ids);
   const rows = currentReinclusionRows();
   const found = [];
@@ -18078,7 +21565,7 @@ function quoteLineDecisionRequest(ids, { clearOutput = false } = {}) {
       expected_draft_version: expectedVersion,
       lines,
       line_items: lineItems,
-      draft: { basisConfirmed: false, outputRevision: state.outputRevision, ...(clearOutput ? { outputRows: [], originalOutputRows: [] } : {}) },
+      draft: { basisConfirmed: false, outputRevision: state.outputRevision },
     },
   };
 }
@@ -18086,7 +21573,7 @@ function quoteLineDecisionRequest(ids, { clearOutput = false } = {}) {
 // Sent in turn with every other save of the quote. When the server's saved draft lacks one of the lines,
 // or the change needs the whole quote, it saves the whole quote instead, as before (#429).
 async function saveQuoteSessionLineDecisions(options = {}) {
-  const { lineDecisions, clearOutput, ...whole } = options;
+  const { lineDecisions: queued, ...whole } = options;
   const priorSave = quoteSessionDraftSavePromise;
   const queuedSessionId = safeQuoteSessionId(state.quoteSessionId || "");
   const savePromise = (async () => {
@@ -18097,7 +21584,9 @@ async function saveQuoteSessionLineDecisions(options = {}) {
     const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
     if (!sessionId || sessionId !== queuedSessionId || !quoteSessionDraftStateCanSave() || state.pricingDraftVersion === false) return null;
     if (quoteSessionDraftSaveTimer?.kind === "selection" && quoteSessionDraftSaveTimer.sessionId === sessionId) return null;
-    const request = quoteLineDecisionRequest(lineDecisions, { clearOutput });
+    // With what an earlier refused save did not get to the server.
+    const { lineDecisions } = refusedQuoteSave.joined({ lineDecisions: queued });
+    const request = lineDecisions ? quoteLineDecisionRequest(lineDecisions) : null;
     if (!request) return { wholeQuote: true };
     const expectedVersion = request.payload.expected_draft_version;
     const recoveryEpoch = browserRecoveryEpoch;
@@ -18107,7 +21596,10 @@ async function saveQuoteSessionLineDecisions(options = {}) {
       ? lineDecisionServerDraft(acknowledged.draft, request.payload) : null;
     state.quoteSessionLoadError = "";
     recordSavedExclusions(sessionId, [{ lines: request.savedLines }]);
-    const result = await postJson("/api/quote-sessions/line-decisions", request.payload, { persistSession: false, sessionId });
+    quoteSavePace.sent();
+    const sending = ownQuoteSaves.send(serverDraft && !draftFileContents.listIsOwed() ? recoveryDraftValueFingerprint(serverDraft) : "");
+    const result = await postJson("/api/quote-sessions/line-decisions", request.payload, { persistSession: false, sessionId, headers: sending.headers });
+    ownQuoteSaves.answered(sending, result);
     // A response for an abandoned session or an older version must not adopt or relabel anything.
     if (browserRecoveryEpoch !== recoveryEpoch || safeQuoteSessionId(state.quoteSessionId || "") !== sessionId
       || state.pricingDraftVersion !== expectedVersion) return null;
@@ -18117,8 +21609,11 @@ async function saveQuoteSessionLineDecisions(options = {}) {
     const validAcknowledgement = Boolean(ok && data?.status === "saved" && session && session.session_id === sessionId
       && validQuoteDraftVersion(session.draft_version) && validPricingLedgerReceipt(session.pricing_ledger)
       && unchangedDraftLedgerMatches(session, expectedVersion));
-    if (!validAcknowledgement) return refuseQuoteSessionSave(result, "/api/quote-sessions/line-decisions", options.saveFailure);
+    if (!validAcknowledgement) return refuseQuoteSessionSave(result, "/api/quote-sessions/line-decisions", options.saveFailure, { lineDecisions });
     state.quoteSessionLoadError = "";
+    quoteSaveConflict.tooLongSaid = "";
+    refusedQuoteSave.clear();
+    ownQuoteSaves.accepted();
     mergeDashboardQuoteSession(session);
     state.pricingLedgerRevisions = { [sessionId]: session.pricing_ledger.rows };
     state.pricingDraftVersion = session.draft_version;
@@ -18128,6 +21623,7 @@ async function saveQuoteSessionLineDecisions(options = {}) {
     // with a newer server copy only while the page's draft still equals it; unknown, the refresh keeps the copy and asks.
     if (serverDraft) setRecoveryAcknowledgedDraft(sessionId, session.draft_version, recoveryDraftValueFingerprint(serverDraft), serverDraft);
     else forgetRecoveryAcknowledgedDraft();
+    refusedQuoteSave.noteFiles();
     saveSessionState();
     return session;
   })();
@@ -18137,6 +21633,7 @@ async function saveQuoteSessionLineDecisions(options = {}) {
     saved = await savePromise;
   } finally {
     if (quoteSessionDraftSavePromise === savePromise) quoteSessionDraftSavePromise = null;
+    if (!saved?.wholeQuote) refusedQuoteSave.say();
   }
   return saved?.wholeQuote ? saveQuoteSessionDraftState(whole) : saved;
 }
@@ -18153,6 +21650,29 @@ function quoteCommercialFieldChanged(target = null) {
   ].filter(Boolean).includes(target);
 }
 
+const CURRENCY_KEPT_SOURCE = "currency_kept";
+
+// The rows whose price staff typed in the quote's own currency, one for each line. An X'd line is not in the quote.
+function rowsTypedInQuoteCurrency() {
+  const currency = collectQuoteCurrency();
+  const excluded = new Set((state.quoteBasisSections || []).flatMap((section) => section.lines || []).filter((line) => normalizeBasisTag(line.tag) === "Exclude")
+    .flatMap((line) => [line.id, line.source_line_item_id].filter(Boolean)));
+  return [...new Map([...state.lineItems, ...state.outputRows].filter((row) => {
+    const authority = outputPriceAuthority(row), id = HeldOutput.idOf(row);
+    return authority?.variant === "manual" && authority.price_currency === currency && !excluded.has(id);
+  }).map((row) => [HeldOutput.idOf(row) || row.description, row])).values()];
+}
+
+// Said in the message window at every choice, also when staff closed it the last time: a choice in the list is two events,
+// and the second one would clear a message on the list itself.
+function sayCurrencyKept(rows) {
+  const currency = collectQuoteCurrency(), one = rows.length === 1;
+  renderMessages([], "", { source: CURRENCY_KEPT_SOURCE });
+  renderMessages([withErrorCode(`The currency is still ${currency}, as ${one ? "a price was" : "prices were"} typed in ${currency} for ${typedPriceNames(rows)}. `
+    + `${hasCompletedQuoteBasis() ? "In Output," : "Confirm the quotation basis first. Then, in Output,"} press Use reference price or Included for ${one ? "this row" : "each of these rows"}. `
+    + "Then choose the currency, and type the price in it where the row needs one.", "NEEDS_INPUT")], "error", { source: CURRENCY_KEPT_SOURCE });
+}
+
 function handleQuoteDetailFieldChange(event = {}) {
   const previousCurrency = collectQuoteCurrency();
   const currencyControl = event.target === elements.quoteCurrency || event.target === elements.quoteCurrencyCustom;
@@ -18163,19 +21683,28 @@ function handleQuoteDetailFieldChange(event = {}) {
   if (currencyControl) {
     const candidate = quoteCurrencyControlValue();
     // Keep collectors on PREVIOUS Q until all committed tags have been checked.
-    const hasQuoteOverride = [...state.outputRows, ...state.lineItems].some((row) => {
-      const authority = outputPriceAuthority(row);
-      return authority?.variant === "manual" && authority.price_currency === previousCurrency;
-    });
-    if (candidate !== previousCurrency && hasQuoteOverride) {
+    const typedRows = candidate === previousCurrency ? [] : rowsTypedInQuoteCurrency();
+    if (typedRows.length) {
       setQuoteCurrencyControls(previousCurrency);
-      elements.quoteCurrency?.setCustomValidity("Resolve quote-currency overrides through Reference price before changing currency.");
-      elements.quoteCurrency?.reportValidity();
+      elements.quoteCurrency?.setCustomValidity("");
+      sayCurrencyKept(typedRows);
       return;
     }
     if (!candidate) { syncQuoteCurrencyCustomInput(); return; }
+    if (candidate !== previousCurrency) renderMessages([], "", { source: CURRENCY_KEPT_SOURCE });
+    if (candidate !== previousCurrency && !quoteIsInReferenceCurrency()) {
+      state.leftExchangeRates = { ...state.leftExchangeRates, [exchangeRateKey()]: elements.quoteExchangeRate?.value || "" };
+    }
+    const sameCurrency = candidate === committedOutputCurrency;
     committedOutputCurrency = candidate;
     elements.quoteCurrency?.setCustomValidity("");
+    syncQuoteCurrencyCustomInput();
+    if (event.target === elements.quoteCurrencyCustom) {
+      const normalizedValue = normalizedCustomCurrencyInput(elements.quoteCurrencyCustom);
+      if (elements.quoteCurrencyCustom.value !== normalizedValue) elements.quoteCurrencyCustom.value = normalizedValue;
+    }
+    // The second event of the same choice, also of a refused one: the quote and its files stay as they are.
+    if (sameCurrency) return;
   }
   const commercialChanged = quoteCommercialFieldChanged(event.target);
   const quoteCompanyChanged = [
@@ -18193,18 +21722,23 @@ function handleQuoteDetailFieldChange(event = {}) {
     elements.stampLabel,
     elements.dateLabel,
   ].filter(Boolean).includes(event.target);
-  if (event.target === elements.quoteCurrency) {
-    syncQuoteCurrencyCustomInput();
-  }
-  if (event.target === elements.quoteCurrencyCustom) {
-    const normalizedValue = normalizedCustomCurrencyInput(elements.quoteCurrencyCustom);
-    if (elements.quoteCurrencyCustom.value !== normalizedValue) {
-      elements.quoteCurrencyCustom.value = normalizedValue;
-    }
-  }
   markQuoteCommercialFieldTouched(event.target);
-  syncQuoteExchangeRateField();
-  if (event.type === "change" && event.target === elements.quoteExchangeRate && collectQuoteExchangeRate() === null) {
+  // A rate being typed is left alone until staff are done with it.
+  const rateField = event.target === elements.quoteExchangeRate;
+  const typedRate = rateField ? Number(elements.quoteExchangeRate.value) : 1;
+  if (!rateField || event.type === "change") {
+    syncQuoteExchangeRateField();
+    settleQuoteRate();
+  }
+  if (event.type === "change" && typedRate !== 1 && quoteIsInReferenceCurrency()) {
+    renderMessages([`${ownCurrencyRateMessage()} For another currency, choose the currency first, then type its rate.`], "warn");
+  }
+  if (event.type === "change" && event.target === elements.quoteTaxRate) {
+    // The tax is held at 0 to 100, and a new quote's empty box counts as its pricing reference's: the box says the one that counts.
+    const typedTax = elements.quoteTaxRate.value, { rate } = collectTaxDetails();
+    if (rate !== null && (typedTax === "" || Number(typedTax) < 0 || Number(typedTax) > 100)) setInputValue(elements.quoteTaxRate, taxRatePercentText(rate));
+  }
+  if (event.type === "change" && rateField && collectQuoteExchangeRate() === null) {
     elements.quoteExchangeRate.setCustomValidity(QUOTE_EXCHANGE_RATE_INVALID_MESSAGE);
     elements.quoteExchangeRate.reportValidity?.();
   }
@@ -18228,9 +21762,13 @@ async function startQuoteSessionDraftSaveAfterCustomerStep(saveFailure = {}) {
 async function saveQuoteSessionDraftStateAfterPanelMove(panelName = state.activeSidePanel) {
   const panelIndex = SIDE_PANEL_SEQUENCE.indexOf(panelName);
   if (panelIndex < SIDE_PANEL_SEQUENCE.indexOf("customer")) return;
+  // Staff changed step, so a quote too long to save says so again.
+  quoteSaveConflict.tooLongSaid = "";
   if (!state.quoteSessionDraftSaveStarted) {
     await startQuoteSessionDraftSaveAfterCustomerStep();
   } else {
+    // This save carries the whole quote, a waiting one included.
+    clearQuoteSessionDraftSaveTimer();
     await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
   }
   // A step tab on a quote this page cannot save says so (a refused save already has).
@@ -18241,31 +21779,26 @@ function hasCurrentQuoteDraft() {
   return quoteDraftShouldPersistToDashboard();
 }
 
+// The server's answer to deleting the quote, `gone` once it says the quote is: deleted now, or already not there.
 async function deleteQuoteSessionRecord(sessionId = "") {
-  const safeSessionId = safeQuoteSessionId(sessionId);
-  if (!safeSessionId) return true;
-  const headers = {};
-  if (state.csrfToken) headers[state.csrfHeaderName] = state.csrfToken;
-  try {
-    const response = await fetch(`/api/quote-sessions/${encodeURIComponent(safeSessionId)}`, {
-      method: "DELETE",
-      headers,
-    });
-    if (await recoverFromAuthenticationResponse(response)) return false;
-    return response.ok || response.status === 404;
-  } catch (error) {
-    const errorReference = newClientErrorReference();
-    logClientEvent("client_error", fetchFailureLogDetails(`/api/quote-sessions/${safeSessionId}`, { error_reference: errorReference }));
-    return false;
-  }
+  if (!safeQuoteSessionId(sessionId)) return { gone: true };
+  const answer = await deleteQuoteSessionById(sessionId);
+  return { ...answer, gone: answer.ok || (answer.status === 404 && answer.data?.status === "not_found") };
 }
 
-async function discardCurrentQuoteDraftSession() {
+// False when the quote stays: one opened only to read, an open Output edit, or a delete the server did not confirm.
+// The delete's answer then goes to `deleteFailure.answer`.
+async function discardCurrentQuoteDraftSession(deleteFailure = {}) {
   // Discarding deletes the quote on the server: never one opened only to read.
   if (state.quoteViewOnly || commitActiveOutputEditor() === "blocked") return false;
-  await deleteQuoteSessionRecord(state.quoteSessionId);
+  const deleted = await deleteQuoteSessionRecord(state.quoteSessionId);
+  if (!deleted.gone) {
+    deleteFailure.answer = deleted;
+    return false;
+  }
   clearSessionState();
   resetCurrentQuoteDraftState();
+  return true;
 }
 
 function setDashboardLoadingState(isLoading = false, options = {}) {
@@ -18290,6 +21823,8 @@ function showDashboard(options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   if (state.activeSidePanel === "customer") resetPendingPricingReferenceSelection();
   state.activeAppView = "dashboard";
+  // The Re box lies under the top bar, so staff can leave its quote with it open.
+  if (elements.basisChatOverlay?.hidden === false) closeBasisChatOverlay();
   // Step messages belong to the quote's steps; the Dashboard shows its own errors.
   stepMessagePopup.close();
   elements.quoteFlowPanel?.classList.remove("is-active");
@@ -18302,26 +21837,82 @@ function showDashboard(options = {}) {
   }
 }
 
-async function returnToDashboard() {
+// The last save before the quote is left. True once the server holds it, its files included.
+async function saveQuoteBeforeLeaving(saveFailure) {
+  // Nothing on this page is new: a save still without an answer took nothing of staff's, so nobody else's change matters.
+  if (!ownQuoteSaves.changeIsUnheard() && recoveryCleanDraftVersion({ besideOpenWork: true }) && !draftFileContents.listIsOwed()) return true;
+  // The change may be saved already without the file list it was held back from: it is sent again even so, which gives
+  // a slow server the time to answer with its files before staff leave.
+  const save = () => saveQuoteSessionDraftState({
+    quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length),
+    saveFailure,
+    withOwedList: true,
+  });
+  let saved = await save();
+  // The server's files, or another file change, came while that save was on its way: the list can be sent now.
+  if (saved && draftFileContents.listIsOwed() && !draftFileContents.holdsBackList()) saved = await save();
+  // Opening the quote from the Dashboard takes the server's files, so a file change not yet there stays on this page.
+  if (saved && draftFileContents.listIsOwed()) {
+    saveFailure.failure = { ...(draftFileContents.readFailure || { fetch_failed: true }), files_unread: true };
+    refusedQuoteSave.noteFiles({ told: true });
+  }
+  return Boolean(saved) && !draftFileContents.listIsOwed();
+}
+
+// Asks before the open quote is left with work that goes with it, in the window Logout uses (owner, INT-SQAG-202612270014).
+// lost: what goes of the quote, or null; a Re message not sent goes too. False when there is nothing to ask about.
+function askToLeaveQuote(lost, actions) {
+  const losses = [lost?.loss, reMessageIsTyped() && Logout.RE_NOT_SENT].filter(Boolean);
+  if (!losses.length) return false;
+  resetDraftConfirm.open({ eyebrow: "Back to Dashboard", title: "Leave and lose this work?", loss: losses.join(" "), detail: lost?.detail || "", confirm: "Leave anyway" },
+    elements.backToDashboardButton, actions);
+  return true;
+}
+
+// What Back to Dashboard and the app's name would drop of the open quote, in words, or null. A new quote still on Upload is
+// saved nowhere; one saved on the Customer step whose files were all taken out is deleted.
+function workLostByLeaving() {
+  if (quoteDraftShouldPersistToDashboard() || currentQuoteSessionIsRestoredFromDashboard()) return null;
+  if (!state.quoteSessionDraftSaveStarted) {
+    return newQuoteHasWork(state.images, elements.knownDetails?.value) ? { loss: Logout.NOT_SAVED, detail: Logout.NEW_QUOTE_NOT_SAVED } : null;
+  }
+  const { client, project, project_number: projectNumber } = collectQuoteDetails();
+  return [...Object.values(client), ...Object.values(project), projectNumber].some((typed) => String(typed || "").trim())
+    ? { loss: "This quote has no reference files and will be deleted.", detail: "To keep it, press Cancel, then add a file on Upload." }
+    : null;
+}
+
+// agreed: staff were asked about the work this drops.
+async function returnToDashboard({ agreed = false } = {}) {
   const loading = { title: "Opening dashboard", message: "Saving the current quote and refreshing the session list." };
-  await waitForDraftFileReads(loading);
+  const unreadFile = await waitForDraftFileReads(loading);
   if (state.authenticationRecoveryRequested) return recoverRequiredAuthentication(401, { status: "auth_required" });
   if (commitActiveOutputEditor() === "blocked") return false;
   if (appIsBusy()) return;
+  if (unreadFile) {
+    // The quote is about to be left without that file: stay, so staff see it and can choose the file again.
+    renderMessages([unreadFile], "error");
+    return;
+  }
   // While this page holds work it cannot save, Back to Dashboard and the brand ask every time and stay on the quote
-  // until staff choose Save as a new quote or Reopen (#209).
-  if (quoteSaveConflict.report()) return;
+  // until staff choose Save as a new quote or Reopen, or agree to leave a quote that is gone (#209).
+  if (quoteSaveConflict.holdsNoChange()) {
+    quoteSaveConflict.leave();
+    return;
+  }
+  if (quoteSaveConflict.askToLeave() || quoteSaveConflict.report()) return;
   if (state.pricingDraftVersion === false || state.quoteViewOnly) {
     clearQuoteSessionDraftSaveTimer();
     saveSessionState();
     showDashboard();
     return;
   }
+  markQuoteSessionDraftSaveStartedAfterCustomerStep();
+  if (!agreed && askToLeaveQuote(workLostByLeaving(), { confirm: () => returnToDashboard({ agreed: true }) })) return;
   let dashboardLoadStarted = false;
   setDashboardLoadingState(true, loading);
   try {
     clearQuoteSessionDraftSaveTimer();
-    markQuoteSessionDraftSaveStartedAfterCustomerStep();
     if (currentQuoteSessionIsRestoredFromDashboard() && !restoredQuoteSessionHasChanged()) {
       dashboardLoadStarted = true;
       showDashboard();
@@ -18329,29 +21920,34 @@ async function returnToDashboard() {
     }
     if (!quoteDraftShouldPersistToDashboard()) {
       if (currentQuoteSessionIsRestoredFromDashboard()) {
+        // One staff opened and emptied (Reset Draft on Upload) is saved below like any other change.
+        if (!quoteSessionDraftStateCanSave()) {
+          dashboardLoadStarted = true;
+          showDashboard();
+          return;
+        }
+      } else {
+        const deleteFailure = {};
+        if (!await discardCurrentQuoteDraftSession(deleteFailure)) {
+          syncControlStates();
+          if (!state.isPageUnloading && !authenticationRecoveryNavigating()) {
+            showQuoteSessionDeleteNotConfirmedModal(backDeleteNotConfirmedMessage(deleteFailure.answer));
+          }
+          return;
+        }
         dashboardLoadStarted = true;
         showDashboard();
         return;
       }
-      await discardCurrentQuoteDraftSession();
-      dashboardLoadStarted = true;
-      showDashboard();
-      return;
     }
     const saveFailure = {};
-    const save = () => saveQuoteSessionDraftState({
-      quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length),
-      saveFailure,
-    });
-    let saved = await save();
-    // The server's files, or another file change, came while that save was on its way: the list can be sent now.
-    if (saved && draftFileContents.listIsOwed() && !draftFileContents.holdsBackList()) saved = await save();
-    // Opening the quote from the Dashboard takes the server's files, so a file change not yet there stays on this page.
-    if (!saved || draftFileContents.listIsOwed()) {
+    if (!await saveQuoteBeforeLeaving(saveFailure)) {
       const message = quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure);
       syncControlStates();
       // Said once, in the "Quote not saved" dialog, from whichever step staff leave.
-      if (!saveFailure.failure?.page_unloading && !authenticationRecoveryNavigating()) showQuoteNotSavedModal(message);
+      if (!saveFailure.failure?.page_unloading && !authenticationRecoveryNavigating()) {
+        showQuoteNotSavedModal(message, undefined, saveFailure.failure?.files_unread ? FILES_UNREAD_NOTICE : undefined);
+      }
       return;
     }
     dashboardLoadStarted = true;
@@ -18886,23 +22482,28 @@ function dashboardSessionCanModify(session = {}) {
 async function loadQuoteSessionDetail(sessionId = "") {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   if (!safeSessionId) return null;
-  const { ok, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(safeSessionId)}`);
-  if (!ok) {
-    state.quoteSessionLoadError = genericFailureMessage(data);
-    renderQuoteDashboard();
-    return null;
-  }
-  const session = data.quote_session && typeof data.quote_session === "object" ? data.quote_session : null;
+  const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(safeSessionId)}`);
+  const session = ok && isPlainObject(data.quote_session) ? data.quote_session : null;
   if (!session || safeQuoteSessionId(session.session_id || "") !== safeSessionId) {
-    state.quoteSessionLoadError = genericFailureMessage(data);
-    renderQuoteDashboard();
+    if (status === 404 && data?.error === "Not found") quoteSaveConflict.noteGone(safeSessionId);
+    dashboardQuoteFailure(safeSessionId, genericFailureMessage(data));
     return null;
   }
-  state.quoteSessionLoadError = "";
   return session;
 }
 
+// One quote could not be opened or copied: the list stays, and the quote's own panel says why, or the popup where that is
+// not open, as after a refresh. On a quote's own steps Reopen says it.
+function dashboardQuoteFailure(sessionId, message) {
+  if (state.activeAppView !== "dashboard") return;
+  state.quoteSessionRestoreError = message;
+  if (safeQuoteSessionId(state.dashboardActiveSessionId || "") !== sessionId) renderMessages([message], "error", { anyView: true });
+  renderQuoteDashboard();
+}
+
 function dashboardRestoreError(message, code = "STATE_CONFLICT") {
+  // Also the reason of a copy's refused save, which is not the list's.
+  state.quoteSessionLoadError = "";
   state.quoteSessionRestoreError = withErrorCode(message || "This quote session does not have saved draft data to modify.", code);
   renderQuoteDashboard();
 }
@@ -18989,11 +22590,67 @@ async function resumeDashboardOperation(operation = restoredDashboardOperation()
   return modifyDashboardQuote(normalized.sourceSessionId, { resume: true, operation: normalized });
 }
 
+// The pricing references as the server has them now, for a quote being opened: false when they were not read. A read that
+// gets no answer is waited for 8 seconds and counts for nothing after that (#209).
+async function readReferencesToOpenQuote() {
+  let timer = 0;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => { invalidateAuthorityProfileRequests(); resolve(false); }, 8000);
+  });
+  const read = await Promise.race([loadProfiles().catch(() => false), late]);
+  clearTimeout(timer);
+  return read;
+}
+
+// A tab closed before its last change to a quote was saved left the change in its browser copy: this tab takes the newest copy
+// that isWanted(record, tabId) over, so the change is saved, or said if the quote changed since (#209). A copy whose work did
+// reach the server goes.
+// onlyIfSure: a copy whose tab may still be open stays where it is.
+async function openClosedTabCopy(isWanted, { onlyIfSure = false } = {}) {
+  let copies = [];
+  try {
+    copies = browserTabRecovery.otherTabCopies(isWanted);
+  } catch { /* A browser that refuses its storage kept no copy. */ }
+  if (!copies.length) return false;
+  let loadsAgain = false;
+  state.quoteSessionRestoreBusy = true;
+  setDashboardLoadingState(true, dashboardOperationLoadingOptions({ type: "modify" }));
+  try {
+    for (const copy of copies) {
+      if (!await browserTabRecovery.claimClosed(copy.tabId, { onlyIfSure })) continue;
+      if (await askAboutOtherTabCopy(copy) === "saved") removeOtherTabCopy(copy.tabId);
+      else if (browserTabRecovery.takeOver(copy.tabId)) {
+        loadsAgain = true;
+        break;
+      }
+      browserTabRecovery.letGoOfClosed();
+    }
+  } finally {
+    if (!loadsAgain) {
+      state.quoteSessionRestoreBusy = false;
+      setDashboardLoadingState(false);
+    }
+  }
+  return loadsAgain;
+}
+
+// Whether another tab of this browser holds changes to the quote that the server lacks: a copy of the quote is made without them.
+async function otherTabHoldsChangesOf(sessionId) {
+  try {
+    const copies = browserTabRecovery.otherTabCopies((record, tabId) => safeQuoteSessionId(record.quoteSessionId || "") === sessionId && savedQuoteCopyIsUnsaved(record, tabId));
+    return (await Promise.all(copies.map(askAboutOtherTabCopy))).some((said) => said === "unsaved");
+  } catch {
+    return false; // A browser that refuses its storage kept no copy.
+  }
+}
+
 async function modifyDashboardQuote(sessionId, options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   const isResume = options.resume === true;
   if (!safeSessionId || (!isResume && appIsBusy()) || state.quoteSessionRestoreBusy) return false;
+  const isUnsavedCopy = (record, tabId) => safeQuoteSessionId(record.quoteSessionId || "") === safeSessionId && savedQuoteCopyIsUnsaved(record, tabId);
+  if (!isResume && state.activeAppView === "dashboard" && await openClosedTabCopy(isUnsavedCopy)) return true;
   const operation = isResume ? normalizeDashboardOperation(options.operation || state.dashboardOperation || {}) : saveDashboardOperation({ type: "modify", sourceSessionId: safeSessionId });
   if (!operation) return false;
   state.dashboardOperation = operation;
@@ -19002,7 +22659,9 @@ async function modifyDashboardQuote(sessionId, options = {}) {
   state.quoteSessionRestoreBusy = true;
   setDashboardLoadingState(true, dashboardOperationLoadingOptions(operation));
   try {
-    const detailedSession = await loadQuoteSessionDetail(safeSessionId);
+    // A browser left open may hold the pricing references as they were. Once the quote is on the page their answer no longer
+    // counts, so it is waited for; unread, the quote opens with those the page has.
+    const [detailedSession, referencesRead] = await Promise.all([loadQuoteSessionDetail(safeSessionId), readReferencesToOpenQuote()]);
     if (!detailedSession) {
       finishDashboardOperation();
       return false;
@@ -19026,6 +22685,7 @@ async function modifyDashboardQuote(sessionId, options = {}) {
     rememberRestoredQuoteSessionBaseline(safeSessionId);
     clearDashboardOperation();
     showQuoteFlow();
+    saySavedQuoteDiffers({ referencesRead });
     return true;
   } finally {
     state.quoteSessionRestoreBusy = false;
@@ -19035,14 +22695,14 @@ async function modifyDashboardQuote(sessionId, options = {}) {
 
 // Opens a saved quote as Modify quote does: the server's draft, files and version (view only when the server says so).
 // Returns true, false for a draft this page cannot read, or "no_draft".
-async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuoteView = true } = {}) {
+async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuoteView = true, openPanel = "" } = {}) {
   let draftState = detailedSession?.draft_state && typeof detailedSession.draft_state === "object" ? detailedSession.draft_state : {};
   const hasServerDraft = Object.keys(draftState).length > 0;
   if (!hasServerDraft && safeSessionId === safeQuoteSessionId(state.quoteSessionId) && quoteDraftShouldPersistToDashboard()) draftState = currentQuoteSessionDraftState();
   if (!Object.keys(draftState).length) return "no_draft";
   // An answer without its file list does not say the quote has no files: they stay unknown, so no save leaves them out.
   const filesKnown = Array.isArray(detailedSession?.draft_files);
-  const draftFiles = filesKnown ? detailedSession.draft_files.filter(isPlainObject) : [];
+  const draftFiles = filesKnown ? await fingerprintedServerFiles(detailedSession.draft_files) : [];
   if (draftFiles.length) {
     await persistSessionFiles(draftFiles).catch(() => {});
     draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
@@ -19052,7 +22712,7 @@ async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuo
   // there is no server draft, in which case this view gets no write baseline.
   if (!hasServerDraft) draftState = hydrateDashboardDraftImagePayloads(draftState, safeSessionId);
   const restored = await applyQuoteSessionSnapshot({ ...draftState, quoteSessionId: safeSessionId }, {
-    sessionId: safeSessionId, forceQuoteView, restoreFurthestPanel: true,
+    sessionId: safeSessionId, forceQuoteView, restoreFurthestPanel: true, openPanel,
     serverDraftVersion: hasServerDraft ? detailedSession.draft_version : "",
     serverPricingLedger: detailedSession.pricing_ledger,
     serverFiles: hasServerDraft && filesKnown ? draftFiles : null,
@@ -19077,31 +22737,54 @@ function restampCopiedCustomerStepCheckpoint() {
   return Boolean(state.customerStepCheckpoint);
 }
 
+// Asks the server, as Confirm does, for the catalogue price of these lines (wanted), without rebuilding a row: a row
+// (rows) with an answer becomes its row in sourceRows at that price, any other stays as given. state.lineItems then holds
+// the server's rows. Null, with nothing changed, when the server did not answer.
+async function rowsPricedByServer(rows, sourceRows, wanted, isCurrent, failure = {}) {
+  const { lineItems } = state;
+  const { idOf } = HeldOutput;
+  const lines = includedBasisLines();
+  // The catalogue prices a line at its Quote Basis quantity.
+  state.lineItems = lineItems.map((row) => {
+    const quantity = wanted.has(idOf(row)) ? numberOrNull(lines.get(idOf(row))?.quantity) : null;
+    return quantity === null || quantity === numberOrNull(row.quantity) ? row : normalizeLineItem({ ...row, quantity });
+  });
+  const refreshed = await refreshLineItemsFromServer({ copiedPrices: (row) => wanted.has(idOf(row)) });
+  if (!isCurrent()) return null;
+  if (!refreshed.ok) {
+    state.lineItems = lineItems;
+    failure.answer = refreshed;
+    return null;
+  }
+  const answerFor = copiedSourceRows(state.lineItems);
+  return rows.map((row, index) => {
+    const answer = wanted.has(idOf(row)) ? answerFor(row) : null;
+    return answer?.pricing_authority?.variant === "catalog" ? copiedOutputRow(sourceRows[index], answer) : row;
+  });
+}
+
 // A copy of a confirmed quote is priced for itself through the request Confirm sends: the server grants each ticked
-// catalogue line still in the copy's Output its price for the copy (source prices are never carried over). The copy
-// keeps its saved Output (its source's: rows deleted there stay deleted, typed prices and wording stay), each row
-// replaced by its priced version in place, and is saved at Output, ready for Generate. A row the server does not price
-// stays without a price for Output to ask for. If the copy cannot be confirmed or priced (its Customer details or
-// pricing reference no longer match, a refused or failed request), it stays as saved with its source's rows, the
-// catalogue ones asking for a price; nothing is rebuilt from the basis.
-async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSessionId) {
+// catalogue line its price for the copy (source prices are never carried over). Only rows its source's Output shows at
+// their catalogue price ask for one (sourceRows, in the order of copiedRows): a row staff re-worded and have not priced
+// stays without a price. The catalogue prices a line at its Quote Basis quantity, so a row whose quantity was changed in
+// Output is sent at its line's quantity and keeps its own in the copy, as a quantity typed in Output keeps the price. A
+// row the server does not price stays without one for Output to ask for. If the copy cannot be confirmed or priced (its
+// Customer details or pricing reference no longer match, a refused or failed request), it stays as saved with its
+// source's rows, the catalogue ones asking for a price; nothing is rebuilt from the basis.
+async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSessionId, sourceRows, copiedRows) {
   const isCurrent = () => operationIsCurrent() && safeQuoteSessionId(state.quoteSessionId) === targetSessionId;
   // Not Confirm's own check: the copy's rows are kept, so a line its source left undecided takes nothing out of them.
   if (!customerStepCheckpointIsCurrent() || quoteCommercialReviewRequired() || missingDetailFields().length) return savedSession;
-  const copiedOutputRows = state.outputRows;
-  const refreshed = await refreshLineItemsFromServer();
-  if (!isCurrent()) return null;
-  if (!refreshed.ok) return savedSession;
-  const priced = new Map();
-  state.lineItems.forEach((row) => {
-    const id = String(row?.source_basis_line_id || "");
-    if (id) priced.set(id, priced.has(id) ? null : row);
-  });
-  state.outputRows = copiedOutputRows.map((row) => {
-    const pricedRow = priced.get(String(row.source_basis_line_id || ""));
-    return pricedRow ? outputRowFromLineItem(pricedRow) : row;
-  });
-  // Reset Output on the copy still goes back to its source's first Output, without the source's prices.
+  const wanted = new Set(sourceRows.filter(copiedRowHasCataloguePrice).map(HeldOutput.idOf).filter(Boolean));
+  if (wanted.size) {
+    const priced = await rowsPricedByServer(copiedRows, sourceRows, wanted, isCurrent);
+    if (!isCurrent()) return null;
+    if (!priced) return savedSession;
+    copiedRows = priced;
+  }
+  state.outputRows = copiedRows;
+  forgetConfirmedCopiedMatches();
+  // Reset Draft on the copy still goes back to its source's last Confirm, without the source's prices: it asks for the copy's own.
   state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
   state.basisConfirmed = true;
   setWorkflowStage("completed");
@@ -19111,8 +22794,86 @@ async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSes
   return saved || null;
 }
 
+// Price-later receipts are signed for their own quote, and only an analysis offers a line to price later. So a copy
+// sends its source's receipts as evidence, with the analysis' rows and lines they were given for, and the server
+// answers with the copy's own offer for each one it can prove ({ source receipt: copy's receipt }).
+// An open size card holds the same lines at another size: a receipt is for one size, so the rows it resized are sent too.
+function copiedPricingOffersRequest(snapshot, sourceSessionId, sizeCard) {
+  const receipt = (row) => row?.unmatched_pricing_offer || row?.deferred_pricing;
+  const offered = (draft) => (Array.isArray(draft?.line_items) ? draft.line_items : []).filter(receipt);
+  const rows = offered(snapshot);
+  const sent = new Set(rows.map(receipt));
+  const resized = offered(sizeCard).filter((row) => !sent.has(receipt(row)));
+  return rows.length || resized.length
+    ? { copied_pricing_offers: { session_id: sourceSessionId, quote_basis_sections: snapshot?.quote_basis_sections || [], line_items: rows,
+      ...(resized.length ? { size_card: { quote_basis_sections: sizeCard.quote_basis_sections, line_items: resized } } : {}) } }
+    : {};
+}
+
+// The source's row for each copied row, by its Quote Basis line; a line with more than one row names none.
+function copiedSourceRows(sourceRows) {
+  const byLine = new Map();
+  (Array.isArray(sourceRows) ? sourceRows : []).forEach((row) => {
+    const id = String(row?.source_basis_line_id || "");
+    if (id) byLine.set(id, byLine.has(id) ? null : row);
+  });
+  return (row) => byLine.get(String(row?.source_basis_line_id || "")) || null;
+}
+
+// Each copied row gets the copy's own offer where its source row holds the source's, taken up or not.
+function withCopiedPricingOffers(rows, sourceRows, offers) {
+  const sourceOf = copiedSourceRows(sourceRows);
+  return (Array.isArray(rows) ? rows : []).map((row) => {
+    const source = sourceOf(row);
+    const offer = offers[String(row?.source_basis_line_id || "")];
+    const own = Object.fromEntries(["unmatched_pricing_offer", "deferred_pricing"]
+      .filter((key) => offer && source?.[key]).map((key) => [key, offer]));
+    return Object.keys(own).length && row.pricing_authority?.variant === "none" ? { ...row, ...own } : row;
+  });
+}
+
+// Whether the source's Output shows this row at its catalogue price. An older row that does not say how it was priced
+// asks the server too.
+function copiedRowHasCataloguePrice(source) {
+  return !source?.pricing_authority || source.pricing_authority.variant === "catalog";
+}
+
+// A row as Output had it, its price given anew: for a copy (below), and for this quote's own Confirm (HeldOutput).
+// A copy holds every row as its source's Output has it (#445). Whatever the row (catalogue, Custom, standard service, left
+// to price later), its words, unit, quantity, section, order and status are its source's own and never the server's, with
+// and without Load. Only its price is the server's (answer, its row for the same line): a row the answer gives none asks
+// for it. The read-only catalogue reference stays while the current pricing reference still holds that item, its price
+// only while it is still that price; it is never the row's own price.
+function copiedOutputRow(source, answer) {
+  const row = { ...source };
+  // The fields that hold the row's price: the server's answer alone fills them.
+  ["pricing_authority", "price_mode", "display_price", "unit_price_override", "effective_unit_price", "amount",
+    "approved_quote_amount", "pricing_basis_amount", "pricing_basis_currency", "pricing_basis_digest", "pricing_reference_id",
+    "pricing_reference_source", "deferred_pricing", "unmatched_pricing_offer"].forEach((field) => delete row[field]);
+  const item = source.pricing_keyword ? pricingReferenceCatalogItem(currentPricingReference(), source.pricing_keyword) : null;
+  if (!item) ["pricing_keyword", "catalog_description", "pricing_reference_description", "catalog_unit_price"].forEach((field) => delete row[field]);
+  else if (numberOrNull(source.catalog_unit_price) !== pricingAuthorityNumber(item.sale_unit_price ?? item.catalog_unit_price ?? item.unit_price)) delete row.catalog_unit_price;
+  const given = answer.pricing_authority;
+  const priced = PRICING_AUTHORITY_TRUSTED_VARIANTS.has(given?.variant);
+  row.price_mode = answer.price_mode;
+  if (priced) {
+    ["pricing_basis_currency", "pricing_basis_digest", "pricing_reference_id", "pricing_reference_source"]
+      .forEach((field) => { if (answer[field] && (source[field] || given.variant === "catalog")) row[field] = answer[field]; });
+    // A saved quote's amounts stay where they are the old sum of the same quantity and price (roundCommercialCents).
+    ["pricing_basis_amount", "approved_quote_amount"].forEach((field) => { if (source[field] != null) row[field] = source[field]; });
+    // The grant is for the line and its catalogue item; the words it was first given for are its source's.
+    const own = source.pricing_authority;
+    row.pricing_authority = given.variant === "catalog" && own?.variant === "catalog" && own.catalog_item_id === given.catalog_item_id
+      ? { ...given, context: own.context } : given;
+  } else {
+    if (copiedRowHasCataloguePrice(source)) row.status = "unmatched";
+    row.pricing_authority = buildPricingAuthority(given?.variant === "none" ? "none" : "historical", row);
+  }
+  return normalizeOutputRow(row);
+}
+
 function copiedQuotePricingRow(sourceRow, normalizer = normalizeLineItem) {
-  // The copy has no saved price to restore, so a line still waiting for Confirm stays excluded in it.
+  // The copy has no saved price to restore, so a line still waiting for Confirm is an ordinary ticked line in it.
   const row = withoutReincludedSelection(sourceRow);
   if (row.pricing_authority?.variant !== "catalog") {
     const copied = { ...row };
@@ -19127,59 +22888,184 @@ function copiedQuotePricingRow(sourceRow, normalizer = normalizeLineItem) {
   return normalizeRestoredPricingRow(unbound, normalizer);
 }
 
+// An analysis' draft as a copy holds it, without its source's prices and seal: it notes the pricing reference it was made
+// against and the lines that held their catalogue price (draft: the quote as it is, or the booth size card's own draft).
+function copiedAnalysis(analysis, draft) {
+  return { ...analysis, pricing_analysis_seal: null, pricing_reference: analysisPricingReference(analysis), copied_matches: copiedCatalogueMatches(draft),
+    ...(Array.isArray(analysis.line_items) ? { line_items: analysis.line_items.map((row) => copiedQuotePricingRow(row)) } : {}) };
+}
+
+// The booth size card in a copy: the same proposal and answer. Its Apply asks for the copy's own prices at Confirm.
+function copiedKnownDetailsSize(value) {
+  const { proposal, decision } = normalizeKnownDetailsSize(value);
+  if (!proposal) return { proposal, decision };
+  const { applied } = proposal;
+  return { decision, proposal: { ...proposal, applied: copiedAnalysis(applied,
+    { originalAnalysisSnapshot: { copied_matches: applied.copied_matches }, quoteBasisSections: applied.quote_basis_sections, lineItems: applied.line_items }) } };
+}
+
+// A copy's Quote Basis: its source's, with each line still waiting for Confirm ticked.
+function copiedQuoteBasis(draftState) {
+  const quoteBasisSections = pendingReinclusionTagged(draftState.quoteBasisSections, draftState.lineItems, "Exclude", "Include");
+  return quoteBasisSections === draftState.quoteBasisSections ? {}
+    : { quoteBasis: canonicalQuoteBasis(quoteBasisFromSections(quoteBasisSections)), quoteBasisSections };
+}
+
+// Another tab of this browser holds changes to the source that never reached the server.
+const DUPLICATE_LEAVES_OUT_MESSAGE = "Some changes to the quote you copied are not saved, so the copy does not have them. They are in another tab. If that tab is closed, press Modify quote on that quote in the Dashboard.";
+const DUPLICATE_HAS_NO_FILES_MESSAGE = "Quote copied. The copy has the same Output but no Excel or PDF yet: open it and press Download Excel or View PDF to make them.";
+// A copy that could not be priced for itself (or whose commercial details need a check) has Download Excel and View PDF
+// off until Output's asks are done: the notice says so instead of sending staff to a button they cannot press.
+const DUPLICATE_NOT_READY_MESSAGE = "Quote copied, but the copy is not ready for Excel or PDF yet: open it, do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
+// The source's company profile is not in this person's list (another person's own, or deleted): the copy keeps the quote's
+// company details, but Download Excel is refused (PROFILE_UNAVAILABLE) until this person chooses a profile.
+const DUPLICATE_NEEDS_PROFILE_MESSAGE = "Quote copied, but its company profile is not in your list: open the copy, choose one on the Quote Company step (no need to press Load), then press Download Excel or View PDF.";
+const DUPLICATE_NOT_READY_NEEDS_PROFILE_MESSAGE = "Quote copied, but the copy is not ready for Excel or PDF yet, and its company profile is not in your list: open it, choose one on the Quote Company step (no need to press Load), do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
+
+// The server's answer did not hold every row of the copy: nothing is saved, and staff read what is wrong (#445).
+function copiedRowsMissingMessage(rows, inputRows) {
+  const got = Array.isArray(rows) ? rows.length : 0;
+  const sent = Array.isArray(inputRows) ? inputRows.length : 0;
+  const what = got < sent ? `only ${got} of the quote's ${sent} rows` : `rows that do not match the quote's ${sent} rows`;
+  return withErrorCode(`The copy was not saved: the server gave back ${what}, so the copy would have lost some. The original quote is unchanged. Try again, or contact support if this keeps happening.`, "STATE_CONFLICT");
+}
+
+// Why a copy could not be priced: a refused pricing reference says which way it is refused, as the way out differs (#250).
+function newQuoteNotMadeMessage(data) {
+  const review = serverQuoteCommercialReviewFromResponse(data);
+  if (!review) return genericFailureMessage(data);
+  const say = (message) => failureMessage(message, data, "PRICING_REFERENCE_UNAVAILABLE");
+  if (review.reason_code === "pricing_reference_unavailable") {
+    return say(anotherPricingReferenceListed(review.blocked_identity)
+      ? "The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Start a new quote with another pricing reference instead."
+      : "The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Ask an admin to add a pricing reference, then start a new quote in a new tab.");
+  }
+  if (review.reason_code === "pricing_reference_digest_mismatch") {
+    const { id, source } = review.blocked_identity;
+    const now = pricingReferenceAuthorityBasis(pricingReferenceFromSelectionValue(`${source}::${id}`));
+    return say(now && now.currency !== quoteCommercialSnapshotPricingBasis()?.currency
+      ? "The new quote was not made: the pricing reference now uses another currency than this quote. Nothing was changed. Start a new quote instead."
+      : "The new quote was not made: the pricing reference changed and could not be read again. Nothing was changed. Try again.");
+  }
+  return say(`The new quote was not made. ${quoteCommercialReviewText(review)}`);
+}
+
 // Saves a quote draft as a new quote under targetSessionId: Duplicate Quote's copy of a saved quote (#445), and the
 // copy of a page that can no longer save to its own quote (#209). draftFiles are the files of the source quote
 // (sourceSessionId), for those the browser's store could not take. The copy keeps the draft's customer, company, Quote
 // Basis decisions and Output, has no Excel or PDF of its own and no source prices: Confirm prices it for itself, and a
-// copy of a confirmed quote is priced in place. Returns { session }, { error } (the message staff see, empty for the
-// save's own), or null once isCurrent() says the work was replaced.
+// copy of a confirmed quote is priced in place. Returns { session, typedTaxStays }, { error } (the message staff see,
+// empty for the save's own), or null once isCurrent() says the work was replaced.
 async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targetSessionId, isCurrent) {
-  const sourceHasOutput = Array.isArray(draftState.outputRows) && draftState.outputRows.length > 0;
+  const sourceHasOutput = Array.isArray(draftState.outputRows) && draftState.outputRows.length > 0 && !outputIsOlder(draftState);
   const sourceConfirmed = draftState.basisConfirmed === true && sourceHasOutput;
+  const source = draftState;
   draftState = {
     ...draftState,
+    // A line ticked back in and not confirmed yet is saved as excluded, with its tick on its row. The copy's rows hold no
+    // tick, so its line is the ticked one: its next Confirm prices it and puts it in Output (#445).
+    ...copiedQuoteBasis(draftState),
+    ...(draftState.heldOutput ? { heldOutput: HeldOutput.copied(draftState.heldOutput) } : {}),
     // The source's Excel and PDF stay the source's (publication proofs bind them to it); the copy generates its own.
     downloadFile: null, pdfFile: null, downloadFileRevision: -1, pdfFileRevision: -1,
     lineItems: Array.isArray(draftState.lineItems) ? draftState.lineItems.map((row) => copiedQuotePricingRow(row)) : draftState.lineItems,
     outputRows: Array.isArray(draftState.outputRows) ? draftState.outputRows.map((row) => copiedQuotePricingRow(row, normalizeOutputRow)) : draftState.outputRows,
     originalOutputRows: Array.isArray(draftState.originalOutputRows) ? draftState.originalOutputRows.map((row) => copiedQuotePricingRow(row, normalizeOutputRow)) : draftState.originalOutputRows,
-    originalAnalysisSnapshot: isPlainObject(draftState.originalAnalysisSnapshot)
-      ? { ...draftState.originalAnalysisSnapshot, pricing_analysis_seal: null,
-        ...(Array.isArray(draftState.originalAnalysisSnapshot.line_items)
-          ? { line_items: draftState.originalAnalysisSnapshot.line_items.map((row) => copiedQuotePricingRow(row)) } : {}) } : null,
+    // What Output shows of a re-analysed quote until its new Confirm.
+    pricingMatches: Array.isArray(draftState.pricingMatches) ? draftState.pricingMatches.map((row) => copiedQuotePricingRow(row, normalizeOutputRow)) : draftState.pricingMatches,
+    originalAnalysisSnapshot: isPlainObject(draftState.originalAnalysisSnapshot) ? copiedAnalysis(draftState.originalAnalysisSnapshot, draftState) : null,
+    ...(draftState.knownDetailsSize ? { knownDetailsSize: copiedKnownDetailsSize(draftState.knownDetailsSize) } : {}),
   };
   const restored = await applyQuoteSessionSnapshot({ ...draftState, quoteSessionId: targetSessionId, quoteSessionDraftSaveStarted: true }, {
     sessionId: targetSessionId, forceQuoteView: false, createDraft: true,
   });
   if (!restored) return { error: withErrorCode("This quote session was saved with an incompatible draft format.", "STATE_CONFLICT") };
+  // Its lines are its source's, so they keep the amounts the source was saved with.
+  state.savedLineAmounts = SavedLineAmounts.ofDraft(source, quoteFxMultiplier());
   draftFileContents.noteCopy(targetSessionId, sourceSessionId);
   await draftFileContents.load(draftFiles);
   // Target normalisation demotes copied claims. A new target grant comes only from Confirm's selection request:
   // sent by Confirm, or below for a copy of a confirmed quote (priceDuplicatedOutput).
+  // It holds no price of its source's, so a pricing reference changed since then is taken as it is now.
+  await takeChangedPricingReference();
   if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
+  const typedTaxStays = !quoteCommercialReviewRequired() && takePricingReferenceTax();
   restampCopiedCustomerStepCheckpoint();
-  if (state.outputRows.length) state.lineItems = outputRowsToLineItems();
-  const normalizePayload = buildLineItemNormalizePayload();
-  const normalized = await postJson("/api/line-items/normalize", normalizePayload);
+  // A source with Output rows: the copy's rows are its Output's, sent in their order, then those of the Quote Basis lines
+  // Output does not show (X'd, or ticked in and waiting for Confirm). A source without (a re-analysed quote awaiting its
+  // new Confirm, whose Output is an earlier one) keeps its own rows, at the step it saved.
+  const idOf = (row) => String(row?.source_basis_line_id || "");
+  const notShownIds = new Set((source.quoteBasisSections || []).flatMap((section) => section.lines || [])
+    .flatMap((line) => [line.id, line.source_line_item_id]).filter(Boolean));
+  if (sourceHasOutput) source.outputRows.forEach((row) => notShownIds.delete(idOf(row)));
+  const notShown = (row) => notShownIds.has(idOf(row));
+  const sourceRows = sourceHasOutput ? [...source.outputRows, ...(source.lineItems || []).filter(notShown)] : source.lineItems;
+  if (sourceHasOutput) {
+    state.lineItems = [...outputRowsToLineItems(source.outputRows.map((row) => copiedQuotePricingRow(row, normalizeOutputRow))),
+      ...state.lineItems.filter(notShown)];
+  } else if (draftState.workflowStage === "basis_review") setWorkflowStage("basis_review");
+  // The server keeps each row as sent, in order (keep_rows_as_sent): a copy's rows are never rebuilt from or dropped
+  // against Quote Basis, which once lost a row of a re-analysed quote and every copy's Output wording (#445).
+  const normalizePayload = { ...buildLineItemNormalizePayload(), keep_rows_as_sent: true,
+    ...copiedPricingOffersRequest(source.originalAnalysisSnapshot, sourceSessionId, source.knownDetailsSize?.proposal?.applied) };
+  // A refusal never saves the copy on its own (persistSession).
+  const normalized = await postJson("/api/line-items/normalize", normalizePayload, { persistSession: false });
   if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
-  if (!normalized.ok || !sameLineItemSourceIdentities(normalized.data?.line_items, normalizePayload.line_items)) {
-    return { error: genericFailureMessages(normalized.data || {})[0] };
+  if (!normalized.ok) return { error: newQuoteNotMadeMessage(normalized.data || {}), neverSaved: true };
+  if (!sameLineItemSourceOrder(normalized.data?.line_items, normalizePayload.line_items)) {
+    return { error: copiedRowsMissingMessage(normalized.data?.line_items, normalizePayload.line_items), neverSaved: true };
   }
-  state.lineItems = normalized.data.line_items.map(normalizeLineItem);
-  // A source that never reached Output gives a copy without Output rows, so the copy stops where its source did.
-  // Otherwise the copy is saved with its source's Output and Reset rows, catalogue rows without the source's prices
-  // (rows deleted in Output stay deleted); a copy of a confirmed quote is then priced in place for itself.
-  state.outputRows = sourceHasOutput ? state.lineItems.map(outputRowFromLineItem) : [];
+  // By line: a Confirm after the reference changed gave the source's row a newer receipt than its analysis' one (#209).
+  const answered = isPlainObject(normalized.data.copied_pricing_offers) ? normalized.data.copied_pricing_offers : {};
+  const offersFor = (rows) => Object.fromEntries((rows || []).map((row) => [
+    idOf(row), answered[row.unmatched_pricing_offer] || answered[row.deferred_pricing] || ""]).filter(([id, offer]) => id && offer));
+  const offers = offersFor(normalizePayload.copied_pricing_offers?.line_items);
+  state.lineItems = withCopiedPricingOffers(withTypedPricesInOtherCurrency(normalized.data.line_items.map(normalizeLineItem), sourceRows), sourceRows, offers);
+  state.originalOutputRows = withCopiedPricingOffers(state.originalOutputRows, source.originalOutputRows, offers);
+  state.pricingMatches = withCopiedPricingOffers(state.pricingMatches, source.pricingMatches, offers);
+  if (state.heldOutput) {
+    state.heldOutput = { ...state.heldOutput, ...Object.fromEntries(["rows", "confirmedRows"]
+      .map((list) => [list, withCopiedPricingOffers(state.heldOutput[list], source.heldOutput[list], offers)])) };
+  }
+  if (isPlainObject(state.originalAnalysisSnapshot)) {
+    // The copy's own receipts are for the reference as it is now, so that is the one its analysis is noted with.
+    state.originalAnalysisSnapshot = { ...state.originalAnalysisSnapshot,
+      ...(Object.keys(offers).length ? { pricing_reference: pricingReferenceAuthorityBasis(currentPricingReference()) } : {}),
+      line_items: withCopiedPricingOffers(state.originalAnalysisSnapshot.line_items, source.originalAnalysisSnapshot?.line_items, offers) };
+  }
+  const size = state.knownDetailsSize?.proposal;
+  if (size) {
+    // The card's rows by their own receipts: one that the card gives another quantity has another receipt than its line.
+    const sizeRows = source.knownDetailsSize.proposal.applied.line_items;
+    state.knownDetailsSize = { ...state.knownDetailsSize, proposal: { ...size, applied: { ...size.applied,
+      line_items: withCopiedPricingOffers(size.applied.line_items, sizeRows, offersFor(sizeRows)) } } };
+  }
+  // A source without Output rows gives a copy without them, so the copy stops where its source did. Otherwise the copy
+  // is saved with its source's Output and Reset rows, catalogue rows without the source's prices (rows deleted in
+  // Output stay deleted); a copy of a confirmed quote is then priced in place for itself.
+  const copiedRows = sourceHasOutput
+    ? withCopiedPricingOffers(source.outputRows.map((row, index) => copiedOutputRow(row, state.lineItems[index])), source.outputRows, offers) : [];
+  state.outputRows = copiedRows;
   state.quoteSessionDraftSaveStarted = true;
   state.quoteSessionRestoredSessionId = "";
   state.quoteSessionRestoredDraftKey = "";
-  let session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true });
-  if (!session) return { error: state.quoteSessionLoadError };
+  const saveFailure = {};
+  let session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure });
+  if (!session) return { error: state.quoteSessionLoadError, neverSaved: saveFailure.failure?.quote_too_long === true };
   if (sourceConfirmed) {
-    session = await priceDuplicatedOutput(session, isCurrent, targetSessionId);
+    session = await priceDuplicatedOutput(session, isCurrent, targetSessionId, source.outputRows, copiedRows);
     if (!session) return isCurrent() && safeQuoteSessionId(state.quoteSessionId) === targetSessionId ? { error: state.quoteSessionLoadError } : null;
   }
-  return { session };
+  return { session, typedTaxStays };
+}
+
+// A copy refused before it was sent to be saved, or as too long to save (neverSaved), leaves the page with no open quote, as a fresh Dashboard
+// has: neither a reload nor a later save may bring it back (#445). A copy whose save was sent and not acknowledged stays
+// on the page for recovery, as any quote does (#212).
+function dropRefusedCopy() {
+  state.activeAppView = "dashboard";
+  resetCurrentQuoteDraftState();
+  saveSessionState();
 }
 
 async function duplicateDashboardQuote(sessionId, options = {}) {
@@ -19222,7 +23108,8 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
       dashboardRestoreError("The duplicated quote could not be saved.", "INTERNAL_ERROR");
       return false;
     }
-    const draftFiles = Array.isArray(detailedSession.draft_files) ? detailedSession.draft_files : [];
+    const draftFiles = Array.isArray(detailedSession.draft_files) ? await fingerprintedServerFiles(detailedSession.draft_files) : [];
+    if (!operationIsCurrent()) return false;
     if (draftFiles.length) {
       await persistSessionFiles(draftFiles).catch(() => {});
       draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
@@ -19230,16 +23117,31 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     draftState = mergeDashboardDraftSummaryDetails(draftState, detailedSession || {});
     draftState = hydrateDashboardDraftImagePayloads(draftState, sourceSessionId);
     if (!operationIsCurrent()) return false;
+    // A browser left open may hold the pricing references as they were: the copy is made with them as they are now.
+    const referencesRead = await loadProfiles();
+    if (!operationIsCurrent()) return false;
+    if (!referencesRead) {
+      finishDashboardOperation();
+      dashboardRestoreError(COPY_REFERENCES_UNREAD_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE");
+      return false;
+    }
+    const leavesOut = await otherTabHoldsChangesOf(sourceSessionId);
+    if (!operationIsCurrent()) return false;
     const copied = await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, operation.targetSessionId, operationIsCurrent);
     if (!copied) return false;
     if (copied.error !== undefined) {
       if (!state.isPageUnloading) {
+        // Not once the person has signed out or is asked to sign in again: the page is then no longer this copy's.
+        if (copied.neverSaved && operationIsCurrent()) dropRefusedCopy();
         clearDashboardOperation();
         dashboardRestoreError(copied.error || "The duplicated quote could not be saved.", "INTERNAL_ERROR");
       }
       return false;
     }
     const duplicatedSession = copied.session;
+    const copyHasOutput = state.outputRows.length > 0;
+    // The checks behind Download Excel's "Price every row first." and the commercial-details hold, read on the copy.
+    const copyReadyForFiles = copyHasOutput && outputRowsValid().valid && !quoteCommercialReviewRequired();
     state.dashboardSelectionMode = false;
     state.dashboardSelectedSessionIds = [];
     state.dashboardActiveSessionId = safeQuoteSessionId(duplicatedSession.session_id || operation.targetSessionId);
@@ -19247,6 +23149,15 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     clearDashboardOperation();
     renderQuoteDashboard();
     scrollDashboardSessionIntoView(state.dashboardActiveSessionId);
+    // The source's Excel and PDF stay with the source (owner answer B3); the copy stops right before Generate (#445).
+    const [readyMessage, notReadyMessage] = generationProfileIdForPayload()
+      ? [DUPLICATE_HAS_NO_FILES_MESSAGE, DUPLICATE_NOT_READY_MESSAGE]
+      : [DUPLICATE_NEEDS_PROFILE_MESSAGE, DUPLICATE_NOT_READY_NEEDS_PROFILE_MESSAGE];
+    const notices = copyHasOutput ? [copyReadyForFiles ? readyMessage : notReadyMessage] : [];
+    if (leavesOut) notices.unshift(DUPLICATE_LEAVES_OUT_MESSAGE);
+    if (copied.typedTaxStays) notices.push(COMMERCIAL_DETAILS_REASON);
+    notices.push(...[replacedExchangeRateMessage()].filter(Boolean));
+    if (notices.length) renderMessages(notices, "warn", { source: "duplicate", anyView: true });
     return true;
   } finally {
     if (recoveryEpoch === browserRecoveryEpoch && recoveryScope === currentBrowserRecoveryScope()
@@ -19272,7 +23183,8 @@ function dashboardExportAvailabilityItem(session = {}, kind = "xlsx", label = "X
     const statusText = generatedStatus ? `${label} needs regeneration` : `Missing ${label}`;
     return { kind, label, exportInfo, available: false, statusText, className: "is-unavailable" };
   }
-  const statusText = generatedStatus ? `${label} needs regeneration` : `${label} unavailable`;
+  // A file that was never made has nothing to make again.
+  const statusText = generatedStatus && exportInfo.availability !== "not_recorded" ? `${label} needs regeneration` : `${label} unavailable`;
   return { kind, label, exportInfo, available: false, statusText, className: "is-unavailable" };
 }
 
@@ -19649,9 +23561,8 @@ async function deleteQuoteSessionById(sessionId) {
   } catch {
     return postJsonFetchFailure(url);
   }
-  // Only the server's own word counts: a 404 also answers for a held quote or one this user may not delete, and a
-  // reply cut off before its end says nothing.
-  return { ok: response.ok && data?.status === "deleted", data };
+  // A 404 also answers for a held quote or one this user may not delete, so it is not a delete.
+  return ownAnswer(url, { ok: response.ok, data, status: response.status }, (answer) => answer.status === "deleted");
 }
 
 function dropDeletedQuoteSession(sessionId) {
@@ -19670,8 +23581,21 @@ function dropDeletedQuoteSession(sessionId) {
   renderQuoteDashboard();
 }
 
-// What staff read when some deletes were not confirmed: `listed` are still in the fresh list, `missing` are in neither
-// the list nor a confirmed reply (the list leaves out quotes this user cannot see, so absence proves nothing).
+// The quotes a message names, in the words their cards show. The message dialog does not scroll, so a phone holds five
+// names, each cut at 40 characters and at 20 without a space. A quote with no kept entry has only its reference.
+function quoteSessionDeleteNames(sessions) {
+  const cut = (text, longest) => (text.length > longest ? `${text.slice(0, longest - 3).trimEnd()}...` : text);
+  const short = (text) => cut(text, 40).replace(/\S{21,}/g, (word) => cut(word, 20));
+  const names = sessions.slice(0, 5).map((session) => {
+    const reference = `(Ref ${dashboardShortSessionReference(session)})`;
+    if (!session.customer_summary) return reference;
+    return `${short(dashboardSessionCustomerText(session))}, ${short(dashboardSessionProjectText(session))} ${reference}`;
+  });
+  return `${names.join("; ")}${sessions.length > names.length ? ` and ${sessions.length - names.length} more` : ""}`;
+}
+
+// What staff read when some deletes were not confirmed: `listed` are still in the fresh list, `missing` (their entries)
+// are in neither the list nor a confirmed reply (the list leaves out quotes this user cannot see, so absence proves nothing).
 function quoteSessionDeleteOutcomeMessage({ total, deleted, listed, missing, listRead, failure }) {
   const some = (count) => `${count} of the ${total} selected quotes`;
   const reference = errorReferenceFrom(failure);
@@ -19686,12 +23610,22 @@ function quoteSessionDeleteOutcomeMessage({ total, deleted, listed, missing, lis
   }
   const parts = [];
   if (listed) parts.push(total === 1 ? "This quote was not deleted." : `${some(listed)} ${listed === 1 ? "was" : "were"} not deleted.`);
-  if (missing) {
-    parts.push(`${total === 1 ? "This quote" : some(missing)} could not be confirmed as deleted. ${missing === 1 ? "It is" : "They are"} no longer in the list.`);
+  if (missing.length) {
+    parts.push(`${total === 1 ? "This quote" : some(missing.length)} could not be confirmed as deleted. ${missing.length === 1 ? "It is" : "They are"} no longer in the list: ${quoteSessionDeleteNames(missing)}.`);
   }
   if (listed) parts.push(genericFailureMessage(failure));
   else parts.push(`Contact support if this keeps happening.${reference ? ` Reference: ${reference}.` : ""}`);
   return withErrorCode(parts.join(" "), errorCodeFrom(failure, "NOT_FOUND"));
+}
+
+// Back to Dashboard's delete of an unfinished quote that did not go through: refused, or not answered in a way the page
+// can read, so whether it was deleted cannot be told (#209). Either way staff get the reference the log has.
+function backDeleteNotConfirmedMessage(answer) {
+  const data = answer?.data || {};
+  if (answer?.unread || data.fetch_failed === true) {
+    return failureMessage("This quote could not be confirmed as deleted. Please try again. Contact support if this keeps happening.", data, "RESULT_NOT_READY");
+  }
+  return quoteSessionDeleteOutcomeMessage({ total: 1, deleted: 0, listed: 1, missing: [], listRead: true, failure: data });
 }
 
 function showQuoteSessionDeleteNotConfirmedModal(message) {
@@ -19718,6 +23652,7 @@ function quoteSessionDeletePendingIds() {
 function hideQuoteSessionDeleteModal() {
   if (state.quoteSessionDeleteBusy) return;
   state.quoteSessionDeletePendingIds = [];
+  state.quoteSessionDeletePicked = [];
   state.quoteSessionDeleteBulk = false;
   if (elements.quoteSessionDeleteError) {
     elements.quoteSessionDeleteError.hidden = true;
@@ -19763,6 +23698,8 @@ function requestQuoteSessionDelete(sessionIds, options = {}) {
   if (appIsBusy() || state.quoteSessionDeleteBusy) return;
   const ids = Array.isArray(sessionIds) ? sessionIds : [sessionIds];
   state.quoteSessionDeletePendingIds = ids.map((value) => safeQuoteSessionId(value || "")).filter(Boolean);
+  // Kept for every retry: the list is read again after a failure and may no longer hold them.
+  state.quoteSessionDeletePicked = state.quoteSessionDeletePendingIds.map(dashboardSessionById).filter(Boolean);
   state.quoteSessionDeleteBulk = Boolean(options.bulk);
   if (elements.quoteSessionDeleteError) {
     elements.quoteSessionDeleteError.hidden = true;
@@ -19810,7 +23747,8 @@ async function confirmQuoteSessionDelete() {
       total: sessionIds.length,
       deleted: sessionIds.length - unconfirmedIds.length,
       listed: retryIds.length,
-      missing: unconfirmedIds.length - retryIds.length,
+      missing: unconfirmedIds.filter((sessionId) => !retryIds.includes(sessionId))
+        .map((sessionId) => state.quoteSessionDeletePicked.find((session) => session.session_id === sessionId) || { session_id: sessionId }),
       listRead,
       failure,
     });
@@ -19830,6 +23768,7 @@ async function confirmQuoteSessionDelete() {
   }
   state.quoteSessionDeleteBusy = false;
   state.quoteSessionDeletePendingIds = [];
+  state.quoteSessionDeletePicked = [];
   state.quoteSessionDeleteBulk = false;
   if (elements.quoteSessionDeleteModal) {
     elements.quoteSessionDeleteModal.classList.remove("is-open");
@@ -19864,6 +23803,9 @@ function handleDashboardSelectModeButton() {
   setDashboardSelection("", { mode: "visible" });
 }
 
+// On a phone the panel with a quote's figures and buttons lies below the whole list: a tap on a quote goes to it.
+const dashboardPanelJump = new PageJump();
+
 function handleDashboardSessionAction(event) {
   const selectInput = event.target?.closest?.("[data-dashboard-select]");
   if (selectInput && elements.dashboardSessionsList?.contains(selectInput)) {
@@ -19882,8 +23824,11 @@ function handleDashboardSessionAction(event) {
   if (!card || !elements.dashboardSessionsList?.contains(card)) return;
   const safeSessionId = safeQuoteSessionId(card.dataset.quoteSessionId || "");
   const activeId = safeQuoteSessionId(state.dashboardActiveSessionId || "");
-  const mode = (state.dashboardSelectionMode || (safeSessionId && safeSessionId === activeId)) ? "toggle" : "single";
+  const phone = onPhoneScreen();
+  const mode = (state.dashboardSelectionMode || (!phone && safeSessionId && safeSessionId === activeId)) ? "toggle" : "single";
   setDashboardSelection(safeSessionId, { mode });
+  // Ticking several starts with a tick box or Select.
+  if (phone && mode === "single") dashboardPanelJump.go(elements.dashboardSidePanel, "start");
 }
 
 function handleDashboardOutsideSelectionClick(event) {
@@ -19896,8 +23841,10 @@ function handleDashboardOutsideSelectionClick(event) {
     || node?.id === "dashboardSidePanel"
     || node?.classList?.contains?.("dashboard-list-toolbar")
     || node?.classList?.contains?.("modal-overlay")
+    // Closing a message is not a click on the Dashboard (#250).
+    || node?.id === "stepMessagePopup"
   ))) return;
-  if (target?.closest?.(".dashboard-list-toolbar, #dashboardSessionsList, #dashboardSidePanel, .modal-overlay")) return;
+  if (target?.closest?.(".dashboard-list-toolbar, #dashboardSessionsList, #dashboardSidePanel, .modal-overlay, #stepMessagePopup")) return;
   setDashboardSelection("", { mode: "clear" });
 }
 
@@ -19930,6 +23877,7 @@ function handleDashboardListArrowKey(event) {
   if (elements.profileNameModal && !elements.profileNameModal.hidden) return false;
   if (elements.outputDeleteModal && !elements.outputDeleteModal.hidden) return false;
   if (elements.quoteSessionDeleteModal && !elements.quoteSessionDeleteModal.hidden) return false;
+  if (elements.resetDraftConfirmModal && !elements.resetDraftConfirmModal.hidden) return false;
   if (elements.profileDeleteModal && !elements.profileDeleteModal.hidden) return false;
   if (elements.pricingReferenceModal && !elements.pricingReferenceModal.hidden) return false;
   if (elements.analysisConfirmModal && !elements.analysisConfirmModal.hidden) return false;
@@ -19965,6 +23913,7 @@ function handleDashboardEnterKey(event) {
   if (elements.profileNameModal && !elements.profileNameModal.hidden) return false;
   if (elements.outputDeleteModal && !elements.outputDeleteModal.hidden) return false;
   if (elements.quoteSessionDeleteModal && !elements.quoteSessionDeleteModal.hidden) return false;
+  if (elements.resetDraftConfirmModal && !elements.resetDraftConfirmModal.hidden) return false;
   if (elements.profileDeleteModal && !elements.profileDeleteModal.hidden) return false;
   if (elements.pricingReferenceModal && !elements.pricingReferenceModal.hidden) return false;
   if (elements.analysisConfirmModal && !elements.analysisConfirmModal.hidden) return false;
@@ -19985,6 +23934,7 @@ function handleDashboardDeleteKey(event) {
   const selectionControl = event.target?.closest?.("[data-dashboard-select], [data-dashboard-select-control]");
   if (event.target?.closest?.("input, select, textarea, [contenteditable='true']") && !selectionControl) return false;
   if (elements.quoteSessionDeleteModal && !elements.quoteSessionDeleteModal.hidden) return false;
+  if (elements.resetDraftConfirmModal && !elements.resetDraftConfirmModal.hidden) return false;
   const selectedIds = dashboardSelectedSessionIds();
   const activeId = safeQuoteSessionId(state.dashboardActiveSessionId || "");
   const deleteIds = selectedIds.length ? selectedIds : (activeId ? [activeId] : []);
@@ -20108,53 +24058,97 @@ async function startJob(type, payload, options = {}) {
   if (commitActiveOutputEditor({ commit: false }) === "blocked") {
     return { ok: false, data: { status: "blocked", errors: ["Resolve the pending output price or cancel it with Escape before continuing."], error_code: "NEEDS_INPUT" } };
   }
-  return postJson("/api/jobs", {
+  // An Excel run saves the quote too. How it ends is read later, or never when the page is left meanwhile.
+  const sending = ["generate", "generate_pdf"].includes(type) ? ownQuoteSaves.send("", { change: false }) : null;
+  const send = (sent) => postJson("/api/jobs", {
     type,
-    payload,
+    payload: sent,
     ...(options.jobId ? { job_id: options.jobId } : {}),
-  });
+  }, sending ? { headers: sending.headers } : {});
+  // The server takes no picture of a Re by its key (server.py `payload_with_saved_pictures`), so those go as they are.
+  const images = type === "basis_chat" ? payload.images : draftFileContents.byKey(payload.images);
+  let started = await send(images === payload.images ? payload : { ...payload, images });
+  // The server lost one after all: it started nothing, and is asked once more with the contents.
+  if (images !== payload.images && started.data?.reason_code === "stored_files_missing") started = await send(payload);
+  if (sending) ownQuoteSaves.answered(sending, started);
+  return started;
 }
 
-async function pollJob(jobId, onStatus) {
+// A job's answer is whole when it is this job's, with a known status and, once there is one, its result.
+function jobAnswerIsComplete(jobId) {
+  return (data) => data.job_id === jobId && (["queued", "running", "blocked", "failed"].includes(data.status)
+    || (FINAL_JOB_STATUSES.has(data.status) && isPlainObject(data.result)));
+}
+
+// How the job is doing, asked again up to a limit while the answer cannot be read or the server fails. At the limit
+// `unanswered` is true: the job may still be running. startUnconfirmed: the answer to its start was lost, so a job the
+// server does not know yet is asked for again too.
+async function readJob(jobId, { startUnconfirmed = false } = {}) {
   const maxFetchFailures = 4;
-  let fetchFailures = 0;
-  while (jobId) {
-    const url = `/api/jobs/${encodeURIComponent(jobId)}`;
-    const { ok, data } = await getJson(url, { logFetchFailure: false });
-    if (!ok) {
-      if (data?.page_unloading) return { ok, data, aborted: true };
-      if (data?.fetch_failed && fetchFailures < maxFetchFailures) {
-        fetchFailures += 1;
-        if (typeof onStatus === "function") onStatus({ status: "retrying", fetch_failures: fetchFailures });
-        await delay(Math.min(1000 * fetchFailures, 4000));
-        continue;
-      }
-      if (data?.fetch_failed) {
-        logClientEvent("client_error", fetchFailureLogDetails(url, {
-          error_reference: errorReferenceFrom(data),
-          attempts: fetchFailures + 1,
-        }));
-      }
-      return { ok, data };
+  const url = `/api/jobs/${encodeURIComponent(jobId)}`;
+  for (let fetchFailures = 1; ; fetchFailures += 1) {
+    const { ok, data, status, unread } = ownAnswer(url, await getJson(url, { logFetchFailure: false }), jobAnswerIsComplete(jobId));
+    if (ok) return { ok, data };
+    if (data?.page_unloading) return { ok, data, aborted: true };
+    // The session ended, not the job: the page goes to sign-in, or stays open and says why it cannot.
+    if (status === 401 && data?.status === "auth_required") {
+      return authenticationRecoveryNavigating() ? { ok, data, aborted: true } : { ok, data, unanswered: true };
     }
-    fetchFailures = 0;
-    if (typeof onStatus === "function") onStatus(data);
-    if (FINAL_JOB_STATUSES.has(data.status)) return { ok: true, data };
-    await delay(900);
+    const unanswered = unread || status >= 500 || status === 429;
+    const unknown = status === 404;
+    if (!unanswered && !(unknown && startUnconfirmed)) return { ok, data, unknown };
+    if (fetchFailures > maxFetchFailures) {
+      if (data?.fetch_failed) {
+        logClientEvent("client_error", fetchFailureLogDetails(url, { error_reference: errorReferenceFrom(data), attempts: fetchFailures }));
+      }
+      return { ok, data, unanswered, unknown };
+    }
+    await delay(Math.min(1000 * fetchFailures, 4000));
+  }
+}
+
+// A job is asked for often at first, as most end within seconds, then less often.
+const JOB_ASKED_OFTEN_MS = 15000;
+const JOB_WAIT_AT_FIRST_MS = 250;
+const JOB_WAIT_MS = 900;
+
+async function pollJob(jobId) {
+  const startedAt = Date.now();
+  while (jobId) {
+    const answer = await readJob(jobId);
+    if (!answer.ok) return answer;
+    if (FINAL_JOB_STATUSES.has(answer.data.status)) return answer;
+    await delay(Date.now() - startedAt < JOB_ASKED_OFTEN_MS ? JOB_WAIT_AT_FIRST_MS : JOB_WAIT_MS);
   }
   return { ok: false, data: { status: "failed", errors: genericFailureMessages() } };
 }
 
 function isInterruptedJobPoll(polled) {
-  return Boolean(polled?.aborted || polled?.data?.fetch_failed);
+  return Boolean(polled?.aborted || polled?.unanswered);
 }
 
+// Starts an AI job once (#209): an analysis or a Re message. When the answer to the start is lost, the job is asked for
+// under the ID this page sent and never started again: found, it goes on; not there, the start failed; no answer, it may
+// be running (unanswered).
+async function startJobOnce(type, payload, jobId) {
+  const started = ownAnswer("/api/jobs", await startJob(type, payload, { jobId }), (data) => typeof data.job_id === "string" && Boolean(data.job_id));
+  if (started.ok || started.data?.page_unloading || !(started.unread || started.status >= 500)) return started;
+  const found = await readJob(jobId, { startUnconfirmed: true });
+  return found.unknown ? started : found;
+}
+
+// The job could not be read, so it stays in the page: staff check it again, and no new analysis starts by itself.
 function handleInterruptedJobPoll(jobType = "draft", polled = {}) {
   const data = polled?.data || polled || {};
   if (jobType === "draft") {
     state.isAnalysisRunning = false;
-    showAiFailureBanner(genericFailureMessage(data, "CONNECTION_LOST"));
-    setWorkflowStage("analyzing");
+    showQuoteBeforeAnalysis();
+    clearAiFailureBanner();
+    // No answer at all is a lost connection; an answer the page cannot read says the result is not read yet.
+    // Asked to sign in, staff read that message first.
+    if (!state.authenticationRecoveryRequested) {
+      renderMessages([failureMessage(ANALYSIS_UNREAD_MESSAGE, data, "RESULT_NOT_READY")], "error", { source: "analysis" });
+    }
   } else {
     state.isGenerating = false;
     setResultStatus("Connection interrupted", "is-warn");
@@ -20163,8 +24157,85 @@ function handleInterruptedJobPoll(jobType = "draft", polled = {}) {
   syncControlStates();
 }
 
-function logClientEvent(event, details = {}) {
+// The analysis kept because its answer could not be read. Checking it again reads its result and starts nothing.
+function unreadDraftJob() {
+  if (appIsBusy() || state.activeJob?.type !== "draft" || state.pricingDraftVersion === false) return null;
+  return normalizeActiveJob(state.activeJob, { restoring: true });
+}
+
+// A short digest of text, only to tell whether it changed; it is no security check.
+function changeDigest(text = "") {
+  let first = 0xdeadbeef;
+  let second = 0x41c6ce57;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    first = Math.imul(first ^ code, 2654435761);
+    second = Math.imul(second ^ code, 1597334677);
+  }
+  first = Math.imul(first ^ (first >>> 16), 2246822507) ^ Math.imul(second ^ (second >>> 13), 3266489909);
+  second = Math.imul(second ^ (second >>> 16), 2246822507) ^ Math.imul(first ^ (first >>> 13), 3266489909);
+  return [second, first].map((part) => (part >>> 0).toString(16).padStart(8, "0")).join("");
+}
+
+// What an analysis reads from the page (#209): the files, Known details, booth size, clarification answers, the mode,
+// and the quote basis and items (handleDraftBasis sends them with every start). pendingFeedback is left out: it only
+// says the answers were submitted, and the answers are here, so Re-Analyse with the same answers finds the kept
+// analysis. Empty when a file cannot be told apart, so nothing kept is used for it.
+function analysisInputSignature(analysisMode) {
+  const files = referenceFilesDependencySignature(state.images);
+  if (!files) return "";
+  const booth = state.boothDimensions.dimension_source !== "default" ? state.boothDimensions : null;
+  return changeDigest(JSON.stringify({
+    files,
+    mode: normalizeAnalysisMode(analysisMode),
+    knownDetails: String(elements.knownDetails?.value || "").slice(0, 2000),
+    booth: booth && [booth.booth_width, booth.booth_depth, booth.booth_size, booth.dimension_source, booth.booth_area_sqm || ""],
+    sizeDecision: state.knownDetailsSize?.decision || null,
+    answers: (state.blockingClarificationQuestions || []).map((question) => [question.question, question.answer || ""]),
+    // Items by what staff set; the prices the page works out again on a refresh are left out.
+    draft: [quoteBasisPersistenceProjection().quote_basis_sections, quoteLineItems()
+      .map((item) => [item.source_basis_line_id, item.section, item.description, item.quantity, item.unit, item.pricing_keyword])],
+  }));
+}
+
+// The kept analysis, while the page still asks what it was started with. Otherwise it is dropped and staff are told
+// why, so the caller goes the normal way: the analysis question, or a new analysis.
+function keptDraftJobForPage(analysisMode = null) {
+  const job = unreadDraftJob();
+  if (!job) return null;
+  const asked = analysisInputSignature(analysisMode ?? job.analysisMode);
+  if (asked && job.inputSignature === asked) return job;
+  dropChangedDraftJob();
+  return null;
+}
+
+function dropChangedDraftJob() {
+  clearActiveJob();
+  // The kept job's message goes with it. This one is its own, so the analysis that starts next does not clear it.
+  renderMessages([], "", { source: "analysis" });
+  renderMessages([ANALYSIS_INPUTS_CHANGED_MESSAGE], "warn", { source: "analysis_inputs" });
+}
+
+// The Quote Basis step as it was before an analysis that left nothing to use. Every end of an analysis without a result
+// comes here, because starting it cleared the card (#209). emptyStage is the step for a quote that holds nothing yet.
+function showQuoteBeforeAnalysis(emptyStage = "") {
+  if ((state.blockingClarificationQuestions || []).length) {
+    setWorkflowStage("basis_review");
+    renderClarificationQuestions();
+  } else if (state.quoteBasisSections.some((section) => (section.lines || []).length)) {
+    // A confirmed quote keeps the step it had, whichever that is, so nothing of it counts as changed (#250).
+    setWorkflowStage(state.basisConfirmed ? quoteWorkflowStage() : restoredWorkflowStage());
+    updateQuoteBasisCard(state.draftSource || "restored");
+  } else {
+    setWorkflowStage(emptyStage || restoredWorkflowStage());
+    renderBasisEmptyState();
+  }
+}
+
+// answer: the failed answer whose texts are in details. An unreadable file's text names it, so only its code is logged.
+function logClientEvent(event, details = {}, answer = null) {
   if (state.isPageUnloading) return;
+  const unreadableFile = [answer?.error_code, answer?.result?.error_code].includes("FILE_UNREADABLE");
   const allowedEvents = new Set(["client_error", "server_error", "security_event", "abuse_signal"]);
   if (!allowedEvents.has(event)) return;
   const headers = { "Content-Type": "application/json" };
@@ -20172,7 +24243,7 @@ function logClientEvent(event, details = {}) {
   fetch("/api/log", {
     method: "POST",
     headers,
-    body: JSON.stringify({ event, details }),
+    body: JSON.stringify({ event, details: unreadableFile ? { ...details, errors: ["FILE_UNREADABLE"] } : details }),
   }).catch(() => {});
 }
 
@@ -20188,6 +24259,7 @@ async function initializeSession() {
 }
 
 function syncControlStates() {
+  dropSupersededBasisChat();
   const busy = appIsBusy();
   renderBasisChatBusyControls(Boolean(state.basisChat.busyOwnerId));
   elements.newQuoteButton.disabled = busy;
@@ -20221,13 +24293,33 @@ function syncControlStates() {
   // Shows the review error once while a review is required, and clears it when the review goes.
   renderQuoteCommercialReviewState();
   saveSessionState();
+  refusedQuoteSave.say();
+}
+
+// A file staff chose belongs to the analysis, so none starts, or is paid for, while the page still reads one. False when
+// it must not start: the sign-in ended, a file was not taken during the wait (unreadable, over a limit: staff see that
+// first and press again to go on without it), or the page is busy, as with an earlier press that waits here already.
+async function filesAreReadForAnalysis() {
+  if (appIsBusy()) return false;
+  refusedFileMessage = "";
+  await waitForDraftFileReads({ title: FILE_BEING_READ_MESSAGE, message: "The analysis can start when it has been read." });
+  if (state.authenticationRecoveryRequested) {
+    await recoverRequiredAuthentication(401, { status: "auth_required" });
+    return false;
+  }
+  if (appIsBusy()) return false;
+  // Said again, because a file chosen after it cleared the popup.
+  if (refusedFileMessage) renderMessages([refusedFileMessage], "error", { source: "file", anyView: true });
+  return !refusedFileMessage;
 }
 
 async function handleDraftBasis(options = {}) {
   if (state.isAnalysisRunning) return;
+  if (state.browserRecoveryFileOperations && !await filesAreReadForAnalysis()) return;
+  const analysisMode = normalizeAnalysisMode(options.analysisMode || state.pendingAnalysisMode);
+  if (keptDraftJobForPage(analysisMode)) { await resumeSavedJob(); return; }
   // Keep the operator's standard row decisions before a clarification or failed analysis clears the basis.
   state.standardServiceRows = currentStandardServiceDecisions();
-  const analysisMode = normalizeAnalysisMode(options.analysisMode || state.pendingAnalysisMode);
   state.pendingAnalysisMode = analysisMode;
   const runningMessage = analysisRunningMessage(analysisMode);
   const hasFeedback = Boolean(state.pendingFeedback.trim()) || options.finalAfterClarifications;
@@ -20241,8 +24333,15 @@ async function handleDraftBasis(options = {}) {
   }
   const missing = missingDetailFields();
   if (missing.length) {
+    const reason = () => missingDetailsReason("Fill Customer and Quote Company before AI analysis");
+    // Answers that cannot be sent yet stay on screen with their questions.
+    if (state.blockingClarificationQuestions.length) {
+      showBlockedAction(reason, { details: false });
+      syncControlStates();
+      return;
+    }
     setWorkflowStage("details_review");
-    showBlockedAction(() => missingDetailsReason("Fill Customer and Quote Company before AI analysis"));
+    showBlockedAction(reason);
     renderBasisEmptyState("Complete the missing Customer and Quote Company details, then start analysis to draft the quote basis.");
     setDetailsDrawer(true);
     syncControlStates();
@@ -20258,59 +24357,59 @@ async function handleDraftBasis(options = {}) {
     includeBoothDimensions: state.boothDimensions.dimension_source !== "default",
     includeDraftContext: hasFeedback,
     finalAfterClarifications: options.finalAfterClarifications === true,
+    inputSignature: analysisInputSignature(analysisMode),
   });
-  const quoteCommercialSnapshot = quoteCommercialOverrideSnapshot();
+  const typedTaxToCheck = takePricingReferenceTaxToGoOn();
   state.activeJob = operation;
   saveSessionState();
   state.isAnalysisRunning = true;
+  if (state.aiFailed) state.draftSource = "";
   state.aiFailed = false;
-  state.draftSource = "";
-  state.lastAnalysisMode = analysisMode;
   clearAiFailureBanner();
   setWorkflowStage("analyzing");
-  showAiRunningBanner(runningMessage, analysisRequestedAt);
+  showAiRunningBanner(ANALYSIS_SENDING_MESSAGE, analysisRequestedAt);
   clearBasisReviewSurface();
   setSidePanel("basis", { force: true });
+  if (typedTaxToCheck) askToCheckTypedCommercials();
   syncControlStates();
   const saveFailure = {};
   const synchronizedSessionId = await ensureQuoteSession({
-    quoteGenerated: false,
+    quoteGenerated: true,
     synchronizeDraft: true,
+    sendUnchanged: true,
     saveFailure,
   });
+  // Read after the save, which may take a changed pricing reference's tax.
+  const quoteCommercialSnapshot = quoteCommercialOverrideSnapshot();
   if (!synchronizedSessionId) {
     if (saveFailure.failure?.page_unloading || authenticationRecoveryNavigating()) return;
     state.isAnalysisRunning = false;
     clearActiveJob();
-    setWorkflowStage("ready_to_analyze");
-    // Nothing was analysed or charged; a quote changed elsewhere is the "Quote not saved" dialog, not an analysis failure.
-    if (quoteSaveConflict.report()) clearAiFailureBanner();
-    else showAiFailureBanner(quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure));
+    showQuoteBeforeAnalysis("ready_to_analyze");
+    showDraftNotSaved(saveFailure.failure);
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_reference_save_failed" });
     syncControlStates();
     return;
   }
 
-  const started = await startJob("draft", buildPayload({
+  const started = await startJobOnce("draft", buildPayload({
     analysisMode,
     includeBoothDimensions: state.boothDimensions.dimension_source !== "default",
     includeDraftContext: hasFeedback,
-  }), { jobId: operation.id });
+  }), operation.id);
+  if (started.unanswered) {
+    state.activeJob = { ...operation, phase: "running" };
+    handleInterruptedJobPoll("draft", started);
+    restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_start_unanswered" });
+    return;
+  }
   const startedRunId = safeGenerationRunId(started.data?.generation_run_id || "");
   if (startedRunId) transitionGenerationContext(synchronizedSessionId, startedRunId);
   if (!started.ok) {
-    if (started.data?.page_unloading) return;
-    applyDraftPricingReferenceReview(started.data);
+    if (started.data?.page_unloading || started.aborted) return;
     state.isAnalysisRunning = false;
     clearActiveJob();
-    const errors = started.data.errors || ["Draft failed."];
-    const wasBlocked = started.data.status === "blocked";
-    setWorkflowStage(wasBlocked ? "details_review" : "ready_to_analyze");
-    if (wasBlocked) {
-      showAiBlockedBanner(errors.join(" "), errorCodeFrom(started.data, "INVALID_REQUEST"));
-    } else {
-      showAiFailureBanner(genericFailureMessage(started.data, "ANALYSIS_FAILED"));
-    }
+    showDraftRefused(started.data);
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_start_failed" });
     syncControlStates();
     return;
@@ -20319,18 +24418,47 @@ async function handleDraftBasis(options = {}) {
     state.isAnalysisRunning = false;
     clearActiveJob();
     transitionGenerationContext(synchronizedSessionId, "");
-    setWorkflowStage("ready_to_analyze");
+    showQuoteBeforeAnalysis("ready_to_analyze");
     showAiFailureBanner();
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_run_link_missing" });
     syncControlStates();
     return;
   }
-  const startedAt = started.data.created_at || analysisRequestedAt;
-  state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", startedAt };
-  showAiRunningBanner(runningMessage, startedAt);
+  // startedAt stays the time of the press: the clock never goes back, now or after a refresh.
+  state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", generationRunId: startedRunId };
+  showAiRunningBanner(runningMessage, analysisRequestedAt);
   saveSessionState();
 
-  const polled = await pollJob(state.activeJob.id);
+  const startedJob = state.activeJob;
+  const polled = await pollJob(startedJob.id);
+  await completeDraftJob(startedJob, polled, quoteCommercialSnapshot);
+}
+
+// What an analysis leaves on the page, the same with and without a refresh in between (#209). A result is used only when
+// it is this job's run, its pricing reference is still the current one, it holds a quote basis with items and the page
+// can show it; otherwise the quote stays as it was.
+async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
+  const finish = (reason) => {
+    restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason });
+    syncControlStates();
+  };
+  // Reads the finished result, in one go. One this page cannot show throws half way: the quote is put back as it was and
+  // the analysis ends as failed, not as one that runs for good (#445). The log says no more than that, never its words.
+  const reads = (use) => {
+    const before = { ...state };
+    try {
+      use();
+      return true;
+    } catch (_error) {
+      Object.assign(state, before);
+      const errorReference = newClientErrorReference();
+      logClientEvent("client_error", { reason: "unusable_analysis_result", error_reference: errorReference });
+      showQuoteBeforeAnalysis();
+      showAiFailureBanner(genericFailureMessage({ error_reference: errorReference }, "ANALYSIS_FAILED"));
+      finish("draft_result_unusable");
+      return false;
+    }
+  };
   if (polled.aborted) {
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_poll_aborted" });
     return;
@@ -20343,70 +24471,73 @@ async function handleDraftBasis(options = {}) {
   state.isAnalysisRunning = false;
   clearActiveJob();
 
-  const finishedResult = polled.data.result || {};
-  const finishedRunId = safeGenerationRunId(
-    finishedResult.generation_run_id || polled.data.generation_run_id || "",
-  );
-  if (!finishedRunId || finishedRunId !== startedRunId) {
-    transitionGenerationContext(synchronizedSessionId, "");
-    setWorkflowStage("ready_to_analyze");
+  const data = polled.data.result || {};
+  const jobRunId = safeGenerationRunId(polled.data.generation_run_id || "");
+  const finishedRunId = safeGenerationRunId(data.generation_run_id || "") || jobRunId;
+  // A copy saved before the start was answered has no run yet: the job itself names it.
+  const expectedRunId = safeGenerationRunId(job.generationRunId || "") || jobRunId;
+  if (polled.ok && (!finishedRunId || finishedRunId !== expectedRunId)) {
+    transitionGenerationContext(state.quoteSessionId, "");
+    showQuoteBeforeAnalysis();
     showAiFailureBanner();
-    restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_run_link_mismatch" });
-    syncControlStates();
+    finish("draft_run_link_mismatch");
     return;
   }
-  transitionGenerationContext(synchronizedSessionId, finishedRunId);
+  transitionGenerationContext(state.quoteSessionId, finishedRunId);
 
   if (!polled.ok || ["blocked", "failed"].includes(polled.data.status)) {
-    applyDraftPricingReferenceReview(polled.data.result || polled.data);
-    const errors = polled.data.errors || polled.data.result?.errors || ["Draft failed."];
-    const wasBlocked = polled.data.status === "blocked";
-    // An analysis that found nothing quotable asks for booth renders, as an error in the popup (#250).
-    const noQuoteBasis = (polled.data.result || polled.data).reason_code === "no_quote_basis";
-    // A refusal with a support reference is an analysis error; one without says what the analysis still needs.
-    const analysisError = noQuoteBasis || Boolean(errorReferenceFrom(polled.data.result || polled.data));
-    setWorkflowStage(wasBlocked && !analysisError ? "details_review" : "ready_to_analyze");
-    if (wasBlocked && !analysisError) {
-      showAiBlockedBanner(errors.join(" "), errorCodeFrom(polled.data, "INVALID_REQUEST"));
-    } else {
-      showAiFailureBanner(analysisJobFailureMessage(polled.data.result || polled.data));
-    }
-    restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_poll_failed" });
-    syncControlStates();
+    if (polled.unknown && !job.generationRunId) {
+      showQuoteBeforeAnalysis("ready_to_analyze");
+      clearAiFailureBanner();
+      sayAnalysisNotDone(failureMessage(ANALYSIS_NOT_STARTED_MESSAGE, polled.data, "NOT_FOUND"));
+    } else showDraftRefused(polled.data);
+    finish("draft_poll_failed");
     return;
   }
 
-  const data = polled.data.result || {};
   if (!await draftPricingReferenceBasisIsCurrent(data.pricing_reference_basis)) {
-    restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_pricing_reference_changed" });
-    setWorkflowStage("details_review");
-    showAiBlockedBanner(QUOTE_COMMERCIAL_REVIEW_MESSAGE);
-    syncControlStates();
+    showQuoteBeforeAnalysis("details_review");
+    showAiBlockedBanner(quoteCommercialReviewText());
+    finish("draft_pricing_reference_changed");
     return;
   }
-  if (await askBlockingClarifications(data, quoteCommercialSnapshot, "draft_blocking_clarification")) return;
-  const hasFinalBasis = Array.isArray(data.quote_basis_sections) && data.quote_basis_sections.length && Array.isArray(data.line_items) && data.line_items.length;
-  if (options.finalAfterClarifications && !hasFinalBasis) {
-    renderClarificationQuestions();
-    restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_missing_final_basis" });
-    return;
-  }
-  state.blockingClarificationQuestions = [];
-  state.analysisFindings = data.analysis_findings || [];
+  const resultMode = normalizeAnalysisMode(data.analysis_mode || job.analysisMode);
+  if (await askBlockingClarifications(data, quoteCommercialSnapshot, "draft_blocking_clarification", resultMode)) return;
+  let usable = false;
+  if (!reads(() => {
+    usable = normalizeQuoteBasisSections(data.quote_basis_sections || []).some((section) => (section.lines || []).length)
+      && Array.isArray(data.line_items) && data.line_items.length > 0;
+  })) return;
   const aiFailed = Boolean(data.ai_failed || polled.data.status === "degraded" || (data.source === "local" && Array.isArray(data.warnings) && data.warnings.length));
-  if (aiFailed) {
+  const holdsWork = state.lineItems.length > 0 || (state.blockingClarificationQuestions || []).length > 0;
+  if (aiFailed && !holdsWork) {
+    state.blockingClarificationQuestions = [];
+    state.clarificationFileSignature = "";
+    state.analysisFindings = data.analysis_findings || [];
+    state.lastAnalysisMode = resultMode;
     showAiFailedDraftState(data);
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_ai_failed" });
     await saveQuoteSessionDraftState({ quoteGenerated: false });
     return;
   }
-  applyAnalysedDraft(data);
-  state.boothDimensions = normalizeBoothDimensions(data.project || state.boothDimensions);
-  state.knownDetailsSize = { proposal: normalizeKnownDetailsSizeProposal(data.known_details_size_proposal), decision: state.knownDetailsSize?.decision || null };
-  state.draftSource = data.source || "";
-  state.lastAnalysisMode = normalizeAnalysisMode(data.analysis_mode || analysisMode);
-  captureOriginalAnalysisSnapshot(data);
-  state.aiFailed = false;
+  if (aiFailed || !usable) {
+    showQuoteBeforeAnalysis();
+    showAiFailureBanner(aiAnalysisFailureMessage(data));
+    finish("draft_without_usable_basis");
+    return;
+  }
+  if (!reads(() => {
+    state.blockingClarificationQuestions = [];
+    state.clarificationFileSignature = "";
+    state.analysisFindings = data.analysis_findings || [];
+    applyAnalysedDraft(data);
+    state.boothDimensions = normalizeBoothDimensions(data.project || state.boothDimensions);
+    state.knownDetailsSize = { proposal: normalizeKnownDetailsSizeProposal(data.known_details_size_proposal), decision: state.knownDetailsSize?.decision || null };
+    state.draftSource = data.source || "";
+    state.lastAnalysisMode = resultMode;
+    captureOriginalAnalysisSnapshot(data);
+    state.aiFailed = false;
+  })) return;
   restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_success" });
   setWorkflowStage("basis_review");
   clearAiFailureBanner();
@@ -20414,6 +24545,392 @@ async function handleDraftBasis(options = {}) {
   setSidePanel("basis", { force: true });
   syncControlStates();
   await saveQuoteSessionDraftState({ quoteGenerated: false });
+}
+
+// What staff typed in Output, kept through another Confirm (#445). state.heldOutput holds it from the moment Quote Basis
+// changes, or Confirm is pressed, until that Confirm has put it back: the rows as Output has them, the same rows as the
+// last Confirm gave them (what differs is what staff typed), and what each Quote Basis line said then. Confirm sends the
+// server the rows as Quote Basis has them, never with staff's own words or size, which it would price or refuse as the
+// line's. A typed field then stays unless its line changed there since the last Confirm; where it did, the new basis wins
+// and Output names the line. The price follows the rule of a copied row (copiedOutputRow) and of Re (typedPriceAuthority).
+// Two lists of line ids go on past a Confirm, each until its line is back in Output:
+//   out   lines X'd when Confirm was pressed, whose rows staff had typed in: ticked back in, the row reads as typed.
+//   again lines whose row was deleted in Output and that staff then X'd or ticked: that decision is the later one.
+// A row deleted in Output otherwise stays out while its line reads as it did; Output names one a changed line brings back.
+class HeldOutput {
+  static FIELDS = { section: "Section", description: "Description", quantity: "Quantity", unit: "Unit" };
+  static WORDS = ["section", "description", "unit"];
+
+  // Each Quote Basis line as its row would say it, by the ids the row may name it by.
+  static lines(sections = state.quoteBasisSections) {
+    return (sections || []).flatMap((section) => (section.lines || []).map((line) => ({
+      ids: [...new Set([line.id, line.source_line_item_id].map((id) => String(id || "")).filter(Boolean))],
+      ...HeldOutput.fields({ ...line, section: section.title || section.id, description: basisLineRowText(line) }),
+      pricing_keyword: String(line.pricing_keyword || ""),
+      text: String(line.text || "").trim(),
+    })));
+  }
+
+  static fields(row) {
+    const { section, description, unit } = pricingAuthorityContext({ ...row, section: normalizeCategoryTitle(row.section || "") });
+    return { section, description, unit, quantity: numberOrNull(row.quantity) };
+  }
+
+  // Output with every row deleted holds that too: a deleted row stays out until staff touch its line.
+  static hold() {
+    if (state.originalOutputRows.length) {
+      state.heldOutput = HeldOutput.withLinesOut(state.heldOutput,
+        { rows: [...state.outputRows], confirmedRows: [...state.originalOutputRows], lines: HeldOutput.lines() });
+    } else if (state.outputRows.length && state.heldOutput) state.heldOutput = HeldOutput.withTypedSince(state.heldOutput);
+  }
+
+  // What a saved draft holds beside the last Confirm's rows, which it has already: hold() reads those from Output, and from
+  // here only the lines out of it and the ones tagged since. So no row is in a request twice.
+  static besideOutput(held, confirmedRows) {
+    if (!held || !confirmedRows?.length) return held;
+    if (!held.out?.length && !held.again?.length) return null;
+    const isOut = (id) => Boolean(held.out?.includes(id));
+    const rowsOut = (rows) => rows.filter((row) => isOut(HeldOutput.idOf(row)));
+    return { ...held, rows: rowsOut(held.rows), confirmedRows: rowsOut(held.confirmedRows), lines: held.lines.filter((line) => line.ids.some(isOut)) };
+  }
+
+  // Before staff first change a row of an older Output (outputIsOlder) that nothing is held for. A line that is still the
+  // row's keeps what they type there; for another line under the same id nothing is noted, so none of it goes onto that one.
+  static holdOlder() {
+    if (state.heldOutput) return;
+    const now = HeldOutput.byId(HeldOutput.lines());
+    const lines = state.outputRows.flatMap((row) => {
+      const [line, item] = [now.get(HeldOutput.idOf(row)), HeldOutput.lineItemOf(row)];
+      if (!line || !item) return [];
+      const [mine, own] = [row, item].map(HeldOutput.fields);
+      return [{ ...line, quantity: mine.quantity, ...Object.fromEntries(["section", "unit"].filter((field) => mine[field] !== own[field]).map((field) => [field, mine[field]])) }];
+    });
+    state.heldOutput = { rows: [...state.outputRows], confirmedRows: [...state.outputRows], lines };
+  }
+
+  // The quote's line this row of an older Output is still about: the same catalogue item, or the same words.
+  static lineItemOf(row) {
+    const items = state.lineItems.filter((item) => HeldOutput.idOf(row) && HeldOutput.idOf(item) === HeldOutput.idOf(row));
+    if (items.length !== 1) return null;
+    const [mine, own] = [row, items[0]].map(pricingAuthorityContext);
+    return mine.pricing_keyword === own.pricing_keyword && (own.pricing_keyword || mine.description === own.description) ? items[0] : null;
+  }
+
+  // The quote's lines, with the price staff gave this row of an older Output on its line.
+  static lineItemsPricedBy(row) {
+    const item = row && HeldOutput.lineItemOf(row);
+    const authority = item && typedPriceAuthority(outputPriceAuthority(row), item,
+      { unitChanged: canonicalPricingAuthorityUnit(row.unit || "") !== canonicalPricingAuthorityUnit(item.unit || "") });
+    if (!authority) return state.lineItems;
+    const { deferred_pricing, ...rest } = item;
+    return state.lineItems.map((entry) => (entry === item ? { ...item, ...normalizeLineItem({ ...rest, pricing_authority: authority }) } : entry));
+  }
+
+  static idOf(row) {
+    return String(row?.source_basis_line_id || "");
+  }
+
+  // What Output holds now, with the rows held before for lines that were out of it.
+  static withLinesOut(earlier, current) {
+    const shown = new Set([...current.rows, ...current.confirmedRows].map(HeldOutput.idOf));
+    const out = (earlier?.out || []).filter((id) => !shown.has(id));
+    const rowsOut = (list) => (earlier?.[list] || []).filter((row) => out.includes(HeldOutput.idOf(row)));
+    const linesOut = HeldOutput.byId((earlier?.lines || []).filter((line) => line.ids.some((id) => out.includes(id))));
+    return {
+      rows: [...current.rows, ...rowsOut("rows")],
+      confirmedRows: [...current.confirmedRows, ...rowsOut("confirmedRows")],
+      lines: current.lines.map((line) => line.ids.map((id) => linesOut.get(id)).find(Boolean) || line),
+      ...(out.length ? { out } : {}),
+      ...(earlier?.again?.length ? { again: earlier.again } : {}),
+    };
+  }
+
+  // Staff X'd or ticked these lines: a row deleted in Output comes back with its line. Returns whether there was one.
+  static tagged(ids) {
+    const earlier = state.heldOutput || { rows: [], confirmedRows: [], lines: [] };
+    const held = state.originalOutputRows.length ? { rows: state.outputRows, confirmedRows: state.originalOutputRows }
+      : state.outputRows.length ? HeldOutput.withTypedSince(earlier) : earlier;
+    const [own, confirmed] = [held.rows, held.confirmedRows].map((rows) => new Set(rows.map(HeldOutput.idOf)));
+    const again = ids.filter((id) => id && confirmed.has(id) && !own.has(id) && !earlier.again?.includes(id));
+    if (!again.length) return false;
+    state.heldOutput = { ...earlier, again: [...(earlier.again || []), ...again] };
+    return true;
+  }
+
+  // Staff deleted this row in Output. An X or tick of its line before that no longer brings it back. An older Output is held
+  // without the row at once: with none left it looks like one set aside, whose rows are still the quote's.
+  static deleted(row, older) {
+    if (!state.heldOutput) return;
+    const { again, ...held } = older ? HeldOutput.withTypedSince(state.heldOutput) : state.heldOutput;
+    const others = (again || []).filter((id) => id !== HeldOutput.idOf(row));
+    state.heldOutput = { ...held, ...(others.length ? { again: others } : {}) };
+  }
+
+  // The lines whose row staff deleted in Output since the last Confirm, by the ids of its rows then.
+  static deletedIds() {
+    const confirmed = state.originalOutputRows.length ? state.originalOutputRows : state.heldOutput?.confirmedRows || [];
+    const rows = state.originalOutputRows.length || state.outputRows.length ? state.outputRows : state.heldOutput?.rows || [];
+    const own = new Set(rows.map(HeldOutput.idOf));
+    return confirmed.map(HeldOutput.idOf).filter((id) => id && !own.has(id));
+  }
+
+  // A quote reopened before its next Confirm shows the older Output again, the rows held here, and staff can type there
+  // too. What they typed there was typed with the line as it reads now, so it stays; a row deleted there is held no more.
+  static withTypedSince(held) {
+    const [confirmedOf, rowOf] = [held.confirmedRows, state.outputRows].map(copiedSourceRows);
+    const [before, now] = [held.lines, HeldOutput.lines()].map(HeldOutput.byId);
+    const [confirmedNow, linesNow] = [new Map(), new Map()];
+    const rows = held.rows.flatMap((own) => {
+      const row = rowOf(own);
+      const id = HeldOutput.idOf(own);
+      if (!row) return held.out?.includes(id) ? [own] : [];
+      const [confirmed, was, line] = [confirmedOf(own), before.get(id), now.get(id)];
+      const [mine, typed] = [own, row].map(HeldOutput.fields);
+      const changed = !confirmed || !was || !line ? [] : Object.keys(HeldOutput.FIELDS).filter((field) => mine[field] !== typed[field] && was[field] !== line[field]);
+      const reads = Object.fromEntries(changed.map((field) => [field, line[field]]));
+      if (changed.length) {
+        confirmedNow.set(confirmed, normalizeOutputRow({ ...confirmed, ...reads }));
+        linesNow.set(was, { ...was, ...reads });
+      }
+      return [row];
+    });
+    return {
+      ...held,
+      rows,
+      confirmedRows: held.confirmedRows.map((row) => confirmedNow.get(row) || row),
+      lines: held.lines.map((line) => linesNow.get(line) || line),
+    };
+  }
+
+  // Called before the new lines are set. Returns whether there was an Output to set aside.
+  static clearForBasisChange() {
+    const cleared = Boolean(state.outputRows.length || state.originalOutputRows.length);
+    HeldOutput.hold();
+    state.outputRows = [];
+    state.originalOutputRows = [];
+    return cleared;
+  }
+
+  // These rows of the quote with what staff typed in the Output set aside, as the next Confirm would put it back.
+  static typedBack(rows) {
+    const held = state.outputRows.length ? HeldOutput.withTypedSince(state.heldOutput) : state.heldOutput;
+    return outputRowsToLineItems(new HeldOutput(held).keptIn(rows.map(normalizeOutputRow)).rows);
+  }
+
+  static restored(held) {
+    if (!isPlainObject(held) || !["rows", "confirmedRows", "lines"].every((list) => Array.isArray(held[list]) && held[list].every(isPlainObject))) return null;
+    const rows = (list) => list.map((row) => normalizeRestoredPricingRow(row, normalizeOutputRow));
+    const ids = Object.fromEntries(["out", "again"].map((list) => [list, Array.isArray(held[list]) ? held[list].map(String) : []]).filter(([, list]) => list.length));
+    return { rows: rows(held.rows), confirmedRows: rows(held.confirmedRows), lines: held.lines.filter((line) => Array.isArray(line.ids)), ...ids };
+  }
+
+  // A Duplicate's: like its other rows, without the source's prices.
+  static copied(held) {
+    const rows = (list) => (Array.isArray(list) ? list.map((row) => copiedQuotePricingRow(row, normalizeOutputRow)) : []);
+    return { ...held, rows: rows(held.rows), confirmedRows: rows(held.confirmedRows) };
+  }
+
+  static byId(lines) {
+    const map = new Map();
+    lines.forEach((line) => line.ids.forEach((id) => map.set(id, map.has(id) ? null : line)));
+    return map;
+  }
+
+  constructor(held) {
+    this.held = held;
+    this.ownOf = copiedSourceRows(held?.rows);
+    this.ownIds = new Set((held?.rows || []).map(HeldOutput.idOf));
+    this.confirmedOf = copiedSourceRows(held?.confirmedRows);
+    this.before = HeldOutput.byId(held?.lines || []);
+    this.now = HeldOutput.byId(HeldOutput.lines());
+    this.sent = new Map();
+    this.linesOut = new Set((state.quoteBasisSections || []).flatMap((section) => section.lines || [])
+      .filter((line) => !basisLineAllowsOutput(line)).flatMap((line) => [line.id, line.source_line_item_id].filter(Boolean).map(String)));
+  }
+
+  // What the line changed since the last Confirm, by field.
+  changedSince(id) {
+    const [before, now] = [this.before, this.now].map((lines) => lines.get(id));
+    const changed = new Set([...Object.keys(HeldOutput.FIELDS), "pricing_keyword"].filter((field) => !before || !now || before[field] !== now[field]));
+    if (changed.has("pricing_keyword")) changed.add("description");
+    return changed;
+  }
+
+  // Whether a new analysis gave the line's row other words since the last Confirm, not only another size of them. A receipt
+  // to price it later is for its words as they are now, so staff ticked it anew: the older row's question is not about it.
+  static isAnotherItem(built, confirmed) {
+    const [now, before] = [built, confirmed].map((row) => HeldOutput.fields(row).description);
+    return !sameWordsButTheirSize(before, now, built.unit);
+  }
+
+  // What staff typed in this row and what its line changed since; null for a row that is not one staff could have typed in.
+  typedIn(row) {
+    const own = this.ownOf(row);
+    const confirmed = this.confirmedOf(row);
+    if (!own || !confirmed) return null;
+    const [mine, given] = [own, confirmed].map(HeldOutput.fields);
+    const id = HeldOutput.idOf(row);
+    return { own, confirmed, changed: this.changedSince(id), line: this.now.get(id), fields: Object.keys(HeldOutput.FIELDS).filter((field) => mine[field] !== given[field]) };
+  }
+
+  static price(row) {
+    return JSON.stringify(["variant", "price", "price_currency"].map((key) => row.pricing_authority?.[key] ?? null));
+  }
+
+  // Included, with no record of who gave it for these words (a quote saved by an earlier release): staff give it again.
+  static includedWithoutRecord(row) {
+    return row.price_mode === "Included" && row.pricing_authority?.variant !== "included";
+  }
+
+  static isEdited({ own, confirmed, fields }) {
+    return Boolean(fields.length) || HeldOutput.price(own) !== HeldOutput.price(confirmed) || HeldOutput.includedWithoutRecord(own);
+  }
+
+  // A row out of Output is not sent as the line's: nothing would put back what staff typed in it, beside its price.
+  // A line without a row gets one, so Confirm asks its price as any other line's; a row staff deleted is dropped after it.
+  basisRows(rows) {
+    this.made = new Set(outputRowsToLineItems(includedBasisOutputRows(rows)).map(normalizeLineItem));
+    return [...rows, ...this.made].map((row) => {
+      const typed = row.reincluded_catalog_selection || this.linesOut.has(HeldOutput.idOf(row)) ? null : this.typedIn(row);
+      const next = typed && this.basisRow(row, typed);
+      if (next) this.sent.set(next, row);
+      return next || row;
+    });
+  }
+
+  basisRow(row, { own, confirmed, changed, line, fields }) {
+    const [current, mine] = [row, own].map(HeldOutput.fields);
+    // A change in Quote Basis may already have put the line's own words on the row.
+    const words = fields.filter((field) => HeldOutput.WORDS.includes(field) && current[field] === mine[field]);
+    const quantity = line?.quantity > 0 ? line.quantity : confirmed.quantity;
+    if (!words.length && current.quantity === numberOrNull(quantity)) return null;
+    const { pricing_authority, deferred_pricing, ...rest } = row;
+    const next = { ...rest, quantity, ...Object.fromEntries(words.map((field) => [field, confirmed[field]])) };
+    if (!words.length && !(confirmed.deferred_pricing && pricing_authority?.variant === "none")) return normalizeLineItem({ ...next, pricing_authority });
+    const authority = typedPriceAuthority(heldPriceAuthority(row), next);
+    if (authority) return normalizeLineItem({ ...next, pricing_authority: authority });
+    // Its price ended with the words it was given for: a line left for later is left for later again, any other asks afresh.
+    if (!changed.size && confirmed.pricing_authority?.variant === "none") {
+      return normalizeLineItem({ ...next, pricing_authority: buildPricingAuthority("none", next), ...(confirmed.deferred_pricing ? { deferred_pricing: confirmed.deferred_pricing } : {}) });
+    }
+    return normalizeRestoredPricingRow(next);
+  }
+
+  // After a refused Confirm the quote has its own rows again.
+  ownRows(rows) {
+    return rows.map((row) => this.sent.get(row) || row).filter((row) => !this.made.has(row));
+  }
+
+  // What goes on past this Confirm: the rows staff typed in of the lines it leaves out.
+  stillOut() {
+    const rows = (this.held?.rows || []).filter((row) => {
+      const typed = this.linesOut.has(HeldOutput.idOf(row)) && this.typedIn(row);
+      return typed && HeldOutput.isEdited(typed);
+    });
+    if (!rows.length) return null;
+    const out = rows.map(HeldOutput.idOf);
+    return {
+      rows,
+      confirmedRows: rows.map((row) => this.confirmedOf(row)),
+      lines: this.held.lines.filter((line) => line.ids.some((id) => out.includes(id))),
+      out,
+    };
+  }
+
+  // The rows Confirm built from Quote Basis, with what staff typed put back where its line is as it was.
+  keptIn(builtRows) {
+    const merged = builtRows.map((built) => (this.isDeleted(built) ? this.deletedRow(built) : this.keptRow(built)));
+    const replaced = merged.filter((entry) => entry.replaced.length)
+      .map(({ row, replaced: labels }) => `"${row.description}" (${labels.join(", ")})`);
+    return {
+      rows: merged.map((entry) => entry.row).filter(Boolean),
+      confirmedRows: merged.map((entry) => entry.confirmed),
+      messages: replaced.length ? [`Quote Basis changed, so what was typed in Output was replaced for ${replaced.join(", ")}. Check ${replaced.length === 1 ? "this row" : "these rows"}.`] : [],
+    };
+  }
+
+  isDeleted(built) {
+    const id = HeldOutput.idOf(built);
+    return Boolean(this.confirmedOf(built)) && !this.ownIds.has(id) && !this.held.again?.includes(id);
+  }
+
+  // Any change of the line brings a deleted row back, also words of it that Output does not show.
+  staysDeleted(row) {
+    const id = HeldOutput.idOf(row);
+    return this.isDeleted(row) && !this.changedSince(id).size && this.before.get(id).text === this.now.get(id).text;
+  }
+
+  // A row that stays deleted is what the last Confirm gave: asking its price again would store a change to a quote that
+  // staff left as it is (#250). A row that lost its catalogue price since, as its reference changed, still asks for today's.
+  isSettled(row) {
+    if (!this.staysDeleted(row)) return false;
+    const confirmed = this.confirmedOf(row);
+    return !pricedFromOldReference(confirmed) && !(confirmed.pricing_keyword && confirmed.pricing_authority?.variant === "historical");
+  }
+
+  // Whether a Confirm now would leave Output empty: every line in the quote is one whose row staff deleted, unchanged since.
+  static everyRowDeleted() {
+    const [held, rows] = [new HeldOutput(state.heldOutput), includedBasisOutputRows()];
+    return rows.length > 0 && rows.every((row) => held.staysDeleted(row));
+  }
+
+  // Reset Draft on Output has the row.
+  deletedRow(built) {
+    if (!this.staysDeleted(built)) return { row: built, confirmed: built, replaced: ["Deleted row"] };
+    return { row: null, confirmed: this.isSettled(built) ? this.confirmedOf(built) : built, replaced: [] };
+  }
+
+  keptRow(built) {
+    const typed = this.typedIn(built);
+    if (!typed || !HeldOutput.isEdited(typed)) return { row: built, confirmed: built, replaced: [] };
+    const { own, confirmed, changed, fields } = typed;
+    const { price } = HeldOutput;
+    const priceTyped = ["manual", "included"].includes(own.pricing_authority?.variant);
+    const kept = Object.fromEntries(Object.keys(HeldOutput.FIELDS).map((field) => [field, (fields.includes(field) && !changed.has(field) ? own : built)[field]]));
+    const order = Object.fromEntries(["category_order", "item_order", "basis_order"].map((key) => [key, built[key]]));
+    const unitChanged = changed.has("unit");
+    // For another item, the change in Quote Basis has already settled which price its row keeps.
+    const source = changed.has("pricing_keyword") ? built : own;
+    const next = { ...source, ...kept, ...order };
+    const words = (entry) => JSON.stringify({ ...pricingAuthorityContext(entry), unit: "" });
+    const authority = typedPriceAuthority(heldPriceAuthority(source), next, { unitChanged: source === own && unitChanged });
+    const asBuilt = JSON.stringify(pricingAuthorityContext(built)) === JSON.stringify(pricingAuthorityContext({ ...built, ...kept }));
+    let row;
+    if (authority) {
+      // The row goes on with the reference as it is now, so Use reference price can give it that one's price.
+      const now = pricingReferenceAuthorityBasis(currentPricingReference());
+      row = copiedOutputRow(next, { ...source, ...(source.pricing_basis_digest && now ? { pricing_basis_currency: now.currency,
+        pricing_reference_source: now.source, pricing_reference_id: now.id, pricing_basis_digest: now.digest } : {}), pricing_authority: authority });
+    } else if (HeldOutput.includedWithoutRecord(own)) {
+      row = copiedOutputRow({ ...built, ...kept }, { price_mode: "Included", pricing_authority: { variant: "historical" } });
+    } else if (asBuilt) {
+      row = copiedOutputRow({ ...built, ...kept }, built);
+    } else {
+      row = copiedOutputRow(priceTyped ? { ...built, ...kept } : next,
+        { price_mode: "Priced", pricing_authority: { variant: own.pricing_authority?.variant === "none" ? "none" : "historical" } });
+    }
+    // Left to price later, and only its size is typed: it stays so (#209). A row that asks for a price goes on asking while
+    // it is for the same item: nothing saved tells one that an earlier release made ask from one whose typed price ended
+    // with its unit.
+    const leftForLater = outputPricingIsDeferred(own) || (!authority && row.price_mode !== "Included" && HeldOutput.isAnotherItem(built, confirmed));
+    if (outputPricingIsDeferred(built) && leftForLater && words(row) === words(built)) {
+      row = normalizeOutputRow(rowPricedLater(row, built.deferred_pricing));
+    }
+    const [mine, now] = [own, row].map(HeldOutput.fields);
+    return {
+      row,
+      confirmed: this.confirmedRow(built, confirmed, { changed, priceTyped, unitChanged }),
+      replaced: [...fields.filter((field) => mine[field] !== now[field]).map((field) => HeldOutput.FIELDS[field]),
+        ...(priceTyped && price(own) !== price(confirmed) && price(own) !== price(row) ? ["Unit price"] : [])],
+    };
+  }
+
+  // The row as this Confirm gives it, for Reset Draft on Output: a price staff typed is not the basis' own. A row left to
+  // price later is taken with its own receipt, which the next Confirm goes by.
+  confirmedRow(built, confirmed, { changed, priceTyped, unitChanged }) {
+    if (!changed.size) return built.pricing_authority?.variant === "catalog" || outputPricingIsDeferred(built) ? built : confirmed;
+    return priceTyped && !unitChanged && !changed.has("pricing_keyword") ? copiedOutputRow(built, confirmed) : built;
+  }
 }
 
 async function confirmBasis(options = {}) {
@@ -20431,25 +24948,38 @@ async function confirmBasis(options = {}) {
   if (!restoredOperation) fillPredictedBasisQuantities();
   blockedStepMessage.forget();
   // A failed analysis leaves nothing to confirm but its placeholder line: say the failure again, on every press (#250).
-  if (state.aiFailed) {
-    setWorkflowStage("basis_review");
+  const failedAnalysis = analysisToRunAgain();
+  if (failedAnalysis) {
+    if (state.aiFailed) setWorkflowStage("basis_review");
+    clearAiFailureBanner();
     renderMessages([], "", { source: "analysis" });
-    showAiFailureBanner();
+    sayAnalysisNotDone(failedAnalysis);
     syncControlStates();
     if (restoredOperation) clearActiveJob();
     return;
   }
   const confirmBlockReason = basisConfirmBlockReason();
   if (confirmBlockReason) {
-    setWorkflowStage("basis_review");
+    // A Confirm taken up again after a refresh can meet the pricing review here: a finished quote stays finished (#250).
+    if (!state.basisConfirmed) setWorkflowStage("basis_review");
     showBlockedBasisAction(() => basisConfirmBlockReason());
     syncControlStates();
     if (restoredOperation) clearActiveJob();
     return;
   }
-  if (!state.lineItems.length) {
+  const nothingToQuote = () => !state.lineItems.length && !basisOutputLineCount();
+  if (nothingToQuote()) {
     setWorkflowStage("basis_review");
-    showBlockedBasisAction(() => (state.lineItems.length ? "" : "Quote basis has no line items ready for output. Re-run analysis or resolve the quote basis before confirming."));
+    showBlockedBasisAction(() => (!nothingToQuote() ? "" : "Quote basis has no line items ready for output. Re-run analysis or resolve the quote basis before confirming."));
+    syncControlStates();
+    if (restoredOperation) clearActiveJob();
+    return;
+  }
+  const { heldOutput: heldBefore } = state;
+  HeldOutput.hold();
+  if (HeldOutput.everyRowDeleted()) {
+    setWorkflowStage("basis_review");
+    showBlockedBasisAction(() => (HeldOutput.everyRowDeleted() ? EVERY_ROW_DELETED_MESSAGE : ""));
     syncControlStates();
     if (restoredOperation) clearActiveJob();
     return;
@@ -20461,6 +24991,15 @@ async function confirmBasis(options = {}) {
     showBlockedBasisAction(() => missingDetailsReason("Complete Customer and Quote Company details before confirming quotation basis"));
     syncControlStates();
     if (restoredOperation) clearActiveJob();
+    return;
+  }
+  const uncounted = uncountedTypedRows().map(uncountedPriceKey);
+  const allSaid = uncounted.every((key) => state.uncountedPricesSaid.includes(key));
+  state.uncountedPricesSaid = uncounted;
+  if (!allSaid && !restoredOperation) {
+    setWorkflowStage("basis_review");
+    showBlockedBasisAction(uncountedTypedPricesMessage, BASIS_ROWS_NEED_DECISION_TITLE, "NEEDS_INPUT");
+    syncControlStates();
     return;
   }
   state.activeJob = operation;
@@ -20475,19 +25014,25 @@ async function confirmBasis(options = {}) {
   // A quote changed elsewhere is said in the "Quote not saved" dialog once Preparing Output closes, not as an
   // "AI analysis blocked." banner (#209).
   let saveConflict = false;
-  const { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues } = state;
+  const { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues, originalAnalysisSnapshot } = state;
+  const { heldOutput } = state;
+  const typed = new HeldOutput(heldOutput);
   try {
-    const refreshed = await refreshLineItemsFromServer({ waitForPaint: true });
+    state.lineItems = typed.basisRows(state.lineItems);
+    const refreshed = await refreshLineItemsFromServer({ waitForPaint: true, isSettled: (row) => typed.isSettled(row) });
     if (!refreshed.ok) {
+      state.lineItems = typed.ownRows(state.lineItems);
       if (refreshed.data?.page_unloading) {
         return;
       }
+      // Every change of Quote Basis ends basisConfirmed, so a quote that still has it is left as it was before this press (#250).
+      if (state.basisConfirmed) Object.assign(state, { lineItems, pricingIssues, heldOutput: heldBefore });
+      else setWorkflowStage("basis_review");
       clearActiveJob();
-      state.basisConfirmed = false;
-      setWorkflowStage("basis_review");
       setResultStatus("Failed", "is-bad");
       const refused = refreshed.data?.selections;
-      let message = genericFailureMessage(refreshed.data);
+      const review = serverQuoteCommercialReviewFromResponse(refreshed.data);
+      let message = review ? quoteCommercialReviewText(review) : genericFailureMessage(refreshed.data);
       let reasonNow = () => message;
       let title;
       let code = refreshed.data?.status === "conflict" ? "BASIS_STALE" : errorCodeFrom(refreshed.data);
@@ -20497,12 +25042,13 @@ async function confirmBasis(options = {}) {
         message = UNRESOLVED_BASIS_LINES_MESSAGE;
         code = "NEEDS_INPUT";
       } else if (refreshed.data?.refused_reinclusions?.length) {
-        const refusedLines = () => refusedReinclusionsMessage(refreshed.data.refused_reinclusions);
+        const refused = refusedReinclusionLines(refreshed.data.refused_reinclusions, refreshed.data.clashing_words);
+        const refusedLines = () => refusedReinclusionsMessage(refused);
         if (refusedLines()) reasonNow = refusedLines;
         title = BASIS_ROWS_NEED_DECISION_TITLE;
         code = "NEEDS_INPUT";
       } else if (refreshed.data?.reason_code === "pricing_selection_invalid") {
-        message = "The pricing selection could not be saved. A quote can contain up to 200 selections, including up to 100 new matches.";
+        message = "The pricing selection could not be saved. Reopen the saved quote and try again.";
       } else if (refreshed.data?.status === "conflict") {
         message = Array.isArray(refused) && refused.some((entry) => entry?.status === "refused" && entry.reason !== "stale")
           ? "Some prices could not be confirmed. Reopen the saved quote and review those matches before trying again."
@@ -20511,32 +25057,43 @@ async function confirmBasis(options = {}) {
       const refusedSave = refreshed.data?.quote_session_save_failure;
       saveConflict = quoteSaveConflict.held() && (refusedSave !== undefined
         ? Boolean(refusedSave?.draft_stale || refusedSave?.draft_reopen)
-        : refreshed.data?.status === "conflict" && message === PRICING_SELECTION_STALE_MESSAGE);
+        : Boolean(state.quoteSaveUnanswered) || (refreshed.data?.status === "conflict" && message === PRICING_SELECTION_STALE_MESSAGE));
       if (!saveConflict) showBlockedBasisAction(reasonNow, title, code);
       return;
     }
     state.basisConfirmed = true;
     refreshOutputRowsFromLineItems();
-    state.originalOutputRows = snapshotOutputRows(state.outputRows);
+    const kept = typed.keptIn(state.outputRows);
+    state.outputRows = sortOutputRows(kept.rows);
+    state.originalOutputRows = snapshotOutputRows(kept.confirmedRows);
+    state.heldOutput = typed.stillOut();
     state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+    forgetConfirmedCopiedMatches();
+    state.excelStoppedFor = "";
     setWorkflowStage("completed");
     const saveFailure = {};
+    // This save carries the whole quote, a waiting tick or X included.
+    clearQuoteSessionDraftSaveTimer();
     await saveQuoteSessionDraftState({ quoteGenerated: true, saveFailure });
     clearActiveJob();
-    if (saveFailure.failure?.basis_undecided) {
-      // The server found a line undecided: the quote goes back to its rows from before this Confirm.
-      Object.assign(state, { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues, basisConfirmed: false });
+    const refusal = saveFailure.failure?.basis_undecided ? UNRESOLVED_BASIS_LINES_MESSAGE
+      : saveFailure.failure?.quote_too_long ? quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure) : "";
+    if (refusal) {
+      // A line is undecided, or the quote is too long to save: both are put right on Quote Basis, so the quote stays
+      // there with its rows from before this Confirm.
+      Object.assign(state, { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues, originalAnalysisSnapshot, heldOutput, basisConfirmed: false });
       setWorkflowStage("basis_review");
       setResultStatus("Failed", "is-bad");
-      showBlockedBasisAction(() => UNRESOLVED_BASIS_LINES_MESSAGE);
+      showBlockedBasisAction(() => refusal);
       return;
     }
+    if (saveFailure.failure) refusedQuoteSave.refused(saveFailure.failure);
     renderPricingMatches(state.outputRows);
     renderMatchSummary({ pricing_matches: state.outputRows });
     setResultStatus("Ready for pricing review", "is-warn");
     saveConflict = quoteSaveConflict.held();
-    renderOutputValidationMessages(!saveConflict && (saveFailure.failure?.draft_stale || saveFailure.failure?.draft_reopen)
-      ? [quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)] : outputRowsValid().errors);
+    renderOutputValidationMessages([...kept.messages, ...(!saveConflict && (saveFailure.failure?.draft_stale || saveFailure.failure?.draft_reopen || saveFailure.failure?.status === 413)
+      ? [quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)] : outputRowsValid().errors)]);
     setSidePanel("output", { force: true });
   } finally {
     state.isPreparingOutput = false;
@@ -20546,13 +25103,87 @@ async function confirmBasis(options = {}) {
   }
 }
 
-// The refused lines that are still in, or "" once each is excluded.
-function refusedReinclusionsMessage(refused) {
+// The rows whose typed price no longer counts, one for each line that is still in the quote. An X'd line has none to say,
+// and a line with a price staff gave it since, or with another item staff chose for it, has its price.
+function uncountedTypedRows() {
+  // A line ticked back in has no row in Output before this Confirm: its price is on the quote's own line.
+  const shown = state.outputRows.length && !outputIsOlder() ? new Set(state.outputRows.map(HeldOutput.idOf)) : null;
+  const rows = shown ? [...state.outputRows, ...state.lineItems.filter((row) => !shown.has(HeldOutput.idOf(row)))] : [...(state.heldOutput?.rows || []), ...state.lineItems];
+  const lines = HeldOutput.byId((state.quoteBasisSections || []).flatMap((section) => (section.lines || []).filter(basisLineAllowsOutput))
+    .map((line) => ({ ids: [line.id, line.source_line_item_id].filter(Boolean).map(String), keyword: String(line.pricing_keyword || "") })));
+  const settled = new Set(rows.filter((row) => ["manual", "included"].includes(normalizePricingAuthority(row.pricing_authority, row)?.variant)).map(HeldOutput.idOf));
+  return [...new Map(rows.filter((row) => {
+    const id = HeldOutput.idOf(row), chosen = lines.get(id)?.keyword;
+    return typedPriceInOtherCurrency(row) && lines.has(id) && !settled.has(id) && (!chosen || chosen === String(row.pricing_keyword || ""));
+  }).map((row) => [HeldOutput.idOf(row), row])).values()];
+}
+
+function uncountedPriceKey(row) {
+  return [HeldOutput.idOf(row), typedPriceCurrency(row.pricing_authority), row.pricing_authority.price].join("\u001f");
+}
+
+// Rows by their words and the price staff gave them. The message box is small, with its X at the top: it names 20 rows, with
+// long words cut short.
+function typedPriceNames(rows, longest) {
+  return namedInMessage(rows, (row) => `${shortRowWords(row, longest)} (${typedPriceText(row)})`);
+}
+
+function namedInMessage(rows, nameOf) {
+  return rows.slice(0, 20).map(nameOf).join(", ") + (rows.length > 20 ? ` and ${rows.length - 20} more` : "");
+}
+
+function shortRowWords({ description = "" }, longest = 40) {
+  return `"${description.length > longest ? `${description.slice(0, longest - 3).trim()}...` : description}"`;
+}
+
+function typedPriceText({ pricing_authority: typed }) {
+  return typed.variant === "included" ? "Included" : `${typedPriceCurrency(typed)} ${formatAmount(typed.price)}`;
+}
+
+// Confirm says them once and goes on when it is pressed again; "" when every typed price counts.
+function uncountedTypedPricesMessage() {
+  const rows = uncountedTypedRows();
+  if (!rows.length) return "";
+  const names = typedPriceNames(rows);
+  return rows.length === 1
+    ? `This quote no longer uses the currency of the price typed in Output for ${names}, so it no longer counts. Confirm again to go on, then enter its price in Output.`
+    : `This quote no longer uses the currency of the prices typed in Output for ${names}, so they no longer count. Confirm again to go on, then enter their prices in Output.`;
+}
+
+// The refused lines by id, each with its text when it was refused and the item and words that do not fit, where the server
+// named any (`clashingWords`, by row id; one from before an update names none).
+function refusedReinclusionLines(refused, clashingWords) {
   const ids = new Set(refused.map((entry) => entry.source_basis_line_id));
-  const names = (state.quoteBasisSections || []).flatMap((section) => (section.lines || [])
-    .filter((line) => (ids.has(line.id) || ids.has(line.source_line_item_id)) && normalizeBasisTag(line.tag) !== "Exclude")
-    .map((line) => `"${cleanCustomerQuoteLineText(line.catalog_description || line.text)}"`));
-  return names.length ? `The old price could not be restored for ${names.join(", ")}. Exclude the line, or confirm again and enter its price in Output.` : "";
+  return new Map((state.quoteBasisSections || []).flatMap((section) => section.lines || [])
+    .filter((line) => ids.has(line.id) || ids.has(line.source_line_item_id))
+    .map((line) => [line.id, { text: line.text, clash: clashingWords?.[line.id] || clashingWords?.[line.source_line_item_id] }]));
+}
+
+// What the refused lines still need, or "" once each is excluded or its words changed, with Re say.
+function refusedReinclusionsMessage(refused) {
+  const lines = (state.quoteBasisSections || []).flatMap((section) => section.lines || [])
+    .filter((line) => refused.get(line.id)?.text === line.text && normalizeBasisTag(line.tag) !== "Exclude");
+  const clashing = lines.map((line) => refused.get(line.id).clash).filter(Boolean);
+  const names = lines.filter((line) => !refused.get(line.id).clash).map((line) => `"${cleanCustomerQuoteLineText(line.catalog_description || line.text)}"`);
+  return [
+    clashing.length ? clashingWordsMessage(clashing) : "",
+    names.length ? `The old price could not be restored for ${names.join(", ")}. Exclude the line, or confirm again and enter its price in Output.` : "",
+  ].filter(Boolean).join(" ");
+}
+
+function clashingWordsMessage(clashes) {
+  const joined = (parts, and) => [parts.slice(0, -1).join(", "), parts.at(-1)].filter(Boolean).join(and);
+  const said = joined(clashes.map(({ item, words }) => (
+    `${joined(words.map((word) => shortRowWords({ description: word })), " and ")} ${words.length === 1 ? "does" : "do"} not fit "${item}"`)), ", and ");
+  return clashes.length === 1
+    ? `${said}, so its old price was not put back. Change the line with Re, exclude it, or confirm again and enter its price in Output.`
+    : `${said}, so their old prices were not put back. Change the lines with Re, exclude them, or confirm again and enter their prices in Output.`;
+}
+
+// Whether the rows are the input rows' own, one for one and in their order (a Duplicate's rows, kept as sent).
+function sameLineItemSourceOrder(rows, inputRows) {
+  return sameLineItemSourceIdentities(rows, inputRows)
+    && rows.every((row, index) => String(row.source_basis_line_id || "") === String(inputRows[index].source_basis_line_id || ""));
 }
 
 function sameLineItemSourceIdentities(rows, inputRows) {
@@ -20585,6 +25216,8 @@ function adoptGenerationOutputRows(data = {}, inputRows = state.lineItems, optio
     && isPlainObject(row.pricing_authority) && PRICING_AUTHORITY_VARIANTS.has(row.pricing_authority.variant)
   ));
   if (!hasStructuredRows && ["failed", "blocked"].includes(data.status)) return data;
+  // No job result at all: the server no longer knows the run, and its code says so (#250).
+  if (!hasStructuredRows && !data.status && data.error_code) return data;
   if (!hasStructuredRows && options.allowLegacyRows === true && usableExistingRows) return data;
   const envelope = data.output_rows;
   const rows = isPlainObject(envelope) && envelope.schema === "swooshz.quote-output-rows.v1"
@@ -20616,10 +25249,51 @@ function adoptGenerationOutputRows(data = {}, inputRows = state.lineItems, optio
   // job validates correspondence but keeps that representation; rewriting its
   // statuses/formatting here would stale the just-committed workbook on save.
   if (data.status === "completed") return data;
-  state.outputRows = rows.map(outputRowFromLineItem);
+  // A row the server still prices keeps its own words and price record for the same reason: the answer's record names the
+  // words in the customer's format, which the next try would be refused for (#445).
+  const ownRow = copiedSourceRows(existingRows);
+  state.outputRows = rows.map((row) => {
+    const own = ownRow(row);
+    const variant = row.pricing_authority.variant;
+    return own && PRICING_AUTHORITY_TRUSTED_VARIANTS.has(variant) && own.pricing_authority?.variant === variant
+      ? { ...own, status: row.status || own.status } : outputRowFromLineItem(row);
+  });
   return data;
 }
 
+// Download Excel on a quote that did not change gives the file already made, without a new run (#429). The server is asked,
+// as only it knows whether the template, the pricing reference, the company profile and this release of the app are still
+// the ones the file was made with. False when a run has to make the file, which also says what is wrong, if anything is.
+async function giveExcelAlreadyMade() {
+  await quoteSessionDraftSavePromise?.catch(() => null);
+  const { quoteSessionId: sessionId, downloadFile: { url, name } } = state;
+  if (!quoteSessionDraftIsConfirmed(sessionId, quoteSessionDraftComparisonKey(), sessionFileRecordsFromDraft())) return false;
+  const { ok, status, blob, filename, authenticationRecovery, data } = await fetchFile(`${url}&only=as-made-now`, name || "quotation.xlsx");
+  if (authenticationRecovery || data?.page_unloading) return true;
+  // Another press started a run meanwhile, or this quote is no longer open to be changed here.
+  if (!ok || status !== 200) return state.isGenerating || state.quoteViewOnly || state.quoteSessionId !== sessionId;
+  downloadBlobFile(filename, blob);
+  return true;
+}
+
+// The last save of an Excel or PDF run. The server has the file already, so staff get it without waiting for this save (#429).
+// A failed one says so by itself, once the file's own box is closed (RefusedQuoteSave, QuoteSaveConflict).
+// It keeps the lines as the run sent them: a quote opened again holds them without the mark that keeps staff's own unit.
+function saveFinishedRun() {
+  if (state.basisConfirmed && outputRowsAreTheLines()) state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+  saveQuoteSessionDraftState({ quoteGenerated: true }).catch(() => {});
+}
+
+// Whether two lists of line items say the same, by the server's rule (server.py `quote_row_as_staff_left_it`): a quote opened
+// again writes a field that holds nothing, which the page that saved it left out, and that is no change to save (#429).
+function lineItemsSayTheSame(rows, others) {
+  const said = (list) => recoveryDraftValueFingerprint(list.map(({ output_unit_locked: _locked, ...row }) => Object.fromEntries(
+    Object.entries(row).filter(([, value]) => value !== undefined && !["\"\"", "null", "[]", "{}"].includes(JSON.stringify(value))),
+  )));
+  return said(rows) === said(others);
+}
+
+// True when a run made a file that is ready to give.
 async function handleGenerate(options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   if (state.isGenerating || state.quoteViewOnly) return;
@@ -20627,7 +25301,7 @@ async function handleGenerate(options = {}) {
   renderMessages([], "", { source: "export" });
   blockedStepMessage.forget();
   if (quoteCommercialReviewRequired()) {
-    showBlockedAction(() => (quoteCommercialReviewRequired() ? QUOTE_COMMERCIAL_REVIEW_MESSAGE : ""), { details: false, title: STEP_BLOCKED_TITLE });
+    showBlockedAction(() => (quoteCommercialReviewRequired() ? quoteCommercialReviewText() : ""), { details: false, title: STEP_BLOCKED_TITLE });
     syncControlStates();
     return;
   }
@@ -20635,12 +25309,15 @@ async function handleGenerate(options = {}) {
   if (state.activeSidePanel === "output") {
     const validation = outputRowsValid();
     if (!validation.valid) {
-      renderOutputValidationMessages(validation.errors);
+      renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
       setResultStatus("Output needs review", "is-warn");
       syncControlStates();
       return;
     }
-    state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+    if (state.basisConfirmed) {
+      const lines = retainExcludedBasisPricingRows(outputRowsToLineItems());
+      if (!lineItemsSayTheSame(lines, state.lineItems)) state.lineItems = lines;
+    }
   }
   if (!state.basisConfirmed) {
     if (hasSubmittedQuoteBasis()) {
@@ -20653,7 +25330,7 @@ async function handleGenerate(options = {}) {
   if (state.aiFailed) {
     setWorkflowStage("basis_review");
     renderMessages([], "", { source: "analysis" });
-    showAiFailureBanner();
+    showAiFailureBanner(state.aiFailureMessage);
     syncControlStates();
     return;
   }
@@ -20669,6 +25346,8 @@ async function handleGenerate(options = {}) {
     setWorkflowStage("basis_review");
     return;
   }
+
+  if (!viewPdf && downloadFileIsFresh() && await giveExcelAlreadyMade()) return false;
 
   const jobType = viewPdf ? "generate_pdf" : "generate";
   const operation = normalizeActiveJob({
@@ -20686,6 +25365,7 @@ async function handleGenerate(options = {}) {
   setResultStatus(viewPdf ? "Generating PDF" : "Generating Excel", "is-warn");
   renderMessages([]);
   clearPricingReviewMessages();
+  state.excelStoppedFor = "";
   syncControlStates();
   const saveFailure = {};
   const synchronizedSessionId = await ensureQuoteSession({
@@ -20743,6 +25423,8 @@ async function handleGenerate(options = {}) {
   const resultRunId = data.generation_run_id || polled.data.generation_run_id
     || (previousContext.session_id === resultSessionId ? previousContext.run_id : "");
   transitionGenerationContext(resultSessionId, resultRunId);
+  // Also after a failed Excel: its run saved the quote, so the next save is checked against that version.
+  acknowledgeGeneratedQuoteDraft(data.quote_session, generationDraftVersion);
   if (!polled.ok || ["blocked", "failed"].includes(polled.data.status) || data.status === "blocked" || data.status === "failed") {
     setWorkflowStage(state.activeSidePanel === "output" ? "completed" : "details_review");
     setResultStatus(data.status || "Failed", "is-bad");
@@ -20754,14 +25436,14 @@ async function handleGenerate(options = {}) {
     return;
   }
 
-  acknowledgeGeneratedQuoteDraft(data.quote_session, generationDraftVersion);
   const needsPricingReview = polled.data.status === "needs_review"
     || data.status === "needs_confirmation";
   if (needsPricingReview) {
     setWorkflowStage("completed");
     setResultStatus("Needs pricing review", "is-warn");
     renderMessages([]);
-    clearPricingReviewMessages();
+    state.excelStoppedFor = state.quoteSessionId;
+    renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
     setSidePanel("output", { force: true });
     renderPricingMatches(state.outputRows);
     renderMatchSummary({ pricing_matches: state.outputRows });
@@ -20792,11 +25474,8 @@ async function handleGenerate(options = {}) {
       renderMessages([]);
     }
   }
-  if (postCommitProjectionWarning) {
-    saveSessionState();
-  } else {
-    await saveQuoteSessionDraftState({ quoteGenerated: true });
-  }
+  if (postCommitProjectionWarning) saveSessionState();
+  else saveFinishedRun();
   syncControlStates();
   return postCommitProjectionWarning
     ? false
@@ -20811,18 +25490,39 @@ function generationFailureMessages(data, submittedVersion, blocked = false) {
     return quoteSaveConflict.reportRun({ message, title: "Excel stopped" }) ? [] : [message];
   }
   if (data?.basis_undecided === true) return [withErrorCode(UNRESOLVED_BASIS_LINES_MESSAGE, "NEEDS_INPUT")];
-  if (data?.reason_code === "quote_draft_stale") {
-    if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen();
+  if (heldBecause(data) || data?.reason_code === "quote_draft_stale") {
+    if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen(heldBecause(data));
     // Said in the "Quote not saved" dialog when this page holds the work (#209).
-    return quoteSaveConflict.report() ? [] : [withErrorCode(QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE")];
+    return quoteSaveConflict.report() ? [] : [heldBecause(data) ? withErrorCode(QUOTE_GONE_MESSAGE, "NOT_FOUND") : withErrorCode(QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE")];
   }
-  return blocked ? withErrorCodes(data?.errors || ["Generation blocked."], errorCodeFrom(data, "INVALID_REQUEST"))
+  if (errorCodeFrom(data) === "IDEMPOTENCY_CONFLICT") {
+    return [failureMessage("This was already sent once. Open the quote again from the Dashboard to see its result. If there is none, start it again.", data)];
+  }
+  const review = blocked ? serverQuoteCommercialReviewFromResponse(data) : null;
+  if (review) return [failureMessage(quoteCommercialReviewText(review), data, "PRICING_REFERENCE_UNAVAILABLE")];
+  // The server's words for a page that is out of date are not for staff.
+  return blocked && errorCodeFrom(data) !== "CSRF_INVALID" ? withErrorCodes(data?.errors || ["Generation blocked."], errorCodeFrom(data, "INVALID_REQUEST"))
     : genericFailureMessages(data, "EXPORT_FAILED");
 }
 
 async function ensureSavedServerJobStarted(activeJob) {
   if (activeJob.phase !== "starting") return { ok: true, data: { job_id: activeJob.id } };
   const isDraft = activeJob.type === "draft";
+  const running = (started) => {
+    state.activeJob = {
+      ...activeJob,
+      id: started.data.job_id || activeJob.id,
+      phase: "running",
+      ...(isDraft ? { generationRunId: safeGenerationRunId(started.data.generation_run_id || "") } : {}),
+    };
+    saveSessionState();
+    return started;
+  };
+  if (isDraft) {
+    // The page was refreshed before the start was answered: the server may hold the job already.
+    const found = await readJob(activeJob.id);
+    if (!found.unknown) return found.ok ? running(found) : found;
+  }
   const viewPdf = activeJob.type === "generate_pdf" || activeJob.viewPdf === true;
   if (["generate", "generate_pdf"].includes(activeJob.type)) {
     if (Object.prototype.hasOwnProperty.call(activeJob, "outputRowsSchema")
@@ -20839,8 +25539,9 @@ async function ensureSavedServerJobStarted(activeJob) {
   const synchronizedSessionId = alreadySubmitted
     ? (validQuoteDraftVersion(submittedVersion) && state.pricingDraftVersion === submittedVersion ? state.quoteSessionId : "")
     : await ensureQuoteSession({
-      quoteGenerated: !isDraft,
+      quoteGenerated: true,
       synchronizeDraft: true,
+      sendUnchanged: isDraft,
       saveFailure,
     });
   if (!synchronizedSessionId) {
@@ -20872,16 +25573,8 @@ async function ensureSavedServerJobStarted(activeJob) {
     state.activeJob = activeJob;
     saveSessionState();
   }
-  const started = await startJob(activeJob.type, payload, { jobId: activeJob.id });
-  if (!started.ok) return started;
-  state.activeJob = {
-    ...activeJob,
-    id: started.data.job_id || activeJob.id,
-    phase: "running",
-    startedAt: started.data.created_at || activeJob.startedAt,
-  };
-  saveSessionState();
-  return started;
+  const started = isDraft ? await startJobOnce("draft", payload, activeJob.id) : await startJob(activeJob.type, payload, { jobId: activeJob.id });
+  return started.ok ? running(started) : started;
 }
 
 async function resumeSavedJob() {
@@ -20927,78 +25620,48 @@ async function resumeSavedJob() {
     return;
   }
   if (activeJob.type === "draft") {
-    const quoteCommercialSnapshot = quoteCommercialOverrideSnapshot();
+    // Staff can change the files or details only once the page stopped asking for a kept job; a refresh after that
+    // does not use it either. A page that cannot tell its files apart yet (an earlier job, files still loading) goes on.
+    const asked = analysisInputSignature(activeJob.analysisMode);
+    if (activeJob.inputSignature && asked && asked !== activeJob.inputSignature) {
+      dropChangedDraftJob();
+      showQuoteBeforeAnalysis();
+      syncControlStates();
+      return;
+    }
     state.isAnalysisRunning = true;
     state.isGenerating = false;
     setWorkflowStage("analyzing");
-    showAiRunningBanner(ANALYSIS_WAIT_ESTIMATE, activeJobStartedAt(activeJob));
+    const sending = activeJob.phase === "starting";
+    showAiRunningBanner(sending ? ANALYSIS_SENDING_MESSAGE : ANALYSIS_WAIT_ESTIMATE, activeJobStartedAt(activeJob));
     clearBasisReviewSurface();
     setSidePanel("basis", { force: true });
     syncControlStates();
     const restarted = await ensureSavedServerJobStarted(activeJob);
+    const quoteCommercialSnapshot = quoteCommercialOverrideSnapshot();
     if (!restarted.ok) {
-      if (restarted.data?.page_unloading) return;
+      if (restarted.data?.page_unloading || restarted.aborted) return;
+      if (isInterruptedJobPoll(restarted)) {
+        state.activeJob = { ...activeJob, phase: "running" };
+        handleInterruptedJobPoll("draft", restarted);
+        restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_start_unanswered" });
+        return;
+      }
       state.isAnalysisRunning = false;
       clearActiveJob();
-      setWorkflowStage("ready_to_analyze");
-      showAiFailureBanner(restarted.data.quote_session_save_failure
-        ? quoteSessionDraftSynchronizationFailureMessage(restarted.data.quote_session_save_failure)
-        : genericFailureMessage(restarted.data, "ANALYSIS_FAILED"));
+      if (restarted.data.quote_session_save_failure) {
+        showQuoteBeforeAnalysis("ready_to_analyze");
+        showDraftNotSaved(restarted.data.quote_session_save_failure);
+      } else showDraftRefused(restarted.data);
       restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_start_failed" });
       syncControlStates();
       return;
     }
     const resumedJob = state.activeJob || activeJob;
+    if (sending) showAiRunningBanner(ANALYSIS_WAIT_ESTIMATE, activeJobStartedAt(resumedJob));
 
-    const polled = await pollJob(resumedJob.id, (job) => {
-      if (job.created_at && !state.activeJob?.startedAt) {
-        state.activeJob = { ...state.activeJob, startedAt: job.created_at };
-        showAiRunningBanner(ANALYSIS_WAIT_ESTIMATE, job.created_at);
-        saveSessionState();
-      }
-    });
-    if (polled.aborted) {
-      restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_poll_aborted" });
-      return;
-    }
-    if (isInterruptedJobPoll(polled)) {
-      handleInterruptedJobPoll("draft", polled);
-      restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_poll_interrupted" });
-      return;
-    }
-    state.isAnalysisRunning = false;
-    clearActiveJob();
-
-    if (!polled.ok || ["blocked", "failed"].includes(polled.data.status)) {
-      setWorkflowStage("ready_to_analyze");
-      showAiFailureBanner(analysisJobFailureMessage(polled.data.result || polled.data));
-      restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_failed" });
-      syncControlStates();
-      return;
-    }
-
-    const data = polled.data.result || {};
-    if (await askBlockingClarifications(data, quoteCommercialSnapshot, "resume_draft_blocking_clarification")) return;
-    const aiFailed = Boolean(data.ai_failed || polled.data.status === "degraded" || (data.source === "local" && Array.isArray(data.warnings) && data.warnings.length));
-    if (aiFailed) {
-      showAiFailedDraftState(data);
-      restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_ai_failed" });
-      await saveQuoteSessionDraftState({ quoteGenerated: false });
-      return;
-    }
-    applyAnalysedDraft(data);
-    state.boothDimensions = normalizeBoothDimensions(data.project || state.boothDimensions);
-    state.knownDetailsSize = { proposal: normalizeKnownDetailsSizeProposal(data.known_details_size_proposal), decision: state.knownDetailsSize?.decision || null };
-    state.draftSource = data.source || "";
-    captureOriginalAnalysisSnapshot(data);
-    state.aiFailed = false;
-    restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_success" });
-    setWorkflowStage("basis_review");
-    clearAiFailureBanner();
-    updateQuoteBasisCard(data.source);
-    setSidePanel("basis", { force: true });
-    syncControlStates();
-    await saveQuoteSessionDraftState({ quoteGenerated: false });
+    const polled = await pollJob(resumedJob.id);
+    await completeDraftJob(resumedJob, polled, quoteCommercialSnapshot);
     return;
   }
 
@@ -21020,9 +25683,9 @@ async function resumeSavedJob() {
       hideExcelGeneratingModal();
       setWorkflowStage("completed");
       setResultStatus(restarted.data.status || "Failed", "is-bad");
-      showExportFailure(restarted.data.quote_session_save_failure
-        ? [quoteSessionDraftSynchronizationFailureMessage(restarted.data.quote_session_save_failure)]
-        : generationFailureMessages(restarted.data, submittedVersion));
+      const notSaved = restarted.data.quote_session_save_failure;
+      if (!notSaved) showExportFailure(generationFailureMessages(restarted.data, submittedVersion, restarted.data.status === "blocked"));
+      else if (!quoteSaveConflict.report()) showExportFailure([quoteSessionDraftSynchronizationFailureMessage(notSaved)]);
       syncControlStates();
       return;
     }
@@ -21045,6 +25708,8 @@ async function resumeSavedJob() {
     const resultRunId = data.generation_run_id || polled.data.generation_run_id
       || (previousContext.session_id === resultSessionId ? previousContext.run_id : "");
     transitionGenerationContext(resultSessionId, resultRunId);
+    // Also after a failed Excel: its run saved the quote, so the next save is checked against that version.
+    acknowledgeGeneratedQuoteDraft(data.quote_session, resumedJob.submittedDraftVersion);
     if (!polled.ok || ["blocked", "failed"].includes(polled.data.status) || data.status === "blocked" || data.status === "failed") {
       state.isGenerating = false;
       clearActiveJob();
@@ -21059,7 +25724,6 @@ async function resumeSavedJob() {
       return;
     }
 
-    acknowledgeGeneratedQuoteDraft(data.quote_session, resumedJob.submittedDraftVersion);
     const needsPricingReview = polled.data.status === "needs_review"
       || data.status === "needs_confirmation";
     showExcelGeneratingModal(generationFinalizingModalOptions(viewPdf));
@@ -21067,7 +25731,8 @@ async function resumeSavedJob() {
       setWorkflowStage("completed");
       setResultStatus("Needs pricing review", "is-warn");
       renderMessages([]);
-      clearPricingReviewMessages();
+      state.excelStoppedFor = state.quoteSessionId;
+      renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
       setSidePanel("output", { force: true });
     } else {
       setWorkflowStage("completed");
@@ -21096,16 +25761,12 @@ async function resumeSavedJob() {
     }
     renderPricingMatches(state.outputRows);
     renderMatchSummary({ pricing_matches: state.outputRows });
-    if (postCommitProjectionWarning) {
-      saveSessionState();
-    } else {
-      await saveQuoteSessionDraftState({ quoteGenerated: true });
-    }
     state.isGenerating = false;
     clearActiveJob();
+    if (postCommitProjectionWarning) saveSessionState();
+    else saveFinishedRun();
     syncControlStates();
-    if (!needsPricingReview && !postCommitProjectionWarning && showGeneratedExportReadyModal(viewPdf)) return;
-    hideExcelGeneratingModal();
+    if (needsPricingReview || postCommitProjectionWarning || !showGeneratedExportReadyModal(viewPdf)) hideExcelGeneratingModal();
     return;
   }
 
@@ -21126,10 +25787,18 @@ async function checkHealth() {
   }
 }
 
-function requestStartAnalysis(mode = "standard") {
-  const reason = startAnalysisBlockReason();
-  if (reason) {
-    showBlockedAction(startAnalysisBlockReason);
+async function requestStartAnalysis(mode = "standard") {
+  if (state.browserRecoveryFileOperations && !await filesAreReadForAnalysis()) return;
+  // An answer typed over in the questions counts as a change (#209).
+  readClarificationAnswers();
+  // Checking a kept analysis again asks nothing: it starts nothing new, so its own mode stands.
+  if (keptDraftJobForPage()) {
+    void resumeSavedJob();
+    return;
+  }
+  const blockReason = () => startAnalysisBlockReason({ starting: true });
+  if (blockReason()) {
+    showBlockedAction(blockReason);
     syncControlStates();
     return;
   }
@@ -21170,17 +25839,26 @@ function customerStepCheckpointForCurrent() {
     pricingReferenceId: state.pricingReferenceId,
     pricingReferenceSource: state.pricingReferenceSource,
     pricingReferenceDigest: digest,
-    customer: {
-      client: { ...details.client, address: canonicalPricingAuthorityText(details.client.address) },
+    customer: customerStepTextsAsSaved({
+      client: details.client,
       project: details.project,
       quote_date: details.quote_date,
       project_number: details.project_number,
-    },
+    }),
   };
 }
 
+// The Customer details as the server saves them (quote_session_draft_state_value): each white space in a text is one space,
+// so a job title or a name typed on two lines is the same one when the quote is opened again (#445). Known details keep
+// their lines.
+function customerStepTextsAsSaved(value, field = "") {
+  if (isPlainObject(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, customerStepTextsAsSaved(item, key)]));
+  return typeof value === "string" && field !== "known_details" ? canonicalPricingAuthorityText(value) : value;
+}
+
 // A quote saved before a Customer-step field existed has no value for it. Fill only those missing
-// fields with the value the older quote meant (an empty box); a saved field still compares exactly.
+// fields with the value the older quote meant (an empty box). A saved field compares exactly, its white space as the server
+// saves it: a page left open over an update still holds it as it was typed.
 function customerStepCheckpointWithAddedFieldDefaults(checkpoint) {
   let upgraded = checkpoint;
   for (const { path, value } of CUSTOMER_STEP_CHECKPOINT_ADDED_FIELDS) {
@@ -21196,7 +25874,7 @@ function customerStepCheckpointWithAddedFieldDefaults(checkpoint) {
     for (let index = path.length - 2; index >= 0; index -= 1) filled = { ...parents[index], [path[index]]: filled };
     upgraded = filled;
   }
-  return upgraded;
+  return isPlainObject(upgraded?.customer) ? { ...upgraded, customer: customerStepTextsAsSaved(upgraded.customer) } : upgraded;
 }
 
 function customerStepCheckpointIsCurrent() {
@@ -21210,7 +25888,10 @@ function customerStepCheckpointIsCurrent() {
 
 function customerNextBlockReason() {
   if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_STEP_REASON;
-  if (!pendingPricingReference() && !currentPricingReference()) return MISSING_PRICING_REFERENCES_MESSAGE;
+  if (pricingReferenceChoiceIsOwed() ? !pickedPricingReference() : !pendingPricingReference() && !currentPricingReference()) {
+    if (!state.pricingReferences.length) return MISSING_PRICING_REFERENCES_MESSAGE;
+    return quoteCommercialReviewRequired() ? quoteCommercialReviewText() : CHOOSE_PRICING_REFERENCE_MESSAGE;
+  }
   return customerDetailsBlockReason();
 }
 
@@ -21219,15 +25900,17 @@ function checkpointGatedSidePanel(panelName) {
     && !customerStepCheckpointIsCurrent() ? "customer" : panelName;
 }
 
-// A step's save that did not go through, also one that gave no reason: the step always says so.
+// A step's save that did not go through, also one that gave no reason: the step always says so. A pricing review that
+// stands keeps the step from being saved at all, so it is the reason then (#250).
 function stepNotSaved(saveFailure) {
-  saveFailure.failure ||= {};
+  saveFailure.failure ||= quoteCommercialReviewRequired() ? { review_reason: state.quoteCommercialReview.reason_code } : {};
   return false;
 }
 
-async function advanceCustomerStep(saveFailure) {
+async function advanceCustomerStep(saveFailure, { referenceTaken = false } = {}) {
   if (state.customerStepCheckpointSaveBusy) return false;
   ensureClientQuoteSessionId();
+  if (takePricingReferenceTaxToGoOn()) askToCheckTypedCommercials();
   const checkpoint = customerStepCheckpointForCurrent();
   if (!checkpoint || !hasReferenceFilesForNavigation()) return stepNotSaved(saveFailure);
   if (!state.quoteSessionDraftSaveStarted) markQuoteSessionDraftSaveStartedAfterCustomerStep();
@@ -21241,7 +25924,13 @@ async function advanceCustomerStep(saveFailure) {
       quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length),
       draftState,
       saveFailure,
+      referenceTaken,
     });
+    // The save took the changed pricing reference for this quote: the step is made again with it, once.
+    if (!saved && !referenceTaken && saveFailure.referenceTaken) {
+      state.customerStepCheckpointSaveBusy = false;
+      return await advanceCustomerStep(saveFailure, { referenceTaken: true });
+    }
     // A failed save shows once, in the step's own "Quote not saved" dialog (withQuoteStepLoading).
     if (!saved || safeQuoteSessionId(saved.session_id) !== checkpoint.sessionId) return stepNotSaved(saveFailure);
     // An acknowledgement for old Customer inputs must not unlock their replacement.
@@ -21287,7 +25976,7 @@ function sidePanelBlockReason(panelName) {
     const missing = missingDetailFields();
     if (missing.length) return `Complete Customer and Quote Company details before opening Output: ${missing.join(", ")}.`;
     if (!hasSubmittedQuoteBasis()) return "Click Start Analysis from Quote Company before opening Output.";
-    if ((state.blockingClarificationQuestions || []).some((question) => question.status !== "answered" && !String(question.answer || "").trim())) return "Answer all clarification questions before opening Output.";
+    if (hasOpenClarificationQuestion()) return "Answer all clarification questions before opening Output.";
     const confirmBlockReason = basisConfirmBlockReason();
     if (confirmBlockReason) return confirmBlockReason;
     if (!hasCompletedQuoteBasis()) return "Confirm Quotation Basis before opening Output.";
@@ -21296,6 +25985,7 @@ function sidePanelBlockReason(panelName) {
 }
 
 function resetQuoteFlowScroll() {
+  document.querySelector(".workspace-pane-scroll")?.classList.remove("has-message-room");
   const scrollTargets = [elements.sideWorkspace, document.querySelector(".workspace-pane-scroll")].filter(Boolean);
   scrollTargets.forEach((target) => {
     if (typeof target.scrollTo === "function") {
@@ -21323,7 +26013,8 @@ function setSidePanel(panelName, options = {}) {
     return false;
   }
   const previousPanel = state.activeSidePanel;
-  if (previousPanel === "customer" && nextPanel !== "customer") {
+  if (nextPanel !== previousPanel) renderMessages([], "", { source: "left_new_quote" });
+  if (previousPanel === "customer" && nextPanel !== "customer" && !pricingReferenceChoiceIsOwed()) {
     resetPendingPricingReferenceSelection();
   }
   const [title, eyebrow, subtitle] = panelTitles[nextPanel] || panelTitles.images;
@@ -21345,6 +26036,14 @@ function setSidePanel(panelName, options = {}) {
     renderClarificationQuestions();
   } else if (nextPanel === "basis" && nextPanel !== previousPanel && state.quoteBasisSections.length) {
     updateQuoteBasisCard(state.basisConfirmed ? state.draftSource : "edited");
+  } else if (nextPanel === "output" && nextPanel !== previousPanel && state.outputRows.length) {
+    // The tax, currency or rate may have changed on Customer since the totals were last written (#209).
+    renderPricingMatches(state.outputRows);
+    renderMatchSummary({ pricing_matches: state.outputRows });
+  } else if (nextPanel === "output" && nextPanel !== previousPanel && outputWaitsForConfirm()) {
+    // The rows this change took out were still on the page, with their old quantities and total.
+    renderPricingMatches([]);
+    renderMatchSummary({ pricing_matches: [] });
   }
   elements.sideWorkspace.setAttribute("aria-hidden", "false");
   updateSidePanelNav();
@@ -21362,7 +26061,8 @@ function nextStepBlockReason(step = state.activeSidePanel) {
   if (appIsBusy() || state.customerStepCheckpointSaveBusy) return appBusyTitle();
   if (!state.quoteViewOnly) {
     if (step === "quote_company") return startAnalysisBlockReason();
-    if (step === "basis") return basisConfirmBlockReason();
+    // A failed analysis is what Confirm says (#250).
+    if (step === "basis") return analysisToRunAgain() || basisConfirmBlockReason();
     if (step === "customer") return customerNextBlockReason();
   }
   return sidePanelBlockReason(SIDE_PANEL_SEQUENCE[Math.min(Math.max(0, SIDE_PANEL_SEQUENCE.indexOf(step)) + 1, SIDE_PANEL_SEQUENCE.length - 1)]);
@@ -21507,6 +26207,8 @@ const viewOnlyQuoteGuard = new ViewOnlyQuoteGuard(elements.quoteFlowPanel, () =>
 
 // Reset Draft asks first on every step (owner, INT-SQAG-202611270008). Cancel, Escape or a click beside the
 // dialog leave the step as it is; Reset Draft in the dialog clears the step exactly as the button did before.
+// Logout asks in the same dialog with its own words (owner, INT-SQAG-202612230006). So does Back to Dashboard before
+// work is lost (askToLeaveQuote), also on a deleted quote (owner, INT-SQAG-202612260004).
 class ResetDraftConfirm {
   static RESETS = {
     images: resetImagesDraft,
@@ -21516,12 +26218,14 @@ class ResetDraftConfirm {
     output: resetOutputDraft,
   };
 
-  constructor({ modal, detail, cancelButton, confirmButton }) {
+  // words: the elements holding the dialog's texts. Their own texts are Reset Draft's.
+  constructor({ modal, words, cancelButton, confirmButton }) {
     this.modal = modal;
-    this.detail = detail;
+    this.words = { ...words, confirm: confirmButton };
+    this.resetWords = Object.fromEntries(Object.entries(this.words).map(([name, element]) => [name, element?.textContent || ""]));
     this.cancelButton = cancelButton;
     this.confirmButton = confirmButton;
-    this.step = "";
+    this.actions = null;
     this.button = null;
     this.buttonWatch = null;
   }
@@ -21548,11 +26252,19 @@ class ResetDraftConfirm {
   }
 
   ask(step, button) {
-    if (!this.modal || !ResetDraftConfirm.RESETS[step]) return;
-    this.step = step;
-    this.button = button;
+    const reset = ResetDraftConfirm.RESETS[step];
     // Customer's reset also clears what was built from it.
-    if (this.detail) this.detail.hidden = step !== "customer";
+    if (reset) this.open({ ...this.resetWords, detail: step === "customer" ? this.resetWords.detail : "" }, button, { confirm: reset });
+  }
+
+  // Asks with the given words. button is where the focus goes back to; actions.confirm runs on the red button and
+  // actions.cancel on every other way out.
+  open(words, button, actions) {
+    if (!this.modal) return;
+    Object.entries(this.words).forEach(([name, element]) => { if (element) element.textContent = words[name]; });
+    if (this.words.detail) this.words.detail.hidden = !words.detail;
+    this.actions = actions;
+    this.button = button;
     this.sync();
     if (button) {
       this.buttonWatch ||= new MutationObserver(() => this.sync());
@@ -21566,7 +26278,7 @@ class ResetDraftConfirm {
   close() {
     const button = this.button;
     this.buttonWatch?.disconnect();
-    this.step = "";
+    this.actions = null;
     this.button = null;
     if (this.modal) {
       this.modal.classList.remove("is-open");
@@ -21576,21 +26288,28 @@ class ResetDraftConfirm {
   }
 
   cancel() {
+    const cancelled = this.actions?.cancel;
     this.close()?.focus();
+    cancelled?.();
   }
 
   confirm() {
     if (this.confirmButton?.disabled) return;
-    const reset = ResetDraftConfirm.RESETS[this.step];
+    const confirmed = this.actions?.confirm;
     const button = this.close();
-    if (reset) reset();
+    confirmed?.();
     if (button && !button.hidden && !button.disabled) button.focus();
   }
 }
 
 const resetDraftConfirm = new ResetDraftConfirm({
   modal: elements.resetDraftConfirmModal,
-  detail: elements.resetDraftConfirmDetail,
+  words: {
+    eyebrow: elements.resetDraftConfirmEyebrow,
+    title: elements.resetDraftConfirmTitle,
+    loss: elements.resetDraftConfirmLoss,
+    detail: elements.resetDraftConfirmDetail,
+  },
   cancelButton: elements.cancelResetDraftButton,
   confirmButton: elements.confirmResetDraftButton,
 });
@@ -21724,6 +26443,19 @@ class WhatsNewPanel {
     } catch {
       // Storage refused: this page still remembers it.
     }
+  }
+
+  // Signing out clears this browser's storage, and the date with it. It says nothing of a person or a quote, so Logout has it
+  // remembered before and stored again after: what this browser has shown stays shown (#443 row 37).
+  rememberSeen() {
+    this.seenHere = this.readSeen();
+  }
+
+  storeSeenAgain() {
+    if (!this.seenHere) return;
+    try {
+      this.storage()?.setItem(WhatsNewPanel.SEEN_STORAGE_KEY, this.seenHere);
+    } catch { /* Storage refused: the next sign-in shows the dot again. */ }
   }
 
   newest() {
@@ -21908,14 +26640,90 @@ const whatsNewPanel = new WhatsNewPanel({
   backdrop: elements.whatsNewBackdrop,
 });
 
-function showQuoteNotSavedModal(message, title = "Quote not saved") {
+// The boxes share one place on the page and the Excel box comes first there, so any other one would cover it.
+function otherBoxIsOpen() {
+  return [...document.querySelectorAll(".modal-overlay:not([hidden])")].some((box) => box !== elements.excelGeneratingModal);
+}
+
+// "Quote not saved" while another box is open: the messages wait here, and are shown one after another once the last box
+// closes, each only if it is still true of the quote and the view on the page.
+const waitingQuoteNotice = {
+  notices: [],
+
+  now() {
+    return { sessionId: safeQuoteSessionId(state.quoteSessionId || ""), view: state.activeAppView };
+  },
+
+  // isTrue: whether the message still holds, for one that is not about a refused save. A refusal ends with the next save
+  // that goes through, or when another tab or session changes the quote, and only the latest one waits. waits: whether
+  // the message cannot be shown yet, though no box is open. anyView: it is not about the quote on the screen only. shown:
+  // called once staff see it.
+  hold(message, title, { isTrue, waits = () => false, ...more } = {}) {
+    const held = quoteSaveConflict.held();
+    this.notices = this.notices.filter((notice) => (isTrue ? notice.message !== message || notice.title !== title : !notice.refusal));
+    this.notices.push({ ...more, message, title, ...this.now(), refusal: !isTrue, isTrue: isTrue || (() => quoteSaveConflict.held() === held), waits });
+  },
+
+  dropRefusals() {
+    this.notices = this.notices.filter((notice) => !notice.refusal);
+  },
+
+  bind() {
+    const watch = new MutationObserver(() => refusedQuoteSave.say());
+    document.querySelectorAll(".modal-overlay").forEach((box) => watch.observe(box, { attributes: true, attributeFilter: ["hidden"] }));
+  },
+
+  // False when no message here is next.
+  show() {
+    if (!this.notices.length) return false;
+    const now = Object.entries(this.now());
+    this.notices = this.notices.filter((notice) => notice.isTrue() && now.every(([key, value]) => notice[key] === value));
+    const next = this.notices.find((notice) => !notice.waits());
+    if (!next) return false;
+    // A step that starts as the box closes has its own box, which would take this one's place: it is shown after that.
+    if (otherBoxIsOpen() || !elements.excelGeneratingModal.hidden || appIsBusy() || !(next.anyView || quoteSaveConflict.staffAreOnQuote())) return true;
+    this.notices = this.notices.filter((notice) => notice !== next);
+    showQuoteNotSavedModal(next.message, next.title, next);
+    return true;
+  },
+};
+
+// notice: isTrue, waits, anyView and shown, as waitingQuoteNotice keeps them.
+function showQuoteNotSavedModal(message, title = "Quote not saved", notice) {
+  // "PDF ready" holds the button that opens the file, so it is not covered either.
+  if (otherBoxIsOpen() || state.restorableOverlay === "pdf_ready" || notice?.waits?.()) {
+    waitingQuoteNotice.hold(message, title, notice);
+    return;
+  }
   showExcelGeneratingModal({ eyebrow: "Quote workspace", title, message: withErrorCode(message) });
   elements.excelGeneratingSpinner.hidden = true;
   elements.excelGeneratingActions.hidden = false;
   elements.excelGeneratingActionButton.hidden = true;
   elements.excelGeneratingModal.classList.add("is-ready");
   // Work this page cannot save to its quote gets the two ways out (#209).
-  (quoteSaveConflict.offerChoices() ? elements.saveAsNewQuoteButton : elements.excelGeneratingCloseButton)?.focus();
+  const button = quoteSaveConflict.offerChoices() ? elements.saveAsNewQuoteButton : elements.excelGeneratingCloseButton;
+  if (!staffAreTyping()) queueActionButtonFocus(button);
+  notice?.shown?.();
+}
+
+// The keyboard is in a box staff type in, not one that just closed (the browser moves it a moment later). A message then
+// opens over the page and leaves it there: every letter still goes into the box, and no space or Enter closes the message
+// unread.
+function staffAreTyping() {
+  const box = document.activeElement;
+  return Boolean(box?.getClientRects?.().length && box.matches("textarea, [contenteditable='true'], input:not([type='button'], [type='checkbox'], [type='file'], [type='radio'], [type='submit'])"));
+}
+
+// Tab then goes to the message's buttons, and Escape closes the message only, not the box with what was typed. Another box
+// that opened over the message has its own keys.
+function handleMessageKeysWhileTyping(event) {
+  const { excelGeneratingModal, saveAsNewQuoteButton, excelGeneratingCloseButton } = elements;
+  if (!["Tab", "Escape"].includes(event.key) || excelGeneratingModal.hidden || elements.excelGeneratingActions.hidden
+    || otherBoxIsOpen() || excelGeneratingModal.contains(document.activeElement) || !staffAreTyping()) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === "Tab") focusActionButton([saveAsNewQuoteButton, excelGeneratingCloseButton].find(buttonCanAcceptClick));
+  else hideExcelGeneratingModal();
 }
 
 // A quote this page can no longer save to: another tab or session saved it first, or a save's outcome is unknown (#209:
@@ -21924,10 +26732,15 @@ function showQuoteNotSavedModal(message, title = "Quote not saved") {
 // one, leaving the other quote as it is; "Reopen" opens the saved quote, dropping the changes on this page. A refused
 // save, Next, Confirm, Generate, the analysis, Back to Dashboard, the brand and Logout say so every time; a step tab, a
 // background save and a restored page (a reload or a new sign-in, which stays on the quote) say so once per refusal.
+// A deleted quote cannot be reopened, so there Back to Dashboard asks whether to leave and lose the work.
 class QuoteSaveConflict {
   constructor({ saveAsNewButton, reopenButton }) {
     this.saveAsNewButton = saveAsNewButton;
     this.reopenButton = reopenButton;
+    // What found the quote too long when staff were told: its "size", or a refused "save".
+    this.tooLongSaid = "";
+    // The browser had no room for this page's copy, so a refresh loses what is not saved.
+    this.onlyOnThisPage = false;
   }
 
   bind() {
@@ -21940,17 +26753,45 @@ class QuoteSaveConflict {
     return state.pricingDraftVersion === false && !state.quoteViewOnly && Boolean(safeQuoteSessionId(state.quoteSessionId || ""));
   }
 
+  // Held, and nothing on this page is staff's own: the quote is as the server last took it from here, so neither opening it
+  // again nor leaving it loses anything.
+  holdsNoChange() {
+    const taken = this.held() ? recoveryAcknowledgement() : null;
+    return Boolean(taken) && !entryNotKept && !state.basisChat?.authorityOwner && !halfTypedReMessage.now()
+      && !basisChatReplyWaits(state.basisChat, state.activeJob) && !draftFileContents.listIsOwed()
+      && recoveryDraftFingerprint(quoteSessionDraftComparisonKey()) === taken.draft;
+  }
+
   // Only staff working on the quote are asked: the Dashboard, a page being left and a sign-in in progress stay quiet.
+  staffAreOnQuote() {
+    return state.activeAppView === "quote" && !state.isBooting && !state.isPageUnloading
+      && !state.authenticationRecoveryRequested && !state.isSigningOut && !state.isAskingToLogOut
+      && !state.isRecoveryScopeTransitioning && !state.quoteSessionRestoreBusy;
+  }
+
   canAsk() {
-    return this.held() && state.activeAppView === "quote" && !state.isBooting && !state.isPageUnloading
-      && !state.authenticationRecoveryRequested && !state.isSigningOut && !state.isRecoveryScopeTransitioning
-      && !state.quoteSessionRestoreBusy;
+    return this.held() && this.staffAreOnQuote();
+  }
+
+  // Called with every browser copy, so with every change: the change that makes the quote too long to save says so.
+  noteSize() {
+    if (quoteBasisIsTooLong(state.quoteBasisSections)) this.reportTooLong("size");
+    else if (this.tooLongSaid === "size") this.tooLongSaid = "";
+  }
+
+  // A quote too long to save has no other quote to reopen or copy to: staff shorten it here. Said once, by the change or
+  // the save that found it, until it fits or is saved; Next, Confirm, Generate, the analysis and Back to Dashboard say
+  // it themselves every time.
+  reportTooLong(foundBy) {
+    if (this.tooLongSaid || !this.staffAreOnQuote()) return;
+    this.tooLongSaid = foundBy;
+    showQuoteNotSavedModal(quoteSessionDraftSynchronizationFailureMessage(quoteSessionSaveFailureFrom(QUOTE_TOO_LONG_ANSWER)));
   }
 
   // Shows the dialog when this page holds work it cannot save; once: only if staff have not been told since the refusal.
-  report({ once = false, message = QUOTE_SAVE_CONFLICT_MESSAGE, title } = {}) {
+  report({ once = false, message = "", title } = {}) {
     if (!this.canAsk() || (once && state.quoteSaveConflictAnnounced)) return false;
-    showQuoteNotSavedModal(withErrorCode(message || QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE"), title);
+    showQuoteNotSavedModal(withErrorCode(message || quoteHeldMessage(), quoteHeldCode()), title);
     return true;
   }
 
@@ -21976,7 +26817,8 @@ class QuoteSaveConflict {
   offerChoices() {
     const held = this.held();
     if (this.saveAsNewButton) this.saveAsNewButton.hidden = !held;
-    if (this.reopenButton) this.reopenButton.hidden = !held;
+    // A quote that is gone cannot be opened again.
+    if (this.reopenButton) this.reopenButton.hidden = !held || state.quoteSaveUnanswered === "NOT_FOUND";
     if (held) {
       state.quoteSaveConflictAnnounced = true;
       // Close first, the main choice last, as in the app's other dialogs.
@@ -22020,7 +26862,13 @@ class QuoteSaveConflict {
         draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
         draftState = hydrateDashboardDraftImagePayloads(draftState, sourceSessionId);
         if (!isCurrent()) return false;
-        copied = await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, newClientQuoteSessionId(), isCurrent);
+        // The copy is made with the pricing references as they are now. With the sign-in ended it is still put on the page
+        // as the new quote, which the next save sends.
+        const referencesRead = await readReferencesToOpenQuote();
+        if (!pageStays()) return false;
+        copied = referencesRead || state.authenticationRecoveryRequested
+          ? await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, newClientQuoteSessionId(), isCurrent)
+          : { error: withErrorCode(COPY_REFERENCES_UNREAD_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE") };
       } else copied = { error: "" };
     } finally {
       // Also when the sign-in ended and the page could not go to the sign-in page yet, as with an unsent chat question.
@@ -22043,7 +26891,7 @@ class QuoteSaveConflict {
     showExcelGeneratingModal({
       eyebrow: "Quote workspace",
       title: "Saved as a new quote",
-      message: `Your work is saved as a new quote${reference ? `, Ref ${reference}` : ""}. The other quote was not changed.`,
+      message: `Your work is saved as a new quote${reference ? `, Ref ${reference}` : ""}. The other quote was not changed.${copied.typedTaxStays ? ` ${COMMERCIAL_DETAILS_REASON}` : ""}`,
     });
     elements.excelGeneratingSpinner.hidden = true;
     elements.excelGeneratingActions.hidden = false;
@@ -22053,6 +26901,32 @@ class QuoteSaveConflict {
     return true;
   }
 
+  // Reopen found that the quote this page holds is gone, whatever its last save was refused for: from here on the page says
+  // so, and Back to Dashboard asks (#209).
+  noteGone(sessionId) {
+    if (this.held() && sessionId === safeQuoteSessionId(state.quoteSessionId || "")) state.quoteSaveUnanswered = "NOT_FOUND";
+  }
+
+  // Back to Dashboard on a quote that is gone, asked in Logout's window: there is no saved quote to reopen, so staff may
+  // leave this one as well as save its work as a new quote.
+  askToLeave() {
+    if (!this.canAsk() || quoteHeldCode() !== "NOT_FOUND") return false;
+    return askToLeaveQuote({
+      loss: "This quote was deleted, or you can no longer open it. Your last changes to it will be lost.",
+      detail: withErrorCode("To keep your work, press Cancel, then Save as a new quote.", "NOT_FOUND"),
+    }, {
+      confirm: () => this.leave(),
+      cancel: () => this.report(),
+    });
+  }
+
+  // The Dashboard, and this browser keeps nothing of the held quote.
+  leave() {
+    clearSessionState();
+    resetCurrentQuoteDraftState();
+    showDashboard();
+  }
+
   // Opens the saved quote as Modify quote does; the changes on this page are dropped.
   async reopen() {
     if (!this.held() || appIsBusy() || state.quoteSessionRestoreBusy) return false;
@@ -22060,7 +26934,7 @@ class QuoteSaveConflict {
     state.quoteSessionRestoreError = "";
     const reopened = await modifyDashboardQuote(state.quoteSessionId);
     if (!reopened && this.held() && state.activeAppView === "quote") {
-      showQuoteNotSavedModal(state.quoteSessionRestoreError || withErrorCode(QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE"));
+      showQuoteNotSavedModal(state.quoteSessionRestoreError || withErrorCode(quoteHeldMessage(), quoteHeldCode()));
     }
     return reopened;
   }
@@ -22115,7 +26989,7 @@ async function goToNextSidePanel(options = {}) {
   const index = activeSidePanelIndex();
   const step = state.activeSidePanel;
   // Confirm after a failed analysis says that failure, not that the placeholder line it left needs a decision (#250).
-  if (step === "basis" && state.aiFailed && !state.quoteViewOnly) return confirmBasis();
+  if (step === "basis" && analysisToRunAgain() && !state.quoteViewOnly) return confirmBasis();
   if (state.quoteViewOnly && !nextStepBlockReason(step)) return setSidePanel(SIDE_PANEL_SEQUENCE[Math.min(index + 1, SIDE_PANEL_SEQUENCE.length - 1)], { notify: true });
   if (nextStepBlockReason(step)) {
     elements.sideNextButton.blur();
@@ -22154,6 +27028,7 @@ async function goToNextSidePanel(options = {}) {
   if (state.activeSidePanel === "output") return;
   return await withQuoteStepLoading(async (saveFailure) => {
     if (state.activeSidePanel === "customer") {
+      await readPricingReferencesBeforeChoice();
       applyPendingPricingReferenceSelection();
       return await advanceCustomerStep(saveFailure);
     }
@@ -22213,6 +27088,11 @@ function handleQuoteBasisClick(event) {
     const lineIndex = Number(reviseButton.dataset.reviseLineIndex);
     const section = state.quoteBasisSections.find((item) => item.id === sectionId);
     const line = section?.lines?.[lineIndex];
+    dropSupersededBasisChat();
+    if (basisChatIsKept()) {
+      checkKeptBasisChat(sectionId, lineIndex);
+      return;
+    }
     openBasisChatOverlay("line", {
       sectionId,
       lineIndex,
@@ -22238,7 +27118,8 @@ function pricingReferenceShouldWarnBeforeUnload() {
 }
 
 function handleBeforeUnload(event) {
-  if (state.isRecoveryScopeTransitioning) {
+  // At Logout staff agreed to lose what Settings holds, so the browser does not ask once more.
+  if (state.isRecoveryScopeTransitioning || state.isSigningOut) {
     markPageUnloading();
     return undefined;
   }
@@ -22250,60 +27131,319 @@ function handleBeforeUnload(event) {
   return "";
 }
 
-// Signing out did not go through: staff are still signed in, so a shared computer is not safe to leave.
-function showLogoutFailure(data) {
-  renderMessages([failureMessage("You are still signed in. Please try Logout again.", data)], "error", { source: "logout", anyView: true });
+// Signing out did not go through: staff are still signed in, or may be, so a shared computer is not safe to leave. known: the
+// server said that they are.
+function showLogoutFailure(data, { known }) {
+  const message = known ? failureMessage("You are still signed in. Please try Logout again.", data)
+    : failureMessage("You may still be signed in. Please try Logout again.", data);
+  renderMessages([message], "error", { source: "logout", anyView: true });
 }
+
+// Logout (#209). Signing out clears every tab's copies in this browser, so work the server lacks is saved first. Only
+// what cannot be saved is asked about: Cancel leaves everything as it is, Log out anyway signs out.
+class Logout {
+  // The save and the files still being read get this long together, so a slow server never keeps staff waiting.
+  static SAVE_LIMIT_MS = 20000;
+  static LOCK = "swooshz_sign_out_v1";
+  // The server gets this long to sign out, and then this long to say whether it did.
+  static ANSWER_LIMIT_MS = 10000;
+  static SESSION_LIMIT_MS = 5000;
+  // A window that finds its sign-in ended waits this long at most for a sign-out still clearing copies in another one:
+  // longer than a sign-out takes, which is one ANSWER_LIMIT_MS, two SESSION_LIMIT_MS and CLEAR_STORED_WORK_LIMIT_MS.
+  static ELSEWHERE_LIMIT_MS = 30000;
+  static NOT_SAVED = "Your last changes to this quote are not saved and will be lost.";
+  static NEW_QUOTE_NOT_SAVED = "A new quote is first saved on the Customer step.";
+  static RE_NOT_SENT = "Your Re message is not sent and will be lost.";
+  static MAY_NOT_BE_SAVED = "Your last changes to this quote may not be saved and may be lost.";
+  static SAVING = { title: "Saving your quote", message: "Saving the current quote before logging out." };
+
+  constructor({ link, dialog }) {
+    this.link = link;
+    this.dialog = dialog;
+    // The last save was not tried, as the page was busy.
+    this.saveWaits = false;
+    // What the server said of other tabs' copies (askAboutOtherTabCopy), each by its tab and when it was written.
+    this.otherTabs = new Map();
+    // Another open window holds something half done that no copy has.
+    this.halfDoneElsewhere = false;
+  }
+
+  bind() {
+    this.link?.addEventListener("click", (event) => {
+      event.preventDefault();
+      if (state.isSigningOut) this.signOut();
+      else if (!state.isAskingToLogOut) this.start();
+    });
+  }
+
+  async start(agreed = []) {
+    state.isAskingToLogOut = true;
+    let unsaved = "";
+    try {
+      unsaved = await this.saveQuote();
+    } catch {
+      unsaved = quoteSessionDraftSynchronizationFailureMessage();
+    }
+    await this.askAboutOtherTabs();
+    if (state.isPageUnloading) {
+      state.isAskingToLogOut = false;
+      return;
+    }
+    const losses = this.losses(unsaved);
+    if (losses.every(({ kind }) => agreed.includes(kind))) this.signOut();
+    else this.ask(losses, agreed);
+  }
+
+  ask(losses, agreed) {
+    this.dialog.open({
+      eyebrow: "Logout",
+      title: "Log out and lose this work?",
+      loss: losses.map(({ text }) => text).join(" "),
+      detail: losses.map(({ reason }) => reason).filter(Boolean).join(" "),
+      confirm: "Log out anyway",
+    }, this.link, {
+      confirm: () => this.confirmed([...agreed, ...losses.map(({ kind }) => kind)]),
+      cancel: () => this.cancelled(),
+    });
+  }
+
+  // Work that arrived while the question was open, such as the analysis it named, is saved or asked about first. So is
+  // a save the page can try now. A quote this page cannot read cannot be saved either.
+  confirmed(agreed) {
+    let unsaved = "unsent";
+    try {
+      if (!this.quoteIsUnsent()) unsaved = "";
+    } catch { /* Not saved: signed out if staff agreed to that, else asked. */ }
+    const canSaveNow = unsaved && this.saveWaits && !appIsBusy();
+    if (!canSaveNow && this.losses(unsaved).every(({ kind }) => agreed.includes(kind))) this.signOut();
+    else this.start(agreed);
+  }
+
+  cancelled() {
+    state.isAskingToLogOut = false;
+    if (state.signInEndedAtLogout) {
+      state.signInEndedAtLogout = false;
+      recoverRequiredAuthentication(401, { status: "auth_required" });
+    } else quoteSaveConflict.report();
+  }
+
+  // This page's quote holds a change the server has not confirmed.
+  quoteIsUnsent() {
+    if (state.activeAppView !== "quote" || state.quoteViewOnly) return false;
+    if (activeOutputEditor || state.browserRecoveryFileOperations) return true;
+    if (!state.quoteSessionDraftSaveStarted) return newQuoteHasWork(state.images, elements.knownDetails?.value);
+    if (currentQuoteSessionIsRestoredFromDashboard() && !restoredQuoteSessionHasChanged()) return false;
+    if (draftFileContents.listIsOwed() || ownQuoteSaves.changeIsUnheard()) return true;
+    // A running analysis or Re message is named on its own (losses), so it does not make a saved quote count as unsaved.
+    return !recoveryCleanDraftVersion({ besideOpenWork: true })
+      && !quoteSessionDraftIsConfirmed(state.quoteSessionId, quoteSessionDraftComparisonKey(), sessionFileRecordsFromDraft());
+  }
+
+  // Saves the open quote if it needs it. Returns why it is still not saved, or "".
+  async saveQuote() {
+    this.saveWaits = false;
+    if (!this.quoteIsUnsent() || quoteSaveConflict.held()) return "";
+    if (appIsBusy()) {
+      this.saveWaits = true;
+      return appBusyTitle();
+    }
+    const until = Date.now() + Logout.SAVE_LIMIT_MS;
+    const unreadFile = await waitForDraftFileReads(Logout.SAVING, until);
+    if (state.browserRecoveryFileOperations) return FILE_BEING_READ_MESSAGE;
+    if (commitActiveOutputEditor() === "blocked") {
+      return activeOutputEditor?.editor.validationMessage || elements.quoteCurrency?.validationMessage
+        || quoteSessionDraftSynchronizationFailureMessage();
+    }
+    markQuoteSessionDraftSaveStartedAfterCustomerStep();
+    if (!this.quoteIsUnsent()) return unreadFile;
+    if (!state.quoteSessionDraftSaveStarted) return Logout.NEW_QUOTE_NOT_SAVED;
+    clearQuoteSessionDraftSaveTimer();
+    const saveFailure = {};
+    let timer = null;
+    try {
+      setDashboardLoadingState(true, Logout.SAVING);
+      const outcome = await Promise.race([
+        saveQuoteBeforeLeaving(saveFailure).then((saved) => (saved ? "saved" : "refused")),
+        new Promise((resolve) => { timer = window.setTimeout(resolve, until - Date.now(), "late"); }),
+      ]);
+      if (outcome === "saved") return unreadFile;
+      if (outcome === "late") return quoteSessionDraftSynchronizationFailureMessage({ fetch_failed: true });
+      return quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure || (state.authenticationRecoveryRequested ? { status: 401 } : null));
+    } finally {
+      window.clearTimeout(timer);
+      setDashboardLoadingState(false);
+    }
+  }
+
+  static copyKey = ({ tabId, record }) => `${tabId} ${record.savedAt}`;
+
+  // The browser's copies that this page does not hold itself: other tabs', and its own while it has not opened that one, as
+  // behind "Workspace unavailable".
+  static storedCopies(isWanted) {
+    return browserTabRecovery.otherTabCopies(isWanted, { own: state.isBooting });
+  }
+
+  // A tab closed as its last save went out never heard that it arrived, and a quote deleted since cannot be opened again.
+  async askAboutOtherTabs() {
+    const halfDone = browserTabRecovery.halfDoneElsewhere(currentBrowserRecoveryScope());
+    try {
+      this.otherTabs = new Map(await Promise.all(Logout.storedCopies(savedQuoteCopyIsUnsaved)
+        .map(async (copy) => [Logout.copyKey(copy), await askAboutOtherTabCopy(copy).catch(() => "unknown")])));
+    } catch { /* A browser that refuses its storage: losses() then asks. */ }
+    this.halfDoneElsewhere = await halfDone;
+  }
+
+  // What signing out now would lose. unsaved is saveQuote's reason. A fault in finding out counts as work not saved, so
+  // Logout always ends in the question or signed out.
+  losses(unsaved) {
+    try {
+      return this.findLosses(unsaved);
+    } catch {
+      return [{ kind: "unsaved", text: Logout.NOT_SAVED, reason: quoteSessionDraftSynchronizationFailureMessage() }];
+    }
+  }
+
+  findLosses(unsaved) {
+    const losses = [];
+    const add = (kind, text, reason = "") => losses.push({ kind, text, reason });
+    const notSaved = !quoteSaveConflict.held() ? unsaved : quoteSaveConflict.holdsNoChange() ? "" : withErrorCode(quoteHeldMessage(), quoteHeldCode());
+    if (notSaved) add("unsaved", ownQuoteSaves.unanswered() ? Logout.MAY_NOT_BE_SAVED : Logout.NOT_SAVED, notSaved);
+    const { activeJob, basisChat } = state;
+    // A Re message also counts as a running analysis for the page.
+    const reIsAnswered = activeJob?.type === "basis_chat" || Boolean(basisChat?.busyOwnerId);
+    if (state.isAnalysisRunning && !reIsAnswered) add("analysis", "The analysis is still running and its answer will be lost.");
+    else if (activeJob?.type === "draft") add("analysis", "The analysis may still be running and its answer will be lost.");
+    if (reIsAnswered || basisChatReplyWaits(basisChat, activeJob)) {
+      add("reply", "The AI's reply to your Re message will be lost.");
+    } else if (reMessageIsTyped()) {
+      add("message", Logout.RE_NOT_SENT);
+    }
+    if (pricingReferenceShouldWarnBeforeUnload()) {
+      add("settings", "Your changes in Settings are not saved and will be lost.", "To keep them, press Cancel, then save them in Settings.");
+    }
+    const saidOf = (copy) => this.otherTabs.get(Logout.copyKey(copy));
+    const unsavedCopies = Logout.storedCopies(recoveryRecordIsUnsaved)
+      .filter((copy) => saidOf(copy) !== "saved" || recoveryRecordAwaitsAnswer(copy.record));
+    const unsavedElsewhere = unsavedCopies.filter(({ tabId }) => tabId !== browserTabRecovery.id);
+    if (unsavedElsewhere.length < unsavedCopies.length) add("unsaved", Logout.NOT_SAVED);
+    const isDeleted = (copy) => saidOf(copy) === "gone" && otherTabCopyWasSaved(copy);
+    if (unsavedElsewhere.some(isDeleted)) {
+      add("deleted quote", "A quote in another tab was deleted, or you can no longer open it. Its last changes may not be saved and may be lost.",
+        "If that tab is still open, Save as a new quote there keeps the work.");
+    }
+    const elsewhere = unsavedElsewhere.filter((copy) => !isDeleted(copy));
+    if (elsewhere.length || this.halfDoneElsewhere) {
+      const ways = [
+        elsewhere.some((copy) => savedQuoteCopyIsUnsaved(copy.record, copy.tabId) && saidOf(copy) !== "gone") && "press Modify quote on its quote in the Dashboard",
+        // Without locks the browser cannot tell that the tab is closed, so New Quote leaves the quote where it is.
+        window.navigator?.locks && elsewhere.some(({ record }) => newQuoteCopyHasWork(record)) && "press New Quote on the Dashboard: it opens again",
+      ].filter(Boolean);
+      add("other tab", "Work in another tab is not saved and may be lost.",
+        `Finish or save it in that tab first.${ways.length ? ` If that tab is closed, ${ways.join(", or ")}.` : ""}`);
+    }
+    return losses;
+  }
+
+  // Resolves once no other window of this browser is signing out, so the copy a window then keeps is not cleared with it.
+  // False when one still is after ELSEWHERE_LIMIT_MS. The word of that sign-out (onSignOut) may come only after the wait, so
+  // the wait itself tells of it: signOut alone holds the lock shared.
+  static async settledElsewhere() {
+    const locks = window.navigator?.locks;
+    if (!locks) return true;
+    try {
+      const { held } = await locks.query();
+      if (held.some(({ name, mode }) => name === Logout.LOCK && mode === "shared")) state.signedOutElsewhere = true;
+      await locks.request(Logout.LOCK, { signal: AbortSignal.timeout(Logout.ELSEWHERE_LIMIT_MS) }, () => {});
+      return true;
+    } catch (error) {
+      return error?.name !== "TimeoutError";
+    }
+  }
+
+  // Other windows wait for this one's clearing (settledElsewhere); it waits for none.
+  signOut() {
+    const leaving = this.sendSignOut();
+    window.navigator?.locks?.request(Logout.LOCK, { mode: "shared" }, () => leaving).catch(() => {});
+    return leaving;
+  }
+
+  async sendSignOut() {
+    state.isSigningOut = true;
+    state.isAskingToLogOut = false;
+    state.signInEndedAtLogout = false;
+    // Each try says its own outcome, also when staff closed the last one's.
+    renderMessages([], "", { source: "logout" });
+    whatsNewPanel.rememberSeen();
+    const signal = AbortSignal.timeout(Logout.ANSWER_LIMIT_MS);
+    let tried = await this.attempt(signal);
+    // Signing in again in another window changed the sign-in's token, as postJson finds too. session() took the new one.
+    if (tried.status === 403 && tried.now === "signed in") tried = await this.attempt(signal);
+    if (tried.now === "signed out") await this.leave(tried.location || "/signed-out");
+    else if (tried.now !== "somebody else") {
+      state.isSigningOut = false;
+      showLogoutFailure(tried.data, { known: tried.now === "signed in" });
+    }
+  }
+
+  // One request to sign out, and what this page's sign-in then is (now, as session() says it). Any other refusal, or no
+  // answer, does not say whether staff are still signed in, so that is asked.
+  async attempt(signal) {
+    try {
+      const response = await fetch(this.link.getAttribute("href") || "/logout", {
+        method: "POST",
+        headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {},
+        credentials: "same-origin",
+        redirect: "manual",
+        signal,
+      });
+      if (response.ok) return { now: "signed out", location: response.headers.get("X-SQAG-Logout-Location") };
+      const data = await jsonFromResponse(response);
+      // The session had already ended.
+      if (response.status === 401 && data?.status === "auth_required") return { now: "signed out" };
+      return { status: response.status, data, now: await this.session() };
+    } catch {
+      return { data: { fetch_failed: true }, now: await this.session() };
+    }
+  }
+
+  // What the server says of this page's sign-in: "signed in", and its token is taken as it is now; "signed out"; "somebody
+  // else", for whom this page then leaves, as their sign-in is not this page's to end; or "" without an answer.
+  async session() {
+    const { ok, status, data } = await getJson("/api/session", { logFetchFailure: false, signal: AbortSignal.timeout(Logout.SESSION_LIMIT_MS) });
+    if (status === 401 && data?.status === "auth_required") return "signed out";
+    const scope = ok ? String(data?.browser_recovery_scope || "").trim() : "";
+    if (!scope || !data.csrf_token) return "";
+    if (scope !== currentBrowserRecoveryScope()) {
+      await leaveForAnotherSignIn(scope);
+      return "somebody else";
+    }
+    state.csrfToken = data.csrf_token;
+    state.signedOutElsewhere = false;
+    return "signed in";
+  }
+
+  // The server has signed out by now, so a copy that cannot be cleared here never keeps the page open. The other windows
+  // hear of it once the copies are cleared, so what they keep then stays.
+  async leave(location) {
+    markPageUnloading();
+    try {
+      await purgeBrowserRecoveryState();
+    } finally {
+      whatsNewPanel.storeSeenAgain();
+      browserTabRecovery.announceSignOut(currentBrowserRecoveryScope());
+      window.location.assign(location);
+    }
+  }
+}
+
+const logout = new Logout({ link: elements.topbarLogoutLink, dialog: resetDraftConfirm });
 
 function wireEvents() {
   quoteTemplatesSettings.bind();
   pricingReferenceTemplateTag.bind();
   viewOnlyQuoteGuard.bind();
   stepMessagePopup.bind();
-  if (elements.topbarLogoutLink) {
-    elements.topbarLogoutLink.addEventListener("click", async (event) => {
-      event.preventDefault();
-      // Signing out clears this browser's copy, so work this page cannot save asks first (#209).
-      if (quoteSaveConflict.report()) return;
-      // Each try says its own outcome, also when staff closed the last one's.
-      renderMessages([], "", { source: "logout" });
-        state.isSigningOut = true;
-      const href = elements.topbarLogoutLink.getAttribute("href") || "/logout";
-      const headers = state.csrfToken
-        ? { [state.csrfHeaderName]: state.csrfToken }
-        : {};
-      let signedOut = false;
-      try {
-        const response = await fetch(href, {
-          method: "POST",
-          headers,
-          credentials: "same-origin",
-          redirect: "manual",
-        });
-          if (response.status === 401 && (await jsonFromResponse(response))?.status === "auth_required") {
-            // The session already ended; finish signing out as a 204 would.
-            markPageUnloading();
-            await purgeBrowserRecoveryState();
-            window.location.assign("/signed-out");
-            return;
-          }
-          if (!response.ok) {
-            state.isSigningOut = false;
-            showLogoutFailure(await jsonFromResponse(response));
-            return;
-          }
-          signedOut = true;
-        const logoutLocation = response.headers.get("X-SQAG-Logout-Location") || "/signed-out";
-          markPageUnloading();
-          await purgeBrowserRecoveryState();
-        window.location.assign(logoutLocation);
-      } catch (_error) {
-          state.isSigningOut = false;
-          if (!signedOut) showLogoutFailure({ fetch_failed: true });
-        return;
-      }
-    });
-  }
+  logout.bind();
   wireRichTextEditors();
   if (elements.pricingReferenceFile) {
     elements.pricingReferenceFile.accept = PRICING_REFERENCE_FILE_ACCEPT;
@@ -22311,7 +27451,10 @@ function wireEvents() {
   if (elements.imageInput) {
     elements.imageInput.accept = REFERENCE_FILE_ACCEPT;
   }
-  window.addEventListener("pagehide", markPageUnloading);
+  // Before the tab's own listener, which marks the tab as closed.
+  window.addEventListener("pagehide", leaveQuotePage, true);
+  window.addEventListener("pageshow", returnToQuotePage);
+  document.addEventListener("visibilitychange", handlePageVisibility);
   window.addEventListener("beforeunload", handleBeforeUnload);
   elements.imageInput.addEventListener("change", async (event) => {
     await addImagesFromFiles(event.target.files || []);
@@ -22331,23 +27474,26 @@ function wireEvents() {
       return;
     }
     if (file) {
-      const [dataUrl, arrayBuffer] = await Promise.all([
-        fileToDataUrl(file),
-        typeof file.arrayBuffer === "function" ? file.arrayBuffer() : Promise.resolve(null),
-      ]);
-      const contentFingerprint = arrayBuffer
-        ? await sha256ContentFingerprint(arrayBuffer)
-        : await contentFingerprintFromDataUrl(dataUrl);
-      if (!contentFingerprint) {
+      const read = await readChosenFile(file).catch(() => null);
+      if (!read) {
         const message = "The selected logo could not be securely verified. Please try adding it again.";
+        unreadFileMessage = withErrorCode(message, "FILE_UNREADABLE");
         renderPresetStatus(message);
         showFileRefusal(message, "FILE_UNREADABLE");
         event.target.value = "";
         return;
       }
+      const { contentFingerprint } = read;
+      const dataUrl = pictureLogoDataUrl(read.dataUrl);
+      if (!dataUrl) {
+        renderPresetStatus(PROFILE_LOGO_REFUSAL);
+        showFileRefusal(PROFILE_LOGO_REFUSAL, "UNSUPPORTED_MEDIA");
+        event.target.value = "";
+        return;
+      }
       state.headerLogo = {
         name: file.name,
-        type: file.type,
+        type: dataUrl.slice("data:".length, dataUrl.indexOf(";")),
         size: file.size,
         content_fingerprint: contentFingerprint,
         data_url: dataUrl,
@@ -22439,8 +27585,8 @@ function wireEvents() {
       if (generated) await downloadCurrentExcelFile();
     } finally {
       hideExcelGeneratingModal();
-      // A refused save or a stopped run is said once "Generating Excel" closes (#209).
-      if (!generated) quoteSaveConflict.reportAfterRun();
+      // A refused save, also the one after the file, or a stopped run is said once "Generating Excel" closes (#209).
+      quoteSaveConflict.reportAfterRun();
     }
   });
   elements.sideViewPdfButton.addEventListener("click", handleViewPdf);
@@ -22451,6 +27597,7 @@ function wireEvents() {
     hideExcelGeneratingModal();
   });
   quoteSaveConflict.bind();
+  waitingQuoteNotice.bind();
   elements.excelGeneratingModal?.addEventListener("click", (event) => {
     if (
       event.target === elements.excelGeneratingModal
@@ -22459,6 +27606,7 @@ function wireEvents() {
       dismissGeneratedExportReadyModal();
     }
   });
+  document.addEventListener("keydown", handleMessageKeysWhileTyping, true);
   document.addEventListener("keydown", (event) => {
     if (handleDashboardEnterKey(event)) return;
     if (handleDashboardListArrowKey(event)) return;
@@ -22467,16 +27615,16 @@ function wireEvents() {
       if (!WhatsNewPanel.dialogOpen() && whatsNewPanel.close({ focusButton: true })) {
         // Escape closes only the What's new panel and gives the bell its focus back; a dialog opened over it goes first.
         event.preventDefault();
-      } else if (dismissGeneratedExportReadyModal()) {
+      } else if (!otherBoxIsOpen() && dismissGeneratedExportReadyModal()) {
         event.preventDefault();
       } else if (profileActionsMenuIsOpen()) {
         closeProfileActionsMenu({ focusButton: true });
       } else if (elements.pricingReferenceTableOverlay && !elements.pricingReferenceTableOverlay.hidden) {
         closePricingReferenceTableOverlay();
-      } else if (!elements.basisChatOverlay.hidden) {
-        closeBasisChatOverlay();
       } else if (resetDraftConfirm.isOpen()) {
         resetDraftConfirm.cancel();
+      } else if (!elements.basisChatOverlay.hidden) {
+        closeBasisChatOverlay();
       } else if (elements.quoteDependencyConfirmModal && !elements.quoteDependencyConfirmModal.hidden) {
         cancelQuoteDependencyChange();
       } else if (elements.profileLoadModal && !elements.profileLoadModal.hidden) {
@@ -22516,9 +27664,9 @@ function wireEvents() {
   elements.dashboardSessionsList?.addEventListener("click", handleDashboardSessionAction);
   elements.dashboardSessionsList?.addEventListener("keydown", handleDashboardSessionKeydown);
   document.addEventListener("click", handleDashboardOutsideSelectionClick);
-  elements.dashboardSidePanel?.addEventListener("click", handleDashboardSidePanelAction);
+  elements.dashboardSidePanel?.addEventListener("click", dashboardPanelJump.guard(handleDashboardSidePanelAction));
   elements.dashboardSelectModeButton?.addEventListener("click", handleDashboardSelectModeButton);
-  elements.backToDashboardButton?.addEventListener("click", returnToDashboard);
+  elements.backToDashboardButton?.addEventListener("click", () => returnToDashboard());
   elements.dashboardStatusFilter?.addEventListener("change", () => {
     state.dashboardStatusFilter = elements.dashboardStatusFilter.value || "all";
     state.dashboardPageIndex = 0;
@@ -22582,7 +27730,7 @@ function wireEvents() {
   elements.deletePricingReferenceButton?.addEventListener("click", requestSelectedPricingReferenceDelete);
   elements.cancelPricingReferenceDeleteButton?.addEventListener("click", hidePricingReferenceDeleteConfirm);
   elements.confirmPricingReferenceDeleteButton?.addEventListener("click", deleteSelectedPricingReference);
-  elements.outputSortMode?.addEventListener("change", () => { if (commitActiveOutputEditor() === "blocked") { elements.outputSortMode.value = state.outputSortMode; return; } state.outputSortMode = elements.outputSortMode.value; renderPricingMatches(state.outputRows); renderMatchSummary({ pricing_matches: state.outputRows }); syncControlStates(); });
+  elements.outputSortMode?.addEventListener("change", () => { if (commitActiveOutputEditor() === "blocked") { elements.outputSortMode.value = state.outputSortMode; return; } const places = outputRowPlaces(); state.outputSortMode = elements.outputSortMode.value; renderPricingMatches(state.outputRows); renumberOutputValidationMessages(places); renderMatchSummary({ pricing_matches: state.outputRows }); syncControlStates(); });
   elements.pricingReferenceForm.addEventListener("submit", savePricingReferenceFromModal);
   elements.exportPricingReferenceButton?.addEventListener("click", exportSelectedPricingReference);
   elements.pricingReferenceTemplateButton.addEventListener("click", downloadPricingReferenceTemplate);
@@ -22796,8 +27944,9 @@ function wireEvents() {
     input.addEventListener("change", handleQuoteDetailFieldChange);
   });
   elements.basisChatForm.addEventListener("submit", handleBasisChatSubmit);
-  elements.basisChatApplyButton.addEventListener("click", applyBasisChatProposal);
-  elements.basisChatKeepButton.addEventListener("click", keepCurrentBasis);
+  elements.basisChatSendButton.addEventListener("click", (event) => basisAnswerJump.askedBy(event));
+  elements.basisChatApplyButton.addEventListener("click", basisAnswerJump.guard(applyBasisChatProposal));
+  elements.basisChatKeepButton.addEventListener("click", basisAnswerJump.guard(keepCurrentBasis));
   elements.basisChatCloseButton.addEventListener("click", closeBasisChatOverlay);
   elements.basisChatOverlay.addEventListener("click", (event) => {
     if (event.target.closest("[data-basis-chat-close]")) {
@@ -22820,8 +27969,6 @@ function wireEvents() {
   elements.basisReviewSurface.addEventListener("click", handleQuoteBasisClick);
   elements.basisReviewSurface.addEventListener("focusout", handleQuoteBasisQuantity);
   elements.basisReviewSurface.addEventListener("keydown", handleQuoteBasisQuantity);
-  elements.pricingMatchesBody.addEventListener("input", handleOutputRowEdit);
-  elements.pricingMatchesBody.addEventListener("change", handleOutputRowEdit);
 }
 
 async function setInitialValues() {
@@ -22836,6 +27983,7 @@ async function setInitialValues() {
     return true;
   }
   applyDefaultQuoteDate();
+  resetQuoteCommercialFieldsToSelectedPricingReference();
   applyDefaultQuoteCompanyFields();
   loadDefaultProfilePreset({ silent: true });
   renderFiles();
@@ -22852,7 +28000,7 @@ function startupPricingReferenceIsAvailable() {
   const saved = safeSessionJson();
   if (!isPlainObject(saved) || saved.version !== QUOTE_SESSION_STATE_VERSION
     || saved.browserRecoveryScope !== currentBrowserRecoveryScope()) return true;
-  const { containers, restoredState } = quoteSessionSnapshotForRestoration(saved);
+  const { containers, restoredState, containerMalformed } = quoteSessionSnapshotForRestoration(saved);
   const rowSets = [restoredState.lineItems, restoredState.outputRows, restoredState.originalOutputRows];
   const hasSavedPricing = restoredState.basisConfirmed === true
     || rowSets.some((rows) => Array.isArray(rows) && rows.length);
@@ -22866,6 +28014,13 @@ function startupPricingReferenceIsAvailable() {
     const basis = pricingReferenceAuthorityBasis(reference);
     return basis && basis.id === id && basis.source === source;
   });
+  if (!references.length) {
+    // Deleted: the quote opens with its pricing review and takes no price of it. One the server has but cannot read now
+    // may come back, so the quote waits for it, as it does when the answer did not say (#250).
+    const unavailable = state.unavailablePricingReferences;
+    return !containerMalformed && Array.isArray(unavailable)
+      && !unavailable.some((reference) => reference?.id === id && reference?.source === source);
+  }
   if (references.length !== 1) return false;
   const reference = references[0];
   const basis = pricingReferenceAuthorityBasis(reference);
@@ -22890,30 +28045,40 @@ async function boot() {
   wireEvents();
   clearLegacyLocalCompanyPresets();
   // This tab's id comes first: every record read below is this tab's own. A duplicated tab starts with none.
-  const { duplicate } = await browserTabRecovery.start();
-  let adoptedLegacyCopy = !duplicate && browserTabRecovery.adoptLegacyRecords();
+  const { duplicate, takenFrom } = await browserTabRecovery.start();
+  if (takenFrom) {
+    await takeSessionFilesOf(takenFrom).catch(() => {});
+    browserTabRecovery.letGoOfClosed();
+  }
+  const adoptedLegacyCopy = !duplicate && browserTabRecovery.adoptLegacyRecords();
   let earlierFiles = Promise.resolve([]);
-  clearSessionFiles(browserTabRecovery.removeIdleTabRecords()).catch(() => {});
   try {
     sessionReady = await initializeSession();
     if (!sessionReady) return;
     void whatsNewPanel.load();
-    // Another sign-in's copy or files in any tab, even one this fresh tab never held, are all removed first (#209).
+    // Another sign-in's copies and files, in any tab, are removed first; this person's own stay (#209), also the files of the
+    // earlier build's store that this tab's copy names.
     const recoveryScope = currentBrowserRecoveryScope();
     if (recoveryScope) {
-      let otherScope = browserTabRecovery.holdsOtherScope(recoveryScope) || await sessionFileScopes.holdsOtherScope(recoveryScope);
-      if (!otherScope) ({ otherScope, files: earlierFiles } = await settleEarlierSessionFiles(recoveryScope));
-      if (otherScope) {
-        await purgeBrowserRecoveryState();
-        adoptedLegacyCopy = false;
-      }
+      browserTabRecovery.announceSignIn(recoveryScope);
+      const left = browserTabRecovery.holdsOtherScope(recoveryScope) || await sessionFileScopes.holdsOtherScope(recoveryScope);
+      const earlier = await settleEarlierSessionFiles(recoveryScope);
+      earlierFiles = earlier.files;
+      if (left || earlier.otherScope) await clearStoredWork(recoveryScope);
     }
+    // Whether a copy holds unsaved work is known only for the person signed in.
+    clearSessionFiles(browserTabRecovery.removeIdleTabRecords()).catch(() => {});
+    dropSettledIdleCopies().catch(() => {});
     workspaceView = restoredWorkspaceViewState();
+    if (takenFrom) workspaceView = { ...(workspaceView || buildWorkspaceViewSnapshot()), activeAppView: "quote", activeSidePanel: safeSessionJson()?.activeSidePanel };
     newSignIn = workspaceViewIsFromEarlierSignIn(workspaceView);
     const recoveringAuthentication = authenticationRecoveryMarkerPresent();
     if (recoveringAuthentication || newSignIn) {
       clearDashboardOperation();
-      if (workspaceView) workspaceView = { ...workspaceView, restorableOverlay: "" };
+      if (workspaceView) {
+        const kept = safeSessionJson();
+        workspaceView = { ...workspaceView, restorableOverlay: overlayKeptForSignIn(workspaceView.restorableOverlay, kept?.activeJob, kept?.basisChat) };
+      }
     } else dashboardOperation = restoredDashboardOperation();
     if (dashboardOperation) setDashboardLoadingState(true, dashboardOperationLoadingOptions(dashboardOperation));
     try {
@@ -22948,6 +28113,9 @@ async function boot() {
   }
   finishAuthenticationRecovery();
   if (state.activeJob) setDashboardLoadingState(false);
+  // Staff who signed in again during an analysis or a Re message stay on its quote, where its result or failure shows, and
+  // so do staff whose Re reply had arrived and waits for them (#209).
+  const resumesAnalysis = ["draft", "basis_chat"].includes(state.activeJob?.type) || basisChatReplyWaits(state.basisChat, state.activeJob);
   await resumeSavedJob();
   if (dashboardOperation && !state.activeJob) {
     const resumed = await resumeDashboardOperation(dashboardOperation);
@@ -22964,7 +28132,7 @@ async function boot() {
     // A draft too early to be listed on the Dashboard stays open instead,
     // because leaving would discard it. So does a quote this page cannot save:
     // it says so below, so its work is never dropped by Modify later (#209).
-    if (newSignIn && !quoteSaveConflict.held()
+    if (newSignIn && !resumesAnalysis && !quoteSaveConflict.held()
       && (quoteDraftShouldPersistToDashboard() || currentQuoteSessionIsRestoredFromDashboard())) {
       await returnToDashboard();
     }
@@ -22972,11 +28140,19 @@ async function boot() {
     showDashboard({ load: false });
     await loadQuoteDashboard({ preserveViewState: true });
   }
+  // What the restored copy holds beyond the server's is saved now, not only with the next change (#209).
+  if (state.activeAppView === "quote" && refusedQuoteSave.own().unsent && !quoteSaveConflict.held()) queueQuoteSessionDraftStateSave({ sessionStateSaved: true, delay: 0 });
   restoreRestorableOverlay();
+  // Said first, and never over a message already open: the others tell of work staff may lose.
+  if (!stepMessagePopup.isOpen()) saySavedQuoteDiffers();
   showOlderRecoveryCopyHoldNotice();
   // A restored quote this page cannot save (after a reload or a new sign-in) says so at once, with its two ways out.
   quoteSaveConflict.report({ once: true });
+  halfTypedReMessage.sayIfNotPutBack();
+  sayEntryNotKept();
+  quoteSaveConflict.noteSize();
   if (newSignIn) saveWorkspaceViewState();
+  if (takenFrom && !state.quoteSessionDraftSaveStarted) await sayNewQuoteWasLeft();
 }
 
 // --- quote template model: start ---
@@ -23001,6 +28177,9 @@ const QT_RULES = Object.freeze({
   quantityDigits: 3, // MIN_QUANTITY_DIGITS
   quantityDigitEm: 0.55, // QUANTITY_DIGIT_EM
   cellPaddingPt: 6, // CELL_TEXT_PADDING_POINTS
+  // The part of the letter size that a print leaves free in a heading's column, measured in Excel's prints at five fonts
+  // and sizes.
+  headingInsetEm: Object.freeze({ left: 0.36, center: 0.243, right: 0.36 }),
   gridMin: 4, // MIN_GRID_COLUMNS
   gridMax: 12, // MAX_GRID_COLUMNS
   widthMin: 4,
@@ -23039,6 +28218,15 @@ function qtClamp(value, low, high) { return Math.max(low, Math.min(high, value))
 function qtLetter(n) { return String.fromCharCode(64 + n); }
 function qtFormat(value) { return String(Math.round(value * 1000000) / 1000000); }
 function qtClone(value) { return JSON.parse(JSON.stringify(value)); }
+
+// A template definition as one text, the same for what was sent and what the server keeps of it: fields in one order,
+// texts trimmed as the reader trims them.
+function qtDefinitionText(definition) {
+  return JSON.stringify(definition, (key, part) => {
+    if (typeof part === "string") return part.normalize("NFC").trim();
+    return isPlainObject(part) ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => (a < b ? -1 : 1))) : part;
+  });
+}
 function qtRange(from, to) { const out = []; for (let i = from; i <= to; i += 1) out.push(i); return out; }
 // Python round(): halves go to the even whole number.
 function qtPyRound(value) {
@@ -23103,6 +28291,29 @@ function qtVisibleWidth(t, first, span) { // _visible_width_units
   let total = 0;
   t.grid.columns.slice(first - 1, first - 1 + span).forEach((column) => { if (!column.hidden) total += column.width; });
   return total;
+}
+const QT_BOLD_WIDTHS = Object.freeze({ // TEXT_WIDTHS, bold: from the space to "~", in 2048ths of the text size
+  Calibri: [
+    463, 667, 898, 1020, 1038, 1493, 1443, 478, 638, 638, 1020, 1020, 528, 627, 547, 880, 1038, 1038, 1038, 1038, 1038,
+    1038, 1038, 1038, 1038, 1038, 565, 565, 1020, 1020, 1020, 949, 1840, 1241, 1148, 1084, 1291, 999, 940, 1305, 1292,
+    546, 678, 1120, 866, 1790, 1349, 1385, 1090, 1405, 1153, 968, 1014, 1337, 1211, 1856, 1128, 1064, 979, 665, 880,
+    665, 1020, 1020, 615, 1011, 1099, 857, 1099, 1031, 648, 971, 1099, 503, 523, 983, 503, 1666, 1099, 1101, 1099, 1099,
+    728, 817, 710, 1099, 969, 1526, 941, 970, 814, 704, 973, 704, 1020,
+  ],
+  Arial: [
+    569, 682, 971, 1139, 1139, 1821, 1479, 487, 682, 682, 797, 1196, 569, 682, 569, 569, 1139, 1139, 1139, 1139, 1139,
+    1139, 1139, 1139, 1139, 1139, 682, 682, 1196, 1196, 1196, 1251, 1997, 1479, 1479, 1479, 1479, 1366, 1251, 1593,
+    1479, 569, 1139, 1479, 1251, 1706, 1479, 1593, 1366, 1593, 1479, 1366, 1251, 1479, 1366, 1933, 1366, 1366, 1251,
+    682, 569, 682, 1196, 1139, 682, 1139, 1251, 1139, 1251, 1139, 682, 1251, 1251, 569, 569, 1139, 569, 1821, 1251,
+    1251, 1251, 1251, 797, 1139, 682, 1251, 1139, 1593, 1139, 1139, 1024, 797, 573, 797, 1196,
+  ],
+});
+function qtBoldTextEm(text, font) { // text_em, for the bold headings
+  return Array.from(text).reduce((total, character) => {
+    if (/[\p{Mn}\p{Me}]/u.test(character)) return total;
+    const letter = character === "\u00a0" ? " " : character.normalize("NFD")[0];
+    return total + (QT_BOLD_WIDTHS[font][letter.charCodeAt(0) - 32] ?? 2048) / 2048;
+  }, 0);
 }
 function qtPrintScale(t) { // print_scale
   const paperWidth = t.page.orientation === "portrait" ? QT_RULES.a4Mm[0] : QT_RULES.a4Mm[1];
@@ -23259,15 +28470,24 @@ class QuoteTemplateDraft {
 
   // Puts a new page column at position `at` (1-based). Everything from there on moves one column right, and a
   // block, table column or totals part that runs across `at` widens by one, so every block keeps its columns.
+  // Returns a note when the client details' indented lines could not keep theirs, else "".
   insertGridColumn(at) {
     this.t.grid.columns.splice(at - 1, 0, { width: QT_INSERTED_COLUMN_WIDTH, hidden: false });
     const shift = (part) => {
       if (part.col >= at) part.col += 1;
       else if (part.col + part.span - 1 >= at) part.span += 1;
     };
+    let note = "";
     this.t.blocks.forEach((block) => {
-      // Indented client lines keep their page column.
-      if (block.type === "client_details" && block.col < at && at <= block.col + block.indent_cols && block.indent_cols < QT_RULES.indentMax) block.indent_cols += 1;
+      // Indented client lines keep their page column, as far in as they can be set.
+      if (block.type === "client_details" && block.col < at && at <= block.col + block.indent_cols) {
+        if (block.indent_cols < QT_RULES.indentMax) {
+          block.indent_cols += 1;
+        } else if (block.fields.some((field) => field === "attention" || field === "client_title")) {
+          note = `The attention name and title in Client details now start in column ${qtLetter(block.col + block.indent_cols)}, one column further left. `
+            + `They can be set in by at most ${QT_RULES.indentMax} columns.`;
+        }
+      }
       shift(block);
       if (block.type === "item_table") block.columns.forEach(shift);
       if (block.type === "totals") {
@@ -23275,11 +28495,13 @@ class QuoteTemplateDraft {
         if (block.currency_col >= at) block.currency_col += 1;
       }
     });
+    return note;
   }
 
   // Adds the next kind of column the table lacks beside its neighbour in the usual order (a unit column after
   // the quantity). When the page column there is taken, a new page column goes in and the rest of the page
-  // moves one column right. A full page uses the table's first free page column; a note says why when it cannot.
+  // moves one column right. A full page uses the table's first free page column; a note says why when it cannot,
+  // or what else moved.
   addTableColumn(table) {
     const key = this.nextTableKey(table);
     if (!key || table.columns.length >= QT_RULES.maxTableColumns) return "Every kind of column is already in the table.";
@@ -23292,9 +28514,10 @@ class QuoteTemplateDraft {
     const at = before ? beside : after.col;
     const free = this.freeTableCells(table);
     let col = free.includes(beside) && !this.t.grid.columns[beside - 1].hidden ? beside : 0;
+    let note = "";
     if (!col && this.t.grid.columns.length < QT_RULES.gridMax) {
       const tableEnd = table.col + table.span;
-      this.insertGridColumn(at);
+      note = this.insertGridColumn(at);
       // The table takes in the new page column also when it lands just before its first or after its last column.
       if (table.col === at + 1) { table.col = at; table.span += 1; } else if (at === tableEnd) table.span += 1;
       col = at;
@@ -23305,7 +28528,7 @@ class QuoteTemplateDraft {
     const next = table.columns.findIndex((column) => column.col > col);
     table.columns.splice(next < 0 ? table.columns.length : next, 0, { key, label: QT_RULES.defaultLabel[key], col, span: 1, align, item_align: align });
     this.fitTotals();
-    return "";
+    return note;
   }
 
   // Every quote needs the description and amount columns, so those cannot be removed.
@@ -23333,6 +28556,26 @@ class QuoteTemplateDraft {
   setTableColumnAlign(column, align) {
     if (column.item_align === column.align) column.item_align = align;
     column.align = align;
+  }
+
+  // The item table's headings that the print cuts: wider than their column and the empty cells beside it that their
+  // alignment lets them run into. Nothing here stops a save.
+  cutHeadings() {
+    const table = this.firstOfType("item_table");
+    if (!table) return [];
+    const { theme, grid } = this.t;
+    const headings = table.columns.filter((column) => column.label);
+    // The digit's exact width, not qtUnitPoints: that is the narrowest any display gives, and names headings that fit.
+    const unit = QT_RULES.digitEm[theme.font] * theme.size_pt;
+    const room = (first, last) => (first > last ? 0 : qtVisibleWidth(this.t, first, last - first + 1) * unit);
+    return headings.filter((column) => {
+      const others = headings.map((other) => other.col);
+      const left = room(Math.max(0, ...others.filter((col) => col < column.col)) + 1, column.col - 1);
+      const right = room(column.col + 1, Math.min(grid.columns.length + 1, ...others.filter((col) => col > column.col)) - 1);
+      const beside = { left: right, right: left }[column.align] ?? 2 * Math.min(left, right);
+      const width = qtBoldTextEm(column.label, table.style?.font || theme.font) * (table.style?.size_pt || theme.size_pt);
+      return width > room(column.col, column.col) + beside - QT_RULES.headingInsetEm[column.align] * theme.size_pt;
+    });
   }
 
   // Everything the reader would refuse, as [{ key, text }]: key names the block to fix (null for the page).
@@ -23576,6 +28819,7 @@ function qtPlacements(t, keyOf) {
 }
 
 const QT_DISCARD_NOTE = "Your unsaved changes will be lost.";
+const QT_NAME_TAKEN = "Another template already has this name.";
 
 class QuoteTemplatesSettings {
   constructor({ api, permissions, onChoicesChanged }) {
@@ -23584,6 +28828,7 @@ class QuoteTemplatesSettings {
     this.onChoicesChanged = onChoicesChanged;
     this.list = { status: "idle", templates: [], defaultId: "standard", limit: 10, savedCount: 0, errorText: "" };
     this.listRequest = 0;
+    this.rowToFocus = null;
     this.editor = null;
     this.selectedKey = null;
     this.selectedCol = null;
@@ -23703,7 +28948,8 @@ class QuoteTemplatesSettings {
     if (this.el("settingsPricingSection")) this.el("settingsPricingSection").hidden = section !== "pricing";
     if (this.el("settingsTemplatesSection")) this.el("settingsTemplatesSection").hidden = section !== "templates";
     if (this.el("settingsPricingFooter")) this.el("settingsPricingFooter").hidden = section !== "pricing";
-    if (section === "templates" && !this.editor && this.list.status !== "loading") this.loadList();
+    // Also with a template still open: a pricing reference may have been tagged meanwhile, which its Cancel then shows.
+    if (section === "templates" && this.list.status !== "loading") this.loadList();
     this.syncChrome();
   }
 
@@ -23860,8 +29106,10 @@ class QuoteTemplatesSettings {
     return `You have ${this.list.limit} saved templates, the most a workspace can keep. Delete one to add or copy another.`;
   }
 
+  // A template keeps the name it has, also where two were saved under one name before the server refused that.
   nameTaken(name, exceptId) {
     const lower = name.toLowerCase();
+    if (String(this.template(exceptId)?.name ?? "").toLowerCase() === lower) return false;
     return this.list.templates.some((template) => template.id !== exceptId && String(template.name).toLowerCase() === lower);
   }
 
@@ -23904,6 +29152,8 @@ class QuoteTemplatesSettings {
     });
     this.renderList();
     if (focusNew) this.el("qtNewButton")?.focus();
+    else if (this.rowToFocus && !this.editor && this.sectionActive() && document.activeElement === document.body) this.focusRow(this.rowToFocus);
+    this.rowToFocus = null;
   }
 
   renderList() {
@@ -24018,7 +29268,8 @@ class QuoteTemplatesSettings {
     const template = this.template(id);
     if (!template) return;
     this.renderList();
-    const { ok, data } = await this.api.post(`${QT_API}/default`, { template_id: id });
+    const url = `${QT_API}/default`;
+    const { ok, data } = ownAnswer(url, await this.api.post(url, { template_id: id }), (answer) => answer.status === "saved" && answer.default_template_id === id);
     if (!ok) {
       this.setBanner(this.el("qtListStatus"), "Not changed.", this.failureText(data));
       this.focusRow(id);
@@ -24126,6 +29377,7 @@ class QuoteTemplatesSettings {
     this.renderList();
     this.scrollBodyTop();
     this.focusRow(rowId);
+    this.rowToFocus = this.list.status === "loading" ? rowId || "new" : null; // its row, or New template, is back once the list is
   }
 
   nameProblem(name, exceptId) {
@@ -24133,8 +29385,14 @@ class QuoteTemplatesSettings {
     if (problem === "empty") return "Give the template a name.";
     if (problem === "hidden") return "The name has a hidden character. Retype it.";
     if (problem === "long") return `Keep the name to ${QT_RULES.nameMax} characters or fewer.`;
-    if (this.nameTaken(name.trim(), exceptId)) return "Another template already has this name.";
+    if (this.nameTaken(name.trim(), exceptId)) return QT_NAME_TAKEN;
     return "";
+  }
+
+  refuseName(problem) {
+    this.setNotice(this.el("qtNameError"), problem);
+    this.flashNote(`Not saved: ${problem.charAt(0).toLowerCase()}${problem.slice(1)}`);
+    this.el("qtNameInput").focus();
   }
 
   setSaveBusy(busy) {
@@ -24152,10 +29410,33 @@ class QuoteTemplatesSettings {
     }
   }
 
+  // The saved template a save of this definition made or changed, as the list now has it, or null when there is none.
+  // undefined: the list could not be read (#209).
+  async savedAs(editor, definition) {
+    await this.loadList();
+    if (this.list.status !== "ready") return undefined;
+    const sent = qtDefinitionText(definition);
+    return this.list.templates.find((template) => !template.builtin && qtDefinitionText(template.definition) === sent
+      && (editor.mode !== "edit" || (template.id === editor.id && template.save_number === editor.saveNumber + 1))) || null;
+  }
+
   async saveEditor() {
     const editor = this.editor;
     if (!editor || this.saveBusy) return;
     const name = this.el("qtNameInput").value.trim();
+    // A save whose answer was lost comes first: when the list has it, this press changes that template, never adds one.
+    if (editor.unsureSave) {
+      this.setSaveBusy(true);
+      const saved = await this.savedAs(editor, editor.unsureSave);
+      this.setSaveBusy(false);
+      if (this.editor !== editor) return;
+      if (saved === undefined) {
+        this.showUnsureSave(editor.unsureError);
+        return;
+      }
+      editor.unsureSave = null;
+      if (saved) Object.assign(editor, { mode: "edit", id: saved.id, saveNumber: saved.save_number });
+    }
     if (this.nameTaken(name, editor.id)) {
       // The list may be out of date: the template with this name may be renamed or deleted by now.
       this.setSaveBusy(true);
@@ -24164,9 +29445,7 @@ class QuoteTemplatesSettings {
     }
     const nameProblem = this.nameProblem(name, editor.id);
     if (nameProblem) {
-      this.setNotice(this.el("qtNameError"), nameProblem);
-      this.flashNote(`Not saved: ${nameProblem.charAt(0).toLowerCase()}${nameProblem.slice(1)}`);
-      this.el("qtNameInput").focus();
+      this.refuseName(nameProblem);
       return;
     }
     const problems = editor.draft.problems();
@@ -24180,13 +29459,26 @@ class QuoteTemplatesSettings {
     this.setSaveBusy(true);
     this.el("qtSaveError").hidden = true;
     const definition = editor.draft.toDefinition(name);
-    const { ok, status, data } = editor.mode === "edit"
-      ? await this.api.post(`${QT_API}/${encodeURIComponent(editor.id)}`, { definition, save_number: editor.saveNumber })
-      : await this.api.post(QT_API, { definition });
+    const url = editor.mode === "edit" ? `${QT_API}/${encodeURIComponent(editor.id)}` : QT_API;
+    const { ok, status, data, unread } = ownAnswer(
+      url,
+      await this.api.post(url, editor.mode === "edit" ? { definition, save_number: editor.saveNumber } : { definition }),
+      (answer) => answer.status === "saved" && Boolean(answer.template?.id) && (editor.mode !== "edit" || answer.template.id === editor.id),
+    );
+    // No answer from the app, or its own failure part way: the list says whether it was saved (#209).
+    const inDoubt = !ok && !data?.page_unloading && (unread || status >= 500);
+    const stored = inDoubt ? await this.savedAs(editor, definition) : null;
     this.setSaveBusy(false);
     if (this.editor !== editor) return;
-    if (!ok) {
-      this.showSaveError(this.saveFailureText(status, data));
+    if (stored === undefined) {
+      Object.assign(editor, { unsureSave: definition, unsureError: data });
+      this.showUnsureSave(data);
+      return;
+    }
+    if (!ok && !stored) {
+      // Another admin took the name after this page read the list.
+      if (data?.reason === "template_name_taken") this.refuseName(QT_NAME_TAKEN);
+      else this.showSaveError(this.saveFailureText(status, data));
       // The list behind the editor is out of date, so "All templates" shows what is saved now.
       if (status === 409 || status === 404) this.loadList();
       return;
@@ -24194,15 +29486,21 @@ class QuoteTemplatesSettings {
     this.closeEditor();
     await this.loadList();
     this.setBanner(this.el("qtListStatus"), "Saved.", `"${name}" is ready to tag to a pricing reference in Pricing Reference > Manage.`);
-    this.focusRow(data?.template?.id);
+    this.focusRow(stored?.id || data.template.id);
   }
 
-  showSaveError(text) {
+  showSaveError(text, { title = "Template not saved.", note = "Not saved. Your changes are still here." } = {}) {
+    this.el("qtSaveError").querySelector("strong").textContent = title;
     this.el("qtSaveErrorText").textContent = text;
     this.el("qtSaveError").hidden = false;
-    this.flashNote("Not saved. Your changes are still here.");
+    this.flashNote(note);
     this.scrollBodyTop();
     this.el("qtSaveButton").focus();
+  }
+
+  showUnsureSave(data) {
+    this.showSaveError(this.failureWith("The list could not be read to check. Your changes are still here; press Save to check again.", data),
+      { title: "Template may have been saved.", note: "May have been saved. Your changes are still here." });
   }
 
   saveFailureText(status, data) {
@@ -24934,7 +30232,14 @@ class QuoteTemplatesSettings {
     status.setAttribute("aria-disabled", problems.length ? "false" : "true");
     status.title = problems.length ? "Show what to fix" : "";
     if (this.editor.discardAskedFor !== null && !this.discardAsked()) this.resetCancel();
-    if (!this.noteTimer) this.el("qtFooterNote").textContent = this.discardAsked() ? QT_DISCARD_NOTE : this.isDirty() ? "Unsaved changes" : "";
+    if (!this.noteTimer) this.el("qtFooterNote").textContent = this.footerText();
+  }
+
+  footerText() {
+    if (this.discardAsked()) return QT_DISCARD_NOTE;
+    const cut = this.editor.draft.cutHeadings()[0];
+    const heading = cut ? `The heading "${cut.label}" is wider than its column and will be cut in print. Shorten it or widen column ${qtLetter(cut.col)}.` : "";
+    return [heading, this.isDirty() ? "Unsaved changes" : ""].filter(Boolean).join(" ");
   }
 
   renderAll() {
@@ -24996,7 +30301,8 @@ class QuoteTemplatesSettings {
     this.deleteBusy = true;
     this.el("qtDeleteConfirm").disabled = true;
     this.setNotice(this.el("qtDeleteError"), "");
-    const { ok, status, data } = await this.api.delete(`${QT_API}/${encodeURIComponent(target.id)}?save_number=${encodeURIComponent(target.saveNumber)}`);
+    const url = `${QT_API}/${encodeURIComponent(target.id)}?save_number=${encodeURIComponent(target.saveNumber)}`;
+    const { ok, status, data } = ownAnswer(url, await this.api.delete(url), (answer) => answer.status === "deleted");
     this.deleteBusy = false;
     if (!ok) {
       // Changed or gone: this dialog no longer shows what would be deleted, so Delete stays off until it is opened again.
@@ -25017,20 +30323,15 @@ class QuoteTemplatesSettings {
 }
 
 async function quoteTemplateDeleteRequest(url) {
-  try {
-    const response = await fetch(url, { method: "DELETE", headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {} });
-    const data = await jsonFromResponse(response);
-    if (await recoverFromAuthenticationResponse(response, data)) return { ok: false, status: 401, data };
-    return { ok: response.ok, status: response.status, data };
-  } catch (error) {
-    return postJsonFetchFailure(url);
-  }
+  const reply = await deleteJson(url);
+  return await recoverFromAuthenticationResponse(reply, reply.data) ? { ok: false, status: 401, data: reply.data } : reply;
 }
 
 // Preview files come back as bytes, not JSON; errors come back as JSON.
 async function quoteTemplatePreviewRequest(url, payload) {
   try {
-    const response = await fetchPostJsonResponse(url, payload);
+    let response = await fetchPostJsonResponse(url, payload);
+    if (response.status === 403 && await refreshSessionToken()) response = await fetchPostJsonResponse(url, payload);
     if (response.ok) return { ok: true, status: response.status, blob: await response.blob() };
     const data = await jsonFromResponse(response);
     if (await recoverFromAuthenticationResponse(response, data)) return { ok: false, status: 401, data };
@@ -25258,13 +30559,13 @@ class PricingReferenceTemplateTag {
     this.busy = true;
     this.notice = null;
     this.render();
-    const { ok, data } = await this.api.post(`/api/settings/pricing-references/${encodeURIComponent(reference.id)}/quote-template`, {
-      source: "company", quote_template_id: pick.choice,
-    });
+    const url = `/api/settings/pricing-references/${encodeURIComponent(reference.id)}/quote-template`;
+    const { ok, data } = ownAnswer(url, await this.api.post(url, { source: "company", quote_template_id: pick.choice }),
+      (answer) => answer.status === "saved" && answer.quote_template_id === pick.choice);
     this.busy = false;
     this.pick = null;
-    if (ok && data?.status === "saved") {
-      this.tags.set(pick.key, typeof data.quote_template_id === "string" ? data.quote_template_id : pick.choice);
+    if (ok) {
+      this.tags.set(pick.key, data.quote_template_id);
       this.notice = {
         key: pick.key,
         kind: "saved",

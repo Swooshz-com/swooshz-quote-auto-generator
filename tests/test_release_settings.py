@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import scripts.check_release_settings as checker  # noqa: E402
+from webapp.ai_gateway import INPUT_TOKENS_KEYS, input_tokens_value  # noqa: E402
+from webapp.draft_input_budget import DRAFT_INPUT_RESERVE_TOKENS  # noqa: E402
 
 SETTINGS = ROOT / "deploy" / "internal" / "release-settings.json"
 TEMPLATE = ROOT / "deploy" / "internal-uat" / "coolify" / "sqag.uat.env.example"
@@ -48,13 +50,23 @@ class ReleaseSettingsFileTests(unittest.TestCase):
         self.assertEqual(checker.settings_names(data), set(checker.parse_template(TEMPLATE)))
 
     def test_require_complete_fails_while_values_are_pending(self) -> None:
-        data = json.loads(SETTINGS.read_text(encoding="utf-8"))
-        code, out = run_checker("--require-complete")
-        if checker.pending_names(data):
-            self.assertEqual(code, 1)
-            self.assertIn("pending", out)
-        else:
-            self.assertEqual(code, 0, out)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write_settings(Path(tmp), lambda d: d["shared"].__setitem__("OPENROUTER_DRAFT_INPUT_TOKENS", None))
+            settings = ("--settings", str(path), "--template", str(TEMPLATE))
+            self.assertEqual(run_checker(*settings)[0], 0)
+            code, out = run_checker(*settings, "--require-complete")
+        self.assertEqual(code, 1)
+        self.assertIn("OPENROUTER_DRAFT_INPUT_TOKENS", json.loads(out)["pending"])
+
+    def test_both_draft_input_sizes_are_recorded_and_accepted_by_the_app(self) -> None:
+        # Owner (INT-SQAG-202612230007): 922000 for both. Without a usable value an app stops every AI feature.
+        shared = json.loads(SETTINGS.read_text(encoding="utf-8"))["shared"]
+        for name in INPUT_TOKENS_KEYS.values():
+            with self.subTest(name=name):
+                self.assertEqual(shared[name], "922000")
+                self.assertEqual(input_tokens_value(shared[name]), 922000)
+        pending = json.loads(run_checker("--require-complete")[1])["pending"]
+        self.assertFalse(set(pending) & set(INPUT_TOKENS_KEYS.values()), pending)
 
     def write_settings(self, folder: Path, mutate) -> Path:
         data = json.loads(SETTINGS.read_text(encoding="utf-8"))
@@ -70,6 +82,39 @@ class ReleaseSettingsFileTests(unittest.TestCase):
             code, out = run_checker("--settings", str(path), "--template", str(TEMPLATE))
         self.assertEqual(code, 1)
         self.assertNotIn(planted, out)
+
+    def check_shared_value(self, name: str, value: str) -> tuple[int, list[str]]:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write_settings(Path(tmp), lambda d: d["shared"].__setitem__(name, value))
+            code, out = run_checker("--settings", str(path), "--template", str(TEMPLATE))
+        return code, [error for error in json.loads(out)["errors"] if name in error]
+
+    def test_draft_input_sizes_are_values_the_app_accepts(self) -> None:
+        # PR 526 G2 L2: a size the gateway refuses would stop every AI feature once set on the app, and one at or
+        # below the reserve would fail every draft, so a release cannot record either.
+        names = sorted(INPUT_TOKENS_KEYS.values())
+        self.assertEqual(names, ["OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS", "OPENROUTER_DRAFT_INPUT_TOKENS"])
+        for name in names:
+            for value in ("272,000", "272k", "0272000", "+272000", " 272000", "272000 ", "272000.0", "2.72e5", "0", "-1",
+                          "1000000000", "\u0662\u0667\u0662\u0660\u0660\u0660"):
+                with self.subTest(name=name, refused=value):
+                    code, errors = self.check_shared_value(name, value)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn("a whole number from 1 to 999,999,999", errors[0])
+                    self.assertIsNone(input_tokens_value(value))
+            for value in ("1", str(DRAFT_INPUT_RESERVE_TOKENS)):
+                with self.subTest(name=name, too_small=value):
+                    code, errors = self.check_shared_value(name, value)
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"above {DRAFT_INPUT_RESERVE_TOKENS:,}", errors[0])
+            for value in (str(DRAFT_INPUT_RESERVE_TOKENS + 1), "999999999"):
+                with self.subTest(name=name, accepted=value):
+                    self.assertEqual(self.check_shared_value(name, value), (0, []))
+
+    def test_an_empty_draft_input_size_is_refused_once(self) -> None:
+        code, errors = self.check_shared_value("OPENROUTER_DRAFT_INPUT_TOKENS", "")
+        self.assertEqual((code, len(errors)), (1, 1), errors)
 
     def test_name_in_two_groups_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

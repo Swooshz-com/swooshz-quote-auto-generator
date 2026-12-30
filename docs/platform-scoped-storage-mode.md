@@ -352,7 +352,10 @@ the owner's OK naming it.
 Retention periods for records and files are in
 `docs/internal-alpha-retention-policy.json`. Its 30 days for logs is for local
 testing only; the 90 days for live logs is in
-`docs/hosted-observability-policy.json`.
+`docs/hosted-observability-policy.json`. An error line may carry the staff
+member's email (see [the privacy baseline](privacy-pdpa-gdpr-baseline.md)), so
+treat a log file as personal data: never copy its lines into an issue, a pull
+request or evidence, and let the log retention tool remove them.
 
 ## Workspace Scope
 

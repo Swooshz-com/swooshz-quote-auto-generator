@@ -18,7 +18,8 @@ replaceOnce('import { signIn } from "./internal-password-browser-test.mjs";',
   `import { signIn } from ${JSON.stringify(pathToFileURL(path.join(root, 'scripts/internal-password-browser-test.mjs')).href)};`);
 replaceOnce('import path from "node:path";', 'import path from "node:path";\nimport os from "node:os";');
 replaceOnce('import { SyntheticBrowserBoundary, freshBrowserRun } from "./synthetic-browser-boundary.mjs";',
-  `import { SyntheticBrowserBoundary, freshBrowserRun } from ${JSON.stringify(pathToFileURL(path.join(root, 'scripts/synthetic-browser-boundary.mjs')).href)};`);
+  `import { SyntheticBrowserBoundary, freshBrowserRun } from ${JSON.stringify(pathToFileURL(path.join(root, 'scripts/synthetic-browser-boundary.mjs')).href)};
+import { plantBrowserCopy } from ${JSON.stringify(pathToFileURL(path.join(root, 'scripts/lib/browser-copy.mjs')).href)};`);
 replaceOnce('const dirs = Object.fromEntries(["data", "output", "temp", "pricing", "profiles", "logs", "downloads"].map((name) => [name, path.join(runRoot, name)]));', `
 const nativeRunRoot = await fs.mkdtemp(path.join(os.tmpdir(), "sqag-spatial-"));
 const dirs = Object.fromEntries(["data", "output", "temp", "pricing", "profiles", "logs", "downloads"].map((name) => [name,
@@ -106,7 +107,7 @@ replaceOnce('  // Resolve any remaining server-added review line', `
   assert(await page.locator('#basisReviewSurface [aria-label="Matched"]').getByText("6 inch Spotlight", { exact: false }).first().isVisible(), "resolved reference not in Matched");
   assert(await page.locator('#basisReviewSurface [aria-label="Review"]').getByText("Large wall-mounted video display", { exact: false }).first().isVisible(), "unit conflict not in Review");
   const manualReview = page.locator('#basisReviewSurface [aria-label="Review"] .basis-line-row')
-    .filter({ hasText: "Custom reception desk" });
+    .filter({ hasText: "Needle punch carpet for the storage corner" });
   assert(await manualReview.isVisible() && !await manualReview.getByText("Price to be discussed").isVisible(),
     "ticking a Review row granted a pricing deferral");
   const boothBox = page.locator("#basisReviewSurface .basis-visual-display");
@@ -333,12 +334,12 @@ replaceOnce('  await writeJson("timings-raw.json", { timings, confirm: result.co
   });
   const floodPrice = byName("LED Flood Light").sale_unit_price;
   assert(reopenedOutput.catalogue && reopenedOutput.quoted === cents(floodPrice * fxRate).toFixed(2)
-    && reopenedOutput.amount === cents(3 * floodPrice * fxRate).toFixed(2), "re-included catalogue FX or amount missing", reopenedOutput);
+    && reopenedOutput.amount === quotedAmount(3, floodPrice).toFixed(2), "re-included catalogue FX or amount missing", reopenedOutput);
   assert(reopenedOutput.deferred && reopenedOutput.deferredUnit === "-" && reopenedOutput.deferredAmount === "Price to be discussed",
     "re-included deferred price rendered incorrectly", reopenedOutput);
   const spotlightPrice = byName("6 inch Spotlight").sale_unit_price;
   assert(reopenedOutput.spotlight?.[0] === cents(spotlightPrice * fxRate).toFixed(2)
-    && reopenedOutput.spotlight?.[1] === cents(7 * spotlightPrice * fxRate).toFixed(2),
+    && reopenedOutput.spotlight?.[1] === quotedAmount(7, spotlightPrice).toFixed(2),
     "catalogue Spotlight price changed after the unmatched tick", reopenedOutput.spotlight);
   result.tickOnlyDeferred = "PASS";
   result.reincludedPricing = "PASS";
@@ -400,7 +401,7 @@ replaceOnce('    const download = await downloadPromise;', `
 replaceOnce('    // The analysis seal is opaque transport', `
     expectedRows.push({ id: "u1-unmatched", description: "Kinetic sculpture", quantity: "2 nos", amount: "Price to be discussed" });
     expectedRows.push({ id: "u1-excluded-match", description: byName("LED Flood Light").description,
-      quantity: "3 nos", amount: cents(3 * floodPrice * fxRate) });
+      quantity: "3 nos", amount: quotedAmount(3, floodPrice) });
     // The analysis seal is opaque transport`);
 replaceOnce('[state.originalAnalysisSnapshot?.pricing_analysis_seal?.mac].filter(Boolean)',
   '[state.originalAnalysisSnapshot?.pricing_analysis_seal?.mac, state.lineItems.find((row) => row.source_basis_line_id === "u1-unmatched")?.deferred_pricing].filter(Boolean)');
@@ -487,30 +488,21 @@ replaceOnce('    result.xlsx = { status: "PASS", expectedRows, validator: checkO
       });
       for (const missingVersion of [undefined, ""]) {
         const previousRequests = saveRequests.length;
-        await page.evaluate((snapshot) => localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(snapshot)),
-          { ...legacySnapshot, pricingDraftVersion: missingVersion });
+        await plantBrowserCopy(page, { ...legacySnapshot, pricingDraftVersion: missingVersion });
         await page.reload({ waitUntil: "domcontentloaded" });
         await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting);
         // A copy saved before copies carried a draft version (no field at all) is held as soon as it
-        // restores over the server's quote, and staff are told to reopen it; it never sends a save.
+        // restores over the server's quote; it never sends a save. One with an empty version is of a quote never
+        // saved, so its work goes to the server right after the refresh, which refuses it. Both say so at once.
         const absent = missingVersion === undefined;
-        if (absent) await page.waitForFunction(() => elements.excelGeneratingModal.classList.contains("is-open"), null, { timeout: 10000 }).catch(() => {});
-        assert(await page.evaluate(async ({ oldTitle, absent }) => {
-          const failure = {};
-          if (absent) {
-            return elements.projectTitle.value === oldTitle && state.pricingDraftVersion === false
-              && elements.excelGeneratingModal.classList.contains("is-open")
-              && /This quote changed in another tab or session/.test(elements.excelGeneratingMessage.textContent)
-              && !(await saveQuoteSessionDraftState({ saveFailure: failure }))
-              && !(await ensureQuoteSession({ synchronizeDraft: true }))
-              && (await refreshLineItemsFromServer()).data.status === "conflict";
-          }
-          return elements.projectTitle.value === oldTitle && state.pricingDraftVersion === "create"
-            && !(await saveQuoteSessionDraftState({ saveFailure: failure })) && failure.failure?.draft_stale
-            && state.pricingDraftVersion === false
-            && !(await ensureQuoteSession({ synchronizeDraft: true }))
-            && (await refreshLineItemsFromServer()).data.status === "conflict";
-        }, { oldTitle: legacySnapshot.quoteDetails.project.title, absent }), "old browser recovery was writable or lost its local copy");
+        await page.waitForFunction(() => elements.excelGeneratingModal.classList.contains("is-open"), null, { timeout: 10000 }).catch(() => {});
+        assert(await page.evaluate(async (oldTitle) => elements.projectTitle.value === oldTitle && state.pricingDraftVersion === false
+          && elements.excelGeneratingModal.classList.contains("is-open")
+          && /This quote changed in another tab or session/.test(elements.excelGeneratingMessage.textContent)
+          && !(await saveQuoteSessionDraftState({ saveFailure: {} }))
+          && !(await ensureQuoteSession({ synchronizeDraft: true }))
+          && (await refreshLineItemsFromServer()).data.status === "conflict", legacySnapshot.quoteDetails.project.title),
+          "old browser recovery was writable or lost its local copy");
         const readback = (await (await browserBoundary.get(api, baseUrl + raceQuote)).json()).quote_session;
         const request = saveRequests[previousRequests]?.postDataJSON();
         assert((absent ? saveRequests.length === previousRequests

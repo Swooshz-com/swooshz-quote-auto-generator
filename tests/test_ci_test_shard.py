@@ -6,7 +6,9 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -93,6 +95,65 @@ class PlanTest(unittest.TestCase):
         self.assertLessEqual(set(data.seconds), tracked)
         self.assertLessEqual(set(data.file_budgets), tracked)
 
+    def test_the_note_on_the_times_is_a_list_in_name_order_with_one_entry_a_line(self):
+        """As one line of thousands of characters it clashed whenever two branches both recorded a time (25 Dec 2026)."""
+        text = (ROOT / shard.DEFAULT_TIMES).read_text(encoding="utf-8")
+        data = json.loads(text)
+        note = data["source"]
+        self.assertIsInstance(note, list)
+        self.assertEqual(text, json.dumps(data, indent=1, ensure_ascii=False) + "\n", "not written with one entry a line")
+        # In name order two branches add in different places; at the end of the list they would always clash.
+        self.assertEqual(note, sorted(note))
+        self.assertEqual(list(data["seconds"]), sorted(data["seconds"]))
+        self.assertLessEqual(max(map(len, note)), 250)
+        names = [entry.split(": ")[0] for entry in note]
+        self.assertEqual(len(names), len(set(names)), "a file whose time is measured again gets its entry replaced")
+        timed = {Path(path).stem for path in data["seconds"]}
+        self.assertEqual([name for name in names if name.startswith("test_") and name not in timed], [])
+
+    def test_git_joins_two_branches_that_each_record_a_time(self):
+        repo = Path(tempfile.mkdtemp(prefix="sqag-times-"))
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
+        times_file = repo / "times.json"
+
+        def git(*args, check=True):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", *args],
+                                  cwd=repo, check=check, capture_output=True, text=True)
+
+        def record(name):
+            data = json.loads(times_file.read_text(encoding="utf-8"))
+            data["seconds"] = dict(sorted({**data["seconds"], f"tests/{name}.py": 1.0}.items()))
+            data["source"] = sorted([*data["source"], f"{name}: its first CI run"])
+            times_file.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+            git("commit", "-qam", name)
+
+        shutil.copyfile(ROOT / shard.DEFAULT_TIMES, times_file)
+        git("init", "-q", "-b", "main")
+        git("add", "times.json")
+        git("commit", "-q", "-m", "times")
+        git("checkout", "-q", "-b", "other")
+        record("test_basis_new")
+        git("checkout", "-q", "main")
+        record("test_saved_changes_new")
+        merged = git("merge", "--no-edit", "other", check=False)
+        self.assertEqual(merged.returncode, 0, merged.stdout[:300])
+        joined = json.loads(times_file.read_text(encoding="utf-8"))
+        for name in ("test_basis_new", "test_saved_changes_new"):
+            self.assertIn(f"{name}: its first CI run", joined["source"])
+            self.assertEqual(joined["seconds"][f"tests/{name}.py"], 1.0)
+
+    def test_every_leg_is_planned_clear_of_its_limit(self):
+        # A slow runner takes up to 1.3 x the usual time, so a leg planned near its limit fails with every test passing.
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        legs = [int(number) for number in re.findall(r"ci_test_shard\.py --shard \S+ \S+ \S+ --of (\d+) ", workflow)]
+        self.assertEqual(len(legs), 1, "ci.yml runs the Python test legs in one place")
+        data = shard.TestTimes.load(ROOT / shard.DEFAULT_TIMES)
+        usual = statistics.median(data.seconds.values())
+        planned = [round(sum(data.seconds.get(path, usual) for path in leg))
+                   for leg in shard.plan_legs(shard.tracked_test_files(ROOT), data.seconds, legs[0])]
+        self.assertLessEqual(max(planned), 0.8 * data.leg_budget,
+                             f"planned seconds per leg {planned}: add a leg in ci.yml, or make the slowest files shorter")
+
 
 class GateTest(unittest.TestCase):
     def check(self, legs_reports, legs=2, budgets=None):
@@ -166,11 +227,26 @@ class GateTest(unittest.TestCase):
 
     def test_time_budgets_fail_slow_files_and_legs(self):
         slow = reports(FILES, seconds={"tests/test_a.py": 50.0})
+        measured = {"tests/test_a.py": 50.0}
         self.assertTrue(any("over its 40 s budget" in p for p in self.check(slow)))
-        raised = times(file_budgets={"tests/test_a.py": {"seconds": 60, "reason": "measured on the slow runner"}})
+        raised = times(file_budgets={"tests/test_a.py": {"seconds": 60, "reason": "measured on the slow runner"}},
+                       seconds=measured)
         self.assertEqual(self.check(slow, budgets=raised), [])
         heavy = reports(FILES, seconds={path: 39.0 for path in FILES})
         self.assertTrue(any("leg budget" in p for p in self.check(heavy, budgets=times(leg_budget_seconds=70))))
+
+    def test_a_file_far_over_its_recorded_time_fails(self):
+        """The legs are dealt by the recorded times, so a stale one puts a leg near its limit unseen."""
+        recorded = times(file_budget_seconds=90, leg_budget_seconds=200, seconds={"tests/test_a.py": 4.0})
+        for path, seconds, limit in (("tests/test_a.py", 38.0, None), ("tests/test_a.py", 39.0, "4 s"),
+                                     ("tests/test_b.py", 30.0, None), ("tests/test_b.py", 31.0, "no time")):
+            with self.subTest(path=path, seconds=seconds):
+                problems = self.check(reports(FILES, seconds={path: seconds}), budgets=recorded)
+                if limit is None:
+                    self.assertEqual(problems, [])
+                    continue
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f"{path} took {seconds:.0f} s, but tests/test-times.json records {limit}", problems[0])
 
     def test_wrong_leg_count_fails(self):
         problems = self.check(reports(FILES), legs=3)

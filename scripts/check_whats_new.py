@@ -7,9 +7,11 @@ entry and point number, without quoting the entry. Exits 0 when fine, 1 when not
 
 `--release <candidate commit>` is the release preflight (docs/internal-uat-coolify-deploy.md, step 1). It reads the
 file as the candidate commit holds it, and also refuses it unless the newest entry is dated after the release live
-runs. Live's release is the source commit named by the image pin on origin's `deployment/internal` branch; its date is
-that commit's day in Singapore, where entries are dated. It fetches that branch itself, so an old copy of the pin is
-never trusted; everything else comes from local Git. Anything it cannot fetch or read is refused, never passed.
+runs and is newer than the newest entry live already has: an entry may be dated ahead of its release, so the day alone
+does not show that the candidate has one of its own. Live's release is the source commit named by the image pin on
+origin's `deployment/internal` branch; its date is that commit's day in Singapore, where entries are dated. It fetches
+that branch itself, so an old copy of the pin is never trusted; everything else comes from local Git. Anything it cannot
+fetch or read is refused, never passed.
 
 A fix to a release from before What's New existed needs no entry, and says so. Git decides that, not an option: neither
 the candidate nor the commit live runs has the notes file anywhere in its history. A file that was deleted or dropped
@@ -138,6 +140,17 @@ class ReleaseNotes:
         raw = self._git(f"{NOTES} in the candidate", "Put the file back before building.", "show", f"{commit}:{NOTES}")
         return parse_whats_new(within_size(raw), singapore_today())
 
+    def live_entries(self, commit: str) -> tuple[WhatsNewEntry, ...]:
+        """The notes staff can already read; none where the commit live runs does not hold the file."""
+        what, advice = "the notes of the commit live runs", f"Run: git fetch origin {commit}"
+        if not self._git(what, advice, "ls-tree", "--full-tree", "--name-only", commit, "--", NOTES):
+            return ()
+        raw = self._git(what, advice, "show", f"{commit}:{NOTES}")
+        try:
+            return parse_whats_new(within_size(raw), singapore_today())
+        except WhatsNewError as exc:
+            raise WhatsNewError(f"in {what}: {exc}") from None
+
     def live_commit(self) -> str:
         advice = f"Run: git fetch origin {BRANCH}"
         tracking = f"refs/remotes/origin/{BRANCH}"
@@ -183,6 +196,11 @@ def release_line(notes: ReleaseNotes, commit: str) -> str:
                 "so staff have no What's New panel.")
     if not entries or dt.date.fromisoformat(entries[0].date) <= live:
         raise WhatsNewError(f"no entry is dated after the release live runs ({live}). Add one to {NOTES} before building.")
+    live_entries = notes.live_entries(live_commit)
+    # Both dates are YYYY-MM-DD, checked by the reader, so text order is date order.
+    if live_entries and entries[0].date <= live_entries[0].date:
+        raise WhatsNewError(f"the newest entry ({entries[0].date}) is not newer than the newest one live already has "
+                            f"({live_entries[0].date}). Add one to {NOTES} before building.")
     return f"{counted(entries)}, the newest ({entries[0].date}) after the release live runs ({live})."
 
 

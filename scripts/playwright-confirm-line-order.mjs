@@ -21,8 +21,8 @@ const lines = [
 ];
 const AS_SHOWN = {
   Matched: ["carpet", "rail", "spotlight", PM, WASTE],
-  Review: ["finish", "door"],
-  Unmatched: ["edging"],
+  Review: ["finish"],
+  Unmatched: ["edging", "door"],
 };
 const TOP_TO_BOTTOM = Object.values(AS_SHOWN).flat();
 const draft = { raw: {
@@ -84,7 +84,7 @@ const decide = async (page, id) => {
   // A line with no quantity is left out; the others go in.
   const choice = id === "finish" ? '[data-basis-tag="Exclude"]' : '[data-basis-tag="Include"], [data-basis-tag="Custom"]';
   await (await run.basisControl(page, id, `.basis-line-tag-button:is(${choice})`)).click();
-  await idle(page);
+  await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
 };
 // Presses Confirm, decides the line it went to and goes on until every line is decided.
 const walk = async (page, expected, when) => {
@@ -133,7 +133,7 @@ try {
   await idle(page);
   await checkAllUndecided(page, "after Re-Analyse");
   for (const id of ["spotlight", "carpet", "finish"]) await decide(page, id);
-  await walk(page, ["rail", PM, WASTE, "door", "edging"], "after Re-Analyse");
+  await walk(page, ["rail", PM, WASTE, "edging", "door"], "after Re-Analyse");
   await run.tag(page, WASTE, "Exclude");
   await confirmToOutput(page);
 
@@ -155,10 +155,15 @@ try {
   same(await standardTags(page), DECIDED, "Modify did not reopen the decisions on the standard service rows");
   for (const [name, reply] of Object.entries({ "failed analysis": { raw: { not: "an analysis" } }, "only a question": onlyAQuestion })) {
     const before = await page.evaluate(() => JSON.stringify(state.quoteBasisSections));
+    await run.openPanel(page, "basis");
+    const cardBefore = await card(page);
     await run.setScenario(reply);
     await startReAnalyse(page);
-    await page.waitForFunction(() => state.workflowStage === "ready_to_analyze" && !appIsBusy(), null, { timeout: 90000 });
+    await page.waitForFunction(() => state.isAnalysisRunning, null, { timeout: 30000 });
+    await page.waitForFunction(() => !appIsBusy() && !document.querySelector("#stepMessagePopup").hidden, null, { timeout: 90000 });
     await idle(page);
+    // The card shows the quote's lines again without a refresh (#209).
+    same(await card(page), cardBefore, `${name}: the card does not show the quote as it was`);
     for (const where of ["on the page", "after a refresh"]) {
       if (where === "after a refresh") await reload(page);
       same(await standardTags(page), DECIDED, `${name}, ${where}: the standard service rows lost their decisions`);

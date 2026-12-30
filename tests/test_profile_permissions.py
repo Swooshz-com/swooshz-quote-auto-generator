@@ -71,6 +71,16 @@ class ProfilePermissionsTest(unittest.TestCase):
                 saved = json.loads(raw)["profile"]
                 identity = saved["id"]
                 self.assertNotEqual(identity, body["id"])
+                # The page sends a new profile again when its first answer was lost (#209): one profile, whatever was lost.
+                keyed = json.dumps({**body, "label": "Synthetic sent twice", "save_key": "0123456789abcdef01234567"})
+                sent = [host.http("POST", "/api/settings/profiles", member_headers, keyed) for _ in range(2)]
+                self.assertEqual([status for status, _, _ in sent], [200, 200], sent)
+                self.assertEqual(json.loads(sent[0][2])["profile"]["id"], json.loads(sent[1][2])["profile"]["id"])
+                for changed, status in (({"label": "Synthetic other name"}, 409), ({"save_key": "short"}, 400), ({"save_key": 5}, 400)):
+                    with self.subTest(changed=changed):
+                        self.assertEqual(host.http("POST", "/api/settings/profiles", member_headers, json.dumps({**json.loads(keyed), **changed}))[0], status)
+                listed = json.loads(host.http("GET", "/api/settings/profiles", member_headers)[2])["company_profiles"]
+                self.assertEqual([profile["label"] for profile in listed if profile["label"].startswith("Synthetic sent")], ["Synthetic sent twice"])
                 # Owning a profile does not grant authority to change its access.
                 inspection = s.DatabaseSqagStorage(url, os.environ["SQAG_INTERNAL_WORKSPACE_ID"], "admin", "support")
                 before = inspection._read_payload("sqag_profiles", "profile_id", identity)

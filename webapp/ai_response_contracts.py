@@ -248,6 +248,8 @@ class ResponseContract:
 CUSTOMER = frozenset({"service"})
 
 DRAFT_SYNTHESIS = ResponseContract("draft_synthesis_v1", obj(
+    # #250: first, so the AI decides it before it drafts a line.
+    booth_shown=Field("boolean", nullable=True, optional=True, instruction="whether any uploaded file pictures a booth"),
     # An area-only reply (#385) is allowed; a project with no size at all is not.
     project=obj(
         (("booth_width", "booth_depth"), ("booth_area_sqm",)),

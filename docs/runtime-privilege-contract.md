@@ -22,10 +22,10 @@ The read-only admission path is
 
 The declared set is deliberately bounded to `public.sqag_*` application objects:
 
-- eleven canonical PostgreSQL migrations and their canonical migration-ledger checksums;
-- the 20 application tables plus `sqag_schema_migrations`;
-- the 32 canonical indexes;
-- the three migrator-owned invoker trigger routines and two migrator-owned,
+- the 20 canonical PostgreSQL migrations and their canonical migration-ledger checksums;
+- the 36 application tables plus `sqag_schema_migrations`;
+- the 39 canonical indexes;
+- the four migrator-owned invoker trigger routines and two migrator-owned,
   runtime-callable security-definer hold-decision routines: historical v1 from
   migration 008 and telemetry-aware v2 from migration 009, plus the admission
   lookup routine from migration 012;
@@ -115,7 +115,7 @@ verifier also observes, only for the declared namespace and roles:
 - explicit column ACL provenance from `pg_attribute.attacl`, expanded without
   a default ACL;
 - grant-option flags;
-- ownership of every declared table, index, and routine, plus exact `pg_proc` identity and `pg_trigger.tgfoid` linkage for every forensic trigger routine;
+- ownership of every declared table, index, and routine, exact `pg_proc` identity and trigger linkage for every trigger routine, and each linked trigger switched on, without a condition, before the change, for each row and for the right changes;
 - nonsecret role attributes;
 - the complete bounded membership collection involving protected roles, matched
   exactly against the manifest role/member/grantor/ADMIN/INHERIT/SET tuples;
@@ -243,7 +243,8 @@ Schema v5 closes `runtime_column_privileges` to two tables. Both have empty
 runtime and maintenance table-level grant lists. Runtime SELECT covers every
 tenant column and every caller column except `verifier`. Tenant UPDATE is
 exactly `create_minute_start`, `create_minute_count`, `create_day_start`,
-`create_day_count`, `active_jobs`, `counter_revision`; caller UPDATE is exactly
+`create_day_count`, `counter_revision` (012 also granted `active_jobs`, a column
+021 drops); caller UPDATE is exactly
 `poll_minute_start`, `poll_minute_count`, `counter_revision`. There are no
 INSERT, DELETE, TRUNCATE, authority writes or grant options, including verifier
 UPDATE. PUBLIC and maintenance have no registry column or routine grants.
@@ -287,7 +288,7 @@ execute permission.
 
 When `SQAG_QUOTE_API_SERVICE_ENABLED` is exactly `true`, startup verifies the
 function's definition and ACL, the API schema and effective runtime privileges,
-and the proofs of migrations 014, 016, 017 and 018. It uses a fresh, time-bounded read-only
+the record guard of migration 021 and the proofs of migrations 014, 016, 017 and 018. It uses a fresh, time-bounded read-only
 transaction with both PostgreSQL roles checked as `sqag_runtime`. A failed check
 exits with status 2 and a support reference before reconciliation or listener
 creation. Flag-off and staff-only startup skip this proof.
@@ -358,8 +359,8 @@ Runtime can read and insert authority and spend-attempt rows, and may update
 only the spend attempt's state, outcome, cost, token counts and settled time.
 Runtime can only insert event rows: it cannot read, change or delete them.
 Maintenance has read-only access to all three tables. Neither role can delete
-or truncate them (until 020, below). Its readiness proof requires the complete 018 schema and
-exact runtime privilege inventory; requiring service custody also requires the
+or truncate them (until 020, below). Its readiness proof requires the complete 018 schema,
+021's record guard and the exact runtime privilege inventory; requiring service custody also requires the
 016 upload and 017 result schemas. The 018 readiness function exposes only the
 existence of its exact ID and checksum at ledger sequence 17.
 
@@ -376,8 +377,81 @@ its file. Runtime gains nothing, maintenance still cannot delete the job
 authority, and nobody can truncate the three 018 tables. The app does not need
 020; the clean-up command refuses to start without it.
 
+### Quotation API record guard (021)
+
+`sqag_quote_api_guard_record_delete()` is an invoker trigger function owned by
+`sqag_migrator`, with a fixed search path and no PUBLIC, runtime or maintenance
+EXECUTE. A row trigger before every delete on `sqag_quote_api_events` and
+`sqag_quote_api_spend_attempts` calls it, so 020's DELETE grant reaches only
+records past 90 days by the database clock, and only send records that are no
+longer reserved and whose job has completed or failed. Any other delete raises
+an error and undoes its statement, whichever role sends it. The function reads
+the job's state as the deleting role, which 020 lets maintenance do. Its body,
+properties, ACL and triggers are source-bound like those of 012's binding
+function. The table owner can still drop or disable a trigger, or make it run after
+the delete, once a statement, for replicas only or under a condition, such as one
+that is never true; the validator, the migration inspection and the API's startup
+check each report that for as long as it lasts.
+
+The guard does not bind the table owner in every way. `sqag_migrator` can switch a
+guard off, delete, and switch it on again; change a record so that the rules allow
+its delete and then delete it; or empty either table with TRUNCATE. Emptying
+`sqag_quote_jobs` or `sqag_quote_requests` with CASCADE also empties the send
+records, but not the events, which point at no other table. None of these is refused,
+and once the guard is back on none leaves a trace for these checks. That role is used
+only for approved migrations; the app and the clean-up never use it.
+
 The runtime role may select, insert and update quote generation admission
 records (`sqag_quote_generation_admissions`). The maintenance role has no
 direct grant on them. They hold ids, a counter, a draft version hash and a
 timestamp only. Quote deletion removes them through the composite foreign key
 after the existing quote deletion checks.
+
+### Start-up check of the older record guards
+
+The app's own start-up check, which needs no API, reads the eight guard triggers on
+the run, audit, feedback and telemetry records with the same rule, and compares the two
+functions behind them, `sqag_reject_immutable_change()` and
+`sqag_require_retention_delete_authorization()`, with the text and properties their
+migrations gave them. The privilege validator and the migration inspection make the same
+comparison, so a guard whose function was emptied while its trigger stayed on is found by
+all three. A trigger or function that is missing, switched off or changed makes the check
+fail: a deployed app does not start, and a retention run stops before it deletes. On a
+local SQLite database only the triggers' names are checked, and the text of the telemetry
+ones.
+
+An app that is already running runs the check when it writes one of these records. What
+happens then depends on whether the record comes before or after the work, and is the
+same when the guards are sound but the database refuses the record itself:
+
+- **Refused as storage that is not available, before anything is done:** new analyses and
+  Excel files, feedback, and opening or downloading a saved Excel or PDF.
+- **Refused before the AI is called, in the same words:** the AI import of a pricing file,
+  AI matching on a pricing reference save (nothing is then saved), the Revise chat on a
+  line, and an analysis already under way. The app stores one record and takes it back
+  before each AI step (`require_ai_attempt_record`), then closes its idle connections and
+  forgets the checks that passed. The record after the call is still written and reads the
+  guards again; if that one is refused, the AI's answer is not used. An analysis already
+  under way has a run record too, and closing it needs the refused record: the run stays
+  `queued` until a start of the app finds it more than 15 minutes old and closes it. That
+  start can close it only once records work again; while they are still refused, the start
+  of a deployed app fails. The failed start says so on its console, with the reference of
+  its `forensic_reconciliation_failed` log line. The refused analysis itself has two log
+  lines, `server_error` and `forensic_persistence_failed`, with two references; staff see
+  the one of `server_error`. For each refused AI step that line holds the cause, the kind of error,
+  the place in the code and, for an analysis or a Revise, the job id.
+- **Answered as saved:** a quote save (a tick or X on a line too), a save of a company
+  profile or its access, a pricing reference save without AI matching, and the choice of
+  a pricing reference's quote template. These are stored before their activity record is
+  written, so the page goes on from the version it stored. The missing record is one
+  `forensic_persistence_failed` line in the server log with the reason
+  `activity_record_refused`, its cause, what was saved and a support reference
+  (`record_stored_change`). It is not written later.
+
+Saving a quote template, and deleting a quote, profile, template or pricing reference, do
+not run the check. A broken guard also turns `forensic_schema` off in the health check; a
+database that refuses only the record does not, so look for that log line.
+
+These checks do not bind the functions' owner. `sqag_migrator` can empty a function and put
+it back between two checks, or keep the old text inside a comment written so that the
+checks still read it as the function's own.

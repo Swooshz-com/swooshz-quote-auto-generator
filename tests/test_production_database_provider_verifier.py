@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sys
 import time
@@ -301,13 +302,19 @@ class FakeLivePostgresConnection:
             row = self.quote_sessions.get((workspace_id, session_id))
             return FakeLivePostgresCursor([row] if row else [])
         if normalized.startswith("select metadata_json from sqag_quote_sessions"):
-            workspace_id = params[0]
-            if "session_id = ?" in normalized:
-                row = self.quote_sessions.get((workspace_id, params[1]))
-                return FakeLivePostgresCursor([row] if row else [])
-            return FakeLivePostgresCursor(
-                self._rows_for_workspace(self.quote_sessions, workspace_id)
-            )
+            row = self.quote_sessions.get((params[0], params[1]))
+            return FakeLivePostgresCursor([row] if row else [])
+        if normalized.startswith("select session_id, ") and "from sqag_quote_sessions where workspace_id = ?" in normalized:
+            # The quote list: every quote's fingerprints, then the texts of those not known yet.
+            workspace_id, *session_ids = params
+            sha256 = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()
+            fingerprints = "pg_catalog.sha256(pg_catalog.convert_to(metadata_json, 'utf8'))" in normalized
+            return FakeLivePostgresCursor([
+                {"session_id": session_id, "metadata_json_sha256": sha256(row["metadata_json"]), "draft_files_json_sha256": sha256(row["draft_files_json"])}
+                if fingerprints else {"session_id": session_id, **row}
+                for (stored_workspace, session_id), row in sorted(self.quote_sessions.items())
+                if (self.leak_workspace_reads or stored_workspace == workspace_id) and (fingerprints or session_id in session_ids)
+            ])
         if normalized.startswith(
             "select session_id, incarnation, category, attempts_json from public.sqag_quote_ai_spend"
         ):

@@ -26,6 +26,8 @@ import types
 import unittest
 import unittest.mock
 
+from webapp import model_intake
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -44,7 +46,7 @@ if os.name == "posix":
 KEY = b"k" * 32
 NONCE = "0123456789abcdef" * 2
 GOOD_FACTS = {
-    "schema": "sqag.helper-facts/1", "blender": "5.2.5 LTS", "kind": "blend",
+    "schema": "sqag.helper-facts/1", "blender": "5.2.6 LTS", "kind": "blend",
     "units": {"known": True, "scale_to_metres": 1.0}, "size": [6.0, 3.0, 2.55],
     "counts": {"objects": 1, "triangles": 12},
     "objects": [{"name": "comp__1__floor", "type": "MESH", "size": [6.0, 3.0, 0.05], "properties": {"finish": "laminate"}}],
@@ -104,7 +106,7 @@ else:
 
 
 def settings(scratch, **overrides):
-    values = dict(key=KEY, blender=sys.executable, blender_version="5.2.5", convert_script="/dev/null",
+    values = dict(key=KEY, blender=sys.executable, blender_version="5.2.6", convert_script="/dev/null",
                   addons="/addons", scratch=scratch, sweep_strays=False)
     values.update(overrides)
     return service.Settings(**values)
@@ -210,6 +212,32 @@ class SignatureAndAdmissionTests(unittest.TestCase):
         self.service.check_headers("obj", stamp, NONCE, signed, "10")
         self.assertRefused("unauthorised", self.service.verify, "obj", stamp, NONCE, signed, digest)
 
+    def test_a_request_stamped_ahead_is_remembered_for_its_whole_window(self):
+        # A caller whose clock is 118 s ahead: its signature stays valid until 238 s from now, and so does its record.
+        stamp, digest = str(self.clock.now + 118), "e" * 64
+        signed = service.signature(KEY, stamp, NONCE, "obj", digest)
+        self.service.verify("obj", stamp, NONCE, signed, digest)
+        for later in (121, 117):  # 121 s on, past an ordinary window; then 238 s on, the last valid moment
+            self.clock.now += later
+            self.service.check_headers("obj", stamp, NONCE, signed, "10")  # control: the time still passes
+            with self.assertRaises(service.Refused) as caught:
+                self.service.verify("obj", stamp, NONCE, signed, digest)
+            self.assertEqual(caught.exception.cause, "replay")
+
+    def test_used_signatures_are_dropped_after_their_window(self):
+        digest = "f" * 64
+
+        def use(number):
+            stamp, nonce = str(self.clock.now), f"{number:032x}"
+            self.service.verify("obj", stamp, nonce, service.signature(KEY, stamp, nonce, "obj", digest), digest)
+
+        for number in range(50):
+            use(number)
+        self.assertEqual(len(self.service._seen), 50)  # control: all kept while their window is open
+        self.clock.now += 121
+        use(50)
+        self.assertEqual(len(self.service._seen), 1)
+
     def test_the_body_may_take_only_what_is_left_of_the_window(self):
         stamp = str(self.clock.now)
         self.assertEqual(self.service.receive_seconds(stamp), 120)
@@ -224,14 +252,12 @@ class SignatureAndAdmissionTests(unittest.TestCase):
         self.assertIn("max_input_bytes", shown)  # control: the rest is still shown
 
     def test_one_runs_and_two_wait_then_busy(self):
-        with contextlib.ExitStack() as stack:
-            for _ in range(3):
-                stack.enter_context(self.service.admitted())
-            self.assertRefused("busy", self.service.admitted().__enter__)
-            self.assertRefused("busy", self.service.check_room)
-        with self.service.admitted():
-            pass
-        self.service.check_room()  # control: free again once the three left
+        for _ in range(3):
+            self.service.take_place()
+        self.assertRefused("busy", self.service.take_place)
+        self.service.leave_place()
+        self.service.take_place()  # control: one left, so one more may come, and no further
+        self.assertRefused("busy", self.service.take_place)
 
     def test_file_type_comes_from_first_bytes(self):
         samples = {
@@ -313,7 +339,7 @@ class FakeBlenderTests(unittest.TestCase):
     def test_a_good_run_returns_checked_outputs_and_measurements(self):
         answer, _ = self.run_mode("ok")
         self.assertEqual(answer["kind"], "blend")
-        self.assertEqual(answer["blender"], "5.2.5")
+        self.assertEqual(answer["blender"], "5.2.6")
         self.assertEqual([view["name"] for view in answer["views"]], ["front", "left", "right", "top"])
         self.assertTrue(all(view["mime"] == "image/jpeg" for view in answer["views"]))
         self.assertTrue(base64.b64decode(answer["views"][0]["data"]).startswith(b"\xff\xd8\xff"))
@@ -381,11 +407,26 @@ class _Runner:
         self.runs = 0
         self.exit_code = 0
         self.error = None
+        self.seconds = 0.0
+        self._lock = threading.Lock()
+        self.running = 0
+        self.most_at_once = 0
 
     def run(self, kind, input_path, job):
-        self.runs += 1
+        with self._lock:
+            self.runs += 1
+            self.running += 1
+            self.most_at_once = max(self.most_at_once, self.running)
         self.entered.set()
-        self.release.wait(10)
+        try:
+            time.sleep(self.seconds)
+            self.release.wait(10)
+            return self.outcome(kind, input_path, job)
+        finally:
+            with self._lock:
+                self.running -= 1
+
+    def outcome(self, kind, input_path, job):
         if self.error:
             raise self.error
         if self.exit_code:
@@ -394,7 +435,8 @@ class _Runner:
         out.mkdir()
         for name in service.VIEW_NAMES:
             (out / f"view-{name}.jpg").write_bytes(b"\xff\xd8\xff0")
-        (out / "model.glb").write_bytes(b"glTF0")
+        # The model names the file it came from, so a test can tell whose answer it got.
+        (out / "model.glb").write_bytes(b"glTF" + hashlib.sha256(Path(input_path).read_bytes()).digest())
         facts = dict(GOOD_FACTS, kind=kind)
         (out / "facts.json").write_text(json.dumps(facts), encoding="ascii")
         return service.Outcome(0, False, 0.1, 0.1, 1024)
@@ -413,6 +455,7 @@ class HttpTests(unittest.TestCase):
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
+        self.service = server.service
         self.url = f"http://127.0.0.1:{server.server_address[1]}"
         self.port = server.server_address[1]
         self.scratch = scratch
@@ -486,7 +529,7 @@ class HttpTests(unittest.TestCase):
         chunked["Transfer-Encoding"] = "chunked"
         self.assertError(self.raw("POST", "/v1/convert", b"4\r\nglTF\r\n0\r\n\r\n", chunked), "bad_request")
         self.assertError(self.raw("POST", "/other", b""), "not_found")
-        self.assertEqual(self.raw("GET", "/healthz"), (200, {"ok": True, "blender": "5.2.5"}))
+        self.assertEqual(self.raw("GET", "/healthz"), (200, {"ok": True, "blender": "5.2.6"}))
 
     def test_second_request_is_busy_while_one_runs(self):
         self.start(max_waiting=0)
@@ -499,6 +542,47 @@ class HttpTests(unittest.TestCase):
         self.runner.release.set()
         thread.join(10)
         self.assertEqual(first["reply"][0], 200)
+
+    def convert_together(self, files):
+        """Each file from its own caller at the same moment; their (status, answer) in order."""
+        replies = [None] * len(files)
+
+        def one(index, data):
+            replies[index] = client.convert(self.url, KEY, "glb", data, timeout=30.0)
+
+        threads = [threading.Thread(target=one, args=item, daemon=True) for item in enumerate(files)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(40)
+        return replies
+
+    def test_files_sent_together_convert_one_at_a_time(self):
+        self.start()
+        self.runner.seconds = 0.3
+        replies = self.convert_together([b"glTF" + mark for mark in (b"A", b"B", b"C")])
+        self.assertEqual([status for status, _ in replies], [200, 200, 200])
+        self.assertEqual(self.runner.runs, 3)
+        self.assertEqual(self.runner.most_at_once, 1)
+
+    def test_each_caller_gets_its_own_files_answer(self):
+        # All three answers are ready before any is sent (each waits at its log line), so an answer that passes
+        # through anything the requests share reaches the wrong caller.
+        self.start()
+        files = [b"glTF" + mark * 8 for mark in (b"A", b"B", b"C")]
+        ready = threading.Barrier(len(files))
+        note = service.Handler._note
+
+        def wait_for_all(handler, status, *args):
+            if status == 200:
+                ready.wait(20)
+            return note(handler, status, *args)
+
+        with unittest.mock.patch.object(service.Handler, "_note", wait_for_all):
+            replies = self.convert_together(files)
+        for data, (status, answer) in zip(files, replies):
+            self.assertEqual(status, 200, answer)
+            self.assertEqual(base64.b64decode(answer["glb"]), b"glTF" + hashlib.sha256(data).digest())
 
     def test_log_lines_carry_no_file_content(self):
         self.start()
@@ -598,6 +682,61 @@ class HttpTests(unittest.TestCase):
         status_line = connection.makefile("rb").readline()
         self.assertTrue(status_line.startswith(b"HTTP/1.1 503 "), status_line)  # not "100 Continue"
 
+    def ask(self, data):
+        """Sends only the headers, asking first as the client does; (connection, its reader, the status line)."""
+        connection = self.send_head(dict(self.signed("glb", data), Expect="100-continue"))
+        reader = connection.makefile("rb")
+        return connection, reader, reader.readline()
+
+    def test_a_file_told_to_go_on_has_its_place(self):
+        # Four large files at once: the last was told to go on, found the places gone and was cut off while it
+        # was being sent, so its caller saw a broken connection instead of "busy". The go-on now takes the place.
+        self.start(max_waiting=0)
+        start_body, do_post = threading.Event(), service.Handler.do_POST
+        self.addCleanup(start_body.set)
+
+        def held(handler):  # the moment between the go-on and the body, made long enough to ask in
+            start_body.wait(10)
+            return do_post(handler)
+
+        data = b"glTF" + b"6" * 8
+        with unittest.mock.patch.object(service.Handler, "do_POST", held):
+            connection, reader, line = self.ask(data)
+            self.assertTrue(line.startswith(b"HTTP/1.1 100 "), line)
+            _, _, line = self.ask(b"glTF7")
+            self.assertTrue(line.startswith(b"HTTP/1.1 503 "), line)  # told before it sends anything
+            self.assertError(client.convert(self.url, KEY, "glb", b"glTF7"), "busy")
+            self.assertEqual(self.runner.runs, 0)
+            start_body.set()
+            connection.sendall(data)
+            self.assertEqual(reader.readline(), b"\r\n")  # the end of "100 Continue"
+            self.assertTrue(reader.readline().startswith(b"HTTP/1.1 200 "))
+        for data in (b"glTF8", b"glTF9"):  # its place was given back, and only once
+            self.assertEqual(client.convert(self.url, KEY, "glb", data)[0], 200)
+        self.assertEqual(self.service._admitted, 0)
+
+    def test_a_caller_gone_after_the_go_on_gives_its_place_back(self):
+        self.start(max_waiting=0)
+        for _ in range(3):
+            connection, reader, line = self.ask(b"glTF9")
+            self.assertTrue(line.startswith(b"HTTP/1.1 100 "), line)
+            reader.close()
+            connection.close()
+            until = time.monotonic() + 10
+            status = None
+            while status != 200 and time.monotonic() < until:
+                status, _ = client.convert(self.url, KEY, "glb", b"glTF0")
+            self.assertEqual(status, 200)
+
+    def test_a_go_on_that_cannot_be_sent_gives_its_place_back(self):
+        self.start(max_waiting=0)
+        with unittest.mock.patch.object(service.http.server.BaseHTTPRequestHandler, "handle_expect_100",
+                                        side_effect=BrokenPipeError), \
+                unittest.mock.patch.object(service.http.server.ThreadingHTTPServer, "handle_error"):
+            _, _, line = self.ask(b"glTF9")
+            self.assertEqual(line, b"")  # the connection ended without an answer
+        self.assertEqual(client.convert(self.url, KEY, "glb", b"glTF0")[0], 200)
+
 
 @unittest.skipUnless(os.name == "posix", "The helper service runs only in its Linux container")
 class SweepTests(unittest.TestCase):
@@ -620,6 +759,716 @@ def load_convert():
     stand_ins["mathutils"].Matrix = stand_ins["mathutils"].Vector = object
     with unittest.mock.patch.dict(sys.modules, stand_ins):
         return load("convert")
+
+
+class FileObject:
+    """An object of a made-up file. Asked for its parent without end, it fails the test instead of hanging it."""
+
+    def __init__(self, name, parent=None, type="MESH", instance_type="NONE"):
+        self.name, self.above, self.type, self.instance_type = name, parent, type, instance_type
+        self.original = self.data = self
+        self.modifiers, self.shape_keys, self.loop_triangles, self.asked = [], None, [0], 0
+        self.library, self.parent_type, self.hide_render, self.show_instancer_for_render = None, "OBJECT", False, True
+        self.hide_viewport, self.show_instancer_for_viewport = False, True
+        self.visible_camera, self.material_slots = True, []
+        self.is_shadow_catcher, self.indirect_only, self.is_holdout = False, False, False
+
+    @property
+    def parent(self):
+        self.asked += 1
+        if self.asked > 1000:
+            raise AssertionError("the walk up the parents does not end")
+        return self.above
+
+    def as_pointer(self):
+        return id(self)
+
+    def indirect_only_get(self):
+        return self.indirect_only
+
+    def holdout_get(self):
+        return self.is_holdout
+
+
+def painted(method="DISPLACEMENT", linked=True, output=True):
+    """A material that moves the surface it is on, or one that lacks something for that."""
+    end = types.SimpleNamespace(inputs={"Displacement": types.SimpleNamespace(is_linked=linked)})
+    material = PlainMaterial()
+    material.displacement_method, material.original = method, material
+    material.node_tree = types.SimpleNamespace(get_output_node=lambda target: end if output and target == "CYCLES" else None)
+    return material
+
+
+class PlainMaterial:
+    """Unlike a SimpleNamespace, it can be in a set, as Blender's own can."""
+
+
+def worked_out(thing):
+    """The mesh Blender works out for a text or a curve and lists right after it, one for each object."""
+    mesh = FileObject(thing.name)
+    mesh.original = thing
+    return mesh
+
+
+def placed_collection(name, parent=None):
+    return FileObject(name, parent, type="EMPTY", instance_type="COLLECTION")
+
+
+class Along:
+    """A place so many metres along x."""
+
+    def __init__(self, metres):
+        self.metres = metres
+
+    def copy(self):
+        return self
+
+    def __matmul__(self, corner):
+        return (corner[0] + self.metres, corner[1], corner[2])
+
+
+class DrawnTests(unittest.TestCase):
+    """What convert.py makes of the list Blender draws, for files too odd or too large to build a fixture of."""
+
+    def drawn(self, *instances, most=20_000, unlisted=(), materials=(), engine="CYCLES"):
+        """Drawn from (object, metres along x[, what places it, copy number]); all are 1 m cubes. The file also holds
+        the unlisted objects and the materials, and renders with the engine."""
+        self.convert, unused = load_convert(), 2 ** 31 - 1
+        self.convert.face_corners = lambda mesh: [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)] if mesh.loop_triangles else []
+        self.convert.standing = lambda place: (place,)
+        self.convert.MAX_NODES = most
+        listed = [types.SimpleNamespace(object=thing, matrix_world=Along(metres), is_instance=bool(placed),
+                                        parent=placed[0] if placed else None, particle_system=None, show_self=True,
+                                        show_particles=any(modifier.type == "PARTICLE_SYSTEM" for modifier in thing.modifiers),
+                                        persistent_id=((placed[1] if placed else ()) + (unused,) * 8)[:8])
+                  for thing, metres, *placed in instances]
+        self.convert.bpy.context = types.SimpleNamespace(
+            evaluated_depsgraph_get=lambda: types.SimpleNamespace(object_instances=listed))
+        self.convert.bpy.data = types.SimpleNamespace(
+            objects=[*dict.fromkeys(thing.original for row in instances for thing in (row[0], *row[2:3])), *unlisted],
+            materials=materials,
+            meshes=types.SimpleNamespace(new_from_object=lambda obj: f"mesh of {obj.name}"))
+        return self.convert.Drawn(engine)
+
+    def tree(self, drawn):
+        """(name, what it hangs from) in the order of the .glb."""
+        found, waiting = [], list(reversed(drawn.top()))
+        while waiting:
+            node = waiting.pop()
+            found.append((node.thing.name, node.above and node.above.thing.name))
+            waiting.extend(reversed(node.below))
+        return found
+
+    def test_the_walk_up_a_loop_of_parents_ends(self):
+        # In a placed copy hangs a part from two empties outside it, which hang from each other. Blender makes no such
+        # file, but a damaged or hostile one can hold it.
+        first, second = FileObject("first", type="EMPTY"), FileObject("second", type="EMPTY")
+        first.above, second.above = second, first
+        copy = placed_collection("copy")
+        drawn = self.drawn((copy, 0), (FileObject("part", first), 3, copy, (0,)))
+        self.assertEqual(self.tree(drawn), [("copy", None), ("part", "copy")])
+
+    def test_parts_that_hang_from_each_other_are_all_kept(self):
+        first, second = FileObject("first"), FileObject("second")
+        first.above, second.above = second, first
+        drawn = self.drawn((first, 0), (second, 2))
+        self.assertEqual(self.tree(drawn), [("second", None), ("first", "second")])
+        self.assertEqual([node.mesh for node in drawn.nodes], ["mesh of first", "mesh of second"])
+
+    def test_a_copy_keeps_what_an_unlisted_object_in_it_places(self):
+        # The copy places a cube that does not show itself and places a ball: only the ball is listed, two levels down.
+        copy, empty_copy = placed_collection("copy"), placed_collection("empty_copy")
+        drawn = self.drawn((copy, 0), (FileObject("ball"), 3, copy, (4, 0)), (empty_copy, 0),
+                           (FileObject("tag", empty_copy), 1))
+        self.assertEqual(self.tree(drawn), [("copy", None), ("ball", "copy"), ("tag", None)])  # a copy of nothing is out
+
+    def test_two_things_on_the_same_corner_each_keep_what_they_place(self):
+        # Blender gives the copies of both on one corner the same number: only its order tells whose the parts are.
+        stand = FileObject("stand", instance_type="VERTS")
+        chair, table, nothing = (placed_collection(name, stand) for name in ("chair", "table", "nothing"))
+        seat, top, leg = FileObject("seat"), FileObject("top"), FileObject("leg")
+        listed = [(stand, 0)]
+        for thing, parts in ((nothing, ()), (chair, (seat,)), (table, (top, leg))):
+            for corner in range(2):
+                listed.append((thing, corner, stand, (corner,)))
+                listed.extend((part, corner, stand, (index, corner)) for index, part in enumerate(parts))
+        chairs, tables = [("chair", "stand"), ("seat", "chair")], [("table", "stand"), ("leg", "table"), ("top", "table")]
+        self.assertEqual(self.tree(self.drawn(*listed)), [("stand", None)] + chairs * 2 + tables * 2)
+
+    def test_each_copy_on_a_corner_keeps_its_own_child(self):
+        cube, cup = FileObject("cube", instance_type="VERTS"), FileObject("cup")
+        tray = cup.above = FileObject("tray", cube)
+        drawn = self.drawn((cube, 0), *((thing, corner, cube, (corner,)) for thing in (tray, cup) for corner in range(3)))
+        self.assertEqual(self.tree(drawn), [("cube", None)] + [("tray", "cube"), ("cup", "tray")] * 3)
+        self.assertEqual([node.above.places[0].metres for node in drawn.nodes if node.thing is cup], [0, 1, 2])
+
+    def test_each_copy_on_a_corner_keeps_its_own_child_in_a_collection_placed_whole(self):
+        # Geometry Nodes places the collection: Blender counts on between the cube and what it places on its corners.
+        scatter, cube, cup = FileObject("scatter"), FileObject("cube", instance_type="VERTS"), FileObject("cup")
+        tray = cup.above = FileObject("tray", cube)
+        drawn = self.drawn((scatter, 0), (cube, 0, scatter, (0, 0)),
+                           *((thing, corner, scatter, (corner, 1, 0)) for thing in (tray, cup) for corner in range(3)))
+        self.assertEqual([(node.above.thing.name, node.above.places[0].metres) for node in drawn.nodes if node.thing is cup],
+                         [("tray", 0), ("tray", 1), ("tray", 2)])
+
+    def test_a_thing_that_loses_what_it_places_in_a_collection_placed_whole_is_noted(self):
+        # The numbers do not say that the shapes come from the thing before them: they stand beside it, so it is too small.
+        lawn, shape = FileObject("lawn"), FileObject("shape")
+        rail, plant, chair, box = FileObject("rail"), FileObject("plant"), placed_collection("chair"), FileObject("box")
+        rail.modifiers, plant.modifiers = ([types.SimpleNamespace(type=kind, show_render=False)]
+                                           for kind in ("NODES", "PARTICLE_SYSTEM"))
+        for thing, noted in ((FileObject("cube", instance_type="VERTS"), True), (chair, True), (rail, True), (plant, True),
+                             (box, False)):  # the box places nothing: the shape is one of the lawn's own
+            with self.subTest(thing.name):
+                self.assertEqual(self.drawn((lawn, 0), (thing, 0, lawn, (2, 7)), (shape, 3, lawn, (0, 3, 7))).missing, noted)
+        for rows in (((chair, 0, lawn, (7,)), (shape, 3, lawn, (0, 7))),  # placed as a thing: its number says so
+                     ((rail, 0, lawn, (2,)), (shape, 3, lawn, (0, 3))),  # placed one by one: the next one's shape
+                     ((chair, 0, lawn, (2, 7)), (shape, 3, lawn, (0, 5, 7)), (shape, 4, lawn, (0, 3, 8)))):
+            self.assertFalse(self.drawn((lawn, 0), *rows).missing)
+
+    def test_a_thing_whose_parent_was_placed_several_times_keeps_its_own_shape(self):
+        # Geometry Nodes places three chairs and a cup of the first chair's as one group: none of the three is the cup's.
+        lawn, chair = FileObject("lawn"), FileObject("chair")
+        cup = FileObject("cup", chair)
+        drawn = self.drawn((lawn, 0), *((chair, index, lawn, (index, 0)) for index in range(3)), (cup, 9, lawn, (3, 0)))
+        self.assertEqual([node.above.thing.name for node in drawn.nodes if node.thing is cup], ["lawn"])
+
+    def test_what_places_unlisted_beside_another_on_a_corner_is_noted(self):
+        # Show Instancer is off for the scatterer: Blender lists only the grass on it, by the number of the chair's seat.
+        plane, seat, blade = FileObject("plane", instance_type="FACES"), FileObject("seat"), FileObject("blade")
+        chair, scatterer = placed_collection("chair", plane), FileObject("scatterer", FileObject("pivot", plane, type="EMPTY"))
+        rows = (plane, 0), (chair, 0, plane, (0,)), (seat, 0, plane, (0, 0)), (blade, 9, plane, (0, 0))
+        scatterer.show_instancer_for_render = False
+        self.assertTrue(self.drawn(*rows, unlisted=[scatterer]).missing)
+        for name, value in (("show_instancer_for_render", True), ("hide_render", True), ("type", "EMPTY"), ("above", None)):
+            with self.subTest(name):  # it is listed, not drawn, listed all the same, or on no corner
+                kept = getattr(scatterer, name)
+                setattr(scatterer, name, value)
+                self.assertFalse(self.drawn(*rows, unlisted=[scatterer]).missing)
+                setattr(scatterer, name, kept)
+        scatterer.type, scatterer.modifiers = "EMPTY", [types.SimpleNamespace(type="NODES")]
+        self.assertTrue(self.drawn(*rows, unlisted=[scatterer]).missing)  # its nodes can give an empty a shape: not listed
+        scatterer.modifiers = []
+        looped = FileObject("looped", scatterer)
+        scatterer.above, looped.show_instancer_for_render = looped, False
+        self.assertFalse(self.drawn(*rows, unlisted=[looped]).missing)  # a loop of parents, on no corner
+
+    def test_particles_that_draw_more_than_is_listed_are_noted(self):
+        # Of moving copies that only some show while working, Blender lists only those.
+        for noted, renders, kind, render_type, percentage in (
+                (True, True, "HAIR", "PATH", 100), (False, False, "HAIR", "PATH", 100), (False, True, "HAIR", "OBJECT", 100),
+                (True, True, "EMITTER", "OBJECT", 50), (True, True, "EMITTER", "COLLECTION", 50),
+                (False, True, "EMITTER", "OBJECT", 100), (False, True, "EMITTER", "HALO", 50),
+                (False, False, "EMITTER", "OBJECT", 50)):
+            with self.subTest(kind=kind, render_type=render_type, percentage=percentage, renders=renders):
+                fountain = FileObject("fountain")
+                settings = types.SimpleNamespace(type=kind, render_type=render_type, display_percentage=percentage)
+                fountain.modifiers = [types.SimpleNamespace(type="PARTICLE_SYSTEM", show_render=renders,
+                                                            particle_system=types.SimpleNamespace(settings=settings))]
+                self.assertEqual(self.drawn((fountain, 0)).missing, noted)
+
+    def test_an_object_on_particles_of_which_only_some_are_measured_is_noted(self):
+        # A render shows all particles that stand still or are baked, and of the others as many as while working.
+        for noted, changes in (
+                (True, {}), (True, {"physics": "KEYED"}), (True, {"physics": "NEWTON", "baked": True}),
+                (False, {"physics": "NEWTON"}), (False, {"shown": 100}), (False, {"renders": False}),
+                (False, {"system": False}), (False, {"kind": "PARTICLE_SYSTEM", "renders": False}), (False, {"hidden": True})):
+            with self.subTest(changes):
+                case = {"kind": "PARTICLE_INSTANCE", "physics": "NO", "baked": False, "shown": 50, "renders": True,
+                        "system": True, "hidden": False, **changes}
+                system = types.SimpleNamespace(
+                    settings=types.SimpleNamespace(type="EMITTER", render_type="NONE", physics_type=case["physics"],
+                                                   display_percentage=case["shown"]),
+                    point_cache=types.SimpleNamespace(is_baked=case["baked"]))
+                part = FileObject("part")
+                part.hide_render = case["hidden"]
+                part.modifiers = [types.SimpleNamespace(type="ARRAY"), types.SimpleNamespace(
+                    type=case["kind"], show_render=case["renders"], particle_system=system if case["system"] else None)]
+                self.assertEqual(self.drawn((FileObject("floor"), 0), unlisted=[part]).missing, noted)
+
+    def test_a_material_that_moves_the_surface_is_noted_where_it_is_drawn(self):
+        for noted, material in ((True, painted()), (True, painted("BOTH")), (False, painted("BUMP")),
+                                (False, painted(linked=False)), (False, painted(output=False))):
+            with self.subTest(method=material.displacement_method, noted=noted):
+                wall = FileObject("wall")
+                wall.material_slots = [types.SimpleNamespace(material=None), types.SimpleNamespace(material=material)]
+                self.assertEqual(self.drawn((wall, 0), materials=[material]).missing, noted)
+        wall.material_slots, unused, plain = [types.SimpleNamespace(material=painted("BUMP"))], painted(), PlainMaterial()
+        plain.node_tree = None
+        self.assertFalse(self.drawn((wall, 0), materials=[unused, plain]).missing)  # nothing drawn has it
+
+    def test_what_no_camera_sees_is_out_with_what_it_places(self):
+        # Of a copy, Blender's renderer asks the thing and the scene's own object that places it.
+        card, tag, copy, chair = FileObject("card"), FileObject("tag"), placed_collection("copy"), placed_collection("chair")
+        tag.above, frame, brush = card, FileObject("frame"), FileObject("brush")
+        strands = types.SimpleNamespace(type="HAIR", render_type="PATH", display_percentage=100)
+        brush.modifiers = [types.SimpleNamespace(type="PARTICLE_SYSTEM", show_render=True,
+                                                 particle_system=types.SimpleNamespace(settings=strands))]
+        for thing in (card, copy, frame, brush):
+            thing.visible_camera = False
+        drawn = self.drawn((card, 50), (tag, 1), (copy, 0), (FileObject("bulb"), 60, copy, (0,)), (chair, 0),
+                           (frame, 70, chair, (0,)), (FileObject("seat"), 2, chair, (1,)), (brush, 80))
+        self.assertEqual(self.tree(drawn), [("chair", None), ("seat", "chair"), ("tag", None)])
+        self.assertEqual((drawn.box[1][0], set(drawn.boxes), drawn.missing), (2.5, {"tag", "chair"}, False))
+        self.assertIsNone(self.drawn((card, 0)).box)
+
+    def test_what_a_render_shows_only_a_shadow_of_is_out_with_what_it_places(self):
+        # Cycles asks a thing and what places it whether it is a Shadow Catcher, and only the latter for Indirect Only.
+        for setting, part_is_out in (("is_shadow_catcher", True), ("indirect_only", False)):
+            with self.subTest(setting):
+                ground, tag, copy, chair = FileObject("ground"), FileObject("tag"), placed_collection("copy"), placed_collection("chair")
+                tag.above, mat = ground, FileObject("mat")
+                for thing in (ground, copy, mat):
+                    setattr(thing, setting, True)
+                rows = ((ground, 50), (tag, 1), (copy, 0), (FileObject("bulb"), 60, copy, (0,)), (chair, 0),
+                        (mat, 3, chair, (0,)), (FileObject("seat"), 2, chair, (1,)))
+                parts = [("seat", "chair")] if part_is_out else [("mat", "chair"), ("seat", "chair")]
+                drawn = self.drawn(*rows)
+                self.assertEqual(self.tree(drawn), [("chair", None), *parts, ("tag", None)])
+                self.assertEqual((drawn.box[1][0], set(drawn.boxes), drawn.missing),
+                                 (2.5 if part_is_out else 3.5, {"tag", "chair"}, False))
+                other = self.drawn(*rows, engine="BLENDER_EEVEE")  # its own render shows them
+                self.assertEqual((self.tree(other), other.box, other.missing), (self.tree(drawn), drawn.box, True))
+
+    def test_only_a_shape_that_another_engine_shows_is_noted(self):
+        lamp, rig, card, hole = FileObject("lamp", type="LIGHT"), FileObject("rig", type="EMPTY"), FileObject("card"), FileObject("hole")
+        for thing in (lamp, rig, card, hole):
+            thing.indirect_only = True
+        card.visible_camera, hole.is_holdout = False, True  # hidden from any engine's camera; of a holdout Cycles shows the hole
+        drawn = self.drawn((lamp, 0), (rig, 0), (card, 9), (hole, 1), engine="BLENDER_EEVEE")
+        self.assertEqual((self.tree(drawn), drawn.missing), ([("hole", None)], False))
+
+    def test_a_thing_that_only_its_copies_tell_of_is_not_named_when_a_render_shows_only_its_shadow(self):
+        for setting in ("is_shadow_catcher", "indirect_only"):
+            with self.subTest(setting):
+                row = FileObject("row", type="EMPTY")
+                setattr(row, setting, True)
+                drawn = self.drawn((FileObject("knob"), 50, row, (0,)), (FileObject("tag", row), 1))
+                self.assertEqual((self.tree(drawn), set(drawn.boxes)), ([("tag", None)], {"tag"}))
+
+    def test_copies_that_no_camera_sees_cost_no_other_copy(self):
+        # Blender can list more of them than the first cut waits for. They are not in the .glb, so nothing has to go.
+        hall, chair, lawn, blade = (FileObject(name) for name in ("hall", "chair", "lawn", "blade"))
+        blade.visible_camera = False
+        crowd = [(lawn, 0), *((blade, 1, lawn, (index,)) for index in range(40))]
+        chairs = [(hall, 0), *((chair, 1, hall, (index,)) for index in range(4))]
+        for rows in (chairs + crowd, crowd + chairs, chairs + crowd[:20] + [(FileObject("knob"), 2, lawn, (50,))] + crowd[20:]):
+            drawn = self.drawn(*rows, most=7)
+            self.assertEqual((len(drawn.nodes), drawn.missing), (6 + (len(rows) - 46), False))
+            for node in drawn.nodes:  # nor are they kept anywhere else, but for the last one: a file can list millions
+                self.assertLessEqual(sum(not copy.thing.visible_camera for copy in node.placed), 1)
+
+    def test_what_a_hidden_copy_places_goes_with_the_copy_that_holds_both(self):
+        # In each tray stands a frame that no camera sees, with cups on it that it does see. Some trays go while Blender
+        # still lists, the rest after: a cup never stays without its tray, and none goes without a note.
+        hall, tray, frame, cup = (FileObject(name) for name in ("hall", "tray", "frame", "cup"))
+        frame.visible_camera = False
+        rows = [(hall, 0)]
+        for index in range(6):
+            rows += [(tray, 1, hall, (index,)), (frame, 1, hall, (0, index))]
+            rows += [(cup, 1, hall, (number, 0, index)) for number in range(3)]
+        drawn = self.drawn(*rows)
+        self.assertEqual(self.tree(drawn), [("hall", None), *6 * [("tray", "hall"), *3 * [("cup", "tray")]]])
+        for most in (2, 3, 4):
+            drawn = self.drawn(*rows, most=most)
+            self.assertTrue(drawn.missing)
+            while True:
+                hung = self.tree(drawn)
+                self.assertEqual(len(hung), len(drawn.nodes))
+                self.assertLessEqual(set(hung), {("hall", None), ("tray", "hall"), ("cup", "tray")})
+                if not drawn.cut(1):
+                    break
+            self.assertEqual(hung, [("hall", None)])
+
+    def test_a_crowd_that_hidden_copies_place_is_cut_before_any_other_copy(self):
+        # On each of 60 stalks that no camera sees sits a flower that it does see. The flowers are the crowd, though each
+        # is the only one on its stalk: they go before the chairs, and the stalks go with them.
+        hall, chair, lawn, stalk, flower = (FileObject(name) for name in ("hall", "chair", "lawn", "stalk", "flower"))
+        chairs = [(hall, 0), *((chair, 1, hall, (index,)) for index in range(4))]
+        crowd = [(lawn, 0)]
+        for index in range(60):
+            crowd += [(stalk, 1, lawn, (index,)), (flower, 1, lawn, (0, index))]
+        for setting, value in (("visible_camera", False), ("is_shadow_catcher", True)):
+            setattr(stalk, setting, value)
+            for rows in (chairs + crowd, crowd + chairs):
+                with self.subTest(setting, first=rows[0][0].name):
+                    drawn = self.drawn(*rows, most=12)
+                    while len(drawn.nodes) > 12:
+                        self.assertTrue(drawn.cut(len(drawn.nodes) - 12))
+                    names = [node.thing.name for node in drawn.nodes]
+                    self.assertEqual((names.count("chair"), names.count("flower"), len(names)), (4, 6, 12))
+                    self.assertTrue(drawn.missing)
+                    for node in drawn.nodes:  # nor does a stalk stay in memory without its flower
+                        self.assertFalse([copy for copy in node.placed if copy.out and not copy.placed])
+            setattr(stalk, setting, not value)
+
+    def test_a_hidden_thing_that_only_its_copies_tell_of_is_not_named(self):
+        # Blender lists its copies and not the thing itself, which does not show itself while it places them.
+        row, tag = FileObject("row", type="EMPTY"), FileObject("tag")
+        row.visible_camera, tag.above = False, row
+        drawn = self.drawn((FileObject("knob"), 50, row, (0,)), (FileObject("knob"), 60, row, (1,)), (tag, 1))
+        self.assertEqual((self.tree(drawn), set(drawn.boxes)), ([("tag", None)], {"tag"}))
+
+    def test_a_thing_without_a_face_is_out_unless_something_belongs_to_it(self):
+        # Its modifiers leave nothing of it when it renders: the app would list a part that no picture shows.
+        gone, rail, table, brush = (FileObject(name) for name in ("gone", "rail", "table", "brush"))
+        thread, sign = FileObject("thread", type="CURVE"), FileObject("sign", type="FONT")  # Blender lists no mesh for a thread
+        for thing in (gone, rail, table, brush):
+            thing.loop_triangles = []
+        strands = types.SimpleNamespace(type="HAIR", render_type="PATH", display_percentage=100)
+        brush.modifiers = [types.SimpleNamespace(type="PARTICLE_SYSTEM", show_render=True,
+                                                 particle_system=types.SimpleNamespace(settings=strands))]
+        drawn = self.drawn((gone, 0), (rail, 0), (FileObject("knob"), 1, rail, (0,)), (table, 0),
+                           (FileObject("cup", table), 2), (brush, 3), (FileObject("marker", type="EMPTY"), 4),
+                           (thread, 5), (sign, 6), (worked_out(sign), 6, sign, (0,)))
+        self.assertEqual(self.tree(drawn), [("brush", None), ("marker", None), ("rail", None), ("knob", "rail"),
+                                            ("sign", None), ("table", None), ("cup", "table")])
+        drawn = self.drawn((rail, 0), *((FileObject("knob"), index, rail, (index,)) for index in range(3)))
+        drawn.cut(3)  # copies too many: they still count in the rail's size, so it keeps its name
+        self.assertEqual(self.tree(drawn), [("rail", None)])
+
+    def test_a_chain_of_things_without_a_face_is_out_up_to_where_something_is_drawn(self):
+        # Without the knob the lid holds nothing, and without the lid the crate. The shelf and the board hold a pot.
+        crate, shelf = FileObject("crate"), FileObject("shelf")
+        lid, board = FileObject("lid", crate), FileObject("board", shelf)
+        knob, label, hook = FileObject("knob", lid), FileObject("label", board), FileObject("hook", shelf)
+        for thing in (crate, lid, knob, shelf, board, label, hook):
+            thing.loop_triangles = []
+        chain = [(crate, 0), (lid, 0), (knob, 0), (shelf, 1), (board, 1), (label, 1), (FileObject("pot", board), 1), (hook, 1)]
+        for rows in (chain, chain[::-1]):
+            drawn = self.drawn(*rows)
+            self.assertEqual(self.tree(drawn), [("shelf", None), ("board", "shelf"), ("pot", "board")])
+            self.assertCountEqual([node.thing.name for node in drawn.nodes], ["shelf", "board", "pot"])
+            self.assertEqual({node.thing.name: [below.thing.name for below in node.below] for node in drawn.nodes},
+                             {"shelf": ["board"], "board": ["pot"], "pot": []})
+
+    def test_a_copy_without_a_face_does_not_count_in_a_cut(self):
+        # It is not in the .glb already: cutting it alone would leave the file too large, and the app would refuse it.
+        lawn, blade, line = FileObject("lawn"), FileObject("blade"), FileObject("line")
+        line.loop_triangles = []
+        drawn = self.drawn((lawn, 0), *((blade, 1, lawn, (index,)) for index in range(20)),
+                           *((line, 1, lawn, (20 + index,)) for index in range(3)))
+        self.assertEqual((len(drawn.nodes), drawn.missing), (21, False))
+        self.assertTrue(drawn.cut(1))
+        self.assertEqual((len(drawn.nodes), drawn.missing), (20, True))
+
+    def test_a_thing_that_places_only_things_without_a_face_is_out(self):
+        crate, line, post = FileObject("crate"), FileObject("line"), FileObject("post")
+        crate.loop_triangles = line.loop_triangles = post.loop_triangles = []
+        drawn = self.drawn((crate, 0), (line, 1, crate, (0,)), (FileObject("cup"), 2), (post, 3), (FileObject("knob"), 4, post, (0,)))
+        self.assertEqual(self.tree(drawn), [("cup", None), ("post", None), ("knob", "post")])
+        copy, marked = placed_collection("copy"), placed_collection("marked")
+        drawn = self.drawn((copy, 0), (line, 1, copy, (0,)), (marked, 0), (line, 1, marked, (0,)),
+                           (FileObject("marker", type="EMPTY"), 1, marked, (1,)))
+        self.assertEqual(self.tree(drawn), [("marked", None), ("marker", "marked")])
+
+    def test_a_thing_keeps_its_name_when_what_it_placed_is_cut_and_not_when_that_drew_nothing(self):
+        # The knob still counts in the shelf's size, also when it goes before the copy that placed it.
+        shelf, copy, knob = FileObject("shelf"), placed_collection("copy"), FileObject("knob")
+        shelf.loop_triangles = []
+        drawn = self.drawn((shelf, 0), (copy, 1, shelf, (0,)), *((knob, 1, shelf, (index, 0)) for index in range(3)))
+        for times in (2, 1, 1):
+            drawn.cut(times)
+        self.assertEqual((self.tree(drawn), drawn.missing), ([("shelf", None)], True))
+        drawn = self.drawn((shelf, 0), *((FileObject("marker", type="EMPTY"), 1, shelf, (index,)) for index in range(3)))
+        self.assertEqual(len(drawn.nodes), 4)
+        drawn.cut(3)
+        self.assertEqual((self.tree(drawn), drawn.missing), ([], False))
+
+    def test_a_part_of_a_placed_collection_keeps_its_child(self):
+        copy, seat = placed_collection("copy"), FileObject("seat")
+        drawn = self.drawn((copy, 0), (seat, 1, copy, (0,)), (FileObject("back", seat), 2, copy, (1,)))
+        self.assertEqual(self.tree(drawn), [("copy", None), ("seat", "copy"), ("back", "seat")])
+
+    def test_a_part_does_not_take_in_what_an_unlisted_one_beside_it_places(self):
+        # The pot does not show itself, so Blender lists only its leaves, right after the plant.
+        copy, leaf = placed_collection("copy"), FileObject("leaf")
+        drawn = self.drawn((copy, 0), (FileObject("plant"), 1, copy, (0,)), (leaf, 5, copy, (0, 1)), (leaf, 9, copy, (1, 1)))
+        self.assertEqual(self.tree(drawn), [("copy", None), ("leaf", "copy"), ("leaf", "copy"), ("plant", "copy")])
+
+    def test_a_text_in_a_collection_placed_whole_is_one_thing(self):
+        # Geometry Nodes places the collection; Blender counts on between a thing in it and what that thing places.
+        lawn, sign, chair = FileObject("lawn"), FileObject("sign", type="FONT"), FileObject("chair")
+        rows = [((sign, copy, lawn, (0, copy)), (worked_out(sign), copy, lawn, (0, 1, copy)), (chair, copy, lawn, (2, copy)))
+                for copy in range(2)]
+        drawn = self.drawn((lawn, 0), *(row for copy in rows for row in copy))
+        self.assertEqual(self.tree(drawn), [("lawn", None)] + [("sign", "lawn"), ("chair", "lawn")] * 2)
+        self.assertTrue(all(node.mesh for node in drawn.nodes))
+
+    def test_a_copy_listed_after_one_that_was_cut_is_not_taken_for_its_shape(self):
+        # The third blade is one copy too many, so the lawn's last copies go while Blender still lists, the first text or
+        # chair with them. The next one's number is that one's with one more before it, as its mesh has it.
+        lawn, blade, sign, chair = (FileObject(name) for name in ("lawn", "blade", "sign", "chair"))
+        sign.type, tag, cup = "FONT", FileObject("tag", sign), FileObject("cup", chair)
+        texts = [(sign, 1, lawn, (9,)), (worked_out(sign), 1, lawn, (0, 9)), (sign, 5, lawn, (0, 3)),
+                 (worked_out(sign), 5, lawn, (0, 0, 3)), (tag, 6, lawn, (1, 3))]
+        chairs = [(chair, 1, lawn, (9,)), (chair, 5, lawn, (0, 3)), (cup, 6, lawn, (1, 3))]
+        for rows, thing, held in ((texts, sign, tag), (chairs, chair, cup)):
+            with self.subTest(thing.name):
+                drawn = self.drawn((lawn, 0), *((blade, 0, lawn, (index,)) for index in range(3)), *rows, most=1)
+                kept = {node.thing: node for node in drawn.nodes}
+                self.assertEqual((kept[thing].places[0].metres, kept[thing].mesh, kept[thing].number),
+                                 (5, f"mesh of {thing.name}", (0, 3)))
+                self.assertIs(kept[held].above, kept[thing])
+                self.assertTrue(drawn.missing)
+
+    def test_two_copies_of_a_thing_with_a_mesh_of_its_own_are_two(self):
+        # The second number is the first's with one more before it, as a text's own mesh has it; a chair's is another chair.
+        lawn, chair = FileObject("lawn"), FileObject("chair")
+        drawn = self.drawn((lawn, 0), (chair, 1, lawn, (0, 0)), (chair, 5, lawn, (0, 3, 0)))
+        self.assertEqual([node.places[0].metres for node in drawn.nodes if node.thing is chair], [1, 5])
+
+    def test_texts_that_follow_a_curve_or_hang_from_what_bends_them_share_no_mesh(self):
+        for change in ({"follow_curve": FileObject("ring", type="CURVE")}, {"above": FileObject("cage", type="LATTICE"),
+                                                                              "parent_type": "LATTICE"},
+                       {"above": FileObject("rig", type="ARMATURE"), "parent_type": "ARMATURE"},
+                       {"above": FileObject("bow", type="CURVE"), "parent_type": ""}):  # Blender has no name for this one
+            with self.subTest(change):
+                first, second = FileObject("first", type="FONT"), FileObject("second", type="FONT")
+                second.data = first
+                for name, value in change.items():
+                    setattr(first, name, value)
+                    setattr(second, name, value)
+                drawn = self.drawn(*(row for text in (first, second) for row in ((text, 0), (worked_out(text), 0, text, (0,)))))
+                self.assertEqual([node.mesh for node in drawn.nodes], ["mesh of first", "mesh of second"])
+
+    def test_texts_that_only_stand_on_another_object_still_share_a_mesh(self):
+        first, second = FileObject("first", FileObject("wall"), type="FONT"), FileObject("second", FileObject("post"), type="FONT")
+        second.data = first
+        drawn = self.drawn(*(row for text in (first, second) for row in ((text, 0), (worked_out(text), 0, text, (0,)))))
+        self.assertEqual({node.mesh for node in drawn.nodes}, {"mesh of first"})
+
+    def test_only_objects_with_the_same_text_and_nothing_of_their_own_share_a_mesh(self):
+        first, second, bent, posed = (FileObject(name, type="FONT") for name in ("first", "second", "bent", "posed"))
+        second.data = bent.data = first
+        bent.modifiers = [types.SimpleNamespace(type="BEND")]
+        posed.shape_keys, twin = object(), FileObject("twin", type="FONT")
+        twin.data = posed
+        texts = (first, second, bent, posed, twin)
+        drawn = self.drawn(*(row for text in texts for row in ((text, 0), (worked_out(text), 0, text, (0,)))))
+        self.assertEqual({node.thing.name: node.mesh for node in drawn.nodes},
+                         {"first": "mesh of first", "second": "mesh of first", "bent": "mesh of bent",
+                          "posed": "mesh of posed", "twin": "mesh of twin"})
+
+    def test_parts_come_by_name_and_a_part_below_a_light_after_them(self):
+        light = FileObject("lamp", type="LIGHT")
+        things = [FileObject(name) for name in ("comp__10__b", "COMP__2__a", "comp__1__c")]
+        drawn = self.drawn((FileObject("a_shade", light), 0), (light, 0), (FileObject("eye", type="CAMERA"), 0),
+                           *((thing, 0) for thing in things))
+        self.assertEqual([name for name, _ in self.tree(drawn)], ["comp__1__c", "COMP__2__a", "comp__10__b", "a_shade"])
+
+    def test_the_limits_are_what_the_app_reads(self):
+        convert = load_convert()
+        self.assertEqual((convert.MAX_NODES, convert.MAX_DESCRIPTION),
+                         (model_intake.LIMITS["nodes"], model_intake.LIMITS["json_bytes"]))
+
+    def test_a_crowd_is_cut_before_any_placed_part(self):
+        lawn, blade, copy = FileObject("lawn"), FileObject("blade"), placed_collection("counter")
+        parts = [(FileObject(name), 1, copy, (index,)) for index, name in enumerate(("base", "top"))]
+        drawn = self.drawn((lawn, 0), *((blade, 2 + index, lawn, (index,)) for index in range(100)), (copy, 1), *parts,
+                           most=20)  # more than four times over: cut while Blender still lists, too
+        self.assertTrue(drawn.cut(len(drawn.nodes) - 20))
+        counter = [("counter", None), ("base", "counter"), ("top", "counter")]
+        self.assertEqual(self.tree(drawn), counter + [("lawn", None)] + [("blade", "lawn")] * 16)
+        self.assertEqual((drawn.missing, drawn.box[1][0]), (True, 101.5))  # what is cut is measured and noted
+        self.assertEqual([node.places[0].metres for node in drawn.nodes if node.thing is blade], list(range(2, 18)))
+
+    def test_a_cut_counts_only_what_the_glb_loses(self):
+        lawn, blade, nothing = FileObject("lawn"), FileObject("blade"), placed_collection("nothing")
+        drawn = self.drawn((lawn, 0), *((blade, 0, lawn, (index,)) for index in range(3)), (nothing, 0, lawn, (3,)))
+        self.assertFalse(drawn.missing)
+        self.assertTrue(drawn.cut(1))  # the copy of nothing is not in the .glb: a blade goes as well
+        self.assertEqual((self.tree(drawn), drawn.missing), ([("lawn", None)] + [("blade", "lawn")] * 2, True))
+
+    def test_many_placed_chairs_are_all_kept(self):
+        chairs = [placed_collection(f"chair{index}") for index in range(20)]
+        pieces = [FileObject(f"piece{index}") for index in range(45)]
+        drawn = self.drawn(*(row for chair in chairs for row in
+                             [(chair, 0), *((piece, 0, chair, (index,)) for index, piece in enumerate(pieces))]))
+        self.assertEqual((len(drawn.nodes), drawn.missing), (20 * 46, False))
+
+    def test_the_scenes_own_parts_are_never_cut(self):
+        # Too many of them for the app: written as they are, once, and the app refuses the file.
+        drawn = self.drawn(*((FileObject(f"part{index}"), 0) for index in range(30)), most=20)
+        self.assertFalse(drawn.cut(10))
+        self.assertEqual((len(drawn.nodes), drawn.missing), (30, False))
+        written = []
+        self.convert.bpy.data.scenes = types.SimpleNamespace(remove=lambda scene: None)
+        self.convert.ExportScene = lambda drawn, metres: types.SimpleNamespace(
+            scene=None, names=drawn.nodes, shapes=len(drawn.nodes), write=written.append)
+        self.convert.described = lambda path: ([{"mesh": 0}] * 30, 5)
+        self.assertFalse(self.convert.export_glb("out", drawn, 1.0))
+        self.assertEqual(len(written), 1)
+
+
+def keyed(path):
+    """Key frames for the setting at this path, as Blender keeps them in a file."""
+    strip = types.SimpleNamespace(channelbags=[types.SimpleNamespace(fcurves=[types.SimpleNamespace(data_path=path)])])
+    return types.SimpleNamespace(layers=[types.SimpleNamespace(strips=[strip])])
+
+
+def opened(mode="OBJECT", **things):
+    """Has convert.py open a .blend saved in this mode with these things: the modes it sets, and its notes."""
+    convert, modes = load_convert(), []
+    scene = types.SimpleNamespace(unit_settings=types.SimpleNamespace(scale_length=1.0, system="METRIC"))
+    active = types.SimpleNamespace(active=mode and types.SimpleNamespace(mode=mode))
+    convert.bpy.context = types.SimpleNamespace(scene=scene, view_layer=types.SimpleNamespace(objects=active))
+    convert.bpy.ops = types.SimpleNamespace(wm=types.SimpleNamespace(open_mainfile=lambda **options: None),
+                                            object=types.SimpleNamespace(mode_set=lambda mode: modes.append(mode)))
+    convert.bpy.data = types.SimpleNamespace(**{kind: things.get(kind, []) for kind in (
+        "scenes", "libraries", "images", "texts", "actions", "objects", "particles", "curves", "metaballs", "node_groups")})
+    return modes, convert.load("blend", "a file")[3]
+
+
+def layer(name, *children, exclude=False, indirect_only=False):
+    """What a view layer keeps of a collection and of those in it."""
+    return types.SimpleNamespace(collection=types.SimpleNamespace(name_full=name), children=children, exclude=exclude,
+                                 indirect_only=indirect_only)
+
+
+class RenderSettingsTests(unittest.TestCase):
+    """convert.py measures what the pictures show: of each setting a file keeps twice, the one for rendering."""
+
+    def show(self, **things):
+        """Has convert.py show only what renders of a file with these things. Returns the settings it changed."""
+        convert = load_convert()
+        convert.bpy.data = types.SimpleNamespace(**{kind: things.get(kind, []) for kind in (
+            "collections", "objects", "particles", "curves", "metaballs", "node_groups")})
+        parts = [thing for kind in things.values() for thing in kind]
+        parts += [part for thing in parts for held in ("modifiers", "splines", "nodes") for part in getattr(thing, held, ())]
+        before = [dict(vars(part)) for part in parts]
+        convert.show_only_what_renders()
+        return {name for part, was in zip(parts, before) for name in was if vars(part)[name] != was[name]}
+
+    def test_the_new_view_layer_takes_over_what_the_files_own_leaves_out_or_hides(self):
+        own = layer("all", layer("spare", exclude=True), layer("lights", layer("cards", indirect_only=True)), layer("gone"))
+        new = layer("all", layer("lights", layer("cards")), layer("spare"))
+        load_convert().copy_layer_settings(own, new)
+        lights, spare = new.children
+        self.assertEqual([(each.exclude, each.indirect_only) for each in (lights, *lights.children, spare)],
+                         [(False, False), (False, True), (True, False)])
+
+    def assert_noted_when_keyed(self, changed):
+        """Blender works out a key frame again after the helper has set the setting: sizes and pictures may still differ."""
+        self.assertTrue(changed)
+        for name in sorted(changed):
+            with self.subTest("a key frame", setting=name):
+                self.assertEqual(opened(actions=[keyed(name)])[1], {"parts_missing"})
+
+    @staticmethod
+    def thing(**settings):
+        return types.SimpleNamespace(**{"library": None, **settings})
+
+    def test_a_modifier_works_as_it_renders(self):
+        modifiers = {
+            "off while working": ({"show_viewport": False, "show_render": True}, {"show_viewport": True}),
+            "off for rendering": ({"show_viewport": True, "show_render": False}, {"show_viewport": False}),
+            "finer for rendering": ({"levels": 0, "render_levels": 2}, {"levels": 2}),
+            "coarser for rendering": ({"levels": 3, "render_levels": 0}, {"levels": 0}),
+            "smoothed in the pictures alone": ({"levels": 0, "render_levels": 0, "use_adaptive_subdivision": True},
+                                               {"use_adaptive_subdivision": False}),
+            "more turns": ({"steps": 3, "render_steps": 16}, {"steps": 16}),
+            "finer waves": ({"viewport_resolution": 2, "resolution": 7}, {"viewport_resolution": 7}),
+        }
+        items = {name: self.thing(**{"show_viewport": True, "show_render": True, **before})
+                 for name, (before, _) in modifiers.items()}
+        linked = self.thing(show_viewport=True, show_render=False)
+        library = FileObject("linked")
+        library.library, library.modifiers = object(), [linked]
+        thing = FileObject("thing")
+        thing.modifiers = list(items.values())
+        changed = self.show(objects=[thing, library])
+        for name, (before, after) in modifiers.items():
+            with self.subTest(name):
+                self.assertEqual({key: getattr(items[name], key) for key in after}, after)
+                rendering = {key: value for key, value in before.items() if key not in after}
+                self.assertEqual({key: getattr(items[name], key) for key in rendering}, rendering)  # never the other way
+        self.assertTrue(linked.show_viewport)
+        self.assert_noted_when_keyed(changed)
+
+    def test_what_shows_is_what_renders(self):
+        shown, off = FileObject("shown"), FileObject("off")
+        empty, shaped = FileObject("empty", type="EMPTY"), FileObject("shaped", type="EMPTY")
+        shaped.modifiers = [self.thing(type="NODES")]
+        shown.hide_viewport = off.hide_render = True
+        off.show_instancer_for_render = empty.show_instancer_for_render = shaped.show_instancer_for_render = False
+        shown.show_instancer_for_viewport = empty.show_instancer_for_viewport = False
+        group = self.thing(hide_viewport=False, hide_render=True)
+        changed = self.show(objects=[shown, off, empty, shaped], collections=[group])
+        self.assertEqual((shown.hide_viewport, off.hide_viewport, group.hide_viewport), (False, True, True))
+        # An empty draws nothing: it is listed so that it keeps its name and what it places. Geometry Nodes can give one a
+        # shape, which would then be measured and is in no picture.
+        self.assertEqual([thing.show_instancer_for_viewport for thing in (shown, off, empty, shaped)],
+                         [True, False, True, False])
+        self.assert_noted_when_keyed(changed)
+
+    def test_particles_curves_and_balls_work_as_they_render(self):
+        hair, drops = (self.thing(type=kind, display_method="NONE", display_percentage=10, child_percent=10,
+                                  rendered_child_count=100) for kind in ("HAIR", "EMITTER"))
+        patch, hidden = self.thing(hide=False), self.thing(hide=True)
+        rough, plain = (self.thing(resolution_u=2, render_resolution_u=number, resolution_v=3, render_resolution_v=number,
+                                   splines=[patch, hidden]) for number in (24, 0))
+        ball = self.thing(resolution=0.4, render_resolution=0.2, update_method="NEVER")
+        changed = self.show(particles=[hair, drops], curves=[rough, plain], metaballs=[ball])
+        self.assertEqual((hair.display_method, hair.display_percentage, hair.child_percent), ("RENDER", 100, 100))
+        self.assertEqual((drops.display_method, drops.display_percentage, drops.child_percent), ("RENDER", 10, 100))
+        self.assertEqual((rough.resolution_u, rough.resolution_v, plain.resolution_u, plain.resolution_v), (24, 24, 2, 3))
+        self.assertEqual((ball.resolution, ball.update_method), (0.2, "UPDATE_ALWAYS"))
+        self.assertEqual((patch.hide, hidden.hide), (False, False))  # hidden while editing alone: a render draws both
+        self.assert_noted_when_keyed(changed)
+
+    def test_nodes_that_ask_for_the_viewport_get_the_answer_of_a_render(self):
+        asks, other = (types.SimpleNamespace(bl_idname=name, mute=False) for name in (
+            "GeometryNodeIsViewport", "GeometryNodeMeshCube"))
+        told = []
+        trees = [self.thing(nodes=nodes, update_tag=lambda name=name: told.append(name))
+                 for name, nodes in (("asks", [asks, other]), ("does not", [other]))]
+        changed = self.show(node_groups=trees)
+        self.assertEqual((asks.mute, other.mute), (True, False))
+        self.assertEqual(told, ["asks"])  # Blender sees no change in it, and would keep the shape it has worked out
+        self.assert_noted_when_keyed(changed)
+
+
+class OpenedFileTests(unittest.TestCase):
+    """What convert.py does with a .blend as it opens it, and what it notes."""
+
+    def test_a_file_saved_while_someone_was_editing_it_is_taken_out_of_that(self):
+        for mode, set_to in (("EDIT", ["OBJECT"]), ("SCULPT", ["OBJECT"]), ("OBJECT", []), ("POSE", []), (None, [])):
+            with self.subTest(mode):  # a pose is drawn and rendered alike, and a hidden rig cannot leave it; None: no object
+                self.assertEqual(opened(mode)[0], set_to)
+
+    def test_a_part_that_stays_in_edit_or_sculpt_mode_is_noted(self):
+        # Only the active object and those of its kind leave the mode with it. What is left is not listed as it renders.
+        for mode, noted in (("EDIT", {"parts_missing"}), ("SCULPT", {"parts_missing"}), ("POSE", set()), ("OBJECT", set())):
+            with self.subTest(mode):
+                self.assertEqual(opened(objects=[types.SimpleNamespace(mode=mode, animation_data=None)])[1], noted)
+
+    def test_a_key_frame_or_driver_on_a_setting_kept_twice_is_noted(self):
+        # Blender works it out again after the helper has set it, so sizes and pictures may still differ. The settings the
+        # helper changes are checked with each test above; these are the ones it takes the values from.
+        rendering = ("hide_render", "show_instancer_for_render", 'modifiers["a.b"].show_render', "render_levels",
+                     "render_steps", "resolution", "render_resolution", "rendered_child_count", "render_resolution_u",
+                     "render_resolution_v")
+        for path in (*rendering, "location", 'modifiers["a.levels"]["Socket_2"]'):
+            with self.subTest("a key frame", path=path):
+                self.assertEqual(opened(actions=[keyed(path)])[1], {"parts_missing"} if path in rendering else set())
+        still, turned, switched = (types.SimpleNamespace(mode="OBJECT", animation_data=path and types.SimpleNamespace(
+            drivers=[types.SimpleNamespace(data_path=path)]), bl_idname="") for path in (None, "location", "hide_render"))
+        for kind in ("objects", "particles", "curves", "metaballs", "node_groups"):
+            with self.subTest("a driver", kind=kind):
+                self.assertEqual(opened(**{kind: [still, turned, switched]})[1], {"parts_missing"})
+        self.assertEqual(opened(objects=[still, turned])[1], set())
+
+    def test_nodes_that_ask_for_a_camera_are_noted(self):
+        # None is there while measuring, and each picture has its own. The compositor, which can ask too, is left out.
+        def tree(name="GeometryNodeInputActiveCamera", mute=False, linked=True, kind="GeometryNodeTree"):
+            node = types.SimpleNamespace(bl_idname=name, mute=mute, outputs=[types.SimpleNamespace(is_linked=linked)])
+            return types.SimpleNamespace(bl_idname=kind, nodes=[node], animation_data=None)
+        for noted, asks in ((True, {}), (True, {"name": "GeometryNodeCameraInfo"}), (False, {"name": "GeometryNodeMeshCube"}),
+                            (False, {"mute": True}), (False, {"linked": False}), (False, {"kind": "CompositorNodeTree"})):
+            with self.subTest(asks):
+                self.assertEqual(opened(node_groups=[tree("GeometryNodeMeshCube"), tree(**asks)])[1],
+                                 {"parts_missing"} if noted else set())
 
 
 class FactsCapTests(unittest.TestCase):

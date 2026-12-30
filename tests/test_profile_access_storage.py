@@ -1,9 +1,11 @@
 """Offline real-SQLite profile isolation, with BLOB and synthetic object adapters."""
+import concurrent.futures
 import contextlib
 import copy
 import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -96,13 +98,112 @@ class ProfileAccessStorageTest(ProfileStorageCase, unittest.TestCase):
             self.assertEqual(updated["revision"], 2)
             for action in (
                 lambda: owner.delete_profile(first["id"], revision=1),
-                lambda: owner.save_profile({**self.profile(), "id": first["id"]}, operation="update", revision=1),
+                # Other contents than the profile holds: an update sent twice is test_an_update_sent_twice_is_saved_once.
+                lambda: owner.save_profile({**self.profile("Another name"), "id": first["id"]}, operation="update", revision=1),
             ):
                 with self.assertRaises(s.SqagStorageAccessError):
                     action()
             for key in ("_access", "_revision", "permissions"):
                 with self.assertRaises(ValueError):
                     owner.save_profile({**self.profile(), key: {}}, operation="create")
+
+    # The page sends a new profile again when its first answer was lost (#209). Both carry one save key.
+    KEY = "0123456789abcdef01234567"
+
+    def test_a_new_profile_sent_twice_is_one_profile(self):
+        for mode in ("local", "database", "object"):
+            with self.subTest(mode=mode), self.stores(mode) as store:
+                owner = store("staff-a")
+                first = owner.save_profile(self.profile(), operation="create", save_key=self.KEY)
+                before = owner._read_payload("sqag_profiles", "profile_id", first["id"])
+                again = owner.save_profile(self.profile(), operation="create", save_key=self.KEY)
+                self.assertEqual((again["id"], again["revision"]), (first["id"], 1))
+                self.assertEqual(owner._read_payload("sqag_profiles", "profile_id", first["id"]), before)
+                self.assertEqual(len(owner.list_company_profiles()), 1)
+                # The key belongs to the person: in other hands, in another workspace, or another key, it is another save.
+                for other in (store("staff-b"), store("staff-a", workspace="workspace-other")):
+                    self.assertNotEqual(other.save_profile(self.profile(), operation="create", save_key=self.KEY)["id"], first["id"])
+                self.assertNotEqual(owner.save_profile(self.profile(), operation="create", save_key="f" * 24)["id"], first["id"])
+
+    def test_two_sends_of_one_new_profile_at_once_are_one_profile(self):
+        with self.stores() as store:
+            barrier = threading.Barrier(2)
+
+            def send(_index):
+                barrier.wait(timeout=10)
+                return store("staff-a").save_profile(self.profile(), operation="create", save_key=self.KEY)["id"]
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                ids = list(pool.map(send, range(2)))
+            self.assertEqual(len(set(ids)), 1)
+            self.assertEqual([profile["id"] for profile in store("staff-a").list_company_profiles()], ids[:1])
+
+    def test_a_save_key_never_answers_saved_for_other_contents(self):
+        layout = s.DEFAULT_QUOTE_LAYOUT_TEMPLATE_PATH.read_bytes()
+        with_layout = lambda content: {**self.profile(), "_pack_assets": {"quotation_layout": {"filename": "quotation-layout.xlsx", "bytes": content}}}
+        other_layout = s.xlsx_bytes_with_embedded_layout_rules(layout, {**s.default_layout_rules_payload(), "synthetic": True})
+        self.assertNotEqual(layout, other_layout)
+        for mode in ("database", "object"):
+            with self.subTest(mode=mode), self.stores(mode) as store:
+                owner = store("staff-a")
+                first = owner.save_profile(with_layout(layout), operation="create", save_key=self.KEY)
+                self.assertEqual(owner.save_profile(with_layout(layout), operation="create", save_key=self.KEY)["id"], first["id"])
+                before = owner._read_payload("sqag_profiles", "profile_id", first["id"])
+
+                def refused(profile):
+                    with self.assertRaises(s.SqagStorageAccessError) as caught:
+                        owner.save_profile(profile, operation="create", save_key=self.KEY)
+                    self.assertEqual((caught.exception.status, caught.exception.reason), (409, "profile_collision"))
+
+                refused(self.profile("Another name"))
+                refused({**self.profile(), "defaults": {"company": {"name": "Another Synthetic Company"}}})
+                refused(with_layout(other_layout))
+                self.assertEqual(owner._read_payload("sqag_profiles", "profile_id", first["id"]), before)
+                # A deleted profile does not come back, and is never said to be saved.
+                self.assertTrue(owner.delete_profile(first["id"], revision=1))
+                refused(with_layout(layout))
+                self.assertEqual(owner.list_company_profiles(), [])
+
+    def test_an_update_sent_twice_is_saved_once(self):
+        layout = s.DEFAULT_QUOTE_LAYOUT_TEMPLATE_PATH.read_bytes()
+        other_layout = s.xlsx_bytes_with_embedded_layout_rules(layout, {**s.default_layout_rules_payload(), "synthetic": True})
+        with_layout = lambda profile, content: {**profile, "_pack_assets": {"quotation_layout": {"filename": "quotation-layout.xlsx", "bytes": content}}}
+        for mode in ("local", "database", "object"):
+            with self.subTest(mode=mode), self.stores(mode) as store:
+                owner = store("staff-a")
+                profile_id = owner.save_profile(self.profile(), operation="create")["id"]
+                sent = {**self.profile(), "id": profile_id, "defaults": {"company": {"name": "Replaced Synthetic Company"}}}
+                if mode != "local":
+                    sent = with_layout(sent, layout)
+                update = lambda profile, who=owner: who.save_profile(profile, operation="update", revision=1)
+                self.assertEqual(update(sent)["revision"], 2)
+                before = owner._read_payload("sqag_profiles", "profile_id", profile_id)
+                self.assertEqual((update(sent)["id"], update(sent)["revision"]), (profile_id, 2))
+
+                def refused(profile, reason="profile_revision_conflict", who=owner):
+                    with self.assertRaises(s.SqagStorageAccessError) as caught:
+                        update(profile, who)
+                    self.assertEqual(caught.exception.reason, reason)
+
+                refused({**sent, "defaults": {"company": {"name": "Another Synthetic Company"}}})
+                refused({**sent, "label": "Another name"})
+                if mode != "local":
+                    refused(with_layout(sent, other_layout))
+                refused(sent, "profile_unavailable", store("staff-b"))
+                self.assertEqual(owner._read_payload("sqag_profiles", "profile_id", profile_id), before)
+                self.assertTrue(owner.delete_profile(profile_id, revision=2))
+                refused(sent, "profile_unavailable")
+
+    def test_a_save_key_is_checked_and_only_for_a_new_profile(self):
+        with self.stores() as store:
+            owner = store("staff-a")
+            for key in ("short", "x" * 65, "has spaces in it, sixteen", "../../profiles/other"):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    owner.save_profile(self.profile(), operation="create", save_key=key)
+            first = owner.save_profile(self.profile(), operation="create")
+            with self.assertRaises(ValueError):
+                owner.save_profile({**self.profile(), "id": first["id"]}, operation="update", revision=1, save_key=self.KEY)
+            self.assertEqual(len(owner.list_company_profiles()), 1)
 
     def test_admin_own_personal_and_shared_management(self):
         for mode in ("database", "object"):

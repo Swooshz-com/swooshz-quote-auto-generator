@@ -5,11 +5,12 @@ Without it every test here is skipped with that reason, unless SQAG_BLENDER_HELP
 missing image a failure (the CI job sets it). Test files are built by the image's own pinned Blender
 (tests/blender_helper/make_fixtures.py). The helper container runs as it would in service: internal-only
 network, read-only system disk, no capabilities, process, CPU and memory caps (HELPER_RUN_FLAGS, the reference
-for docs/blender-helper.md). Render time and memory per format go to _logs/blender-helper/measurements.json.
+for docs/blender-helper.md). Render time and memory of FULL_SIZE go to _logs/blender-helper/measurements.json.
 """
 from __future__ import annotations
 
 import base64
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -21,7 +22,8 @@ import tempfile
 import time
 import unittest
 
-from webapp.model_intake import read_design
+from webapp.design_converter import CONVERTED_KINDS, HelperConverter
+from webapp.model_intake import IntakeRefused, read_design
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = os.environ.get("SQAG_BLENDER_HELPER_IMAGE", "")
@@ -53,6 +55,9 @@ FORMATS = {
     "booth.3ds": ("3ds", False, None, PART_TYPES - {"display"}),
     "booth.glb": ("glb", True, 1.0, PART_TYPES),
 }
+# Converted with pictures as in service, for their size, time and memory: the same scene in every format, so one file
+# tells it for all. The others get small ones, which are quicker.
+FULL_SIZE = ("booth.blend",)
 
 
 def docker(*args, timeout=900, stdin=None, check=True):
@@ -77,6 +82,36 @@ def jpeg_size(data):
 def brief(answer):
     """An answer without its pictures and model, for assertion messages."""
     return {key: value for key, value in answer.items() if key not in ("views", "glb")}
+
+
+def description_size(data):
+    """Bytes of a .glb's scene description, padding included."""
+    return struct.unpack("<I", data[12:16])[0]
+
+
+def glb_nodes(data):
+    return json.loads(data[20:20 + description_size(data)])["nodes"]
+
+
+def glb_names(data):
+    """How often each node name appears in a .glb."""
+    return Counter(node.get("name") for node in glb_nodes(data))
+
+
+def shapes_in(data):
+    """How many shapes a .glb places."""
+    return sum("mesh" in node for node in glb_nodes(data))
+
+
+def meshes_in(data):
+    """How many different meshes those shapes are."""
+    return len({node["mesh"] for node in glb_nodes(data) if "mesh" in node})
+
+
+def app_reads(kind, data, answer):
+    """The evidence the app makes of a file and the helper's real answer to it, its size check included."""
+    made = HelperConverter("http://helper:8080", b"k" * 32, transport=lambda *args, **options: (200, answer))
+    return read_design(data, name=f"design.{kind}", converter=made)
 
 
 def writable_dir(parent, name):
@@ -206,19 +241,23 @@ class BlenderHelperContainerTests(unittest.TestCase):
     def test_each_format_converts_to_views_and_a_glb_m1_reads(self):
         for fixture, (kind, units_known, scale, part_types) in FORMATS.items():
             with self.subTest(fixture=fixture):
-                status, answer = self.convert(self.helper, kind, self.fixture(fixture))
-                self.assertEqual(status, 200, answer)
-                self.measurements[fixture] = answer["stats"]
-                self.assertEqual(answer["blender"], "5.2.5")
+                if fixture in FULL_SIZE:
+                    status, answer = self.convert(self.helper, kind, self.fixture(fixture))
+                    self.assertEqual(status, 200, brief(answer))
+                    self.measurements[fixture] = answer["stats"]
+                else:
+                    answer = self.with_small_pictures(fixture, kind)
+                self.assertEqual(answer["blender"], "5.2.6")
                 self.assertEqual([view["name"] for view in answer["views"]], ["front", "left", "right", "top"])
                 for view in answer["views"]:
                     picture = base64.b64decode(view["data"])
                     self.assertEqual(view["mime"], "image/jpeg")
                     self.assertLessEqual(len(picture), 1024 * 1024)
-                    self.assertEqual(jpeg_size(picture), (1600, 1067))
+                    self.assertEqual(jpeg_size(picture), (1600, 1067) if fixture in FULL_SIZE else (480, 320))
                 facts = answer["facts"]
                 self.assertEqual(facts["units"], {"known": units_known, "scale_to_metres": scale})
                 self.assertEqual("units_unknown" in facts["notes"], not units_known)
+                self.assertNotIn("parts_missing", facts["notes"])  # every shape of a plain file reaches the .glb
                 # The .3ds round trip of the test's own exporter moves parts by a few centimetres.
                 tolerance = 0.06 if kind == "3ds" else 0.0
                 self.assert_booth(facts["size"], tolerance=tolerance)
@@ -227,6 +266,9 @@ class BlenderHelperContainerTests(unittest.TestCase):
                 self.assertEqual({part.type for part in evidence.parts}, part_types)
                 counter = next(part for part in evidence.parts if part.type == "counter")
                 self.assertEqual((counter.width, counter.depth, counter.height), (1.2, 0.6, 1.0))
+                if kind in CONVERTED_KINDS:
+                    read = app_reads(kind, self.fixture(fixture), answer)
+                    self.assertEqual((read.booth, read.sizes_trusted), (evidence.booth, units_known))
 
     def test_scripts_in_a_blend_never_run(self):
         # Positive control: with automatic scripts on and the file's own scene rendered, all four payloads run.
@@ -252,13 +294,11 @@ class BlenderHelperContainerTests(unittest.TestCase):
         self.assertTrue(loaded["images"]["picture.png"])
         self.assertGreater(loaded["texts"]["notes.txt"], 0)
         # The helper has no host folders: nothing linked loads, and it says so without naming the paths.
-        status, answer = self.convert(self.helper, "blend", self.fixture("linked.blend"))
-        self.assertEqual(status, 200, answer)
-        facts = answer["facts"]
+        facts = self.with_small_pictures("linked.blend")["facts"]
         self.assert_booth(facts["size"])
         self.assertNotIn("HostOnly", {item["name"] for item in facts["objects"]})
         self.assertTrue({"linked_file_missing", "image_file_missing", "text_file_missing"} <= set(facts["notes"]))
-        self.assertNotIn("/hostdata", json.dumps(answer["facts"]))
+        self.assertNotIn("/hostdata", json.dumps(facts))
 
     def test_no_network_from_the_helper(self):
         probe = ("import socket\n"
@@ -309,34 +349,418 @@ class BlenderHelperContainerTests(unittest.TestCase):
         status, answer = self.convert(self.helper, "blend", self.fixture("booth.glb"))
         self.assertEqual((status, answer["error"]), (415, "wrong_kind"))
 
-    def test_only_what_the_file_renders_is_measured_and_exported(self):
-        # visibility.blend: excluded collections (40 m, and 25 m nested in a group), a collection (20 m) and an
-        # object (30 m) switched off for rendering, and an excluded source collection stay out. A part switched
-        # off only in the viewport, a part beside the nested ones and two instances of the excluded source all
-        # render, so they are measured and exported.
-        status, answer = self.convert(self.helper, "blend", self.fixture("visibility.blend"))
-        self.assertEqual(status, 200, brief(answer))
+    def colours(self, answer, name):
+        """Each picture's share of magenta and of green (read_views.py)."""
+        folder = writable_dir(self.work, name)
+        for view in answer["views"]:
+            (folder / f"{view['name']}.jpg").write_bytes(base64.b64decode(view["data"]))
+        return self.colours_in(folder)
+
+    def colours_in(self, folder):
+        report = self.builder("--python-exit-code", "3", "--python", "/scripts/read_views.py", "--", "/views",
+                              mounts=((folder, "/views", "ro"),))
+        line = next(row for row in report.stdout.decode().splitlines() if row.startswith("SQAG_VIEWS "))
+        shares = json.loads(line.split(" ", 1)[1])
+        self.assertEqual(len(shares), 4)
+        return shares
+
+    def test_only_what_the_file_renders_is_measured_exported_and_pictured(self):
+        # visibility.blend (make_fixtures.py): parts and collections excluded or switched off for rendering, in the
+        # scene and inside placed copies, a copy of a switched-off collection, a switched-off copy, and edges and a
+        # line no picture shows all stay out. Parts hidden only in the viewport or beside hidden ones, and the
+        # copies that do render, stay in.
+        data = self.fixture("visibility.blend")
+        answer = self.with_small_pictures("visibility.blend")
         facts = answer["facts"]
         names = {item["name"] for item in facts["objects"]}
-        shown = {"comp__22__lamp", "comp__23__stool", "comp__27__planter", "comp__28__planter"}
-        self.assertEqual(shown - names, set())
-        self.assertEqual({"comp__20__alternate", "comp__21__reference", "comp__24__render_off",
-                          "comp__25__nested_excluded", "comp__26__planter_source"} & names, set())
-        self.assertEqual(facts["counts"]["objects"], 9 + len(shown))
-        self.assert_booth(facts["size"])
-        evidence = read_design(base64.b64decode(answer["glb"]), name="model.glb")
-        self.assert_booth((evidence.booth.width, evidence.booth.depth, evidence.booth.height))
-        self.assertEqual({part.type for part in evidence.parts}, PART_TYPES | {"lamp", "stool", "planter"})
-        # Both instances reach the .glb with their shape, not only as empty nodes.
-        self.assertEqual(sorted((part.index, part.width, part.depth, part.height)
-                                for part in evidence.parts if part.type == "planter"),
-                         [(27, 0.3, 0.2, 0.6), (28, 0.3, 0.2, 0.6)])
+        shown = {"comp__22__lamp", "comp__23__stool", "comp__27__planter", "comp__28__planter", "comp__36__stand",
+                 "comp__37__stand_top", "comp__39__stand_second", "comp__40__guide", "comp__42__sign",
+                 "comp__44__stand_sign", "comp__45__stand_flag"}
+        hidden = {"comp__20__alternate", "comp__21__reference", "comp__24__render_off", "comp__25__nested_excluded",
+                  "comp__30__planter_spare", "comp__31__planter_option", "comp__32__planter_frame",
+                  "comp__34__retired_part", "comp__35__retired_copy", "comp__38__stand_copy"}
+        with self.subTest("facts"):
+            self.assertEqual(shown - names, set())
+            self.assertEqual((hidden | {"comp__26__planter_source", "comp__43__planter_tag", "path_guide"}) & names, set())
+            self.assertNotIn("parts_missing", facts["notes"])
+            self.assertEqual(facts["counts"]["objects"], 9 + len(shown))
+            self.assert_booth(facts["size"])
+        model = base64.b64decode(answer["glb"])
+        evidence = read_design(model, name="model.glb")
+        with self.subTest("glb"):
+            exported = glb_names(model)
+            self.assertEqual(hidden & set(exported), set())
+            # Each copy holds its parts once: the leaf whose frame is switched off, and a child collection's part.
+            self.assertEqual((exported["comp__33__planter_leaf"], exported["comp__26__planter_source"]), (2, 2))
+            self.assertEqual((exported["comp__36__stand"], exported["comp__37__stand_top"]), (2, 2))
+            # So do parts whose parent is outside the collection, directly in it and in a child collection.
+            self.assertEqual([exported[name] for name in ("comp__43__planter_tag", "comp__44__stand_sign",
+                                                          "comp__45__stand_flag")], [2, 2, 2])
+            self.assert_booth((evidence.booth.width, evidence.booth.depth, evidence.booth.height))
+            self.assertEqual({part.type for part in evidence.parts}, PART_TYPES | {
+                "lamp", "stool", "planter", "stand", "stand_top", "stand_second", "guide", "sign", "stand_sign",
+                "stand_flag"})
+            # Both instances reach the .glb with their shape, not only as empty nodes.
+            self.assertEqual(sorted((part.index, part.width, part.depth, part.height)
+                                    for part in evidence.parts if part.type == "planter"),
+                             [(27, 0.3, 0.2, 0.6), (28, 0.3, 0.2, 0.6)])
+        with self.subTest("each part is measured as it is exported"):
+            measured = {item["name"]: item["size"] for item in facts["objects"]}
+            for part in evidence.parts:
+                for got, want in zip((part.width, part.depth, part.height), measured[f"comp__{part.index}__{part.type}"]):
+                    self.assertAlmostEqual(got, want, delta=0.002, msg=part.type)
+        with self.subTest("the app takes it"):
+            read = app_reads("blend", data, answer)
+            self.assertEqual((read.booth, read.sizes_trusted), (evidence.booth, True))
+        with self.subTest("pictures"):
+            for name, share in self.colours(answer, "views").items():
+                self.assertLess(share["magenta"], 0.0001, name)
+                self.assertGreater(share["green"], 0.0005, name)  # control: the glowing lamp is seen
+
+    def test_the_picture_check_sees_a_switched_off_part(self):
+        # Positive control for the pictures above: a converter that shows switched-off parts in them alone.
+        faulty = self.start_helper("pictures", env=("HELPER_CONVERT=/scripts/show_switched_off.py",),
+                                   extra=("-v", f"{FIXTURE_SCRIPTS}:/scripts:ro"))
+        status, answer = self.convert(faulty, "blend", self.fixture("visibility.blend"))
+        self.assertEqual(status, 200, brief(answer))
+        for name, share in self.colours(answer, "views-control").items():
+            self.assertGreater(share["magenta"], 0.01, name)
+
+    def with_small_pictures(self, name, kind="blend"):
+        """A file's answer from a helper that makes small pictures and is else the same."""
+        if not hasattr(type(self), "quick_helper"):
+            type(self).quick_helper = self.start_helper("quick", env=("HELPER_CONVERT=/scripts/small_pictures.py",),
+                                                        extra=("-v", f"{FIXTURE_SCRIPTS}:/scripts:ro"))
+        status, answer = self.convert(self.quick_helper, kind, self.fixture(name))
+        self.assertEqual(status, 200, brief(answer))
+        return answer
+
+    def quick(self, name):
+        """That answer, and the app's reading of its .glb."""
+        answer = self.with_small_pictures(name)
+        return answer, read_design(base64.b64decode(answer["glb"]), name="model.glb")
+
+    def assert_sizes(self, got, want, label=None):
+        self.assertEqual(len(got), len(want), label)
+        for side, other in zip(got, want):
+            self.assertAlmostEqual(side, other, delta=0.002, msg=label)
+
+    def test_placed_copies_are_the_same_size_whatever_unit_the_file_is_drawn_in(self):
+        # One scene in metres and in centimetres: a turned copy with a child of its own, and a copy inside a placed
+        # collection, of a collection that is shown too; both collections have an offset, and the copies and the
+        # child reach past the floor.
+        chair = (0.4, 0.6, 0.6)
+        measured = {"comp__50__floor": (6.0, 3.0, 0.05), "comp__51__seat": (0.4, 0.6, 0.1),
+                    "comp__52__back": (0.4, 0.1, 0.5), "comp__53__turned": (0.6, 0.4, 0.6), "comp__55__nested": chair,
+                    "comp__56__tag": (0.2, 0.2, 0.2)}
+        # The app reads the tag as part of the copy it hangs from, 2 m away: x 4.7 to 5.3, y -0.2 to 2.1, z 0 to 1.
+        parts = {50: (6.0, 3.0, 0.05), 51: chair, 53: (0.6, 2.3, 1.0), 55: chair}
+        green = {}
+        for name, scale in (("copies.blend", 1.0), ("copies_cm.blend", 0.01)):
+            with self.subTest(name):
+                answer, evidence = self.quick(name)
+                facts = answer["facts"]
+                self.assertEqual((facts["units"]["scale_to_metres"], facts["notes"]), (scale, []))
+                self.assertEqual({item["name"] for item in facts["objects"]}, set(measured))
+                for item in facts["objects"]:
+                    self.assert_sizes(item["size"], measured[item["name"]], item["name"])
+                self.assert_sizes(facts["size"], (9.0, 3.6, 1.0))
+                self.assert_sizes((evidence.booth.width, evidence.booth.depth, evidence.booth.height), (9.0, 3.6, 1.0))
+                self.assertEqual(sorted(part.index for part in evidence.parts), sorted(parts))
+                for part in evidence.parts:
+                    self.assert_sizes((part.width, part.depth, part.height), parts[part.index], part.type)
+                exported = glb_names(base64.b64decode(answer["glb"]))
+                self.assertEqual((exported["comp__51__seat"], exported["comp__52__back"]), (3, 3))
+                green[name] = {view: share["green"] for view, share in self.colours(answer, f"views-{name}").items()}
+        for view, share in green["copies.blend"].items():  # the chairs' backs glow: the pictures agree too
+            self.assertGreater(share, 0.0005, view)
+            self.assertAlmostEqual(green["copies_cm.blend"][view], share, delta=0.1 * share, msg=view)
+
+    def test_shapes_of_every_kind_are_in_the_glb_once(self):
+        # Copies made by Geometry Nodes (beside the object's own shape, and on their own) and by particles, a metaball
+        # and a text.
+        answer, evidence = self.quick("kept.blend")
+        facts = answer["facts"]
+        self.assertEqual(facts["notes"], [])
+        measured = {item["name"]: item["size"] for item in facts["objects"]}
+        self.assertEqual(set(measured), {"comp__60__floor", "comp__61__rail", "comp__62__row", "comp__63__ball",
+                                         "comp__66__wall", "comp__67__label", "comp__68__plant", "comp__69__leaf"})
+        self.assertEqual({part.index for part in evidence.parts}, {60, 61, 62, 63, 66, 67, 68, 69})
+        self.assert_sizes(measured["comp__61__rail"], (1.15, 0.2, 0.2))
+        self.assert_sizes(measured["comp__62__row"], (1.2, 0.3, 0.8))
+        for part in evidence.parts:
+            self.assert_sizes((part.width, part.depth, part.height), measured[f"comp__{part.index}__{part.type}"], part.type)
+        self.assertGreater(facts["size"][0], 7.0)  # the ball reaches past the 6 m floor
+        self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + 4 + 3 + 1 + 1 + 1 + 3 + 1)
+        read = app_reads("blend", self.fixture("kept.blend"), answer)
+        self.assertEqual((read.booth, read.sizes_trusted), (evidence.booth, True))
+
+    def assert_measured_as_exported(self, name, shapes):
+        """Converts the file with no note; every object's size is the one its part has in the .glb, which holds as
+        many shapes as given. Returns the sizes."""
+        return self.assert_exported(name, *self.quick(name), shapes)
+
+    def assert_exported(self, name, answer, evidence, shapes):
+        facts = answer["facts"]
+        measured = {item["name"]: item["size"] for item in facts["objects"]}
+        with self.subTest("no note", file=name):
+            self.assertEqual(facts["notes"], [])
+        with self.subTest("each part is measured as it is exported", file=name):
+            self.assertEqual({f"comp__{part.index}__{part.type}" for part in evidence.parts}, set(measured))
+            for part in evidence.parts:
+                self.assert_sizes((part.width, part.depth, part.height), measured[f"comp__{part.index}__{part.type}"],
+                                  part.type)
+            self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), shapes)
+        with self.subTest("the app takes it", file=name):
+            self.assertEqual(app_reads("blend", self.fixture(name), answer).booth, evidence.booth)
+        return measured
+
+    def test_what_a_file_keeps_twice_is_measured_exported_and_pictured_as_it_renders(self):
+        # kept_twice.blend: modifiers, steps, nodes, copies, a curve, a surface and a ball that differ between working in the
+        # file and rendering it. The pictures always show the second, so the sizes and the .glb must too.
+        answer, evidence = self.quick("kept_twice.blend")
+        measured = self.assert_exported("kept_twice.blend", answer, evidence, shapes=2 + 4 + 5 + (1 + 10) + 2 + 2)
+        with self.subTest("what is there"):
+            self.assertEqual(set(measured), {
+                "comp__60__floor", "comp__66__wall", "comp__140__smooth_when_rendered", "comp__141__smooth_while_working",
+                "comp__142__smoother_when_rendered", "comp__143__always_smooth", "comp__144__post", "comp__145__arch",
+                "comp__146__plant", "comp__147__leaf", "comp__148__ball", "comp__149__lamp", "comp__151__block",
+                "comp__152__shade", "comp__153__adaptive", "comp__154__crumb"})
+        self.assertLess(measured["comp__143__always_smooth"][0], 0.9)  # control: smoothing makes the 1 m cube smaller
+        for name, size in (("comp__140__smooth_when_rendered", measured["comp__143__always_smooth"]),
+                           ("comp__141__smooth_while_working", (1.0, 1.0, 1.0)),
+                           ("comp__142__smoother_when_rendered", measured["comp__143__always_smooth"]),
+                           ("comp__144__post", (0.6, 0.6, 0.5)), ("comp__151__block", (0.4, 0.4, 0.4)),
+                           ("comp__153__adaptive", (1.0, 1.0, 1.0))):
+            with self.subTest(name):
+                self.assert_sizes(measured[name], size, name)
+        with self.subTest("arch"):
+            self.assertGreater(measured["comp__145__arch"][2], 0.5)
+        for view, share in self.colours(answer, "views-kept-twice").items():
+            with self.subTest("pictures", view=view):
+                self.assertLess(share["magenta"], 0.0001)  # neither the crate nor, in its square corner, the crumb
+                self.assertGreater(share["green"], 0.0005)
+
+    def test_parts_that_were_being_edited_when_the_file_was_saved_are_measured(self):
+        # Until Blender leaves that mode, it lists such a part without a face, though a picture shows it.
+        measured = self.assert_measured_as_exported("edited.blend", shapes=2 + 2)
+        self.assertEqual(set(measured), {"comp__60__floor", "comp__66__wall", "comp__160__crate", "comp__161__stool"})
+        for name in ("comp__160__crate", "comp__161__stool"):
+            self.assert_sizes(measured[name], (0.5, 0.5, 0.5), name)
+
+    def test_texts_and_curves_in_placed_copies_are_counted_once(self):
+        # Blender lists such a copy twice, as the text or curve and as its mesh; the .glb holds it once. A line without
+        # thickness is not drawn, so nothing is missing without it.
+        measured = self.assert_measured_as_exported("outlined.blend", shapes=2 + 4 + 3 + 3)
+        self.assertEqual(set(measured), {"comp__60__floor", "comp__66__wall", "comp__70__board", "comp__71__names",
+                                         "comp__72__rope"})
+        self.assert_sizes(measured["comp__72__rope"], (1.1, 0.1, 0.1))
+
+    def test_things_that_draw_nothing_are_neither_measured_nor_noted(self):
+        # Hair switched off for rendering, and a hair object and a point cloud with nothing in them.
+        measured = self.assert_measured_as_exported("undrawn.blend", shapes=2 + 1)
+        self.assertEqual(set(measured), {"comp__60__floor", "comp__66__wall", "comp__73__brush"})
+
+    def test_objects_that_place_their_child_are_measured_as_they_render(self):
+        # The child shows only as the copies, never as itself; the object's own shape shows only when it renders.
+        measured = self.assert_measured_as_exported("instancers.blend", shapes=2 + (1 + 8) + 1 + (1 + 1))
+        self.assertEqual(set(measured), {"comp__60__floor", "comp__66__wall", "comp__80__cube", "comp__82__lamps",
+                                         "comp__84__tray"})
+        self.assert_sizes(measured["comp__80__cube"], (1.1, 1.1, 1.1))
+        self.assert_sizes(measured["comp__82__lamps"], (0.2, 0.2, 0.2))
+        self.assert_sizes(measured["comp__84__tray"], (1.0, 0.8, 0.2))
+
+    def test_a_placed_object_that_places_its_own_child_is_measured_as_it_renders(self):
+        # 8 trays, a cup on each of their 4 corners, and a cup on each of the cube's own 8 corners, where Blender puts
+        # a child's child too. The tray itself, and the cups it would place where it stands, never render.
+        measured = self.assert_measured_as_exported("nested_instancers.blend", shapes=2 + 1 + 8 + 8 * 4 + 8)
+        self.assertEqual(set(measured), {"comp__60__floor", "comp__66__wall", "comp__86__stand"})
+        self.assert_sizes(measured["comp__86__stand"], (1.5, 1.5, 1.1))
+
+    # placed_<what>.blend: how many shapes a render draws there, beside the floor and the wall.
+    PLACED = {
+        "nodes_in_a_copy": 1 + 3, "only_nodes_in_a_copy": 1, "line_nodes_in_a_copy": 1, "corners_in_a_copy": 2 * (1 + 8),
+        "texts_on_corners": 1 + 8, "nodes_on_corners": 1 + 8 * (1 + 3), "copies_on_faces": (1 + 3) + 1 + 6 * (1 + 3),
+        "leaves_on_a_hidden_pot": 3 + 1, "tags_on_copies_that_place_nothing": 1 + 1, "things_that_do_not_render": 1 + 1 + 3,
+        "leaning_parts": 1 + 1, "many_chairs": 200 * 45,
+    }
+    # The same where a part hangs from another: the app counts it with that one, so their sizes are not compared.
+    PLACED_BELOW_ANOTHER = {"ball_on_corners": 1 + 1, "grandchild_of_corners": 1 + 8 + 8 + 1, "copy_on_its_own_part": 1 + 1}
+
+    def test_whatever_places_a_shape_the_glb_holds_it_once_where_it_is_drawn(self):
+        for what, shapes in self.PLACED.items():
+            with self.subTest(what):
+                self.assert_measured_as_exported(f"placed_{what}.blend", 2 + shapes)
+        for what, shapes in self.PLACED_BELOW_ANOTHER.items():
+            with self.subTest(what):
+                answer, evidence = self.quick(f"placed_{what}.blend")
+                self.assertEqual(answer["facts"]["notes"], [])
+                self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + shapes)
+                self.assert_sizes((evidence.booth.width, evidence.booth.depth, evidence.booth.height), answer["facts"]["size"])
+
+    def test_a_part_is_exported_as_it_is_drawn_not_as_its_mesh_is_kept(self):
+        # A shape key makes the sail 0.8 m wide, its mesh is 0.4 m; its colour is set on the object.
+        answer, evidence = self.quick("posed.blend")
+        self.assertEqual(answer["facts"]["notes"], [])
+        sail = next(part for part in evidence.parts if part.type == "sail")
+        self.assert_sizes((sail.width, sail.depth, sail.height), (0.8, 0.4, 0.4))
+        self.assert_sizes(next(item["size"] for item in answer["facts"]["objects"] if item["name"] == "comp__107__sail"),
+                          (0.8, 0.4, 0.4))
+        self.assertIn(b'"sail_colour"', base64.b64decode(answer["glb"]))
+
+    def test_objects_that_share_a_text_or_a_curve_share_its_mesh(self):
+        # Blender works out a mesh for each object. Written once each, many linked logos would make the .glb too large.
+        answer, evidence = self.quick("linked_shapes.blend")
+        self.assertEqual(answer["facts"]["notes"], [])
+        data = base64.b64decode(answer["glb"])
+        self.assertEqual(shapes_in(data), 2 + 3 + 2)
+        sizes = {part.index: (part.width, part.depth, part.height) for part in evidence.parts}
+        self.assert_sizes(sizes[131], sizes[130])
+        self.assert_sizes(sizes[134], sizes[133])
+        self.assertAlmostEqual(sizes[130][2], 0.04, delta=0.002)
+        self.assertGreater(sizes[132][2], 0.1)  # its own modifier makes it thicker: not the same shape
+        self.assertEqual(meshes_in(data), 2 + 2 + 1)
+
+    def test_a_shared_text_that_its_curve_or_parent_changes_keeps_a_mesh_of_its_own(self):
+        # Two texts on one 4 m line, the first at half size; two on one lattice, of which it stretches only the second.
+        answer, evidence = self.quick("bent_texts.blend")
+        self.assertEqual(answer["facts"]["notes"], [])
+        sizes = {part.index: (part.width, part.depth, part.height) for part in evidence.parts}
+        for index in (155, 156):
+            with self.subTest("on the line", part=index):
+                self.assertTrue(2.5 < sizes[index][0] < 5.0, sizes[index])
+        with self.subTest("on the lattice"):
+            self.assertAlmostEqual(sizes[158][0], 2 * sizes[157][0], delta=0.01)
+        with self.subTest("meshes"):
+            self.assertEqual(meshes_in(base64.b64decode(answer["glb"])), 2 + 2 + 2)
+        with self.subTest("overall"):
+            self.assert_sizes((evidence.booth.width, evidence.booth.depth, evidence.booth.height), (6.0, 3.0, 2.55))
+
+    def test_texts_in_a_collection_placed_whole_are_one_part_each(self):
+        answer, evidence = self.quick("collection_placed_whole.blend")
+        self.assertEqual(answer["facts"]["notes"], [])
+        self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + 3 * 3)
+        for part in evidence.parts:
+            self.assertIsNotNone(part.width, part.type)
+        self.assertEqual(Counter(part.type for part in evidence.parts),
+                         {"floor": 1, "wall": 1, "chair": 3, "sign": 3, "rail": 3})
+
+    def test_two_things_placed_on_the_same_corners_keep_their_own_shape_and_name(self):
+        # Blender gives the chair, the copy of nothing and the table on one corner the same number, and so the stool and
+        # the lamp on one face.
+        answer, evidence = self.quick("two_on_corners.blend")
+        self.assertEqual(answer["facts"]["notes"], [])
+        self.assertEqual(Counter(part.type for part in evidence.parts), {"floor": 1, "wall": 1, "chair": 8, "table": 8, "stool": 1, "lamp": 1})
+        sizes = {"chair": (0.2, 0.2, 0.3), "table": (0.4, 0.3, 0.2), "stool": (0.3, 0.3, 0.4), "lamp": (0.1, 0.1, 0.6)}
+        for part in evidence.parts:
+            if part.type in sizes:
+                self.assert_sizes((part.width, part.depth, part.height), sizes[part.type], part.type)
+        self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + (1 + 8 * 2) + (1 + 2))
+        self.assert_sizes((evidence.booth.width, evidence.booth.depth, evidence.booth.height), answer["facts"]["size"])
+
+    def test_parts_keep_their_order_and_lights_and_cameras_are_none(self):
+        # Parts are numbered P1, P2, ... in the order of the .glb: by name, and a part whose parent is left out last.
+        answer, evidence = self.quick("in_order.blend")
+        self.assertEqual(answer["facts"]["notes"], [])
+        self.assertEqual([part.index for part in evidence.parts], [1, 2, 3, 10, 11, 60, 66, 4])
+        names = glb_names(base64.b64decode(answer["glb"]))
+        self.assertEqual((names["comp__5__spotlight"], names["comp__6__camera"]), (0, 0))
+
+    def test_shapes_that_cannot_be_exported_are_noted(self):
+        for what in ("hair", "points", "smoke", "strands", "crowd", "crowd_on_hidden_copies", "turned_crowd", "knobs_beside_a_chair",
+                     "corners_in_a_collection_placed_whole", "keyed_switch", "moved_surface_of_nodes"):
+            with self.subTest(what):
+                name = f"missing_{what}.blend"
+                answer, evidence = self.quick(name)
+                self.assertEqual(answer["facts"]["notes"], ["parts_missing"])
+                if "crowd" in what:  # as many of the 25,000 as the app reads, and the counter listed after them is whole
+                    data = base64.b64decode(answer["glb"])
+                    counter = next(part for part in evidence.parts if part.type == "counter")
+                    self.assert_sizes((counter.width, counter.depth, counter.height), (1.0, 0.5, 1.0))
+                    if what != "turned_crowd":
+                        self.assertEqual(len(glb_nodes(data)), 20_000)
+                    else:  # the text of so many turned places is what fills up first
+                        self.assertGreater(description_size(data), 0.85 * 4 * 1024 * 1024)
+                if what == "corners_in_a_collection_placed_whole":  # each tray holds its own cup all the same
+                    nodes = glb_nodes(base64.b64decode(answer["glb"]))
+                    held = [[nodes[child]["name"] for child in node.get("children", ())] for node in nodes
+                            if node["name"] == "comp__117__tray"]
+                    self.assertEqual(held, 3 * 4 * [["comp__118__cup"]])
+                if what == "points":  # it changes the overall size: staff are told what to send instead
+                    with self.assertRaises(IntakeRefused) as caught:
+                        app_reads("blend", self.fixture(name), answer)
+                    self.assertEqual((caught.exception.code, caught.exception.cause), ("model_incomplete", "answer_size"))
+                else:
+                    self.assertTrue(any("not in its measured parts" in note
+                                        for note in app_reads("blend", self.fixture(name), answer).notes))
+
+    def test_what_is_another_size_in_the_pictures_is_noted(self):
+        # First what makes the note right: measured is one thing, and the front picture shows another.
+        def converted(what):
+            answer = self.with_small_pictures(f"missing_{what}.blend")
+            sizes = {item["name"]: item["size"] for item in answer["facts"]["objects"]}
+            return answer["facts"]["notes"], sizes, self.colours(answer, f"views-{what}")["front.jpg"]
+        with self.subTest("a material that moves the surface"):
+            notes, sizes, front = converted("moved_surface")
+            self.assert_sizes(sizes["comp__170__pillar"], sizes["comp__171__post"])
+            self.assertGreater(front["green"], 2 * front["magenta"])
+            self.assertEqual(notes, ["parts_missing"])
+        with self.subTest("an object on still particles of which some show while working"):
+            notes, sizes, front = converted("some_particles")
+            self.assertLess(sizes["comp__173__some"][0] + 0.02, sizes["comp__174__all"][0])
+            self.assertAlmostEqual(front["green"], front["magenta"], delta=0.2 * front["magenta"])
+            self.assertEqual(notes, ["parts_missing"])
+        with self.subTest("nodes that ask for the camera"):
+            notes, sizes, front = converted("nodes_ask_for_camera")
+            self.assertEqual(set(sizes), {"comp__60__floor", "comp__66__wall"})
+            self.assertGreater(front["green"], 0.0005)
+            self.assertGreater(front["magenta"], 0.0005)
+            self.assertEqual(notes, ["parts_missing"])
+
+    def test_what_no_camera_sees_is_neither_measured_nor_exported(self):
+        answer, evidence = self.quick("hidden_from_camera.blend")
+        with self.subTest("pictures"):
+            for view, share in self.colours(answer, "views-hidden").items():
+                self.assertLess(share["magenta"], 0.0001, view)
+                self.assertGreater(share["green"], 0.0005, view)
+        measured = self.assert_exported("hidden_from_camera.blend", answer, evidence, shapes=2 + 1 + 1 + 1)
+        self.assertEqual(set(measured), {"comp__60__floor", "comp__66__wall", "comp__178__tag", "comp__179__chair",
+                                         "comp__182__flag"})
+        self.assertEqual(set(glb_names(base64.b64decode(answer["glb"]))), set(measured) | {"seat"})
+        self.assert_sizes(measured["comp__179__chair"], (0.4, 0.4, 0.5))
+        self.assert_sizes(answer["facts"]["size"], (6.0, 3.0, 2.55))
+
+    def test_what_the_files_own_render_shows_only_a_shadow_of_is_left_out(self):
+        # Shadow Catcher and Indirect Only. First what the file's own scene renders, which everything else must follow.
+        own = writable_dir(self.work, "own-render")
+        self.builder("--python-exit-code", "3", "/fixtures/only_a_shadow.blend", "--python", "/scripts/own_render.py", "--", "/out",
+                     mounts=((self.fixtures, "/fixtures", "ro"), (own, "/out", "rw")))
+        shown, control = self.colours_in(own / "as_set"), self.colours_in(own / "not_set")
+        for view in shown:
+            with self.subTest("the file's own render", view=view):
+                self.assertLess(shown[view]["magenta"], 0.0001)
+                self.assertGreater(shown[view]["green"], 0.0005)  # a copy of what stands in such a collection does show
+                self.assertGreater(control[view]["magenta"], 0.01)  # control: only the two settings keep it out
+        answer, evidence = self.quick("only_a_shadow.blend")
+        for view, share in self.colours(answer, "views-only-a-shadow").items():
+            with self.subTest("pictures", view=view):
+                self.assertLess(share["magenta"], 0.0001)
+                self.assertGreater(share["green"], 0.0005)
+        measured = self.assert_exported("only_a_shadow.blend", answer, evidence, shapes=2 + 1 + 1 + 1)
+        left = {"comp__60__floor", "comp__66__wall", "comp__191__chair", "comp__194__tag", "comp__196__stool"}
+        with self.subTest("names"):
+            self.assertEqual(set(measured), left)
+            self.assertEqual(set(glb_names(base64.b64decode(answer["glb"]))), left | {"seat", "comp__195__stool"})
+        with self.subTest("sizes"):
+            self.assert_sizes(measured["comp__191__chair"], (0.4, 0.4, 0.5))
+            self.assert_sizes(answer["facts"]["size"], (6.0, 3.0, 2.55))
+        with self.subTest("a file that renders with EEVEE, which knows neither setting, is noted"):
+            facts = self.with_small_pictures("only_a_shadow_eevee.blend")["facts"]
+            self.assertEqual(({item["name"] for item in facts["objects"]}, facts["notes"]), (left, ["parts_missing"]))
 
     def test_facts_over_the_cap_are_trimmed_not_refused(self):
         # big_facts.blend writes several MB of facts (non-ASCII text is escaped to 6 bytes a character).
-        status, answer = self.convert(self.helper, "blend", self.fixture("big_facts.blend"))
-        self.assertEqual(status, 200, brief(answer))
-        facts = answer["facts"]
+        facts = self.with_small_pictures("big_facts.blend")["facts"]
         self.assertIn("objects_truncated", facts["notes"])
         self.assertLessEqual(len(json.dumps(facts).encode()), 1024 * 1024)
         self.assert_booth(facts["size"])

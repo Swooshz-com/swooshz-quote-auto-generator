@@ -24,6 +24,7 @@ vm.createContext(context);
 vm.runInContext([
   // Stubs: the row's own normalisation, display text and money formatting are not under test here.
   "function normalizeOutputRow(row) { return row; }",
+  "function buildPricingAuthority(variant) { return { variant }; }",
   "function normalizeCategoryTitle(value) { return String(value || '').trim(); }",
   "function outputCatalogDescription(line) { return String(line.text || ''); }",
   "function basisLineIsInformationalDimension(line) { return line.booth_profile === true; }",

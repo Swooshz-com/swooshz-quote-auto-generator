@@ -28,7 +28,7 @@ from webapp import server as webapp
 from webapp import postgres_migrations as migration_contract
 from scripts import migrate_sqag_storage as migration_cli
 from scripts import preflight_sqag_migrations as preflight
-from webapp.forensics import ForensicStore
+from webapp.forensics import ForensicStore, TelemetryUnavailableError
 from webapp.postgres_migrations import (
     apply_postgres_migrations,
     inspect_postgres_migrations,
@@ -275,6 +275,13 @@ class RuntimePrivilegeContractStaticTest(unittest.TestCase):
             ],
         )
         self.assertEqual(contract.validate_source_bindings(manifest), [])
+
+    def test_the_contract_document_counts_what_the_ledger_declares(self):
+        document = " ".join((ROOT / "docs" / "runtime-privilege-contract.md").read_text(encoding="utf-8").split())
+        for count in (f"the {len(migration_contract.MIGRATION_FILE_NAMES)} canonical PostgreSQL migrations",
+                      f"the {len(migration_contract.EXPECTED_TABLES)} application tables",
+                      f"the {len(migration_contract.EXPECTED_INDEXES)} canonical indexes"):
+            self.assertIn(count, document)
 
     def test_callable_session_hold_body_normalizes_formatting_but_not_semantics(self):
         canonical_body = contract._canonical_callable_routine_body()
@@ -591,7 +598,7 @@ class RuntimePrivilegeContractStaticTest(unittest.TestCase):
         self.assertIn("storage.ensure_retention_ready()", retention_source)
         self.assertNotIn("storage.ensure_ready()", retention_source)
         server_source = (ROOT / "webapp" / "server.py").read_text(encoding="utf-8")
-        self.assertIn("pg_catalog.pg_proc", server_source)
+        self.assertIn("trigger_routines_match(connection, ", server_source)
         self.assertNotIn("information_schema.routines", server_source)
 
     def test_fixed_search_path_and_sensitive_observation_boundaries_are_source_bound(self):
@@ -1229,6 +1236,32 @@ class StructuralSessionAuthorityTest(unittest.TestCase):
             errors = contract._validate_production_postgres_caller(path, spec)
         self.assertTrue(any("storage_call_site_unbound" in item for item in errors))
 
+    def test_validating_again_parses_each_unchanged_source_once_and_sees_every_edit(self):
+        """Each validation parsed webapp/server.py three times, most of this file's 570 s on CI (#575)."""
+        contract._session_authority_facts.cache_clear()
+        with mock.patch.object(contract.ast, "parse", wraps=contract.ast.parse) as parsed:
+            self.assertEqual(contract.validate_session_authority_source(), [])
+            names = [call.kwargs["filename"] for call in parsed.call_args_list]
+            self.assertEqual(len(names), len(set(names)), names)
+            self.assertEqual(contract.validate_session_authority_source(), [])
+            self.assertEqual(len(parsed.call_args_list), len(names))
+        bound = "webapp.DatabaseSqagStorage(url, 'workspace', expected_session_role=webapp.SQAG_RUNTIME_DATABASE_ROLE)\n"
+        spec = {"storage_roles": ("SQAG_RUNTIME_DATABASE_ROLE",)}
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "caller.py"
+            for source, expected in (
+                (bound, []),
+                (bound + "webapp.DatabaseSqagStorage(url, 'workspace')\n", ["production_postgres_storage_call_site_unbound"]),
+                (bound + "webapp.postgres_storage_connection(url)\n", ["production_postgres_connection_call_sites_unexpected",
+                                                                         "production_postgres_connection_call_site_unbound"]),
+                ("def broken(:\n", ["production_postgres_source_unreadable"]),
+                (bound, []),
+            ):
+                with self.subTest(source=source):
+                    path.write_text(source, encoding="utf-8")
+                    found = contract._validate_production_postgres_caller(path, spec)
+                    self.assertEqual([item.partition(":")[0] for item in found], expected)
+
     def test_omitted_postgres_expected_role_cannot_open_a_storage_connection(self):
         storage = webapp.DatabaseSqagStorage(self.DATABASE_URL, "workspace-omitted-role")
         with self.assertRaises(webapp.SqagStorageAccessError) as raised:
@@ -1362,7 +1395,6 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
             "update public.sqag_quote_api_callers set credential_id=credential_id",
             "update public.sqag_quote_api_tenants set create_minute_count=16",
             "update public.sqag_quote_api_tenants set create_day_count=101",
-            "update public.sqag_quote_api_tenants set active_jobs=3",
             "update public.sqag_quote_api_callers set poll_minute_count=121",
             "update public.sqag_quote_api_callers set operations_mask=256",
         )
@@ -1392,8 +1424,8 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
                 adapter.reserve(c,ctx,'create',active_jobs=lambda connection: 0)
             c.commit()  # The failed primitive must not rely on caller rollback.
         with self._role_connection('sqag_migrator') as raw:
-            row=raw.execute('select create_minute_count,create_day_count,active_jobs,counter_revision from public.sqag_quote_api_tenants').fetchone()
-            self.assertEqual(tuple(row.values()),(0,0,0,0))
+            row=raw.execute('select create_minute_count,create_day_count,counter_revision from public.sqag_quote_api_tenants').fetchone()
+            self.assertEqual(tuple(row.values()),(0,0,0))
             self.assertEqual(raw.execute('select counter_revision from public.sqag_quote_api_callers').fetchone()['counter_revision'],0)
 
     def test_admission_source_acl_denies_verifier_authority_and_table_grants_without_fixture_repair(self):
@@ -1433,6 +1465,32 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
                     raw.rollback()
             self.assertEqual(self._verify()['status'],'verified')
 
+    def test_set_rights_gives_a_schema_only_branch_the_database_rights_of_live(self):
+        # What the runbook's step 3 runs (scripts/rehearsal_database_url.py set-rights), as neondb_owner.
+        from psycopg.rows import tuple_row
+        from scripts import rehearsal_database_url
+        with self._admin_connection() as connection:
+            database = self.sql.Identifier(self.database_name)
+            connection.execute("create role neon_superuser nologin")
+            self.created_roles.append("neon_superuser")
+            for statement in (
+                "revoke connect on database {} from sqag_runtime, sqag_migrator, sqag_maintenance",
+                "grant temporary on database {} to PUBLIC",
+                "grant all on database {} to neon_superuser",
+            ):
+                connection.execute(self.sql.SQL(statement).format(database))
+        with self.assertRaises(contract.RuntimePrivilegeContractError) as refused:
+            self._verify()
+        self.assertIn("database_unknown_grantee", str(refused.exception))
+        self.assertIn("database_direct_privilege_mismatch:PUBLIC", str(refused.exception))
+
+        with self._admin_connection() as connection:
+            connection.row_factory = tuple_row
+            connection.execute("set session authorization neondb_owner")
+            self.assertEqual(rehearsal_database_url.apply_rights(connection), (self.database_name, rehearsal_database_url.LIVE_RIGHTS))
+
+        self.assertEqual(self._verify()["status"], "verified")
+
     def test_admission_two_runtime_workers_and_operator_cas_keep_caps_and_committed_revocation(self):
         from tests.test_quote_api_registry import seed, operator_change, context, CID
         from webapp.quote_api_registry import PostgresCredentialRegistry, RegistryError, RegistryLimited
@@ -1467,8 +1525,8 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
         for w in workers: w.join(15); self.assertFalse(w.is_alive())
         self.assertEqual(errors,[]); self.assertCountEqual(outcomes,['reserved','RATE_LIMITED'])
         with self._role_connection('sqag_migrator') as raw:
-            row=raw.execute('select active_jobs,create_minute_count,create_day_count from public.sqag_quote_api_tenants').fetchone()
-            self.assertEqual(tuple(row.values()),(0,15,1))
+            row=raw.execute('select create_minute_count,create_day_count from public.sqag_quote_api_tenants').fetchone()
+            self.assertEqual(tuple(row.values()),(15,1))
         outcomes.clear(); barrier=threading.Barrier(2)
         def rotate():
             try:
@@ -1816,6 +1874,7 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
             canonical_api_acl = {
                 "sqag_quote_api_admission_lookup", "sqag_quote_api_reject_binding_change",
                 migration_contract.QUOTE_API_READINESS_ROUTINE, migration_contract.QUOTE_API_UPLOADS_ROUTINE,
+                migration_contract.QUOTE_API_RECORD_GUARD_ROUTINE,
             }
             for schema, routine, identity_arguments in sorted(routine_keys):
                 if routine in canonical_api_acl:
@@ -1828,8 +1887,8 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
                     )
                 )
             for routine, identity_arguments in contract.EXPECTED_TRIGGER_ROUTINE_KEYS:
-                if routine == "sqag_quote_api_reject_binding_change":
-                    continue  # Preserve source ACL for the dedicated admission function.
+                if routine in canonical_api_acl:
+                    continue  # Preserve source ACL for the API's own trigger functions.
                 if ("public", routine, identity_arguments) not in routine_keys:
                     continue
                 connection.execute(
@@ -2472,9 +2531,13 @@ order by object_kind, object_schema, object_name, object_type
         self._execute_admin("drop routine if exists public.sqag_quote_api_reject_binding_change()")
         self._execute_admin("drop routine if exists public.sqag_reject_immutable_change()")
         self._execute_admin("drop routine if exists public.sqag_require_retention_delete_authorization()")
-        self._execute_admin("create function public.sqag_reject_immutable_change() returns trigger language plpgsql security invoker as $$ begin return old; end $$;")
-        self._execute_admin("create function public.sqag_require_retention_delete_authorization() returns trigger language plpgsql security invoker as $$ begin return old; end $$;")
+        manifest = migration_contract.migration_manifest(ROOT / "migrations")
         for routine in ("sqag_reject_immutable_change", "sqag_require_retention_delete_authorization"):
+            # The text its migration gives it: every check compares it (#306).
+            body = migration_contract._canonical_routine_body(
+                migration_contract.ROUTINE_SPECS_BY_KEY[("public", routine, "")], manifest)
+            self._execute_admin(
+                f"create function public.{routine}() returns trigger language plpgsql security invoker as $guard${body}$guard$")
             self._execute_admin(f"alter function public.{routine}() owner to sqag_migrator")
             self._execute_admin(f"revoke all privileges on function public.{routine}() from public, sqag_runtime, sqag_maintenance")
             self._execute_admin(f"grant execute on function public.{routine}() to sqag_migrator")
@@ -2505,6 +2568,17 @@ order by object_kind, object_schema, object_name, object_type
         ).decode("utf-8")
         for statement in migration_contract._split_sql_statements(admission_source):
             if statement.startswith("create trigger ") or "public.sqag_quote_api_reject_binding_change()" in statement:
+                self._execute_admin(statement)
+
+    def _restore_record_guard(self):
+        for table in ("sqag_quote_api_events", "sqag_quote_api_spend_attempts"):
+            self._execute_admin(f"drop trigger if exists {table}_guard_delete on public.{table}")
+        function = f"public.{migration_contract.QUOTE_API_RECORD_GUARD_ROUTINE}()"
+        self._execute_admin(f"drop routine if exists {function}")
+        source = migration_contract.canonical_migration_payload(
+            ROOT / "migrations" / migration_contract.QUOTE_API_RECORD_GUARDS_MIGRATION_ID).decode("utf-8")
+        for statement in migration_contract._split_sql_statements(source):
+            if function in statement:
                 self._execute_admin(statement)
 
     def test_real_pg17_authenticated_and_active_identity_invariant(self):
@@ -2561,7 +2635,8 @@ order by object_kind, object_schema, object_name, object_type
                           migration_contract.QUOTE_API_RESULTS_MIGRATION_ID,
                           migration_contract.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
                           migration_contract.QUOTE_GENERATION_ADMISSION_MIGRATION_ID,
-                          migration_contract.QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID])
+                          migration_contract.QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID,
+                          migration_contract.QUOTE_API_RECORD_GUARDS_MIGRATION_ID])
         url = safe_postgres_url("sqag_runtime", database)
         # The app needs 019's generation admissions in database mode (owner decision INT-SQAG-202612140023 on #209:
         # the next release applies 014 to 019 together), so below 019 quote storage refuses and health fails.
@@ -2633,6 +2708,120 @@ order by object_kind, object_schema, object_name, object_type
                 self._restore_canonical_forensic_routines,
                 "admission trigger execute escalation " + role,
             )
+
+    def test_real_pg17_an_emptied_older_guard_function_is_found(self):
+        """Its triggers stay in place and switched on, so only the function's text shows it (#306)."""
+        self.assertEqual(self._verify()["status"], "verified")
+        for routine in ("sqag_reject_immutable_change", "sqag_require_retention_delete_authorization"):
+            self._red_then_restore(
+                lambda routine=routine: self._execute_admin(
+                    f"create or replace function public.{routine}() returns trigger language plpgsql as $$ begin return old; end $$"),
+                self._restore_canonical_forensic_routines,
+                "older guard function body " + routine,
+            )
+
+    def test_real_pg17_record_guard_drift_is_found(self):
+        guard = migration_contract.QUOTE_API_RECORD_GUARD_ROUTINE
+        self.assertEqual(self._verify()["status"], "verified")
+        self._red_then_restore(
+            lambda: self._execute_admin(
+                f"create or replace function public.{guard}() returns trigger language plpgsql security invoker "
+                "set search_path to pg_catalog, pg_temp as $$ begin return old; end $$;"),
+            self._restore_record_guard,
+            "record guard function body",
+        )
+        self._red_then_restore(
+            lambda: self._execute_admin(
+                "drop trigger sqag_quote_api_events_guard_delete on public.sqag_quote_api_events"),
+            self._restore_record_guard,
+            "record guard trigger",
+        )
+        self._red_then_restore(
+            lambda: self._execute_admin(f"grant execute on function public.{guard}() to sqag_maintenance"),
+            self._restore_record_guard,
+            "record guard execute escalation",
+        )
+
+    def _weakened_trigger(self, spec, state):
+        """Put one trigger in a weakened state, as the tables' owner, and return the statements that undo it."""
+        on = f"{spec.name} on public.{spec.table_name}"
+        definition = self._admin_row(
+            "select pg_catalog.pg_get_triggerdef(t.oid) as definition from pg_catalog.pg_trigger t "
+            "where t.tgname = %s and t.tgrelid = %s::regclass", (spec.name, f"public.{spec.table_name}"),
+        )["definition"]
+        if state in {"disabled", "on for replicas only"}:
+            word = "disable" if state == "disabled" else "enable replica"
+            self._execute_as_role("sqag_migrator", f"alter table public.{spec.table_name} {word} trigger {spec.name}")
+            return (f"alter table public.{spec.table_name} enable trigger {spec.name}",)
+        self._execute_as_role("sqag_migrator", f"drop trigger {on}")
+        if state == "dropped":
+            return (definition,)
+        old, new = {"after the change": (" BEFORE ", " AFTER "), "once a statement": (" FOR EACH ROW ", " FOR EACH STATEMENT "),
+                    "never true": (" EXECUTE FUNCTION ", " WHEN (false) EXECUTE FUNCTION ")}[state]
+        self.assertEqual(definition.count(old), 1, definition)
+        self._execute_as_role("sqag_migrator", definition.replace(old, new))
+        return (f"drop trigger {on}", definition)
+
+    def test_real_pg17_a_switched_off_or_changed_guard_trigger_is_found(self):
+        weakened = ("dropped", "disabled", "on for replicas only", "after the change", "once a statement")
+        self.assertEqual(self._verify()["status"], "verified")
+        for spec in migration_contract.TRIGGER_SPECS:
+            new = spec.routine_key[1] == migration_contract.QUOTE_API_RECORD_GUARD_ROUTINE
+            for state in weakened if new else ("disabled",):
+                with self.subTest(trigger=spec.name, state=state):
+                    undo = self._weakened_trigger(spec, state)
+                    try:
+                        found = "routine_trigger_linkage_mismatch" if state == "dropped" else (
+                            f"trigger_state_mismatch:{spec.table_name}.{spec.name}")
+                        with self.assertRaises(contract.RuntimePrivilegeContractError) as caught:
+                            self._verify()
+                        self.assertEqual(str(caught.exception), found)
+                        self.assertEqual(self._inspect()["status"], "unsafe")
+                    finally:
+                        for statement in undo:
+                            self._execute_admin(statement)
+        self.assertEqual(self._verify()["status"], "verified")
+        self.assertEqual(self._inspect()["status"], "ready")
+
+    def test_real_pg17_a_guard_trigger_with_a_never_true_condition_is_found(self):
+        """Asked as a release asks: the ledger as the migrator, the contract as the runtime and the maintenance role."""
+        from scripts import preflight_sqag_migrations as preflight
+
+        def inspected():
+            return preflight._inspect_migration_ledger(
+                safe_postgres_url("sqag_migrator", self.database_name), self.migrations, validate=False)["blockers"]
+
+        def verified(role):
+            return preflight._inspect_privilege_projection(
+                safe_postgres_url(role, self.database_name), self.manifest, role)["status"]
+
+        specs = migration_contract.TRIGGER_SPECS
+        self.assertEqual(len(specs), 12)
+        undo = [statement for spec in specs for statement in self._weakened_trigger(spec, "never true")]
+        self.assertEqual(sorted(inspected()), sorted(
+            f"applied_prefix_drift:trigger:public.{spec.table_name}.{spec.name}" for spec in specs))
+        for role in ("sqag_runtime", "sqag_maintenance"):
+            with self.subTest(role=role), self.assertRaises(contract.RuntimePrivilegeContractError) as caught:
+                verified(role)
+            self.assertEqual(sorted(str(caught.exception).split(";")), sorted(
+                f"trigger_state_mismatch:{spec.table_name}.{spec.name}" for spec in specs))
+        for statement in undo:
+            self._execute_admin(statement)
+        self.assertEqual(inspected(), [])
+        self.assertEqual([verified(role) for role in ("sqag_runtime", "sqag_maintenance")], ["verified"] * 2)
+
+    def test_real_pg17_sound_triggers_are_not_reported_while_021_is_pending(self):
+        self.assertEqual(self.migrations[-1].migration_id, migration_contract.QUOTE_API_RECORD_GUARDS_MIGRATION_ID)
+        database = self._create_isolated_database_fixture(self.migrations[:-1], configure_acl=False)
+        self._configure_acl_contract(database, migrations=self.migrations[:-1])
+        report = self._inspect(database)
+        self.assertEqual((report["status"], report["blockers"], report["pendingMigrationIds"]),
+                         ("ready", [], [self.migrations[-1].migration_id]))
+        # The validator is for a finished ledger and names the missing guard; no trigger there is at fault.
+        with self.assertRaises(contract.RuntimePrivilegeContractError) as caught:
+            self._verify(database)
+        self.assertIn(f"routine_identity_ambiguous:{migration_contract.QUOTE_API_RECORD_GUARD_ROUTINE}", str(caught.exception))
+        self.assertNotIn("trigger_", str(caught.exception))
 
     def test_real_pg17_canonical_routine_identity_passes(self):
         self.assertEqual(self._verify()["status"], "verified")
@@ -4932,7 +5121,7 @@ order by object_kind, object_schema, object_name, object_type
                     ),
                     *(
                         f"applied_prefix_drift:table:public.{mutation.table_name}"
-                        for mutation in last_objects.constraint_mutations
+                        for mutation in (*last_objects.table_mutations, *last_objects.constraint_mutations)
                     ),
                 },
             )
@@ -5113,6 +5302,48 @@ order by object_kind, object_schema, object_name, object_type
             ),
             "telemetry default ACL authority",
         )
+
+    def test_real_pg17_the_check_before_an_ai_call_keeps_no_record_and_no_number(self):
+        """`require_telemetry_append` as the live app runs it before every paid AI step: as sqag_runtime (#306)."""
+        workspace = "workspace-record-check"
+        runtime_url = safe_postgres_url("sqag_runtime", self.database_name)
+
+        def with_store(use):
+            with webapp.postgres_storage_connection(runtime_url, expected_role=webapp.SQAG_RUNTIME_DATABASE_ROLE) as connection:
+                return use(ForensicStore(connection, workspace, "actor-record-check", actor_key_version_value="test-v1"))
+
+        def check():
+            with_store(lambda store: store.require_telemetry_append())
+
+        def record():
+            return with_store(lambda store: store.append_telemetry_event("configuration", "completed"))["source_sequence"]
+
+        def stored():
+            """The numbers of the committed records, and the counter: (next number, highest number)."""
+            events = self._admin_rows(
+                "select source_sequence from public.sqag_telemetry_events where workspace_id = %s order by source_sequence", (workspace,))
+            counter = self._admin_rows(
+                "select next_source_sequence, high_watermark from public.sqag_telemetry_source_state where workspace_id = %s", (workspace,))
+            return [row["source_sequence"] for row in events], [(row["next_source_sequence"], row["high_watermark"]) for row in counter]
+
+        check()
+        self.assertEqual(stored(), ([], []), "a workspace with no record yet")
+        self.assertEqual(record(), 1)
+        check()
+        check()
+        self.assertEqual(stored(), ([1], [(2, 1)]))
+        self.assertEqual(record(), 2)
+        self.assertEqual(stored(), ([1, 2], [(3, 2)]))
+        state = "update public.sqag_telemetry_source_state set reconciliation_state = %s where workspace_id = %s"
+        for unsound in ("reconciling", "inconsistent"):
+            with self.subTest(state=unsound):
+                self._execute_admin(state, (unsound, workspace))
+                with self.assertRaises(TelemetryUnavailableError):
+                    check()
+                self.assertEqual(stored(), ([1, 2], [(3, 2)]))
+        self._execute_admin(state, ("healthy", workspace))
+        check()
+        self.assertEqual(record(), 3)
 
     def test_maintenance_projection_retention_and_cleanup_receipt(self):
         runtime_url = safe_postgres_url("sqag_runtime", self.database_name)

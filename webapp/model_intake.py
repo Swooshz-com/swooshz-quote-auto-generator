@@ -61,6 +61,8 @@ _MESSAGES = {
     "converter_busy": "The 3D converter is busy with other files. Try again in a few minutes.",
     "converter_failed": "The 3D converter could not convert this file right now. "
                         "Try again later, or send the design package or a .glb export.",
+    "model_incomplete": "Some parts of this 3D file were lost or moved when it was converted, so its sizes cannot be "
+                        "used. Send the design package or a .glb export instead.",
     "model_too_complex": "The 3D file is too large or too complex to convert. "
                          "Send a simpler file or a .glb export.",
     "model_mismatch": "The file name does not match what the file contains.",
@@ -165,6 +167,7 @@ class DesignEvidence:
     views: tuple[View, ...]
     notes: tuple[str, ...]
     sizes_trusted: bool
+    has_model: bool  # A 3D model with shapes was read, also when its sizes were not used.
 
 
 def sniff(data: bytes) -> str | None:
@@ -576,7 +579,7 @@ def _model_evidence(raw, sha256, up):
     if up is None:
         notes.add(UP_UNKNOWN)
     return DesignEvidence(Source("glb", sha256, None, "m"), booth, tuple(parts), (), tuple(sorted(notes)),
-                          plausible and up is not None)
+                          plausible and up is not None, booth is not None)
 
 
 def _evidence_from_glb(data):
@@ -589,16 +592,28 @@ _CONVERTER_NOTES = MappingProxyType({
     "linked_file_missing": "The 3D file links to other files that were not sent, so parts may be missing.",
     "image_file_missing": "The 3D file names pictures that were not sent, so some surfaces show no picture.",
     "text_file_missing": "The 3D file names text files that were not sent.",
+    "parts_missing": "Some shapes in the 3D file (such as hair, points or smoke) show in its pictures but are not in its "
+                     "measured parts. Check the parts against the pictures, or send a .glb export.",
     "objects_truncated": "The 3D file has more parts or details than are listed; the rest were left out.",
 })
 
 
+def _same_size(booth, measured):
+    """Whether the .glb is as large as the converter measured, side by side, within 1 cm or 1 in 100."""
+    return booth is not None and all(
+        abs(side - other) <= max(0.01, 0.01 * max(side, other))
+        for side, other in zip((booth.width, booth.depth, booth.height), measured))
+
+
 def _evidence_from_converted(kind, data, converted):
     """Evidence from a converter's answer: its .glb read like any other (the converter exports +Y up), its
-    pictures as views. Sizes count only when the file states its unit."""
+    pictures as views. Sizes count only when the file states its unit. The sizes come from the .glb, so one that
+    holds more or less than the converter measured and pictured (a switched-off part, a missing one) is refused."""
     if converted.kind != kind:
         raise IntakeRefused("converter_failed", cause="answer_kind")
     evidence = _model_evidence(read_glb(converted.glb), hashlib.sha256(data).hexdigest(), "y")
+    if not _same_size(evidence.booth, converted.size):
+        raise IntakeRefused("model_incomplete", cause="answer_size")  # the same file would fail again
     notes = set(evidence.notes) | {_CONVERTER_NOTES[code] for code in converted.notes if code in _CONVERTER_NOTES}
     if not converted.units_known:
         notes.add(UNITS_UNKNOWN)
@@ -953,7 +968,7 @@ def _read_package(data):
         if record is not None:
             booth = _booth_from_record(record.get("booth"), "parts list")
             parts = _parts_from_record(record.get("objects" if record is scene else "components", []), notes)
-        model = None
+        model, has_model = None, False
         if model_info is not None:
             model_bytes = reader.read(model_info, LIMITS["glb_bytes"])
             raw, digest = read_glb(model_bytes), hashlib.sha256(model_bytes).hexdigest()
@@ -964,6 +979,7 @@ def _read_package(data):
                     model = _package_model(raw, digest, up, booth, parts, notes)
                     if model is None:
                         notes.update(raw[2])
+                has_model = raw[0] is not None
             except IntakeRefused as error:
                 if error.code != "model_scale":
                     raise
@@ -990,7 +1006,7 @@ def _read_package(data):
         if not _plausible(booth, parts):
             notes.add("The design package sizes do not look like a booth in metres, so they need confirmation.")
     return DesignEvidence(Source("package", hashlib.sha256(data).hexdigest(), schema, "m"), booth, tuple(parts),
-                          tuple(ordered), tuple(sorted(notes)), trusted)
+                          tuple(ordered), tuple(sorted(notes)), trusted, has_model)
 
 
 # ----------------------------------------------------------------- draft facts and checks
@@ -1039,11 +1055,18 @@ def prompt_facts(payload) -> dict | None:
     }
 
 
+def has_model(payload) -> bool:
+    """Whether a 3D model was read: it shows the booth, while a package without one is only its pictures and a list (#250)."""
+    evidence = evidence_of(payload)
+    return evidence is not None and evidence.has_model
+
+
 def prompt_rule(payload) -> str:
     if evidence_of(payload) is None:
         return ""
     return (
         "project.design_model_facts was read from the client's design model (sizes in metres). "
+        + ("That model is an uploaded file that shows the booth, so booth_shown is true. " if has_model(payload) else "") +
         "When sizes_trusted is true, its booth width and depth are the booth's own size: use them for the project "
         "size and every area-based quantity, build quote lines for its parts from their stated counts and sizes, "
         "and set quantity_estimated to false on those lines. When sizes_trusted is false, its sizes are "

@@ -1,6 +1,7 @@
 """Immutable, server-derived quote authority; never a client payload or session."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Callable
 
 from webapp.api_catalogue import CALLER_POLICIES, CATALOGUE
 
@@ -24,6 +25,9 @@ class QuoteContext:
     request_reference: str
     # The caller key's fixed policy (sqag_quote_api_caller_grants); staff always confirm first.
     caller_policy: str = "confirm_first"
+    # Takes this service call off its address's admission count, once. The quote service calls it when the
+    # caller's own quota bounds the call; uncalled or None (staff), the call stays counted.
+    uncount: Callable[[], None] | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
         if self.auth_mode not in {"staff", "service"}:

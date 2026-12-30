@@ -16,7 +16,10 @@ on:
         type: boolean
         default: false
 
-permissions: {}
+# No permissions at workflow level: once one is named, GitHub sets every unnamed one to none.
+# Block form, not "{}", so Toolkit's workflow reader can read this file.
+permissions:
+  contents: none
 
 concurrency:
   group: blender-helper-updates

@@ -175,12 +175,12 @@ const expectPriced = async (page, table) => {
     sizes: Object.fromEntries(state.quoteBasisSections.flatMap((section) => section.lines || [])
       .filter((line) => wanted.includes(line.id)).map((line) => [line.id, Number(line.quantity)])),
   }), table.map((entry) => entry.id));
-  for (const { route, id, ends } of table) {
+  for (const { route, id, ends, typedSize = sizes[id] } of table) {
     const row = rows[id];
-    const kept = ends === "price"
-      ? row?.variant === "catalog" && row.price === priceList[id] && row.quantity === sizes[id]
+    const kept = ends === "out" ? !row : ends === "price"
+      ? row?.variant === "catalog" && row.price === priceList[id] && row.quantity === typedSize
       : Boolean(row) && !["catalog", "manual", "included"].includes(row.variant) && row.price === null;
-    if (!kept) broken.push(`${route}: ${id} should end with ${ends === "price" ? `its old price ${priceList[id]} at ${sizes[id]}` : "no price"}, Output holds ${JSON.stringify(row || null)}`);
+    if (!kept) broken.push(`${route}: ${id} should end with ${ends === "price" ? `its old price ${priceList[id]} at ${typedSize}` : ends === "out" ? "no row" : "no price"}, Output holds ${JSON.stringify(row || null)}`);
   }
 };
 
@@ -271,8 +271,10 @@ try {
   await reopen(page, sessionId);
   expect("Modify", await tagsOf(page), ends);
   await toDashboard(page);
-  // A copy has no saved price to restore: none of these lines is ticked or waiting in it.
-  await expectSaved("duplicate", await duplicate(page, sessionId), Object.fromEntries(ids.map((id) => [id, "Exclude"])));
+  // A copy has no saved price to restore: each line has its last decision there, none waiting or priced until its Confirm.
+  const copied = await savedQuote(await duplicate(page, sessionId));
+  expect("duplicate (saved)", copied.tags, ends);
+  if (copied.waiting.length || copied.live.some((id) => id in ends)) broken.push(`duplicate (saved): waiting ${copied.waiting}, priced ${copied.live}`);
   await page.context().close();
   page = await onBasis(sessionId);
   expect("another browser", await tagsOf(page), ends);
@@ -423,7 +425,7 @@ try {
   await page.waitForFunction(() => state.activeSidePanel === "basis" && !appIsBusy(), null, { timeout: 20000 });
   await confirmToOutput(page);
   await expectConfirmed("Confirm after Output rebuilds", page, { carpet: "Include" });
-  // A price typed on the waiting line's own row waits for Confirm too, and a copy does not carry the tick.
+  // A price typed on the waiting line's own row waits for Confirm too; a copy holds the line as ticked, with that price.
   await run.openPanel(page, "basis");
   await run.tag(page, "carpet", "Exclude");
   await toDashboard(page);
@@ -436,7 +438,10 @@ try {
   await idle(page);
   await expectSaved("a price typed on the line's own row", sessionId, { carpet: "Include" });
   await toDashboard(page);
-  await expectSaved("duplicate of it", await duplicate(page, sessionId), { carpet: "Exclude" });
+  const copyOfIt = await duplicate(page, sessionId);
+  const copyHolds = await savedQuote(copyOfIt);
+  expect("duplicate of it (saved)", copyHolds.tags, { carpet: "Include" });
+  if (copyHolds.waiting.length || copyHolds.live.includes("carpet")) broken.push("duplicate of it (saved): " + JSON.stringify(copyHolds));
   await page.context().close();
   page = await onBasis(sessionId);
   expect("a price typed on the line's own row, another browser", await tagsOf(page), { carpet: "Include" });
@@ -445,20 +450,28 @@ try {
   await expectSaved("a price typed on the line's own row, saved again", sessionId, { carpet: "Include" });
   await reopen(page, sessionId);
   await confirmToOutput(page);
-  const typed = (await outputRows(page)).carpet;
-  if (typed?.variant !== "manual" || typed.price !== 5) broken.push("Confirm: the typed price is " + JSON.stringify(typed || null));
+  const checkTyped = async (where) => {
+    const typed = (await outputRows(page)).carpet;
+    if (typed?.variant !== "manual" || typed.price !== 5) broken.push(where + ": the typed price is " + JSON.stringify(typed || null));
+  };
+  await checkTyped("Confirm");
+  await page.context().close();
+  page = await onBasis(copyOfIt);
+  await confirmToOutput(page);
+  await checkTyped("Confirm on the duplicate of it");
   await page.context().close();
   await run.restartServer();
 
   // 5. The older Output out of step with the line. The tick marks the line's own row, and Confirm prices every
-  // line at its Quote Basis size, so a size changed on one side only still gets the old price back ("price").
-  // A row whose price staff took away in Output (deleted or retyped) keeps the tick, waits as excluded, and
-  // comes back at Confirm without a price for Output to ask for, as any line whose row was deleted ("asks").
+  // line at its Quote Basis size, so a size changed on one side only still gets the old price back ("price"); a size
+  // typed in Output stays (#445).
+  // A row whose price staff took away in Output by retyping it keeps the tick, waits as excluded, and comes back at
+  // Confirm without a price for Output to ask for ("asks"). A row they deleted there stays out ("out", #445).
   const OUT_OF_STEP = [
     { route: "size typed on Quote Basis, then X", id: "carpet", basis: "9", ends: "price" },
-    { route: "size typed in Output, then X", id: "deck", before: ["quantity", "3"], ends: "price" },
-    { route: "size typed in Output after the tick", id: "graphic", after: ["quantity", "3"], ends: "price" },
-    { route: "own row deleted in Output after the tick", id: "banner", after: ["delete"], ends: "asks" },
+    { route: "size typed in Output, then X", id: "deck", before: ["quantity", "3"], ends: "price", typedSize: 3 },
+    { route: "size typed in Output after the tick", id: "graphic", after: ["quantity", "3"], ends: "price", typedSize: 3 },
+    { route: "own row deleted in Output after the tick", id: "banner", after: ["delete"], ends: "out" },
     { route: "own row retyped in Output after the tick", id: "spotlight6", after: ["description", "retyped words"], ends: "asks" },
   ];
   const stepIds = OUT_OF_STEP.map((entry) => entry.id);
@@ -516,7 +529,7 @@ try {
   // 6. Once staff take a waiting row's price away, no later edit of the line brings it back: Re's new words or
   // size, before or after a reopen, still leave Confirm without a price for Output to ask for. Only a new tick
   // or Reset Output does. Controls: Re without the delete keeps the price the row held (R1), and Re on an
-  // ordinary line whose row was deleted asks.
+  // ordinary line whose row was deleted brings it back with its price (#445 row 32).
   await fs.writeFile(run.scenarioPath, JSON.stringify({ ...scenario, basis_chat_reply: true }));
   await run.restartServer();
   const RELEASED = [
@@ -525,7 +538,7 @@ try {
     { route: "own row deleted, reopened, then Re new words", id: "graphic", waits: true, del: true, re: "words", reopened: true, ends: "asks" },
     { route: "own row deleted, then X and tick again", id: "banner", waits: true, del: true, retick: true, ends: "price" },
     { route: "control: Re new words without the delete", id: "spotlight6", waits: true, re: "words", ends: "price" },
-    { route: "control: an ordinary line's row deleted, then Re new words", id: "spotlight3", del: true, re: "words", ends: "asks" },
+    { route: "control: an ordinary line's row deleted, then Re new words", id: "spotlight3", del: true, re: "words", ends: "price" },
   ];
   const reviseLine = async ({ id, re }) => {
     const { text } = await lineAt(page, id);
@@ -623,10 +636,21 @@ try {
   await idle(page);
   await run.openPanel(page, "basis");
   await confirmOnce("edited size, row deleted", page);
-  await expectPriced(page, [{ route: "edited size, row deleted", id: "chair", ends: "asks" }]);
+  await expectPriced(page, [{ route: "edited size, row deleted", id: "chair", ends: "out" }]);
+  // A new size on its line brings the deleted row back with its price, at one Confirm (#445 row 32).
+  await run.openPanel(page, "basis");
+  const newSize = await sizeBox("chair");
+  await newSize.fill("6");
+  await newSize.press("Enter");
+  await idle(page);
+  await confirmOnce("row deleted, then a new size", page);
+  await expectPriced(page, [{ route: "row deleted, then a new size", id: "chair", ends: "price" }]);
+  for (const unit of ["sets", "nos"]) await editRow("chair", "unit", unit);
+  await idle(page);
+  await expectPriced(page, [{ route: "its unit changed and back in Output", id: "chair", ends: "asks" }]);
   const asked = await outputMessages();
   const chairRow = `Row ${(await rowAt("chair")) + 1}: `;
-  if (!asked.some((text) => text.startsWith(chairRow))) broken.push("edited size, row deleted: Output shows no price but asks nothing: " + asked.join(" | "));
+  if (!asked.some((text) => text.startsWith(chairRow))) broken.push("unit changed and back: Output shows no price but asks nothing: " + asked.join(" | "));
   await page.locator(`tr[data-output-row="${await rowAt("chair")}"] [data-output-edit-field="unit_price_override"][data-output-denomination="quote"]`).click();
   await page.locator(`button[data-output-reference-action][data-output-row="${await rowAt("chair")}"]`).click();
   await idle(page);

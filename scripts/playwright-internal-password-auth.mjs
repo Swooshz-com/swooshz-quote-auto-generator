@@ -38,8 +38,12 @@ try {
   await page.route("**/api/quote-sessions", route => route.fulfill({ json: { quote_sessions: quoteSummaries } }));
   await page.route("**/api/log", route => route.fulfill({status:204,body:""}));
   assert.equal((await context.request.get(base+"/api/session")).status(),401);
+  // The whole message: what happened, then the reference and code to quote to support.
+  const refusedWith = (words, code) => new RegExp("^" + words.replaceAll(".", "\\.")
+    + " If this keeps happening, contact support with reference ERR-[0-9A-F]{8}\\. Code: " + code + "\\.$");
   async function assertAuthLayout(title, action) {
     await page.getByRole("heading", { name: title, exact: true }).waitFor();
+    await page.waitForLoadState("load"); // The stylesheet: before it applies, the sizes below are not the page's own.
     await page.locator(".auth-brand").getByText("Swooshz Quote Generator").waitFor();
     assert.equal(await page.getByRole("link", { name: "Privacy Notice" }).getAttribute("href"), "/privacy");
     const panel = await page.locator(".auth-panel").boundingBox();
@@ -64,10 +68,36 @@ try {
     assert.equal((await failed).status(),403);
     const retry = page.getByRole("link", { name: "Try again", exact: true });
     await assertAuthLayout("Could not sign in", retry);
-    assert.match(await page.locator("#authPageMessage").innerText(), /support with reference ERR-[0-9A-F]{8}\. Code: AUTH_REQUIRED\./);
+    assert.match(await page.locator("#authPageMessage").innerText(), refusedWith(
+      "The email or password is not right. Check both, then press Try again.", "AUTH_REQUIRED"));
     assert.equal(await retry.getAttribute("href"), "/login");
     assert.equal((await context.request.get(base+"/api/session")).status(),401);
   }
+  // A form left open past its 10 minutes says so, and a new form signs in.
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.goto(base + "/login");
+  await advanceClock(10 * 60);
+  await page.getByLabel("Email",{exact:true}).fill("alpha-admin" + "@" + "example.test");
+  await page.getByLabel("Password",{exact:true}).fill("synthetic-browser-admin-password");
+  await page.getByRole("button",{name:"Sign in",exact:true}).click();
+  await assertAuthLayout("Could not sign in", page.getByRole("link", { name: "Try again", exact: true }));
+  const formExpired = refusedWith("This sign-in form has expired, usually because it was left open too long, or because another one was opened in this browser. "
+    + "Press Try again to open a new form, then sign in.", "AUTH_REQUIRED");
+  assert.match(await page.locator("#authPageMessage").innerText(), formExpired);
+  // The form is open in two tabs: the older one is refused, and the newest still signs in (#209).
+  const newest = await context.newPage();
+  await page.goto(base + "/login");
+  await newest.goto(base + "/login");
+  for (const [tab, opens] of [[page, "/login"], [newest, "/"]]) {
+    await tab.getByLabel("Email",{exact:true}).fill("alpha-admin" + "@" + "example.test");
+    await tab.getByLabel("Password",{exact:true}).fill("synthetic-browser-admin-password");
+    const answered = tab.waitForResponse(r=>r.url()===base+"/login"&&r.request().method()==="POST");
+    await tab.getByRole("button",{name:"Sign in",exact:true}).click();
+    assert.equal((await answered).status(), opens === "/" ? 302 : 403);
+    await tab.waitForURL(base + opens);
+  }
+  assert.match(await page.locator("#authPageMessage").innerText(), formExpired);
+  await newest.close();
   await page.setViewportSize({ width: 1280, height: 800 });
   await signIn(page,base);
   const session=await (await context.request.get(base+"/api/session")).json();
@@ -193,7 +223,7 @@ try {
     await page.locator("#presetStatus").getByText(logoMessage, { exact: true }).waitFor({ state: "attached" });
     assert.equal(await page.evaluate(() => state.headerLogo), null, "a refused logo was taken");
   }
-  await logoInput.setInputFiles({ name: "synthetic-logo.png", mimeType: "image/png", buffer: Buffer.alloc(2 * 1024 * 1024) });
+  await logoInput.setInputFiles({ name: "synthetic-logo.png", mimeType: "image/png", buffer: Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex")], 2 * 1024 * 1024) });
   await page.waitForFunction(() => state.headerLogo?.name === "synthetic-logo.png");
   await page.evaluate(() => { state.headerLogo = null; renderHeaderLogoPreview(); renderPresetStatus(""); });
   const cards = page.locator(".dashboard-session-card");
@@ -345,7 +375,7 @@ try {
     await idlePage.evaluate(() => { clearSessionState(); resetCurrentQuoteDraftState(); showDashboard({ load: false }); saveSessionState(); });
     await idlePage.reload();
     await onDashboard(idlePage);
-    // E5: an expired session never starts a dashboard download.
+    // E5: an expired session never gives a dashboard download: the file's own request is refused, and nothing is asked before it (#429).
     await idlePage.locator(".dashboard-session-card").filter({ hasText: "Idle fixture" }).click();
     const exportLink = idlePage.locator("#dashboardSidePanel a.dashboard-export-link").first();
     await exportLink.waitFor();
@@ -354,10 +384,12 @@ try {
     const filesBefore = await fileRequests();
     let downloads = 0;
     idlePage.on("download", () => { downloads++; });
+    const refusedFile = idlePage.waitForResponse(response => new URL(response.url()).pathname === idleXlsxUrl, { timeout: 15000 });
     await exportLink.click({ noWaitAfter: true });
+    assert.equal((await refusedFile).status(), 401, "The server gave a file after the session ended");
     await endedSignInPage(idlePage);
     assert.equal(downloads, 0);
-    assert.deepEqual(await fileRequests(), filesBefore, "The Dashboard asked for a file after the session ended");
+    assert.deepEqual((await fileRequests()).slice(filesBefore.length), [idleXlsxUrl], "The Dashboard asked for a file more than once after the session ended");
     // E8: after signing in again the Dashboard opens.
     await signIn(idlePage, base);
     await onDashboard(idlePage);
@@ -517,10 +549,15 @@ try {
         const text = elements.stepMessagePopupMessages.textContent.trim();
         if (text) window.recordVisibleFailure(text);
       }).observe(elements.stepMessagePopupMessages, { childList: true, subtree: true }));
+      // The Excel is the one that asks nothing before it: its own request is refused (#429).
+      const answers = [];
+      idlePage.on("response", response => { if (new URL(response.url()).pathname === idleXlsxUrl) answers.push(response.status()); });
       void act(idlePage).catch(() => {});
       await endedSignInPage(idlePage);
       assert.equal(downloads, 0, label + " downloaded a file after the session ended");
-      assert.deepEqual(await fileRequests(), filesBefore, label + " asked for a file after the session ended");
+      const refused = label === "Excel download" ? [idleXlsxUrl] : [];
+      assert.deepEqual((await fileRequests()).slice(filesBefore.length), refused, label + " asked for a file after the session ended");
+      assert.deepEqual(answers, refused.map(() => 401), label + " was given a file after the session ended");
       for (const tab of tabs) if (!tab.isClosed()) await tab.waitForEvent("close");
       assert.equal(tabs.length, label === "PDF tab" ? 1 : 0, label + " opened an unexpected tab");
       assert.deepEqual(failures, [], label + " showed a failure before sign-in");

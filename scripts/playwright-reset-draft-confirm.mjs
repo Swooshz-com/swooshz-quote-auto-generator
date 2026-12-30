@@ -83,6 +83,27 @@ try {
   await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
   await idle(page);
 
+  // Quote Company: a typed signatory. The currency, rate and tax are Customer's, so they and the total stay.
+  await run.openPanel(page, "customer");
+  await page.locator("#quoteCurrency").selectOption("USD");
+  for (const [selector, value] of [["#quoteExchangeRate", "0.74"], ["#quoteTaxRate", "8"]]) {
+    await page.locator(selector).fill(value);
+    await page.locator(selector).blur();
+  }
+  await idle(page);
+  const company = () => page.evaluate(() => {
+    syncRichTextSources();
+    return { signatory: elements.companySignatory.value, money: [elements.quoteCurrency, elements.quoteExchangeRate, elements.quoteTaxRate].map((field) => field.value),
+      total: matchSummaryStats(state.outputRows).total };
+  });
+  await checkStep(page, {
+    step: "quote_company", panel: "quote_company", buttonId: "clearQuoteCompanyButton", cancel: "a click beside the dialog",
+    change: () => page.locator("#companySignatoryEditor").fill("Changed Synthetic Signatory"),
+    probe: company,
+    changed: ({ signatory, money, total }) => signatory === "Changed Synthetic Signatory" && money.join() === "USD,0.74,8" && total > 0,
+    cleared: ({ signatory, money, total }, before) => signatory !== "Changed Synthetic Signatory" && money.join() === "USD,0.74,8" && total === before.total,
+  });
+
   // Output: a typed quantity.
   await checkStep(page, {
     step: "output", panel: "output", buttonId: "resetOutputButton", cancel: "button",
@@ -108,16 +129,6 @@ try {
     changed: (tags) => tags.spotlight === "Exclude",
     // Reset returns every line, the standard rows too, to Confirm as the analysis left them.
     cleared: (tags) => Object.values(tags).every((tag) => tag === "Confirm"),
-  });
-
-  // Quote Company: a typed signatory.
-  const signatory = () => page.evaluate(() => { syncRichTextSources(); return elements.companySignatory.value; });
-  await checkStep(page, {
-    step: "quote_company", panel: "quote_company", buttonId: "clearQuoteCompanyButton", cancel: "a click beside the dialog",
-    change: () => page.locator("#companySignatoryEditor").fill("Changed Synthetic Signatory"),
-    probe: signatory,
-    changed: (value) => value === "Changed Synthetic Signatory",
-    cleared: (value) => value !== "Changed Synthetic Signatory",
   });
 
   // Customer: a typed client name; its Reset Draft also clears Quote Basis and Output.
@@ -160,14 +171,44 @@ try {
   result.busyDialog = { whileBusy, afterBusy: await confirmState() };
   await page.locator("#cancelResetDraftButton").click();
 
-  // Upload: the reference file.
+  // Logout asks in the same dialog with its own words; Reset Draft then has its own again (#209), also greyed out as before.
+  await page.route("**/api/quote-sessions", (route) => (route.request().method() === "POST" ? route.fulfill({ status: 503, json: { status: "failed", errors: ["Synthetic outage"] } }) : route.fallback()));
+  await run.openPanel(page, "customer");
+  await page.locator("#clientNameEditor").fill("Unsaved Synthetic Customer");
+  await page.locator("#topbarLogoutLink").click();
+  await page.waitForFunction(() => document.activeElement?.id === "cancelResetDraftButton", null, { timeout: 30000 });
+  const logoutQuestion = await dialog(page);
+  assert(logoutQuestion.eyebrow === "Logout" && logoutQuestion.title === "Log out and lose this work?" && await page.locator("#confirmResetDraftButton").innerText() === "Log out anyway",
+    "Logout did not ask in the dialog", logoutQuestion);
+  await page.locator("#cancelResetDraftButton").click();
+  await page.unroute("**/api/quote-sessions");
+  await ask(page, "clearCustomerButton", "customer");
+  assert(await page.locator("#confirmResetDraftButton").innerText() === "Reset Draft", "Reset Draft kept Logout's button");
+  await page.locator("#cancelResetDraftButton").click();
+  result.afterLogoutQuestion = logoutQuestion;
+
+  // Upload: the reference file, Known details, and the sizes taken from them, which would go along with the next analysis.
+  const upload = () => page.evaluate(() => ({ files: state.images.length, details: elements.knownDetails.value, size: state.boothDimensions.booth_size,
+    source: state.boothDimensions.dimension_source, card: Boolean(state.knownDetailsSize.proposal || state.knownDetailsSize.decision) }));
+  const noUpload = (seen) => seen.files === 0 && seen.details === "" && seen.source === "default" && !seen.card;
   await checkStep(page, {
     step: "images", panel: "images", buttonId: "resetImagesButton", cancel: "Escape",
-    change: async () => {},
-    probe: () => page.evaluate(() => state.images.length),
-    changed: (count) => count === 1,
-    cleared: (count) => count === 0,
+    change: async () => {
+      await page.locator("#knownDetails").fill("Old booth 10 m x 10 m, two floors");
+      await page.evaluate(() => {
+        state.boothDimensions = normalizeBoothDimensions({ booth_width: 10, booth_depth: 10, dimension_source: "staff" });
+        state.knownDetailsSize = { proposal: null, decision: { booth_size: "10m x 10m", decision: "applied" } };
+        keepQuoteChange();
+      });
+    },
+    probe: upload,
+    changed: (seen) => seen.files === 1 && seen.details.startsWith("Old booth") && seen.source !== "default" && seen.card,
+    cleared: noUpload,
   });
+  await page.reload();
+  await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting, null, { timeout: 60000 });
+  result.resetUploadRefreshed = { view: await page.evaluate(() => state.activeAppView), ...await upload() };
+  assert(result.resetUploadRefreshed.view === "quote" && noUpload(result.resetUploadRefreshed), "a refresh brought back what Reset Draft on Upload cleared", result.resetUploadRefreshed);
   await page.context().close();
 
   // Exchange rate: a foreign currency needs a rate above 0 before Customer Next, and the server refuses one too.
@@ -188,6 +229,12 @@ try {
     return page.evaluate(() => ({ disabled: elements.sideNextButton.getAttribute("aria-disabled") === "true", reason: elements.sideNextButton.title,
       field: elements.quoteExchangeRate.validationMessage, rate: collectQuoteExchangeRate() }));
   };
+  // A year typed as 27 stays the year 27, which no Excel can hold.
+  const today = await page.locator("#quoteDate").inputValue();
+  await page.locator("#quoteDate").fill("0027-06-06");
+  const year27 = await next();
+  assert(year27.disabled && year27.reason.includes("Quote date with a year from 2000 to 2099"), "Next goes on with the year 27", year27);
+  await page.locator("#quoteDate").fill(today);
   const sameCurrency = await next();
   assert(!sameCurrency.disabled && sameCurrency.rate === 1, "the reference currency does not keep a rate of 1", sameCurrency);
   await page.locator("#quoteCurrency").selectOption("USD");

@@ -1,6 +1,8 @@
 const fs = require('fs');
 // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
-const RECOVERY_ACK_STUB = "var recoveryAcknowledgedDraft = { sessionId: '', version: '', fingerprint: '' }; function rememberRecoveryAcknowledgedDraft() {}";
+// Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
+const OWN_SAVES_STUB = 'var ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };';
+const RECOVERY_ACK_STUB = "var recoveryAcknowledgedDraft = { sessionId: '', version: '', fingerprint: '' }; function rememberRecoveryAcknowledgedDraft() {} function setRecoveryAcknowledgedDraft() {} function recoveryDraftFingerprint() { return ''; }";
 const assert = require('assert');
 const source = fs.readFileSync('webapp/static/app.js', 'utf8');
 const input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
@@ -16,7 +18,8 @@ function extract(name) {
   }
   throw new Error('Unclosed production function ' + name);
 }
-const state = { outputRows: [], lineItems: [], quoteBasisSections: [], quoteCommercialLifecycle:'EXISTING', dashboardSearch:'restored-hidden-search',quoteSessions:[{}],dashboardStatusFilter:'all',dashboardDateFilter:'all' };
+const HeldOutput = eval('(' + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ')');
+const state = { basisConfirmed: true, outputRows: [], originalOutputRows: [], lineItems: [], quoteBasisSections: [], quoteCommercialLifecycle:'EXISTING', dashboardSearch:'restored-hidden-search',quoteSessions:[{}],dashboardStatusFilter:'all',dashboardDateFilter:'all' };
 let activeOutputEditor=null;
 let blockedOutputDraftSaveOptions=null;
 const outputRowIdentities=new WeakMap();
@@ -30,10 +33,13 @@ const document = { getElementById(id) {
 function noop() {}
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
 const quoteSaveConflict={held(){return false;},report(){return false;},offerChoices(){return false;}};
-const markOutputRowsDirty=noop,renderOutputValidationMessages=noop,renderPricingMatches=noop,renderMatchSummary=noop,syncControlStates=noop,queueQuoteSessionDraftStateSave=noop,updateQuoteBasisCard=noop,setDownloadFiles=noop;
+// A refused save (#209 row 30) is covered by the rendered saved-changes test.
+const refusedQuoteSave={hold(){},waitMs(){return 0;},joined(options){return options;},say(){}};
+const QuoteSavePace = eval("(" + source.match(/^class QuoteSavePace \{[^]*?^\}/m)[0] + ")");
+const markOutputRowsDirty=noop,renderOutputValidationMessages=noop,renderPricingMatches=noop,renderMatchSummary=noop,syncControlStates=noop,keepQuoteChange=noop,queueQuoteSessionDraftStateSave=noop,updateQuoteBasisCard=noop,setDownloadFiles=noop;
 const resetOutputSortModeToPricingReference=noop,updateDashboardSummary=noop,ensureDashboardCustomDateDefaults=noop,syncDashboardCustomDateRangeControls=noop,renderDashboardPageControls=noop,pruneDashboardSelection=noop;
 const renderDashboardSelectedPanel=noop,renderDashboardSelectionControls=noop,renderDashboardLoadingModal=noop;
-const GENERIC_FAILURE_MESSAGE="Synthetic failure";
+const GENERIC_FAILURE_MESSAGE="Synthetic failure",blockedStepMessage={refresh:noop};
 // Codes on messages have their own test (tests/test_error_codes.py); here a message is only its words.
 const withErrorCode=text=>text;
 function dashboardSessionCard(){return "";}
@@ -58,6 +64,7 @@ function outputCatalogueBaseline(){return null;}
 function currentPricingReference(){return {items:[]};}
 function selectedPricingReferenceCurrency(){return 'SGD';}
 function pricingReferenceCatalogItem(){return null;}
+function normalizeOutputRow(row){return row;}
 const PRICING_AUTHORITY_TRUSTED_VARIANTS=new Set(['manual','catalog','included']);
 const DEFAULT_CURRENCY_LABEL='SGD';
 function normalizeCurrencyLabel(v){return String(v).toUpperCase();}
@@ -66,7 +73,7 @@ function pagedDashboardSessions(v){return v;}
 function dashboardPageRange(n){return {start:n?1:0,end:n};}
 function dashboardDateFilterSummaryText(){return '';}
 for (const name of ['normalizeBasisTag', 'currentReinclusionRows', 'withoutReincludedSelection', 'retainExcludedBasisPricingRows']) eval(extract(name));
-for (const name of ['normalizeUnit','numberOrNull','formatAmount','pricingAuthorityPrice','pricingAuthorityNumber','unitPriceEditKind','roundCommercialCents','quoteFxMultiplier','quoteAmountValue','effectiveOutputUnitPrice','synchronizeOwnedOutputRowPrice','recalculateOutputRow','outputPriceAuthority','outputPriceDenomination','admittedOutputPrice','revokeOutputEditor','resumeBlockedOutputDraftSave','preserveOutputRowIdentity','outputRowIdentity','outputPricingIsDeferred','outputCellDisplayValue','outputEditorPlaceholder','outputEditorHtml','commitOutputEditor','applyPossiblePricingMatch','safeQuoteSessionId','renderQuoteDashboard']) eval(extract(name));
+for (const name of ['outputIsOlder','changeOutputRow','normalizeUnit','numberOrNull','formatAmount','pricingAuthorityPrice','pricingAuthorityNumber','unitPriceEditKind','roundCommercialCents','quoteFxMultiplier','convertedLineAmount','outputRowQuoteAmount','quoteUnitPriceValue','effectiveOutputUnitPrice','synchronizeOwnedOutputRowPrice','recalculateOutputRow','outputPriceAuthority','outputPriceDenomination','admittedOutputPrice','revokeOutputEditor','resumeBlockedOutputDraftSave','preserveOutputRowIdentity','outputRowIdentity','outputPricingIsDeferred','outputCellDisplayValue','outputEditorPlaceholder','outputEditorHtml','commitOutputEditor','applyPossiblePricingMatch','safeQuoteSessionId','renderQuoteDashboard']) eval(extract(name));
 if(source.includes('function outputRowFxMultiplier('))eval(extract('outputRowFxMultiplier'));
 if (input.mode==='reopen') {
   for(const variant of ['manual','catalog']) for(const denomination of variant==='catalog'?['reference']:['reference','quote']) {
@@ -88,7 +95,7 @@ if (input.mode==='reopen') {
   (async()=>{
     for(const type of ['generate','generate_pdf','draft','basis_chat']) {
       let posts=0;const options=[];
-      const c={state:{},blocked:true,commitActiveOutputEditor:value=>{options.push(value);return c.blocked?'blocked':'unchanged';},postJson:async()=>{posts++;return {ok:true,data:{job_id:'synthetic-job'}};}};
+      const c={state:{},draftFileContents:{byKey:images=>images},ownQuoteSaves:{ page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null },blocked:true,commitActiveOutputEditor:value=>{options.push(value);return c.blocked?'blocked':'unchanged';},postJson:async()=>{posts++;return {ok:true,data:{job_id:'synthetic-job'}};}};
       vm.createContext(c);vm.runInContext(extract('startJob'),c);
       const rejected=await c.startJob(type,{},{});assert.equal(rejected.ok,false);assert.equal(rejected.data.status,'blocked');assert.equal(posts,0);assert.equal(options[0].commit,false);
       c.blocked=false;assert.equal((await c.startJob(type,{},{})).ok,true);assert.equal(posts,1);
@@ -97,12 +104,12 @@ if (input.mode==='reopen') {
   })().catch(e=>{console.error(e);process.exitCode=1;});
 } else if (input.mode==='selection-ordering') {
   const vm = require('node:vm');
-  const code = ['validQuoteDraftVersion', 'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'pricingSelectionRefusalReason',
+  const code = ['validQuoteDraftVersion', 'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'pricingSelectionRefusalReason', 'pricingSelectionIssue',
     'selectedCatalogueAuthorityMatches', 'pricingSelectionAcknowledgement', 'rememberPricingSelectionAcknowledgement', 'rememberSavedDraftAsAcknowledged',
-    'requireQuoteDraftReopen', 'currentReinclusionRows', 'normalizeBasisTag', 'refreshLineItemsFromServer', 'reinclusionRowsAtLineQuantity', 'dropUnusableReinclusions', 'refusedReinclusions', 'withoutReincludedSelection',
-    'saveQuoteSessionDraftState', 'queueQuoteSessionDraftStateSave', 'mergedQuoteSessionSaveOptions',
-    'clearQuoteSessionDraftSaveTimer', 'resumeBlockedOutputDraftSave'].map(extract).join('\n')
-    + '\n' + RECOVERY_ACK_STUB;
+    'requireQuoteDraftReopen', 'heldBecause', 'settlePricingSelection', 'currentReinclusionRows', 'normalizeBasisTag', 'ownAnswer', 'pricedRowsAreComplete', 'pricedFromOldReference', 'refreshLineItemsFromServer', 'requestLineItemPrices', 'reinclusionRowsAtLineQuantity', 'includedBasisLines', 'dropUnusableReinclusions', 'refusedReinclusions', 'withoutReincludedSelection',
+    'saveQuoteSessionDraftState', 'queueQuoteSessionDraftStateSave', 'sendQueuedQuoteSave', 'mergedQuoteSessionSaveOptions',
+    'clearQuoteSessionDraftSaveTimer', 'openBoxHoldsSave', 'resumeBlockedOutputDraftSave'].map(extract).join('\n')
+    + '\n' + RECOVERY_ACK_STUB + '\n' + OWN_SAVES_STUB;
   const turn = () => new Promise(resolve => setImmediate(resolve));
   async function check({ inflight, outcome, queueWhileSelecting = false, blockRetry = false, replacementKind }) {
     const timers = new Map(), writes = [], releases = [], selections = [];
@@ -115,10 +122,12 @@ if (input.mode==='reopen') {
     }
     const c = {
       state: { quoteSessionId: 'synthetic-quote', pricingLedgerRevisions: { 'synthetic-quote': { row: 4 } },
-        pricingDraftVersion: 'a'.repeat(64), lineItems: [{ price: null }], value: 1, outputRows: [] },
+        pricingDraftVersion: 'a'.repeat(64), lineItems: [{ price: null }], value: 1, outputRows: [], originalOutputRows: [] },
       quoteSessionDraftSaveTimer: null, quoteSessionDraftSavePromise: null,
       browserRecoveryEpoch: 0,
       blockedOutputDraftSaveOptions: null, blocked: false, quoteSaveConflict,
+      currentPricingReference: () => null, pricingReferenceAuthorityBasis: () => null, serverQuoteCommercialReviewFromResponse: () => null,
+      appIsBusy: () => false, refusedQuoteSave, quoteSavePace: new QuoteSavePace(),
       waitForUiPaint: () => new Promise(resolve => { releasePaint = resolve; }),
       commitActiveOutputEditor: () => c.blocked ? 'blocked' : 'unchanged', quoteSessionDraftStateCanSave: () => true,
       saveSessionState: () => {}, currentQuoteSessionDraftState: () => ({ value: c.state.value }),
@@ -127,11 +136,11 @@ if (input.mode==='reopen') {
       draftFileContents: { holdsBackList: () => false, listIsConfirmed: () => true, listIsOwed: () => false },
       ensureClientQuoteSessionId: () => c.state.quoteSessionId,
       isPlainObject: value => Boolean(value && typeof value === 'object'),
-      normalizeLineItem: row => row, retainExcludedBasisPricingRows: rows => rows,
+      normalizeLineItem: row => row, retainExcludedBasisPricingRows: rows => rows, withTypedPricesInOtherCurrency: rows => rows,
       pricingAuthorityPrice: authority => authority?.price ?? null,
-      pendingPricingSelections: () => [{ source_basis_line_id: 'row', catalog_item_id: 'item',
-        expected_revision: c.state.pricingLedgerRevisions['synthetic-quote'].row }],
-      buildLineItemNormalizePayload: () => ({ draft: c.state.value }),
+      pendingPricingSelections: (asks = () => true) => [{ source_basis_line_id: 'row', catalog_item_id: 'item',
+        expected_revision: c.state.pricingLedgerRevisions['synthetic-quote'].row }].filter(asks),
+      buildLineItemNormalizePayload: () => ({ draft: c.state.value, line_items: [{ source_basis_line_id: 'row' }] }),
       saveCurrentQuoteSession: async options => {
         writes.push({ draft: options.draftState.value, generated: options.quoteGenerated });
         await new Promise(resolve => releases.push(resolve));
@@ -215,10 +224,15 @@ if (input.mode==='reopen') {
       assert.equal(result.status, 503);
       c.blocked = false;
       c.resumeBlockedOutputDraftSave();
-      assert.equal(fireTimers(), 0, 'an unknown commit must not cause a retry');
-      assert.equal(c.state.pricingDraftVersion, false);
-      assert.equal(c.state.value, queueWhileSelecting ? 3 : 2, 'retain local edits for recovery');
-      assert.deepEqual(writes, []);
+      // The answer does not say whether the choices were saved: the next save goes on from them when they were (#209), so
+      // nothing is held and what was waiting is saved.
+      assert.equal(c.state.pricingDraftVersion, 'a'.repeat(64), 'an unread answer keeps the version the page works from');
+      assert.equal(c.state.value, queueWhileSelecting ? 3 : 2, 'retain local edits');
+      const sent = fireTimers();
+      await turn();
+      assert.equal(sent, 1, 'the kept change is saved once');
+      assert.deepEqual(writes.map(write => write.draft), [c.state.value]);
+      releases.shift()();
     }
   }
   (async () => {
@@ -233,10 +247,11 @@ if (input.mode==='reopen') {
   })().catch(error => { console.error(error); process.exitCode = 1; });
 } else if (input.mode==='temporal') {
   const vm=require('node:vm');
-  const code=['saveQuoteSessionDraftState','queueQuoteSessionDraftStateSave','mergedQuoteSessionSaveOptions','clearQuoteSessionDraftSaveTimer','resumeBlockedOutputDraftSave'].map(extract).join('\n');
+  const code=['saveQuoteSessionDraftState','queueQuoteSessionDraftStateSave','sendQueuedQuoteSave','mergedQuoteSessionSaveOptions','clearQuoteSessionDraftSaveTimer','openBoxHoldsSave','resumeBlockedOutputDraftSave'].map(extract).join('\n')+'\n'+OWN_SAVES_STUB;
   function carrier() {
     const writes=[],releases=[],timers=new Map();let timerId=0;
     const c={state:{quoteSessionId:'session-a',value:1,basisConfirmed:true,outputRows:[{}]},quoteSessionDraftSavePromise:null,quoteSessionDraftSaveTimer:null,blockedOutputDraftSaveOptions:null,blocked:false,Promise,JSON,Number,
+      appIsBusy:()=>false,sayOpenPriceBox:noop,blockedStepMessage:{refresh:noop},refusedQuoteSave,quoteSavePace:new QuoteSavePace(),
       commitActiveOutputEditor:()=>c.blocked?'blocked':'unchanged',quoteSessionDraftStateCanSave:()=>true,saveSessionState:()=>{},
       currentQuoteSessionDraftState:()=>({value:c.state.value}),sessionFileRecordsFromDraft:()=>[],quoteSessionDraftComparisonKey:JSON.stringify,
       ensureClientQuoteSessionId:()=>c.state.quoteSessionId,safeQuoteSessionId:v=>v,quoteSessionDraftIsConfirmed:()=>false,draftFileContents:{holdsBackList:()=>false,listIsConfirmed:()=>true,listIsOwed:()=>false},
@@ -281,11 +296,11 @@ if (input.mode==='reopen') {
   const mutants={
     'queue-keeps-old-timer':['queueQuoteSessionDraftStateSave','mergedQuoteSessionSaveOptions(clearQuoteSessionDraftSaveTimer(), options)','mergedQuoteSessionSaveOptions(null, options)'],
     'commit-saves-without-debounce':['commitOutputEditor','queueQuoteSessionDraftStateSave({ quoteGenerated: true });','saveQuoteSessionDraftState({ quoteGenerated: true });'],
-    'debounce-delay-zero':['queueQuoteSessionDraftStateSave',': 650;',': 0;'],
+    'debounce-delay-zero':['queueQuoteSessionDraftStateSave',': 650,',': 0,'],
   };
   // The product's draft-save debounce for a commit that names no delay of its own.
   const DEBOUNCE_MS=650;
-  const names=['normalizeUnit','numberOrNull','formatAmount','pricingAuthorityPrice','pricingAuthorityNumber','unitPriceEditKind','roundCommercialCents','quoteFxMultiplier','quoteAmountValue','effectiveOutputUnitPrice','synchronizeOwnedOutputRowPrice','recalculateOutputRow','outputPriceAuthority','outputPriceDenomination','admittedOutputPrice','revokeOutputEditor','resumeBlockedOutputDraftSave','preserveOutputRowIdentity','outputRowIdentity','outputPricingIsDeferred','normalizeBasisTag','currentReinclusionRows','withoutReincludedSelection','retainExcludedBasisPricingRows','revisionNumber','markOutputRowsDirty','commitOutputEditor','handleOutputEditorCommit','commitActiveOutputEditor','queueQuoteSessionDraftStateSave','clearQuoteSessionDraftSaveTimer','mergedQuoteSessionSaveOptions','saveQuoteSessionDraftState'];
+  const names=['outputIsOlder','changeOutputRow','normalizeUnit','numberOrNull','formatAmount','pricingAuthorityPrice','pricingAuthorityNumber','unitPriceEditKind','roundCommercialCents','quoteFxMultiplier','convertedLineAmount','outputRowQuoteAmount','quoteUnitPriceValue','effectiveOutputUnitPrice','synchronizeOwnedOutputRowPrice','recalculateOutputRow','outputPriceAuthority','outputPriceDenomination','admittedOutputPrice','revokeOutputEditor','openBoxHoldsSave','resumeBlockedOutputDraftSave','preserveOutputRowIdentity','outputRowIdentity','outputPricingIsDeferred','normalizeBasisTag','currentReinclusionRows','withoutReincludedSelection','retainExcludedBasisPricingRows','revisionNumber','markOutputRowsDirty','commitOutputEditor','handleOutputEditorCommit','commitActiveOutputEditor','queueQuoteSessionDraftStateSave','sendQueuedQuoteSave','clearQuoteSessionDraftSaveTimer','mergedQuoteSessionSaveOptions','saveQuoteSessionDraftState'];
   if(source.includes('function outputRowFxMultiplier('))names.push('outputRowFxMultiplier');
   const code=names.map(name=>{
     let text=extract(name);
@@ -295,7 +310,7 @@ if (input.mode==='reopen') {
       text=text.replace(mutant[1],mutant[2]);
     }
     return text;
-  }).join('\n')+'\n'+RECOVERY_ACK_STUB;
+  }).join('\n')+'\n'+RECOVERY_ACK_STUB+'\n'+OWN_SAVES_STUB;
   if(input.mutant&&!mutants[input.mutant])throw new Error('Unknown mutant: '+input.mutant);
   const timers=new Map(),delays=new Map(),writes=[],queued=[];let nextTimer=0,depth=0,nested=[];
   const turn=()=>new Promise(resolve=>setImmediate(resolve));
@@ -304,8 +319,9 @@ if (input.mode==='reopen') {
     state:{outputRows:[],lineItems:[],quoteBasisSections:[],outputRevision:0,quoteSessionId:'synthetic-quote',basisConfirmed:true,pricingDraftVersion:'a'.repeat(64)},
     activeOutputEditor:null,blockedOutputDraftSaveOptions:null,committedOutputCurrency:'',outputRowIdentities:new WeakMap(),
     quoteSessionDraftSaveTimer:null,quoteSessionDraftSavePromise:null,browserRecoveryEpoch:0,quoteSaveConflict,Promise,JSON,
+    appIsBusy:()=>false,sayOpenPriceBox:noop,blockedStepMessage:{refresh:noop},refusedQuoteSave,quoteSavePace:new QuoteSavePace(),
     buildPricingAuthority,normalizeOutputPricingAuthority,collectQuoteExchangeRate:()=>1,collectQuoteCurrency:()=>'SGD',quoteCommercialStateIsOwned,
-    outputCatalogueBaseline,currentPricingReference,selectedPricingReferenceCurrency,pricingReferenceCatalogItem,PRICING_AUTHORITY_TRUSTED_VARIANTS,
+    outputCatalogueBaseline,currentPricingReference,selectedPricingReferenceCurrency,pricingReferenceCatalogItem,normalizeOutputRow,PRICING_AUTHORITY_TRUSTED_VARIANTS,
     DEFAULT_CURRENCY_LABEL,normalizeCurrencyLabel,canonicalPricingAuthorityText,outputRowsValid,
     outputRowsToLineItems:()=>c.state.outputRows.map(row=>({...row})),
     updateDownloadButton:noop,renderOutputValidationMessages:noop,renderMatchSummary:noop,syncControlStates:noop,saveSessionState:noop,
@@ -392,12 +408,13 @@ if (input.mode==='reopen') {
   assert.strictEqual(admittedOutputPrice('0'),0);
   assert.strictEqual(admittedOutputPrice('10000000000000000000000'),1e22);
   assert.strictEqual(admittedOutputPrice('0.10000000000000000000'),.1);
-  assert.strictEqual(quoteAmountValue(roundCommercialCents(3*1.01),1.37),4.15);
-  assert.strictEqual(roundCommercialCents(.1*1.15),.11);
+  assert.strictEqual(convertedLineAmount({quantity:3,unitPrice:1.01,rate:1.37,basisAmount:3.03}),4.14); // 1.01 x 1.37 = 1.3837, shown as 1.38
+  assert.strictEqual(roundCommercialCents(.1,1.15),.12);
   console.log(JSON.stringify(state.outputRows[0]));
 } else if (input.mode==='alignment') {
   const sectionTitleKey=(value)=>String(value||'').toLowerCase();
   const normalizeQuoteBasisTitle=(value)=>value;
+  const currentPricingReference=()=>null;
   const outputRowCoversBasisLine=()=>true;
   eval(extract('outputRowSectionMatchesBasis'));
   eval(extract('outputRowBasisMatchRank'));

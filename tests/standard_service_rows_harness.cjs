@@ -3,7 +3,14 @@
 // status text) are replaced with no-ops, and the DOM element table is a stand-in that ignores every update.
 const fs = require("node:fs"), vm = require("node:vm");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
-const inputText = fs.readFileSync(0, "utf8");
+// One line of JSON at a time: the steps, then the server's answer to each Confirm (confirmed_by in the Python test).
+const readLine = () => {
+  const bytes = [], byte = Buffer.alloc(1);
+  while (fs.readSync(0, byte, 0, 1, null) === 1 && byte[0] !== 10) bytes.push(byte[0]);
+  return Buffer.from(bytes).toString("utf8");
+};
+const inputText = readLine();
+const askServer = (request) => { fs.writeSync(1, JSON.stringify({ request }) + "\n"); return readLine(); };
 const funcs = [...source.matchAll(/^(?:async )?function ([A-Za-z0-9_]+)\([^]*?^}/gm)].map((m) => m[0]);
 // Every top-level constant and counter of the page, in source order, except the state object (built below)
 // and the DOM element table (a stand-in that ignores every screen update).
@@ -19,7 +26,12 @@ const ignored = new Proxy(function () {}, {
 });
 // A failed step rejects the run, which exits non-zero with the error.
 const finish = (value) => console.log(JSON.stringify(value));
-const ctx = { inputText, TextEncoder, console, finish, elements: new Proxy({}, { get: () => ignored }), document: ignored, window: {},
+// Download Excel and View PDF keep what the page sets on them; every other element ignores it.
+const button = () => ({ title: "", disabled: "", classList: { toggle: () => {} },
+  setAttribute(name, value) { if (name === "aria-disabled") this.disabled = value; },
+  getAttribute(name) { return name === "aria-disabled" ? this.disabled : null; } });
+const buttons = { sideDownloadButton: button(), sideViewPdfButton: button() };
+const ctx = { inputText, askServer, TextEncoder, console, finish, buttons, elements: new Proxy({}, { get: (target, key) => buttons[key] || ignored }), document: ignored, window: {},
   quoteTemplatesSettings: ignored, pricingReferenceTemplateTag: ignored };
 vm.createContext(ctx);
 vm.runInContext(constants + "\n" + funcs.join("\n"), ctx);
@@ -38,10 +50,12 @@ const catalogItem = (row) => ({
 });
 const catalogue = [...new Map(input.steps.flatMap((step) => [...(step.adopt?.line_items || []), ...(step.analyse?.draft?.line_items || []), ...(step.reopen?.lineItems || [])])
   .filter((row) => row.catalog_price !== undefined).map((row) => [row.pricing_keyword, catalogItem(row)])).values()];
-const reference = { id: "standard-rows-reference", source: "local", currency: "SGD", digest_sha256: "sha256:" + "a".repeat(64), items: catalogue };
+const reference = { id: "standard-rows-reference", source: "local", currency: "SGD", digest_sha256: "sha256:" + "a".repeat(64), ...input.reference, items: catalogue };
 currentPricingReference = () => reference;
 appIsBusy = () => false;
-collectQuoteCurrency = () => "SGD";
+collectQuoteCurrency = () => committedOutputCurrency || "SGD"; // an opened quote's own, as on the page
+collectQuoteExchangeRate = () => 1;
+collectTaxDetails = () => ({ label: "GST", rate: 0.09 });
 commitActiveOutputEditor = () => "committed";
 referenceFilesDependencySignature = () => "";
 [
@@ -58,11 +72,26 @@ const view = () => ({
     source_basis_line_id: item.source_basis_line_id, description: item.description, quantity: item.quantity, unit: item.unit,
     price_mode: item.price_mode, variant: item.pricing_authority?.variant || null, price: item.pricing_authority?.price ?? null,
   })),
+  // Whether each row holds a price that counts in the quote's currency.
+  counts: Object.fromEntries(state.lineItems.map((item) => [item.source_basis_line_id, Boolean(normalizeOutputPricingAuthority(item.pricing_authority, item))])),
   // What the priced rows add up to (price x quantity), so a dropped priced row shows as a lower total.
   priced_total: state.lineItems.reduce((sum, item) => sum + (Number(item.pricing_authority?.price) || 0) * (Number(item.quantity) || 0), 0),
   basis_agrees: JSON.stringify(state.quoteBasis) === JSON.stringify({ ...state.quoteBasis, ...quoteBasisFromSections(state.quoteBasisSections) }),
+  // The lines staff see on the card with a tick and X, in its order, and those Confirm still names.
+  shown: basisGroupsAsShown(basisSections()).flatMap((group) => group.sections.flatMap((section) => section.lines.map((line) => line.id))),
+  undecided: unresolvedConfirmLines(),
+  findings: currentAnalysisFindings().map((finding) => finding.text),
+  // For a test of what the next analysis is sent.
+  findings_sent: input.sent ? aiRequest().analysis_findings.map((finding) => finding.text) : undefined,
+  // The page's own lines and rows, for a test that sends them on to the server's Confirm.
+  raw: input.raw ? { quote_basis_sections: state.quoteBasisSections, line_items: state.lineItems } : undefined,
   decisions: state.standardServiceRows,
   saved: standardServiceDecisionsForSave(),
+  // Output, once a step has edited it: each row with its full authority, which the server checks again.
+  output_rows: state.outputRows.map((row) => ({
+    source_basis_line_id: row.source_basis_line_id, section: row.section, description: row.description, unit: row.unit,
+    pricing_keyword: row.pricing_keyword, price_mode: row.price_mode, pricing_authority: outputPriceAuthority(row),
+  })),
 });
 // A row given a catalog_price carries a catalogue pricing authority, as a priced analysis row does.
 const priced = ({ catalog_price: price, ...item }) => (price === undefined ? item : {
@@ -73,6 +102,7 @@ const priced = ({ catalog_price: price, ...item }) => (price === undefined ? ite
 // (resumeSavedJob). Only the requests are stood in for; "answer" is what the finished job returns.
 let answer = null;
 missingDetailFields = () => [];
+const aiRequest = buildPayload; // what an analysis now would send the server
 buildPayload = () => ({});
 ensureQuoteSession = async () => "quote-standard-rows";
 saveQuoteSessionDraftState = async () => true;
@@ -80,9 +110,10 @@ draftPricingReferenceBasisIsCurrent = async () => true;
 startJob = async (_type, _payload, options) => ({ ok: true, data: { job_id: options.jobId, generation_run_id: "run-standard-rows" } });
 ensureSavedServerJobStarted = async (job) => ({ ok: true, data: { job_id: job.id } });
 pollJob = async () => answer;
+postJson = async (_url, request) => ({ ok: true, data: JSON.parse(askServer(request)) });
 ["saveSessionState", "transitionGenerationContext", "restoreQuoteCommercialOverrideSnapshot", "quoteCommercialOverrideSnapshot",
-  "setSidePanel", "clearBasisReviewSurface", "showAiRunningBanner", "clearAiFailureBanner", "showAiFailureBanner", "showAiBlockedBanner",
-  "renderClarificationQuestions", "renderBasisFailureState", "applyDraftPricingReferenceReview", "logClientEvent",
+  "setSidePanel", "waitForUiPaint", "clearBasisReviewSurface", "showAiRunningBanner", "clearAiFailureBanner", "showAiFailureBanner", "showAiBlockedBanner",
+  "renderClarificationQuestions", "renderBasisFailureState", "logClientEvent", "queueActionButtonFocus",
 ].forEach((name) => { globalThis[name] = () => {}; });
 const finished = (status, result) => ({ ok: true, data: { status, generation_run_id: "run-standard-rows", result: { generation_run_id: "run-standard-rows", ...result } } });
 const ANSWERS = {
@@ -90,7 +121,8 @@ const ANSWERS = {
   failed: () => finished("failed", { status: "failed", errors: ["Synthetic failure."] }),
   blocked: () => finished("blocked", { status: "blocked", reason_code: "no_quote_basis", errors: ["Synthetic refusal."] }),
   ai_failed: () => finished("degraded", { source: "local", ai_failed: true, warnings: ["Synthetic warning."] }),
-  clarification: () => finished("completed", { blocking_clarification_questions: [{ id: "q1", question: "Synthetic question?" }], quote_basis_sections: [], line_items: [] }),
+  // As the server sends it (webapp/server.py, the draft result): questions come with an empty basis.
+  clarification: () => finished("completed", { blocking_clarification_questions: [{ id: "q1", question: "Synthetic question?" }], quote_basis: {}, quote_basis_sections: [], line_items: [] }),
   connection_lost: () => ({ ok: false, data: { fetch_failed: true } }),
   page_left: () => ({ aborted: true }),
 };
@@ -111,25 +143,122 @@ const setTag = (id, tag) => {
   const section = state.quoteBasisSections.find((item) => item.lines.some((line) => line.id === id));
   applyBasisTag(section.id, tag, section.lines.findIndex((line) => line.id === id));
 };
+// New words for one line, applied as Re applies them.
+const reword = ({ id, ...words }) => {
+  const quoteBasisSections = cloneQuoteBasisSections(state.quoteBasisSections);
+  const section = quoteBasisSections.find((item) => item.lines.some((line) => line.id === id));
+  const lineIndex = section.lines.findIndex((line) => line.id === id);
+  Object.assign(section.lines[lineIndex], words);
+  const applied = applyRevisedRow({ quoteBasisSections, _origin: { quoteBasisSections: state.quoteBasisSections, selector: { sectionId: section.id, lineIndex } } });
+  state.quoteBasisSections = applied.sections;
+  state.quoteBasis = quoteBasisFromSections(applied.sections);
+  state.lineItems = applied.lineItems;
+};
 // A saved draft reopened through the page's own restore, as the saved quotes list and a reload do.
-const reopen = async (saved) => {
+const reopen = async (saved, viewOnly = false) => {
   const restored = await applyQuoteSessionSnapshot({
     version: QUOTE_SESSION_STATE_VERSION, browserRecoveryScope: currentBrowserRecoveryScope(), images: [], quoteBasis: {},
     outputRows: [], originalOutputRows: [], analysisFindings: [], blockingClarificationQuestions: [], pricingMatches: [],
     basisChat: {}, ...saved, lineItems: (saved.lineItems || []).map(priced),
-  }, { forceQuoteView: true });
+  }, { forceQuoteView: true, viewOnly });
   if (restored !== true) throw new Error("the saved draft was not restored");
+};
+// An edit typed into an Output cell (denomination "quote": the cell for the quote's own currency), committed by the page's own editor code. Output starts from the priced rows.
+const editOutput = ({ id, field, value, denomination }) => {
+  if (!state.outputRows.length) state.outputRows = state.lineItems.map(normalizeOutputRow);
+  const index = state.outputRows.findIndex((row) => row.source_basis_line_id === id);
+  const editor = { dataset: { outputEditorField: field, outputRow: String(index) }, value, isConnected: true,
+    setAttribute: () => {}, setCustomValidity: () => {}, closest: () => null };
+  activeOutputEditor = { editor, row: state.outputRows[index], revision: state.outputRevision,
+    denomination: denomination || outputPriceDenomination(state.outputRows[index]), staged: false };
+  if (commitOutputEditor(editor) !== "committed") throw new Error("the Output edit was not committed");
+};
+// Staff press Confirm: every line still open gets its tick, and the page's own Confirm runs. Only the request is stood in
+// for: the test answers it with the server's own function.
+let said = [];
+const showMessages = renderOutputValidationMessages;
+renderOutputValidationMessages = (messages) => { said = messages || []; return showMessages(messages); };
+const confirm = async () => {
+  const open = () => state.quoteBasisSections.flatMap((section) => section.lines).find((line) => line.tag === "Confirm");
+  while (open()) setTag(open().id, "Include");
+  await confirmBasis();
+  if (!state.basisConfirmed) throw new Error("Confirm was refused");
+};
+// Output as staff read it: the rows as the page saves and sends them, what each Amount cell shows, the status, and
+// for Download Excel and View PDF whether each is off, why, and the messages above the table once it is pressed.
+const outputView = () => {
+  state.activeSidePanel = "output";
+  updateDownloadButton();
+  const press = ({ title, disabled }, pressed) => {
+    state.outputErrors = [];
+    if (disabled === "true") pressed();
+    return { off: disabled === "true", why: title, named: [...state.outputErrors] };
+  };
+  return {
+    lifecycle: state.quoteCommercialLifecycle, review: quoteCommercialReviewRequired(), rows: state.outputRows, line_items: outputRowsToLineItems(),
+    amounts: state.outputRows.map((row) => outputCellDisplayValue(row, "amount")), status: outputHeaderStatus().label,
+    excel: press(buttons.sideDownloadButton, () => sayDownloadBlocked()),
+    pdf: press(buttons.sideViewPdfButton, () => handleViewPdf({ preventDefault: () => {} })),
+  };
 };
 (async () => {
 const steps = [];
+let lastOutput = []; // the Output the last analysis closed
 for (const step of input.steps) {
-  if (step.reopen) await reopen(step.reopen);
+  if (step.adopt && state.outputRows.length) lastOutput = state.outputRows;
+  if (step.reopen) await reopen(step.reopen, step.view_only);
   if (step.adopt) await analyse({ draft: step.adopt });
   if (step.analyse) await analyse(step.analyse);
+  if (step.reword) reword(step.reword);
+  if (step.apply_size) { // Apply on a Known details size, through the card's own button
+    state.knownDetailsSize = { proposal: { booth_size: "6m x 6m", applied: { ...step.apply_size, line_items: step.apply_size.line_items.map(priced) }, resized_lines: null, passed_items: step.passed_items } };
+    await decideKnownDetailsSize("apply");
+  }
+  if (step.decide_size) await decideKnownDetailsSize(step.decide_size); // The same card's own buttons, for an adopted draft that has one
   if (step.tag) setTag(step.tag.id, step.tag.tag);
+  if (step.pick) { // A possible match of a line, by the item it stands for
+    const section = state.quoteBasisSections.find((item) => item.lines.some((line) => line.id === step.pick.id));
+    const lineIndex = section.lines.findIndex((line) => line.id === step.pick.id);
+    applyPossiblePricingMatch(section.id, lineIndex, section.lines[lineIndex].possible_pricing_matches.findIndex((match) => match.pricing_keyword === step.pick.item));
+  }
+  // The words on each line's offers, as Quote Basis shows them.
+  const offers = Object.fromEntries(state.quoteBasisSections.flatMap((section) => section.lines.map((line, index) => [line.id,
+    [...basisPossibleMatchesHtml(section, line, index).matchAll(/<button[^>]*>([^]*?)<\\/button>/g)].map(([, words]) => words.replace(/<[^>]*>/g, "").replace(/\\s+/g, " ").trim())])));
   if (step.reset) resetQuoteBasisToOriginal();
   if (step.restore !== undefined) state.standardServiceRows = normalizeStandardServiceDecisions(step.restore);
-  steps.push(view());
+  if (step.confirmed) { // Output after a Confirm: the rows staff type in are the quote's own, without a row for an X'd line.
+    const left = new Set(state.quoteBasisSections.flatMap((section) => section.lines.filter((line) => line.tag === "Exclude").map((line) => line.id)));
+    state.outputRows = state.lineItems.filter((item) => !left.has(item.source_basis_line_id)).map(normalizeOutputRow);
+    Object.assign(state, { originalOutputRows: snapshotOutputRows(state.outputRows), basisConfirmed: true });
+  }
+  if (step.confirm) await confirm();
+  // A quote reopened before its next Confirm shows the Output from before again, as the server kept it.
+  if (step.reopened) state.outputRows = (state.heldOutput?.rows || lastOutput).map(normalizeOutputRow);
+  if (step.basis_quantity) { // The quantity box of a Quote Basis line
+    const section = state.quoteBasisSections.find((item) => item.lines.some((line) => line.id === step.basis_quantity.id));
+    if (!applyBasisFreeQuantity(section.id, section.lines.findIndex((line) => line.id === step.basis_quantity.id), step.basis_quantity.value)) throw new Error("the quantity was not taken");
+  }
+  if (step.price_list_changed) reference.digest_sha256 = "sha256:" + "b".repeat(64); // an admin saved the pricing reference anew
+  if (step.currency) committedOutputCurrency = step.currency; // the quote's own, as Customer sets it
+  if (step.edit) editOutput(step.edit);
+  if (step.delete_row) { // The row's own Delete, answered with yes
+    requestOutputRowDelete(state.outputRows.findIndex((row) => row.source_basis_line_id === step.delete_row));
+    confirmOutputRowDelete();
+  }
+  if (step.use_reference) { // Use reference price, as the server answers it: the row at its catalogue item's price
+    const index = state.outputRows.findIndex((row) => row.source_basis_line_id === step.use_reference), row = state.outputRows[index];
+    const item = outputReferenceCatalogItem(row, reference);
+    const line = outputIsOlder() ? HeldOutput.lineItemOf(row) : null; // of an older Output, the quote's own line takes it too
+    const atListPrice = (entry) => {
+      const next = { ...entry, pricing_keyword: item.id, price_mode: "Priced" };
+      return normalizeOutputRow({ ...next, pricing_authority: buildPricingAuthority("catalog", next, { price: item.sale_unit_price, reference, catalogItem: item }) });
+    };
+    changeOutputRow(index, atListPrice(row));
+    if (line) state.lineItems = state.lineItems.map((entry) => (entry === line ? outputRowsToLineItems([atListPrice(outputRowFromLineItem(line))])[0] : entry));
+  }
+  if (step.included !== undefined) applyOutputIncludedAction({ dataset: { outputRow: String(step.included) } });
+  const errorsAfterStep = [...state.outputErrors];
+  steps.push({ ...view(), offers, said: [...said], output: step.output ? { errors_after_step: errorsAfterStep, ...outputView() } : undefined });
 }
 return { steps, rows: STANDARD_SERVICE_ROWS };
 })().then(finish);

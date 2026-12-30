@@ -27,6 +27,15 @@
     "api_keys",
     "authorization_headers"
   ],
+  "permitted_exceptions": [
+    {
+      "content": "staff_emails",
+      "field": "staff_email",
+      "permitted_on": "logged_failures_with_an_error_reference",
+      "never_on": ["ordinary_log_lines", "ai_usage_records", "ai_log_summaries", "pages", "api_answers"],
+      "value": "The email of the staff member signed in when the failure happened. A refused sign-in has nobody signed in: it records the typed email only when that is an approved staff email, and never anything else typed."
+    }
+  ],
   "minimum_metadata": [
     "timestamp",
     "event",

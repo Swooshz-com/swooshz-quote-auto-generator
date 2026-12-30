@@ -112,8 +112,8 @@ class MigrationPayloadCanonicalizationTest(unittest.TestCase):
                                  canonicalize_check_expression(deparsed,table))
                 self.assertNotEqual(canonicalize_check_expression(source,table),
                                     canonicalize_check_expression(deparsed.replace(" AND "," OR ",1),table))
-        self.assertNotEqual(canonicalize_check_expression("active_jobs between 0 and 2",table),
-                            canonicalize_check_expression("active_jobs between 0 and 3",table))
+        self.assertNotEqual(canonicalize_check_expression("create_day_count between 0 and 100",table),
+                            canonicalize_check_expression("create_day_count between 0 and 101",table))
         self.assertNotEqual(canonicalize_check_expression("a and (b or c)",table),
                             canonicalize_check_expression("(a and b) or c",table))
         self.assertNotEqual(canonicalize_check_expression("2147483647::bigint + 1",table),
@@ -1164,6 +1164,73 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
             connection.rollback()
             connection.close()
 
+    def test_every_step_from_012_on_inspects_clean_with_the_rest_pending(self):
+        for count in range(11, len(self.manifest) + 1):
+            with self.subTest(applied=self.manifest[count - 1].migration_id):
+                self.apply(self.manifest[:count])
+                report = self.inspect()
+                self.assertEqual((report["blockers"], report["safeToApply"]), ([], True))
+                self.assertEqual(report["pendingMigrationIds"], [item.migration_id for item in self.manifest[count:]])
+
+    def tenant_counter(self):
+        """What is left of migration 012's unused counter: the column, its checks and its grants."""
+        connection = self.connect()
+        try:
+            return tuple(connection.execute(sql).fetchone()["n"] for sql in (
+                "select count(*) as n from information_schema.columns where table_schema='public' "
+                "and table_name='sqag_quote_api_tenants' and column_name='active_jobs'",
+                "select count(*) as n from pg_catalog.pg_constraint "
+                "where conrelid='public.sqag_quote_api_tenants'::regclass "
+                "and pg_catalog.strpos(pg_catalog.pg_get_constraintdef(oid), 'active_jobs') > 0",
+                "select count(*) as n from information_schema.column_privileges where table_schema='public' "
+                "and table_name='sqag_quote_api_tenants' and column_name='active_jobs' and grantee='sqag_runtime'"))
+        finally:
+            connection.rollback(); connection.close()
+
+    def test_record_guards_020_to_021_drop_the_unused_counter_and_keep_every_tenant(self):
+        through_020, guards = self.manifest[:19], self.manifest[19]
+        self.assertEqual(guards.migration_id, "021_quote_api_record_guards_postgres.sql")
+        self.apply(through_020)
+        connection = self.connect()
+        try:
+            connection.execute(
+                "insert into public.sqag_quote_api_tenants (tenant_id, workspace_id, state, policy_json, created_at, "
+                "expires_at, create_day_start, create_day_count, counter_revision) "
+                "values ('tenant.a', 'ws-a', 'active', '{}', 1, 9, 86400, 7, 12)")
+            connection.commit()
+            tenant = dict(connection.execute("select * from public.sqag_quote_api_tenants").fetchone())
+        finally:
+            connection.close()
+        self.assertEqual(tenant.pop("active_jobs"), 0)
+        self.assertEqual(self.tenant_counter(), (1, 1, 2))  # SELECT and UPDATE
+
+        def assert_at_020():
+            report = self.inspect()
+            self.assertEqual((report["blockers"], report["pendingMigrationIds"]), ([], [guards.migration_id]))
+            self.assertEqual(self.tenant_counter(), (1, 1, 2))
+
+        assert_at_020()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / guards.migration_id
+            payload = canonical_migration_payload(guards.path) + b"\nselect no_such_fixture_function();\n"
+            path.write_bytes(payload)
+            failing = replace(guards, path=path, checksum_sha256=sha256(payload).hexdigest())
+            with self.assertRaises(self.psycopg.errors.UndefinedFunction):
+                self.apply((*through_020, failing))
+        assert_at_020()
+
+        self.assertEqual(self.apply()["appliedNow"], [guards.migration_id])
+        self.assertEqual(self.apply()["appliedNow"], [])
+        report = self.inspect()
+        self.assertEqual((report["blockers"], report["pendingMigrationIds"]), ([], []))
+        self.assertEqual(self.tenant_counter(), (0, 0, 0))
+        connection = self.connect()
+        try:
+            self.assertEqual([dict(row) for row in connection.execute(
+                "select * from public.sqag_quote_api_tenants").fetchall()], [tenant])
+        finally:
+            connection.rollback(); connection.close()
+
     def test_fresh_apply_complete_ledger_and_second_run_noop(self):
         first = self.apply()
         second = self.apply()
@@ -1261,6 +1328,7 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
         self.assertEqual(
             EXPECTED_TRIGGER_ROUTINE_KEYS,
             {
+                ("sqag_quote_api_guard_record_delete", ""),
                 ("sqag_quote_api_reject_binding_change", ""),
                 ("sqag_reject_immutable_change", ""),
                 ("sqag_require_retention_delete_authorization", ""),

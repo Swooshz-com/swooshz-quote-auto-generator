@@ -16,7 +16,7 @@ API_RUNTIME_TABLE_PRIVILEGES = {
 }
 _TENANT_COUNTER_COLUMNS = (
     "create_minute_start", "create_minute_count", "create_day_start", "create_day_count",
-    "active_jobs", "counter_revision",
+    "counter_revision",
 )
 _CALLER_COUNTER_COLUMNS = ("poll_minute_start", "poll_minute_count", "counter_revision")
 API_RUNTIME_COLUMN_PRIVILEGES = {
@@ -196,7 +196,8 @@ def verify_quote_api_readiness(connection, migrations_dir, *, require_uploads=Fa
     if require_service_custody:
         checks[migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID] = migrations.QUOTE_API_SERVICE_CUSTODY_ROUTINE
         required += tuple(spec for spec in migrations.MIGRATION_OBJECTS
-                          if spec.migration_id == migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID)
+                          if spec.migration_id in {migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
+                                                   migrations.QUOTE_API_RECORD_GUARDS_MIGRATION_ID})
     if not _required_catalog_matches(connection, manifest, required, checks.values()) or not _runtime_privileges_match(
             connection, required, require_uploads=require_uploads, require_results=require_results,
             require_service_custody=require_service_custody):

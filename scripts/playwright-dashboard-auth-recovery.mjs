@@ -1,4 +1,5 @@
 import { signIn } from "./internal-password-browser-test.mjs";
+import { copyAsLeft, noteCopyAsLeft } from "./lib/browser-copy.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
@@ -13,13 +14,10 @@ await fs.mkdir(evidence, { recursive: true });
 const baseline = process.argv.includes("--baseline");
 const appOverride = process.env.SQAG_AUTH_RECOVERY_APP_SOURCE ? await fs.readFile(process.env.SQAG_AUTH_RECOVERY_APP_SOURCE, "utf8") : null;
 const appSource = appOverride || await fs.readFile(path.join(root, "webapp/static/app.js"), "utf8");
-const logoutStart = appSource.indexOf("async (event) => {", appSource.indexOf("function wireEvents()"));
-let logoutDepth = 0, logoutEnd = logoutStart;
-for (let i = appSource.indexOf("{", logoutStart); i < appSource.length; i++) {
-  if (appSource[i] === "{") logoutDepth++;
-  if (appSource[i] === "}" && --logoutDepth === 0) { logoutEnd = i + 1; break; }
-}
-const logoutCallbackSource = appSource.slice(logoutStart, logoutEnd);
+// The page's own Logout class, cut out whole.
+const logoutStart = appSource.indexOf("\nclass Logout {") + 1;
+assert(logoutStart > 0, "app.js has no Logout class");
+const logoutClassSource = appSource.slice(logoutStart, appSource.indexOf("\n}\n", logoutStart) + 2);
 const harness = spawn(process.env.PYTHON || "python", ["tests/internal_password_browser_harness.py"], {
   cwd: root, env: { ...process.env, PYTHONUNBUFFERED: "1" }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
 });
@@ -123,7 +121,8 @@ async function runAdditionalCases() {
     const { page, context } = await freshPage();
     await seed(page);
     const login = await loginBoundary(page);
-    await page.evaluate(() => { elements.basisChatPrompt.value = "Synthetic unsent basis request"; });
+    // A Re message holds the page only while its box is open (#209).
+    await page.evaluate(() => { elements.basisChatOverlay.hidden = false; elements.basisChatPrompt.value = "Synthetic unsent basis request"; });
     await rejectedDashboard(page);
     await blockedRecovery(page);
     assert.equal(login.count, 0);
@@ -146,13 +145,13 @@ async function runAdditionalCases() {
     await page.route("**/logout", route => new Promise(resolve => {
       releaseLogout = async () => { await route.fulfill({ status: 204, headers: { "X-SQAG-Logout-Location": "/signed-out" } }); resolve(); };
     }));
-    await page.evaluate(callbackSource => {
-      // Run the exact production callback; adapt navigation only so the old
+    await page.evaluate(classSource => {
+      // Run the exact production sign-out; adapt navigation only so the old
       // document's delayed response can settle deterministically after purge.
       window.logoutRecoveryTargets = [];
-      const action = new Function("window", "return (" + callbackSource + ");")({ location: { assign: target => window.logoutRecoveryTargets.push(target) } });
-      void action({ preventDefault() {} });
-    }, logoutCallbackSource);
+      const LogoutHere = new Function("window", "return (" + classSource + ");")({ location: { assign: target => window.logoutRecoveryTargets.push(target) } });
+      void new LogoutHere({ link: elements.topbarLogoutLink, dialog: resetDraftConfirm }).signOut();
+    }, logoutClassSource);
     for (let attempt = 0; !releaseLogout && attempt < 50; attempt++) await page.waitForTimeout(20);
     assert.equal(typeof releaseLogout, "function");
     await page.evaluate(() => { window.lateDashboardSettled = false; void loadQuoteDashboard().finally(() => { window.lateDashboardSettled = true; }); });
@@ -172,7 +171,8 @@ async function runAdditionalCases() {
   for (const fault of ["403", "500", "network"]) {
     const { page, context } = await freshPage();
     await seed(page);
-    const before = await page.evaluate(() => { saveSessionState(); return localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)); });
+    await page.evaluate(() => saveSessionState());
+    await noteCopyAsLeft(page);
     await page.route("**/api/session", route => fault === "network" ? route.abort("connectionfailed") : route.fulfill({ status: Number(fault), contentType: "application/json", body: '{"status":"failed"}' }));
     await page.reload();
     await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting);
@@ -181,14 +181,17 @@ async function runAdditionalCases() {
     assert.equal(failedBoot.dashboardDisabled, false);
     assert.equal(failedBoot.customer, "");
     assert.equal(failedBoot.scope, "");
-    assert.equal(failedBoot.stored, before);
+    const left = await copyAsLeft(page);
+    assert.match(left, /Synthetic unsaved customer/);
+    assert.equal(failedBoot.stored, left);
     cases.push({ id: "initial-session-" + fault + "-releases-loading-without-restoring", result: "PASS" });
     await context.close();
   }
   {
     const { page, context } = await freshPage();
     await seed(page);
-    const before = await page.evaluate(() => { saveSessionState(); return localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)); });
+    await page.evaluate(() => saveSessionState());
+    await noteCopyAsLeft(page);
     const login = await loginBoundary(page);
     await authFailure(page, "**/api/session");
     await page.addInitScript(() => {
@@ -198,7 +201,9 @@ async function runAdditionalCases() {
     await page.reload();
     await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && authenticationRecoveryPromise === null);
     assert.equal(login.count, 0);
-    assert.equal(await page.evaluate(() => localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))), before);
+    const left = await copyAsLeft(page);
+    assert.match(left, /Synthetic unsaved customer/);
+    assert.equal(await page.evaluate(() => localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))), left);
     // The refused recovery stays on the Dashboard, which shows no step messages (2215c8d), so the recovery's own
     // state is checked instead of its quote-step guidance text.
     assert.equal(await page.evaluate(() => state.authenticationRecoveryRequested && state.activeAppView === "dashboard"
@@ -213,12 +218,12 @@ async function runAdditionalCases() {
     await blockedRecovery(page);
     assert.equal(login.count, 0);
     assert.equal(await page.evaluate(() => state.images.length), 1);
-    assert.equal(await page.evaluate(() => localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))), before);
+    assert.equal(await page.evaluate(() => localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))), left);
     await page.evaluate(() => { state.images = []; setInputValue(elements.clientName, ""); });
     await page.locator("#topbarBrandButton").click({ noWaitAfter: true });
     await page.waitForURL(base + "/login");
     assert.equal(login.count, 1);
-    assert.equal(await page.evaluate(() => localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))), before);
+    assert.equal(await page.evaluate(() => localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))), left);
     cases.push({ id: "initial401-marker-storage-failure-existing-control-retry", result: "PASS" });
     await context.close();
   }
@@ -446,9 +451,9 @@ async function runAdditionalCases() {
     await seed(page);
     const login = await loginBoundary(page);
     await page.evaluate(() => {
-      fileToDataUrl = () => new Promise(resolve => { window.finishPendingLogo = () => resolve("data:image/png;base64,AQID"); });
+      fileToDataUrl = () => new Promise(resolve => { window.finishPendingLogo = () => resolve("data:image/png;base64,iVBORw0KGgo="); });
     });
-    await page.locator("#headerLogoInput").setInputFiles({ name: "pending-logo.png", mimeType: "image/png", buffer: Buffer.from([1, 2, 3]) });
+    await page.locator("#headerLogoInput").setInputFiles({ name: "pending-logo.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgo=", "base64") });
     await page.waitForFunction(() => state.browserRecoveryFileOperations === 1);
     await rejectedDashboard(page);
     await blockedRecovery(page);
@@ -590,7 +595,8 @@ async function runAdditionalCases() {
       snapshot.workflowStage = kind === "draft" ? "analyzing" : "generating";
       snapshot.activeJob = { id: kind === "confirm_basis" ? "operation-auth-synthetic" : "job-auth-synthetic", type: kind, phase: "starting", startedAt: new Date().toISOString(), browserRecoveryScope: currentBrowserRecoveryScope() };
       const text = JSON.stringify(snapshot);
-      localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), text);
+      // After the copy the page itself keeps as it is left (lib/browser-copy.mjs).
+      window.addEventListener("pagehide", () => localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), text));
       saveDashboardOperation({ type: "duplicate", sourceSessionId: "quote-auth-source", targetSessionId: "quote-auth-copy" });
       return { snapshot: text, operation: localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) };
     }, type);
@@ -610,7 +616,8 @@ async function runAdditionalCases() {
       return route.fallback();
     });
     await signIn(page, base);
-    await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionDashboardBusy);
+    // A draft's job is looked up once after sign-in; this one never started, so it ends and nothing is sent again.
+    await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionDashboardBusy && !appIsBusy());
     const recovered = await page.evaluate(() => ({ scope: currentBrowserRecoveryScope(), job: state.activeJob, stage: state.workflowStage, customer: elements.clientName.value, operation: state.dashboardOperation, marker: localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) }));
     assert.equal(recovered.scope, scope);
     assert.equal(recovered.customer, "Synthetic unsaved customer");

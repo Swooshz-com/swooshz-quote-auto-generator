@@ -11,6 +11,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +24,7 @@ import quote_template_preview as preview  # noqa: E402
 M = quote.NS_MAIN
 BUNDLED_LAYOUT = ROOT / "templates" / "quote-layout" / "quotation-layout.xlsx"
 POSITION_TOLERANCE_POINTS = 1.5
+LONG_CAPITAL_NAME = "GOOD MORNING DEMONSTRATION AND SHOWROOM MANAGEMENT ORGANISATION OF UNNAMED HARBOUR GROUND NORTH"
 
 
 def made_up_lines(rows, sections, description="made-up panel", unit="sqm"):
@@ -154,10 +156,18 @@ class QuotePdfPagesTest(unittest.TestCase):
                     len(images), sum(page_rows[0] <= row <= page_rows[1] for row in workbook.logo_rows),
                     f"logos on page {number + 1}",
                 )
+                pictures = [item.get_bounds() for item in images]
+                if number == 0:
+                    self.first_page_logo = pictures[0]
+                    self.first_page_words = self.words_of(textpage)
                 for index in range(textpage.count_chars()):
                     left, bottom, right, top = textpage.get_charbox(index)
                     if right > left:
                         self.assertTrue(left >= 0 and right <= width and bottom >= 0 and top <= height, "text off the paper")
+                        self.assertFalse(
+                            any(left < edge[2] and right > edge[0] and bottom < edge[3] and top > edge[1] for edge in pictures),
+                            f"the logo covers text on page {number + 1}",
+                        )
                 for index in range(textpage.count_rects()):
                     left, bottom, right, top = textpage.get_rect(index)
                     found = re.match(r"Item(L\d{3})", squeeze(textpage.get_text_bounded(left, bottom, right, top)))
@@ -178,6 +188,25 @@ class QuotePdfPagesTest(unittest.TestCase):
         for (number, item), (offset, printed) in positions.items():
             self.assertAlmostEqual(printed, base + zoom * offset, delta=POSITION_TOLERANCE_POINTS, msg=f"{item} on page {number + 1}")
         return zoom, len(workbook.pages)
+
+    @staticmethod
+    def words_of(textpage):
+        """Every word of a page with its left, bottom, right and top edge."""
+        words, letters = [], []
+        for index in range(textpage.count_chars() + 1):
+            letter = textpage.get_text_range(index, 1) if index < textpage.count_chars() else ""
+            if letter.strip():
+                letters.append((letter, textpage.get_charbox(index)))
+            elif letters:
+                left, bottom, right, top = zip(*(box for _, box in letters))
+                words.append(("".join(text for text, _ in letters), (min(left), min(bottom), max(right), max(top))))
+                letters = []
+        return words
+
+    def first_page_place(self, word):
+        places = [place for text, place in self.first_page_words if text.strip(",") == word]
+        self.assertEqual(len(places), 1, word)
+        return places[0]
 
     def test_the_owners_shape_keeps_each_section_on_its_own_page(self):
         """10 sections and 33 rows on the bundled workbook printed 4 pages for 3: page 2's rows are taller than A4."""
@@ -204,6 +233,21 @@ class QuotePdfPagesTest(unittest.TestCase):
                 # Fit to width prints Standard at 59 %; its pages hold their rows, so nothing shrinks it.
                 self.assertAlmostEqual(zoom, 0.59, delta=0.005)
         self.assertTrue({1, 2, 3, 4} <= seen and max(seen) > 4, seen)
+
+    def test_a_square_logo_and_long_client_lines_stay_apart_on_paper(self):
+        """The logo's 18.1 mm box ends 2.9 mm below the start of the first Header details line, and a square logo filled it; a
+        name in capitals ran on into those details, and the address line with the postcode was missing (#443)."""
+        for rows, sections in ((3, 1), (60, 12)):
+            with self.subTest(rows=rows), mock.patch.object(preview, "PLACEHOLDER_LOGO_SIZE", (120, 120)):
+                brief = made_up_brief()
+                brief["client"].update(name=LONG_CAPITAL_NAME, address=["Level 5, Unit 05-01", "Unnamed Tower", "10 Quay Road", "Quay Park", "Singapore 000010"])
+                self.print_quote(qt.load_standard_quote_template(), brief, made_up_lines(rows, sections))
+                left, bottom, right, top = self.first_page_logo
+                self.assertAlmostEqual((right - left) / (top - bottom), 1, delta=0.02)
+                details = self.first_page_place("Street")  # a word of the Header details only
+                name = [self.first_page_place(word) for word in LONG_CAPITAL_NAME.split()]
+                self.assertGreater(len({round(place[1]) for place in name}), 1, "the name stands on one row")
+                self.assertLess(max(place[2] for place in name), details[0], "the name runs into the Header details")
 
     def test_admin_templates_keep_their_rows_and_size(self):
         table = [
@@ -250,6 +294,77 @@ class QuotePdfPagesTest(unittest.TestCase):
         for name, layout in (("bundled", None), ("standard", qt.load_standard_quote_template())):
             with self.subTest(layout=name):
                 self.assertGreater(self.print_quote(layout, brief, lines)[1], 4)
+
+
+def narrow_number_template():
+    """Every number of the quote stands in a column 4 wide, the narrowest the reader takes."""
+    definition = copy.deepcopy(qt.load_standard_quote_template())
+    definition["grid"]["columns"] = [{"width": width} for width in (4, 40, 4, 4, 12, 40)]
+    definition["page"].update(first_page_rows=45, page_rows=45)
+    logo = next(block for block in definition["blocks"] if block["type"] == "logo")
+    definition["header"]["rows"] = 4
+    definition["blocks"] = [
+        {**logo, "row": 1, "rows": 3, "col": 6, "span": 1},
+        {"type": "item_table", "area": "body", "col": 1, "span": 5, "currency_row": False, "columns": [
+            {"key": "position", "label": "#", "col": 1, "span": 1, "align": "left"},
+            {"key": "description", "label": "Service", "col": 2, "span": 1, "align": "left"},
+            {"key": "unit_price", "label": "R", "col": 3, "span": 1, "align": "right"},
+            {"key": "amount", "label": "E", "col": 4, "span": 1, "align": "right"},
+        ]},
+        {"type": "totals", "area": "body", "col": 1, "span": 5, "label_col": 2, "currency_col": 5},
+        {"type": "terms", "area": "body", "col": 1, "span": 2, "gap_before": 1},
+    ]
+    return qt.read_quote_template(definition)
+
+
+@unittest.skipUnless(
+    quote.libreoffice_candidates() or os.environ.get("CI", "").lower() in {"1", "true", "yes"},
+    "LibreOffice is unavailable locally; hosted CI must print these quotes.",
+)
+class NarrowNumberColumnTest(unittest.TestCase):
+    """A number wider than its column prints whole in smaller type (#167): an amount printed as ### and the tenth term's
+    number lost its end."""
+
+    def export(self, xlsx, pdf):
+        self.assertEqual(quote.export_layout_pdf(xlsx, pdf), "libreoffice_exported")
+
+    def test_numbers_in_columns_4_wide_print_whole(self):
+        import pypdfium2 as pdfium
+
+        lines = made_up_lines(11, 1)
+        for line in lines:
+            line.amount = line.quantity * line.unit_price_override
+        brief = made_up_brief(terms=10, notes=0, words=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            xlsx, pdf = Path(tmp) / "quotation.xlsx", Path(tmp) / "quotation.pdf"
+            quote.write_template_quote_xlsx(narrow_number_template(), xlsx, brief, lines)
+            self.export(xlsx, pdf)
+            document = pdfium.PdfDocument(str(pdf))
+            try:
+                textpage = document[0].get_textpage()
+                words = [
+                    (squeeze(textpage.get_text_bounded(*box)), box)
+                    for box in (textpage.get_rect(index) for index in range(textpage.count_rects()))
+                ]
+                textpage.close()
+            finally:
+                document.close()
+        printed = [text for text, _box in words]
+        self.assertFalse([text for text in printed if "#" in text and text != "#"], "an amount printed as ###")
+        total = sum(line.amount for line in lines)
+        tax = quote.tax_cents(total, quote.quote_tax_rate(brief))
+        for number in ("20.00", "70.00", f"{total:,.2f}", f"{tax:,.2f}", f"{total + tax:,.2f}", "1.11", "10.00"):
+            self.assertIn(number, printed)
+
+        def beside(number, text):
+            """The box of `number` and of the text that starts with `text` in the same row."""
+            text_box = next(box for word, box in words if word.startswith(text))
+            middle = (text_box[1] + text_box[3]) / 2
+            return next(box for word, box in words if word == number and box[1] < middle < box[3]), text_box
+
+        for number, text in (("10.00", "T010"), ("1.11", "ItemL011")):
+            number_box, text_box = beside(number, text)
+            self.assertLessEqual(number_box[2], text_box[0], f"{number} runs into the text beside it, which cuts it")
 
 
 class PdfConversionCopyTest(unittest.TestCase):

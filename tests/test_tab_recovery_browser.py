@@ -25,10 +25,12 @@ CHECKS = (
     'serverCopyWinsAfterNextOnQuoteBasis',
     'serverCopyWinsAfterOutputEdit',
     'serverCopyWinsAfterReferencePrice',
+    'logoutAsksForAnotherTabsRefusedQuote',
     'logoutLeavesNothing',
     'earlierBuildFilesWithoutCopyRemoved',
     'earlierBuildOtherSignInFilesPurge',
     'bootReadsNoStoredFile',
+    'formattedBoxTextIsSaved',
 )
 
 

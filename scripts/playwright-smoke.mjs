@@ -12,6 +12,7 @@ import { chromium } from "playwright";
 import { SyntheticBrowserBoundary, freshBrowserRun } from "./synthetic-browser-boundary.mjs";
 import { TEST_REFERENCE_FILE_NAME, seedQuoteDraftFromTestFixture } from "./playwright-test-seeded-setup.mjs";
 import { verifyOwnerUatChecks } from "./playwright-owner-uat-checks.mjs";
+import { plantBrowserCopy } from "./lib/browser-copy.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const args = process.argv.slice(2);
@@ -851,8 +852,8 @@ async function verifyGenerationLoadingModalSurvivesRefresh(page) {
   // Let the unchanged local-runner write window drain after the preceding CRUD controls.
   await page.waitForTimeout(60000);
   const cases = [
-    { type: "generate", viewPdf: false, title: "Regenerating Excel", finalizingTitle: "Finalizing Excel", readyTitle: "Excel ready", action: "excel", button: "#sideDownloadButton" },
-    { type: "generate_pdf", viewPdf: true, title: "Generating PDF", finalizingTitle: "Finalizing PDF", readyTitle: "PDF ready", action: "pdf", button: "#sideViewPdfButton" },
+    { type: "generate", viewPdf: false, title: "Regenerating Excel", readyTitle: "Excel ready", action: "excel", button: "#sideDownloadButton" },
+    { type: "generate_pdf", viewPdf: true, title: "Generating PDF", readyTitle: "PDF ready", action: "pdf", button: "#sideViewPdfButton" },
   ];
 
   for (const testCase of cases) {
@@ -1041,20 +1042,14 @@ async function verifyGenerationLoadingModalSurvivesRefresh(page) {
           throw new Error("Recovered " + testCase.type + " did not reach its final quote-session save.");
         }),
       ]);
+      // The file is there, so the run is over and staff have it while the last save is still on its way (#429).
       await page.waitForFunction((expectedTitle) => {
         const modal = document.querySelector("#excelGeneratingModal");
         return modal
           && !modal.hidden
-          && modal.classList.contains("is-open")
-          && !modal.classList.contains("is-ready")
+          && modal.classList.contains("is-ready")
           && document.querySelector("#excelGeneratingTitle")?.textContent?.trim() === expectedTitle;
-      }, testCase.finalizingTitle, { timeout: 15000 });
-      const activeDuringFinalization = await page.evaluate(() => JSON.parse(
-        window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}"
-      ).activeJob || null);
-      if (activeDuringFinalization?.type !== testCase.type) {
-        throw new Error("Recovered " + testCase.type + " cleared its active job before finalization completed.");
-      }
+      }, testCase.readyTitle, { timeout: 15000 });
       const finalSaveResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/quote-sessions" && response.request().method() === "POST", { timeout: 15000 });
       releaseFinalSave();
       const response = await finalSaveResponse;
@@ -1244,6 +1239,8 @@ async function verifyGenerationTerminalRecoveryAfterRefresh(page) {
       const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
       return saved.activeJob?.id === jobId;
     }, interruptedJob.id, { timeout: 15000 });
+    // A restart sent a moment after the cut-off is a duplicate too: wait for it before counting.
+    await page.waitForTimeout(150);
     if (interruptedDuplicateStarts !== 0) {
       throw new Error(`Interrupted refresh created ${interruptedDuplicateStarts} duplicate generation job(s).`);
     }
@@ -1474,6 +1471,15 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
     };
   });
 
+  // A copy with an interrupted job is not taken as saved, so each refresh saves it again. Answered here, as the app takes
+  // at most 30 quote saves a minute.
+  const savesPattern = "**/api/quote-sessions";
+  await page.route(savesPattern, (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const { session_id, expected_draft_version } = route.request().postDataJSON();
+    return route.fulfill({ json: { status: "saved", quote_session: { session_id, draft_version: expected_draft_version, pricing_ledger: { revision: 0, rows: {} } } } });
+  });
+
   try {
     for (const testCase of cases) {
       const before = await page.evaluate((candidate) => {
@@ -1582,6 +1588,7 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
     }
     if (problems.length) throw new Error(`Expired quote jobs:\n${problems.join("\n")}`);
   } finally {
+    await page.unroute(savesPattern);
     await page.unroute(normalizePattern);
     await page.unroute(jobsPattern);
   }
@@ -1902,6 +1909,7 @@ async function saveSmokePricingReference(page, internalCost, updateExisting) {
     }],
     update_existing: updateExisting,
     editing_reference_id: updateExisting ? "synthetic-exhibition-fixture-pricing" : "",
+    ...(updateExisting ? { save_revision: (await getJson("/api/settings/pricing-references/synthetic-exhibition-fixture-pricing?source=local")).data.save_revision } : {}),
   }), { internalCost, updateExisting });
 }
 
@@ -1914,8 +1922,8 @@ function g3PricingItems(multiplier = 1) {
   ];
 }
 
-async function saveG3PricingReference(page, id, label, items, updateExisting = false) {
-  return page.evaluate(async ({ id, label, items, updateExisting }) => postJson("/api/settings/pricing-references", {
+async function saveG3PricingReference(page, id, label, items) {
+  return page.evaluate(async ({ id, label, items }) => postJson("/api/settings/pricing-references", {
     id,
     label,
     description: "Synthetic G3 Playwright reference.",
@@ -1923,9 +1931,9 @@ async function saveG3PricingReference(page, id, label, items, updateExisting = f
     currency: "SGD",
     tax: { label: "GST", rate: 0.09 },
     items,
-    update_existing: updateExisting,
-    editing_reference_id: updateExisting ? id : "",
-  }), { id, label, items, updateExisting });
+    update_existing: false,
+    editing_reference_id: "",
+  }), { id, label, items });
 }
 
 async function verifyPricingReferenceImmediateRefresh(page) {
@@ -1934,7 +1942,7 @@ async function verifyPricingReferenceImmediateRefresh(page) {
   await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
   await page.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
-  const initial = await saveG3PricingReference(page, id, label, g3PricingItems(1), false);
+  const initial = await saveG3PricingReference(page, id, label, g3PricingItems(1));
   if (!initial.ok || initial.data?.status !== "saved") {
     throw new Error(`Could not establish synthetic refresh reference: ${JSON.stringify(initial)}.`);
   }
@@ -1952,10 +1960,9 @@ async function verifyPricingReferenceImmediateRefresh(page) {
 
   const updated = await page.evaluate(async ({ id, label, items }) => {
     const columns = ["section", "description", "unit_hint", "internal_cost", "markup_multiplier"];
-    state.editingPricingReferenceId = id;
-    state.editingPricingReferenceSource = "local";
+    const opened = await fetchPricingReferenceDetail(state.pricingReferences.find((item) => item.id === id && item.source === "local"));
     state.pricingReferenceSettingsMode = PRICING_REFERENCE_SETTINGS_MODE_MANAGE;
-    state.pricingReferenceEditSnapshot = "";
+    showPricingReferenceInEditor(opened.reference, opened.revision);
     state.pendingPricingReference = pricingReferenceValidationResult(items, columns, 0, "Synthetic G3 Pricing Refresh");
     elements.pricingReferenceName.value = label;
     setPricingReferenceTaxControls({ label: "GST", rate: 0.09 });
@@ -2002,7 +2009,7 @@ async function verifyPricingReferenceImmediateRefresh(page) {
     throw new Error(`Pricing reference delete left a stale selector option: ${JSON.stringify(deleted)}.`);
   }
 
-  const recreated = await saveG3PricingReference(page, id, label, g3PricingItems(2.1), false);
+  const recreated = await saveG3PricingReference(page, id, label, g3PricingItems(2.1));
   if (!recreated.ok || recreated.data?.status !== "saved") {
     throw new Error(`Could not recreate synthetic same-id pricing reference: ${JSON.stringify(recreated)}.`);
   }
@@ -2067,7 +2074,7 @@ async function verifyRun030DraftBoundary(page, dataRoot = quoteDataRoot, evidenc
   await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
   await page.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
-  const saved = await saveG3PricingReference(page, id, label, g3PricingItems(1), false);
+  const saved = await saveG3PricingReference(page, id, label, g3PricingItems(1));
   if (!saved.ok || saved.data?.status !== "saved") {
     throw new Error(`Could not establish synthetic Analyse reference: ${JSON.stringify(saved)}.`);
   }
@@ -2105,7 +2112,8 @@ async function verifyRun030DraftBoundary(page, dataRoot = quoteDataRoot, evidenc
       submittedMediaMatches.push(Array.isArray(images) && images.length === 1
         && images[0].name === "synthetic-g3-booth-render.png"
         && images[0].type === "image/png" && images[0].size === G3_SYNTHETIC_PNG_SIZE
-        && images[0].data_url === G3_SYNTHETIC_PNG_DATA_URL);
+        // Saved with the quote just before, so it goes by its key and the server takes its own copy (#429).
+        && images[0].data_url === "" && Boolean(images[0].session_file_key));
       acceptedJobs.push(await response.json());
     } catch { /* retain no response body */ }
   };
@@ -2200,7 +2208,7 @@ async function verifyRun030DraftBoundary(page, dataRoot = quoteDataRoot, evidenc
   const accepted = acceptedJobs.find((job) => job?.job_id && job?.generation_run_id);
   if (!accepted) throw new Error(`Analyse did not return durable job/run linkage: ${JSON.stringify(acceptedJobs)}.`);
   if (submittedMediaMatches.length !== 1 || !submittedMediaMatches[0]) {
-    throw new Error("Synthetic Analyse did not submit the seeded PNG unchanged.");
+    throw new Error("Synthetic Analyse did not submit the seeded PNG by its saved key.");
   }
   if (
     browserResult.selected.id !== id
@@ -2343,7 +2351,7 @@ async function verifyServerPricingReferenceReviewDurability(page) {
 
     const established = await page.evaluate(async () => {
       const selected = currentPricingReference();
-      const detail = await fetchPricingReferenceDetail(selected);
+      const { reference: detail } = await fetchPricingReferenceDetail(selected);
       if (!samePricingReferenceBasis(pricingReferenceAuthorityBasis(selected), pricingReferenceAuthorityBasis(detail))
         || !pricingReferenceCatalogItem(detail, "synthetic-floor-needle-punch-carpet")) {
         throw new Error("Catalogue A fixture lacks the current priced catalogue detail.");
@@ -2447,12 +2455,14 @@ async function verifyServerPricingReferenceReviewDurability(page) {
     }
     const persisted = await dashboardQuoteSessionDetail(page, sessionId);
     const persistedDraft = persisted.quote_session?.draft_state || {};
+    // Nothing was changed on the page, so the server keeps the finished quote with its total and only this tab holds the review (#250).
     if (
       persisted.status !== "ok"
-      || JSON.stringify(stableJson(persistedDraft.quoteCommercialReview)) !== JSON.stringify(stableJson(review))
+      || persistedDraft.quoteCommercialReview
+      || !(persisted.quote_session.commercials?.grand_total > 0)
       || persistedDraft.quoteDetails?.commercial_snapshot?.pricing_basis?.digest !== expectedDigest
     ) {
-      throw new Error(`The server session did not persist the review and saved A basis: ${JSON.stringify(persisted)}.`);
+      throw new Error(`The refused request changed the saved quote: ${JSON.stringify(persisted)}.`);
     }
 
     const restoredA = await saveSmokePricingReference(page, 10, true);
@@ -2517,13 +2527,13 @@ async function verifyServerPricingReferenceReviewDurability(page) {
     if (
       JSON.stringify(stableJson(afterPointerOpen.review)) !== JSON.stringify(stableJson(review))
       || afterPointerOpen.intent !== null
-      || afterPointerOpen.selectedValue !== "local::synthetic-exhibition-fixture-pricing"
+      || afterPointerOpen.selectedValue !== "" // nothing is chosen until staff choose (#250)
     ) {
       throw new Error(`Opening the one-reference selector changed recovery state: ${JSON.stringify(afterPointerOpen)}.`);
     }
     await page.locator("#profileSelect").press("Escape");
     await page.locator("#profileSelect").focus();
-    await page.locator("#profileSelect").press("Enter");
+    await page.locator("#profileSelect").press("ArrowDown");
     const afterKeyboardReselection = await page.evaluate(() => ({
       review: state.quoteCommercialReview,
       intent: state.pricingReferenceSelectionIntent,
@@ -3076,8 +3086,10 @@ async function verifyBrowserRecoveryScopeIsolation(page) {
   }
 }
 
+// The new sign-in is faked in the stale tab only, so that tab has a browser of its own: another open app page here is still
+// told the first sign-in, and the two would keep telling each other to leave and reload.
 async function verifyStaleTabMutationIsRejected(page) {
-  const stalePage = await page.context().newPage();
+  const stalePage = await page.context().browser().newPage();
   const unexpectedProblems = [];
   stalePage.on("console", (message) => {
     const text = message.text();
@@ -3145,6 +3157,10 @@ async function verifyStaleTabMutationIsRejected(page) {
     });
     const navigation = stalePage.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 15000 });
     await stalePage.evaluate(() => {
+      // The page that opens next clears this copy too, so what the leaving page left is read as it goes.
+      window.addEventListener("pagehide", () => {
+        window.sessionStorage.setItem("copyAtReload", String(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))));
+      });
       clearQuoteSessionDraftSaveTimer();
       state.activeAppView = "quote";
       state.quoteSessionDraftSaveStarted = true;
@@ -3156,6 +3172,12 @@ async function verifyStaleTabMutationIsRejected(page) {
     await stalePage.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
     await stalePage.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
 
+    // The other page announces its sign-in at the moment that would make a stale tab in the same browser leave again.
+    await page.waitForFunction(() => {
+      if (typeof state === "undefined" || state.isBooting !== false) return false;
+      browserTabRecovery.announceSignIn(currentBrowserRecoveryScope());
+      return true;
+    }, null, { timeout: 15000 });
     const result = await stalePage.evaluate(async () => {
       const db = await openSessionFileDb();
       const indexedDbCount = await new Promise((resolve, reject) => {
@@ -3169,6 +3191,7 @@ async function verifyStaleTabMutationIsRejected(page) {
         isTransitioning: state.isRecoveryScopeTransitioning,
         quoteSessionId: state.quoteSessionId,
         storedSnapshot: window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)),
+        copyAtReload: window.sessionStorage.getItem("copyAtReload"),
         indexedDbCount,
       };
     });
@@ -3189,6 +3212,7 @@ async function verifyStaleTabMutationIsRejected(page) {
       || result.isTransitioning
       || result.quoteSessionId === staleSessionId
       || result.storedSnapshot !== null
+      || result.copyAtReload !== "null"
       || result.indexedDbCount !== 0
     ) {
       throw new Error("Stale-tab scope transition did not purge before reload: " + JSON.stringify(result));
@@ -3543,7 +3567,9 @@ async function verifyConcurrentInitialDraftSaveUsesSingleSession(page) {
     const afterIds = (afterData.quote_sessions || []).map((session) => session.session_id);
     const createdIds = afterIds.filter((sessionId) => !beforeIds.has(sessionId));
     await Promise.all(createdIds.map((sessionId) => deleteQuoteSessionRecord(sessionId)));
-    window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
+    // As on the Dashboard: a page left with the quote open keeps its copy.
+    clearSessionState();
+    state.activeAppView = "dashboard";
     return {
       createdIds,
       responseIds: responses.map((session) => session?.session_id || ""),
@@ -3603,11 +3629,12 @@ async function verifyInitialDraftSaveReservesSessionIdBeforeNetwork(page) {
   const quoteUrl = baseUrl + "/api/quote-sessions/" + reservation.quoteSessionId;
   if ((await page.request.get(quoteUrl)).status() !== 404) throw new Error("Interrupted first save reached the server.");
   delete reservation.pricingDraftVersion;
-  await page.evaluate((snapshot) => localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(snapshot)), reservation);
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await page.waitForFunction(() => !state.isBooting && !appIsBusy());
+  await plantBrowserCopy(page, reservation);
+  // The page saves that copy by itself as it opens (#209), so the save is waited for from the moment the page is there.
+  await page.reload({ waitUntil: "commit" });
   const retriedSave = page.waitForResponse((response) => response.request().method() === "POST"
-    && new URL(response.url()).pathname === "/api/quote-sessions", { timeout: 15000 });
+    && new URL(response.url()).pathname === "/api/quote-sessions", { timeout: 30000 });
+  await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy());
   await page.locator("#sideNextButton").click();
   const retried = await retriedSave;
   const request = retried.request().postDataJSON();
@@ -3622,7 +3649,9 @@ async function verifyInitialDraftSaveReservesSessionIdBeforeNetwork(page) {
   }
   await page.evaluate(async (sessionId) => {
     await deleteQuoteSessionRecord(sessionId);
-    localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
+    // As on the Dashboard: a page left with the quote open keeps its copy.
+    clearSessionState();
+    state.activeAppView = "dashboard";
   }, reservation.quoteSessionId);
   await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
@@ -3682,7 +3711,9 @@ async function verifyDashboardNewQuoteDoesNotSaveHiddenDraft(page) {
     const afterIds = (afterData.quote_sessions || []).map((session) => session.session_id);
     const createdIds = afterIds.filter((sessionId) => !beforeSet.has(sessionId));
     await Promise.all(createdIds.map((sessionId) => deleteQuoteSessionRecord(sessionId)));
-    window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
+    // As on the Dashboard: a page left with the quote open keeps its copy.
+    clearSessionState();
+    state.activeAppView = "dashboard";
     return { createdIds, afterIds };
   }, beforeIds);
   if (result.createdIds.length !== 1) {
@@ -4747,7 +4778,7 @@ async function runG3PricingScope() {
         // Use real server reference/profile metadata, isolated from broad-run mocks.
         await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
         await page.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
-        const saved = await saveG3PricingReference(page, "live-terminal-reference", "Synthetic Terminal Pricing", g3PricingItems(), false);
+        const saved = await saveG3PricingReference(page, "live-terminal-reference", "Synthetic Terminal Pricing", g3PricingItems());
         if (!saved.ok || saved.data?.status !== "saved") throw new Error("Live terminal reference was not saved.");
         await page.evaluate(async () => { if (!await loadProfiles()) throw new Error("Live terminal metadata was not loaded."); });
         await verifyFreshGenerationTerminalStates(page, [options.terminalStatus], expectedInterruptedPollUrls);

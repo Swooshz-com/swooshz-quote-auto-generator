@@ -134,7 +134,9 @@ class QuoteApiAdmission:
         self._clock = clock
 
     def admit(self, *, operation, headers, service_enabled, staff_enabled, reference,
-              singleton_header, rate_limited, staff_context, staff_mutation_guard):
+              singleton_header, rate_limited, staff_context, staff_mutation_guard, uncount=None):
+        """rate_limited counts this call against its address, or refuses it. uncount takes it off again: only
+        an admitted service call carries it (QuoteContext.uncount), so every refusal here stays counted."""
         if operation not in QUOTE_OPERATIONS:
             raise AdmissionError("NOT_FOUND")
         service_values = headers.get_all(SERVICE_HEADER, [])
@@ -152,7 +154,7 @@ class QuoteApiAdmission:
                     or any(name.lower() in {"origin", "referer"} or name.lower().startswith("sec-fetch-")
                            for name in headers.keys())):
                 raise AdmissionError("AUTH_REQUIRED")
-            context = self._service_context(value, reference)
+            context = self._service_context(value, reference, uncount)
         else:
             if not staff_enabled:
                 if headers.get_all("Cookie", []):
@@ -172,7 +174,7 @@ class QuoteApiAdmission:
                 raise AdmissionError("CSRF_INVALID")
         return context
 
-    def _service_context(self, token, reference):
+    def _service_context(self, token, reference, uncount=None):
         parsed = parse_service_token(token)
         record = None
         if parsed and self._registry is not None:
@@ -196,5 +198,5 @@ class QuoteApiAdmission:
             "service", record.owner_subject, record.tenant_id, record.workspace_id,
             record.caller_id, record.revision, record.operations, "CustomerEstimateView",
             record.authority_revision, (("registry_revision", record.authority_revision),), reference,
-            record.caller_policy,
+            record.caller_policy, uncount,
         )

@@ -47,7 +47,9 @@ Real catalogs may split one pricing item across physical rows. Import should det
 
 The stitcher must preserve casing, all-caps remarks, dimensions, units, and technical wording. It must not merge independent priced rows such as rigging points when those rows include their own unit, cost, markup, or other pricing identity.
 
-For recognized section-numbered pricing workbooks, bullet or note-style continuation rows belong in remarks, not in the customer-facing pricing reference description.
+For recognized section-numbered pricing workbooks, bullet or note-style continuation rows belong in remarks, not in the customer-facing pricing reference description. A bullet or note in the description column that says what a price does not include stays in the description.
+
+Remarks are internal: whatever a remark says, the app never moves it into the description, on import or on Save Changes. When the AI reads a sheet, what it answers as a remark stays under remarks, also a price condition that the sheet has in the item's own cell: the app cannot tell such a condition from a remark. The admin moves it to the description in Review Rows; until then the customer's Excel does not carry it. Where the AI itself writes a remark into a description, the app cannot tell either, so the admin reviews every row before saving. Remarks go to the AI together with the price list when a quote is drafted. Remarks that an earlier release put into a description stay there until an admin takes them out.
 
 Import cleanup has two layers:
 
@@ -97,7 +99,7 @@ AI normalization returns rows with these fields:
 - `object_families`
 - `warning` or `status`
 
-AI should preserve short technical catalog rows, include aliases/remarks useful for retrieval, and keep commercial notes in remarks instead of the main customer-facing description. AI should derive `match_terms` and `object_families` from the uploaded catalog's own wording, nearby rows, remarks, headers, and product context. Deterministic save-time enrichment may append literal `match_terms`, but it must not replace mandatory AI metadata, overwrite AI-provided values, or generate hardcoded semantic families.
+AI should preserve short technical catalog rows, include aliases/remarks useful for retrieval, and keep each text in the column it comes from: a commercial note in the item's own cell stays in the description, one in a remarks column stays in remarks. AI should derive `match_terms` and `object_families` from the uploaded catalog's own wording, nearby rows, remarks, headers, and product context. Deterministic save-time enrichment may append literal `match_terms`, but it must not replace mandatory AI metadata, overwrite AI-provided values, or generate hardcoded semantic families.
 
 ## Editable preview table
 
@@ -105,7 +107,7 @@ The preview table exposes section, description, unit hint, internal cost, markup
 
 A row with a description but no usable cost or markup, such as a file that gives only a unit price, is an invalid row: it stays in the table with the missing number empty for the admin to enter. The import never derives a cost or markup from another number. Only a row without a description, or over the row limit, is left out, and the preview names each such row and why.
 
-Internal cost is what the company pays; the selling price is cost times markup. A list that is already in selling prices takes markup 1, and the markup cell's hover text says so. A file with no rows to read (an empty file, blank cells only, a CSV with only a header line, or blank Markdown) is refused with "This file has no rows to import." before any AI call.
+Internal cost is what the company pays; the selling price is cost times markup, to the cent, with exactly half a cent rounded up (1.15 x 1.3 is 1.50). A saved reference keeps its stored prices, on screen and in the Excel, until an admin saves a change to it; that save works out every row's price again. A list that is already in selling prices takes markup 1, and the markup cell's hover text says so. A file with no rows to read (an empty file, blank cells only, a CSV with only a header line, or blank Markdown) is refused with "This file has no rows to import." before any AI call.
 
 ## User confirmation before save
 

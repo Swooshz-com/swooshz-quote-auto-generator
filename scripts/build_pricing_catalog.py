@@ -221,7 +221,7 @@ def finalize_item(item: dict[str, Any], items: list[dict[str, Any]]) -> None:
             "description": description,
             "unit_hint": unit_hint,
             "aliases": alias_candidates(section, alias_description_parts, remarks, unit_hint),
-            "sale_unit_price": round(float(item["internal_cost"]) * float(item["markup_multiplier"]), 2),
+            "sale_unit_price": quote.round_commercial_cents(item["internal_cost"], item["markup_multiplier"]),
         }
     )
     pricing_reference_enrichment.enrich_pricing_reference_item(item)

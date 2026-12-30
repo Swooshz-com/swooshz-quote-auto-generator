@@ -109,7 +109,7 @@ class GenerationPublicationAuthorityTest(unittest.TestCase):
                 self.assertLessEqual(s.forensic_json_fingerprint(parts)[0], MAX_PUBLICATION_AUTHORITY_BYTES)
 
     def test_fallback_summary_keeps_no_copy(self):
-        manifest = full_manifest(profile_logo=19_000, extra={"inputs": ["y" * (2 * 1024 * 1024)]})
+        manifest = full_manifest(profile_logo=19_000, extra={"inputs": ["y" * MAX_GENERATION_MANIFEST_BYTES]})
         compacted = s.compact_generation_canonical_manifest(copy.deepcopy(manifest))
         self.assertTrue(compacted["evidence_compaction"].get("fallback_summary"))
         self.assertFalse(s.generation_manifest_dropped_publication_authority(compacted))

@@ -36,13 +36,14 @@ async function check(mode) {
     // This tab's own recovery id comes first; a restored quote is then checked against the server's copy (#209).
     browserTabRecovery: {
       start: async () => { calls.push(['tab-id']); return { duplicate: false }; },
+      announceSignIn() {},
       adoptLegacyRecords: () => false, removeIdleTabRecords: () => [],
       holdsOtherScope: (scope) => { calls.push(['scope-check', scope]); return false; },
     },
     sessionFileScopes: { holdsOtherScope: async () => false },
     settleEarlierSessionFiles: async (scope) => { calls.push(['earlier-files', scope]); return { otherScope: false, files: Promise.resolve(['earlier-file']) }; },
     draftFileContents: { load: async (files) => calls.push(['load-earlier-files', ...files]) },
-    purgeBrowserRecoveryState: async () => calls.push(['purge']),
+    clearStoredWork: async () => calls.push(['purge']),
     clearSessionFiles: async () => {},
     reconcileRestoredQuoteWithServer: async () => calls.push(['reconcile']),
     initializeSession: async () => mode !== 'session-failed',
@@ -58,6 +59,7 @@ async function check(mode) {
       return mode === 'ready';
     },
     setInitialValues: async () => { calls.push(['restore']); return true; },
+    dropSettledIdleCopies: async () => {}, refusedQuoteSave: { own: () => ({ unsent: null }) }, sayEntryNotKept() {}, halfTypedReMessage: { sayIfNotPutBack() {} },
     applyWorkspaceViewState() {}, showQuoteFlow: () => calls.push(['quote']),
     showDashboard: () => calls.push(['dashboard']), checkHealth() {},
     syncControlStates: () => calls.push(['persist']),
@@ -68,11 +70,13 @@ async function check(mode) {
     restoreRestorableOverlay: () => calls.push(['overlay']),
     withErrorCode: (text) => text,
     showOlderRecoveryCopyHoldNotice: () => calls.push(['older-copy-notice']),
+    stepMessagePopup: { isOpen: () => false }, saySavedQuoteDiffers: () => calls.push(['reference-tax-notice']),
     // A restored quote this page cannot save says so once at the end of boot (#209).
-    quoteSaveConflict: { held: () => false, report: (options) => { calls.push(['held-notice', options?.once === true]); return false; } },
+    quoteSaveConflict: { held: () => false, report: (options) => { calls.push(['held-notice', options?.once === true]); return false; },
+      noteSize() {} },
   };
   vm.createContext(c);
-  vm.runInContext(readiness + extract('workspaceViewIsFromEarlierSignIn') + boot, c);
+  vm.runInContext(readiness + extract('workspaceViewIsFromEarlierSignIn') + extract('basisChatReplyWaits') + boot, c);
   const result = c.boot();
   if (mode === 'pending') {
     await new Promise(setImmediate);
@@ -83,7 +87,7 @@ async function check(mode) {
   await result;
   if (mode === 'ready') {
     assert.strictEqual(c.state.isBooting, false);
-    for (const event of ['tab-id','whats-new','restore','reconcile','persist','resume-job','auth-finish','overlay','older-copy-notice','held-notice']) {
+    for (const event of ['tab-id','whats-new','restore','reconcile','persist','resume-job','auth-finish','overlay','reference-tax-notice','older-copy-notice','held-notice']) {
       assert.strictEqual(calls.filter(x => x[0] === event).length, 1, event);
     }
     assert.deepStrictEqual(calls.find(x => x[0] === 'held-notice'), ['held-notice', true], 'boot did not say a held quote once');
@@ -118,7 +122,7 @@ async function checkSaveCompletionBoundary() {
   assert.strictEqual(boundary.split(completion).length, 2);
   const priorBoundary = boundary.replace(completion, '');
   const helper = extract('finishPendingQuoteSaves', driver);
-  const owner = ['clearQuoteSessionDraftSaveTimer', 'ensureQuoteSession', 'saveQuoteSessionDraftState'].map(name => extract(name)).join('\n');
+  const owner = ['clearQuoteSessionDraftSaveTimer', 'ensureQuoteSession', 'quoteHasRows', 'takeChangedPricingReference', 'openBoxHoldsSave', 'saveQuoteSessionDraftState'].map(name => extract(name)).join('\n');
   let cases = 0;
   const turn = () => new Promise(setImmediate);
   async function run(mode, corrected = true) {
@@ -127,15 +131,19 @@ async function checkSaveCompletionBoundary() {
     const c = {
       state: { quoteSessionId: 'synthetic-session', authenticated: true, isBooting: false,
         isSigningOut: false, authenticationRecoveryRequested: false, isRecoveryScopeTransitioning: false,
-        basisConfirmed: true, outputRows: [] },
+        basisConfirmed: true, lineItems: [], outputRows: [], quoteBasisSections: [], quoteCommercialReview: null },
       targetId: 'synthetic-session', scope: 'synthetic-scope', fault: 'unavailable',
       QUOTE_SESSION_STORAGE_KEY: 'quote', WORKSPACE_VIEW_STORAGE_KEY: 'workspace', tabRecordKey: name => name,
-      performance: { now: () => 0 }, window: { clearTimeout: () => { cleared++; } },
+      performance: { now: () => 0 },
+      // The page is left as soon as the driver listens for that: what is kept then is the baseline.
+      window: { clearTimeout: () => { cleared++; }, addEventListener: (_type, left) => left() },
+      sessionStorage: { setItem: (_name, text) => { captured = JSON.parse(text); } },
       localStorage: { getItem: key => storage.get(key) || null },
       currentBrowserRecoveryScope: () => c.scope,
       commitActiveOutputEditor: () => null, quoteSessionDraftStateCanSave: () => true,
       currentQuoteSessionDraftState: () => ({ rows: ['synthetic-row'] }), sessionFileRecordsFromDraft: () => [],
-      quoteSessionDraftComparisonKey: () => 'draft',
+      quoteSessionDraftComparisonKey: () => 'draft', refusedQuoteSave: { say() {} },
+      ownQuoteSaves: { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false },
       draftFileContents: { holdsBackList: () => false, listIsConfirmed: () => confirmed },
       safeQuoteSessionId: value => value || '', ensureClientQuoteSessionId: () => c.state.quoteSessionId,
       quoteSessionDraftIsConfirmed: () => confirmed,
@@ -152,11 +160,7 @@ async function checkSaveCompletionBoundary() {
       },
     };
     c.saveSessionState();
-    c.page = { evaluate: async (callback, argument) => {
-      const result = await callback(argument);
-      if (result && Object.prototype.hasOwnProperty.call(result, 'quote') && Object.prototype.hasOwnProperty.call(result, 'workspace')) captured = result;
-      return result;
-    } };
+    c.page = { evaluate: async (callback, argument) => callback(argument) };
     vm.createContext(c);
     vm.runInContext('let quoteSessionDraftSaveTimer = null, quoteSessionDraftSavePromise = null;\n' + owner + '\n' + helper, c);
     const saves = [];
@@ -166,7 +170,7 @@ async function checkSaveCompletionBoundary() {
     }
     if (mode.startsWith('timer-')) vm.runInContext('quoteSessionDraftSaveTimer = { kind: "timer", id: 7, options: {} };', c);
     if (mode === 'wrong-target') c.state.quoteSessionId = 'different-session';
-    const completionResult = vm.runInContext('(async () => {' + (corrected ? boundary : priorBoundary) + '\n return storageBeforeOutage; })()', c)
+    const completionResult = vm.runInContext('(async () => {' + (corrected ? boundary : priorBoundary) + '\n })()', c)
       .then(value => ({ value }), error => ({ error }));
     await turn();
     const beforeRelease = captured !== null;
@@ -201,24 +205,31 @@ async function checkSaveCompletionBoundary() {
   for (const mode of ['session-failed','false','throw','pending','ready']) await check(mode);
   const reference = {id:'reference-a',source:'local',currency:'SGD',digest_sha256:'sha256:'+'a'.repeat(64)};
   const saved = {version:1,browserRecoveryScope:'current',pricingReferenceId:'reference-a',pricingReferenceSource:'local',outputRows:[{source_basis_line_id:'row-a'}]};
+  // The fourth value is what the server says it left out of the list as unreadable (null: an answer without it). A quote
+  // whose reference is gone opens with its pricing review; one whose reference is only unreadable now is held (#250).
+  const leftOut = {id:'reference-a',source:'local'};
   const cases = [
-    [saved, [reference], true], [saved, [], false],
-    [saved, [{}], false], [saved, [null], false],
-    [saved, [{...reference,id:'other'}], false],
-    [saved, [{...reference,source:'company'}], false],
+    [saved, [reference], true], [saved, [], true],
+    [saved, [{}], true], [saved, [null], true],
+    [saved, [{...reference,id:'other'}], true],
+    [saved, [{...reference,source:'company'}], true],
     [saved, [reference,reference], false],
-    [{...saved,pricingReferenceId:''}, [reference], false],
+    [{...saved,pricingReferenceId:''}, [reference], true],
+    [saved, [], false, [leftOut]], [saved, [], false, null], [saved, [], false, undefined],
+    [saved, [{...reference,id:'other'}], true, [{...leftOut,id:'other-damaged'}, {...leftOut,source:'company'}]],
+    [saved, [reference], true, [{...leftOut,id:'other-damaged'}]],
+    [{...saved,quote_session:'broken'}, [], false],
     [{...saved,browserRecoveryScope:'other'}, [], true],
     [{...saved,version:2}, [], true],
     [{...saved,outputRows:[]}, [], true], [null, [], true],
-    [{...saved,outputRows:[],originalOutputRows:[{}]}, [], false],
+    [{...saved,outputRows:[],originalOutputRows:[{}]}, [], true],
   ];
-  for (const [snapshot,references,expected] of cases) {
-    const c = {state:{pricingReferences:references},safeSessionJson:()=>snapshot,QUOTE_SESSION_STATE_VERSION:1,currentBrowserRecoveryScope:()=> 'current',
+  for (const [snapshot,references,expected,...unavailable] of cases) {
+    const c = {state:{pricingReferences:references,unavailablePricingReferences:unavailable.length ? unavailable[0] : []},safeSessionJson:()=>snapshot,QUOTE_SESSION_STATE_VERSION:1,currentBrowserRecoveryScope:()=> 'current',
       isPlainObject:v=>v && typeof v==='object' && !Array.isArray(v),
       pricingReferenceAuthorityBasis:r=>r && r.id && r.source && r.currency && r.digest_sha256 ? r : null};
     const before=JSON.stringify({snapshot,references});vm.createContext(c);vm.runInContext(readiness,c);
-    assert.strictEqual(c.startupPricingReferenceIsAvailable(),expected);
+    assert.strictEqual(c.startupPricingReferenceIsAvailable(),expected,before + JSON.stringify(unavailable));
     assert.strictEqual(JSON.stringify({snapshot,references}),before);
   }
   const authorityCode = source.slice(source.indexOf('const PRICING_REFERENCE_SOURCES ='), source.indexOf('const QUOTE_COMMERCIAL_REVIEW_SCHEMA ='))
@@ -226,7 +237,8 @@ async function checkSaveCompletionBoundary() {
       'pricingAuthorityContext','pricingAuthorityContextMatches','pricingAuthorityNumber','pricingReferenceAuthorityBasis',
       'pricingReferenceCatalogItem','pricingAuthorityCatalogDescription','normalizePricingAuthority',
       'pricingAuthorityPresentationRow','normalizeOutputPricingAuthority','bracketedCatalogReferenceParts',
-      'quoteCommercialStrictDataEqual','isPlainObject'].map(name => extract(name)).join('\n');
+      'quoteCommercialStrictDataEqual','isPlainObject'].map(name => extract(name)).join('\n')
+    + source.match(/\nclass PricingReferenceMemory \{[^]*?\n\}\n/)[0];
   const item = {id:'synthetic-item',section:'Synthetic',description:'Synthetic panel',unit_hint:'sqm',sale_unit_price:9.5};
   const catalogReference = {...reference,authority_items:[item]};
   const row = {source_basis_line_id:'row-a',section:item.section,description:item.description,unit:'sqm',pricing_keyword:item.id};

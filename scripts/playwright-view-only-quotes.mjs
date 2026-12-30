@@ -12,12 +12,15 @@ const graphic = "synthetic-graphics-synthetic-printed-wall-graphic";
 const scenario = { raw: {
   analysis_findings: [], blocking_clarification_questions: [], project: { booth_width: 6, booth_depth: 6 },
   quote_basis_sections: [
-    { id: "synthetic-floors", title: "Synthetic Floors", lines: [{ id: "vo-carpet", tag: "Include", text: "sqm synthetic carpet tile", quantity: 36, unit: "sqm", confidence_pct: 95, pricing_keyword: carpet }] },
+    { id: "synthetic-floors", title: "Synthetic Floors", lines: [{ id: "vo-carpet", tag: "Include", text: "sqm synthetic carpet tile", quantity: 36, unit: "sqm", confidence_pct: 95, pricing_keyword: carpet },
+      // Not in the catalogue: its price is left for later, on a receipt signed for its owner's quote.
+      { id: "vo-edging", tag: "Include", text: "Curved lounge edging with inlay", quantity: 4, unit: "nos", confidence_pct: 90, pricing_keyword: "" }] },
     { id: "synthetic-graphics", title: "Synthetic Graphics", lines: [{ id: "vo-graphic", tag: "Include", text: "sqm synthetic printed wall graphic", quantity: 12, unit: "sqm", confidence_pct: 95, pricing_keyword: graphic }] },
   ],
   line_items: [
     { source_basis_line_id: "vo-carpet", section: "Synthetic Floors", description: "sqm synthetic carpet tile", quantity: 36, unit: "sqm", pricing_keyword: carpet },
     { source_basis_line_id: "vo-graphic", section: "Synthetic Graphics", description: "sqm synthetic printed wall graphic", quantity: 12, unit: "sqm", pricing_keyword: graphic },
+    { source_basis_line_id: "vo-edging", section: "Synthetic Floors", description: "Curved lounge edging with inlay", quantity: 4, unit: "nos", pricing_keyword: "" },
   ],
 } };
 const idle = (page) => page.waitForFunction(() => !appIsBusy() && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
@@ -72,6 +75,103 @@ const readStep = async (page, panel) => {
   return seen;
 };
 
+const READER = "198.51.100.72";
+// What Output shows of a quote an admin opens to read: each row's Amount, and the cards under them. saved changes the
+// quote's record as the server answers it, for quotes saved by earlier releases.
+const outputShown = async (sessionId, saved = null) => {
+  const page = await run.signedInPage({ address: READER });
+  if (saved) {
+    await page.route("**/api/quote-sessions/" + sessionId, async (route) => {
+      const answer = await route.fetch();
+      const body = await answer.json();
+      body.quote_session.draft_state.pricingMatches = body.quote_session.draft_state.pricingMatches.map(saved);
+      await route.fulfill({ response: answer, json: body });
+    });
+  }
+  const writes = watchWrites(page);
+  await run.openDashboardQuote(page, sessionId);
+  await readStep(page, "output");
+  const seen = await page.evaluate(() => ({
+    amounts: Object.fromEntries([...document.querySelectorAll("#pricingMatchesBody tr[data-output-row]")]
+      .map((row) => [state.outputRows[Number(row.dataset.outputRow)].source_basis_line_id, row.children[7].innerText.trim()])),
+    cards: Object.fromEntries([...document.querySelectorAll("#matchSummary .stat-card")]
+      .map((card) => [card.querySelector(".stat-card-label").textContent, card.querySelector(".stat-card-value").textContent])),
+  }));
+  await toDashboard(page);
+  assert(!writes.length, "opening a re-analysed quote wrote something", writes);
+  await page.context().close();
+  return seen;
+};
+// A re-analysed quote not confirmed again shows its earlier Output: its total adds up the rows on screen, whatever has
+// happened to the pricing reference since, and opening it leaves its record as it was saved (#209).
+const reAnalysedQuote = async () => {
+  const page = await run.signedInPage({ operator: true, address: "198.51.100.71" });
+  await run.buildToBasis(page);
+  await run.tickOpenLines(page);
+  await run.tag(page, "vo-edging", "Custom");
+  await run.confirm(page);
+  await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
+  await idle(page);
+  const id = await page.evaluate(() => state.quoteSessionId);
+  await run.openPanel(page, "basis");
+  const analysed = await page.evaluate(() => JSON.stringify(state.originalAnalysisSnapshot));
+  await page.locator("#analyseAgainButton").click();
+  await page.locator("#analysisConfirmStartButton").click();
+  await page.waitForFunction((before) => JSON.stringify(state.originalAnalysisSnapshot) !== before && !appIsBusy(), analysed, { timeout: 90000 });
+  await idle(page);
+  await toDashboard(page);
+  const saved = (await detail(page, id)).session;
+  assert(!saved.draft_state.outputRows.length && saved.draft_state.pricingMatches.length === 5, "the re-analysed quote did not keep its earlier Output",
+    { output: saved.draft_state.outputRows.length, matches: saved.draft_state.pricingMatches.map((row) => row.source_basis_line_id) });
+  // Rows of earlier releases: without a record of where the price came from, and as the first pricing results were.
+  const { pricingMatches } = saved.draft_state;
+  const withoutAuthority = ({ pricing_authority, ...row }) => row;
+  const asFirstSaved = (row) => ({ source_basis_line_id: row.source_basis_line_id, section: row.section, description: row.description,
+    quantity: `${row.quantity} ${row.unit}`, keyword: row.pricing_keyword, amount: String(row.amount), unit_price: String(row.effective_unit_price ?? ""),
+    status: row.price_mode === "Included" ? "included" : row.pricing_keyword ? "matched" : "unmatched" });
+  // 40.5 x 2,946.45 is 119,331.225: an amount saved before half a cent rounded up stays 119,331.22.
+  const withSavedCents = (row) => (row.source_basis_line_id !== "vo-graphic" ? row : { ...row, quantity: 40.5, unit_price_override: 2946.45, effective_unit_price: 2946.45,
+    catalog_unit_price: "", pricing_basis_amount: 119331.22, approved_quote_amount: 119331.22, amount: 119331.22,
+    pricing_authority: { schema: row.pricing_authority.schema, version: row.pricing_authority.version, variant: "manual", context: row.pricing_authority.context, currency: "SGD", price: 2946.45 } });
+  // Its owner opens it and goes back: nothing is saved either.
+  await run.openDashboardQuote(page, id);
+  await toDashboard(page);
+  assert((await detail(page, id)).session.draft_version === saved.draft_version, "opening a re-analysed quote saved it");
+  const seen = Object.fromEntries(await Promise.all(Object.entries({
+    unchanged: null, savedCents: withSavedCents, withoutAuthority, firstFormat: asFirstSaved,
+  }).map(async ([name, change]) => [name, await outputShown(id, change)])));
+  const admin = await run.signedInPage({ address: READER });
+  const route = "/api/settings/pricing-references";
+  const { body } = await run.api(admin, "GET", route + "/synthetic-reference?source=company");
+  const { pricing_reference: reference } = body;
+  const changed = await run.api(admin, "POST", route, { id: reference.id, source: "company", label: reference.label, tax: reference.tax, currency: reference.currency,
+    items: reference.items.map(({ sale_unit_price, ...item }) => ({ ...item, internal_cost: 99 })), update_existing: true, editing_reference_id: reference.id, save_revision: body.save_revision });
+  assert(changed.status === 200, "the pricing reference was not saved", changed);
+  await admin.context().close();
+  seen.changedReference = await outputShown(id);
+  const later = (await detail(page, id)).session;
+  assert(later.draft_version === saved.draft_version && JSON.stringify(later.draft_state.pricingMatches) === JSON.stringify(pricingMatches), "opening a re-analysed quote changed its record");
+  await page.context().close();
+  // Worked by hand: 36 sqm x 14.40 = 518.40 and 12 sqm x 21.00 = 252.00; 9% GST on 770.40 is 69.34, on 119,849.62 it is 10,786.47.
+  const services = { "standard-project-management-fee": "Included", "standard-waste-disposal": "Included" };
+  const noPrices = { "vo-carpet": "???", "vo-graphic": "???", ...services };
+  const noRecords = Object.fromEntries(pricingMatches.map((row) => [row.source_basis_line_id, "???"]));
+  const expected = {
+    savedCents: [{ ...services, "vo-carpet": "518.40", "vo-graphic": "119,331.22", "vo-edging": "Price to be discussed" }, "SGD 119,849.62", "SGD 130,636.09"],
+    unchanged: [{ ...services, "vo-carpet": "518.40", "vo-graphic": "252.00", "vo-edging": "Price to be discussed" }, "SGD 770.40", "SGD 839.74"],
+    withoutAuthority: [{ ...noRecords, "vo-edging": "Price to be discussed" }, "SGD 0.00 + ???", "SGD 0.00 + ???"],
+    firstFormat: [noRecords, "SGD 0.00 + ???", "SGD 0.00 + ???"],
+    changedReference: [{ ...noPrices, "vo-edging": "Price to be discussed" }, "SGD 0.00 + ???", "SGD 0.00 + ???"],
+  };
+  const wrong = Object.entries(expected).filter(([name, [amounts, subtotal, total]]) => {
+    const { amounts: rows, cards } = seen[name];
+    return Object.keys({ ...amounts, ...rows }).some((line) => amounts[line] !== rows[line]) || cards.Subtotal !== subtotal
+      || cards[amounts["vo-edging"] === "???" ? "Total" : "Total excl. 1 line"] !== total;
+  }).map(([name]) => name);
+  assert(!wrong.length, "a re-analysed quote's total does not match its rows", { wrong, seen });
+  return seen;
+};
+
 const result = {};
 try {
   await run.start(scenario, { storage: "sqlite" });
@@ -81,6 +181,7 @@ try {
   let operator = await run.signedInPage({ operator: true });
   await run.buildToBasis(operator);
   await run.tickOpenLines(operator);
+  await run.tag(operator, "vo-edging", "Custom");
   await run.confirm(operator);
   await operator.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
   await idle(operator);
@@ -167,6 +268,25 @@ try {
   await admin.locator("#dashboardSelectedSessionPanel .dashboard-export-action-row").getByText("XLSX").first().click();
   result.dashboardDownload = (await dashboardFile).suggestedFilename();
 
+  // The same quote as an older release may have confirmed it, with a line nobody decided: it opens at Quote Basis for a
+  // reader too (#334), and Output still reads.
+  const quoteUrl = "**/api/quote-sessions/" + generatedId;
+  await admin.route(quoteUrl, async (route) => {
+    const answer = await route.fetch();
+    const body = await answer.json();
+    const { quoteBasis, quoteBasisSections } = body.quote_session.draft_state;
+    quoteBasisSections.flatMap((section) => section.lines).find((line) => line.id === "vo-carpet").tag = "Confirm";
+    quoteBasis["synthetic-floors"] = quoteBasis["synthetic-floors"].replace(/^Include:/, "Confirm:");
+    await route.fulfill({ response: answer, json: body });
+  });
+  await run.openDashboardQuote(admin, generatedId);
+  seen = await view(admin);
+  assert(seen.panel === "basis" && Object.values(seen.rail).every((value) => value === "open"), "a view-only quote with an undecided line does not open at Quote Basis", seen);
+  await readStep(admin, "output");
+  assert((await admin.locator("#pricingMatchesBody").innerText()).includes("518.40"), "its Output rows do not read");
+  await toDashboard(admin);
+  await admin.unroute(quoteUrl);
+
   // 2. The draft at Quote Basis: readable, and the step without content says so.
   await run.openDashboardQuote(admin, draftId);
   seen = await view(admin);
@@ -206,11 +326,17 @@ try {
   const { expected_draft_version, ...unversioned } = generatePayload;
   // Also when only the top-level session_id names the quote, as the final save would read it.
   const { quote_session: { session_id: named, ...unnamed }, ...rest } = unversioned;
+  // The page names the pictures by their keys (#429). For another user's quote the server knows none of them, and starts nothing.
+  const byKey = await run.api(admin, "POST", "/api/jobs", { type: "generate", payload: unversioned });
+  refused["generate with the pictures by key"] = byKey.body.reason_code;
+  assert(unversioned.images.length && unversioned.images.every((image) => image.session_file_key && !image.data_url), "the owner's Excel did not name its pictures", unversioned.images);
+  assert(byKey.status === 400 && byKey.body.reason_code === "stored_files_missing" && !byKey.body.job_id, "another user's pictures were given out by key", byKey);
+  const images = await Promise.all(unversioned.images.map(async (image) => ({ ...image, session_file_key: "", data_url: `data:image/png;base64,${(await run.png(admin, 40, 30)).toString("base64")}` })));
   for (const [name, payload] of Object.entries({
     "generate without a version": unversioned, "generate with a version": { ...unversioned, expected_draft_version },
     "generate naming the quote at the top": { ...rest, quote_session: unnamed, session_id: named },
   })) {
-    const started = await run.api(admin, "POST", "/api/jobs", { type: "generate", payload });
+    const started = await run.api(admin, "POST", "/api/jobs", { type: "generate", payload: { ...payload, images } });
     assert(started.status === 202 && started.body.job_id, "the generate job was not started", started);
     let job = null;
     for (let poll = 0; poll < 120 && !["failed", "blocked", "completed", "needs_review"].includes(job?.status); poll++) {
@@ -287,9 +413,11 @@ try {
   await run.openDashboardQuote(admin, copyId);
   seen = await view(admin);
   const copyOutput = await admin.evaluate(() => ({ errors: state.outputErrors.length,
-    prices: state.outputRows.map((row) => [row.source_basis_line_id, row.pricing_authority?.variant || "", effectiveOutputUnitPrice(row)]) }));
+    prices: state.outputRows.map((row) => [row.source_basis_line_id, row.pricing_authority?.variant || "", effectiveOutputUnitPrice(row)]),
+    later: state.outputRows.filter(outputPricingIsDeferred).map((row) => row.source_basis_line_id) }));
   assert(await admin.evaluate(() => state.quoteViewOnly === false) && seen.panel === "output" && seen.rail.output === "open"
-    && !copyOutput.errors && copyOutput.prices.some(([, variant, price]) => variant === "catalog" && price > 0),
+    && !copyOutput.errors && copyOutput.prices.some(([, variant, price]) => variant === "catalog" && price > 0)
+    && copyOutput.later.join() === "vo-edging",
     "the copy of another user's quote does not open as the admin's own quote at Output, priced", { seen, copyOutput });
   assert((await detail(operator, generatedId)).session.exports.xlsx.sha256 === before.generated.session.exports.xlsx.sha256,
     "duplicating changed the source quote's file");
@@ -311,6 +439,11 @@ try {
   assert(seen.panel === "output" && Object.values(seen.rail).every((value) => value === "open") && seen.note === NOTE, "another user's quote locks when the recovery scope differs", seen);
   await toDashboard(copyAdmin);
   assert(!copyWrites.length, "viewing on the copy wrote something", copyWrites);
+  await operator.context().close();
+  await copyAdmin.context().close();
+
+  // 7. A quote analysed again and not confirmed since.
+  result.reAnalysed = await reAnalysedQuote();
   run.finish(result);
 } catch (error) {
   run.fail(error);

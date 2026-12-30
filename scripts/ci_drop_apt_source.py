@@ -5,8 +5,8 @@ Usage: sudo python scripts/ci_drop_apt_source.py --host HOST [--apt-dir DIR]
 GitHub's Ubuntu runner image ships a packages.microsoft.com apt source the CI
 jobs never install from. When that host answers 403, `apt-get update` exits
 100 and the job fails before any test runs (seen on at least nine CI runs on 14 Dec 2026).
-Every CI step that runs apt-get, or `playwright install --with-deps`, which
-runs it, comes after this script, so apt never asks that host.
+Every CI step that runs apt-get, as `scripts/ci_apt_packages.py` does, comes
+after this script, so apt never asks that host.
 
 It reads `sources.list` and the `.list` (one-line) and `.sources` (deb822)
 files in `sources.list.d`, the only files apt reads there, and deletes each file

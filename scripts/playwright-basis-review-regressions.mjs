@@ -22,7 +22,7 @@ replaceOnce('import { SyntheticBrowserBoundary, freshBrowserRun } from "./synthe
 replaceOnce('const cases = [', `const cases = [
   { id: "g-matched", kind: "confirm", section: "Lighting and Electrical", text: "LED Flood Light", quantity: 3, unit: "nos", claim: "LED Flood Light", estimate: { quantity: 3, unit: "nos" } },
   { id: "g-unmatched", kind: "unmatched", section: "Lighting and Electrical", text: "Kinetic sculpture", quantity: 2, unit: "nos" },
-  { id: "g-review", kind: "review", section: "Lighting and Electrical", text: "Bespoke neon signage with custom lettering", quantity: 1, unit: "lot", rawUnit: "" },
+  { id: "g-review", kind: "review", section: "Lighting and Electrical", text: "Additional spotlight over the custom lettering", quantity: 1, unit: "nos" },
   { id: "q-blank-graphic", kind: "blank", section: "Graphics and Printing", text: "[ sqm Printed Wall Graphic ] - Printed graphic on rear feature wall, size pending approval", quantity: null, unit: "" },
   { id: "q-blank-unknown", kind: "blank", section: "Graphics and Printing", text: "[ sqm Holographic Wall Wrap ] - Side wall wrap, size pending approval", quantity: null, unit: "" },
   { id: "q-blank-fill", kind: "blank", section: "Graphics and Printing", text: "Hanging banner over the counter", quantity: null, unit: "" },
@@ -263,11 +263,13 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     const ambiguous = await page.evaluate((itemId) => {
       const reference = currentPricingReference();
       const key = Array.isArray(reference.authority_items) ? "authority_items" : "items";
-      const saved = reference[key];
-      reference[key] = [...saved, { ...saved.find((item) => item.id === itemId), id: itemId + "-duplicate" }];
+      const saved = state.pricingReferences;
+      // Another list is another object, as when the page loads it.
+      state.pricingReferences = saved.map((item) => (item !== reference ? item
+        : { ...item, [key]: [...item[key], { ...item[key].find((row) => row.id === itemId), id: itemId + "-duplicate" }] }));
       const section = state.quoteBasisSections.find((entry) => entry.lines.some((line) => line.id === "q-blank-graphic"));
       const offered = basisCatalogueQuantityItem(section.lines.find((line) => line.id === "q-blank-graphic"));
-      reference[key] = saved;
+      state.pricingReferences = saved;
       return offered;
     }, graphic.id);
     assert(ambiguous === null, "ambiguous catalogue reference was offered a catalogue price", ambiguous);

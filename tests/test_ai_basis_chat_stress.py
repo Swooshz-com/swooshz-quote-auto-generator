@@ -237,6 +237,7 @@ class AIBasisChatStressTest(unittest.TestCase):
             mock.patch.object(webapp.urllib.request, "urlopen", side_effect=responses) as urlopen,
             mock.patch.object(webapp.time, "sleep"),
             mock.patch.object(webapp, "write_local_log"),
+            mock.patch.object(webapp, "require_ai_attempt_record") as checked,
             mock.patch.object(webapp, "append_ai_attempt_telemetry", side_effect=capture_telemetry),
             webapp.ai_log_tracking_scope({}, auth_session=auth_session),
         ):
@@ -244,6 +245,8 @@ class AIBasisChatStressTest(unittest.TestCase):
             webapp.request_configured_basis_chat(copy.deepcopy(payload))
 
         self.assertEqual(urlopen.call_count, 3)
+        # Once for each step, not for each send of its retries (#306).
+        self.assertEqual(checked.call_count, 2)
         self.assertEqual([item["attempt_number"] for item in records], [1, 2, 1])
         self.assertEqual(records[0]["retry_lineage_id"], records[1]["retry_lineage_id"])
         self.assertNotEqual(records[1]["retry_lineage_id"], records[2]["retry_lineage_id"])
@@ -416,6 +419,19 @@ class ReviseRouteFixture:
 
 class ReviseLineRouteTest(ReviseRouteFixture, unittest.TestCase):
     """Every Re message: admitted before spend, one AI call, three outcomes, strict reply (#430 R2)."""
+
+    def test_waiting_for_a_job_pauses_while_sleep_is_turned_off(self):
+        # run_job turns time.sleep off for the whole process. A wait without a pause holds up the job it waits for.
+        asks = []
+        ends = time.monotonic() + 0.2
+
+        def get_job(job_id, auth_session=None):
+            asks.append(job_id)
+            return {"status": "completed" if time.monotonic() >= ends else "running"}
+
+        with mock.patch.object(webapp, "get_job", side_effect=get_job), mock.patch.object(webapp.time, "sleep"):
+            self.assertEqual(self.existing.wait_for_job("made-up")["status"], "completed")
+        self.assertLessEqual(len(asks), 20)
 
     def test_every_re_message_takes_the_one_ai_route_with_three_outcomes(self):
         for name, line_id, message, reply, expected in REVISE_ROUTE_CASES:

@@ -26,8 +26,8 @@ RUN apt-get update \
 COPY dist.lock /dist.lock
 RUN --mount=type=bind,from=dist,target=/dist set -eu; \
     grep -v '^#' /dist.lock | while read -r sha name url; do echo "$sha  /dist/$name"; done | sha256sum -c -; \
-    tar -xJf /dist/blender-5.2.5-linux-x64.tar.xz -C /opt; \
-    mv /opt/blender-5.2.5-linux-x64 /opt/blender; \
+    tar -xJf /dist/blender-5.2.6-linux-x64.tar.xz -C /opt; \
+    mv /opt/blender-5.2.6-linux-x64 /opt/blender; \
     mkdir -p /opt/sqag-helper/addons; \
     /opt/blender/5.2/python/bin/python3.13 -m zipfile -e /dist/add-on-autodesk-3ds-format-v3.0.2.zip /opt/sqag-helper/addons/
 
@@ -45,7 +45,7 @@ RUN ln -s /opt/blender/5.2/python/bin/python3.13 /usr/local/bin/sqag-python \
  && mkdir /scratch && chown helper:helper /scratch && chmod 0700 /scratch
 USER 10001:10001
 ENV BLENDER_BIN=/opt/blender/blender \
-    BLENDER_VERSION=5.2.5 \
+    BLENDER_VERSION=5.2.6 \
     HELPER_SCRATCH=/scratch \
     HELPER_SWEEP_STRAYS=1 \
     HELPER_ADDONS=/opt/sqag-helper/addons \

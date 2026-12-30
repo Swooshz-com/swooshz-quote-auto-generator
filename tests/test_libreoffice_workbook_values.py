@@ -159,7 +159,7 @@ class LibreOfficeWorkbookValuesTest(unittest.TestCase):
             # correct tax cache. Only native recalculation reveals the bad tax.
             generator_path = fixture.ROOT / 'scripts/generate_quote.py'
             generator_source = generator_path.read_text(encoding='utf-8')
-            expression = 'f"ROUND(E{total_row}*{tax_rate:.6f},2)"'
+            expression = 'f"ROUND(E{total_row}*{tax_rate_text(tax_rate)},2)"'
             self.assertEqual(generator_source.count(expression), 1)
             mutant = types.ModuleType('synthetic_tax_mutant')
             mutant.__file__ = str(generator_path)
@@ -182,3 +182,23 @@ class LibreOfficeWorkbookValuesTest(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'amount differs in its own row'):
                 computed_amounts(bad_values, self.rows, self.payload['tax']['rate'])
             self.assertEqual(self.data, original, 'Native conversion changed the master fixture')
+
+    def test_native_recalculation_rounds_half_a_cent_up_as_the_file_already_shows(self):
+        # 40.5 x 2,946.45 is 119,331.225, and 9% of 119,705.50 is 10,773.495 (#390).
+        rows = [{'description': 'Synthetic wall', 'quantity': 40.5, 'unit': 'sqm', 'price_mode': 'Priced', 'unit_price': 2946.45},
+                {'description': 'Synthetic counter', 'quantity': 1, 'unit': 'nos', 'price_mode': 'Priced', 'unit_price': 374.27}]
+        brief = {**self.payload, 'line_items': [{**row, 'section': 'Synthetic', 'unit_price_override': row['unit_price']} for row in rows]}
+        lines = fixture.generator.prepare_lines(brief, [], allow_ambiguous=True)
+        with tempfile.TemporaryDirectory(prefix='lo-half-cents-') as temporary:
+            directory = Path(temporary)
+            source = directory / 'input' / 'quotation.xlsx'
+            source.parent.mkdir()
+            fixture.generator.write_quote_layout_xlsx(fixture.ROOT / 'templates/quote-layout/quotation-layout.xlsx', source, brief, lines)
+            computed_amounts(source.read_bytes(), rows, 0.09)
+            source.write_bytes(clear_formula_caches(source.read_bytes()))
+            output_dir = directory / 'converted'
+            output_dir.mkdir()
+            receipt = subprocess.run([self.converter, '-env:UserInstallation=' + (directory / 'profile').resolve().as_uri(),
+                                      '--headless', '--convert-to', 'xlsx', '--outdir', str(output_dir), str(source)],
+                                     capture_output=True, text=True, timeout=60)
+            computed_amounts(conversion_output(receipt, output_dir / source.name), rows, 0.09)

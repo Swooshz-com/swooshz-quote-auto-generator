@@ -131,8 +131,19 @@ give it no authority. There is no service CORS, cookie issuance or staff session
 fabrication. Host, deploy-auth and trusted-proxy readiness guards precede v1
 verification. One bounded effective-client admission budget of 30 attempts per
 60 seconds covers enabled v1 operations together, before registry lookup/hash;
-429 includes Retry-After. This process-local abuse budget is not the future
+429 includes Retry-After. This process-local abuse budget is not the
 shared tenant/caller work quota and does not qualify service enablement.
+
+Every admitted service call is counted when it arrives and leaves the count 60 seconds
+later, whether or not it has been answered. The quote service takes a call off sooner
+only when the caller's own quota bounds it: an accepted command, a read whose unit was
+charged (whatever it then answers), and a 429 from a quota that came before any file was
+decoded. What stays counted: every admission refusal, every replay, a create refused by a
+quota after its files were decoded, and every other refusal, 503 included, since none of
+these charged a quota.
+A client that waits the Retry-After of a 503 stays far below the budget. Today no HTTP
+operation reaches the quote service, so every attempt stays counted. Staff transport
+counts every attempt.
 
 `QuoteContext` is an immutable server-derived value: auth mode, exact owner
 subject, tenant/workspace, stable caller, credential/session revision, operations,
@@ -531,7 +542,7 @@ rule, evidence page, confidence and price-ref id stay internal (the owner's
 decision on the outcome's caller fields). The
 service price step keeps the outcome of its priced rows, and the estimate money
 is read from it (`webapp/api_projection.py::estimate_money`), so a service quote
-and the staff Quote Basis bucket and total the same lines alike. A row priced by
+and the staff Quote Basis total the same lines alike. A row priced by
 a catalogue grant, a staff price or Included shows that price; a line priced
 later (`deferred`) or with no grant (`unresolved`) is unresolved. Included is a
 verified price of nothing (`0.00`), never a placeholder; an Included line with no
@@ -540,13 +551,66 @@ tie to exactly one Output line, whose size differs from the line's, or whose
 price is in another currency or finer than a cent, is unresolved. Amounts are in
 cents (`currency_decimal_places` 2), as the generator rounds them.
 
+`bucket` says how sure the match is, never whether a line is priced; read
+`price_status` and `price` for that. A line the draft's duplicate check names
+(another line has the same words, quantity and unit) is `review`, with its price
+status, price and share of the totals unchanged: a likely duplicate is flagged,
+never merged or dropped. The caller gets no reason, line pairing or confidence.
+
 A service request has no one to accept each offer (a straight-through request
 has no confirm call; a confirm-first caller confirms the basis), so its price
 step accepts each line the server offers to price later, as the staff page's accept does: the line
 becomes an accepted custom line, its row carries the offer's receipt, and the
 export shows it "Price to be discussed", out of every total. The receipt binds
 the request in place of a staff quote session; every other check of the offer is
-the staff one.
+the staff one, with these exceptions, as no one is there to settle the line. A line
+that only resembles a listed row, such as a curved wall beside a listed straight
+one, is priced later too: staff first pick or refuse that row, but here its price
+is never taken or worked out from. So is a line worded as excluded or by others,
+and a line whose pricing keyword the pricing reference does not hold. So is a line
+that opens with the booth's size and names a thing, such as "Booth floor area 6m x 6m
+needle punch carpet", whatever tag the analysis gave it. And a name
+in square brackets is read the same way on a line and on its row. The document
+prints `[ name ] - detail` as `name - detail`, or the detail alone when it already
+says the name or the brackets hold only a size. The name stays also where the server
+finds the line is not the listed item it names: that item and its price do not.
+
+Every other line of the basis with no price and no offer, such as one with no unit,
+stays in the estimate as `unresolved`, in its own words, with an unknown quantity or
+unit left null. It
+counts in `unresolved_line_count`, and the export stops with `NEEDS_INPUT` instead
+of leaving it out. Only excluded lines and those the draft marked as the booth's own
+facts or as notes are no lines of the estimate. The draft marks a line that says only the
+booth's size, such as "Booth size 6m x 6m" or "Floor area 36 sqm", where its row names nothing else, and
+any line the analysis itself gives as a booth fact. There is one booth: a line in the same words with
+another count or size, such as "Stand, 1.2m height", 3 nos, "Floor area image 4m x 3m", 1 nos, or "Booth
+layout drawings for organiser review", 1 lot, is a line. So is a booth fact with a count that the analysis did not
+mark, such as "Booth height 4m", 1 lot, or "Island booth, 4 open sides", 4 nos: it is printed "Price to be
+discussed". A booth remark with other words and no such mark,
+such as "Booth size 6m x 6m per organiser hall 5 rules", is a line like any other: it is
+priced later and printed "Price to be discussed".
+
+A line the analysis gives no id is a line like any other. Once the reply has been checked as the
+analysis wrote it, the line gets an id the reply does not use, so two such lines in the same words stay
+two, each with its own size. The export therefore stops with `NEEDS_INPUT` on such a line where nothing
+can price it, as on a line with an id: a line with a quantity but no unit, such as "Glass shelf", 5, or
+one the analysis excludes and gives no size. Before this, that quote was made without the line and
+nothing said so. A unit written only in a line's words is the line's unit, on every tag and whatever pricing
+keyword its row has, where it stands beside the line's own quantity at the start of the words or right after a
+name in brackets: "28 nos lit arch", "[ Lit arch ] - 28 nos" and "[ Lit arch ] - 28 nos two sided", each 28, are
+28 nos. The units read there are sqm, m2 and sq m (sqm); nos, no, pc, pcs, piece, pieces, unit and units (nos);
+set and sets (sets); lot and lots (lot); each and ea (each); m length and m run (m length). There is a space
+between the count and the unit. A line that starts with sqm, sq m, m2, nos, no, lot, set, sets, m, m length or
+m run and no count, such as "Set of chairs", 28, is counted in it: 28 sets. After a count, plain metres are not
+read, as "28 m lit arch" may be a length, nor is "28nos", nor a unit anywhere else: "Lit arch - 28 nos", 28, has
+no unit, so the export stops.
+
+A listed item counted in another unit than the price list's, such as 5 nos of an item sold by the sqm, is no match: the
+line keeps its own size and is priced later. Before this, the quote stopped.
+Where the price list holds the same name more than once, the item the analysis names by its id is the one. If only another
+item of that name is counted in the line's unit, that one is taken. The line gets neither and is priced later if the section,
+unit, name and remarks of two that fit are the same and only their prices differ, or if the analysis names one of them for the
+line and the other for its price row. Names in different scripts, such as "LED" with two different Chinese words, are two names.
 
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,
@@ -622,7 +686,8 @@ reference pictures keep 4096 px a side and under 9,000,000 pixels. Images sent t
 are at most 1600 px on the long edge and 1 MiB (EXIF rotation applied, colours read by the
 file's colour profile) and carry no EXIF, XMP, comment or colour profile; the uploaded
 original is stored unchanged. A phone JPEG that holds several pictures is read as its main
-picture. MiB means 1,048,576 bytes.
+picture; an arithmetic-coded JPEG (a rare kind) is refused as unreadable. MiB means
+1,048,576 bytes.
 Check encoded-body caps before decode and MIME/signature, base64, dimensions,
 decompression and page limits before analysis. Remote URLs are rejected.
 A design model keeps the model intake's own size cap for its kind; `design_model_bytes`
@@ -638,8 +703,13 @@ The quote service enforces them for service callers (the HTTP adapter is still o
   file download (the published limit keeps its `polls_per_minute_per_caller` name).
 - Active jobs are counted from the tenant's queued and running service jobs, so a slot
   returns as soon as its job ends, on any path, and only once.
-- A refusal changes nothing. Replays charge nothing. A read refused for a missing,
-  expired or unfinished resource after the authority check is still charged.
+- A refusal changes nothing. Replays charge nothing; the per-address budget bounds
+  them. A read refused for a missing, expired or unfinished resource after the
+  authority check is still charged.
+- A create whose tenant is already at a cap is refused before any of its files is decoded.
+  If the cap fills later, while its files are decoded or stored, the create gets the same
+  429 and its stored files are given up at once, so the same key and body can be sent again
+  without waiting for the 15-minute upload lease.
 - 429 `RATE_LIMITED` (a minute bucket) or `QUOTA_EXCEEDED` (the day or the active-job
   cap) carries Retry-After: seconds to the next minute or UTC day by the database
   clock, or 60 for the active-job cap. Lost or stale authority stays 401; an audit,
@@ -683,7 +753,9 @@ is reserved for the later staff adapter. BASIS_STALE covers revision mismatch, a
 export whose revision has no price made on the active price book's current rows;
 STATE_CONFLICT covers otherwise inadmissible operations. RESULT_EXPIRED is visible
 only to the owner of an expiry receipt; foreign IDs stay NOT_FOUND. Missing design,
-missing scope and missing pricing authority fail before expensive work. Map typed
+missing scope and missing pricing authority fail before expensive work.
+DESIGN_REQUIRED can also come after a paid analysis that found no booth in the
+files: send other files, as the same ones are paid for again. Map typed
 causes; never parse provider prose. Error schemas constrain shape, while safe text
 selection and content-free logging require later runtime tests.
 
@@ -776,7 +848,10 @@ or client text. Exit status 0 is done, 1 is an applied run that left something t
 runs is set when the switch goes on.
 
 - **Records:** service events and provider send records older than 90 days (owner
-  decision INT-SQAG-202612130013). A send record stays while its job may still run.
+  decision INT-SQAG-202612130013). A send record stays while its job may still run, or
+  while it is still reserved. The database itself refuses any other delete of these
+  records (migration 021), also one typed in a maintenance session, and goes by its own
+  clock; the clean-up uses the earlier of the two clocks.
 - **Files:** a request's uploads once `uploads_expire_at` is an hour past, and its result
   files once `expires_at` is an hour past, never while a job of the request is queued or
   running. Uploads that never became a request go once their write can no longer land.
@@ -807,8 +882,8 @@ caller reads at 120/minute. The active-job cap of 2 is not a stored counter: the
 quote service counts the tenant's active service jobs after the tenant lock, in the
 same transaction that inserts the new job, so a finished job frees its slot through
 its own terminal state change and no release step can be missed or repeated.
-Migration 012's `active_jobs` column is no longer read or written (a later migration
-may drop it). Future/regressing buckets and exhausted revisions fail closed; active
+Migration 021 drops the unused `active_jobs` column of migration 012; the published
+limit `active_jobs_per_tenant` is unchanged. Future/regressing buckets and exhausted revisions fail closed; active
 jobs never reset on bucket rollover or credential changes. Writes use revision CAS
 and a savepoint; an injected audit-stage failure rolls back both counter rows even
 if the outer owner catches the error and commits. The trusted audit sink must

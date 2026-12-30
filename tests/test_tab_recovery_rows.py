@@ -72,6 +72,13 @@ def row_decision(row_id, **fields):
 
 
 class TabRecoveryRowsTest(unittest.TestCase):
+    def test_the_first_script_and_the_page_name_a_tabs_records_alike(self):
+        static = fixtures.ROOT / "webapp" / "static"
+        first, app = [(static / name).read_text(encoding="utf-8") for name in ("tab-open.js", "app.js")]
+        for one, other in (("static ID_KEY", "const TAB_ID_SESSION_KEY"), ("static SEEN_KEY", "const TAB_SEEN_STORAGE_KEY")):
+            name = first.split(one + ' = "', 1)[1].split('"', 1)[0]
+            self.assertIn(f'{other} = "{name}";', app)
+
     def test_a_chat_proposal_not_yet_decided_is_not_saved_work(self):
         # PR 522 G2 L1: with the proposal (or the chat still running) the copy holds work the server lacks, so a newer
         # server copy on refresh asks first; once applied or kept, the copy is clean again.
@@ -94,17 +101,33 @@ class TabRecoveryRowsTest(unittest.TestCase):
         self.assertEqual(result["proposalDroppedStored"], {**acknowledged, "open": False})
         self.assertEqual(result["runningDroppedStored"], {**acknowledged, "open": True})
 
-    def test_idle_clean_up_keeps_a_held_copy(self):
+    def test_idle_clean_up_keeps_a_copy_with_unsaved_work(self):
         # PR 522 G2 L2: two days idle, a held copy and its view stay (its files too: its id is not returned); a clean,
-        # view-only or recently seen tab is handled as before.
+        # view-only or recently seen tab is handled as before. #209: so does one closed before its last change was saved,
+        # with a new quote still on Upload, or while a box held something the quote could not take.
         result = run_case(self, "idleCleanup")
         ids = result["ids"]
-        self.assertEqual(result["removed"], sorted([ids["clean"], ids["viewOnly"]]))
+        self.assertEqual(result["removed"], sorted([ids["clean"], ids["viewOnly"], ids["emptyQuote"]]))
         self.assertEqual(result["kept"], sorted([
+            *(f"{name}:{ids[tab]}" for name in ("swooshz_quote_session_v2", "swooshz_tab_seen_v1") for tab in ("closedUnsaved", "closedEntry", "newQuote")),
             f"swooshz_quote_session_v2:{ids['held']}", f"swooshz_workspace_view_v2:{ids['held']}",
             f"swooshz_tab_seen_v1:{ids['held']}",
             f"swooshz_quote_session_v2:{ids['recent']}", f"swooshz_tab_seen_v1:{ids['recent']}",
         ]))
+
+    def test_a_change_of_person_takes_only_other_peoples_records(self):
+        # #209 row 68: Logout clears every window's records; somebody else's sign-in clears all but theirs, a copy cut short
+        # included as long as it names them. Row 42: storage the browser refuses stops nothing.
+        result = run_case(self, "recordsByPerson")
+        self.assertEqual(result["signedOut"], ["swooshz_other_app"])
+        self.assertEqual(result["next"], [
+            "swooshz_auth_recovery_v2:b", "swooshz_other_app", "swooshz_quote_session_v2:b", "swooshz_quote_session_v2:c",
+            "swooshz_tab_seen_v1:b", "swooshz_workspace_view_v2:b"])
+
+    def test_windows_tell_each_other_of_a_sign_out(self):
+        # #209 row 36: the window that signs out does not hear itself, and a browser without the channel goes on in silence.
+        self.assertEqual(run_case(self, "windowsTellEachOther"),
+                         {"one": [], "two": [["out", "first"], ["in", "next"]], "without": []})
 
     def test_the_boot_sign_in_check_reads_no_stored_file_while_it_has_its_list(self):
         # PR 522 G2d L8: the files are read once, when there is no list (an earlier build's store, or after a purge);
@@ -168,6 +191,8 @@ class TabRecoveryRowsTest(unittest.TestCase):
         self.assertEqual((unanswered["lists"], unanswered["files"], unanswered["confirmed"]), ([None, whole], whole, True))
         self.assertEqual(result["reopened"], {"confirmedBySave": True, "confirmedByOtherList": False})
         self.assertEqual(result["priced"], {"countsAsSaved": True, "withAFileOwed": False})
+        # #250: what a pricing review removed is not a change by staff (whole quotes: scripts/e2e-quote-flow.mjs).
+        self.assertEqual(result["reviewed"], {"reviewAlone": 0, "typedPrice": 1, "addedFile": 1})
 
     def test_a_list_is_owed_until_the_server_confirmed_staffs_change(self):
         # Also when nothing holds the list back any more: no save has sent it yet (PR 568 G2 H2).
@@ -194,6 +219,25 @@ class TabRecoveryRowsTest(unittest.TestCase):
         self.assertEqual(result["late"], {"reads": 1, "owedMeanwhile": True, "answered": True, "heldAtEnd": False, "savesStarted": 1})
         self.assertEqual(result["lateWhileBusy"], {"answered": True, "savesStarted": 0, "owed": True})
         self.assertEqual(result["outdated"], {"used": False, "held": False})
+
+    def test_a_read_that_never_answers_is_waited_for_a_minute_at_most(self):
+        # #209 row 24: "Save as a new quote" waited for the whole read, up to 8 minutes, and every later press for the same one.
+        result = run_case(self, "stalledRead")
+        self.assertEqual(result["save"], {"seconds": 8})
+        self.assertEqual(result["copy"], {"value": False, "seconds": 60})
+        self.assertEqual(result["copyAgain"], {"value": True, "seconds": 0})
+        # A slow line still gets twice the time after each read stopped at its limit; the read beside it has the first limit.
+        self.assertEqual(result["reads"], [60, 120, 240, 480, 60])
+        self.assertEqual(result["asked"], {"early": 1, "afterAMinute": 2})
+        # Staff who only go on changing the quote get the file list saved within a minute or so of the server being well.
+        self.assertTrue(all(seconds <= 60 for seconds in result["savedAfter"].values()), result["savedAfter"])
+        # The first answer counts for what waits on either read, so nothing waits on with the files already here.
+        for wait in ("copy", "save"):
+            with self.subTest(wait):
+                self.assertEqual({key: result["eitherRead"][wait][key] for key in ("seconds", "reads", "held", "told")},
+                                 {"seconds": 2, "reads": 2, "held": False, "told": []})
+        # #209 row 34: the page can say that the change is not saved once the read ends without an answer.
+        self.assertEqual(result["told"], {"unanswered": [60], "late": [], "lateHeld": False})
 
     def test_the_servers_logo_stays_while_the_new_one_has_no_content(self):
         self.assertEqual(run_case(self, "keptLogo"), {
@@ -245,10 +289,17 @@ class TabRecoveryRowsTest(unittest.TestCase):
             "row only, output cleared": decisions(rows=[row_decision("row-carpet", deferred_pricing="synthetic-new-receipt")],
                                                   clear_output=True),
             "older output revision": decisions([line("row-carpet", "Exclude")], output_revision=1),
+            # #209 row 30: a standard row's tick is also kept by its id, where the draft holds that record.
+            "standard row out": decisions([line("row-carpet", "Exclude")]),
+            "standard row on a custom price": decisions([line("row-vinyl", "Custom", "item-vinyl")]),
         }
+        kept_by_id = {"standard row out": ("row-carpet", "Include", "Exclude"), "standard row on a custom price": ("row-vinyl", "Include", "Confirm")}
         for name, payload in cases.items():
             with self.subTest(name):
                 acknowledged = acknowledged_draft()
+                row_id, before, after = kept_by_id.get(name, ("", "", ""))
+                if row_id:
+                    acknowledged["standardServiceRows"] = {row_id: before}
                 request = s.quote_line_decision_request(copy.deepcopy(payload))
                 self.assertIsNotNone(request)
                 saved = s.merge_quote_line_decisions(copy.deepcopy(acknowledged), request)
@@ -257,6 +308,7 @@ class TabRecoveryRowsTest(unittest.TestCase):
                     s.canonical_quote_basis_sections({"quote_basis_sections": saved["quoteBasisSections"]})))
                 result = run_case(self, "lineDecisionDraft", {"acknowledged": json.dumps(acknowledged), "payload": payload})
                 self.assertEqual(result["draft"], saved)
+                self.assertEqual(saved.get("standardServiceRows"), {row_id: after} if row_id else None)
                 self.assertTrue(result["sameFromObject"])
                 self.assertTrue(result["acknowledgedUnchanged"])
 

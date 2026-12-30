@@ -1,0 +1,157 @@
+"""What a quote, its page and its files say (#445 rows 55 and 56, #446 row 57, #167 rows 15 and 16, #334 row 44).
+
+The page's rules run in Node on the production functions; words and files run through the server and the generator.
+Synthetic data only.
+"""
+import dataclasses
+import re
+import subprocess
+import unittest
+import zipfile
+
+from tests import test_generate_quote as files
+from tests import test_quote_template_render as templates
+from tests.test_webapp import ROOT, require_node, webapp
+
+
+class PageSaysWhatHoldsTest(unittest.TestCase):
+    def run_case(self, name):
+        done = subprocess.run([require_node(self), "tests/quote_truth_harness.cjs", name], cwd=ROOT, text=True, encoding="utf-8",
+                              capture_output=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+
+    def test_a_profile_that_lacks_a_part_keeps_nothing_of_the_former_company(self):
+        self.run_case("company")
+
+    def test_a_newer_version_of_the_profile_that_lacks_a_part_keeps_nothing_of_the_older_one(self):
+        self.run_case("newest")
+
+    def test_a_profile_file_of_blank_parts_is_no_company_profile(self):
+        self.run_case("import")
+
+    def test_an_undecided_line_reads_confirm_whatever_price_it_kept(self):
+        self.run_case("pill")
+
+    def test_output_stands_in_the_order_the_files_print(self):
+        self.run_case("order")
+
+    def test_an_output_emptied_by_a_quote_basis_change_says_so(self):
+        self.run_case("emptied")
+
+    def test_a_line_with_two_sizes_holds_confirm_until_staff_type_one(self):
+        self.run_case("asked")
+
+    def test_a_quote_with_an_undecided_line_opens_at_quote_basis(self):
+        self.run_case("opens")
+
+    def test_the_answer_takes_every_unit_and_never_a_number_alone(self):
+        self.run_case("answer")
+
+    def test_the_box_knows_the_number_words_that_re_knows(self):
+        # app.js and webapp/server.py each hold their list: a word added to one is missing in the other until this passes again.
+        source = (ROOT / "webapp/static/app.js").read_text(encoding="utf-8")
+        counts, parts = (set(re.sub(r'"\s*\+\s*"', "", words).split())
+                         for words in re.findall(r'^  const (?:counts|parts) = \("([^;]*)"\)\.replaceAll\(" ", "\|"\);$', source, re.M))
+        multipliers = {"hundred", "thousand"}
+        self.assertEqual(counts, {*webapp.REVISE_NUMBER_WORDS} - multipliers)
+        self.assertLessEqual({f"{word}s?" for word in multipliers}, parts)
+
+    def test_the_quantity_box_takes_enter_on_the_size_shown_and_a_corrected_unit(self):
+        self.run_case("box")
+
+    def test_the_note_about_lines_that_read_alike_reads_every_script(self):
+        self.run_case("duplicates")
+
+
+class WordsOfAnotherScriptTest(unittest.TestCase):
+    """A listed item's line keeps the words the AI wrote for it in every script, not only in a-z."""
+
+    NAME = "standard reception counter"
+
+    def test_words_in_any_script_stay_beside_the_listed_name(self):
+        for words in ("\u767d\u8272\u524d\u53f0", "\u0421\u0442\u043e\u0439\u043a\u0430 \u0440\u0435\u0441\u0435\u043f\u0448\u043d", "\u0e40\u0e04\u0e32\u0e19\u0e4c\u0e40\u0e15\u0e2d\u0e23\u0e4c", "\uc811\uc218 \ub370\uc2a4\ud06c",
+                      "\u767d\u8272 counter \u5e26\u706f", "\u524d\u53f0 2 \u7c73"):
+            with self.subTest(words=words):
+                self.assertEqual(webapp.display_description_from_catalog_reference(self.NAME, words), f"[ {self.NAME} ] - {words[:1].upper() + words[1:]}")
+        self.assertEqual(webapp.display_description_from_catalog_reference(self.NAME, f"{self.NAME} \u5e26\u706f"), f"[ {self.NAME} ] - \u5e26\u706f")
+
+    def test_a_name_said_again_is_still_said_once(self):
+        for name, words in ((self.NAME, "Counter"), (self.NAME, self.NAME.upper()), ("\u524d\u53f0", "\u524d\u53f0"), ("Caf\u00e9 table", "Caf\u00e9 table"), ("sqm carpet", "m\u00b2")):
+            with self.subTest(name=name, words=words):
+                self.assertEqual(webapp.display_description_from_catalog_reference(name, words), f"[ {name} ]")
+
+
+class UnitWordsStayWholeTest(unittest.TestCase):
+    """A unit is never broken in the middle of a word in the customer's file."""
+
+    UNITS = ("cartons", "bottles", "man-days", "persons", "workstations", "installations", "kilowatt-hours", "representatives", "administrators", "demonstrations", "square-metres", "\u5de5\u4f5c\u7ad9\u53f0", "\u043e\u0431\u0441\u043b\u0443\u0436\u0438\u0432\u0430\u043d\u0438\u0435", "\u0e2a\u0e16\u0e32\u0e19\u0e35\u0e07\u0e32\u0e19")
+
+    def quantity_cells(self, path, column="B"):
+        """A column's cells, the quantity's unless named: {words: whether the cell shrinks to fit}."""
+        with zipfile.ZipFile(path) as archive:
+            sheet, styles = (files.ET.fromstring(archive.read(f"xl/{name}.xml")) for name in ("worksheets/sheet1", "styles"))
+        cells = {}
+        for cell in sheet.iter(f"{files.NS_MAIN}c"):
+            ref = cell.get("r", "")
+            if ref.startswith(column) and (value := files.cell_value(sheet, ref)):
+                alignment = files.alignment_for_style(styles, files.cell_style(sheet, ref))
+                cells[value] = alignment is not None and alignment.get("shrinkToFit") == "1" and alignment.get("wrapText") != "1"
+        return cells
+
+    def files_of(self, lines):
+        layout = files.QuantityLayoutTest("test_unrepresentable_numeric_quantity_token_is_rejected")
+        self.addCleanup(layout.doCleanups)
+        lines = [layout.line(f"Item {index}", quantity, unit, 10.0) for index, (quantity, unit) in enumerate(lines)]
+        yield "bundled layout", layout.workbook(lines)[0]
+        tmp, path = templates.render(templates.qt.load_standard_quote_template(), templates.synthetic_brief(), lines)
+        with tmp:
+            yield "quote template", path
+
+    def test_every_unit_word_is_one_cell_that_shrinks_to_its_column(self):
+        for how, path in self.files_of([(index + 101, unit) for index, unit in enumerate(self.UNITS)]):
+            cells = self.quantity_cells(path)
+            with self.subTest(how):
+                self.assertEqual({unit: cells.get(unit) for unit in self.UNITS}, dict.fromkeys(self.UNITS, True))
+                self.assertTrue(all(cells[str(index + 101)] is False for index in range(len(self.UNITS))))
+
+    def test_short_units_stand_beside_their_number_as_before(self):
+        for how, path in self.files_of([(41, "nos"), (42, "sqm"), (43, "lot")]):
+            cells = self.quantity_cells(path)
+            with self.subTest(how):
+                self.assertEqual([cells.get(words) for words in ("41 nos", "42 sqm", "43 lot")], [False, False, False])
+
+    def test_the_column_counts_for_what_it_prints_at(self):
+        # Standard's columns print in its own Calibri 13, wider than the bundled layout's: the word is 7 points there, under 6 here.
+        cells = {how: self.quantity_cells(path) for how, path in self.files_of([(41, "telecommunications")])}
+        self.assertEqual({how: column.get("telecommunications") for how, column in cells.items()}, {"bundled layout": None, "quote template": True})
+
+    def test_the_table_s_own_font_counts(self):
+        # Standard's table is Calibri, not bold: the unit prints at 6.1 points there. In Arial it would be 5.7, in bold 5.95.
+        [cells] = [self.quantity_cells(path) for how, path in self.files_of([(41, "telecommunications-kits")]) if how == "quote template"]
+        self.assertIs(cells.get("telecommunications-kits"), True)
+
+    def test_a_word_too_long_to_be_read_in_smaller_type_is_cut_as_before(self):
+        # 13 of the widest letters would print at 5 points; so would a unit of 25 ordinary ones.
+        for unit in ("mmmmmmmmmmmmm", "interconnections-per-hall"):
+            for how, path in self.files_of([(41, unit)]):
+                with self.subTest(how, unit=unit):
+                    cells = self.quantity_cells(path)
+                    self.assertNotIn(unit, cells)
+                    self.assertNotIn(True, cells.values())
+
+    def test_a_unit_column_of_its_own_has_the_same_smallest_type(self):
+        # Column C of this template is 36 points wide in Arial 10: "workstations" prints at 6.5 points there, the fourth would at 3.
+        units = ("nos", "man days", "workstations", "interconnections-per-hall", "sets")
+        lines = [dataclasses.replace(line, unit=unit) for line, unit in zip(templates.synthetic_lines(len(units)), units, strict=True)]
+        tmp, path = templates.render(templates.custom_template(), templates.synthetic_brief(), lines)
+        with tmp:
+            cells = self.quantity_cells(path, "C")
+        self.assertEqual([cells.get(unit) for unit in units], [False, True, True, None, False])
+        # The fourth is broken over lines, as in the quantity column. None of its letters is lost, and the next item stands below it.
+        words = list(cells)
+        self.assertEqual("".join(words[words.index("workstations") + 1:words.index("sets")]), "interconnections-per-hall")
+        self.assertEqual(sum(cells.values()), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -110,6 +110,53 @@ class ProviderSourceIdentityTest(unittest.TestCase):
                            for match in entry.get("possible_pricing_matches", [])]
                 self.assertEqual(bool(matches), expected)
 
+    def test_a_price_is_refused_for_a_missing_unit_only_where_no_unit_differs(self):
+        # #385 row 45: the unit measured (None in a quote without an analysis), the row's and the line's, for an item sold by the sqm.
+        for units, reason in ((("sqm", "sqm", "sqm"), ""), (("", "sqm", "sqm"), "unit_missing"), (("", "", ""), "unit_missing"), ((None, "", "sqm"), "unit_missing"),
+                              (("", "lot", "lot"), "unit_review_required"), (("", "sqm", "nos"), "unit_review_required"), (("lot", "sqm", "sqm"), "unit_review_required"),
+                              (("sqm", "sqm", ""), "unit_review_required"), ((None, "lot", "sqm"), "unit_review_required")):
+            with self.subTest(units=units):
+                measured, row, line = units
+                self.assertEqual(webapp.pricing_selection_compatibility_refusal(
+                    {"text": "Synthetic surface", "unit": line}, {"description": "Synthetic surface", "unit": row}, measured, CATALOG[0], webapp.CatalogEvidence(CATALOG)), reason)
+
+
+class ReviewedLineWordsTest(unittest.TestCase):
+    """A quote duplicated before its first Confirm has rows that name no catalogue item; its lines still do (#445)."""
+
+    def confirmed(self, text):
+        line = {"id": "surface-row", "tag": "Include", "text": text, "quantity": 4, "unit": "sqm", "confidence": 95,
+                "pricing_keyword": "synthetic-surface", "catalog_description": "sqm Synthetic surface",
+                "pricing_reference_description": "sqm Synthetic surface"}
+        row = {"source_basis_line_id": "surface-row", "section": "Surfaces", "description": "sqm Synthetic surface",
+               "quantity": 4, "unit": "sqm", "pricing_keyword": "", "catalog_description": "", "status": "unmatched"}
+        sections = webapp.quote_basis_sections_with_catalog_exact_lines(
+            [{"id": "surfaces", "title": "Surfaces", "lines": [line]}], [row], CATALOG,
+            provider_result=True, reviewed_selection=True, source_units={})
+        lookup = {item["id"]: item for item in CATALOG}
+        rows = webapp.line_items_with_resolved_basis_catalog([row], sections, lookup, provider_result=True, reviewed_selection=True)
+        rows = webapp.line_items_aligned_to_quote_basis(rows, sections, lookup, approved_only=True, provider_result=True,
+                                                        exchange_rate=1, quote_currency="SGD")
+        return sections[0]["lines"][0], rows
+
+    def test_a_line_that_says_more_than_its_item_keeps_its_words_and_its_row(self):
+        text = "[ sqm Synthetic surface ] - White top"
+        line, rows = self.confirmed(text)
+        self.assertEqual((line["text"], line["tag"]), (text, "Include"))
+        self.assertEqual([row["source_basis_line_id"] for row in rows], ["surface-row"])
+
+    def test_a_row_confirm_makes_for_a_line_without_one_says_it_has_no_price_yet(self):
+        # The line's row was deleted in Output and its size changed since (#445). A row without a record of its price was
+        # shown at the catalogue price, and its Excel failed without naming it.
+        line = {"id": "surface-row", "tag": "Include", "text": "sqm Synthetic surface", "quantity": 5, "unit": "sqm", "confidence": 95,
+                "pricing_keyword": "synthetic-surface", "catalog_description": "sqm Synthetic surface",
+                "pricing_reference_description": "sqm Synthetic surface"}
+        rows = webapp.line_items_aligned_to_quote_basis([], [{"id": "surfaces", "title": "Surfaces", "lines": [line]}],
+                                                        {item["id"]: item for item in CATALOG}, approved_only=True,
+                                                        exchange_rate=1, quote_currency="SGD")
+        self.assertEqual([(row["source_basis_line_id"], row["quantity"], row["pricing_authority"]["variant"]) for row in rows],
+                         [("surface-row", 5, "none")])
+
 
 class ProviderSourceSelectionTest(unittest.TestCase):
     def setUp(self):
@@ -122,7 +169,8 @@ class ProviderSourceSelectionTest(unittest.TestCase):
             "id": "surfaces", "title": "Surfaces", "lines": [
                 {"id": "physical-row", "tag": "Confirm", "text": "Synthetic surface physical installation",
                  "quantity": 12, "unit": "sqm", "confidence": 90, "pricing_keyword": "synthetic-surface"},
-                {"id": "dimension-note", "tag": "Custom", "text": DETAIL, "quantity": 12, "unit": "sqm", "confidence": 30},
+                {"id": "dimension-note", "tag": "Custom", "text": DETAIL, "quantity": 12,
+                 "unit": "" if missing_unit else "sqm", "confidence": 30},  # A unit on the line alone is the AI's own measurement (#446 row 43).
             ]}], "line_items": [
                 {"source_basis_line_id": "physical-row", "section": "Surfaces", "description": "Synthetic surface physical installation",
                  "quantity": 12, "unit": "sqm", "pricing_keyword": "synthetic-surface"},
@@ -135,10 +183,11 @@ class ProviderSourceSelectionTest(unittest.TestCase):
             raw["quote_basis_sections"][0]["lines"].append({**raw["quote_basis_sections"][0]["lines"][1], "id": "second-note"})
         return raw
 
-    def browser(self, request, reference, response_rows=None):
+    def browser(self, request, reference, response_rows=None, typed_size=None):
         node = existing.require_node(self)
         value = {"request": {key: item for key, item in request.items() if not key.startswith("_")}, "reference": reference}
         if response_rows is not None: value["response_rows"] = response_rows
+        if typed_size is not None: value["typed_size"] = typed_size
         completed = subprocess.run([node, "tests/basis_source_provenance_harness.cjs"], input=json.dumps(value),
                                    cwd=existing.ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(completed.returncode, 0, completed.stderr[-3000:])
@@ -203,12 +252,23 @@ class ProviderSourceSelectionTest(unittest.TestCase):
                 for other in (other for section in chosen["sections"] for other in section["lines"] if other["id"] != "dimension-note"):
                     other["tag"] = "Include"
                 self.fixture._ledger_sync(request)
-                selected = self.fixture._ledger_post(runner, headers, "/api/quote-sessions/pricing-selections",
+                def ask_price():
+                    return self.fixture._ledger_post(runner, headers, "/api/quote-sessions/pricing-selections",
                                                      {**request, "pricing_selections": chosen["pending"]})
+                selected = ask_price()
+                if missing_unit:
+                    # The AI gave no unit, so staff are asked for the size (#446): a pick alone is no answer, and no price is
+                    # looked up before it. Their own size, in the item's unit, still does not upgrade the sealed blank.
+                    self.assertEqual((selected["status"], selected["body"].get("basis_undecided")), (409, True))
+                    chosen = self.browser(request, reference, typed_size="12 sqm")
+                    request.update(quote_basis_sections=chosen["sections"], line_items=chosen["line_items"])
+                    self.fixture._ledger_sync(request)
+                    selected = ask_price()
                 self.assertEqual(selected["status"], 200, selected["text"][-3000:])
                 body = selected["body"]
-                expected = {"source_basis_line_id": "dimension-note", "status": "refused", "reason": "unit_review_required"} if missing_unit else {"source_basis_line_id": "dimension-note", "status": "selected"}
-                self.assertEqual(body["selections"], [expected])
+                # The true reason stands beside the answer: a page opened before it was known takes only reasons it knows (#385 row 45).
+                expected = {"source_basis_line_id": "dimension-note", "status": "refused", "reason": "ineligible"} if missing_unit else {"source_basis_line_id": "dimension-note", "status": "selected"}
+                self.assertEqual((body["selections"], body.get("selection_reasons")), ([expected], {"dimension-note": "unit_missing"} if missing_unit else None))
                 row = next(entry for entry in body["line_items"] if entry["source_basis_line_id"] == "dimension-note")
                 self.assertEqual(row["pricing_authority"]["variant"], "none" if missing_unit else "catalog")
                 display = self.browser(request, reference, body["line_items"])["output"]
@@ -265,7 +325,8 @@ class ProviderSourceSelectionTest(unittest.TestCase):
         self.assertEqual(result["saveReopen"], "PASS")
         self.assertEqual(result["xlsx"]["status"], "PASS")
         self.assertEqual(result["sourceProvenance"]["missingIdsRecovered"], ["u1-provenance", "u1-second-provenance"])
-        self.assertTrue(result["sourceProvenance"]["unmeasuredOutputUnpriced"])
+        self.assertTrue(result["sourceProvenance"]["unmeasuredPickedPriced"])
+        self.assertTrue(result["sourceProvenance"]["unmeasuredTickedUnpriced"])
         for row_id in ("u1-provenance", "u1-second-provenance"):
             self.assertIn({"source_basis_line_id": row_id, "status": "selected"}, result["selectionOutcomes"])
 

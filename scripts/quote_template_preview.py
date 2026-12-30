@@ -89,7 +89,7 @@ def sample_lines() -> list:
         lines.append(quote.QuoteLine(
             section=section, quantity=float(quantity), unit=unit, description=description,
             pricing_keyword=description, display_price="", matched_price=None,
-            amount=quote.round_commercial_cents(quantity * unit_price), match_status="manual-price",
+            amount=quote.round_commercial_cents(quantity, unit_price), match_status="manual-price",
             match_candidates=[], unit_price_override=unit_price,
         ))
     return lines

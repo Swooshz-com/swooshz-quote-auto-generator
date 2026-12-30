@@ -14,7 +14,7 @@ from unittest import mock
 from scripts import quote_template
 from tests import test_runtime_privilege_contract as runtime
 from tests.test_pricing_reference_storage import REFERENCE_ID, pricing_reference
-from tests.test_webapp import test_temp_root
+from tests.test_webapp import delete_opened_pricing_reference, test_temp_root
 from webapp import server as s
 
 
@@ -128,7 +128,7 @@ class TagStorageCases:
         def check(storage):
             storage.save_pricing_reference(pricing_reference(10))
             storage.set_pricing_reference_quote_template(REFERENCE_ID, "standard")
-            self.assertTrue(storage.delete_pricing_reference(REFERENCE_ID))
+            self.assertTrue(delete_opened_pricing_reference(storage, REFERENCE_ID))
             self.assertIsNone(storage.pricing_reference_quote_template_tag(REFERENCE_ID))
             storage.save_pricing_reference(pricing_reference(10))
             self.assertNotIn(KEY, self.row(storage))
@@ -176,10 +176,10 @@ class TagStorageCases:
         listed = next(item for item in storage.list_pricing_references() if item["id"] == REFERENCE_ID)
         admin_listed = next(item for item in storage.list_pricing_references(with_quote_template=True) if item["id"] == REFERENCE_ID)
         self.assertEqual(admin_listed, {**listed, KEY: template["id"]})
-        self.assertEqual(storage.admin_pricing_reference_detail(REFERENCE_ID),
+        self.assertEqual(storage.admin_pricing_reference_detail(REFERENCE_ID)[0],
                          {**storage.pricing_reference_detail(REFERENCE_ID), KEY: template["id"]})
         storage.set_pricing_reference_quote_template(REFERENCE_ID, "default")
-        self.assertEqual(storage.admin_pricing_reference_detail(REFERENCE_ID)[KEY], "default")
+        self.assertEqual(storage.admin_pricing_reference_detail(REFERENCE_ID)[0][KEY], "default")
 
     def test_tagged_template_and_deleted_template_resolve_from_the_live_row(self):
         storage = self.storage()

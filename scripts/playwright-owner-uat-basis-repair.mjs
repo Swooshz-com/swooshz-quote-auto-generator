@@ -40,6 +40,8 @@ const profileId = "synthetic-exhibition-fixture-template";
 const quoteCurrency = (args.find((arg) => arg.startsWith("--currency=")) || "--currency=USD").split("=")[1];
 const fxRate = quoteCurrency === "SGD" ? 1 : 0.7391;
 const cents = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
+// A line is its quantity times the unit price shown: 9.50 x 0.7391 = 7.02145 shows 7.02, so 4 stools are 28.08, not 28.09.
+const quotedAmount = (quantity, price) => cents(quantity * cents(price * fxRate));
 
 // Normalized basis quantities are canonical text; seeded saved rows may be numeric.
 const exactPositiveQuantity = (value, expected) => {
@@ -96,6 +98,7 @@ const cases = [
   { id: "u1-historical", kind: "historical", section: "Flooring", text: "Blue carpet tile flooring for the lounge zone", quantity: 18, unit: "sqm", claim: "Printed Floor Sticker", select: "Blue Carpet Tile" },
   { id: "u1-legacy", kind: "legacy", section: "Flooring", text: "Needle punch carpet for the storage corner", quantity: 6, unit: "sqm", claim: "Printed Wall Panel" },
   { id: "u1-confirmed", kind: "confirm", section: "Lighting and Electrical", text: "6 inch Spotlight", quantity: 7, unit: "nos", claim: "6 inch Spotlight" },
+  // The AI left the unit off this line's row. Nothing in the reference is near it, so its tick asks for "Price to be discussed" (#446).
   { id: "u1-review", kind: "review", section: "Furniture Rental", text: "Custom reception desk with curved timber cladding", quantity: 1, unit: "lot", rawUnit: "" },
 ];
 const fillerNouns = ["chair", "stool", "table", "counter", "spotlight", "socket point", "carpet tile", "wall graphic", "fabric banner", "floor sticker"];
@@ -106,7 +109,7 @@ for (let index = 0; index < fillerLines; index++) {
 if (sourceProvenance) cases.push(
   { id: "u1-provenance", kind: "select", section: "Flooring", text: "Grey carpet tile physical installation", quantity: 12, unit: "m\u00b2", select: "Grey Carpet Tile", proposal: true, missingSourceId: true },
   { id: "u1-second-provenance", kind: "select", section: "Flooring", text: "Grey carpet tile physical installation", quantity: 7, unit: "m\u00b2", select: "Grey Carpet Tile", proposal: true, missingSourceId: true },
-  ...["a", "b"].map((suffix) => ({ id: "u1-unmeasured-" + suffix, kind: "unmeasured", section: "Flooring", text: "Grey carpet tile installation with missing original unit", quantity: 3, unit: "sqm", rawUnit: "", proposal: true })),
+  ...["a", "b"].map((suffix) => ({ id: "u1-unmeasured-" + suffix, kind: "unmeasured", section: "Flooring", text: "Grey carpet tile installation with the unit on its line only", quantity: 3, unit: "sqm", rawUnit: "", proposal: true })),
 );
 const sections = new Map();
 const lineItems = [];
@@ -424,7 +427,7 @@ try {
           summary: JSON.stringify(dashboardSessionById(id)),
           current: (() => { const draft = currentQuoteSessionDraftState(); delete draft.savedAt; return JSON.stringify(draft); })(),
           sessionId: state.quoteSessionId,
-          view: state.activeAppView, error: state.quoteSessionLoadError,
+          view: state.activeAppView, error: state.quoteSessionRestoreError,
         }), historicalSessionId);
         assert(afterFailure.summary === beforeFailure.summary && afterFailure.current === beforeFailure.current
           && afterFailure.sessionId === beforeFailure.sessionId && afterFailure.view === "dashboard" && afterFailure.error,
@@ -485,10 +488,12 @@ try {
     assert(result.sourceProvenance.evidence.every(({ line, row, sealed }) => line?.tag === "Custom"
       && line.possible_pricing_matches?.length > 0 && row?.pricing_authority?.variant === "none"
       && sealed?.unit === "sqm" && !sealed.catalog_item_id), "missing raw IDs lost original measurement provenance", result.sourceProvenance);
+    // A unit the AI left off a row is read from its line, so the row shows the item sold in that unit (#446); none is priced yet.
     assert(result.sourceProvenance.unmeasured.map((line) => line.id).sort().join("|") === "u1-unmeasured-a|u1-unmeasured-b" && !result.sourceProvenance.unmeasuredHasGrant
-      && result.sourceProvenance.unmeasured.every((line) => !line.possible_pricing_matches?.length), "unmeasured ownership offered an unactionable choice", result.sourceProvenance);
+      && result.sourceProvenance.unmeasured.every((line) => line.possible_pricing_matches?.map((match) => match.pricing_keyword).includes(byName("Grey Carpet Tile").id)),
+      "a row without a unit does not show the match its line's unit allows, or is priced already", result.sourceProvenance);
     result.sourceProvenance.missingIdsRecovered = result.sourceProvenance.evidence.map((entry) => entry.id);
-    // Distinct identified rows with missing original units remain visible and unpriced.
+    // Distinct identified rows without a unit of their own both remain visible.
     result.sourceProvenance.unmeasuredCounts = { rawRows: 2, authoredBasisIds: 2, retainedBasisRows: result.sourceProvenance.unmeasured.length };
   }
 
@@ -538,11 +543,10 @@ try {
   await timedClick(page, await basisControl(page, "u1-confirmed", '[data-basis-tag="Include"]'), "tick", timings);
   for (const id of ["u1-review", "u1-legacy"]) await timedClick(page, await basisControl(page, id, "[data-basis-tag]:not([data-basis-tag='Exclude'])"), "tick", timings);
   if (sourceProvenance) {
-    // Explicitly confirm both Custom physical rows through real controls: original blank
-    // measurement provenance must survive review without acquiring a price.
-    for (const id of ["u1-unmeasured-a", "u1-unmeasured-b"]) {
-      await timedClick(page, await basisControl(page, id, "[data-basis-tag]:not([data-basis-tag='Exclude'])"), "tick", timings);
-    }
+    // Of the two rows without a unit of their own, staff pick the match on one and only tick the other, which must
+    // survive review without acquiring a price.
+    await timedClick(page, await possibleMatchControl(page, "u1-unmeasured-a", byName("Grey Carpet Tile").id), "possible_match", timings);
+    await timedClick(page, await basisControl(page, "u1-unmeasured-b", "[data-basis-tag]:not([data-basis-tag='Exclude'])"), "tick", timings);
   }
   // Resolve any remaining server-added review line (for example an id-less duplicate) with a real cross.
   for (let guard = 0; guard < 10; guard++) {
@@ -559,6 +563,9 @@ try {
   }
   const unresolved = await page.evaluate(() => ({ reason: basisConfirmBlockReason(), lines: unresolvedConfirmLines(state.quoteBasisSections), pending: state.quoteBasisSections.flatMap((section) => (section.lines || []).filter((line) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line)).map((line) => ({ section: section.id, id: line.id, tag: line.tag, text: line.text, keyword: line.pricing_keyword }))) }));
   assert(!unresolved.reason, "basis still blocked after resolving every line", unresolved);
+  const stepTitle = () => page.locator("#sideDrawerTitle").innerText();
+  const basisTitle = await stepTitle();
+  assert(basisTitle === "Quote Basis", "the step before Confirm is not titled Quote Basis", basisTitle);
 
   // U2: Confirm Quotation Basis must show its preparing state before slow network work completes.
   const selectionResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/quote-sessions/pricing-selections");
@@ -575,6 +582,8 @@ try {
   const preparingTitle = await page.locator("#excelGeneratingTitle").innerText();
   const confirmEvents = await page.evaluate(() => ({ events: window.__ownerUatEvents, profile: window.__ownerUatProfile }));
   await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 90000 });
+  const outputTitle = await stepTitle();
+  assert(outputTitle === "Output", "the step after Confirm is not titled Output", outputTitle);
   await page.waitForFunction(() => !state.isPreparingOutput && !appIsBusy(), null, { timeout: 90000 });
   const selectionHttpResponse = await selectionResponse;
   const selectionBody = await selectionHttpResponse.json();
@@ -626,12 +635,13 @@ try {
       return row ? { index, authority: outputPriceAuthority(row), quantity: row.quantity, rowAmount: row.amount, reference: text('.output-unit-price-cell:not([data-output-edit-field]) .output-cell-text'), quoted: text('[data-output-denomination="quote"] .output-cell-text'), amount: text('.amount-cell') } : null;
     }, id);
     if (sourceProvenance) {
-      for (const id of ["u1-unmeasured-a", "u1-unmeasured-b"]) {
-        const row = await rowFor(id);
-        assert(row && row.authority?.variant === "none" && row.quoted === "???" && row.amount === "???",
-          "unmeasured physical row disappeared or acquired a quoted price", { id, row });
-      }
-      result.sourceProvenance.unmeasuredOutputUnpriced = true;
+      const [picked, ticked] = [await rowFor("u1-unmeasured-a"), await rowFor("u1-unmeasured-b")];
+      assert(picked?.authority?.variant === "catalog" && picked.authority.catalog_item_id === byName("Grey Carpet Tile").id
+        && Number(picked.reference) === byName("Grey Carpet Tile").sale_unit_price, "the match picked on a row without a unit did not price it", picked);
+      assert(ticked && ticked.authority?.variant === "none" && ticked.quoted === "???" && ticked.amount === "???",
+        "a row without a unit disappeared or acquired a quoted price nobody picked", ticked);
+      result.sourceProvenance.unmeasuredPickedPriced = true;
+      result.sourceProvenance.unmeasuredTickedUnpriced = true;
     }
     const expectations = [...cases.filter((item) => ["select", "historical"].includes(item.kind)).map((item) => ({ id: item.id, item: byName(item.select), quantity: item.quantity })), { id: "u1-confirmed", item: byName("6 inch Spotlight"), quantity: 7 }];
     const pricing = [];
@@ -639,14 +649,15 @@ try {
       const row = await rowFor(expected.id);
       const price = expected.item.sale_unit_price;
       const quoted = cents(price * fxRate);
-      const amount = cents(cents(expected.quantity * price) * fxRate);
+      const amount = quotedAmount(expected.quantity, price);
       pricing.push({ id: expected.id, catalogId: expected.item.id, price, quoted, amount, row });
       assert(row?.authority?.variant === "catalog" && row.authority.catalog_item_id === expected.item.id && row.authority.price === price, "selected catalogue authority missing or wrong", { expected, row });
       assert(Number(row.reference) === price && Number(row.quoted.replace(/,/g, "")) === quoted && Number(row.amount.replace(/,/g, "")) === amount, "quoted price/amount differ from catalogue x FX", { expected: { price, quoted, amount }, row });
     }
     for (const id of ["u1-review", "u1-legacy", "u1-video"]) {
       const review = await rowFor(id);
-      assert(review && !["catalog", "manual", "included"].includes(review.authority?.variant) && review.quoted === "???" && review.amount === "???", "unselected, review-only or incompatible-unit row was priced", { id, review });
+      const [quoted, amount] = id === "u1-review" ? ["-", "Price to be discussed"] : ["???", "???"];
+      assert(review && !["catalog", "manual", "included"].includes(review.authority?.variant) && review.quoted === quoted && review.amount === amount, "unselected, review-only or incompatible-unit row was priced", { id, review });
       pricing.push({ id, row: review });
     }
     await writeJson("u1-pricing.json", pricing);
@@ -660,7 +671,7 @@ try {
     await page.locator('[data-output-editor-field="quantity"]').fill("3");
     await page.locator('[data-output-editor-field="quantity"]').press("Enter");
     let edited = await editedRow();
-    assert(Number(edited.amount.replace(/,/g, "")) === cents(cents(3 * editedItem.sale_unit_price) * fxRate), "quantity edit amount", edited);
+    assert(Number(edited.amount.replace(/,/g, "")) === quotedAmount(3, editedItem.sale_unit_price), "quantity edit amount", edited);
     await (await cellFor("unit_price_override", '[data-output-denomination="quote"]')).click();
     await page.locator("[data-output-included-action]").click();
     edited = await editedRow();
@@ -685,6 +696,8 @@ try {
       const row = detail.quote_session?.draft_state?.outputRows?.find((item) => item.source_basis_line_id === "u1-graphic");
       return row?.pricing_authority?.variant === "manual" && Number(row.quantity) === 3;
     }, sessionId, { timeout: 30000, polling: 500 });
+    // The server can have the edit while the page still waits for that save's answer: refresh only once no save is on its way.
+    await page.waitForFunction(() => !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
     const beforeReload = await Promise.all(expectations.map((expected) => rowFor(expected.id)));
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.outputRows.length > 0, null, { timeout: 60000 });
@@ -693,7 +706,7 @@ try {
     assert(JSON.stringify(afterReload.map((row) => [row.authority?.variant, row.quoted, row.amount])) === JSON.stringify(beforeReload.map((row) => [row.authority?.variant, row.quoted, row.amount])), "reopen changed pricing", { beforeReload, afterReload });
     result.saveReopen = "PASS";
 
-    // The review-only row needs an explicit operator price before export is allowed.
+    // Rows without a price stop the export. The row to be discussed takes a typed price as well.
     assert(await page.locator("#sideDownloadButton").getAttribute("aria-disabled") === "true", "export allowed while a row is unpriced");
     const reviewIndex = (await rowFor("u1-review")).index;
     await page.locator('[data-output-row="' + reviewIndex + '"][data-output-edit-field="unit_price_override"][data-output-denomination="quote"]').first().click();
@@ -853,9 +866,12 @@ try {
       assert(granted.pricing_ledger?.rows?.["u1-count"]?.grant?.catalog_item_id === byName("Bar Stool").id
         && granted.pricing_ledger.rows["u1-count"].rev > 0 && !granted.pricing_ledger.rows["u1-graphic"]?.grant,
         "the copy's selection was not persisted in the target ledger", granted.pricing_ledger);
-      // A transient reference outage must not admit saved rows against an empty
-      // catalogue and persist demoted catalogue/manual authority over recovery.
-      const profileRecoveryFaults = ["unavailable", "empty", "invalid", "missing-authority-items",
+      // A reference the page cannot read now, and may read later, must not admit saved rows against a
+      // missing catalogue and persist demoted catalogue/manual authority over recovery. "damaged" breaks
+      // this quote's stored reference itself. A deleted one opens the quote (scripts/e2e-quote-flow.mjs).
+      const cataloguePath = path.join(fixtureDir, "pricing-catalog.json");
+      const catalogueBytes = await fs.readFile(cataloguePath);
+      const profileRecoveryFaults = ["unavailable", "damaged", "invalid", "missing-authority-items",
         "malformed-authority-items", "missing-selected-item", "duplicate-selected-item",
         "invalid-item-price", "changed-item-price", "changed-item-unit", "changed-item-description", "changed-item-section"];
       // Positive control: the probe used after each outage sees a queued draft save (drained below).
@@ -865,10 +881,11 @@ try {
       for (const fault of profileRecoveryFaults) {
         await finishPendingQuoteSaves(page, targetId);
         const outageDiagnosticStarted = performance.now();
-        const storageBeforeOutage = await page.evaluate(() => ({
+        // What the page itself keeps as it is left is what the outage must leave alone.
+        await page.evaluate(() => window.addEventListener("pagehide", () => sessionStorage.setItem("test-as-left", JSON.stringify({
           quote: localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)),
           workspace: localStorage.getItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY)),
-        }));
+        }))));
         const metadataBeforeOutage = await fs.readFile(targetPath, "utf8");
         let profilesRejected = false;
         const rejectProfiles = async (route) => {
@@ -878,7 +895,7 @@ try {
           } else {
             const response = await route.fetch();
             const body = await response.json();
-            const references = fault === "empty" ? [] : fault === "invalid" ? [{}]
+            const references = fault === "damaged" ? body.pricing_references : fault === "invalid" ? [{}]
               : body.pricing_references.map((reference) => {
                 const selected = reference.authority_items?.find((item) => item.id === byName("Bar Stool").id);
                 if (!selected) return reference;
@@ -902,6 +919,7 @@ try {
         };
         await page.route("**/api/profiles", rejectProfiles);
         await page.route("**/static/app.js*", exposeStartup);
+        if (fault === "damaged") await fs.writeFile(cataloguePath, '{"items": [');
         await page.reload({ waitUntil: "domcontentloaded" });
         await page.waitForFunction(() => typeof state !== "undefined" && state.authenticated !== false);
         // Waits for the page's startup to finish, then reads the save owner: nothing is queued or in flight,
@@ -910,6 +928,7 @@ try {
         const startup = await page.evaluate(() => window.__ownerUatStartup.then(() => "finished", () => "failed"));
         await page.unroute("**/static/app.js*", exposeStartup);
         const outageSaves = await draftSaveActivity(page);
+        const storageBeforeOutage = await page.evaluate(() => JSON.parse(sessionStorage.getItem("test-as-left")));
         const outage = await page.evaluate(() => ({
           quote: localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)),
           workspace: localStorage.getItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY)),
@@ -931,9 +950,19 @@ try {
         assert(await fs.readFile(targetPath, "utf8") === metadataBeforeOutage,
           "reference outage overwrote the durable quote");
         await page.unroute("**/api/profiles", rejectProfiles);
+        if (fault === "damaged") await fs.writeFile(cataloguePath, catalogueBytes);
         await page.reload({ waitUntil: "domcontentloaded" });
         await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.outputRows.length > 0 && !appIsBusy());
       }
+      // A damaged reference this quote does not use never holds it.
+      const damagedDir = path.join(dirs.pricing, fixtureId + "-damaged");
+      await fs.cp(fixtureDir, damagedDir, { recursive: true });
+      await fs.writeFile(path.join(damagedDir, "pricing-catalog.json"), '{"items": [');
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.outputRows.length > 0 && !appIsBusy());
+      assert(await page.evaluate((id) => state.unavailablePricingReferences.some((reference) => reference.id === id) && !quoteCommercialReviewRequired(), fixtureId + "-damaged"),
+        "another quote's damaged reference was not named, or stopped this quote");
+      await fs.rm(damagedDir, { recursive: true });
       await page.locator('button[data-side-panel="output"]').click();
       const after = await page.evaluate(() => ({ rows: state.outputRows, reset: state.originalOutputRows, fx: collectQuoteExchangeRate() }));
       assert(after.rows.length === 2 && JSON.stringify(after.rows.map((row) => row.source_basis_line_id)) === JSON.stringify(before.rows.map((row) => row.source_basis_line_id)),

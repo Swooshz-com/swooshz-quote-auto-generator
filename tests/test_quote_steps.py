@@ -31,6 +31,7 @@ from tests import test_runtime_privilege_contract as runtime
 from tests.gateway_test_support import FixtureHttpResponse, responses_envelope
 from tests.publication_storage_support import s
 from tests.test_api_projection import money_draft
+from tests.test_webapp import delete_opened_pricing_reference
 from webapp import api_projection, quote_outcome
 from webapp import quote_service as qs
 from webapp import quote_steps
@@ -176,7 +177,7 @@ class PricedCaller:
 
     def delete(self):
         saved = self.reference()
-        self.test.assertTrue(self.world.fixture.storage.delete_pricing_reference(saved["id"]))
+        self.test.assertTrue(delete_opened_pricing_reference(self.world.fixture.storage, saved["id"]))
         return saved
 
 
@@ -992,6 +993,9 @@ class StepTableTest(unittest.TestCase):
              qs.StepOutcome("failed", error_code="ANALYSIS_FAILED")),
             ({"status": "blocked", "errors": [s.PROFILE_SELECTION_ERROR_MESSAGE]},
              qs.StepOutcome("needs_input", error_code="PRICING_REFERENCE_UNAVAILABLE")),
+            # The AI replied that the files show no booth: the caller is asked for the design, as docs/quotation-api-v1.md says (#250).
+            ({"status": "blocked", "error_reference": "ERR-1", "errors": ["Synthetic"], "reason_code": "no_quote_basis"},
+             qs.StepOutcome("needs_input", error_code="DESIGN_REQUIRED")),
             ({"status": "blocked", "errors": ["Synthetic"], "quoteCommercialReview": {}},
              qs.StepOutcome("needs_input", error_code="PRICING_REFERENCE_UNAVAILABLE")),
         )

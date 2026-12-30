@@ -60,10 +60,12 @@ _HELPER_REFUSALS = {
 
 @dataclass(frozen=True)
 class ConvertedDesign:
-    """A converter's checked answer: the .glb, its pictures, whether the file stated its unit, note codes."""
+    """A converter's checked answer: the .glb, its pictures, the overall size it measured (width, depth, height),
+    whether the file stated its unit, note codes."""
     kind: str
     glb: bytes
     views: tuple[View, ...]
+    size: tuple[float, float, float]
     units_known: bool
     notes: tuple[str, ...]
 
@@ -135,6 +137,12 @@ def _decoded(value, limit, cause):
     return data
 
 
+def _is_size(value):
+    """Three sides as the helper states them: numbers from 0 to its own bound (service.py, size_number)."""
+    return isinstance(value, list) and len(value) == 3 and all(
+        type(side) in (int, float) and 0 <= side <= 1e7 for side in value)
+
+
 def _checked_answer(kind, answer) -> ConvertedDesign:
     if not isinstance(answer, dict) or answer.get("kind") != kind:
         raise _bad("shape")
@@ -157,10 +165,12 @@ def _checked_answer(kind, answer) -> ConvertedDesign:
     facts = answer.get("facts")
     units = facts.get("units") if isinstance(facts, dict) else None
     notes = facts.get("notes") if isinstance(facts, dict) else None
-    if not isinstance(units, dict) or not isinstance(notes, list):
+    size = facts.get("size") if isinstance(facts, dict) else None
+    if not isinstance(units, dict) or not isinstance(notes, list) or not _is_size(size):
         raise _bad("facts")
     codes = tuple(sorted({note for note in notes if isinstance(note, str) and _NOTE_CODE.fullmatch(note)}))
-    return ConvertedDesign(kind, model, tuple(views), units.get("known") is True, codes)
+    return ConvertedDesign(kind, model, tuple(views), tuple(float(side) for side in size),
+                           units.get("known") is True, codes)
 
 
 def converter_from_environ(environ) -> DesignConverter:

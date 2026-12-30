@@ -237,7 +237,6 @@ class RegistryFixture(unittest.TestCase):
         for w in workers: w.join(10); self.assertFalse(w.is_alive())
         self.assertEqual(errors,[]); self.assertCountEqual(results,["reserved","QUOTA_EXCEEDED"])
         with self.transaction() as c: self.assertEqual(active_jobs(c),2)
-        self.assertEqual(self.snapshot()[0][0][-2],0)  # Migration 012's stored counter is never written.
         self.assertEqual(len(self.snapshot()[2]),1)
 
     def test_shared_tenant_and_foreign_tenant_counters_do_not_mutate_other_callers(self):
@@ -253,9 +252,9 @@ class RegistryFixture(unittest.TestCase):
         for ctx in contexts:
             with self.transaction() as c: self.reserve(c,ctx,'poll')
         with self.transaction() as c:
-            self.assertEqual([tuple(r) for r in c.execute('select tenant_id,create_minute_count,create_day_count,active_jobs '
+            self.assertEqual([tuple(r) for r in c.execute('select tenant_id,create_minute_count,create_day_count '
                                                           'from sqag_quote_api_tenants order by tenant_id')],
-                             [('other.test',1,1,0),('tenant.test',2,2,0)])
+                             [('other.test',1,1),('tenant.test',2,2)])
             self.assertEqual([tuple(r) for r in c.execute('select caller_id,poll_minute_count,counter_revision '
                                                           'from sqag_quote_api_callers order by caller_id')],
                              [('caller.test',1,2),('second.test',1,2),('third.test',1,2)])
@@ -353,7 +352,7 @@ class RegistryFixture(unittest.TestCase):
 
     def test_each_operation_charges_only_its_own_buckets(self):
         # Creates: minute and day. Redrafts: the day (they rerun the paid analysis). Price and export:
-        # the active-job cap only. Every read: the caller's read bucket. No operation touches active_jobs.
+        # the active-job cap only. Every read: the caller's read bucket.
         ctx=self.ctx(); self.now=86400
         expected={"create":(1,1,0),"draft":(0,1,0),"price":(0,0,0),"export":(0,0,0),
                   "poll":(0,0,1),"basis":(0,0,1),"result":(0,0,1),"artifact":(0,0,1)}
@@ -364,9 +363,9 @@ class RegistryFixture(unittest.TestCase):
                     c.execute("update sqag_quote_api_callers set poll_minute_start=86400,poll_minute_count=0")
                 with self.transaction() as c: self.reserve(c,ctx,op)
                 with self.transaction() as c:
-                    row=c.execute("select t.create_minute_count,t.create_day_count,c.poll_minute_count,t.active_jobs "
+                    row=c.execute("select t.create_minute_count,t.create_day_count,c.poll_minute_count "
                                   "from sqag_quote_api_tenants t join sqag_quote_api_callers c using (tenant_id)").fetchone()
-                    self.assertEqual(tuple(row),(*counts,0))
+                    self.assertEqual(tuple(row),counts)
                     self.assertEqual(tuple(c.execute("select operation,state from fixture_audit order by rowid desc").fetchone()),
                                      (op,"charged"))
 
@@ -449,7 +448,7 @@ class RegistryFixture(unittest.TestCase):
         self.now=86400
         with self.transaction() as c: self.reserve(c,ctx,"create")
         row=self.snapshot()[0][0]
-        self.assertEqual(row[8:13],(86400,1,86400,1,0))
+        self.assertEqual(row[8:12],(86400,1,86400,1))
         self.set_jobs(2)
         self.now=86400+86400  # A new UTC day does not free an active job's slot.
         with self.transaction() as c: self.limited(c,ctx,"create","QUOTA_EXCEEDED",60)

@@ -170,7 +170,9 @@ class QuoteApiStartupReadinessPostgresTest(unittest.TestCase):
         self.database.create()
         manifest = migrations.migration_manifest(server.PROJECT_ROOT / "migrations")
         self.migrations = {item.migration_id: item for item in manifest}
-        self.manifest = tuple(item for item in manifest if item.sequence_no <= self.migrations[PROVEN[-1]].sequence_no)
+        # Startup also checks 021's guard, so it opens the API at that step and at none before it.
+        head = self.migrations[migrations.QUOTE_API_RECORD_GUARDS_MIGRATION_ID].sequence_no
+        self.manifest = tuple(item for item in manifest if item.sequence_no <= head)
         self.environment = {
             "APP_MODE": "local", "SQAG_DISABLE_DOTENV": "1", "SQAG_STORAGE_MODE": "database",
             "SQAG_DATABASE_URL": self.database.runtime_url, **synthetic_env(),
@@ -261,6 +263,8 @@ class QuoteApiStartupReadinessPostgresTest(unittest.TestCase):
                  "grant select (workspace_id) on public.sqag_quote_api_tenants to sqag_runtime"),
                 ("revoke insert on public.sqag_quote_api_spend_attempts from sqag_runtime",
                  "grant insert on public.sqag_quote_api_spend_attempts to sqag_runtime"),
+                ("alter table public.sqag_quote_api_events disable trigger sqag_quote_api_events_guard_delete",
+                 "alter table public.sqag_quote_api_events enable trigger sqag_quote_api_events_guard_delete"),
                 ("grant execute on function public.sqag_quote_api_startup_ready(text) to public",
                  "revoke execute on function public.sqag_quote_api_startup_ready(text) from public"),
                 ("create or replace function public.sqag_quote_api_startup_ready(text) returns boolean "
@@ -308,7 +312,8 @@ class QuoteApiStartupReadinessPostgresTest(unittest.TestCase):
             ))
         required = {item.migration_id for item in catalog.call_args.args[2]}
         self.assertLessEqual({migrations.QUOTE_API_UPLOADS_MIGRATION_ID, migrations.QUOTE_API_RESULTS_MIGRATION_ID,
-                              migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID}, required)
+                              migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
+                              migrations.QUOTE_API_RECORD_GUARDS_MIGRATION_ID}, required)
         self.assertTrue(privileges.call_args.kwargs["require_service_custody"])
         proof_names = [call.args[0] for call in connection.execute.call_args_list]
         self.assertTrue(any(migrations.QUOTE_API_SERVICE_CUSTODY_ROUTINE in sql for sql in proof_names))

@@ -9,6 +9,8 @@ import { signIn } from "./internal-password-browser-test.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import zlib from "node:zlib";
+import { LogoutPage } from "./lib/logout-page.mjs";
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("saved-file-list");
@@ -28,8 +30,9 @@ const check = (name, ok, detail) => {
   result.checks[name] = Boolean(ok);
   if (!ok) failed.push({ name, detail });
 };
-// The checks run in three groups, each with its own server: "changes" (what staff changed), "answers" (what came back) and
-// "leaving" (the quote left, copied or opened again while an answer, a save or a file is still on its way).
+// The checks run in four groups, each with its own server: "changes" (what staff changed), "answers" (what came back),
+// "leaving" (the quote left, copied or opened again while an answer, a save or a file is still on its way) and "logout"
+// (Logout pressed with a file change the server does not have yet).
 const group = process.argv[2] || "changes";
 let stepGroup = "changes";
 const scenarioStep = async (name, body) => {
@@ -42,7 +45,25 @@ const labels = new Map();
 const label = (dataUrl) => labels.get(contentOf(dataUrl)) || (dataUrl ? "unknown" : "none");
 const idle = (page) => page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy()
   && !state.quoteSessionRestoreBusy && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
-const stepTab = async (page, panel) => { await run.openPanel(page, panel); await idle(page); };
+// What the message box says now, or "" with none open.
+const saidNow = (page) => page.evaluate(() => (elements.excelGeneratingModal.hidden ? ""
+  : elements.excelGeneratingTitle.textContent.trim() + ": " + elements.excelGeneratingMessage.textContent.trim()));
+// Said once while a changed file waits for the server's files (#209 row 34).
+const FILES_MAY_NOT_BE_SAVED = "Quote not saved: Any files or logo you added, replaced or removed may not be saved yet, because the files already saved with this quote could not be read. "
+  + "Your other changes are saved. Keep this page open and try again. ";
+// Staff close that message before they go on. Any other message stays, so a case that does not expect it fails.
+const closeFilesNotice = async (page) => { if ((await saidNow(page)).startsWith(FILES_MAY_NOT_BE_SAVED)) await page.locator("#excelGeneratingCloseButton").click(); };
+// Presses a button on the page. That message can also open just as it is pressed, when a save made meanwhile ends.
+const press = async (page, selector) => {
+  await closeFilesNotice(page);
+  const button = page.locator(selector).first();
+  await button.click({ timeout: 2000 }).catch(async () => { await closeFilesNotice(page); await button.click(); });
+};
+const openTab = async (page, panel) => {
+  await press(page, `button[data-side-panel="${panel}"]`);
+  await page.waitForFunction((name) => state.activeSidePanel === name && !appIsBusy(), panel, { timeout: 30000 });
+};
+const stepTab = async (page, panel) => { await openTab(page, panel); await idle(page); };
 // What the page shows: each file by its name and whose content it has, and whether Quote Basis can be opened.
 const view = async (page) => {
   const seen = await page.evaluate(() => ({ quote: state.quoteSessionId, files: state.images.map((image) => [image.name, image.data_url || ""]),
@@ -69,7 +90,7 @@ const addFile = async (page, name, seed) => {
 const removeFile = async (page, name) => {
   if (await page.evaluate(() => state.activeSidePanel) !== "images") await stepTab(page, "images");
   const index = await page.evaluate((name) => state.images.findIndex((image) => image.name === name), name);
-  await page.locator(`#fileList [data-remove-image="${index}"]`).click();
+  await press(page, `#fileList [data-remove-image="${index}"]`);
   await page.waitForFunction((name) => !state.images.some((image) => image.name === name) && !appIsBusy(), name, { timeout: 30000 });
 };
 const setLogo = async (page, name, seed) => {
@@ -80,7 +101,7 @@ const setLogo = async (page, name, seed) => {
 };
 const toDashboard = async (page) => {
   await idle(page);
-  await page.locator("#backToDashboardButton").click();
+  await press(page, "#backToDashboardButton");
   await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 60000 });
 };
 const dialogTitle = (page) => page.evaluate(() => (document.querySelector("#excelGeneratingModal")?.classList.contains("is-open")
@@ -89,7 +110,7 @@ const dialogTitle = (page) => page.evaluate(() => (document.querySelector("#exce
 // atOnce: without waiting for the save a change has just queued.
 const pressBack = async (page, { atOnce = false } = {}) => {
   if (!atOnce) await idle(page);
-  await page.locator("#backToDashboardButton").click();
+  await press(page, "#backToDashboardButton");
   await page.waitForFunction(() => !appIsBusy() && (document.querySelector("#excelGeneratingModal")?.classList.contains("is-open")
     || state.activeAppView === "dashboard"), null, { timeout: 40000 });
   const title = await dialogTitle(page);
@@ -367,7 +388,7 @@ try {
     const version = (await serverQuote(page)).draft_version;
     await removeFile(page, "a-first.png");
     await addFile(page, "new-render", 41);
-    await run.openPanel(page, "customer").catch(() => {});
+    await openTab(page, "customer").catch(() => {});
     await page.waitForFunction(() => document.querySelector("#excelGeneratingTitle")?.innerText.trim() === "Quote not saved"
       && document.querySelector("#excelGeneratingModal")?.classList.contains("is-open"), null, { timeout: 30000 });
     out.afterRefusal = await serverFiles(page);
@@ -433,7 +454,7 @@ try {
     page.on("request", (request) => { if (request.method() === "GET" && request.url().endsWith("/api/quote-sessions/" + quote)) reads.count += 1; });
     return reads;
   };
-  // A change of words only. Leaving Customer does not save it, the next step tab does.
+  // A change of words only, saved soon after it is typed and by the next step tab at the latest.
   const saveTitle = async (page, title) => {
     if (await page.evaluate(() => state.activeSidePanel) !== "customer") await stepTab(page, "customer");
     await page.locator("#projectTitleEditor").fill(title);
@@ -464,7 +485,7 @@ try {
     await page.reload();
     await idle(page);
     const out = result.proxyRestart = { opened: await view(page) };
-    await run.openPanel(page, "customer").catch(() => {});
+    await openTab(page, "customer").catch(() => {});
     await idle(page);
     if (await dialogTitle(page)) await page.locator("#excelGeneratingCloseButton").click();
     down = false;
@@ -494,8 +515,10 @@ try {
     };
     const left = await answerReadsWith(page, []);
     const out = result.unreadable = { after: {} };
+    // Enough for every read of one step: its words are saved soon after they are typed, and again by the step tabs.
+    const each = 5;
     for (const [name, answer] of Object.entries(answers)) {
-      left.push(answer, answer);
+      left.push(...Array(each).fill(answer));
       // The same page is saved once, so each step has new words.
       await saveTitle(page, "Synthetic Project " + name);
       const { customer_summary: summary } = await serverQuote(page);
@@ -510,7 +533,7 @@ try {
     left.length = 0;
     out.leavingAgain = await pressBack(page);
     out.server = await serverFiles(page);
-    check("anUnreadableAnswerIsNoAnswer", Object.entries(out.after).every(([name, [unused, title, files]]) => unused < 2
+    check("anUnreadableAnswerIsNoAnswer", Object.entries(out.after).every(([name, [unused, title, files]]) => unused > 0 && unused < each
       && title === "Synthetic Project " + name && same(files, original))
       && out.leaving === "Quote not saved" && same(out.unanswered[1], original) && out.leavingAgain === "dashboard"
       && same(out.server, [...original, "new-render.png=new-render"]), out);
@@ -660,6 +683,257 @@ try {
       && same(out.server, [...original, "new-render.png=new-render"]), out);
   }));
 
+  // PR 568 G2 L6: every read of the quote takes longer than the read's first limit. A later read still gets the files and
+  // the change is saved, with no refresh; Back to Dashboard says "Quote not saved" until then. Both limits are shortened here.
+  await scenarioStep("aReadSlowerThanItsLimitStillSaves", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost, reads: 1 });
+    await page.evaluate(() => { draftFileContents.readLimitMs = 1000; draftFileContents.saveWaitMs = 400; });
+    await page.route(oneQuote, async (route) => {
+      if (route.request().method() === "GET") await new Promise((resolve) => setTimeout(resolve, 1600));
+      return route.fallback().catch(() => {});
+    });
+    await addFile(page, "new-render", 41);
+    await stepTab(page, "customer");
+    const out = result.slowerThanTheLimit = { leaving: [] };
+    for (let press = 0; press < 5 && out.leaving.at(-1) !== "dashboard"; press += 1) {
+      out.leaving.push(await pressBack(page));
+      await page.waitForFunction(() => !draftFileContents.listIsOwed() && !appIsBusy(), null, { timeout: 6000 }).catch(() => {});
+    }
+    out.server = await serverFiles(page);
+    check("aReadSlowerThanItsLimitStillSaves", out.leaving.at(-1) === "dashboard"
+      && same(out.server, [...original, "new-render.png=new-render"]), out);
+  }));
+
+  // #209 row 34: a save that goes through without the changed files says so, once; Back to Dashboard gives the same reason.
+  // The message closes by itself when the files are saved. The server refuses the reads here.
+  await scenarioStep("aFileListHeldBackIsSaidOnce", () => inBrowser(async (page) => {
+    const outage = await refreshWithoutFiles(page, { lost: allLost });
+    const said = () => saidNow(page);
+    const close = async () => { if (await said()) await page.locator("#excelGeneratingCloseButton").click(); };
+    const out = result.heldBackList = {};
+    await stepTab(page, "customer");
+    await saveTitle(page, "Synthetic words only");
+    out.wordsOnly = await said();
+    await addFile(page, "new-render", 41);
+    await idle(page);
+    out.first = await said();
+    await close();
+    await saveTitle(page, "Synthetic words after a file");
+    out.again = await said();
+    out.midway = await serverFiles(page);
+    await page.locator("#backToDashboardButton").click();
+    await page.waitForFunction(() => !appIsBusy() && !elements.excelGeneratingModal.hidden, null, { timeout: 40000 });
+    out.back = await said();
+    outage.restored();
+    await page.evaluate(() => keepQuoteChange());
+    await idle(page);
+    out.saved = await said();
+    out.server = await serverFiles(page);
+    const words = FILES_MAY_NOT_BE_SAVED + "Code: INTERNAL_ERROR.";
+    check("aFileListHeldBackIsSaidOnce", out.wordsOnly === "" && out.first === words && out.again === "" && same(out.midway, original) && out.back === words
+      && out.saved === "" && same(out.server, [...original, "new-render.png=new-render"]), out);
+  }));
+
+  // Back to Dashboard says so while another box is open: it waits for that box. A save of other words does not end it, and
+  // once the files are saved it is not shown at all.
+  await scenarioStep("aHeldBackListIsStillSaidAfterAnotherBox", () => inBrowser(async (page) => {
+    const outage = await refreshWithoutFiles(page, { lost: allLost });
+    const out = result.saidAfterAnotherBox = {};
+    const backBesideABox = async () => {
+      await closeFilesNotice(page);
+      await page.evaluate(() => { elements.backToDashboardButton.click(); state.profileNameMode = "save"; renderProfileNameModal(); });
+      await page.waitForFunction(() => elements.dashboardLoadingModal.hidden && !appIsBusy(), null, { timeout: 40000 });
+      return saidNow(page);
+    };
+    const closeBox = async () => {
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => elements.profileNameModal.hidden, null, { timeout: 5000 });
+      await page.waitForTimeout(150);
+      return saidNow(page);
+    };
+    await addFile(page, "new-render", 41);
+    await stepTab(page, "customer");
+    out.beside = await backBesideABox();
+    await page.locator("#projectTitleEditor").fill("Synthetic words beside a box");
+    await idle(page);
+    out.title = (await serverQuote(page)).customer_summary.project_name;
+    out.after = await closeBox();
+    out.besideAgain = await backBesideABox();
+    outage.restored();
+    await page.evaluate(() => keepQuoteChange());
+    await idle(page);
+    out.saved = await closeBox();
+    out.server = await serverFiles(page);
+    check("aHeldBackListIsStillSaidAfterAnotherBox", out.beside === "" && out.title === "Synthetic words beside a box" && out.after.startsWith(FILES_MAY_NOT_BE_SAVED)
+      && out.besideAgain === "" && out.saved === "" && same(out.server, [...original, "new-render.png=new-render"]), out);
+  }));
+
+  // The same when only words changed, just before a refresh: this page then cannot tell which files the server has, so the
+  // message does not claim that a file changed. The words go to the server right after the refresh, so it is said there, once.
+  await scenarioStep("wordsChangedBeforeARefreshAreNotCalledAFile", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost });
+    await stepTab(page, "customer");
+    await page.locator("#projectTitleEditor").fill("Synthetic words before a refresh");
+    await page.reload();
+    await idle(page);
+    const out = result.wordsBeforeARefresh = { atOnce: await saidNow(page) };
+    await stepTab(page, "customer");
+    out.said = await saidNow(page);
+    out.title = (await serverQuote(page)).customer_summary.project_name;
+    out.server = await serverFiles(page);
+    check("wordsChangedBeforeARefreshAreNotCalledAFile", out.atOnce === FILES_MAY_NOT_BE_SAVED + "Code: INTERNAL_ERROR." && out.said === ""
+      && out.title === "Synthetic words before a refresh" && same(out.server, original), out);
+  }));
+
+  // The message says that everything else is saved. A read that ends without an answer while a slow save is still on its
+  // way waits with it until that save is through. The limits are shortened here.
+  await scenarioStep("aHeldBackListIsSaidOnlyOnceTheRestIsSaved", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost, reads: 1 });
+    await page.evaluate(() => { draftFileContents.readLimitMs = 6000; draftFileContents.saveWaitMs = 100; });
+    await page.route("**/api/quote-sessions/" + quote, (route) => (route.request().method() === "GET" ? undefined : route.fallback()));
+    await addFile(page, "new-render", 41);
+    await stepTab(page, "customer");
+    let release = null;
+    const held = new Promise((resolve) => { release = resolve; });
+    await page.route("**/api/quote-sessions", async (route) => { if (route.request().method() === "POST") await held; await route.fallback(); });
+    await page.locator("#projectTitleEditor").fill("Synthetic words on their way");
+    const out = result.saidOnceSaved = { reading: await page.evaluate(() => Boolean(draftFileContents.reading)) };
+    await page.waitForFunction(() => !draftFileContents.reading, null, { timeout: 30000 });
+    out.onTheWay = await saidNow(page);
+    release();
+    await page.waitForFunction(() => !elements.excelGeneratingModal.hidden, null, { timeout: 30000 });
+    out.saved = await saidNow(page);
+    out.title = (await (await page.context().request.get(run.server.baseUrl + "/api/quote-sessions/" + quote)).json()).quote_session.customer_summary.project_name;
+    check("aHeldBackListIsSaidOnlyOnceTheRestIsSaved", out.reading && out.onTheWay === "" && out.saved.startsWith(FILES_MAY_NOT_BE_SAVED)
+      && out.title === "Synthetic words on their way", out);
+  }));
+
+  // The longer time is for the quote whose reads were stopped: the next quote opened in this tab starts at the first limit
+  // again. Its answer came without its file list, so its save asks for the files too. The limits are shortened here.
+  await scenarioStep("aSlowQuoteDoesNotSlowTheNext", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost, reads: 1 });
+    await page.evaluate(() => {
+      draftFileContents.readLimitMs = 300;
+      draftFileContents.saveWaitMs = 100;
+      window.readLimits = [];
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = (limit) => { window.readLimits.push(limit); return timeout(limit); };
+    });
+    const neverAnswered = (route) => (route.request().method() === "GET" ? undefined : route.fallback());
+    await page.route(oneQuote, neverAnswered);
+    const limitsAfter = async (title) => {
+      await page.evaluate(() => { window.readLimits = []; });
+      await saveTitle(page, title);
+      await page.waitForFunction(() => window.readLimits.length && !draftFileContents.reading && !appIsBusy(), null, { timeout: 30000 });
+      return page.evaluate(() => window.readLimits);
+    };
+    const out = result.nextQuoteLimit = { first: [...await limitsAfter("Synthetic slow one"), ...await limitsAfter("Synthetic slow two")] };
+    await toDashboard(page);
+    const next = "**/api/quote-sessions/" + otherQuote;
+    let opened = false;
+    await page.route(next, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      if (opened) return undefined;
+      opened = true;
+      const response = await route.fetch();
+      const body = await response.json();
+      delete body.quote_session.draft_files;
+      return route.fulfill({ response, json: body });
+    });
+    await run.openDashboardQuote(page, otherQuote);
+    out.next = await limitsAfter("Synthetic next quote");
+    check("aSlowQuoteDoesNotSlowTheNext", Math.max(...out.first) > 300 && out.next[0] === 300, out);
+  }));
+
+  // PR 688 G2 L1: a quote's large files are fingerprinted as it opens without stopping the page. Their text is never walked
+  // one character object at a time (about 15 times slower than reading its character codes), and one file is done before
+  // the next starts, so the page answers in between and holds one file's bytes at a time. Counted, not timed, so a busy
+  // computer changes nothing. The fingerprints are the ones Node works out from the files themselves.
+  await scenarioStep("largeFilesOpenWithoutStoppingThePage", () => inBrowser(async (page) => {
+    await run.openDashboardQuote(page, quote);
+    await stepTab(page, "images");
+    const files = [];
+    for (const [name, seed] of [["large-one", 61], ["large-two", 62]]) {
+      const file = await picture(page, name, seed, 1100, 900);
+      files.push(file);
+      await page.locator("#imageInput").setInputFiles(file);
+      await page.waitForFunction((name) => state.images.some((image) => image.name === name) && !appIsBusy(), file.name, { timeout: 30000 });
+    }
+    await toDashboard(page);
+    const other = await run.signedInPage();
+    await idle(other);
+    await other.evaluate(() => {
+      const large = 100000;
+      const work = window.fileWork = { walked: 0, digests: 0, running: 0, atOnce: 0 };
+      const walk = String.prototype[Symbol.iterator];
+      Object.defineProperty(String.prototype, Symbol.iterator, { configurable: true, writable: true,
+        value() { if (this.length > large) work.walked += 1; return walk.call(this); } });
+      const { digest } = SubtleCrypto.prototype;
+      SubtleCrypto.prototype.digest = async function counted(algorithm, data) {
+        if (data.byteLength <= large) return digest.call(this, algorithm, data);
+        work.digests += 1;
+        work.running += 1;
+        work.atOnce = Math.max(work.atOnce, work.running);
+        try { return await digest.call(this, algorithm, data); } finally { work.running -= 1; }
+      };
+    });
+    await run.openDashboardQuote(other, quote);
+    const seen = await other.evaluate(() => ({ work: window.fileWork,
+      prints: Object.fromEntries(state.images.map((image) => [image.name, image.content_fingerprint])) }));
+    await other.context().close();
+    const expected = Object.fromEntries(files.map((file) => [file.name, "sha256:" + crypto.createHash("sha256").update(file.buffer).digest("hex")]));
+    const out = result.largeFiles = { sizes: files.map((file) => file.buffer.length), ...seen, expected };
+    check("largeFilesOpenWithoutStoppingThePage", out.sizes.every((size) => size > 1000000) && seen.work.walked === 0 && seen.work.digests >= 2
+      && seen.work.atOnce === 1 && files.every((file) => seen.prints[file.name] === expected[file.name]), out);
+  }));
+
+  // PR 568 G2 L4: a file replaced by another of the same name, type and byte size while the change is owed. Another
+  // computer that opens or duplicates the quote meanwhile never shows or saves the old file's content under it.
+  const sameSizeAs = (target, file, name) => {
+    // A text chunk after the picture's header brings it to the target's size; the picture itself is unchanged.
+    const data = Buffer.alloc(target.buffer.length - file.buffer.length - 12, 0x20);
+    data.write("Comment\0", 0, "latin1");
+    const type = Buffer.from("tEXt", "latin1");
+    const length = Buffer.alloc(4); length.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(zlib.crc32(Buffer.concat([type, data])));
+    const buffer = Buffer.concat([file.buffer.subarray(0, 33), length, type, data, crc, file.buffer.subarray(33)]);
+    labels.set(contentOf("," + buffer.toString("base64")), name);
+    return { ...file, name: target.name, buffer };
+  };
+  await scenarioStep("aSameSizeReplacementIsNotShownElsewhere", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost });
+    const replacement = sameSizeAs(await picture(page, "a-first", 11), await picture(page, "replacement", 51, 280, 180), "replacement");
+    await removeFile(page, "a-first.png");
+    await page.locator("#imageInput").setInputFiles(replacement);
+    await page.waitForFunction(() => state.images.length === 2 && !appIsBusy(), null, { timeout: 30000 });
+    await stepTab(page, "customer");
+    const key = await page.evaluate(() => state.images.find((image) => image.name === "a-first.png").session_file_key);
+    const other = await run.signedInPage();
+    await idle(other);
+    // What the server holds under the new file's own key: nothing yet, or its own content, never the old file's.
+    const underNewKey = async (id) => {
+      const saved = ((await serverQuote(other, id)).draft_files || []).find((file) => file.session_file_key === key);
+      return saved ? label(saved.data_url) : "nothing";
+    };
+    await other.locator(`#dashboardSessionsList [data-quote-session-id="${quote}"]`).click();
+    await other.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
+    await other.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && state.activeAppView === "dashboard"
+      && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, quote, { timeout: 90000 });
+    const copied = await underNewKey(await other.evaluate(() => state.dashboardActiveSessionId));
+    await run.openDashboardQuote(other, quote);
+    // The server's file stays listed under its own name and key, as when the names differ; the new file has no content here.
+    const out = result.sameSizeReplacement = { size: replacement.buffer.length, copied, opened: await view(other),
+      newFile: label(await other.evaluate((key) => state.images.find((image) => image.session_file_key === key)?.data_url || "", key)) };
+    await stepTab(other, "images");
+    await stepTab(other, "customer");
+    out.leaving = await pressBack(other);
+    out.underNewKey = await underNewKey(quote);
+    await other.context().close();
+    check("aSameSizeReplacementIsNotShownElsewhere", same([...out.opened.files].sort(), ["a-first.png=a-first", "a-first.png=none", "a-second.png=a-second"])
+      && out.newFile === "none" && out.leaving === "dashboard" && ["nothing", "replacement"].includes(out.underNewKey)
+      && out.copied === "nothing", out);
+  }));
+
   // The app's own "Not found" does mean the server has no files: the quote was deleted on another computer, and "Save as
   // a new quote" keeps what this page has. Last, as the deleted quote does not come back for another case.
   await scenarioStep("aDeletedQuoteIsStillCopied", () => inBrowser(async (page) => {
@@ -669,7 +943,7 @@ try {
     out.deleted = (await run.api(other, "DELETE", "/api/quote-sessions/" + quote)).body.status;
     await other.context().close();
     await addFile(page, "new-render", 41);
-    await run.openPanel(page, "customer").catch(() => {});
+    await openTab(page, "customer").catch(() => {});
     await page.waitForFunction(() => document.querySelector("#excelGeneratingModal")?.classList.contains("is-open"), null, { timeout: 30000 });
     outage.restored();
     await page.locator("#saveAsNewQuoteButton").click();
@@ -764,7 +1038,7 @@ try {
     await idle(page);
     outage.restored();
     const release = await hangServer(page);
-    await run.openPanel(page, "customer");
+    await openTab(page, "customer");
     setTimeout(release, 9000);
     await new Promise((resolve) => setTimeout(resolve, 9000));
     const out = result.byItself = { server: await serverFilesOnceSaved(page, withNewRender) };
@@ -796,10 +1070,10 @@ try {
     await idle(page);
     outage.restored();
     await slowed(page, { read: 13000, save: 1500 });
-    await run.openPanel(page, "customer");
+    await openTab(page, "customer");
     const listSent = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/api/quote-sessions")
       && Boolean(request.postDataJSON().draft_files), { timeout: 30000 });
-    await run.openPanel(page, "images");
+    await openTab(page, "images");
     const sent = (await listSent).postDataJSON().draft_files.length;
     await page.locator("#fileList [data-remove-image='0']").click();
     const out = result.duringASave = { sent, savingWhileRemoved: await page.evaluate(() => Boolean(quoteSessionDraftSavePromise) && state.images.length === 2) };
@@ -836,6 +1110,48 @@ try {
     check("aFileStillBeingReadIsSavedBeforeLeaving", out.files === 2 && out.leaving === "dashboard" && same(out.server, withNewRender), out);
   }));
 
+  // PR 568 G2 L11: the same for a logo still being read.
+  await scenarioStep("aLogoStillBeingReadIsSavedBeforeLeaving", () => inBrowser(async (page) => {
+    await run.openDashboardQuote(page, quote);
+    await stepTab(page, "quote_company");
+    await readSlowly(page, 5000);
+    await page.locator("#headerLogoInput").setInputFiles(await picture(page, "new-logo", 99, 200, 80));
+    const out = result.logoStillRead = { logo: await page.evaluate(() => state.headerLogo?.name || "") };
+    out.leaving = await pressBack(page, { atOnce: true });
+    out.server = await serverFiles(page);
+    check("aLogoStillBeingReadIsSavedBeforeLeaving", out.logo !== "new-logo.png" && out.leaving === "dashboard"
+      && same(out.server, [...original.slice(0, 2), "logo=new-logo"]), out);
+  }));
+
+  // PR 568 G2 L12: a file that cannot be read, or whose read never ends (the page's minute is shortened here), keeps the
+  // quote open with its message. The quote is then left as it was, and pressing Back again leaves.
+  const unread = {
+    aFileThatCannotBeReadSaysSoAfterBack: ["images", "#imageInput", async () => { await new Promise((resolve) => setTimeout(resolve, 1500)); throw new Error("Synthetic read failure"); }],
+    aFileWhoseReadNeverEndsDoesNotHoldThePage: ["images", "#imageInput", () => new Promise(() => {})],
+    aLogoWhoseReadNeverEndsDoesNotHoldThePage: ["quote_company", "#headerLogoInput", () => new Promise(() => {})],
+  };
+  for (const [name, [panel, input, read]] of Object.entries(unread)) {
+    await scenarioStep(name, () => inBrowser(async (page) => {
+      await run.openDashboardQuote(page, quote);
+      await stepTab(page, panel);
+      await page.evaluate((source) => {
+        const later = window.setTimeout;
+        window.setTimeout = (body, ms, ...rest) => later(body, ms === 60000 ? 2000 : ms, ...rest);
+        File.prototype.arrayBuffer = new Function(`return (${source})()`);
+      }, read.toString());
+      await page.locator(input).setInputFiles(await picture(page, "unread-file", 41));
+      await page.locator("#backToDashboardButton").click();
+      const waiting = await page.evaluate(() => state.quoteSessionDashboardBusy);
+      await page.waitForFunction(() => !appIsBusy(), null, { timeout: 20000 });
+      const out = result[name] = { waiting, view: await page.evaluate(() => state.activeAppView),
+        popup: await page.evaluate(() => (document.querySelector("#stepMessagePopup").hidden ? "" : document.querySelector("#stepMessagePopup").innerText)) };
+      out.leaving = await pressBack(page);
+      out.server = await serverFiles(page);
+      check(name, out.waiting && out.view === "quote" && out.popup.includes("could not be securely verified") && out.leaving === "dashboard"
+        && same(out.server, original), out);
+    }));
+  }
+
   // PR 568 G2 H3: the sign-in has ended, and the answer to the new logo's save says so only while Back to Dashboard waits
   // for a file still being read. The page keeps its work in this tab and asks for a new sign-in; then all of it is saved.
   for (const [name, opened] of [["aSignInEndedWhileAFileIsReadLosesNothing", true], ["aSignInEndedWhileAFileIsReadKeepsANewQuote", false]]) {
@@ -867,7 +1183,7 @@ try {
       await page.locator("#headerLogoInput").setInputFiles(await picture(page, "new-logo", 99, 200, 80));
       await saving;
       await readSlowly(page, 3000);
-      await run.openPanel(page, "images");
+      await openTab(page, "images");
       await page.locator("#imageInput").setInputFiles(await picture(page, "new-render", 41));
       await page.locator("#backToDashboardButton").click();
       out.waiting = await page.evaluate(() => state.images.length === 0 || !state.images.some((image) => image.name === "new-render.png"));
@@ -917,7 +1233,7 @@ try {
     await removeFile(page, "a-second.png");
     await readSlowly(page, readMs);
     await page.locator("#imageInput").setInputFiles(await picture(page, "new-render", 41));
-    await run.openPanel(page, "customer").catch(() => {});
+    await openTab(page, "customer").catch(() => {});
     await page.waitForFunction(() => document.querySelector("#saveAsNewQuoteButton")?.offsetParent, null, { timeout: 30000 });
     return page.evaluate(() => state.images.length === 1 && state.browserRecoveryFileOperations === 1);
   };
@@ -953,14 +1269,15 @@ try {
       && same(out.copy, ["a-first.png=a-first", "new-render.png=new-render", "logo=a-logo"]), out);
   }));
 
-  // The sign-in has ended and an unsent chat question keeps the page from going to the sign-in page. The loading screen
-  // closes, so staff can clear the question and go on: all of their work reaches the new quote after the new sign-in.
+  // The sign-in has ended and an unsent chat question in its open box keeps the page from going to the sign-in page. The
+  // loading screen closes, so staff can clear the question and go on: all of their work reaches the new quote after the new
+  // sign-in.
   await scenarioStep("aCopyRefusedByAnEndedSignInGivesThePageBack", () => inBrowser(async (page) => {
     const savedQuotes = async () => (await (await page.request.get(run.server.baseUrl + "/api/quote-sessions")).json()).quote_sessions.map((saved) => saved.session_id);
     const before = await savedQuotes();
     const out = result.copyRefused = { reading: await refusedWhileReading(page, 2000) };
     await page.waitForFunction(() => state.images.length === 2);
-    await page.evaluate(() => { elements.basisChatPrompt.value = "Synthetic question"; });
+    await page.evaluate(() => { elements.basisChatOverlay.hidden = false; elements.basisChatPrompt.value = "Synthetic question"; });
     await page.context().clearCookies();
     await page.locator("#saveAsNewQuoteButton").click();
     await page.waitForFunction(() => state.authenticationRecoveryRequested && !appIsBusy(), null, { timeout: 30000 });
@@ -1057,7 +1374,7 @@ try {
     const conflict = () => page.waitForFunction(() => !appIsBusy() && document.querySelector("#excelGeneratingModal")?.classList.contains("is-open")
       && ["Quote not saved", "Saved as a new quote"].includes(document.querySelector("#excelGeneratingTitle")?.innerText.trim()), null, { timeout: 90000 });
     await addFile(page, "new-render", 41);
-    await run.openPanel(page, "customer").catch(() => {});
+    await openTab(page, "customer").catch(() => {});
     await conflict();
     outage.restored();
     const saved = await serverQuote(page);
@@ -1088,6 +1405,470 @@ try {
     }
     check("noNewQuoteIsSavedWithoutTheFiles", Object.values(out.refused).every((seen) => JSON.stringify(seen) === '["Quote not saved",true,0]')
       && same(out.copy || [], withNewRender) && same(out.source || [], [...original, "other-render.png=other-render"]), out);
+  }));
+
+  // #209 row 24: the read of the quote's files never answers. "Save as a new quote" waits for it one read limit at most
+  // (a minute; a second here), and works as soon as the server is well, though the stalled read still runs. Pricing
+  // references that never answer are waited for 8 seconds.
+  await scenarioStep("aStalledReadDoesNotHoldANewQuote", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: ["a-first.png"], reads: 1 });
+    await page.evaluate(() => { draftFileContents.readLimitMs = 1000; draftFileContents.saveWaitMs = 100; });
+    const neverAnswered = (route) => (route.request().method() === "GET" ? undefined : route.fallback());
+    await page.route(oneQuote, neverAnswered);
+    // Three reads run to their limits, each twice as long as the one before, as saves ask for the files.
+    for (const title of ["Synthetic slow one", "Synthetic slow two", "Synthetic slow three"]) {
+      await saveTitle(page, title);
+      await page.waitForFunction(() => !draftFileContents.reading, null, { timeout: 15000 });
+    }
+    // Someone else saves the quote, so this page cannot.
+    const other = await run.signedInPage();
+    await idle(other);
+    await run.openDashboardQuote(other, quote);
+    await addFile(other, "other-render", 61);
+    await stepTab(other, "customer");
+    await other.context().close();
+    const asked = async (pressed) => {
+      await page.waitForFunction(() => !appIsBusy() && !elements.excelGeneratingModal.hidden, null, { timeout: 40000 });
+      return { seconds: Math.round((Date.now() - pressed) / 100) / 10, said: await page.evaluate(() => elements.excelGeneratingTitle.textContent.trim() + ": " + elements.excelGeneratingMessage.textContent.trim()),
+        choices: await page.locator("#saveAsNewQuoteButton").isVisible() };
+    };
+    await page.locator("#projectTitleEditor").fill("Synthetic work to keep");
+    await asked(Date.now());
+    const saveAsNew = async () => {
+      const pressed = Date.now();
+      await page.locator("#saveAsNewQuoteButton").click();
+      return asked(pressed);
+    };
+    const out = result.stalledRead = { unanswered: await saveAsNew() };
+    await page.unroute(oneQuote, neverAnswered);
+    await page.route("**/api/profiles", () => undefined);
+    out.references = await saveAsNew();
+    await page.unroute("**/api/profiles");
+    out.well = await saveAsNew();
+    out.copy = await serverFiles(page, await page.evaluate(() => state.quoteSessionId));
+    check("aStalledReadDoesNotHoldANewQuote", out.unanswered.seconds < 4 && out.unanswered.choices
+      && out.unanswered.said.startsWith("Quote not saved: Your work could not be saved as a new quote. Please try again.")
+      && out.references.seconds < 15 && out.references.choices && out.references.said.includes("the pricing references could not be read.")
+      && out.well.said.startsWith("Saved as a new quote: ") && same(out.copy, original), out);
+  }));
+
+  stepGroup = "words";
+  // The message about files says that everything else is saved, so it is never on screen while another change is not.
+  // Every message staff see, in turn; "" when it closes.
+  const watchWords = (page) => page.evaluate(() => {
+    window.wordsSeen = [];
+    const note = () => {
+      const now = elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingTitle.textContent.trim() + ": " + elements.excelGeneratingMessage.textContent.trim();
+      if (now !== (window.wordsSeen.at(-1) || "")) window.wordsSeen.push(now);
+    };
+    new MutationObserver(note).observe(elements.excelGeneratingModal, { attributes: true, subtree: true, childList: true, characterData: true });
+  });
+  const wordsSeen = async (page) => (await page.evaluate(() => window.wordsSeen.filter(Boolean)))
+    .map((words) => (words.startsWith(FILES_MAY_NOT_BE_SAVED) ? "files" : words.startsWith("Quote not saved: Quote could not be saved.") ? "refused" : words));
+  // The server's refusal of a save over a limit, with its own words.
+  const OVER_A_LIMIT = { status: 413, contentType: "application/json", body: JSON.stringify({ status: "blocked", limit_message: "Synthetic limit reached.", error_code: "UPLOAD_LIMIT_EXCEEDED" }) };
+  const LIMIT_WORDS = "Quote could not be saved. Synthetic limit reached.";
+  // This page's saves never leave it, as when the connection goes while the page is left.
+  const cutOffSaves = (page) => page.evaluate(() => {
+    const real = window.fetch;
+    window.fetch = (url, options) => (options?.method === "POST" && String(url).includes("/api/quote-sessions") ? Promise.reject(new TypeError("Synthetic: cut off")) : real(url, options));
+  });
+  // How the server takes this page's whole-quote saves: "accept", "refuse", "limit", or a promise to wait for and then refuse.
+  const saves = async (page) => {
+    const taken = { answer: "accept", count: 0, letGo: null };
+    const released = new Promise((resolve) => { taken.letGo = resolve; });
+    await page.route("**/api/quote-sessions", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const { answer } = taken;
+      taken.count += 1;
+      if (answer === "hold") await released;
+      if (answer === "accept" || answer === "hold") return route.fallback();
+      if (answer === "limit") return route.fulfill(OVER_A_LIMIT);
+      if (answer !== "refuse") await answer;
+      return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Synthetic server error."] }) }).catch(() => {});
+    });
+    return taken;
+  };
+  const boxNow = (page) => page.evaluate(() => elements.excelGeneratingMessage.textContent.trim());
+  const closeBox = async (page) => { await page.keyboard.press("Escape"); await page.waitForTimeout(400); };
+  const signatoryIsSaved = async (page, name) => JSON.stringify((await serverQuote(page)).draft_state).includes(name);
+
+  // A new logo is held back, and staff open the box for a profile's name before the message comes. The name they typed
+  // just before is then refused: while that box is open, or on its way as they close it. They read that refusal only.
+  // The files message comes once the rest is saved, and once.
+  for (const [name, late] of [["aRefusedSaveIsNotCalledSaved", false], ["aSaveOnItsWayIsNotCalledSaved", true]]) {
+    await scenarioStep(name, () => inBrowser(async (page) => {
+      await refreshWithoutFiles(page, { lost: allLost });
+      const out = result[name] = {};
+      await stepTab(page, "quote_company");
+      await watchWords(page);
+      const server = await saves(page);
+      let refuse = null;
+      let accept = null;
+      // The logo's own save is still on its way as staff go on.
+      await page.route("**/api/quote-sessions", async (route) => {
+        if (route.request().method() === "POST" && !accept) await new Promise((resolve) => { accept = resolve; });
+        await route.fallback();
+      });
+      await page.locator("#headerLogoInput").setInputFiles(await picture(page, "new-logo", 99, 200, 80));
+      while (!accept) await page.waitForTimeout(50);
+      await page.locator("#companySignatoryEditor").fill("Synthetic Signatory two");
+      await page.locator("#savePresetButton").click();
+      await page.locator("#profileNameInput").waitFor({ state: "visible", timeout: 5000 });
+      accept();
+      while (server.count < 1) await page.waitForTimeout(20);
+      server.answer = late ? new Promise((resolve) => { refuse = resolve; }) : "refuse";
+      while (server.count < 2) await page.waitForTimeout(50);
+      if (!late) await idle(page);
+      await closeBox(page);
+      out.asTheBoxCloses = await wordsSeen(page);
+      refuse?.();
+      await idle(page);
+      await page.waitForTimeout(400);
+      await closeBox(page);
+      out.refused = await wordsSeen(page);
+      out.savedMeanwhile = await signatoryIsSaved(page, "Synthetic Signatory two");
+      server.answer = "accept";
+      await page.locator("#companySignatoryEditor").fill("Synthetic Signatory three");
+      await idle(page);
+      await page.waitForTimeout(400);
+      out.afterTheRest = await wordsSeen(page);
+      out.saved = await signatoryIsSaved(page, "Synthetic Signatory three");
+      await closeBox(page);
+      await page.locator("#companySignatoryEditor").fill("Synthetic Signatory four");
+      await idle(page);
+      out.atTheEnd = await wordsSeen(page);
+      out.server = await serverFiles(page);
+      check(name, same(out.asTheBoxCloses, late ? [] : ["refused"]) && same(out.refused, ["refused"]) && !out.savedMeanwhile
+        && JSON.stringify(out.afterTheRest) === JSON.stringify(["refused", "files"]) && out.saved && out.atTheEnd.length === 2 && same(out.server, original), out);
+    }));
+  }
+
+  // A save refused for a reason of its own: Back to Dashboard gives that reason, never the words about files, which come
+  // once the server takes the change.
+  await scenarioStep("aStatedReasonIsKeptBesideHeldBackFiles", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost });
+    const out = result.statedReason = {};
+    await stepTab(page, "customer");
+    await watchWords(page);
+    const server = await saves(page);
+    server.answer = "limit";
+    await page.locator("#projectTitleEditor").fill("Synthetic words over a limit");
+    await idle(page);
+    await addFile(page, "new-render", 41);
+    await idle(page);
+    out.beforeBack = await wordsSeen(page);
+    await page.locator("#backToDashboardButton").click();
+    await page.waitForFunction(() => !appIsBusy() && !elements.excelGeneratingModal.hidden, null, { timeout: 40000 });
+    out.back = await wordsSeen(page);
+    out.reason = await boxNow(page);
+    await closeBox(page);
+    out.closed = await wordsSeen(page);
+    server.answer = "accept";
+    await stepTab(page, "customer");
+    await page.locator("#projectTitleEditor").fill("Synthetic words within it");
+    await idle(page);
+    await page.waitForTimeout(400);
+    out.afterTheRest = await wordsSeen(page);
+    out.title = (await serverQuote(page)).customer_summary.project_name;
+    check("aStatedReasonIsKeptBesideHeldBackFiles", !out.beforeBack.length && out.back.join() === "refused" && out.reason.startsWith(LIMIT_WORDS)
+      && out.closed.join() === "refused" && out.afterTheRest.join() === "refused,files" && out.title === "Synthetic words within it", out);
+  }));
+
+  // Back to Dashboard found the files not saved, but another box was open. Words typed after that are refused: the files
+  // message Back left waits until they are saved too.
+  await scenarioStep("whatBackSaysWaitsForARefusedSave", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost });
+    const out = result.whatBackSays = {};
+    await addFile(page, "new-render", 41);
+    await stepTab(page, "customer");
+    await closeFilesNotice(page);
+    await watchWords(page);
+    const server = await saves(page);
+    await page.evaluate(() => { elements.backToDashboardButton.click(); state.profileNameMode = "save"; renderProfileNameModal(); });
+    await page.waitForFunction(() => elements.dashboardLoadingModal.hidden && !appIsBusy(), null, { timeout: 40000 });
+    server.answer = "refuse";
+    await page.locator("#projectTitleEditor").fill("Synthetic words refused");
+    await idle(page);
+    for (let close = 0; close < 3; close += 1) await closeBox(page);
+    out.refused = await wordsSeen(page);
+    server.answer = "accept";
+    await page.locator("#projectTitleEditor").fill("Synthetic words saved");
+    await idle(page);
+    await page.waitForTimeout(400);
+    out.afterTheRest = await wordsSeen(page);
+    out.title = (await serverQuote(page)).customer_summary.project_name;
+    check("whatBackSaysWaitsForARefusedSave", same(out.refused, ["refused"]) && JSON.stringify(out.afterTheRest) === JSON.stringify(["refused", "files"])
+      && out.title === "Synthetic words saved", out);
+  }));
+
+  // A new logo waits for the server's files, and staff then only tick lines, which are saved on their own. They are told
+  // as after any other save, when the read of the files ends without an answer, and once. The limits are shortened here.
+  await scenarioStep("aHeldBackLogoIsSaidWhenStaffOnlyTick", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost, reads: 1 });
+    await page.evaluate(() => { Object.assign(draftFileContents, { readLimitMs: 9000, saveWaitMs: 300 }); });
+    await page.route(oneQuote, (route) => (route.request().method() === "GET" ? undefined : route.fallback()));
+    const out = result.onlyTicks = { sent: [] };
+    await setLogo(page, "new-logo", 99);
+    await watchWords(page);
+    page.on("request", (request) => { if (request.method() === "POST" && request.url().includes("/api/quote-sessions")) out.sent.push(new URL(request.url()).pathname.split("/").at(-1)); });
+    await openTab(page, "basis");
+    await run.tag(page, line.id, "Exclude");
+    await idle(page);
+    out.reading = await page.evaluate(() => Boolean(draftFileContents.reading));
+    out.tickSaved = [...out.sent];
+    await page.waitForFunction(() => !draftFileContents.reading, null, { timeout: 30000 });
+    await page.waitForTimeout(400);
+    out.atTheReadsEnd = await wordsSeen(page);
+    await closeFilesNotice(page);
+    for (const tag of ["Include", "Exclude"]) { await run.tag(page, line.id, tag); await idle(page); }
+    out.atTheEnd = await wordsSeen(page);
+    out.server = await serverFiles(page);
+    check("aHeldBackLogoIsSaidWhenStaffOnlyTick", out.reading && out.tickSaved.at(-1) === "line-decisions" && same(out.atTheReadsEnd, ["files"])
+      && same(out.atTheEnd, ["files"]) && same(out.server, original), out);
+  }));
+
+  // A quote of the case's own, analysed with the file it has and so ready for Confirm, whose files are then not read. The
+  // limits are shortened here.
+  const ownQuoteReadyToConfirm = async (page) => {
+    await run.buildToBasis(page, { knownDetails: "Synthetic quote" });
+    await run.tickOpenLines(page);
+    await idle(page);
+    const own = await page.evaluate(() => ({ id: state.quoteSessionId, file: state.images[0].name }));
+    await toDashboard(page);
+    await refreshWithoutFiles(page, { lost: [own.file], reads: 1, id: own.id });
+    await page.route("**/api/quote-sessions/" + own.id, (route) => (route.request().method() === "GET" ? undefined : route.fallback()));
+    await page.evaluate(() => { Object.assign(draftFileContents, { readLimitMs: 12000, saveWaitMs: 300 }); });
+    return own;
+  };
+
+  // Staff confirm the quote while the read of the files runs: they are told at its end, as after any other save. An amount
+  // typed in Output and not entered yet is not saved either: the message waits until staff enter it or press Escape.
+  // A new logo that waits for the server's files, and an amount typed in Output while their read ends.
+  const typedAsTheReadEnds = async (page, out) => {
+    await ownQuoteReadyToConfirm(page);
+    await setLogo(page, "new-logo", 99);
+    await openTab(page, "basis");
+    await run.confirm(page);
+    await page.waitForFunction(() => state.basisConfirmed && state.activeSidePanel === "output", null, { timeout: 60000 });
+    await idle(page);
+    await watchWords(page);
+    await page.locator('#pricingMatchesBody [data-output-edit-field="quantity"]').first().click();
+    await page.locator("[data-output-editor-field]").first().fill("7");
+    out.reading = await page.evaluate(() => Boolean(draftFileContents.reading));
+    await page.waitForFunction(() => !draftFileContents.reading, null, { timeout: 30000 });
+    await page.waitForTimeout(400);
+    out.whileTyping = await wordsSeen(page);
+  };
+  await scenarioStep("anAmountStillTypedIsNotCalledSaved", () => inBrowser(async (page) => {
+    const out = result.stillTyped = {};
+    await typedAsTheReadEnds(page, out);
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(400);
+    out.afterEscape = await wordsSeen(page);
+    // The Escape that closed the amount does not close the message as well (#209 row 70).
+    out.onScreen = await saidNow(page);
+    check("anAmountStillTypedIsNotCalledSaved", out.reading && same(out.whileTyping, []) && same(out.afterEscape, ["files"])
+      && out.onScreen.startsWith(FILES_MAY_NOT_BE_SAVED), out);
+  }));
+
+  // The amount is entered and the server refuses it: at no moment do staff read that their other changes are saved, in
+  // Output or as a quantity on Quote Basis (#209 row 72).
+  await scenarioStep("anAmountJustEnteredIsNotCalledSaved", () => inBrowser(async (page) => {
+    const out = result.justEntered = {};
+    await typedAsTheReadEnds(page, out);
+    const taken = await saves(page);
+    taken.answer = "refuse";
+    await page.keyboard.press("Enter");
+    await idle(page);
+    await page.waitForTimeout(600);
+    out.refused = await wordsSeen(page);
+    await closeBox(page);
+    taken.answer = "hold";
+    await openTab(page, "basis");
+    await (await run.basisControl(page, line.id, "[data-basis-quantity-edit]")).click();
+    const size = page.locator("#basisReviewSurface .basis-quantity-input").first();
+    await size.fill("44");
+    // The save of the amount goes through while the quantity is still open.
+    await page.evaluate(() => keepQuoteChange());
+    taken.answer = "accept";
+    taken.letGo();
+    await page.waitForFunction(() => !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
+    await page.waitForTimeout(400);
+    out.whileOpen = await wordsSeen(page);
+    taken.answer = "refuse";
+    await size.press("Enter");
+    await idle(page);
+    await page.waitForTimeout(600);
+    out.sizeRefused = await wordsSeen(page);
+    check("anAmountJustEnteredIsNotCalledSaved", out.reading && same(out.whileTyping, []) && same(out.refused, ["refused"])
+      && same(out.whileOpen, ["refused"]) && same(out.sizeRefused, ["refused", "refused"]), out);
+  }));
+
+  // A box opened and entered, or left, without a change saves nothing, so the message about files comes right then: in
+  // Output with Enter and by leaving the box, and as a quantity on Quote Basis (#209 row 70).
+  await scenarioStep("aBoxClosedWithoutAChangeStillSaysTheFiles", () => inBrowser(async (page) => {
+    const out = result.withoutAChange = {};
+    await typedAsTheReadEnds(page, out);
+    const box = page.locator("[data-output-editor-field]").first();
+    const seenNow = async () => { await page.waitForTimeout(400); const seen = await wordsSeen(page); await closeBox(page); await page.evaluate(() => { window.wordsSeen = []; }); return seen; };
+    await box.fill(await box.evaluate((input) => input.defaultValue));
+    await box.press("Enter");
+    out.enter = await seenNow();
+    // The read of the files ends without an answer once more, with a box open.
+    const readEndsAgain = async () => {
+      await page.waitForFunction(() => !draftFileContents.reading, null, { timeout: 30000 });
+      out.heldBack = await page.evaluate(() => { refusedQuoteSave.files.said = ""; refusedQuoteSave.noteFiles(); return draftFileContents.changeIsHeldBack(); });
+      await page.waitForTimeout(400);
+      return wordsSeen(page);
+    };
+    await page.locator('#pricingMatchesBody [data-output-edit-field="quantity"]').first().click();
+    out.whileOpen = await readEndsAgain();
+    await box.evaluate((input) => input.blur());
+    out.leaving = await seenNow();
+    await openTab(page, "basis");
+    await (await run.basisControl(page, line.id, "[data-basis-quantity-edit]")).click();
+    out.whileSizeOpen = await readEndsAgain();
+    await page.locator("#basisReviewSurface .basis-quantity-input").first().press("Enter");
+    out.size = await seenNow();
+    check("aBoxClosedWithoutAChangeStillSaysTheFiles", out.reading && [out.whileTyping, out.whileOpen, out.whileSizeOpen].every((seen) => same(seen, []))
+      && [out.enter, out.leaving, out.size].every((seen) => same(seen, ["files"])), out);
+  }));
+
+  // The files are read after all while the message waits, and nothing is held back any more: it is not said (#209 row 71).
+  await scenarioStep("filesReadMeanwhileAreNotCalledUnread", () => inBrowser(async (page) => {
+    const outage = await refreshWithoutFiles(page, { lost: allLost });
+    const out = result.readMeanwhile = {};
+    await stepTab(page, "customer");
+    // Refreshed with these words unsent, so this page cannot tell whether a file was changed too.
+    await cutOffSaves(page);
+    await page.locator("#projectTitleEditor").fill("Synthetic words before a refresh");
+    let release = null;
+    await page.route("**/api/quote-sessions", async (route) => {
+      if (route.request().method() === "POST" && !release) await new Promise((resolve) => { release = resolve; });
+      return route.fallback();
+    });
+    await page.reload();
+    await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy() && Boolean(quoteSessionDraftSavePromise), null, { timeout: 30000 });
+    await watchWords(page);
+    for (let wait = 0; wait < 200 && !release; wait += 1) await page.waitForTimeout(50);
+    out.held = Boolean(release);
+    out.owed = await page.evaluate(() => draftFileContents.listIsOwed());
+    // Typed and undone while the save of those words is on its way; the server is well again.
+    if (await page.evaluate(() => state.activeSidePanel) !== "customer") await openTab(page, "customer");
+    await page.locator("#projectTitleEditor").fill("Synthetic words before a refresh x");
+    await page.locator("#projectTitleEditor").fill("Synthetic words before a refresh");
+    await page.waitForTimeout(100);
+    outage.restored();
+    release?.();
+    await idle(page);
+    await page.waitForTimeout(1500);
+    out.words = await wordsSeen(page);
+    out.owedAtTheEnd = await page.evaluate(() => draftFileContents.listIsOwed());
+    check("filesReadMeanwhileAreNotCalledUnread", out.owed && out.held && same(out.words, []) && !out.owedAtTheEnd, out);
+  }));
+
+  // Confirm sends the quote with its prices, and the read of the files ends while it is on its way. Refused for a stated
+  // reason, staff read that reason and not that the rest is saved; without an answer the step says so. The files message
+  // comes only once the server has the rest.
+  const OLD_PRICE_REFUSED = { status: 409, contentType: "application/json", body: JSON.stringify({ status: "conflict",
+    selections: [{ source_basis_line_id: line.id, status: "refused", reason: "not_in_catalogue" }] }) };
+  for (const [name, answered, reason] of [["aRefusedConfirmIsNotCalledSaved", OVER_A_LIMIT, LIMIT_WORDS],
+    ["aRefusedOldPriceIsNotCalledSaved", OLD_PRICE_REFUSED, "The old price could not be restored for"], ["aConfirmWithoutAnAnswerIsNotCalledSaved", null, "The connection was interrupted"]]) {
+    await scenarioStep(name, () => inBrowser(async (page) => {
+      const own = await ownQuoteReadyToConfirm(page);
+      const out = result[name] = {};
+      await setLogo(page, "new-logo", 99);
+      await openTab(page, "basis");
+      // A line X'd and ticked again asks for its price at Confirm.
+      for (const tag of ["Exclude", "Include"]) {
+        await (await run.basisControl(page, line.id, `.basis-line-tag-button[data-basis-tag="${tag}"]`)).click();
+        await idle(page);
+      }
+      await watchWords(page);
+      let answer = null;
+      await page.route("**/api/quote-sessions/pricing-selections", async (route) => {
+        if (answer) return route.fallback();
+        await new Promise((resolve) => { answer = resolve; });
+        return answered ? route.fulfill(answered) : route.abort();
+      });
+      await run.confirm(page);
+      const asked = Date.now();
+      while (!answer && Date.now() - asked < 30000) await page.waitForTimeout(50);
+      if (!answer) throw new Error("Confirm did not ask for the prices");
+      out.reading = await page.evaluate(() => Boolean(draftFileContents.reading));
+      await page.waitForFunction(() => !draftFileContents.reading, null, { timeout: 30000 });
+      answer();
+      await idle(page);
+      await page.waitForTimeout(600);
+      const quoteWords = async () => (await wordsSeen(page)).filter((words) => !words.startsWith("Preparing Output"));
+      out.step = await page.evaluate(() => (stepMessagePopup.isOpen() ? stepMessagePopup.popup.textContent.replace(/\s+/g, " ").trim() : ""));
+      out.confirm = await quoteWords();
+      await closeBox(page);
+      await stepTab(page, "customer");
+      await page.locator("#projectTitleEditor").fill("Synthetic words after a Confirm");
+      await idle(page);
+      await page.waitForTimeout(400);
+      out.title = (await serverQuote(page, own.id)).customer_summary.project_name;
+      out.afterwards = await quoteWords();
+      check(name, out.reading && out.step.includes(reason) && !out.confirm.length && out.afterwards.join() === "files" && out.title === "Synthetic words after a Confirm", out);
+    }));
+  }
+
+  stepGroup = "logout";
+  // Logout is one more way off the quote (#209 row 11): a file change the server lacks is saved first, or asked about.
+  const LAST_CHANGES = "Your last changes to this quote are not saved and will be lost.";
+  const signedInAgain = async (page, logout) => { await logout.signInAgain(run.server.baseUrl); return serverFiles(page); };
+  await scenarioStep("aFileAddedThenLogoutIsSaved", () => inBrowser(async (page) => {
+    const logout = new LogoutPage(page);
+    await run.openDashboardQuote(page, quote);
+    await addFile(page, "new-render", 41);
+    const out = result.addedThenLogout = { pressed: await logout.press() };
+    out.server = await signedInAgain(page, logout);
+    check("aFileAddedThenLogoutIsSaved", out.pressed.signedOut && same(out.server, withNewRender), out);
+  }));
+
+  await scenarioStep("aFileStillBeingReadIsSavedAtLogout", () => inBrowser(async (page) => {
+    const logout = new LogoutPage(page);
+    await run.openDashboardQuote(page, quote);
+    await stepTab(page, "images");
+    await readSlowly(page, 5000);
+    await page.locator("#imageInput").setInputFiles(await picture(page, "new-render", 41));
+    const out = result.readAtLogout = { files: await page.evaluate(() => state.images.length), pressed: await logout.press() };
+    out.server = await signedInAgain(page, logout);
+    check("aFileStillBeingReadIsSavedAtLogout", out.files === 2 && out.pressed.signedOut && out.pressed.savingShown === "Saving your quote"
+      && same(out.server, withNewRender), out);
+  }));
+
+  // The logo's own save went without the file list, as the server gave no files then; it answers by the time of Logout.
+  await scenarioStep("anOwedLogoIsSavedAtLogoutOnceTheServerAnswers", () => inBrowser(async (page) => {
+    const logout = new LogoutPage(page);
+    const outage = await refreshWithoutFiles(page, { lost: allLost });
+    await setLogo(page, "new-logo", 99);
+    await stepTab(page, "customer");
+    const out = result.owedLogo = { midway: await serverFiles(page) };
+    outage.restored();
+    out.pressed = await logout.press();
+    out.server = await signedInAgain(page, logout);
+    check("anOwedLogoIsSavedAtLogoutOnceTheServerAnswers", same(out.midway, original) && out.pressed.signedOut
+      && same(out.server, [...original.slice(0, 2), "logo=new-logo"]), out);
+  }));
+
+  await scenarioStep("anUnsavedFileAsksAtLogout", () => inBrowser(async (page) => {
+    const logout = new LogoutPage(page);
+    const outage = await refreshWithoutFiles(page, { lost: allLost });
+    await setLogo(page, "new-logo", 99);
+    await closeFilesNotice(page);
+    const out = result.unsavedLogo = { pressed: await logout.press() };
+    await logout.cancel();
+    out.cancelled = { ...await logout.stays(), logo: (await view(page)).logo };
+    await logout.press();
+    await logout.anyway();
+    out.left = await logout.leftBehind();
+    outage.restored();
+    out.server = await signedInAgain(page, logout);
+    check("anUnsavedFileAsksAtLogout", logout.asks(out.pressed, LAST_CHANGES, /^Any files or logo you added, replaced or removed may not be saved yet, because the files already saved with this quote could not be read\. /) && out.cancelled.signedIn
+      && out.cancelled.logo === "new-logo" && !out.left.length && same(out.server, original), out);
   }));
 
   result.failed = failed;

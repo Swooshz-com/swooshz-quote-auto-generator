@@ -5,6 +5,7 @@
 // them and says "Quote not saved";
 // a copy saved by the earlier build is adopted once (a held one opens with the dialog); Logout leaves nothing behind.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
+import { LogoutPage } from "./lib/logout-page.mjs";
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("tab-recovery");
@@ -29,7 +30,9 @@ const check = (name, ok, detail) => {
   if (!ok) failed.push({ name, detail });
 };
 // One scenario's failure (a wait that times out on the old build) is recorded and the next scenario still runs.
+// usage: node scripts/playwright-tab-recovery.mjs [<step>]
 const scenarioStep = async (name, body) => {
+  if (process.argv[2] && process.argv[2] !== name) return;
   try { await body(); } catch (error) { check(name, false, String(error?.message || error).slice(0, 600)); }
 };
 
@@ -149,7 +152,7 @@ try {
     check("duplicateLeavesOriginalTab", a.view === "quote" && a.quote === quoteX, a);
   });
 
-  // The other computer changes a line and saves it: a Quote Basis tick stays on the page until a step tab saves the quote.
+  // The other computer changes a line and saves it: the step tab saves the tick at once.
 const saveLineChange = async (page, lineId, tag) => {
   const before = await page.evaluate(() => state.pricingDraftVersion);
   if (await page.evaluate(() => state.activeSidePanel) !== "basis") await run.openPanel(page, "basis");
@@ -263,23 +266,38 @@ const saveLineChange = async (page, lineId, tag) => {
       result.serverWinsAfterOwnSave);
   });
 
-  // Logout from any tab clears every tab's copy, files and an unfinished Dashboard action.
+  // Logout from any tab clears every tab's copy, files and an unfinished Dashboard action. An open tab with refused work then
+  // goes to the Signed out page by itself and stores that work again, for the same person only.
   await scenarioStep("logoutLeavesNothing", async () => {
     if (!tabB) throw new Error("tab B never opened");
     await toDashboard(tabB);
     await tabB.evaluate((id) => saveDashboardOperation({ type: "modify", sourceSessionId: id }), quoteY || quoteX);
     const before = await recoveryStorage(tabB);
-    await tabB.locator("#topbarLogoutLink").click();
-    await tabB.waitForURL(/signed-out|login/, { timeout: 30000 });
+    const heldTab = await tabA.evaluate(() => browserTabRecovery.id);
+    const logout = new LogoutPage(tabB);
+    const asked = await logout.press();
+    const stayed = asked.signedOut ? null : await (async () => {
+      await logout.cancel();
+      const records = await recoveryStorage(tabB);
+      await reload(tabA);
+      return { records, tabA: await view(tabA), dialog: await dialogTitle(tabA) };
+    })();
+    check("logoutAsksForAnotherTabsRefusedQuote", logout.asks(asked, "Work in another tab is not saved and may be lost.", "Finish or save it in that tab first. If that tab is closed, press Modify quote on its quote in the Dashboard.")
+      && stayed.records.keys.length === before.keys.length && stayed.tabA.version === false && stayed.dialog === "Quote not saved", { asked, stayed });
+    if (!asked.signedOut) {
+      await logout.press();
+      await logout.anyway();
+    }
+    await tabA.waitForURL((url) => url.pathname === "/signed-out", { timeout: 30000 });
     const after = await recoveryStorage(tabB);
-    result.logout = { before, after };
-    check("logoutLeavesNothing", before.keys.length > 0 && after.keys.length === 0
-      && Object.values(after.files).every((count) => count === 0), result.logout);
+    result.logout = { before, after, heldTab };
+    check("logoutLeavesNothing", before.keys.length > 0 && after.keys.includes(`swooshz_quote_session_v2:${heldTab}`)
+      && after.keys.every((key) => key.endsWith(`:${heldTab}`)), result.logout);
   });
 
   // The earlier build's file store at boot: files no quote copy names are removed, a named one stays for the tab that
-  // adopts its copy, and a file saved under another sign-in purges every tab's copies and files. Each boot after that
-  // answers the sign-in check from its list of the stored files' sign-ins and reads no stored file.
+  // adopts its copy, and a file saved under another sign-in empties that store and leaves this person's copies. Each boot
+  // after that answers the sign-in check from its list of the stored files' sign-ins and reads no stored file.
   await scenarioStep("earlierBuildFilesAtBoot", async () => {
     const page = await run.signedInPage();
     try {
@@ -338,7 +356,7 @@ const saveLineChange = async (page, lineId, tag) => {
         && trimmed.storage.keys.includes(`swooshz_quote_session_v2:${otherTab}`), result.earlierBuildFiles);
       // The store itself stays, empty: deleting it would wait for a tab still open on the earlier build.
       check("earlierBuildOtherSignInFilesPurge", JSON.stringify(purged.earlier) === "[]"
-        && !purged.storage.keys.some((key) => key.startsWith("swooshz_quote_session_v2:"))
+        && purged.storage.keys.includes(`swooshz_quote_session_v2:${otherTab}`)
         && Object.values(purged.storage.files).every((count) => count === 0), result.earlierBuildFiles);
       check("bootReadsNoStoredFile", listedBoot.reads === 0 && Array.isArray(JSON.parse(listedBoot.list || "null")),
         result.earlierBuildFiles);
@@ -429,6 +447,57 @@ const saveLineChange = async (page, lineId, tag) => {
       await tabD.context().close();
       await otherComputer.context().close();
     }
+  });
+
+  // Text typed in a formatted box (Customer's client name; Quote Company's payment terms, then made italic) and the quote
+  // date made bold are saved to the server soon after with nothing else pressed, as a plain box's text is. The tab is closed
+  // and the quote opened anew.
+  await scenarioStep("formattedBoxTextIsSaved", async () => {
+    const tab = await run.signedInPage();
+    const out = result.formattedBox = {};
+    try {
+      await run.buildToBasis(tab, { knownDetails: "Formatted box quote" });
+      await idle(tab);
+      const quote = (await view(tab)).quote;
+      const savedWith = (test) => tab.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/quote-sessions"
+        && test(request.postDataJSON()?.draft_state?.quoteDetails || {}), { timeout: 10000 }).then(() => true, () => false);
+      const typeInto = async (selector, text) => {
+        await tab.locator(selector).click();
+        await tab.keyboard.press("Control+A");
+        await tab.keyboard.type(text);
+      };
+      await run.openPanel(tab, "quote_company");
+      let saved = savedWith((details) => (details.quote_text?.payment_terms || []).join("|") === "Synthetic typed terms");
+      await typeInto("#paymentTermsEditor", "Synthetic typed terms");
+      out.paymentTerms = await saved;
+      saved = savedWith((details) => /<(i|em)>Synthetic typed terms<\/(i|em)>/.test(details.rich_text?.paymentTerms || ""));
+      await tab.locator("#paymentTermsEditor").click();
+      await tab.keyboard.press("Control+A");
+      await tab.keyboard.press("Control+I");
+      out.italic = await saved;
+      await run.openPanel(tab, "customer");
+      saved = savedWith((details) => details.client?.name === "Synthetic Typed Customer");
+      await typeInto("#clientNameEditor", "Synthetic Typed Customer");
+      out.clientName = await saved;
+      saved = savedWith((details) => /<(b|strong)>/.test(details.rich_text?.quoteDate || ""));
+      await tab.locator("#quoteDate").focus();
+      await tab.locator('[data-date-format-command="bold"]').click();
+      out.boldDate = await saved;
+      await idle(tab);
+      await tab.context().close();
+      const reopened = await run.signedInPage();
+      try {
+        await run.openDashboardQuote(reopened, quote);
+        out.reopened = await reopened.evaluate(() => ({ client: elements.clientName.value, terms: elements.paymentTerms.value,
+          italic: /<(i|em)>/.test(document.querySelector("#paymentTermsEditor").innerHTML), boldDate: state.quoteDateFormat.bold }));
+      } finally {
+        await reopened.context().close();
+      }
+    } finally {
+      await tab.context().close().catch(() => {});
+    }
+    check("formattedBoxTextIsSaved", out.clientName && out.paymentTerms && out.italic && out.boldDate && out.reopened?.client === "Synthetic Typed Customer"
+      && out.reopened.terms === "Synthetic typed terms" && out.reopened.italic && out.reopened.boldDate, out);
   });
 
   result.failed = failed;

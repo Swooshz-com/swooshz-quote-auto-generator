@@ -73,7 +73,8 @@ import { signIn } from "./internal-password-browser-test.mjs";
 import { pdfFontNames, unexpectedPdfFonts, validatePdf, validateXlsx } from "./lib/artifact-checks.mjs";
 import { AI_CAP_MAX_USD, AI_PRICING_ENRICHMENT_USD, AiCapError, loadBudget, reportedUsd, saveBudget } from "./lib/ai-budget.mjs";
 import { copyTargets, derivedReasons, ManifestError, MAX_CANDIDATES, targetsDocument, validateManifest, walkTargets } from "./lib/live-cases.mjs";
-import { LINE_SAVE_ROUTE, WHOLE_QUOTE_SAVE_ROUTE, probeOpenQuote, quoteSavePost } from "./lib/basis-click-probe.mjs";
+import { showDrawnBooth } from "./lib/drawn-booth.mjs";
+import { LINE_SAVE_ROUTE, WHOLE_QUOTE_SAVE_ROUTE, openedDraftLimit, probeOpenQuote, quoteSavePost } from "./lib/basis-click-probe.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -109,6 +110,7 @@ const CUSTOMER = "Rehearsal Synthetic Customer";
 const PROJECT = "Rehearsal Synthetic Exhibition";
 const COMPANY = "Rehearsal Synthetic Fabrication";
 const SIGNATORY = "Rehearsal Signatory";
+const STAMP_LABEL = "Company stamp";
 // The app limits quote saves per client over a rolling window (the server's
 // RATE_LIMIT_WINDOW_SECONDS, sent back as Retry-After). One quote's whole flow
 // fits in a window, so a run starts another quote only once its own earlier
@@ -553,8 +555,11 @@ async function makePng(context, svg) {
   }
 }
 
-async function syntheticImages(context) {
-  const render = await makePng(context, `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#f1eee7"/><rect x="68" y="58" width="500" height="236" rx="10" fill="#d8e0da"/><path d="M68 94h260v200H68z" fill="#aec5ba"/><path d="M328 94h240v200H328z" fill="#d9d2c6"/><rect x="126" y="120" width="170" height="46" rx="4" fill="#e7b75d"/><rect x="386" y="182" width="112" height="70" rx="6" fill="#55766a"/><rect x="102" y="294" width="424" height="28" rx="4" fill="#777c76"/></svg>`);
+export async function syntheticImages(context) {
+  const page = await context.newPage();
+  await showDrawnBooth(page);
+  const render = await page.screenshot({ type: "png" });
+  await page.close();
   const logo = await makePng(context, `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="96" viewBox="0 0 240 96"><rect width="240" height="96" rx="12" fill="#19392f"/><path d="M24 65V31h12l16 20 16-20h12v34H68V48L52 67 36 48v17z" fill="#e1c07a"/></svg>`);
   return { render, logo };
 }
@@ -634,6 +639,7 @@ async function createQuoteDraft(run, images, projectNumber) {
   }
   await freshPage(run);
   const page = run.page;
+  const start = run.trace.sequence;
   await openDashboard(run);
   await page.locator("#newQuoteButton").click();
   await page.locator("#imageIntake").waitFor({ state: "visible", timeout: 15000 });
@@ -665,14 +671,16 @@ async function createQuoteDraft(run, images, projectNumber) {
     ["#headerDetailsEditor", "Rehearsal Synthetic | Singapore"], ["#quoteCompanyNameEditor", COMPANY],
     ["#acceptanceTextEditor", "Synthetic approval for testing"], ["#companySignatoryEditor", SIGNATORY],
     ["#companyTitleEditor", "Project Manager"], ["#companyDateLabelEditor", "Date:"],
-    ["#personLabelEditor", "Name:"], ["#stampLabelEditor", "Company stamp"], ["#dateLabelEditor", "Date:"],
+    ["#personLabelEditor", "Name:"], ["#stampLabelEditor", STAMP_LABEL], ["#dateLabelEditor", "Date:"],
   ]) await page.locator(selector).fill(value);
   const before = run.trace.sequence;
   await page.locator("#topbarBrandButton").click();
   await page.locator("#quoteDashboardPanel.is-active").waitFor({ state: "visible", timeout: 20000 }).catch(async (error) => {
     throw new Error(`${error.message.split("\n")[0]} ${await dashboardBlockReason(run, before)}`);
   });
-  const saved = await waitUntil(() => [...run.trace.saves].reverse().find((item) => item.sequence > before && item.status === 200
+  // The page opens the dashboard only once the whole quote is saved. On a slow browser the save that follows the logo may have
+  // sent it all before the click, which then sends nothing: any save of this quote counts, and the server says what it holds.
+  const saved = await waitUntil(() => [...run.trace.saves].reverse().find((item) => item.sequence > start && item.status === 200
     && item.body?.quote_session?.session_id
     && item.payload?.draft_state?.quoteDetails?.company?.name === COMPANY
     && item.payload?.draft_state?.quoteDetails?.signature?.company_signatory === SIGNATORY
@@ -680,6 +688,9 @@ async function createQuoteDraft(run, images, projectNumber) {
   const sessionId = saved.body.quote_session.session_id;
   const readback = await quoteSession(run, sessionId);
   assert(readback.customer_summary?.customer_name === CUSTOMER, "The new quote lost its customer details.");
+  const { company = {}, signature = {}, quote_text: words = {} } = readback.draft_state?.quoteDetails || {};
+  assert(company.name === COMPANY && signature.company_signatory === SIGNATORY && words.stamp_label === STAMP_LABEL,
+    "The new quote lost its company details.");
   return sessionId;
 }
 
@@ -925,6 +936,31 @@ async function newGeneratedQuote(run, images, fixture, label, { pdf = true } = {
   return { sessionId, artifacts };
 }
 
+// Why an analysis gave no usable basis, as an error whose facts the result keeps, or null when it gave one. The app's own
+// answers: nothing to quote in the picture, an AI call or answer it could not use, or a refusal the AI had no part in.
+export function analysisFailure(job) {
+  const answer = job?.result || job || {};
+  const notUsable = answer.ai_failed === true || answer.error_code === "ANALYSIS_FAILED" || job?.status === "degraded";
+  if (job?.status === "completed" && !notUsable) return null;
+  const aiAnswer = answer.reason_code === "no_quote_basis" ? "nothing_to_quote" : notUsable ? "not_usable" : "not_an_ai_answer";
+  const reference = /^ERR-[0-9A-F]{8}$/.test(answer.error_reference) ? answer.error_reference : null;
+  const error = new Error(`AI image analysis ended ${job?.status || "without a result"}: ${aiAnswer}${reference ? ` (${reference})` : ""}.`);
+  return Object.assign(error, { stepFacts: { ai_answer: aiAnswer, error_reference: reference } });
+}
+
+// Books what the analysis cost, then fails the step if it gave no usable basis. A refused analysis can also come back
+// without a cost: that error stops later paid calls, and it still says how the analysis itself ended.
+export function settleAnalysis(budget, usd, { job = null, error = null }) {
+  const failure = error ? Object.assign(error, { stepFacts: analysisFailure(null).stepFacts }) : analysisFailure(job);
+  try {
+    budget.record("AI image analysis", usd, "quote ai_spend");
+  } catch (capError) {
+    if (!failure) throw capError;
+    throw Object.assign(new AiCapError(`${capError.message}. ${failure.message}`), { stepFacts: failure.stepFacts });
+  }
+  if (failure) throw failure;
+}
+
 async function aiAnalysis(run, images) {
   const projectNumber = `REH-AI-${Date.now().toString(36).toUpperCase()}`;
   const sessionId = await createQuoteDraft(run, images, projectNumber);
@@ -933,15 +969,10 @@ async function aiAnalysis(run, images) {
   run.budget.admit("AI image analysis");
   // The same app function the analysis Start button calls.
   await run.page.evaluate(() => confirmStartAnalysis("standard"));
-  let terminal;
-  try {
-    terminal = await waitForJob(run, "draft", jobsBefore, AI_DRAFT_TIMEOUT_MS);
-  } finally {
-    // The quote's own spend record, whether or not the job finished.
-    const spent = await quoteSession(run, sessionId).then((value) => reportedUsd(value.ai_spend?.total), () => null);
-    run.budget.record("AI image analysis", spent, "quote ai_spend");
-  }
-  assert(terminal.status === "completed", `AI image analysis ended ${terminal.status}.`);
+  const ended = await waitForJob(run, "draft", jobsBefore, AI_DRAFT_TIMEOUT_MS).then((job) => ({ job }), (error) => ({ error }));
+  // The quote's own spend record, whether or not the job finished.
+  const spent = await quoteSession(run, sessionId).then((value) => reportedUsd(value.ai_spend?.total), () => null);
+  settleAnalysis(run.budget, spent, ended);
   const readback = await waitUntil(async () => {
     const value = await quoteSession(run, sessionId);
     return (value.draft_state?.quoteBasisSections || []).length > 0 ? value : null;
@@ -1026,7 +1057,7 @@ export function exportFacts(readback) {
 }
 
 // Pass B: the recorded hashes on live must equal what Pass A downloaded from the
-// copy, unless the quote was saved again after the copy was taken.
+// copy, unless the quote was saved again since: then it is listed as not compared.
 export function compareWithPassA(id, readback, files, expected) {
   const before = expected.get(id);
   if (!before) return { pass_a: "not walked" };
@@ -1039,6 +1070,12 @@ export function compareWithPassA(id, readback, files, expected) {
       `The ${kind} file differs from the one Pass A checked on the copy.`);
   }
   return { pass_a: "same files" };
+}
+
+// The picked quotes whose files this Pass B did not compare with Pass A's: they are compared by hand, before live is kept.
+export function notCompared(picked, result) {
+  const same = new Set(result.steps.filter((step) => step.status === "pass" && step.detail?.pass_a === "same files").map((step) => step.detail.id));
+  return picked.filter((id) => !same.has(id));
 }
 
 async function walkQuote(run, sessionId) {
@@ -1274,10 +1311,6 @@ async function openQuoteBasis(page, stubbed, facts) {
   await page.locator("#quoteBasisButton").click();
 }
 
-// The opened quote's draft against the one the server holds, which the app under test did not write
-// (the copy's quotes were saved on live): opening fills in missing fields, a second copy would double it.
-const OPENED_DRAFT_RATIO = 1.75;
-
 async function clickBudgetOnQuote(run, sessionId) {
   // Filled as the probe goes and kept in the result file whether the step passes or fails:
   // sizes, counts, reason codes and checkpoint field names, never quote text.
@@ -1306,7 +1339,7 @@ async function clickBudgetOnQuote(run, sessionId) {
     await openQuoteBasis(page, stubbed, facts);
     await page.locator("#basisReviewSurface li[data-basis-key]").first().waitFor({ state: "visible", timeout: 30000 });
     const check = (ok, message, detail) => { if (!ok) facts.failures.push(scrubText(message + (detail === undefined ? "" : ": " + JSON.stringify(detail)))); };
-    await probeOpenQuote(page, { quotePosts, facts, check, draftLimit: Math.floor(OPENED_DRAFT_RATIO * facts.saved_quote_bytes) });
+    await probeOpenQuote(page, { quotePosts, facts, check, draftLimit: openedDraftLimit(readback.draft_state) });
     check(pageErrors.length === 0, "the page threw errors", pageErrors);
     assert(facts.failures.length === 0, `Click budget, ${facts.failures.length} failure(s): ${facts.failures.join("; ")}`);
     return facts;
@@ -1437,7 +1470,12 @@ export async function loadRunInputs(options) {
     options.manifestIds = validateManifest(manifest, { requireApproval: !options.targetsOnly });
   }
   if (options.dbGuard) options.dbGuardResult = await readDbGuard(options.dbGuard, options.baseUrl);
-  if (options.expectFiles) options.expectedFiles = await readPassAFiles(options.expectFiles);
+  if (options.expectFiles) {
+    options.expectedFiles = await readPassAFiles(options.expectFiles);
+    // A picked quote that Pass A did not walk could not be compared, and live would be kept without it.
+    const missing = options.manifestIds.ids.filter((id) => !options.expectedFiles.has(id));
+    if (missing.length) throw new UsageError(`--expect-files lacks ${missing.length} picked quote(s): ${missing.join(", ")}`);
+  }
   if (aiNeeded(options)) options.budget = await loadBudget(options.aiLedger, { ok: options.aiOk, capUsd: options.aiCapUsd });
   return options;
 }
@@ -1456,9 +1494,10 @@ async function main(argv) {
   }
   const playwright = await import("playwright");
   const result = await runChecks(options, playwright);
+  if (options.expectedFiles) result.not_compared = notCompared(options.manifestIds.ids, result);
   if (options.budget) await saveBudget(options.aiLedger, options.budget);
   await fs.writeFile(options.result, JSON.stringify(result, null, 2) + "\n", "utf8");
-  console.log(JSON.stringify({ profile: result.profile, result: result.result, steps: result.steps.length }));
+  console.log(JSON.stringify({ profile: result.profile, result: result.result, steps: result.steps.length, ...(result.not_compared && { not_compared: result.not_compared }) }));
   return result.result === "pass" ? 0 : 1;
 }
 

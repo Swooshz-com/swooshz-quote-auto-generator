@@ -81,6 +81,39 @@ class HostedObservabilityVerifierTest(unittest.TestCase):
         self.assertEqual(report["status"], "failed")
         self.assertNotIn(private_path, output)
 
+    def test_the_signed_in_email_is_allowed_only_on_a_failure_with_a_reference(self):
+        report = verifier.run_verification(work_dir=test_temp_root() / f"hosted-observability-{time.time_ns()}")
+        self.assertTrue(report["structured_logs"]["staff_email_on_referenced_failures_only"])
+        self.assertNotIn(verifier.SYNTHETIC_SIGNED_IN_EMAIL, json.dumps(report))
+
+        email = {"staff_email": verifier.SYNTHETIC_SIGNED_IN_EMAIL}
+        for label, fields in (
+            ("missing from a failure", lambda event, details: {}),
+            ("on an ordinary line", lambda event, details: email if event != "ai_call_attempt" else {}),
+            ("on a usage record", lambda event, details: email if details.get("error_reference") else {}),
+            ("in another field", lambda event, details: {"person": verifier.SYNTHETIC_SIGNED_IN_EMAIL}),
+        ):
+            with self.subTest(label), mock.patch.object(verifier.webapp.STAFF_ON_ERROR_LOGS, "fields", side_effect=fields):
+                report = verifier.run_verification(work_dir=test_temp_root() / f"hosted-observability-{time.time_ns()}")
+                self.assertFalse(report["structured_logs"]["staff_email_on_referenced_failures_only"])
+                self.assertEqual(report["status"], "failed")
+
+    def test_the_policy_permits_no_wider_use_of_a_staff_email(self):
+        policy = json.loads(verifier.POLICY_PATH.read_text(encoding="utf-8"))
+        exception = policy["permitted_exceptions"][0]
+        for label, change in (
+            ("no exception", {"permitted_exceptions": []}),
+            ("wider exception", {"permitted_exceptions": [{**exception, "permitted_on": "all_log_lines"}]}),
+            ("second exception", {"permitted_exceptions": [exception, {**exception, "content": "customer_details"}]}),
+            ("emails allowed", {"forbidden_content": [item for item in policy["forbidden_content"] if item != "staff_emails"]}),
+        ):
+            with self.subTest(label):
+                path = test_temp_root() / f"observability-policy-{time.time_ns()}.json"
+                self.addCleanup(path.unlink)
+                path.write_text(json.dumps({**policy, **change}), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    verifier.load_policy(path)
+
     def test_policy_is_machine_readable_and_secret_safe(self):
         policy = verifier.load_policy()
         text = json.dumps(policy, sort_keys=True)

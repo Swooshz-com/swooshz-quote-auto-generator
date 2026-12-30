@@ -291,9 +291,10 @@ button {
   background: transparent;
 }
 
+/* Where the title row is short of room its box is narrower than 40 px: the logo gets smaller with it, never cut. */
 .brand-mark img {
   display: block;
-  width: 40px;
+  width: 100%;
   height: 40px;
   object-fit: contain;
 }
@@ -5793,6 +5794,20 @@ select:focus {
   text-align: right;
 }
 
+/* A line that asks for its quantity: room for the number with its unit (owner, INT-SQAG-202612270018). */
+.basis-quantity-input-asked {
+  width: 9.5em;
+  margin-right: 0;
+}
+
+.basis-line-meta:has(.basis-quantity-input-asked) {
+  grid-template-columns: var(--basis-status-pill-width) var(--basis-confidence-pill-width) auto;
+}
+
+.basis-line-meta .basis-quantity-text:has(.basis-quantity-input-asked) {
+  width: auto;
+}
+
 .basis-line-meta {
   display: grid;
   grid-template-columns: var(--basis-status-pill-width) var(--basis-confidence-pill-width) var(--basis-quantity-pill-width);
@@ -5817,6 +5832,12 @@ select:focus {
   min-width: var(--basis-quantity-pill-width);
   justify-content: center;
   white-space: nowrap;
+}
+
+/* "7 (unit needed)" is wider than the column: it takes a second line instead of running over the confidence mark. */
+.basis-line-meta .basis-quantity-text.is-unit-needed,
+.basis-chat-selected-line .basis-chat-selected-quantity.is-unit-needed {
+  white-space: normal;
 }
 
 .basis-confidence-pill {
@@ -6532,7 +6553,8 @@ td input {
   height: min(760px, calc(100vh - 112px));
   max-height: calc(100vh - 112px);
   margin: 0;
-  overflow: hidden;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
   border: 1px solid rgba(210, 220, 232, 0.92);
   border-radius: var(--radius-lg);
   background: rgba(255, 255, 255, 0.96);
@@ -8323,6 +8345,7 @@ body.privacy-page {
 
 .pricing-reference-row-remove {
   min-height: 30px;
+  white-space: nowrap;
   padding: 0 9px;
   border-color: #fecaca;
   background: #fff7f7;
@@ -9736,7 +9759,7 @@ body.privacy-page {
 .qt-editor-top h4 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qt-name-field { flex: 0 1 300px; }
 .qt-editor-main { display: grid; grid-template-columns: minmax(0, 1fr) 296px; align-items: start; gap: 16px; }
-.qt-canvas { display: grid; gap: 12px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--line-subtle); }
+.qt-canvas { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--line-subtle); }
 .qt-canvas-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .qt-canvas-hint { color: var(--ink-secondary); font-size: 13px; font-weight: 600; line-height: 1.45; }
 .qt-hint-narrow { display: none; }
@@ -9907,6 +9930,10 @@ button.qt-problem:hover { text-decoration: underline; }
   .qt-zoom button { min-width: 44px; min-height: 44px; }
   .qt-ruler { height: calc(44px / var(--qt-z)); }
   .qt-stepper { grid-template-columns: 44px minmax(0, 1fr) 44px; height: 44px; }
+  /* Beside each other only where the number, the colour code or the choice still has room between its buttons. */
+  .qt-pair { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .qt-tcol-bottom { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .qt-tcol-bottom > :last-child { grid-column: 1 / -1; }
   .qt-color { grid-template-columns: 44px minmax(0, 1fr); }
   .qt-scope input.qt-swatch { width: 44px; height: 44px; }
   .qt-chip { min-height: 44px; }
@@ -9926,4 +9953,65 @@ button.qt-problem:hover { text-decoration: underline; }
 }
 @media (prefers-reduced-motion: reduce) {
   .pricing-reference-settings-panel, .qt-row { transition: none; }
+}
+
+/* ============================================================
+   PHONES (640 px and below): what was cut off or out of sight
+   ============================================================ */
+@media (max-width: 640px) {
+  /* All five steps stand in the bar, so nothing has to be swiped into view. */
+  .command-rail {
+    justify-content: space-between;
+    gap: 4px;
+  }
+
+  .rail-button {
+    padding-inline: 4px;
+  }
+
+  /* Output's rows stand in two frames instead of four: a price being typed, an amount and a long word fit on one line. */
+  #outputSidePanel {
+    padding: 0;
+    border: 0;
+  }
+
+  .output-table-wrap {
+    margin-inline: 0;
+    border-width: 0;
+  }
+
+  /* Output's end: Back in a row of its own, both files side by side below it, so that every word can be read. */
+  .workspace-pane-footer.is-output-step #sideBackButton {
+    grid-column: 1 / -1;
+  }
+
+  .workspace-pane-footer.is-output-step .workspace-download-button {
+    grid-column: span 2;
+    padding-inline: 8px;
+  }
+
+  /* The Dashboard's Selected session is as high as its figures; it lies in the page, which scrolls. */
+  .dashboard-content-grid:has(#dashboardSelectedSessionPanel:not([hidden])) .dashboard-selected-card:not(:has(.dashboard-selected-items)) {
+    max-height: none;
+  }
+
+  /* While a message lies over the page (BlockedStepMessage.uncover): room to bring the last box to the top, under its label. */
+  .workspace-pane-scroll.has-message-room {
+    padding-bottom: 144px;
+  }
+
+  .workspace-pane-scroll.has-message-room :is(input, select, .rich-text-editor, .header-logo-preview) {
+    scroll-margin-top: 44px;
+  }
+
+  /* B, I and U stand below a one-line box, as they do for Quote date, not over the words being typed. */
+  .rich-text-field:has(.rich-text-editor.is-single-line) .rich-text-toolbar {
+    top: calc(100% + 6px);
+    right: 0;
+    bottom: auto;
+  }
+
+  .rich-text-field:has(.rich-text-editor.is-single-line):focus-within .rich-text-editor {
+    padding-right: 12px;
+  }
 }

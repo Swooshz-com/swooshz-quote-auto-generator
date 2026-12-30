@@ -1,6 +1,6 @@
 # Current CI/CD Status
 
-Last updated: 2026-12-16
+Last updated: 2026-12-24
 
 Last CI check-up: 2026-12-13 (`secure-ci-cd` `ci-checkup.cjs`; see CI Check-up)
 
@@ -10,6 +10,25 @@ the three personal-data workflows (`personal-data-guard.yml`,
 `dependency-auto-merge.yml`, `blender-helper-updates.yml`, and the two Toolkit
 Programme Sweep workflows (`toolkit-programme-sweep-gate.yml` and
 `toolkit-programme-sweep.yml`).
+
+Every workflow stays in the plain YAML that Toolkit's governance reader
+follows: no flow mappings, anchors, aliases, tags or merge keys, and flow
+lists only of plain or quoted values on one line. A value the reader cannot
+follow leaves Toolkit's branch protection, auto-merge and security rows
+unconfirmed. `tests/test_workflow_yaml_subset.py` (run with the Python
+tests) fails on flow mappings, anchors, aliases, tags, merge keys, flow
+lists that span lines or whose items start with `[`, `{`, `&`, `*` or `!`,
+plain values holding `: ` or ending in `:`, characters other than printable
+ASCII (a lone carriage return included; one leading byte order mark is
+allowed), double-quoted values with a backslash, single-quoted values with a
+doubled quote, quoted values left open on their line, repeated keys, and
+keys given a block scalar where the reader reads the value (such as a job
+`name`). It is stricter than the reader on `{}`: the reader follows
+`permissions: {}`, the test does not allow it. It is looser elsewhere, so a
+value it passes can still be one the reader refuses: it does not apply the
+quote rules to the items of a flow list (it passes `["a\\b"]`, `['it''s']`
+and `["open]`), and it passes `[a: b]`, `[?x]` and a block scalar as a list
+item (`- |` under `needs`).
 
 The cloud programme sweep runs on pushes to `main`, by dispatch, and once a
 night on its own schedule (cron `23 19 * * *` UTC, 03:23 SGT) as the drift
@@ -164,7 +183,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - What it does: reads `blender_helper/dist.lock`, then Blender's release tags for the pinned series on projects.blender.org (Blender's own source host) and extensions.blender.org's add-on list for the pinned Blender on linux-x64. When there is a newer Blender patch in that series, a newer `.3ds` add-on, the add-on on the extensions site's block list (the site then leaves it out of the add-on list), or a pinned version no longer listed (pulled), it opens one tracking issue ("Blender helper: pinned Blender or .3ds add-on needs attention"), or updates the open one and comments on it when its text changed, so watchers are notified. Up to date: it writes nothing. A newer Blender series is not reported; moving series is a planned change.
 - Why release tags: download.blender.org answers some of GitHub's runners with a browser check (HTTP 403 on every path; 4 of 20 and 5 of 20 runners in two samples on 15 Dec 2026), while projects.blender.org and extensions.blender.org answered every one. Two limits come with reading tags only. A release that Blender builds but never tags is not noticed: the check says "Up to date." It is rare: 1 of the 147 Linux builds from 2.90 to 5.3 has no tag, Blender 3.3.15 (16 Jan 2024), so a check pinned to 3.3.14 would have stayed quiet until 3.3.16 was tagged on 20 Feb 2024. And a build pulled from download.blender.org whose tag stays is not noticed.
 - Failure: a listing or the lock it cannot read, or a failed issue step, fails the run (exit 2) with a one-line reason that names the HTTP status when the host refused; only those two hosts are read, over https, with redirects refused and answers capped at 8 MiB; it is never reported as up to date. A failed scheduled run is shown in the Actions tab and GitHub's usual failed-workflow notice.
-- Permissions: nothing at workflow level; the one job gets read-only contents and issue write, nothing else. Pinned checkout and Python actions, no persisted checkout credentials, the built-in token only (`GH_TOKEN` for the GitHub CLI), ten-minute timeout, one run at a time.
+- Permissions: nothing at workflow level (written as `permissions:` with `contents: none`, which leaves every permission at none; `{}` is outside the YAML Toolkit reads); the one job gets read-only contents and issue write, nothing else. Pinned checkout and Python actions, no persisted checkout credentials, the built-in token only (`GH_TOKEN` for the GitHub CLI), ten-minute timeout, one run at a time.
 - Not a required check. The update itself follows `docs/blender-helper.md` (Pinned outside files).
 
 ## Active Jobs
@@ -186,15 +205,21 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   Restores `.tmp/blender-dist` from the Actions cache (key: the hash of
   `blender_helper/dist.lock`), then `python scripts/fetch_blender_helper_dist.py`
   downloads anything missing and checks every pinned file by SHA-256 (a stale or
-  altered cache fails or is replaced). Builds `blender_helper/Dockerfile` with that
+  altered cache fails or is replaced). When download.blender.org refuses the
+  runner (about 1 in 4 get HTTP 403 on every path), the script asks the mirrors it
+  names for the same pinned file; a wrong hash, a file the address says does not
+  exist, or every address refusing still fails the job. Builds `blender_helper/Dockerfile` with that
   folder as its `dist` build context; the build checks the hashes again. Runs
   `tests.test_blender_helper_service` in the image's own Python (the Python the
   service runs on; `Validate app` runs the same tests on 3.12), then
   `tests.test_blender_helper_container` with `SQAG_BLENDER_HELPER_REQUIRED=1`, so a
   missing image fails instead of skipping. The container tests start Docker
   containers and an internal network on the runner only, and need outbound internet
-  for one positive-control network probe. Render time and memory per format are
-  written to the job summary. Not a required check; checked green on the exact head
+  for one positive-control network probe. Render time and memory of `booth.blend`,
+  the one file whose full-size pictures are checked, are written to the job
+  summary; every other format is the same booth with small pictures, read,
+  measured, exported and pictured by the same script. `hostile.blend`, whose
+  scripts must never run, is also converted exactly as in service. Not a required check; checked green on the exact head
   before every merge like the other jobs.
 - `Nixpacks Python-only contract`: runs `python scripts/validate_nixpacks_python_contract.py`
   and `python -m unittest tests.test_nixpacks_python_contract`. It requires
@@ -232,9 +257,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - Runner apt sources: the `ubuntu-24.04` runner image ships a
   `packages.microsoft.com` apt source that no CI job installs from. On 14 Dec
   2026 it answered 403 on at least nine CI runs, and `apt-get update` then failed the job
-  before any test ran. So each job that runs apt-get or
-  `playwright install --with-deps` (the three `Validate app` work jobs and the
-  click budget test) first runs `sudo "$(command -v python)"
+  before any test ran. So each job that installs system packages
+  (the four `Validate app` work jobs and the click budget test) first runs `sudo "$(command -v python)"
   scripts/ci_drop_apt_source.py --host packages.microsoft.com`. It deletes each
   file in `/etc/apt/sources.list.d` whose every active entry fetches from that
   host, refuses (deleting nothing) when the host is in `sources.list` or shares
@@ -244,14 +268,60 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   apt does: `0`, `no`, `false`, `without`, `off` or `disable` turn a stanza off,
   and any word apt does not know is refused). It fails if any entry still uses
   the host afterwards. Ubuntu's own sources stay, so a real install failure still
-  fails the job; there is no retry. `tests/test_ci_apt_sources.py` runs the
+  fails the job. `tests/test_ci_apt_sources.py` runs the
   script on runner-shaped apt folders and fails when any workflow job (every
   `.yml` and `.yaml` file in `.github/workflows`) runs apt-get, `apt`,
-  `add-apt-repository` (or `apt-add-repository`) or a Playwright
+  `add-apt-repository` (or `apt-add-repository`),
+  `scripts/ci_apt_packages.py` or a Playwright
   system-dependency, Chrome or Edge install without that exact step earlier in
   the job. It reads only `run:` steps: a `uses:` action
   that installs apt packages is invisible to it and needs the drop step before
   it by review (no job uses one today).
+- Slow package servers: the LibreOffice step (four `Validate app` work jobs) and the
+  Playwright step (those four and the click budget test) install their Ubuntu
+  packages with `scripts/ci_apt_packages.py`, which does the first of these that works:
+  1. Installs the packages saved by an earlier run, asking no server, when they were
+     fetched in the same ISO week on the same runner image for the same package names.
+  2. Fetches them: `apt-get update` and the download each run directly under their own
+     `timeout` (LibreOffice 50 and 120 seconds, Playwright 30 and 60, and a kill 10
+     seconds later). One more try asks the runner's next package server first
+     (`archive.ubuntu.com`, after the cloud mirror near the runner) and keeps what was downloaded.
+  3. Installs older saved packages, at most 14 days old, with a warning on the run.
+     That job then saves nothing, so old packages are never kept as this week's. A later
+     step of the same job can still use its own older set.
+
+  With no saved packages, two slow servers fail the LibreOffice step after at most
+  380 seconds, and the Playwright step within its 5-minute limit. A failed install
+  fails the step at once and is never tried again.
+- What is checked, and when: Ubuntu's signature is checked when packages are downloaded.
+  apt checks it on the package lists, and each file must match its SHA-256 there. When saved
+  packages are installed, the signature is not checked again: each file must match the
+  list saved beside it, which shows that it is whole, and apt, given no package server,
+  must find the set complete for this machine. This is safe because only runs on main
+  can save what other runs read. A missing, damaged, unreadable or
+  incomplete set, one for other package names, or one over 14 days old is named in the
+  log and fetched afresh. The log gives the date of the packages it installs, so they
+  are at most a week behind Ubuntu's own, or 14 days with the warning.
+- Where they are saved: `~/.cache/ci-system-packages`, by `actions/cache`, under the job
+  kind (`validate` or `click-budget`), the runner image version, the ISO week and the
+  hash of `package-lock.json`. GitHub saves only after a job that passed. A pull request reads
+  its own caches and main's, never another pull request's, and main reads only its own.
+  To drop saved packages, delete the `system-packages-` caches on the repository's
+  Actions > Caches page; the next run fetches them again.
+- Playwright's package names come from the installed Playwright itself (its
+  `install-deps --dry-run`), and `npx playwright install chromium` then downloads the
+  browser build that version pins. The browser comes from `cdn.playwright.dev`, which was not the
+  slow part in any failed run, so it is not saved.
+- Times on 23 Dec 2026 (UTC), over the jobs of two runs. With saved packages: 1 to 3 seconds to restore
+  them, 13 to 34 (middle 19) for LibreOffice and 11 to 17 for Playwright with its browser.
+  Fetched from a normal server: 24 to 43 and 14 to 22 seconds. When the first server was slow
+  in a real job, LibreOffice took 150 seconds: the 120-second limit, then 9 seconds
+  from the second server. Before this, the LibreOffice step took about 15 to 45 seconds
+  (middle 24). That day ten runs failed on a slow server, five of them on main: LibreOffice
+  after 360 seconds or Playwright at its 5 minutes. The slowest passes were 208 and 285 seconds.
+- `tests/test_ci_apt_sources.py` fails when a step asks a package server without a time
+  limit around it, and runs both steps' own commands against a stand-in `apt-get` that
+  hangs, fails, ignores the stop signal or sends a damaged file.
 - Deployed Nixpacks uses the already-pinned Nixpkgs archive and Nix package
   attributes, rather than the Ubuntu Apt names used by CI:
 
@@ -277,18 +347,53 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   fontconfig resolution for the canonical Arial/Calibri presentation families
   (including the pinned Linux metric-compatible Liberation Sans/Carlito
   providers) before the real rendered-PDF regression runs.
-- `Validate app` is split into three work jobs that run side by side, plus a
-  final job that keeps the `Validate app` name. The three work jobs start after
+- `Validate app` is split into four work jobs that run side by side, plus a
+  final job that keeps the `Validate app` name. The four work jobs start after
   the `Secret scan` and `Dependency audit` gates pass (`!cancelled()` with those
   two results, so they also start when `nixpacks-contract` failed), each on
   `ubuntu-24.04` with a 25-minute timeout, the same environment, the same
-  disposable PostgreSQL 17 service and the same setup (Python 3.12.13, Node 22, the runner apt source drop, LibreOffice and fonts with the readiness check,
+  disposable PostgreSQL 17 database and the same setup (Python 3.12.13, Node 22, the runner apt source drop, the saved system packages, LibreOffice and fonts with the readiness check,
   `npm ci`, the Python requirements, Playwright Chromium, the PostgreSQL 17
-  assertion). Each has its own service container, so database tests stay one at
+  assertion). Each has its own database container, so database tests stay one at
   a time inside a job and never share a database server.
+  - The step `Start PostgreSQL 17` (`scripts/start_ci_postgres.py`) starts the
+    database: the official PostgreSQL 17 image, by its digest, from the first of
+    `public.ecr.aws`, `mirror.gcr.io` and Docker Hub that serves it. The log says
+    what each one answered, and each gets at most 90 seconds. When none serves
+    it, or the database does not answer, the job fails there and no test runs.
+  - Why not the job's `services:` block: it takes one image and fails before any
+    step runs, and every public registry sometimes refuses GitHub's runners, which
+    share their addresses with other people's jobs. On 24 Dec 2026 Docker Hub
+    refused twice, and Amazon's registry 1 of 11 downloads ("Data limit exceeded",
+    job 159185111370: its monthly limit without an account is per address).
+  - `scripts/ci_postgres/Dockerfile` holds the digest. The weekly Dependabot Docker
+    check reads it and opens a pull request when `postgres:17` has a newer image;
+    it leaves out other major versions. To move it by hand, put the new digest in
+    that line. The step `Assert disposable PostgreSQL service is major version 17`
+    still asks the running database for its version.
+  - `tests/test_ci_coverage_matrix.py` refuses an image, a `services:` block or a
+    docker, podman, buildah, skopeo or nerdctl command in any workflow, also one split
+    over lines, and any action or called workflow that is not GitHub's own (`actions/`)
+    or Dependabot's (a new owner needs a place in `OTHER_ACTION` there). Three steps
+    of `ci.yml` are let through, each only as its whole text, image included, and
+    only in its own job: the secret scan (`secret-scan`), and the Blender helper's
+    build and its service tests (`blender-helper`). Any change to one of them must
+    change its copy in that test too. The guard reads the workflow's text only, so
+    it does not see:
+    - a container started by a script, test or npm script that a step calls. Today
+      `scripts/start_ci_postgres.py` and `tests/test_blender_helper_container.py`
+      start one. The same goes for a script a step downloads, or takes from another
+      repository, as the programme sweep does with Toolkit's;
+    - an action of GitHub's own that starts a container;
+    - a tool that starts containers by itself (kind, minikube, nixpacks), or a
+      low-level one (ctr, crictl);
+    - a program name put together while the step runs, or written with YAML escapes
+      (`run: "\x64ocker run x"`);
+    - a key in YAML's `? container` form.
+    `tests/test_start_ci_postgres.py` tests the database step with a stand-in docker.
   - `Validate app: checks and browser smokes` (`validate-checks`): `pip-audit`,
     JavaScript and Python syntax, the three guards, the runtime privilege
-    contract, then the eight browser smokes. When a step fails (not on cancel),
+    contract, then five browser smokes. When a step fails (not on cancel),
     its last step uploads `_logs/browser/` as the artifact
     `browser-smoke-diagnostics`, kept 14 days. A failed app smoke
     (`npm run playwright:smoke`, broad or `--recovery-only`) first writes a
@@ -301,41 +406,72 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     server's output in the error when its server does not start or its draft
     and analysis check fails. The terminal run prints its server's output only
     when its server does not start.
-  - `Validate app: Python tests (N/5)` (`validate-python`): a matrix of five
+  - `Validate app: quote flow browser tests (N/3)` (`validate-flows`): a matrix of
+    three legs (`fail-fast: false`). Each runs the runtime privilege contract, then
+    its share of the end-to-end quote flow scenarios in database mode
+    (`npm run playwright:e2e-quote-flow -- --shard N --of 3`). The minimum internal
+    alpha browser smoke and the Quote Templates settings test run in leg 1 only
+    (their step condition adds `matrix.shard == 1`), before its scenarios. As one
+    job it took 529 to 698 s, over its 600-second budget
+    (`.github/ci-checkup.json`) in 8 of 14 green runs. In two legs each was planned
+    at 596 s, set-up included, so a third was added on 26 Dec 2026. The two suites did not go
+    back to the checks job they left on 18 Dec 2026: with them it would take about
+    600 s when the package server is slow. The plan and how to refresh it are in
+    `docs/testing-plan.md` (CI layout and time budgets);
+    `tests/test_ci_coverage_matrix.py` proves every scenario is in exactly one leg.
+    When a step fails (not on cancel), its last step uploads `_logs/browser/` as
+    the artifact `browser-flow-diagnostics-N`, kept 14 days (its own name: two
+    jobs of one run cannot upload the same one).
+  - `Validate app: Python tests (N/13)` (`validate-python`): a matrix of thirteen
     legs (`fail-fast: false`). Each runs `python scripts/ci_test_shard.py --shard
-    N --of 5`, which discovers exactly as `python -m unittest discover -s tests`
+    N --of 13`, which discovers exactly as `python -m unittest discover -s tests`
     does, refuses when the discovered files differ from
     `git ls-files ':(glob)tests/test*.py'` or one fails to load, deals the files
     to legs by the measured times in `tests/test-times.json` (longest first into
     the lightest leg; new files spread by the median time) and runs its own files
     in one process. Each leg uploads a JSON report of every test id it started
     and the seconds per file (artifact `python-test-report-N`, kept 30 days).
-  - `Validate app: rehearsal check` (`validate-rehearsal`): the runtime privilege
-    contract, then `npm run playwright:rehearsal-check`.
+  - `Validate app: rehearsal check (N/2)` (`validate-rehearsal`): a matrix of two
+    legs (`fail-fast: false`). Each runs the runtime privilege contract, then its
+    share of the rehearsal check
+    (`npm run playwright:rehearsal-check -- --shard N --of 2`): leg 1 the walk on
+    database storage, leg 2 the walks on file storage and on another login's quotes
+    side by side, with the live-data and live feature run tests. Each walk has its
+    own synthetic server. As one job it took 557 to 622 s over 18 green runs of 24
+    Dec 2026, against its 600-second budget (`.github/ci-checkup.json`); three walks
+    at once in one job would still plan at 621 s. The plan is in
+    `scripts/lib/rehearsal-legs.mjs`, and how to refresh it in `docs/testing-plan.md`
+    (CI layout and time budgets); `tests/test_ci_coverage_matrix.py` proves every
+    walk and test file is in exactly one leg and every leg is planned within budget.
   - `Validate app` (`validate`): a required check on `main` (see Required
-    Checks below). It waits for the three work jobs with
+    Checks below). It waits for the four work jobs with
     `if: ${{ always() }}`, so it runs even when one failed or was skipped or the
     run was cancelled (see Waiting checks below). Right after checkout its wait
     step runs `node repo/scripts/run-tests.cjs --verify-jobs validate` with
-    `TEST_LEGS: ${{ toJSON(needs) }}`, which fails unless all three succeeded. It
-    then runs `python scripts/check_ci_test_shards.py --of 5`, which fails unless
+    `TEST_LEGS: ${{ toJSON(needs) }}`, which fails unless all four succeeded. It
+    then runs `python scripts/check_ci_test_shards.py --of 13`, which fails unless
     every leg reported, all legs ran this commit with the same discovered tests
     and the same plan, each leg ran exactly its planned files, the legs together
     started every discovered test exactly once (tests a class or module set-up
     skipped count once), each file ran only tests whose class it defines (a
     TestCase class one test file imports from another would run again there
     under another module name, with ids that differ only in that name), no test
-    failed, every file ran at least one test, and each file and leg stayed within
-    its time budget. The summary lists the leg times, the slowest files and every
+    failed, every file ran at least one test, each file and leg stayed within
+    its time budget, and no file took more than twice its recorded time plus 30 s.
+    The summary lists the leg times, the slowest files and every
     skipped test.
-  - Time budgets: `tests/test-times.json` holds the measured seconds per file,
+  - Time budgets: `tests/test-times.json` holds each file's slowest measured
+    seconds over recent runs (Refresh the times in `docs/testing-plan.md`),
     a 900-second test-time budget per leg and a 300-second budget per file,
-    raised for a named file only with a recorded reason. `.github/ci-checkup.json`
+    raised for a named file only with a recorded reason. A test keeps every leg
+    planned at 720 seconds or less, so a slow runner stays inside the budget. A file
+    far over its recorded time fails the check, which names that file and the times
+    file: a stale time puts a leg near its limit unseen. `.github/ci-checkup.json`
     sets a 20-minute job budget for the CI check-up.
 - `ci.yml` has a concurrency group per pull request (each push to `main` gets
   its own). A new push to a pull request (or reopening
   it) cancels the older run of that pull request: GitHub stops its queued and
-  running jobs, including the three `Validate app` work jobs and the click budget
+  running jobs, including the four `Validate app` work jobs and the click budget
   test, and skips their remaining browser steps. The new run starts once that
   cancel completes (about 30 seconds when measured on 13 Dec 2026, 20 before the
   waiting checks below ran on cancel) instead of waiting for the old work to end.
@@ -344,7 +480,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   coverage guard rejects it there): GitHub never cancels a running job or step whose
   condition is still true, and `always()` always is (a click budget test that
   ran in the same `always()` job as its wait step kept running 1m50s after a
-  cancel). The three Validate app work jobs use `!cancelled()` and the click
+  cancel). The four Validate app work jobs use `!cancelled()` and the click
   budget test the default condition instead; both turn false once the run is
   cancelled. A title or body edit starts no `ci.yml` run.
 - Waiting checks: `Validate app` and `Quote Basis click budget` are the only
@@ -362,14 +498,16 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   the `Secret scan` and `Dependency audit` gates pass (the default condition, so a
   failed gate skips it and a cancel stops it), on `ubuntu-24.04` with a 20-minute
   timeout and no secrets. It installs the locked Node and Python dependencies,
-  drops the runner's Microsoft apt source and installs Playwright Chromium, then runs `npm run playwright:click-budget` against the local synthetic server (probes and count checks
+  drops the runner's Microsoft apt source, restores the saved system packages and installs Playwright Chromium, then runs `npm run playwright:click-budget` against the local synthetic server (probes and count checks
   in `scripts/lib/basis-click-probe.mjs`, shared with Pass A of the live-data test). It
   fails when a Quote Basis tick or X writes the browser copy more than once,
   rewrites unchanged reference files, re-renders or rebuilds the list, saves the
   quote more than once per burst or later than 1.5 s after the click, sends files the server already has, or goes
   over its byte, long-frame or input-to-paint budget. It does the same on that
   quote reopened at the largest real quote's size, where the byte budgets come
-  from the quote's own browser copy.
+  from the quote's own browser copy, and once more after Confirm, with Output rows:
+  there the allowance is read from the quote's own lines and Output rows, the job measures
+  what the price checks cost, and only the tick that sets Output aside may save the whole quote.
 - `Quote Basis click budget` (`quote-basis-click-budget`): a required check
   on `main` (see Required Checks below). It waits for those two gates and the
   test job with `if: ${{ always() }}` and a 5-minute timeout, checks out, and
@@ -396,10 +534,14 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   to `requirements.txt`. The local OIDC provider adapter is retired. Platform
   contracts retain their standard-library HTTP and HMAC session helpers; those
   helpers do not require the removed packages. Tests use synthetic dependencies.
-- Installs `pip-audit` and runs `python -m pip_audit -r requirements.txt --strict` against pinned Python dependencies.
-- Installs Playwright Chromium.
-- Starts an isolated disposable PostgreSQL 17 service for migration-ledger
-  integration tests. The service has no production connectivity or provider
+- Installs `pip-audit` and runs `python scripts/audit_python_dependencies.py`, which runs `python -m pip_audit -r requirements.txt --strict` against pinned Python dependencies.
+  - It skips one finding, up to and including 6 Jan 2027 (UTC): `GHSA-rr9w-vmjp-9cg9` (CVE-2026-137940, medium) in `pillow==13.0.0`, the newest Pillow, which has no fixed version. Any other finding still fails the step.
+  - The skip is safe here because the flaw needs a divide or modulo by -1 in Pillow's `ImageMath`, and no Python file in this repository uses that module. `tests/test_audit_python_dependencies.py` fails if a tracked Python file starts to name it.
+  - From 7 Jan 2027 the audit runs with no exception, so a Pillow that is still not fixed fails the step again.
+  - The pull request that raises Pillow to a fixed version removes the skip, its test file and these notes.
+- Installs Playwright Chromium and the system packages it needs.
+- Starts an isolated disposable PostgreSQL 17 database for migration-ledger
+  integration tests. It has no production connectivity or provider
   credentials. Before the main test suite CI asserts the running PostgreSQL
   major version via `scripts/assert_postgres17.py`; an unexpected major version
   fails the job. This assertion does not prove production Neon, Coolify or
@@ -421,7 +563,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - Boundary A remains repository-only. It performs no live database, provider, credential, Coolify, deployment, or activation mutation.
 - Green CI does not authorise Boundary B or #160; those scopes require their own exact-head authority and verification.
 - Runs the whole `python -m unittest discover -s tests` set without
-  validation-scope overrides, split into the five Python test legs and proved
+  validation-scope overrides, split into the thirteen Python test legs and proved
   complete by the `Validate app` job, including fresh and saved
   Modify/restoration browser pricing checks.
 - Runs the actual generated-workbook -> LibreOffice -> PDF -> PDFium raster and
@@ -440,14 +582,15 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   its argument, base-URL and read-only refusals. It runs every profile twice: once on a file-storage server,
   and once on a database-storage server in live's modes (`SQAG_STORAGE_MODE=database`,
   `SQAG_ARTIFACT_STORAGE_MODE=object`) built by `tests/disposable_database_mode.py`: a uniquely named
-  database on the job's disposable PostgreSQL 17 service, migrations through 019 (live's 013 plus 014 to 019 of the 014 to 020 batch the next release applies first; the app needs 019), the runtime
+  database on the job's disposable PostgreSQL 17 service, migrations through 019 (live's 013 plus 014 to 019 of the 014 to 021 batch the next release applies first; the app needs 019), the runtime
   contract's grants, and an in-memory object store. The harness drops the database (and any roles it
   created) when it stops. Under `CI=true` a missing PostgreSQL service fails this run instead of skipping it. All nine browser steps remain gated by the successful
-  `runtime_prerequisites` privilege-contract validation in their own job (the
-  eight smokes in the checks job, the rehearsal check in its own job).
+  `runtime_prerequisites` privilege-contract validation in their own job (five
+  smokes in the checks job, three in the quote flow job, two of them in its first leg only, the rehearsal check in its own job).
   `npm run playwright:e2e-quote-flow` (`scripts/e2e-quote-flow.mjs`) makes whole quotes in the real app on the same
   database-mode storage, one fresh server and database per scenario, with a canned AI reply, and compares quantities,
-  prices and totals on screen with the saved quote, the Excel file and the PDF. Under `CI=true` it fails without the
+  prices and totals on screen with the saved quote, the Excel file and the PDF, and each file's customer, project
+  number, payment terms, notes, names, logo, paper, pages and total formulas with what was typed; anything else in a file fails. Under `CI=true` it fails without the
   PostgreSQL service, and a scenario fails if its server does not drop its database and stop cleanly.
 - The default app smoke covers reload, saved reopen and generation recovery,
   then runs the isolated mocked-provider pricing/current-XLSX checks. The separate
@@ -496,8 +639,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - GitHub repository settings (free on a public repository): Dependabot security
   updates, secret scanning with push protection, CodeQL default setup and private
   vulnerability reporting are on.
-- Dependabot opens weekly version updates for pip, npm, GitHub Actions and the
-  `blender_helper` Docker image. pip, npm and GitHub Actions group patch and
+- Dependabot opens weekly version updates for pip, npm, GitHub Actions, the
+  `blender_helper` Docker image and CI's PostgreSQL 17 image. pip, npm and GitHub Actions group patch and
   minor updates; npm, GitHub Actions and Docker wait a short cooldown first
   (three days for npm, seven for GitHub Actions and Docker); pip has no
   cooldown. pip, npm and Docker patch and minor updates merge on their own once
@@ -527,7 +670,10 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   check changes. The live-data end-to-end test (Pass A on a copy of live before the switch, Pass B
   read-only on live after it, `scripts/copy_live_objects_to_rehearsal.py`, `scripts/live_rollback.py`) is
   part of that manual procedure, run from the laptop; CI runs only its offline and loopback tests
-  (`tests/test_live_e2e.mjs` in the same npm step, the Python tests in the unittest step). In database
+  (`tests/test_live_e2e.mjs` in the same npm step, the Python tests in the unittest step). The feature run on
+  live (`scripts/live-feature-run.mjs`) is tested in that npm step too, against local made-up servers only
+  (`tests/test_live_feature_run.mjs`, `tests/test_live_feature_run_app.mjs`,
+  `tests/test_live_feature_run_stops.mjs`). In database
   mode the loopback run fails if Pass B changes any `sqag_` table's row count, telemetry included. The
   production-branch guard (`scripts/neon_branch_guard.py`) is tested offline with a fake production
   host; CI never calls Neon.
@@ -660,7 +806,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 
 ## Required Checks
 
-Three active repository rulesets (read 2026-12-14):
+Three active repository rulesets (read 2026-12-18):
 
 - `protect-main` (default branch): changes arrive through a pull request (merge
   commits only), the branch cannot be deleted, and four status checks from
@@ -690,7 +836,7 @@ default-branch rulesets and in `.github/toolkit-programme.json`'s
 
 Last run 2026-12-14 on the waiting-check change (`ci-checkup.cjs --base main`, with `.github/ci-checkup.json`: 20-minute job budget, 10-minute unsharded test job limit, 20 concurrent jobs): 0 GAP, 1 CHECK. What stays open:
 
-- CHECK `speed.slots`: a run started 16 jobs (15 read from past runs, plus the click budget test job; 15 in all since the August incident replay job was removed), so two runs cannot run side by side under the 20-job cap. The jobs that wait start later, so fewer run at once; the concurrency group cancels an older run of the same pull request before the new one starts.
+- CHECK `speed.slots`: one CI run starts 28 jobs (18 until the seventh Python leg on 19 Dec 2026, 19 until the second quote flow leg on 23 Dec 2026, 20 until the tenth Python leg and 23 until the second rehearsal check leg, both on 24 Dec 2026, 24 until the eleventh Python leg on 25 Dec 2026, 25 until the twelfth Python leg and the third quote flow leg on 26 Dec 2026, 27 until the thirteenth Python leg on 28 Dec 2026), over the 20-job limit, but never all at once: 6 start first, 21 are ready together once the secret scan and the dependency audit pass (one of them is the Blender helper, still going from the first 6), and the two waiting checks take a runner only at the end. The same push starts up to 7 more: `personal-data`, `personal-data-push`, `plain-text`, the programme sweep gate and 3 code scanning jobs, most of them over before the 21 start. The limit is 20 jobs at once. Of 24 green runs with 27 jobs read on 28 Dec 2026, the three with the least else running had 19 of CI's own jobs going at most, and their last legs started 274 to 284 s after the first: code scanning of the same push and the programme refresh hold a runner each while they run, and then a leg waits until another job ends, the first of them a quote flow leg after about 280 s. With 28 jobs one more leg should wait like that, up to about 5 minutes (worked out, not measured), and there is no room for another leg; past 20 a leg waits for a free runner. Two full runs side by side still share the 20 runners, and then some legs start later; the concurrency group cancels an older run of the same pull request before the new one starts.
 
 The findings the 2026-12-13 run still showed (GAP `speed.shards` from `main`'s old single-job runs, CHECK `speed.concurrency` on the Toolkit-managed `plain-text.yml` and `personal-data-guard.yml`, CHECK `hygiene.masked` on `toolkit-programme-sweep.yml`, CHECK `scripts.untested` on three manual operator browser scripts) no longer appear.
 

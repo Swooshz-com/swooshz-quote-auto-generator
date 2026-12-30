@@ -47,14 +47,18 @@ const fillTemplate = async () => {
   template = { customer_summary, quote_company_profile, pricing_reference, commercials, draft_state: { ...draft_state, images: [], headerLogo: null } };
   await page.context().close();
 };
-const visit = async (name, count) => {
+const visit = async (name, count, customer = (index) => `Synthetic ${name} ${index}`) => {
   // Each case is its own client, so the per-minute sign-in and delete limits never decide a case.
   const page = await run.signedInPage({ operator: true, address: "192.0.2." + (20 + (visitors += 1)) });
+  // Signing in returns while the page is still starting, and the page reads the quote list as its start ends. Wait for
+  // that read, so a late one is never counted as a read the delete made.
+  await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.quoteSessionDashboardLoadId >= 1 && !appIsBusy(),
+    null, { timeout: 30000 });
   const ids = [];
   for (let index = 1; index <= count; index += 1) {
     const saved = await run.api(page, "POST", "/api/quote-sessions", {
       ...template, session_id: `quote-bulk-${name}-${index}`, status: {},
-      customer_summary: { ...template.customer_summary, customer_name: `Synthetic ${name} ${index}` },
+      customer_summary: { ...template.customer_summary, customer_name: customer(index) },
       expected_draft_version: "",
     });
     assert(saved.status === 200, "a synthetic quote was not saved", saved);
@@ -112,6 +116,8 @@ const closeNote = async (page) => {
   await page.locator("#excelGeneratingCloseButton").click();
   await page.locator("#excelGeneratingModal").waitFor({ state: "hidden" });
 };
+// How the message names a quote that is no longer in the list.
+const named = (name, id) => `Synthetic ${name} ${id.split("-").at(-1)}, ${template.customer_summary.project_name} (Ref ${id.slice(0, 8).toUpperCase()})`;
 const here = (shown, ids) => shown.listed.filter((id) => ids.includes(id));
 const fail500 = (route) => route.fulfill({ status: 500, json: { status: "failed", error_reference: "ERR-0BAD5170", errors: ["Synthetic failure."] } });
 const lostAfterDelete = async (route) => { await route.fetch(); await route.abort("connectionreset"); };
@@ -173,6 +179,7 @@ const cases = {
     const shown = await screen(page);
     assert(!here(shown, ids).length && !shown.selected.length, "the list was not read again", shown);
     assert(!shown.dialog && shown.note === "Delete not confirmed" && /1 of the 2 selected quotes could not be confirmed as deleted/.test(shown.noteText), "a missing quote is called deleted", shown);
+    assert(shown.noteText.includes(`It is no longer in the list: ${named("notmine", ids[1])}. `) && !shown.noteText.includes("Synthetic notmine 1"), "the message does not name the missing quote alone", shown);
     assert(await stored(ids[1]) && !(await stored(ids[0])), "the wrong quotes were deleted");
     const shot = path.join(run.runRoot, "bulk-delete-not-confirmed.png");
     await page.screenshot({ path: shot });
@@ -193,6 +200,7 @@ const cases = {
     const shown = await screen(page);
     assert(!shown.dialog && shown.note === "Delete not confirmed" && /^1 of the 2 selected quotes could not be confirmed as deleted\./.test(shown.noteText)
       && !here(shown, ids).length && !(await stored(ids[1])), "a quote deleted in another tab stops the rest or is claimed", shown);
+    assert(shown.noteText.includes(`: ${named("tab", ids[0])}. `) && !shown.noteText.includes("Synthetic tab 2"), "the message does not name the quote deleted in another tab alone", shown);
     await closeNote(page);
     return {};
   },
@@ -208,6 +216,7 @@ const cases = {
     const shown = await screen(page);
     assert(same(here(shown, ids), [ids[1]]) && same(shown.selected, [ids[1]]) && shown.dialog, "the list does not decide after a lost reply", shown);
     assert(/1 of the 4 selected quotes was not deleted/.test(shown.error) && /2 of the 4 selected quotes could not be confirmed as deleted/.test(shown.error), "a lost reply is counted as a delete", shown);
+    assert(shown.error.includes(`They are no longer in the list: ${named("lost", ids[0])}; ${named("lost", ids[2])}. `), "the message does not name the two missing quotes", shown);
     faults.clear();
     await confirm(page);
     const after = await screen(page);
@@ -282,6 +291,48 @@ const cases = {
     const shown = await screen(page);
     assert(shown.open === "" && same(here(shown, ids), [ids[1]]) && !(await stored(ids[0])), "the deleted open quote came back after signing in again", shown);
     return {};
+  },
+  // A quote leaves the list only between two tries, and the list could not be read after the first: its name was kept.
+  async goneOnRetry() {
+    const { page, ids, sent, faults } = await visit("gone", 3);
+    faults.set(ids[1], fail500); faults.set(ids[2], fail500); faults.set("list", fail500);
+    await deleteSelected(page, ids);
+    let shown = await screen(page);
+    assert(shown.dialog && !shown.listed.length && /quote list could not be read/.test(shown.error), "the first try did not leave an unreadable list", shown);
+    await giveAway(ids[2]);
+    faults.clear(); sent.length = 0;
+    await confirm(page);
+    shown = await screen(page);
+    assert(same([...sent].sort(), ids.slice(1)), "the retry did not ask for the two that were left", sent);
+    assert(!shown.dialog && shown.note === "Delete not confirmed" && shown.noteText.includes(`It is no longer in the list: ${named("gone", ids[2])}. `)
+      && !/Synthetic gone [12]/.test(shown.noteText), "the quote that went missing on the retry is not named", shown);
+    assert(await stored(ids[2]) && !(await stored(ids[1])), "the wrong quotes were deleted");
+    await closeNote(page);
+    return { note: shown.noteText };
+  },
+  // Many missing quotes with long names, one an unbroken word, on a phone: the whole message and Close can be reached.
+  async phone() {
+    const long = (index) => (index === 1 ? "W".repeat(160) : `${index} ${"Synthetic Exhibition Services ".repeat(6)}`.slice(0, 160));
+    const { page, ids } = await visit("phone", 6, long);
+    await page.locator("#dashboardPageSizeSelect").selectOption("20");
+    await select(page, ids);
+    await page.locator('[data-dashboard-panel-action="delete-selected"]').click();
+    for (const id of ids) await giveAway(id);
+    await page.setViewportSize({ width: 375, height: 667 });
+    await confirm(page);
+    const shown = await screen(page);
+    assert(shown.note === "Delete not confirmed" && (shown.noteText.match(/\(Ref /g) || []).length === 5 && / and 1 more\. /.test(shown.noteText), "the first five missing quotes are not named", shown);
+    const off = await page.evaluate(() => ["#excelGeneratingMessage", "#excelGeneratingCloseButton"].filter((selector) => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector(selector));
+      const box = range.getBoundingClientRect();
+      return box.left < 0 || box.top < 0 || box.right > window.innerWidth || box.bottom > window.innerHeight;
+    }));
+    const shot = path.join(run.runRoot, "bulk-delete-phone.png");
+    await page.screenshot({ path: shot });
+    assert(!off.length, "part of the message or its Close button is off the screen", { off, noteText: shown.noteText });
+    await closeNote(page);
+    return { note: shown.noteText, screenshot: shot };
   },
 };
 

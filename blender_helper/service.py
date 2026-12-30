@@ -335,27 +335,17 @@ class HelperService:
         self._admitted = 0
         self._seen: dict[str, float] = {}
 
-    def check_room(self):
-        """Refuses as busy when one conversion runs and max_waiting wait. Asked before the body is sent too;
-        admitted() checks again, since another request may take the place in between."""
+    def take_place(self):
+        """One conversion runs and at most max_waiting wait; anyone else is told the helper is busy. Whoever
+        takes a place gives it back with leave_place()."""
         with self._state:
-            self._check_room()
-
-    def _check_room(self):
-        if self._admitted >= 1 + self.settings.max_waiting:
-            raise Refused("busy")
-
-    @contextlib.contextmanager
-    def admitted(self):
-        """One conversion runs and at most max_waiting wait; anyone else is told the helper is busy."""
-        with self._state:
-            self._check_room()
+            if self._admitted >= 1 + self.settings.max_waiting:
+                raise Refused("busy")
             self._admitted += 1
-        try:
-            yield
-        finally:
-            with self._state:
-                self._admitted -= 1
+
+    def leave_place(self):
+        with self._state:
+            self._admitted -= 1
 
     def check_headers(self, kind, timestamp, nonce, signature_value, length):
         if kind not in KINDS or not isinstance(timestamp, str) or not _DIGITS.fullmatch(timestamp):
@@ -460,6 +450,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     sys_version = ""
     protocol_version = "HTTP/1.1"
     timeout = 60
+    _has_place = False  # this request holds one of the service's places
 
     @property
     def service(self) -> HelperService:
@@ -479,11 +470,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.headers.get("X-Helper-Kind"), self.headers.get("X-Helper-Time"), self.headers.get("X-Helper-Nonce"),
             self.headers.get("X-Helper-Signature"), self.headers.get("Content-Length"))
 
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        finally:
+            self._leave_place()  # a caller told to go on may be gone before its body is read
+
+    def _take_place(self):
+        if not self._has_place:
+            self.service.take_place()
+            self._has_place = True
+
+    def _leave_place(self):
+        if self._has_place:
+            self._has_place = False
+            self.service.leave_place()
+
+    @contextlib.contextmanager
+    def _admitted(self):
+        """Holds a place for the conversion: the one its go-on took, or one taken now."""
+        self._take_place()
+        try:
+            yield
+        finally:
+            self._leave_place()
+
     def handle_expect_100(self):
-        """A client that sends "Expect: 100-continue" hears a header or busy refusal before it sends the body."""
+        """A client that sends "Expect: 100-continue" hears a header or busy refusal before it sends the body.
+        Telling it to go on takes its place, so no other request can while the body is on its way."""
         try:
             self._checked_headers()
-            self.service.check_room()
+            self._take_place()
         except Refused as refusal:
             self._note(refusal.status, refusal.code, None, time.monotonic(), refusal.cause)
             self._refuse(refusal)
@@ -499,7 +516,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             nonce = self.headers.get("X-Helper-Nonce")
             signed = self.headers.get("X-Helper-Signature")
             deadline = time.monotonic() + self.service.receive_seconds(timestamp)
-            with self.service.admitted(), self.service.job() as job:
+            with self._admitted(), self.service.job() as job:
                 input_path = os.path.join(job, INPUT_NAMES[kind])
                 digest = self._receive(input_path, length, deadline)
                 self.service.verify(kind, timestamp, nonce, signed, digest)

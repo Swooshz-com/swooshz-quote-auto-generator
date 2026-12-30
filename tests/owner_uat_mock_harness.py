@@ -88,6 +88,8 @@ def serve(storage: str) -> int:
         raw = scenario['raw']
         # The provider path turns the AI's quantity_estimated flags into Est. marks before admission.
         if scenario.get('mark_estimates'): webapp.mark_ai_estimated_quantities(raw)
+        # The sizing step of a real draft, which asks staff about a line whose size the reply leaves open.
+        if scenario.get('complete_quantities'): raw = webapp.complete_predicted_quantities(raw, payload, auth_session)
         mock_invocations += 1
         (Path(sys.argv[2]).parent/'mock-provider-count.json').write_text(json.dumps({'mock_invocations':mock_invocations,'ai':'switched off'})+'\n')
         return webapp.normalize_ai_draft(raw,payload,require_confidence=True,auth_session=auth_session)
@@ -98,8 +100,8 @@ def serve(storage: str) -> int:
     pricing_import = json.loads(scenario_path.read_text(encoding='utf-8')).get('pricing_import') if scenario_path.is_file() else None
     if pricing_import is not None:
         original_gateway = webapp.configured_ai_gateway
-        webapp.configured_ai_gateway = lambda feature, *args, **kwargs: (
-            None if feature == 'pricing_reference_import' else original_gateway(feature, *args, **kwargs))
+        webapp.configured_ai_gateway = lambda *args, **kwargs: (
+            None if args[:1] == ('pricing_reference_import',) else original_gateway(*args, **kwargs))
         webapp.request_openai_pricing_catalog_import = lambda *_args, **_kwargs: webapp.PRICING_IMPORT.admit(pricing_import)
     if storage != 'file':
         # Saving the seed reference would ask the AI for matching terms; the fixture rows already have them.
@@ -137,9 +139,24 @@ def serve(storage: str) -> int:
 
     # While this file is beside the scenario, quotes are saved as before the PDF page limit: for quotes that hold more.
     page_limit, before_page_limit = webapp.MAX_DRAFT_PDF_PAGES, scenario_path.parent / 'before-pdf-page-limit'
+    # And while one of these is, amounts are worked out as in quotes saved before a rule of scripts/commercial_amounts.py: as
+    # binary numbers, or a line at an exchange rate converted whole.
+    def binary(value, multiplier, _saved=None):
+        return webapp.round_commercial_cents(value * multiplier)
+    amounts = {name: getattr(webapp, name) for name in ('row_basis_amount', 'converted_line_amount', 'tax_cents')}
+    earlier_amounts = {
+        'before-exact-cents': {'row_basis_amount': binary, 'tax_cents': binary,
+                               'converted_line_amount': lambda *, rate, basis_amount, **_numbers: binary(basis_amount, rate)},
+        'before-converted-lines': {'converted_line_amount': lambda *, rate, basis_amount, saved=None, **_numbers:
+                                   webapp.round_commercial_cents(basis_amount, rate, saved)},
+    }
     class OwnerUatHandler(HarnessHandler):
         def do_POST(self):
             webapp.MAX_DRAFT_PDF_PAGES = sys.maxsize if before_page_limit.exists() else page_limit
+            vars(webapp).update(amounts)
+            for flag, earlier in earlier_amounts.items():
+                if (scenario_path.parent / flag).exists():
+                    vars(webapp).update(earlier)
             super().do_POST()
 
     clock = HarnessClock()

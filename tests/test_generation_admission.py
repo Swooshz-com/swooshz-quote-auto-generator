@@ -124,6 +124,8 @@ class GenerationAdmissionCases:
                 env.update(fixture.hosted_storage_env(SQAG_DATABASE_URL=database_url, SQAG_ARTIFACT_STORAGE_MODE=mode))
             stack.enter_context(mock.patch.dict(os.environ, env, clear=True))
             stack.enter_context(mock.patch.dict(s.JOBS, {}, clear=True))
+            # A quote's folder may get the inode of one a test before it deleted, and its admission with that.
+            stack.enter_context(mock.patch.dict(s.LOCAL_GENERATION_ADMISSIONS, {}, clear=True))
             stack.enter_context(mock.patch.object(s, "read_dotenv_value", side_effect=existing.env_only_dotenv_value))
             stack.enter_context(mock.patch.object(s, "configured_object_storage_backend", return_value=s.InMemoryObjectStorageBackend()))
             stack.enter_context(mock.patch.object(s, "validated_platform_auth_session", side_effect=lambda value: value))
@@ -237,6 +239,43 @@ class GenerationAdmissionCases:
             if reason == "superseded_generation":
                 self.assertEqual(category["error_category"], "superseded_generation")
 
+    def test_a_run_whose_quote_is_deleted_says_so_and_saves_no_file(self):
+        """No newer Excel was started: the quote is gone (#250)."""
+        for mode in self.modes:
+            for staged in (False,) if mode == "file" else (False, True):
+                with self.subTest(mode=mode, staged=staged), self.case(mode):
+                    run = AdmissionRun(self, "gone").admit()
+                    if staged:
+                        run.stage()
+                    self.assertTrue(self.storage.delete_quote_session(self.session_id))
+                    body = run.finish()["result"]
+                    # File storage finds the quote's folder retired first, and says that.
+                    expected = (None, "STATE_CONFLICT", [s.QUOTE_SESSION_RETIRED_MESSAGE]) if mode == "file" else (
+                        "quote_gone", "NOT_FOUND", ["This quote was deleted while its file was being made, so no file was saved."])
+                    self.assertEqual((body["status"], body.get("reason_code"), body.get("error_code"), body["errors"]), ("failed", *expected))
+                    self.assertNotIn("files", body)
+                    self.assertFalse(self.metadata(), "the run brought the deleted quote back")
+
+    def test_a_run_of_a_quote_that_is_gone_says_so_before_it_makes_a_file(self):
+        """Deleted before the run read it, or just after (#209). An earlier page reads the reason, as before."""
+        read_quote = s.read_pricing_ledger_record
+        for mode in self.modes:
+            for late in (False,) if mode == "file" else (False, True):
+                with self.subTest(mode=mode, late=late), self.case(mode):
+                    run = AdmissionRun(self, "late" if late else "early")
+
+                    def then_deleted(*args, **kwargs):
+                        found = read_quote(*args, **kwargs)
+                        self.assertTrue(self.storage.delete_quote_session(self.session_id))
+                        return found
+
+                    if not late:
+                        self.assertTrue(self.storage.delete_quote_session(self.session_id))
+                    with mock.patch.object(s, "read_pricing_ledger_record", side_effect=then_deleted if late else read_quote):
+                        body = run.start().finish()["result"]
+                    self.assertEqual((body["status"], body.get("reason_code"), body.get("quote_gone")), ("failed", "quote_draft_stale", True), body)
+                    self.assertFalse(run.rendering.is_set(), "a file was made for a deleted quote")
+
     # --- the invariant model, one row per case ------------------------------------------------------------------
     #
     # Each step is (command, run): admit / stage / finish / fail act on a run; save changes the quote's version.
@@ -314,6 +353,32 @@ class GenerationAdmissionCases:
                     continue  # file and local-artifact storage stage and publish in one step
                 with self.subTest(mode=mode, row=title), self.case(mode):
                     self.check_model_row(steps, expect)
+
+    def test_a_failed_excel_names_the_version_of_the_quote_it_left(self):
+        """The page's next save names that version, or the one it sent when the answer names none, as a failed publication
+        leaves the quote as it was. With another version the save is refused as a change in another tab (#445)."""
+        for mode in self.modes:
+            for stops_at in ("generator", "publication", "publication after a save elsewhere"):
+                if mode in {"file", "local"} and stops_at != "generator":
+                    continue  # file and local-artifact storage stage and publish in one step
+                with self.subTest(mode=mode, stops_at=stops_at), self.case(mode):
+                    sent = self.draft_version()
+                    # The page sends its draft with the run, here with a title that is not saved yet.
+                    self.payload["quote_session"]["draft_state"]["quoteDetails"]["project"]["title"] = "Synthetic title typed last"
+                    run = AdmissionRun(self, "fails").admit()
+                    if stops_at == "generator":
+                        finished = run.finish(fail=True)
+                    else:
+                        run.stage()
+                        if stops_at != "publication":
+                            self.save("Synthetic save in another tab")
+                        with mock.patch.object(s.DatabaseSqagStorage, "publish_quote_session_forensic_transaction",
+                                               side_effect=RuntimeError("synthetic storage failure")):
+                            finished = run.finish()
+                    self.assertEqual(finished["status"], "failed", finished)
+                    known = (finished["result"].get("quote_session") or {}).get("draft_version") or sent
+                    check = self.assertNotEqual if stops_at.endswith("elsewhere") else self.assertEqual
+                    check(known, self.draft_version())
 
     def test_superseded_pdf_run_publishes_nothing_and_says_so(self):
         for mode in self.modes:
@@ -477,21 +542,22 @@ const dialogs = [];
 const context = vm.createContext({
   state: { pricingDraftVersion: "v1", quoteSessionId: "quote-synthetic", activeAppView: "quote", quoteViewOnly: false },
   saveSessionState() {},
-  safeQuoteSessionId: value => value,
+  safeQuoteSessionId: value => value, otherBoxIsOpen: () => false, queueActionButtonFocus: button => button.focus(),
   showExcelGeneratingModal: options => dialogs.push({ ...options }),
   elements: {
     excelGeneratingSpinner: {}, excelGeneratingActions: { prepend() {} }, excelGeneratingActionButton: {},
     excelGeneratingModal: { classList: { add() {} } }, saveAsNewQuoteButton: { focus() {} },
     reopenQuoteButton: {}, excelGeneratingCloseButton: { focus() {} },
   },
-  genericFailureMessages: () => ["generic"],
+  genericFailureMessages: () => ["generic"], ownQuoteSaves: {}, document: { activeElement: null },
+  recoveryAcknowledgement: () => null, forgetRecoveryAcknowledgedDraft() {},
   // Codes on messages have their own test (tests/test_error_codes.py); here a message is only its words.
   withErrorCode: (text) => text, withErrorCodes: (texts) => texts, errorCodeFrom: () => "INTERNAL_ERROR",
 });
 vm.runInContext([
-  constant("QUOTE_SAVE_CONFLICT_MESSAGE"), constant("GENERATION_SUPERSEDED_MESSAGE"),
-  block("function requireQuoteDraftReopen("), block("function showQuoteNotSavedModal("),
-  block("function generationFailureMessages("), block("class QuoteSaveConflict {"),
+  constant("QUOTE_SAVE_CONFLICT_MESSAGE"), constant("QUOTE_SAVE_UNANSWERED_MESSAGE"), constant("QUOTE_GONE_MESSAGE"), constant("QUOTE_SAVE_UNVERIFIED_MESSAGE"), constant("GENERATION_SUPERSEDED_MESSAGE"),
+  block("function requireQuoteDraftReopen("), block("function quoteHeldCode("), block("function quoteHeldMessage("), block("function showQuoteNotSavedModal("), block("function staffAreTyping("),
+  block("function heldBecause("), block("function generationFailureMessages("), block("class QuoteSaveConflict {"),
   "const quoteSaveConflict = new QuoteSaveConflict({ saveAsNewButton: elements.saveAsNewQuoteButton, reopenButton: elements.reopenQuoteButton });",
   "globalThis.run = (data, version) => generationFailureMessages(data, version, false);",
 ].join("\n"), context);
@@ -500,9 +566,11 @@ const inline = context.run({ status: "failed", reason_code: "superseded_generati
 // The Excel and PDF buttons close "Generating" and ask again once the run ends: the run's own reason, once.
 const afterRun = vm.runInContext("quoteSaveConflict.reportAfterRun()", context);
 const later = vm.runInContext("quoteSaveConflict.reportAfterRun()", context);
+const reopenShown = context.elements.reopenQuoteButton.hidden === false, held = context.state.pricingDraftVersion;
+Object.assign(context.state, { pricingDraftVersion: "v2", quoteSaveUnanswered: "" });
+const gone = [context.run({ status: "failed", reason_code: "quote_gone", error_code: "NOT_FOUND", errors: ["server text"] }, "v2"), dialogs.pop()?.message];
 console.log(JSON.stringify({
-  inline, dialogs, held: context.state.pricingDraftVersion, afterRun, later,
-  reopenShown: context.elements.reopenQuoteButton.hidden === false,
+  gone, inline, dialogs, held, afterRun, later, reopenShown,
 }));
 """
 
@@ -512,6 +580,7 @@ class DirectRouteStatusTest(unittest.TestCase):
         status = s.generation_result_http_status
         self.assertEqual(status(s.generation_superseded("job-synthetic")), 409)
         self.assertEqual(status(s.generation_draft_conflict("job-synthetic")), 409)
+        self.assertEqual(status(s.generation_draft_conflict("job-synthetic", s.GenerationQuoteGone())), 409)
         self.assertEqual(status({"status": "failed", "reason_code": "generation_failed"}), 500)
         self.assertEqual(status({"status": "completed"}), 200)
 
@@ -525,6 +594,8 @@ class SupersededMessageBrowserTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         outcome = json.loads(completed.stdout)
         self.assertEqual(outcome["inline"], [])
+        self.assertEqual(outcome["gone"][0], [])
+        self.assertIn("This quote is no longer in the Dashboard: it was deleted", outcome["gone"][1])
         self.assertEqual(len(outcome["dialogs"]), 3, outcome)
         for dialog in outcome["dialogs"][:2]:  # the run's dialog, then the button's re-ask after "Generating" closes
             self.assertEqual((dialog["message"], dialog["title"]), (SUPERSEDED_MESSAGE, "Excel stopped"))

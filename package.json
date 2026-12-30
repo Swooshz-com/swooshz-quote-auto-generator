@@ -2,17 +2,17 @@
   "name": "swooshz-quote-generator",
   "version": "0.1.0",
   "private": true,
+  "license": "UNLICENSED",
   "type": "module",
   "description": "Local tooling for the Swooshz Quote Generator.",
   "scripts": {
     "playwright:install": "playwright install chromium",
-    "playwright:download-confirm": "node scripts/playwright-download-excel-confirm-regression.mjs",
     "playwright:smoke": "node scripts/playwright-smoke.mjs",
     "playwright:ai-stress": "node scripts/playwright-ai-basis-chat-stress.mjs",
     "playwright:internal-auth": "node scripts/playwright-internal-password-auth.mjs",
     "playwright:screenshot": "node scripts/playwright-smoke.mjs --screenshots",
     "playwright:alpha-smoke": "node scripts/playwright-alpha-smoke.mjs",
-    "playwright:rehearsal-check": "node --test tests/test_rehearsal_check.mjs tests/test_live_e2e.mjs",
+    "playwright:rehearsal-check": "node scripts/rehearsal-check-tests.mjs",
     "playwright:customer-summary": "node scripts/playwright-customer-summary.mjs",
     "playwright:owner-uat-basis": "node scripts/playwright-owner-uat-basis-repair.mjs --lines=24 --latency-ms=800",
     "playwright:click-budget": "node scripts/playwright-basis-click-budget.mjs",
@@ -20,6 +20,6 @@
     "playwright:e2e-quote-flow": "node scripts/e2e-quote-flow.mjs"
   },
   "devDependencies": {
-    "playwright": "^1.65.2"
+    "playwright": "^1.66.1"
   }
 }

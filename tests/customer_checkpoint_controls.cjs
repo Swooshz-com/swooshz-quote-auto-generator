@@ -33,6 +33,9 @@ const QUOTE_COMMERCIAL_REVIEW_STATUS = "review_required";
 const MISSING_PRICING_REFERENCES_MESSAGE = "No synthetic pricing references available";
 const ANALYSIS_MODE_STANDARD = "standard";
 const EMPTY_BASIS = {};
+// These quotes have no Output rows, so none is held.
+const HeldOutput = { besideOutput: (held) => held };
+const rowsAtQuoteRate = (rows) => rows;
 const PRICING_REFERENCE_SOURCES = new Set(["company", "local", "bundled"]);
 const controls = [];
 let state = {};
@@ -90,6 +93,12 @@ function dashboardCommercialsFromState() {return {};}
 function collectTaxDetails() {return {rate: 0};}
 function selectedPricingReferenceTax() {return {rate: 0};}
 function selectedPricingReferenceCurrency() {return "SGD";}
+function setQuoteCurrencyControls() {}
+function quoteCommercialFieldIsTouched() {return false;}
+// Taking a changed reference's currency and tax is covered by the rendered customer summary test; here they never change.
+function takePricingReferenceTax() {return false;}
+function takePricingReferenceTaxToGoOn() {return false;}
+function takePricingReferenceCurrency() {return false;}
 function collectQuoteCurrency() {return "SGD";}
 function collectQuoteExchangeRate() {return 1;}
 function collectRichTextDetails() {return {};}
@@ -171,32 +180,49 @@ const blockedStepMessage = {say() {}, refresh() {}, forget() {}};
 function showBlockedAction() {}
 function showBlockedBasisAction() {}
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; these controls keep the plain dialog.
-const quoteSaveConflict = {held() {return false;}, report() {return false;}, offerChoices() {return false;}};
+const quoteSaveConflict = {held() {return false;}, report() {return false;}, offerChoices() {return false;}, noteSize() {}};
+// A refused save (#209 row 30) is covered by the rendered saved-changes test.
+const refusedQuoteSave = {hold() {}, refused() {}, clear() {}, noteFiles() {}, say() {}};
+// Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
+const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
+let entryNotKept = null;
+const halfTypedReMessage = { now: () => null, restore() {} };
+// So is a message that waits for another box (#209 row 52).
+function otherBoxIsOpen() {return false;}
+// What a refused price says is covered by tests/test_refused_press_browser.py.
+function sayOpenPriceBox() {}
+function queueActionButtonFocus(button) {button?.focus?.();}
+const quoteSavePace = new (eval("(" + source.match(/^class QuoteSavePace \{[^]*?^\}/m)[0] + ")"))();
+function quoteBasisIsTooLong() {return false;}
 const draftFileContents = {noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() {return false;}, listIsOwed() {return false;}, listIsConfirmed() {return true;}, listToSend(files) {return files;}, copySourceFor() {return "";}};
-const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "stepNotSaved", "showQuoteNotSavedModal",
+const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "stepNotSaved", "showQuoteNotSavedModal", "staffAreTyping",
   "safeQuoteSessionId", "isPlainObject", "revisionNumber", "splitLines",
   "normalizeTextNewlines", "normalizedContentFingerprint", "pendingPricingReference",
   "safeQuoteSessionErrorReference", "canStartAnalysis", "startQuoteSessionDraftSaveAfterCustomerStep",
   "currentPricingReference", "pricingReferenceSelectionFromValue", "pricingReferenceFromSelectionValue",
   "pricingReferenceSelectValue", "pendingPricingReferenceSelection", "pendingPricingReferenceSelectionChanged",
+  "pricingReferenceChoiceIsOwed", "pickedPricingReference", "shownPricingReferenceValue",
   "applyPendingPricingReferenceSelection", "resetPendingPricingReferenceSelection", "handleProfileSelectionChange",
-  "quoteCommercialReviewRequired", "clearQuoteCommercialReview", "clearGeneratedQuoteState", "setDownloadFiles",
+  "quoteCommercialReviewRequired", "quoteCommercialSnapshotPricingBasis", "clearQuoteCommercialReview", "clearGeneratedQuoteState", "setDownloadFiles",
   "quoteDraftHasAiAnalysis", "quoteDraftHasOutputState", "quoteHasDerivedResults", "quoteDependencyChangesForNext",
   "quoteDependencyChangeCopy", "hideQuoteDependencyConfirmModal", "cancelQuoteDependencyChange", "requestQuoteDependencyChangeConfirmation",
   "confirmQuoteDependencyChange", "missingCustomerFields", "customerDetailsBlockReason",
-  "missingQuoteCompanyFields", "missingDetailFields", "startAnalysisBlockReason", "quoteCompanyDetailsBlockReason",
-  "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "currentReinclusionRows", "withoutReincludedSelection", "buildSessionSnapshot", "pendingReinclusionTagged", "pendingReinclusionDraftBasis", "recordSavedExclusions", "currentQuoteSessionDraftState", "currentQuoteSessionPayload", "buildPayload",
-  "quoteSessionDraftComparisonKey", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "quoteSessionDraftIsConfirmed", "saveCurrentQuoteSession",
+  "pictureLogoDataUrl", "missingQuoteCompanyFields", "missingDetailFields", "startAnalysisBlockReason", "quoteCompanyDetailsBlockReason",
+  "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "currentReinclusionRows", "withoutReincludedSelection", "outputIsOlder", "outputRowsAreTheLines", "quoteLineItems", "quoteWorkflowStage", "buildSessionSnapshot", "currentAnalysisFindings", "pendingReinclusionTagged", "pendingReinclusionDraftBasis", "recordSavedExclusions", "currentQuoteSessionDraftState", "currentQuoteSessionPayload", "buildPayload",
+  "quoteSessionDraftComparisonKey", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "recoveryAcknowledgement", "draftApartFromPricingReview", "onlyPricingReviewChangedDraft", "quoteSessionDraftIsConfirmed", "saveCurrentQuoteSession",
   "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
   "validQuoteDraftVersion", "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen",
-  "saveQuoteSessionDraftState", "quoteSessionDraftStateCanSave", "quoteSessionSaveFailureFrom",
+  "quoteHasRows", "openBoxHoldsSave", "saveQuoteSessionDraftState", "quoteSessionDraftStateCanSave", "quoteSessionSaveFailureFrom",
   "markQuoteSessionDraftSaveStartedAfterCustomerStep", "quoteSessionDraftReachedCustomerStep",
-  "quoteCommercialStrictDataEqual", "customerStepCheckpointForCurrent", "customerStepCheckpointWithAddedFieldDefaults",
+  "quoteCommercialStrictDataEqual", "customerStepCheckpointForCurrent", "customerStepCheckpointWithAddedFieldDefaults", "customerStepTextsAsSaved",
   "customerStepCheckpointIsCurrent",
   "customerNextBlockReason",
   "checkpointGatedSidePanel", "advanceCustomerStep", "sidePanelBlockReason", "setSidePanel",
   "activeSidePanelIndex", "nextStepBlockReason", "updateSidePanelNav", "appIsBusy", "appBusyTitle", "quoteOutputProgressForNavigation",
-  "commitActiveOutputEditor", "goToNextSidePanel", "goToPreviousSidePanel", "furthestQuoteSessionSidePanel", "restoredQuoteSessionSidePanel"];
+  "commitActiveOutputEditor", "readPricingReferencesBeforeChoice", "goToNextSidePanel", "goToPreviousSidePanel", "furthestQuoteSessionSidePanel", "openingQuoteSessionSidePanel", "undecidedLines", "restoredQuoteSessionSidePanel"];
+const WAITING_STAGES = ["analyzing", "generating"];
+// No quote here holds a line; the rule for undecided lines runs in quote_truth_harness.cjs (opens).
+const normalizeQuoteBasisSections = () => [];
 let recoveryAcknowledgedDraft = {sessionId: "", version: "", fingerprint: ""};
 eval(functions.map(extract).join("\n"));
 function fresh() {
@@ -220,7 +246,7 @@ function fresh() {
   elements.quoteDependencyConfirmModal.hidden = true;
   elements.clientName.value = "Synthetic Customer";
   elements.knownDetails.value = "";
-  state.headerLogo = {data_url: "synthetic"};
+  state.headerLogo = {data_url: "data:image/png;base64,iVBORw0KGgo="};
   updateSidePanelNav();
 }
 function selectB() {elements.profileSelect.value = "company::reference-b"; handleProfileSelectionChange();}
@@ -345,6 +371,28 @@ function control(name, action) {action(); controls.push(name);}
       assert.strictEqual(setSidePanel("quote_company"), false);
       assert.strictEqual(restoredQuoteSessionSidePanel({activeSidePanel: "output"}), "customer");
     });
+  }
+  // #445: the server keeps each white space of a saved text as one space (quote_session_draft_state_value), while the boxes
+  // show a name or title typed on two lines as it was typed. These are the texts tests/test_customer_checkpoint.py sent
+  // through the server's own saving. A page left open over the update still holds the text as it was typed. Show name is a plain
+  // box that shows the server's text when reopened, so it never had the fault.
+  const typed = JSON.parse(process.env.SQAG_CHECKPOINT_TEXTS || "null");
+  if (typed) {
+    const boxes = {clientName: ["client", "name"], clientAttention: ["client", "attention"], clientTitle: ["client", "title"], clientAddress: ["client", "address"],
+      projectTitle: ["project", "title"], showName: ["project", "show_name"], projectNumber: ["project_number"]};
+    for (const [box, path] of Object.entries(boxes)) for (const [name, {text, saved}] of Object.entries(typed)) for (const [holder, kept] of [["server", saved], ["open page", text]]) {
+      fresh(); elements[box].value = text; state.customerStepCheckpoint = clone(customerStepCheckpointForCurrent());
+      const owner = path.slice(0, -1).reduce((at, key) => at[key], state.customerStepCheckpoint.customer);
+      owner[path.at(-1)] = kept;
+      control(`${box} typed ${name} is still the same one, held by the ${holder}`, () => {
+        state.outputRows = [{}];
+        assert.strictEqual(customerStepCheckpointIsCurrent(), true);
+        assert.strictEqual(restoredQuoteSessionSidePanel({activeSidePanel: "output"}), "output");
+        elements[box].value = `${text} changed`;
+        assert.strictEqual(customerStepCheckpointIsCurrent(), false, "another text is a change");
+      });
+      elements[box].value = "Synthetic";
+    }
   }
   for (const mode of ["failure", "wrong_session", "bad_status"]) {
     fresh(); selectB(); saveMode = mode; await goToNextSidePanel();
