@@ -258,6 +258,7 @@ async function worded() {
   await analyse(page);
   await readDialog(page, "after the analysis");
   await run.openPanel(page, "images");
+  await readDialog(page, "at a change of step");
   assert(!(await onPage(page)).upload.includes("too long"), "the Upload step says it");
   await (await logoutSays(page)).anyway();
   return {};
