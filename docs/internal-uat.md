@@ -90,9 +90,9 @@ messages current by hand.
   - An old Excel kept beside newer prices, another currency at rate 1 and a
     typed price on Waste disposal: the second quote has one rate and one priced
     service row, to keep the run short.
-  - The rest: the page alone decides them, and live serves the page file that
-    CI tested. DB-04, DB-05, DB-07 and the buttons of PR-07 have no browser test
-    in CI either.
+  - The rest: the page decides them, for DB-10 and TG-01 together with the
+    server, and CI tests both. Live serves the page file that CI tested. DB-04,
+    DB-05, DB-07 and the buttons of PR-07 have no browser test in CI either.
 - **Order:** top to bottom. Earlier sections make the quotes, profiles and
   references that later sections use.
 - **Role:** `A` admin, `S` staff (the operator role), `B` both. A `B` line runs
@@ -471,11 +471,11 @@ here never makes one a `PASS`.
 | Large images with Known details | `large-photos-and-known-details`: two photos of 10 MB and a booth size in Known details that differs from the AI's. Apply sizes the floor, a typed quantity stays, a refresh keeps both, and the saved quote, Excel and PDF are right. | The real AI's reading of the pictures and of the size typed in Known details; photos from a real camera. | UP-05, AN-03 and QB-08. |
 | Typed prices, Re and Re-Analyse | `manual-prices-re-analysis`: typed and Included prices stay with their lines through Re and Re-Analyse, at the new sizes; a line the analysis words otherwise is asked about again without its old price. | The real AI's answer to Re and its second analysis; new words given to a row on Output. | RE-03 and AN-05. |
 | Duplicate with a changed pricing reference | `duplicate-and-changed-reference` and `changed-reference-tax`: a copy made after a price or the tax changed takes the new ones, the original keeps its own, and no copy is made when the currency changed or the references cannot be read. | A currency changed as an admin does it, by deleting the list and importing it again: the check saves the new currency directly. | TG-01. |
-| Large logo, changed template and reopening | `large-logo-and-changed-template`: a logo close to the 2 MB limit, then another workspace default template with a smaller logo; the quote opened in a second browser has the same figures, and the logo has its new place and size in the Excel and the PDF. | A template tagged to a pricing reference; how the files look to a person. | XP-05, on a quote with a logo of between 1.5 and 2 MB. |
+| Large logo, changed template and reopening | `large-logo-and-changed-template`: a logo close to the 2 MB limit, then another workspace default template with a smaller logo; the quote opened in a second browser has the same figures, and the logo has its new size, in its place, in the Excel and the PDF. | A template tagged to a pricing reference; how the files look to a person. | XP-05, on a quote with a logo of between 1.5 and 2 MB. |
 | Two browsers on one quote | `two-browsers-on-one-quote`: after a price changed in the first, the second gets no Excel or PDF until it reopens the quote. `tests/test_stale_quote_saves_browser.py`: a change or an analysis in the second is not saved over the first, and can be saved as a new quote. | The quote deleted in the first browser while the second has it open. | RO-04. |
 | Analysis interrupted by a refresh and a sign-out | `interrupted-analysis-and-sign-in`: Re-Analyse goes on through a refresh and an ended session, and its lines reach the same quote from one AI call. Logout while it runs asks first; the quote and its files then stay as they were. | The first analysis of a new quote; a Logout in a second window; an analysis as long as a real one. | SI-10 and SI-12. |
 | Priced, Included, priced later and unmatched lines in one quote | `mixed-prices`: lines priced from the reference, typed, Included, priced later and X'd, some of them not in the pricing reference, with the right amounts and totals on Output, the Dashboard, the Excel and the PDF, also after one gets its price later. | An unmatched line that takes a possible match. | QB-05. |
-| The same input from staff and through the API | `tests/test_staff_and_api_same_quote.py`: one large picture, one Known details text and one AI answer. The AI is asked the same, and both quotes have the same lines, sizes and prices, also in their Excel files. | The totals, which differ because only a staff quote has Project management fee and Waste disposal; the PDF. | None: the API is switched off. |
+| The same input from staff and through the API | `tests/test_staff_and_api_same_quote.py`: one large picture, one Known details text and one AI answer. The AI is asked the same, and both quotes have the same lines, sizes and prices, also in their Excel files. | The totals, which differ only when staff price Project management fee or Waste disposal; the PDF. | None: the API is switched off. |
 
 | Line | Do | Expect | Who | Width | Eye | Controls |
 | --- | --- | --- | --- | --- | --- | --- |
