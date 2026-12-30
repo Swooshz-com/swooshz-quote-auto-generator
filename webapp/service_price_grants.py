@@ -13,9 +13,10 @@ to, which the seal knows by a digest (`catalog_item_wording_digest`), sold in th
 gets its price where a staff selection of it would pass (`pricing_selection_compatibility_refusal`).
 Several items alike in all of that are one offer at one price; at two prices, or where the line's
 words leave open whether they mean it on that list (`items_a_line_may_mean`), a person has to choose.
-So has one where the item is now sold in another unit, or where the seal is older than the digest. A
-line whose item the list no longer has, also because its section, name or remarks were edited, loses
-it and is measured in its own unit again, so the price step can offer to price it later.
+So has one where an item of that wording is now listed only in another unit, or where the seal is
+older than the digest. A line whose item the list no longer has, also because its section, name or
+remarks were edited, loses it and is measured in its own unit again, so the price step can offer to
+price it later.
 
 A predicted size (the AI's own estimate, the size re-ask or the booth-size rule; the seal marks its
 row) is not a known size, so its line gets no price here and stays unresolved for a person (owner

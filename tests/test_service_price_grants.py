@@ -513,7 +513,8 @@ class ServicePriceGrantsTest(unittest.TestCase):
             row, grants = flow.price()["b2"], flow.grants()
             self.assertIn("b4", grants)
             flow.export()
-            printed = flow.printed()[0][line[1]] if flow.world.artifacts.files else None
+            amounts = flow.printed()[0] if flow.world.artifacts.files else {}
+            printed = {name.lower(): amount for name, amount in amounts.items()}.get(line[1].lower())
             return flow.state(), grants["b2"]["grant"]["catalog_item_id"] if "b2" in grants else None, row.get("unit_price_override"), printed
 
     def test_an_edited_list_never_gives_a_line_the_price_of_its_items_namesake(self):
@@ -556,6 +557,30 @@ class ServicePriceGrantsTest(unittest.TestCase):
                 ("beside a longer name", (backlit, plain, longer, wall), (backlit, plain, longer, dearer), "workspace-row", 20.0, "240.0")):
             with self.subTest(edited=name):
                 self.assertEqual(self.exported(items, edited), ("completed", granted, price, amount))
+
+    def test_an_item_that_differs_in_any_word_is_another_item(self):
+        # #334 rows 68, 69: the draft's looser reading, by which staff are asked, was taken for proof that two items are the same.
+        # It keeps two remarks, each cut at 180 characters, and drops a leading "No": the first two printed 276.00.
+        own, hired = ["Supplier A", "Hire"], item(23.0, id="workspace-row-2", remarks=["Supplier A", "Hire", "Frontlit"])
+        backlit, long = item(remarks=[*own, "Backlit"]), "Printed on stretch fabric " * 8
+        entry, no_entry = (item(id=row_id, description=name, unit_hint="nos")
+                           for row_id, name in (("workspace-row", "Entry sign"), ("workspace-row-2", "No entry sign")))
+        graphics, sign = ("b2", "Workspace printed graphics", "workspace-row", 12, "sqm"), ("b2", "Entry sign", "workspace-row", 3, "nos")
+        later, kept = ("completed", None, None, TO_BE_DISCUSSED), ("completed", "workspace-row", 20.0, "240.0")
+        for name, items, edited, line, outcome in (
+                ("its remarks edited, a third remark on the other", (item(remarks=own),), (item(remarks=["Supplier B", "Hire"]), hired),
+                 graphics, later),
+                ("its section edited, a third remark on the other", (item(remarks=own),), (item(remarks=own, section="Walls"), hired),
+                 graphics, later),
+                ("deleted, another third remark", (backlit,), (hired,), graphics, later),
+                ("kept, another third remark added", (backlit,), (backlit, hired), graphics, kept),
+                ("deleted, a leading No", (entry, no_entry), (no_entry,), sign, later),
+                ("deleted, a remark that differs after 180 characters", (item(remarks=[long + "backlit"]),),
+                 (item(23.0, id="workspace-row-2", remarks=[long + "frontlit"]),), graphics, later),
+                ("only capitals and spaces edited", (backlit,),
+                 (item(section="GRAPHICS", description="Workspace  Printed graphics", remarks=["SUPPLIER A", "Hire", "backlit"]),), graphics, kept)):
+            with self.subTest(edited=name):
+                self.assertEqual(self.exported(items, edited, line), outcome)
 
     def test_a_seal_made_before_it_told_its_item_from_a_namesake(self):
         # Such a seal prices as before on its own list. On another one nothing says which item it was: no price, and a person decides.

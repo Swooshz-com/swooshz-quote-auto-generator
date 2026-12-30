@@ -27151,20 +27151,13 @@ def provider_measured_rows(raw_rows: list[Any], raw_sections: list[dict[str, Any
         for line_id, line in lines.items() if line_id not in with_row)]
 
 
-def catalog_item_wording(item: dict[str, Any]) -> list[Any]:
-    """The section, name and remarks a person wrote of an item, as the AI is shown them. Search words that staff never see do not
-    tell two apart, nor do capitals, stops and commas in its name, or the unit in front of it; a sign can ("<3m", ">3m").
-    A change of this reading ends the match of every API draft made before it on a price list edited since: such lines are
-    priced later (`catalog_item_wording_digest`)."""
-    remarks = [remark[:MAX_PROMPT_CATALOG_DESCRIPTION_CHARS] for remark in item["remarks"][:MAX_PROMPT_CATALOG_ALIASES]]
-    name = re.sub(r"[\s.,;:'\"]+", " ", clean_text(item["pricing_reference_description"]).casefold()).strip()
-    return [item["section"], without_leading_unit(name), remarks]
-
-
 def catalog_item_wording_digest(item: dict[str, Any]) -> str:
-    """A short digest of `catalog_item_wording`, by which an analysis seal knows its item again on an edited price list
-    (`webapp/service_price_grants.py`). A digest, not the words: remarks are internal and the seal goes to the page."""
-    return hashlib.sha256(json.dumps(catalog_item_wording(item)).encode("utf-8")).hexdigest()[:16]
+    """A short digest of all a person wrote of an item: its section, name and every remark, whole. By it an analysis seal knows its
+    item again on an edited price list (`webapp/service_price_grants.py`), so it has to prove two items the same: only capitals
+    are read alike (runs of spaces the lookup already joins). `ItemsNamedByTheReply.shown` reads more loosely, to know when to
+    ask staff. A digest, not the words: remarks are internal and the seal goes to the page."""
+    wording = [item["section"].lower(), item["pricing_reference_description"].lower(), [remark.lower() for remark in item["remarks"]]]
+    return hashlib.sha256(json.dumps(wording).encode("utf-8")).hexdigest()[:16]
 
 
 class ItemsNamedByTheReply:
@@ -27208,9 +27201,11 @@ class ItemsNamedByTheReply:
 
     @staticmethod
     def shown(item: dict[str, Any]) -> list[Any]:
-        """What a person wrote of an item, as the AI is shown it."""
-        section, name, remarks = catalog_item_wording(item)
-        return [section, catalog_item_unit_hint(item), name, remarks]
+        """What a person wrote of an item, as the AI is shown it. Search words that staff never see do not tell two apart, nor do
+        capitals, stops and commas in its name, or the unit in front of it; a sign can ("<3m", ">3m")."""
+        remarks = [remark[:MAX_PROMPT_CATALOG_DESCRIPTION_CHARS] for remark in item["remarks"][:MAX_PROMPT_CATALOG_ALIASES]]
+        name = re.sub(r"[\s.,;:'\"]+", " ", clean_text(item["pricing_reference_description"]).casefold()).strip()
+        return [item["section"], catalog_item_unit_hint(item), without_leading_unit(name), remarks]
 
     def disagreement(self, each: list[list[Any]]) -> list[str]:
         """The items of one name, sold at two prices or in two units, that a line and its rows name between them."""
