@@ -3,8 +3,9 @@
 // Synthetic data, mocked AI reply, loopback only, no paid AI.
 import { signIn } from "./internal-password-browser-test.mjs";
 import { DETAILS, DRAFT, FinishedQuoteChecks } from "./lib/finished-quote.mjs";
+import { QuoteFlow } from "./lib/quote-flow-steps.mjs";
 import { LogoutPage } from "./lib/logout-page.mjs";
-import { syntheticPdf } from "./lib/synthetic-quote-run.mjs";
+import { duplicateQuote, syntheticPdf } from "./lib/synthetic-quote-run.mjs";
 
 const SESSION = "/api/session";
 const PROFILES = "/api/profiles";
@@ -614,6 +615,23 @@ async function limits(checks) {
   await page.waitForTimeout(500);
   await settle(pages, [...before, "synthetic-sixty.pdf"], /up to 96 pages in total/, "two PDFs of 60 and 70 pages chosen while a PDF is on its way");
 
+  // An analysis asked for while a chosen PDF waits for those pictures waits too, and all the files go.
+  await pages.open();
+  await run.openPanel(page, "images");
+  await choose(page, pdfFile("synthetic-three.pdf", 3));
+  const sent = pages.watch();
+  await run.openPanel(page, "basis");
+  await page.locator("#analyseAgainButton").click();
+  await page.waitForTimeout(500);
+  const waiting = () => page.evaluate(() => [elements.dashboardLoadingTitle.textContent, elements.dashboardLoadingModal.hidden, elements.analysisConfirmModal.hidden]);
+  checks.expect(await waiting(), ["A file is still being read.", false, true], "an analysis asked for while a chosen PDF waits");
+  await pages.held.stop();
+  await page.locator("#analysisConfirmStartButton").click();
+  await comesTrue(page, () => state.activeJob);
+  await flow.idle();
+  checks.expect(sent.filter((body) => body.type === "draft").map((body) => body.payload.images.map((image) => image.name)), [[...before, "synthetic-sixty.pdf", "synthetic-three.pdf"]], "the files of that analysis");
+  await leave(checks);
+
   const side = [];
   for (const width of [310, 320, 330, 340, 350]) side.push(await pictureFile(checks, `synthetic-p-${width}.png`, width));
   const places = await quoteOf("SQ-PLACES", [pdfFile("synthetic-one.pdf", 1), ...side]);
@@ -625,18 +643,41 @@ async function limits(checks) {
   await settle(places, [...seven, "synthetic-added.png"], /1 file skipped because the maximum is 8/, "a PDF and then a picture for the one free place");
 }
 
+const NOT_COPIED = "4 files could not be copied, because the other quote no longer has them. Add them again. Code: NOT_FOUND.";
+
 // A quote deleted on another computer before its pictures were here: its copy has what can still be had, and staff read
 // what cannot. The same files chosen again are in the copy.
 async function copied(checks) {
-  const { page, run } = checks;
+  const { page, flow, run } = checks;
   const quote = await PicturedQuote.make(checks);
   const path = `${LIST}/${quote.id}`;
-  const fresh = await run.signedInPage({ address: "203.0.113.71" }); // a browser that never had the pictures
-  await opened(fresh);
-  const held = await new HeldAnswers(fresh, [path], { only: follows, unsent: [path] }).start();
-  await run.openDashboardQuote(fresh, quote.id, { picturesFollow: true });
+  // A copy of a quote left while its pictures were on their way has them all, also once that late answer is here.
+  let pictureReads = 0;
+  const late = await new HeldAnswers(page, [path], { only: (request) => follows(request) && (pictureReads += 1) === 1 }).start();
+  await run.openDashboardQuote(page, quote.id, { picturesFollow: true });
+  await flow.toDashboard();
+  const { id: whole } = await duplicateQuote(page, quote.id);
+  const inCopy = async () => (await checks.quote(whole)).draft_files.map((file) => [file.name, file.file_role, file.data_url]);
+  const all = quote.files.map((file) => [file.name, file.file_role, file.data_url]);
+  await flow.idle();
+  const atOnce = await inCopy();
+  await late.stop();
+  await page.waitForTimeout(500);
+  await flow.idle();
+  checks.expect([await flow.quoteId() === whole, atOnce, await inCopy(), await unsaved(page)], [true, all, all, [false, false, false]], "the copy of a quote left while its pictures were on their way");
+  await flow.toDashboard();
+
+  const freshWithout = async (address) => {
+    const fresh = await run.signedInPage({ address }); // a browser that never had the pictures
+    await opened(fresh);
+    const held = await new HeldAnswers(fresh, [path], { only: follows, unsent: [path] }).start();
+    await run.openDashboardQuote(fresh, quote.id, { picturesFollow: true });
+    return { fresh, held };
+  };
+  const { fresh, held } = await freshWithout("203.0.113.71"), beside = await freshWithout("203.0.113.72");
   await run.api(page, "DELETE", path);
   await held.stop();
+  await beside.held.stop();
   await run.openPanel(fresh, "customer");
   await fresh.locator("#projectNumberEditor").fill("SQ-CHANGED");
   await fresh.locator("#projectNumberEditor").press("Tab");
@@ -646,13 +687,29 @@ async function copied(checks) {
   const copy = await fresh.evaluate(() => state.quoteSessionId);
   const roles = async () => (await (await fresh.request.get(`${run.server.baseUrl}${LIST}/${copy}`)).json()).quote_session.draft_files.map((file) => file.file_role);
   checks.expect([copy !== quote.id, await roles()], [true, ["quote_company_logo"]], "the copy of a quote deleted before its pictures were here");
-  if (!message.includes("4 files could not be copied, because the other quote no longer has them. Add them again. Code: NOT_FOUND.")) throw new Error(`FAULT the copy lost its pictures without a word: ${message}`);
+  if (!message.includes(NOT_COPIED)) throw new Error(`FAULT the copy lost its pictures without a word: ${message}`);
   await fresh.locator("#excelGeneratingCloseButton").click();
   await run.openPanel(fresh, "images");
   await choose(fresh, await pictureFile(checks, "synthetic-side-320.png", 320));
   await comesTrue(fresh, () => !draftFileContents.listIsOwed() && state.images.some((image) => image.data_url));
   checks.expect([(await pictures(fresh)).drawn, await roles()], [[false, true, false, false], ["reference", "quote_company_logo"]], "a missing picture chosen again");
   await fresh.context().close();
+
+  // The copy is made, and its last save is refused too: one message says both.
+  const other = beside.fresh;
+  await run.openPanel(other, "output");
+  const price = await new QuoteFlow(run, other).openPriceEditor(FLOOR);
+  await price.fill("33");
+  await price.press("Enter");
+  const save = other.getByRole("button", { name: "Save as a new quote" });
+  await save.waitFor({ state: "visible", ...WAIT });
+  let saves = 0;
+  await other.route(`**${LIST}`, (route) => (route.request().method() === "POST" && (saves += 1) === 2 ? route.fulfill({ status: 500, json: { status: "failed", errors: ["Synthetic"] } }) : route.fallback()));
+  await save.click();
+  await comesTrue(other, () => !appIsBusy() && !state.quoteSessionRestoreBusy && !elements.excelGeneratingModal.hidden);
+  const both = await other.evaluate(() => [elements.excelGeneratingTitle.textContent, elements.excelGeneratingMessage.textContent]);
+  checks.expect([saves >= 2, both[0], /^Quote could not be saved\./.test(both[1]), both[1].endsWith(NOT_COPIED)], [true, "Quote not saved", true, true], `the copy's refused last save and its missing files are not said together (${both[1]})`);
+  await other.context().close();
 }
 
 // The connection fails while the pictures are on their way. Lost once, they are asked for again; and a file added meanwhile
@@ -721,6 +778,74 @@ async function lost(checks) {
   await short(false);
 }
 
+// A quote in another currency than its prices. At a rate of 1 nobody typed it says so on opening, before its pictures are
+// here, once and until staff close it. Left with its rate empty it is not saved whole: a new sign-in opens it and says why.
+async function currency(checks) {
+  const { page, flow, run } = checks;
+  // A price typed in the quote's currency would keep that currency.
+  checks.priced = async (details, references) => {
+    await run.buildToBasis(page, { details, references });
+    await run.tickOpenLines(page);
+    await flow.confirmPricing();
+  };
+  const quote = await PicturedQuote.make(checks);
+  const choose = async (code) => { await run.openPanel(page, "customer"); await page.locator("#quoteCurrency").selectOption(code); };
+  await run.openDashboardQuote(page, quote.id);
+  await choose("USD");
+  await page.locator("#quoteExchangeRate").fill("1");
+  await page.locator("#quoteExchangeRate").press("Tab");
+  await page.locator("#sideNextButton").click();
+  await page.waitForFunction(() => state.activeSidePanel === "quote_company" && !appIsBusy(), null, WAIT);
+  await leave(checks);
+  // As a quote saved before the page kept that staff typed the 1.
+  const { draft_state: { rateOfOneMeant, ...draft }, ...now } = await checks.quote(quote.id);
+  const before = await run.api(page, "POST", LIST, { session_id: quote.id, customer_summary: now.customer_summary, quote_company_profile: now.quote_company_profile, pricing_reference: now.pricing_reference,
+    commercials: now.commercials, status: { quote_generated: false }, expected_draft_version: now.draft_version, draft_state: draft });
+  checks.expect([rateOfOneMeant, before.status], [["SGD USD"], 200], "the quote as saved before");
+  await page.evaluate(() => {
+    window.messages = [];
+    const popup = elements.stepMessagePopup;
+    const note = () => { const words = popup.hidden ? "" : popup.querySelector("p").innerText; if (words !== window.messages.at(-1)) window.messages.push(words); };
+    new MutationObserver(note).observe(popup, { subtree: true, childList: true, characterData: true, attributes: true });
+  });
+  await quote.open();
+  const early = await checks.said();
+  await quote.held.stop();
+  await drawn(page, 4);
+  await flow.idle();
+  const said = await page.evaluate(() => window.messages.filter(Boolean));
+  checks.expect([/^This quote is in USD at an exchange rate of 1: SGD /.test(early), said, await checks.said()], [true, [early], early], "the message about a rate of 1 while the pictures are on their way");
+  await checks.closeMessage();
+
+  await choose("THB");
+  await flow.idle();
+  await run.api(page, "POST", "/logout");
+  await page.reload();
+  await signIn(page, run.server.baseUrl);
+  await opened(page);
+  await page.waitForFunction(() => !appIsBusy(), null, WAIT);
+  const { quoteDetails } = (await checks.quote(quote.id)).draft_state;
+  checks.expect(await page.evaluate(() => [state.activeAppView, elements.quoteCurrency.value, elements.quoteExchangeRate.value, elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingMessage.textContent]),
+    ["quote", "THB", "", "Quote could not be saved. Enter an exchange rate above 0 on the Customer step. Code: NEEDS_INPUT."], "a new sign-in drops a currency whose rate is still empty");
+  checks.expect([quoteDetails.currency, quoteDetails.exchange_rate], ["USD", 1], "the saved quote took a rate nobody typed");
+}
+
+// Staff sign out while a quote's pictures are on their way: nothing of it reaches the next person in this window.
+async function handover(checks) {
+  const { page, run } = checks;
+  const quote = await PicturedQuote.make(checks);
+  await quote.open();
+  await signOut(page);
+  const seen = await watchFor(page, "Synthetic Customer");
+  await signIn(page, run.server.baseUrl, ...ANOTHER_PERSON);
+  await quote.held.stop();
+  await opened(page);
+  await page.waitForTimeout(500);
+  const after = await page.evaluate((id) => ({ email: state.staffEmail, quote: state.quoteSessionId || "", quotes: state.quoteSessions.length, files: state.images.length,
+    stored: Object.keys(localStorage).filter((key) => localStorage.getItem(key).includes(id)) }), quote.id);
+  checks.expect([after, await seen()], [{ email: ANOTHER_PERSON[0], quote: "", quotes: 0, files: 0, stored: [] }, { words: false, message: "" }], "the next person after a sign-out with pictures on their way");
+}
+
 // Whether the Upload step ever called a file unavailable from now on.
 async function watchUnavailable(page) {
   await page.evaluate(() => {
@@ -730,4 +855,4 @@ async function watchUnavailable(page) {
   return () => page.evaluate(() => window.everUnavailable);
 }
 
-await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made, kept, again, pictured, changing, limits, copied, lost });
+await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made, kept, again, pictured, changing, limits, copied, lost, currency, handover });

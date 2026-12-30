@@ -202,7 +202,7 @@
   "tests/test_exchange_rate_browser.py": 105.0,
   "tests/test_exchange_rate_refusal.py": 0.8,
   "tests/test_fast_sign_in_browser.py": 210,
-  "tests/test_fast_sign_in_files_browser.py": 170,
+  "tests/test_fast_sign_in_files_browser.py": 235,
   "tests/test_fast_steps_browser.py": 70,
   "tests/test_fetch_blender_helper_dist.py": 0,
   "tests/test_finished_quote_kept.py": 19.2,
