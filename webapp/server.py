@@ -602,6 +602,7 @@ PLATFORM_FINALIZATION_ENDPOINT = "/api/auth/platform/finalize"
 TELEMETRY_FEED_ENDPOINT = "/api/platform/telemetry/feed"
 PLATFORM_APP_KEY = "sqag"
 PLATFORM_LAUNCH_TOKEN_HEADER = "X-App-Launch-Token"
+PICTURES_HEADER = "X-SQAG-Pictures"  # "later": the page opens a quote without its pictures' contents and asks for them behind it (#429).
 PLATFORM_FINALIZATION_HANDLE_HEADER = "X-SQAG-Finalization-Handle"
 PLATFORM_SERVICE_AUTHORIZATION_HEADER = "X-SQAG-Service-Authorization"
 PLATFORM_VALIDATION_GRANT_HEADER = "X-SQAG-Validation-Grant"
@@ -687,6 +688,10 @@ RATE_LIMIT_LAST_PRUNE_AT = 0.0
 RATE_LIMIT_LOCK = threading.Lock()
 class ThreadingHTTPServer(_ThreadingHTTPServer):
     """Own authentication state, and the composed Quotation API if any, for exactly this running HTTP instance."""
+    # Connections that may wait to be taken: each question is one of its own, and a page that opens asks many at once. With the
+    # standard 5, a few people opening the app together were refused, or waited a second to try again.
+    request_queue_size = 128
+
     def __init__(self, *args, internal_auth=None, quote_api_admission=None, whats_new=None, quote_api=None,
                  **kwargs):
         self.quote_api = quote_api  # QuoteApiAssembly; None while the Quotation API switch is off.
@@ -13168,8 +13173,13 @@ class LocalSqagStorage:
     def list_quote_sessions(self) -> list[dict[str, Any]]:
         return list_quote_sessions()
 
-    def get_quote_session(self, session_id: str, *, include_draft_state: bool = False) -> dict[str, Any] | None:
-        return get_quote_session(session_id, include_draft_state=include_draft_state)
+    def get_quote_session(
+        self, session_id: str, *, include_draft_state: bool = False, pictures_later: bool = False,
+    ) -> dict[str, Any] | None:
+        session = get_quote_session(session_id, include_draft_state=include_draft_state)
+        if session and pictures_later and include_draft_state:
+            session["draft_files"] = [picture_without_contents(record) or record for record in session["draft_files"]]
+        return session
 
     def quote_session_file_checksums(self, session_id: str) -> frozenset[str]:
         return draft_file_checksums(read_quote_session_draft_files(session_id))
@@ -18624,16 +18634,23 @@ class DatabaseSqagStorage:
                 sessions.append(session)
         return sorted(sessions, key=lambda item: (iso_timestamp_sort_value(item.get("updated_at")), clean_text(item.get("session_id")).casefold()), reverse=True)
 
-    def get_quote_session(self, session_id: str, *, include_draft_state: bool = False) -> dict[str, Any] | None:
+    def get_quote_session(
+        self, session_id: str, *, include_draft_state: bool = False, pictures_later: bool = False,
+    ) -> dict[str, Any] | None:
         reads = self.one_answer_reads()
         metadata, draft_files = reads._read_quote_session_metadata(session_id)
         if not metadata:
             return None
-        if include_draft_state and configured_artifact_storage_mode() == "object":
-            draft_files = self._hydrate_object_draft_files(
-                safe_quote_session_id(session_id, ""),
-                draft_files,
-            )
+        if include_draft_state:
+            # Whole files are read from object storage; one still in the record there needs recovery and is refused as before.
+            in_objects = configured_artifact_storage_mode() == "object"
+            later = pictures_later and not (in_objects and any(clean_text(record.get("data_url")) for record in draft_files))
+            pictures = [picture_without_contents(record) if later else None for record in draft_files]
+            whole = [record for record, picture in zip(draft_files, pictures) if picture is None]
+            if in_objects:
+                whole = self._hydrate_object_draft_files(safe_quote_session_id(session_id, ""), whole)
+            sent = iter(whole)
+            draft_files = [picture or next(sent) for picture in pictures]
         session = reads._public_quote_session(metadata, include_draft_state=include_draft_state, draft_files=draft_files)
         if session:
             if not self._quote_session_editable_by_current_user(metadata):
@@ -21921,6 +21938,13 @@ class StoredPicture:
 def stored_picture(entry: dict[str, Any]) -> StoredPicture | None:
     facts = entry.get("_stored_picture")
     return facts if isinstance(facts, StoredPicture) else None
+
+
+def picture_without_contents(record: dict[str, Any]) -> dict[str, Any] | None:
+    """A saved reference file as a page may show it before its contents; None for any other file, which is sent whole."""
+    if record.get("file_role") != "reference":
+        return None
+    return {key: value for key, value in record.items() if key not in {"data_url", "artifact_kind", "sha256"}}
 
 
 class SavedReferenceFiles:
@@ -41214,7 +41238,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 write_local_log("quote_publication_projection_failed", unexpected_error_log_details(error_reference, exc))
                 self.send_json(failed_result_payload(error_reference), status=500)
                 return
-            self.send_json({"quote_sessions": sessions})
+            self.send_json({"quote_sessions": sessions, "browser_recovery_scope": browser_recovery_scope(auth_session)})
             return
         quote_session_download_match = re.fullmatch(r"/api/quote-sessions/([A-Za-z0-9_-]+)/download/([A-Za-z0-9_-]+)", path)
         if quote_session_download_match:
@@ -41254,7 +41278,10 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 # Asked before the quote is read, so a save said to have arrived is in the quote sent back.
                 told = PAGE_SAVES.answer(normalized_quote_session_metadata(
                     read_pricing_ledger_record(storage, quote_session_detail_match.group(1))[0]), page_saves) if page_saves else {}
-                session = storage.get_quote_session(quote_session_detail_match.group(1), include_draft_state=True)
+                session = storage.get_quote_session(
+                    quote_session_detail_match.group(1), include_draft_state=True,
+                    pictures_later=self.headers.get(PICTURES_HEADER) == "later",
+                )
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
@@ -41358,6 +41385,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 "default_pricing_reference_id": workspace_pricing_reference_id(workspace),
                 "company_id": workspace["company"]["id"],
                 "workspace": workspace,
+                # Whose answer this is: the page asks for it before it knows who is signed in (app.js StartupReads).
+                "browser_recovery_scope": browser_recovery_scope(self.current_auth_session()),
             })
             return
         if path == "/api/settings":

@@ -299,8 +299,8 @@ class RouteBudget:
         self.repeated: dict[str, list[str]] = {}
         self.schema_questions: dict[str, int] = {}
 
-    def call(self, fixture, method, path, body=None, *, auth=True):
-        headers = {}
+    def call(self, fixture, method, path, body=None, *, auth=True, headers=None):
+        headers = dict(headers or {})
         if auth:
             headers["Cookie"] = f"{s.SESSION_COOKIE_NAME}={s.signed_cookie_value(fixture.auth)}"
         if body is not None:

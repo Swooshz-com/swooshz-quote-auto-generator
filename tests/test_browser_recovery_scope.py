@@ -1,3 +1,4 @@
+import socket
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -81,6 +82,27 @@ class BrowserRecoveryScopeTest(unittest.TestCase):
         guard = "if (state.isPageUnloading) return;"
         self.assertIn(guard, body)
         self.assertLess(body.index(guard), body.index('fetch("/api/log"'))
+
+
+class PagesOpeningTogetherTest(unittest.TestCase):
+    """A page that opens asks for the app's files, the session, the profiles and the list at once, each on a connection of its
+    own (#429). Those of several people opening it together wait their turn; none is refused or made to try again."""
+
+    def test_forty_questions_at_once_all_find_room(self):
+        server = webapp.ThreadingHTTPServer(("127.0.0.1", 0), webapp.QuoteRunnerHandler)  # Takes none: the busiest moment.
+        self.addCleanup(server.server_close)
+        waiting = []
+        self.addCleanup(lambda: [connection.close() for connection in waiting])
+        refused = 0
+        for _ in range(40):
+            try:
+                waiting.append(socket.create_connection(server.server_address[:2], timeout=0.5))
+            except OSError:
+                refused += 1
+                if refused == 3:
+                    break  # Enough to say so; each may take its whole limit.
+        self.assertEqual((len(waiting), refused), (40, 0))
+
 
 if __name__ == "__main__":
     unittest.main()
