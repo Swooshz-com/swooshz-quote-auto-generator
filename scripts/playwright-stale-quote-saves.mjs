@@ -2,8 +2,10 @@
 // never throws work away. On every path (an Output price, a step tab, the Dashboard, an analysis that finishes after the
 // other browser saved) the second browser shows "Quote not saved" at once, keeps its work on the page and offers "Save as
 // a new quote" and "Reopen". Saving as a new quote keeps the work under a new quote and shows its reference; the first
-// quote stays exactly as the other browser saved it. Synthetic data and the mock AI only, no paid AI.
+// quote stays exactly as the other browser saved it. The same dialog tells a tab whose Excel a newer one stopped (#209).
+// Synthetic data and the mock AI only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { QuoteFlow } from "./lib/quote-flow-steps.mjs";
 import { signIn } from "./internal-password-browser-test.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -152,6 +154,24 @@ try {
     await second.screenshot({ path: path.join(run.runRoot, `quote-not-saved-${width}.png`) });
   }
   await second.setViewportSize({ width: 1280, height: 900 });
+  // Closed, then an ordinary refresh: the same quote opens by itself with this browser's own price, and the dialog says
+  // again that it is not saved. The first browser's refresh still shows its own.
+  await second.locator("#excelGeneratingCloseButton").click();
+  const refresh = async (page) => {
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
+    return page.evaluate(() => ({ view: state.activeAppView, session: state.quoteSessionId, step: state.activeSidePanel }));
+  };
+  const afterRefresh = await refresh(second);
+  const toldAgain = await conflictShown(second, "a refresh after Close");
+  assert(toldAgain.message.includes("Reopen drops the changes on this page. Save as a new quote keeps them and leaves the other quote as it is."),
+    "after a refresh the dialog does not say what each button does", toldAgain);
+  const carpetShown = (page) => page.evaluate(() => document.querySelector(`tr[data-output-row="${state.outputRows.findIndex((row) => row.source_basis_line_id === "carpet")}"] [data-output-price-entry="quote"] .output-cell-text`)?.innerText.trim());
+  assert(afterRefresh.view === "quote" && afterRefresh.session === quoteId && afterRefresh.step === "output" && await carpetShown(second) === "30.00",
+    "a refresh after Close lost the work this page could not save", { ...afterRefresh, carpet: await carpetShown(second) });
+  const firstRefreshed = await refresh(first);
+  assert(firstRefreshed.session === quoteId && await carpetShown(first) === "20.00" && !(await dialog(first)) && JSON.stringify(await run.record(quoteId)) === firstSave,
+    "the first browser's refresh does not show its own price", { ...firstRefreshed, carpet: await carpetShown(first) });
   // Closing the dialog keeps the work on the page: another price and a step tab stay on it, and every way off the
   // quote (Back to Dashboard, the brand, Logout) asks again instead of leaving the work behind.
   await second.locator("#excelGeneratingCloseButton").click();
@@ -368,6 +388,91 @@ try {
   assert(priced.length === lines.length && priced.every(([, variant, unit]) => variant === "catalog" && unit > 0), "Confirm did not price the copy", priced);
   assert(JSON.stringify(await run.record(analysedId)) === analysisSave, "the first browser's quote changed");
   result.analysis = { quote: analysedId, copy: analysisCopy.session, lines: copiedLines, priced: priced.length };
+
+  // 6. Excel started in two tabs of one browser on one quote, the later one while the first still runs. Only the later
+  // tab gets the file; the first says why it has none and offers the same three buttons. Reopen gives the quote with its
+  // Excel, and Save as a new quote keeps the first tab's work under a quote of its own.
+  const tab = await run.signedInPage({ address: "198.51.100.6" });
+  const later = await tab.context().newPage();
+  later.on("pageerror", (error) => run.pageErrors.push(error.message));
+  await later.goto(run.server.baseUrl);
+  await later.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+  await run.buildToBasis(tab);
+  await run.tickOpenLines(tab);
+  await run.confirm(tab);
+  await tab.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
+  await idle(tab);
+  const sharedId = await tab.evaluate(() => state.quoteSessionId);
+  const files = new Map([[tab, []], [later, []]]);
+  for (const [page, got] of files) page.on("download", (file) => got.push(file));
+  const holdFile = path.join(run.runRoot, "hold-excel");
+  const waitingRuns = async (count) => {
+    for (const limit = Date.now() + 60000; Date.now() < limit;) {
+      if ((await fs.readFile(holdFile, "utf8")).split("waiting").length > count) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`the server never made Excel ${count}`);
+  };
+  // Both runs wait on the server with their files made; then both go on.
+  const excelInBothTabs = async () => {
+    for (const got of files.values()) got.length = 0;
+    await openOnOtherBrowser(later, sharedId);
+    for (const page of files.keys()) await run.openPanel(page, "output");
+    await idle(later);
+    await fs.writeFile(holdFile, "");
+    await tab.locator("#sideDownloadButton").click();
+    await waitingRuns(1);
+    await later.locator("#sideDownloadButton").click();
+    await waitingRuns(2);
+    const downloaded = later.waitForEvent("download", { timeout: 90000 });
+    await fs.rm(holdFile);
+    const file = await downloaded;
+    await idle(later);
+    await tab.waitForFunction(() => !appIsBusy() && document.querySelector("#excelGeneratingTitle").innerText.trim() === "Excel stopped", null, { timeout: 60000 }).catch(() => {});
+    const stopped = await dialog(tab);
+    assert(stopped?.title === "Excel stopped"
+      && stopped.message === "A newer Excel for this quote was started in another tab or session. Reopen the quote to get it. Code: STATE_CONFLICT.",
+    "the tab whose Excel was stopped does not say why", stopped);
+    assert(JSON.stringify(stopped.order) === JSON.stringify(["excelGeneratingCloseButton", "reopenQuoteButton", "saveAsNewQuoteButton"]),
+      "the stopped Excel's dialog does not offer Close, Reopen, then Save as a new quote", stopped);
+    const laterDialog = await dialog(later);
+    assert(files.get(tab).length === 0 && files.get(later).length === 1 && file.suggestedFilename() === "quotation.xlsx" && !laterDialog,
+      "the later tab alone should get the Excel, with nothing said", { first: files.get(tab).length, later: files.get(later).length, laterDialog });
+    await new QuoteFlow(run, later).checkExcelIsOutput(await fs.readFile(await file.path()));
+  };
+  await excelInBothTabs();
+  for (const [width, height] of [[1440, 900], [375, 812]]) {
+    await tab.setViewportSize({ width, height });
+    await tab.screenshot({ path: path.join(run.runRoot, `excel-stopped-${width}.png`) });
+    // Each button is on the screen with nothing over it.
+    const unusable = await tab.evaluate(() => [...document.querySelectorAll("#excelGeneratingActions > button")].filter((button) => !button.hidden).filter((button) => {
+      const box = button.getBoundingClientRect();
+      const inside = box.width > 0 && box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
+      return button.disabled || !inside || !button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+    }).map((button) => button.innerText));
+    assert(!unusable.length, `a button of the stopped Excel's dialog cannot be pressed at ${width} px`, unusable);
+  }
+  await tab.setViewportSize({ width: 1280, height: 900 });
+  await tab.locator("#reopenQuoteButton").click();
+  await tab.waitForFunction(() => !appIsBusy() && !state.quoteSessionRestoreBusy && document.querySelector("#excelGeneratingModal").hidden, null, { timeout: 60000 });
+  assert(await tab.evaluate(() => state.quoteSessionId) === sharedId && !(await dialog(tab)), "Reopen after a stopped Excel does not open the quote without a message", await dialog(tab));
+  await run.openPanel(tab, "output");
+  const reopenedFlow = new QuoteFlow(run, tab);
+  await reopenedFlow.checkExcelIsOutput(await reopenedFlow.excel());
+  // Again, on a new price so that both tabs need a new Excel; this time the first tab's work becomes a new quote.
+  await editPrice(tab, "carpet", 23);
+  await idle(tab);
+  await excelInBothTabs();
+  const newest = JSON.stringify(await run.record(sharedId));
+  const rowsStopped = (await reopenedFlow.output()).rows;
+  const stoppedCopy = await saveAsNew(tab, sharedId);
+  await run.openPanel(tab, "output");
+  assert(JSON.stringify((await reopenedFlow.output()).rows) === JSON.stringify(rowsStopped) && await savedPrice(stoppedCopy.session, "carpet") === 23,
+    "the quote saved from a stopped Excel does not hold the same rows and prices", (await reopenedFlow.output()).rows);
+  assert(JSON.stringify(await run.record(sharedId)) === newest, "saving a stopped Excel's work as a new quote changed the other quote");
+  await tab.locator("#backToDashboardButton").click();
+  for (const id of [sharedId, stoppedCopy.session]) await tab.locator(`#dashboardSessionsList [data-quote-session-id="${id}"]`).waitFor({ state: "visible", timeout: 30000 });
+  result.stoppedExcel = { quote: sharedId, copy: stoppedCopy.session, panel: stoppedCopy.panel };
   run.finish(result);
 } catch (error) {
   run.fail(error);

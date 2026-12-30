@@ -184,6 +184,15 @@ const expectPriced = async (page, table) => {
   }
 };
 
+// What Output says above its table, and a row as it reads there: its number, size, price and amount.
+const outputMessages = (page) => page.locator("#pricingReviewMessages .message").allInnerTexts();
+const rowShown = (page, id) => page.evaluate((lineId) => {
+  const index = state.outputRows.findIndex((row) => row.source_basis_line_id === lineId);
+  const row = document.querySelector(`#pricingMatchesBody tr[data-output-row="${index}"]`);
+  const cell = (label) => [...row?.querySelectorAll("td") || []].find((item) => item.dataset.outputLabel.startsWith(label))?.innerText.replace(/\s+/g, " ").trim();
+  return { number: index + 1, description: cell("Description"), quantity: cell("Quantity"), price: cell("Quoted unit price"), amount: cell("Amount") };
+}, id);
+
 const duplicate = async (page, sessionId) => (await duplicateQuote(page, sessionId)).id;
 
 try {
@@ -570,6 +579,26 @@ try {
   await expectSaved("released, after Re", sessionId, Object.fromEntries(released.map((id) => [id, "Include"])));
   await confirmOnce("released", page);
   await expectPriced(page, RELEASED);
+  // Each row that asks reads so on the page, and no Excel is made until they are priced.
+  const waitingRows = [];
+  for (const id of released) {
+    const shown = await rowShown(page, id);
+    if (shown.price !== "???") broken.push(`released: ${id} asks for a price, but its row shows ${JSON.stringify(shown)}`);
+    waitingRows.push(`Row ${shown.number}: Unit price is required.`);
+  }
+  const started = [];
+  page.on("request", (request) => { if (request.method() === "POST" && new URL(request.url()).pathname === "/api/jobs") started.push(request.url()); });
+  page.on("download", (file) => started.push(file.suggestedFilename()));
+  const downloadButton = page.locator("#sideDownloadButton");
+  const off = { disabled: await downloadButton.getAttribute("aria-disabled"), title: await downloadButton.getAttribute("title") };
+  if (off.disabled !== "true" || off.title !== "Price every row first.") broken.push("released: Download Excel is not off with its reason: " + JSON.stringify(off));
+  await downloadButton.click({ force: true });
+  await page.locator("#stepMessagePopup").getByText("Price every row first.").waitFor({ state: "visible", timeout: 15000 })
+    .catch(() => broken.push("released: pressing Download Excel does not say why it is off"));
+  await idle(page);
+  const askedFor = await outputMessages(page);
+  if (!waitingRows.every((start) => askedFor.some((text) => text.startsWith(start)))) broken.push(`released: Output does not ask for ${waitingRows.join(" ")} It says: ${askedFor.join(" | ")}`);
+  if (started.length) broken.push("released: pressing Download Excel while it is off started " + started.join(", "));
   await page.context().close();
 
   // 7. The release copy's sequence for an edited catalogue size: a generated quote reopened with Quote
@@ -580,6 +609,7 @@ try {
   const EDITED = [
     { route: "edited size, Enter", id: "socket", size: "7", ends: "price" },
     { route: "edited size, Escape then click away", id: "chair", cancelled: "9", size: "5", ends: "price" },
+    { route: "edited size, then X, a reopen and a tick", id: "carpet", size: "9", excluded: true, typedSize: 9, ends: "price" },
   ];
   await run.restartServer();
   ({ page, sessionId } = await build());
@@ -610,9 +640,18 @@ try {
     await page.waitForFunction(({ lineId, wanted }) => !appIsBusy() && state.quoteBasisSections.flatMap((section) => section.lines || [])
       .some((line) => line.id === lineId && String(line.quantity) === wanted), { lineId: id, wanted: size }, { timeout: 20000 });
   }
+  for (const { id, excluded } of EDITED) if (excluded) await run.tag(page, id, "Exclude");
   await idle(page);
   await toDashboard(page);
-  await run.openDashboardQuote(page, sessionId);
+  await reopen(page, sessionId);
+  for (const { route, id, size, excluded } of EDITED) {
+    if (!excluded) continue;
+    const line = await page.locator(`#basisReviewSurface li[data-basis-key="${id}"]`).evaluate((row) => ({
+      excluded: row.classList.contains("basis-line-exclude"), pill: row.querySelector(".basis-line-pill").innerText.trim(), size: row.querySelector(".basis-quantity-text").innerText.trim() }));
+    if (!line.excluded || line.pill !== "Exclude" || line.size !== `${size} sqm`) broken.push(`${route}: after the reopen the line reads ${JSON.stringify(line)}`);
+    await run.tag(page, id, "Include");
+  }
+  await idle(page);
   await run.openPanel(page, "output");
   await idle(page);
   await page.locator('tr[data-output-row="0"] [data-output-edit-field="unit_price_override"][data-output-denomination="quote"]').click();
@@ -623,8 +662,9 @@ try {
   await page.waitForFunction(() => state.activeSidePanel === "basis" && !appIsBusy(), null, { timeout: 20000 });
   await confirmOnce("edited sizes", page);
   await expectPriced(page, EDITED);
-  const outputMessages = () => page.locator("#pricingReviewMessages .message").allInnerTexts();
-  if ((await outputMessages()).length) broken.push("edited sizes: Output asks for review of priced rows: " + (await outputMessages()).join(" | "));
+  const carpetRow = await rowShown(page, "carpet");
+  if (carpetRow.quantity !== "9" || carpetRow.price !== "14.40" || carpetRow.amount !== "129.60") broken.push("edited size, then X, a reopen and a tick: Output shows " + JSON.stringify(carpetRow));
+  if ((await outputMessages(page)).length) broken.push("edited sizes: Output asks for review of priced rows: " + (await outputMessages(page)).join(" | "));
   const rowAt = (id) => page.evaluate((rowId) => state.outputRows.findIndex((row) => row.source_basis_line_id === rowId), id);
   await page.locator(`[data-output-delete-row="${await rowAt("chair")}"]`).click();
   await page.locator("#confirmOutputDeleteButton").click();
@@ -643,7 +683,7 @@ try {
   for (const unit of ["sets", "nos"]) await editRow("chair", "unit", unit);
   await idle(page);
   await expectPriced(page, [{ route: "its unit changed and back in Output", id: "chair", ends: "asks" }]);
-  const asked = await outputMessages();
+  const asked = await outputMessages(page);
   const chairRow = `Row ${(await rowAt("chair")) + 1}: `;
   if (!asked.some((text) => text.startsWith(chairRow))) broken.push("unit changed and back: Output shows no price but asks nothing: " + asked.join(" | "));
   await page.locator(`tr[data-output-row="${await rowAt("chair")}"] [data-output-edit-field="unit_price_override"][data-output-denomination="quote"]`).click();
@@ -653,11 +693,45 @@ try {
     const row = state.outputRows.find((entry) => entry.source_basis_line_id === rowId);
     return { variant: row?.pricing_authority?.variant || null, price: row ? effectiveOutputUnitPrice(row) : null };
   }, "chair");
-  const said = await outputMessages();
+  const said = await outputMessages(page);
   if (!(used.variant === "catalog" && used.price === priceList.chair) && !said.length) {
     broken.push(`Use reference price neither priced the row nor said why: ${JSON.stringify(used)}`);
   } else if (used.variant !== "catalog") {
     broken.push(`Use reference price did not price the row at its catalogue price ${priceList.chair}: ${said.join(" | ")}`);
+  }
+  // Re-Analyse then gives the line another catalogue item, not confirmed. The older Output's row is no longer about that
+  // line, so Use reference price says why it cannot price it and changes nothing (#471).
+  for (const unit of ["sets", "nos"]) await editRow("chair", "unit", unit);
+  await idle(page);
+  const TABLE = items[notHeld.table];
+  await run.setScenario({ ...scenario, raw: { ...scenario.raw,
+    quote_basis_sections: scenario.raw.quote_basis_sections.map((section) => ({ ...section, lines: section.lines.filter((line) => line.id !== "table")
+      .map((line) => line.id === "chair" ? { ...line, text: TABLE.text, pricing_keyword: TABLE.keyword } : line) })),
+    line_items: scenario.raw.line_items.filter((row) => row.source_basis_line_id !== "table")
+      .map((row) => row.source_basis_line_id === "chair" ? { ...row, description: TABLE.text, pricing_keyword: TABLE.keyword } : row) } });
+  await run.openPanel(page, "basis");
+  await page.evaluate(() => { window.analysisBefore = state.originalAnalysisSnapshot; });
+  await page.locator("#analyseAgainButton").click();
+  await page.locator("#analysisConfirmStartButton").click();
+  await page.waitForFunction(() => state.originalAnalysisSnapshot && state.originalAnalysisSnapshot !== window.analysisBefore && !appIsBusy(), null, { timeout: 90000 });
+  await run.basisReady(page);
+  await run.tickOpenLines(page);
+  await toDashboard(page);
+  await reopen(page, sessionId);
+  await run.openPanel(page, "output");
+  await idle(page);
+  const shownRows = () => page.locator("#pricingMatchesBody tr[data-output-row]").allInnerTexts();
+  const rowsBefore = JSON.stringify(await shownRows());
+  const oldRow = await rowShown(page, "chair");
+  await page.locator(`tr[data-output-row="${oldRow.number - 1}"] [data-output-edit-field="unit_price_override"][data-output-denomination="quote"]`).click();
+  await page.locator(`button[data-output-reference-action][data-output-row="${oldRow.number - 1}"]`).click();
+  const refusal = `Row ${oldRow.number}: This row is not linked to exactly one Quote Basis line, so its reference price cannot be confirmed. Enter its price instead. Code: `;
+  await page.locator("#pricingReviewMessages .message").filter({ hasText: refusal }).waitFor({ state: "visible", timeout: 15000 })
+    .catch(async () => broken.push("Use reference price on a row whose line has another item now does not say why: " + (await outputMessages(page)).join(" | ")));
+  await idle(page);
+  await page.keyboard.press("Escape");
+  if (oldRow.price !== "???" || JSON.stringify(await shownRows()) !== rowsBefore) {
+    broken.push(`Use reference price on a row whose line has another item now changed Output: ${rowsBefore} became ${JSON.stringify(await shownRows())}`);
   }
 
   if (broken.length) throw new Error(broken.length + " decisions were not kept:\n" + broken.join("\n"));

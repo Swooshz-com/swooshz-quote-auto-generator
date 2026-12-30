@@ -1,6 +1,6 @@
 """Signing out in one window while another window of the same browser is open (#209 rows 35 to 38, 42, 43 and
 68), in a real browser: scripts/playwright-signed-out-elsewhere.mjs. Synthetic data and the mock AI only, no paid AI. Its
-four parts have a server and a browser each, so they run side by side."""
+five parts have a server and a browser each, so they run side by side."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 import subprocess
@@ -55,6 +55,9 @@ CHECKS = {
         'anotherPersonNeverSeesTheRunningAnalysis',
         'anotherPersonNeverSeesTheAnalysisOnScreen',
     ),
+    'freshTab': (
+        'aFreshTabOfAnotherPersonStartsEmpty',
+    ),
 }
 
 
@@ -93,6 +96,9 @@ class SignedOutElsewhereBrowserTest(unittest.TestCase):
 
     def test_another_person_never_gets_it(self):
         self.passes('anotherPerson')
+
+    def test_another_person_starts_empty_in_a_fresh_tab(self):
+        self.passes('freshTab')
 
 
 if __name__ == '__main__':

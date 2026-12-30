@@ -305,9 +305,10 @@ export class SyntheticQuoteRun {
     await this.startServer();
   }
 
-  // A fresh browser, as on another computer. An address makes it its own client for the per-minute request limits.
-  async signedInPage({ operator = false, address = "" } = {}) {
-    const context = await this.server.boundary.newContext(this.browser, { viewport: { width: 1280, height: 900 }, acceptDownloads: true,
+  // A fresh browser, as on another computer. An address makes it its own client for the per-minute request limits. device is
+  // the browser of a phone or a tablet, in Playwright's own words (viewport, hasTouch, isMobile).
+  async signedInPage({ operator = false, address = "", device = {} } = {}) {
+    const context = await this.server.boundary.newContext(this.browser, { viewport: { width: 1280, height: 900 }, acceptDownloads: true, ...device,
       ...(address ? { extraHTTPHeaders: { "X-Forwarded-For": address } } : {}) });
     const page = await context.newPage();
     page.on("pageerror", (error) => this.pageErrors.push(error.message));
@@ -350,8 +351,9 @@ export class SyntheticQuoteRun {
   // loadCompany false picks the company in the list without pressing Load, as staff may: the quote stays a new quote
   // (not one with its own commercial terms), which the server prices by rebuilding Output from Quote Basis.
   // details: what a customer's files must repeat, for a check that reads them: { customer, project, projectNumber, date,
-  // terms, notes }; terms and notes are lists, left empty without it. atCustomer runs with Customer filled in, before its Next.
-  async buildToBasis(page, { knownDetails = "", startAnalysis = true, references = [], loadCompany = true, details = {}, atCustomer = async () => {} } = {}) {
+  // terms, notes }; terms and notes are lists, left empty without it. atCustomer runs with Customer filled in, before its Next,
+  // and atCompany with Quote Company filled in.
+  async buildToBasis(page, { knownDetails = "", startAnalysis = true, references = [], loadCompany = true, details = {}, atCustomer = async () => {}, atCompany = async () => {} } = {}) {
     await page.locator("#newQuoteButton").click();
     await page.locator("#imageIntake").waitFor({ state: "visible" });
     await page.locator("#imageInput").setInputFiles([{ name: this.name + "-render.png", mimeType: "image/png", buffer: await this.png(page, 800, 600) }, ...references]);
@@ -387,6 +389,7 @@ export class SyntheticQuoteRun {
     for (const [selector, value] of unloaded) {
       if (await page.locator(selector).evaluate((element) => !String(element.value ?? element.innerText ?? "").trim())) await page.locator(selector).fill(value);
     }
+    await atCompany();
     await page.locator("#sideNextButton").click();
     if (!startAnalysis) {
       await page.locator("#analysisConfirmStartButton").waitFor({ state: "visible", timeout: 30000 });
