@@ -32244,7 +32244,7 @@ eval([
   "basisAnalysisReferenceIsCurrentForPass",
   "outputIsOlder", "basisPricingRow",
   "formatQuantityNumber", "leadingNumber", "leadingQuantityPrefix", "normalizeQuantityPrefixUnit", "normalizedLineTextQuantityParts", "quantityUnitAliases", "sameWordsButTheirSize", "startsWithQuantityUnit", "stripLeadingQuantityCountFromLineText",
-  "basisUnmatchedOffer",
+  "basisUnmatchedOffer", "basisRowSizeIsForLater", "outputPricingIsDeferred",
   "copiedCatalogueMatchHolds",
   "basisPricingGroup",
   "basisGroupsAsShown",
@@ -32451,7 +32451,7 @@ eval([
   "canonicalPricingAuthorityText",
   "originalBasisLineForPricing",
   "sameWordsButTheirSize",
-  "basisUnmatchedOffer",
+  "basisUnmatchedOffer", "basisRowSizeIsForLater", "outputPricingIsDeferred",
   "copiedCatalogueMatchHolds",
   "basisPricingGroup",
   "basisGroupsAsShown",
@@ -33007,6 +33007,30 @@ for (const [name, tick, exclude] of [
     }
   }
 }
+// A line X'd after staff typed another size for it in Output, which its line does not have: the Output set aside says that it
+// was left for later at that size. The block it stands in and what the block's tick does go by the same.
+const typedSize = { quantity: 3, unit: "sets" };
+const heldRow = (more = {}) => ({ rows: [{ ...unpricedRow, ...typedSize, deferred_pricing: syntheticOffer, ...more }], confirmedRows: [], lines: [] });
+for (const [reason, held, selected, group] of [
+  ["at the size typed", heldRow(), reference, "Unmatched"],
+  ["at another size than the one typed", heldRow({ quantity: 4 }), reference, "Review"],
+  ["at another unit than the one typed", heldRow({ unit: "nos" }), reference, "Review"],
+  ["asking for a price", heldRow({ deferred_pricing: undefined }), reference, "Review"],
+  ["with a typed price", heldRow({ pricing_authority: { variant: "manual" } }), reference, "Review"],
+  ["of another line", heldRow({ source_basis_line_id: "synthetic-other" }), reference, "Review"],
+  ["under another reference", heldRow(), { ...reference, id: "other-reference" }, "Review"],
+]) {
+  resetUnmatched({ tag: "Exclude" }, typedSize, {}, selected);
+  state.heldOutput = held;
+  const stands = () => basisPricingGroup(currentUnmatched(), state.quoteBasisSections[0]);
+  assert.equal(stands(), group, "X'd, " + reason);
+  retagBasisSectionConfirmLines("objects", "Include", "Unmatched");
+  assert.equal(hasDeferral() && hasDeferralStatus(), group === "Unmatched", "the block's tick, " + reason);
+  assert.equal(stands(), group, "ticked, " + reason);
+  retagBasisSectionConfirmLines("objects", "Exclude", "Unmatched");
+  assert.ok(!hasDeferral() && stands() === group, "the block's X, " + reason);
+}
+state.heldOutput = null;
 resetUnmatched({ custom_confirmed: true }, { unmatched_pricing_offer: undefined, deferred_pricing: syntheticOffer });
 assert.ok(hasDeferralStatus(), "legacy deferred draft lost its status");
 retagBasisLine("objects", 0, "Exclude");

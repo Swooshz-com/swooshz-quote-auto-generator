@@ -16223,6 +16223,7 @@ function withBasisPricingIndex(callback) {
     outputRows: basisRowsBySourceId(state.outputRows),
     lineItems: basisRowsBySourceId(state.lineItems),
     snapshotRows: basisRowsBySourceId(state.originalAnalysisSnapshot?.line_items),
+    heldRows: basisRowsBySourceId(state.heldOutput?.rows),
     currentLines: basisLinesBySourceId(state.quoteBasisSections),
     originalLines: basisLinesBySourceId(state.originalAnalysisSnapshot?.quote_basis_sections),
     referenceIsCurrent: basisAnalysisReferenceIsCurrent(),
@@ -16318,6 +16319,8 @@ function basisAnalysisReferenceIsCurrentForPass() {
   return basisPricingIndex ? basisPricingIndex.referenceIsCurrent : basisAnalysisReferenceIsCurrent();
 }
 
+// The one reading of whether a line can be priced later: where Quote Basis shows it, its label, and what a tick or X of the
+// line, its section or its block does all go by this.
 function basisUnmatchedOffer(line, row, section) {
   if (!row || row.pricing_authority?.variant !== "none" || line.pricing_keyword
     || line.possible_pricing_matches?.length) return "";
@@ -16326,7 +16329,7 @@ function basisUnmatchedOffer(line, row, section) {
   if (!(quantity > 0) || !unit) return "";
   if (canonicalPricingAuthorityText(row.section) !== canonicalPricingAuthorityText(section.title)
     || !sameWordsButTheirSize(line.text, row.description, unit)
-    || quantity !== numberOrNull(row.quantity) || unit !== normalizeUnit(row.unit)) return "";
+    || (!basisRowSizeIsForLater(row) && (quantity !== numberOrNull(row.quantity) || unit !== normalizeUnit(row.unit)))) return "";
   // The receipt is for the pricing reference the quote was analysed with, also after an admin changed it: at Confirm the
   // server checks the line against it as it is then (#209). Another reference takes none.
   const analysed = analysisPricingReference(state.originalAnalysisSnapshot);
@@ -16341,6 +16344,17 @@ function basisUnmatchedOffer(line, row, section) {
   // At any size staff typed since: the server checks the line at the size it has now (`project_deferred_pricing`).
   const original = originalBasisLineForPricing(line, section, ids);
   return original && sameWordsButTheirSize(original.text, line.text, unit) ? receipt : "";
+}
+
+// Whether staff typed the row's size in Output for a line left to price later (#209): its line has another one, and it stays
+// for later. After an X the row no longer says so; the Output set aside then still does, for the size the row has.
+function basisRowSizeIsForLater(row) {
+  if (outputPricingIsDeferred(row)) return true;
+  const id = row.source_basis_line_id;
+  const held = basisPricingIndex ? basisPricingIndex.heldRows.get(id) || []
+    : (state.heldOutput?.rows || []).filter((own) => own.source_basis_line_id === id);
+  return held.length === 1 && outputPricingIsDeferred(held[0])
+    && numberOrNull(held[0].quantity) === numberOrNull(row.quantity) && normalizeUnit(held[0].unit) === normalizeUnit(row.unit);
 }
 
 // Whether two texts are one line's words: the same, or one is the other without the size it begins with, which goes out
@@ -25188,6 +25202,7 @@ class HeldOutput {
     this.before = HeldOutput.byId(held?.lines || []);
     this.now = HeldOutput.byId(HeldOutput.lines());
     this.sent = new Map();
+    this.pricesOfOtherItem = new Set();
     this.linesOut = new Set((state.quoteBasisSections || []).flatMap((section) => section.lines || [])
       .filter((line) => !basisLineAllowsOutput(line)).flatMap((line) => [line.id, line.source_line_item_id].filter(Boolean).map(String)));
   }
@@ -25235,11 +25250,24 @@ class HeldOutput {
   basisRows(rows) {
     this.made = new Set(outputRowsToLineItems(includedBasisOutputRows(rows)).map(normalizeLineItem));
     return [...rows, ...this.made].map((row) => {
-      const typed = row.reincluded_catalog_selection || this.linesOut.has(HeldOutput.idOf(row)) ? null : this.typedIn(row);
-      const next = typed && this.basisRow(row, typed);
-      if (next) this.sent.set(next, row);
-      return next || row;
+      if (row.reincluded_catalog_selection || this.linesOut.has(HeldOutput.idOf(row))) return row;
+      const typed = this.typedIn(row);
+      const own = this.withoutPriceOfOtherItem(row, typed);
+      const next = (typed && this.basisRow(own, typed)) || own;
+      if (next !== row) this.sent.set(next, row);
+      return next;
     });
+  }
+
+  // A price typed for the row before staff picked an item for its line goes, so this Confirm asks for that item's price
+  // (#209), and Output names the line. A row may also be without its line's item because the pricing reference lost it: that is no pick.
+  withoutPriceOfOtherItem(row, typed) {
+    const item = this.now.get(HeldOutput.idOf(row))?.pricing_keyword;
+    if (!item || item === row.pricing_keyword || row.pricing_authority?.variant !== "manual") return row;
+    if (typed && !typed.changed.has("pricing_keyword") && typed.own.pricing_keyword !== item) return row;
+    this.pricesOfOtherItem.add(HeldOutput.idOf(row));
+    const { pricing_authority, effective_unit_price, unit_price_override, pricing_basis_amount, approved_quote_amount, display_price, status, ...unpriced } = row;
+    return normalizeLineItem({ ...unpriced, pricing_authority: buildPricingAuthority("none", unpriced) });
   }
 
   basisRow(row, { own, confirmed, changed, line, fields }) {
@@ -25326,7 +25354,9 @@ class HeldOutput {
 
   keptRow(built) {
     const typed = this.typedIn(built);
-    if (!typed || !HeldOutput.isEdited(typed)) return { row: built, confirmed: built, replaced: [] };
+    // Also a price typed before the last Confirm or Re-Analyse, which this Output no longer holds as typed.
+    const priceGone = this.pricesOfOtherItem.has(HeldOutput.idOf(built));
+    if (!typed || !HeldOutput.isEdited(typed)) return { row: built, confirmed: built, replaced: priceGone ? ["Unit price"] : [] };
     const { own, confirmed, changed, fields } = typed;
     const { price } = HeldOutput;
     const priceTyped = ["manual", "included"].includes(own.pricing_authority?.variant);
@@ -25365,7 +25395,7 @@ class HeldOutput {
       row,
       confirmed: this.confirmedRow(built, confirmed, { changed, priceTyped, unitChanged }),
       replaced: [...fields.filter((field) => mine[field] !== now[field]).map((field) => HeldOutput.FIELDS[field]),
-        ...(priceTyped && price(own) !== price(confirmed) && price(own) !== price(row) ? ["Unit price"] : [])],
+        ...(priceGone || (priceTyped && price(own) !== price(confirmed) && price(own) !== price(row)) ? ["Unit price"] : [])],
     };
   }
 
