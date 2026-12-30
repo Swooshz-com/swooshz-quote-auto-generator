@@ -189,6 +189,31 @@ async function changeProjectNumber(flow, id) {
   same(body.quote_session.draft_state.quoteDetails.project_number, "SQ-E2E-CHANGED", "what staff changed is not saved");
 }
 
+// The older USD quote of `converted-amounts`. At 0.7391537: 14.40 is 10.64, 40.25 is 29.75 and 6.00 is 4.43. Its lines are
+// 72.00, 350.18 and 126.00 or 132.00 in SGD.
+const usdQuote = ([carpets, partitions, chairs], [subtotal, tax, total], { sqm = 5, chairCount = 22, prices = ["10.64", "29.75", "4.43"] } = {}) => ({
+  rows: [
+    [FLOORS, "sqm synthetic carpet tile", `${sqm} sqm`, prices[0], carpets],
+    [STRUCTURES, "m length synthetic double side partition", "8.7 m length", prices[1], partitions],
+    [RENTALS, "nos. synthetic cafe chair", `${chairCount} nos`, prices[2], chairs],
+    MANAGEMENT, WASTE,
+  ], subtotal, tax, total, currency: "USD", listPrices: ["14.40", "40.25", "6.00"], details: DETAILS, pages: 2,
+});
+const typeRate = async (page, rate) => {
+  await page.locator("#quoteExchangeRate").fill(rate);
+  await page.locator("#quoteExchangeRate").press("Tab");
+};
+// Built and confirmed on a page and a server that convert a whole line, as before #334.
+const buildConvertedWhole = async (flow) => {
+  await flow.run.beforeConvertedLines(true, flow.page);
+  await flow.run.buildToBasis(flow.page, { details: DETAILS, atCustomer: async () => {
+    await flow.page.locator("#quoteCurrency").selectOption("USD");
+    await typeRate(flow.page, "0.7391537");
+  } });
+  await flow.run.tickOpenLines(flow.page);
+  await flow.confirmPricing();
+};
+
 // seconds: the slowest time over 21 green CI runs of 20 to 23 Dec 2026, which plans the legs; docs/testing-plan.md says how to refresh it.
 const scenarios = {
   // One quote from upload to the Dashboard: each group's blocks, their tick and X, the booth box and the quantity boxes.
@@ -1016,25 +1041,12 @@ const scenarios = {
   // with nothing changed and in a duplicate. A line staff change takes the rule, and so do all lines once the rate changes,
   // also where the earlier way gives the changed line the amount it had.
   "converted-amounts": {
-    seconds: 95, // 53 in CI run 52714731323, before the copy in another currency (#445)
+    seconds: 75,
     draft: cannedDraft([carpet(5), partition(8.7), chair(21)]),
     async steps(flow) {
-      // At 0.7391537: 14.40 is 10.64, 40.25 is 29.75 and 6.00 is 4.43. Their lines are 72.00, 350.18 and 126.00 or 132.00 in SGD.
-      const quote = ([carpets, partitions, chairs], [subtotal, tax, total], { sqm = 5, chairCount = 22, prices = ["10.64", "29.75", "4.43"] } = {}) => ({
-        rows: [
-          [FLOORS, "sqm synthetic carpet tile", `${sqm} sqm`, prices[0], carpets],
-          [STRUCTURES, "m length synthetic double side partition", "8.7 m length", prices[1], partitions],
-          [RENTALS, "nos. synthetic cafe chair", `${chairCount} nos`, prices[2], chairs],
-          MANAGEMENT, WASTE,
-        ], subtotal, tax, total, currency: "USD", listPrices: ["14.40", "40.25", "6.00"], details: DETAILS, pages: 2,
-      });
-      const typeRate = async (rate) => {
-        await flow.page.locator("#quoteExchangeRate").fill(rate);
-        await flow.page.locator("#quoteExchangeRate").press("Tab");
-      };
       const changeRate = async (rate) => {
         await flow.run.openPanel(flow.page, "customer");
-        await typeRate(rate);
+        await typeRate(flow.page, rate);
         await flow.idle();
         await flow.run.openPanel(flow.page, "output");
       };
@@ -1045,18 +1057,12 @@ const scenarios = {
       };
 
       // Converted whole: 72.00 x 0.7391537 = 53.2191, 350.18 x 0.7391537 = 258.8368, 126.00 x 0.7391537 = 93.1334.
-      await flow.run.beforeConvertedLines(true, flow.page);
-      await flow.run.buildToBasis(flow.page, { details: DETAILS, atCustomer: async () => {
-        await flow.page.locator("#quoteCurrency").selectOption("USD");
-        await typeRate("0.7391537");
-      } });
-      await flow.run.tickOpenLines(flow.page);
-      await flow.confirmPricing();
-      await flow.checkOutput(quote(["53.22", "258.84", "93.13"], ["405.19", "36.47", "441.66"], { chairCount: 21 }));
+      await buildConvertedWhole(flow);
+      await flow.checkOutput(usdQuote(["53.22", "258.84", "93.13"], ["405.19", "36.47", "441.66"], { chairCount: 21 }));
 
       // The update. The page left open works on as before, and the server takes what it saves: 132.00 x 0.7391537 = 97.5683.
       await flow.run.beforeConvertedLines(false);
-      const saved = quote(["53.22", "258.84", "97.57"], ["409.63", "36.87", "446.50"]);
+      const saved = usdQuote(["53.22", "258.84", "97.57"], ["409.63", "36.87", "446.50"]);
       await changeQuantity("chair", "22");
       await flow.checkQuote(saved, ["xlsx"]);
       const id = await flow.quoteId();
@@ -1080,11 +1086,55 @@ const scenarios = {
       assert(await flow.duplicateRefreshed(id) !== id, "the copy did not open after the refresh");
       await flow.checkOutput(saved);
       await flow.toDashboard();
-      // Changed in another tab before that, it has the amounts of what it was changed to, as below: at another rate 22 x 4.44 =
-      // 97.68, and in another currency at the same rate 22 x 4.43 = 97.46.
+      const copyId = await flow.duplicate(id);
+      await flow.checkOutput(saved);
+      await flow.toDashboard();
+      await flow.checkCard(copyId, saved);
+      await flow.run.openDashboardQuote(flow.page, copyId);
+      await flow.checkQuote(saved, ["xlsx"]);
+      await changeQuantity("carpet", "6");
+      await flow.checkOutput(usdQuote(["63.84", "258.84", "97.57"], ["420.25", "37.82", "458.07"], { sqm: 6 }));
+      await changeQuantity("carpet", "5");
+      await flow.checkQuote(usdQuote(["53.20", "258.84", "97.57"], ["409.61", "36.86", "446.47"]), ["xlsx"]);
+      await flow.toDashboard();
+
+      // Another rate: 6.00 x 0.7392 = 4.4352, so 22 x 4.44 = 97.68, though 132.00 x 0.7392 is the 97.57 it was; 8.7 x 29.75 =
+      // 258.825. Back at the first rate every line follows the rule: 22 x 4.43 = 97.46.
+      await flow.run.openDashboardQuote(flow.page, id);
+      await changeRate("0.7392");
+      await flow.checkOutput(usdQuote(["53.20", "258.83", "97.68"], ["409.71", "36.87", "446.58"], { prices: ["10.64", "29.75", "4.44"] }));
+      await changeRate("0.7391537");
+      const now = usdQuote(["53.20", "258.83", "97.46"], ["409.49", "36.85", "446.34"]);
+      await flow.checkQuote(now);
+
+      // 901 x 4.43 = 3,991.43 and 900 x 4.43 = 3,987.00, though 5,400.00 x 0.7391537 is 3,991.43 too.
+      await changeQuantity("chair", "901");
+      await flow.checkOutput(usdQuote(["53.20", "258.83", "3,991.43"], ["4,303.46", "387.31", "4,690.77"], { chairCount: 901 }));
+      await changeQuantity("chair", "900");
+      const fewer = usdQuote(["53.20", "258.83", "3,987.00"], ["4,299.03", "386.91", "4,685.94"], { chairCount: 900 });
+      await flow.checkQuote(fewer);
+      await flow.toDashboard();
+      await flow.checkCard(id, fewer);
+    },
+  },
+
+  // A copy of such a quote, changed in another tab before it has its prices, and its own page refreshed then: it has the amounts
+  // of what it was changed to, not its source's (#445). At another rate 22 x 4.44 = 97.68, and in another currency at the same
+  // rate 22 x 4.43 = 97.46. Of its own, because with these copies `converted-amounts` saves more than the app takes in a minute.
+  "copy-changed-before-its-prices": {
+    seconds: 60, // planned from a local run, before its first run on CI
+    draft: cannedDraft([carpet(5), partition(8.7), chair(22)]),
+    async steps(flow) {
+      await buildConvertedWhole(flow);
+      await flow.checkOutput(usdQuote(["53.22", "258.84", "97.57"], ["409.63", "36.87", "446.50"]));
+      await flow.excel();
+      const id = await flow.quoteId();
+      await flow.toDashboard();
+      await flow.run.beforeConvertedLines(false);
+      await flow.openBrowser();
       const inAnotherTab = {
-        rate: ["USD", "0.7392", quote(["53.20", "258.83", "97.68"], ["409.71", "36.87", "446.58"], { prices: ["10.64", "29.75", "4.44"] })],
-        currency: ["EUR", "0.7391537", { ...quote(["53.20", "258.83", "97.46"], ["409.49", "36.85", "446.34"]), currency: "EUR" }],
+        rate: ["USD", "0.7392", usdQuote(["53.20", "258.83", "97.68"], ["409.71", "36.87", "446.58"], { prices: ["10.64", "29.75", "4.44"] })],
+        currency: ["EUR", "0.7391537", { ...usdQuote(["53.20", "258.83", "97.46"], ["409.49", "36.85", "446.34"]), currency: "EUR" }],
       };
       for (const [what, [currency, rate, expected]] of Object.entries(inAnotherTab)) {
         let changedId = "";
@@ -1096,8 +1146,7 @@ const scenarios = {
           await flow.run.openDashboardQuote(tab.page, copyId);
           await flow.run.openPanel(tab.page, "customer");
           await tab.page.locator("#quoteCurrency").selectOption(currency);
-          await tab.page.locator("#quoteExchangeRate").fill(rate);
-          await tab.page.locator("#quoteExchangeRate").press("Tab");
+          await typeRate(tab.page, rate);
           await tab.toDashboard();
           await tab.page.close();
         });
@@ -1105,35 +1154,6 @@ const scenarios = {
         await flow.checkQuote(expected, ["xlsx"]);
         await flow.toDashboard();
       }
-      const copyId = await flow.duplicate(id);
-      await flow.checkOutput(saved);
-      await flow.toDashboard();
-      await flow.checkCard(copyId, saved);
-      await flow.run.openDashboardQuote(flow.page, copyId);
-      await flow.checkQuote(saved, ["xlsx"]);
-      await changeQuantity("carpet", "6");
-      await flow.checkOutput(quote(["63.84", "258.84", "97.57"], ["420.25", "37.82", "458.07"], { sqm: 6 }));
-      await changeQuantity("carpet", "5");
-      await flow.checkQuote(quote(["53.20", "258.84", "97.57"], ["409.61", "36.86", "446.47"]), ["xlsx"]);
-      await flow.toDashboard();
-
-      // Another rate: 6.00 x 0.7392 = 4.4352, so 22 x 4.44 = 97.68, though 132.00 x 0.7392 is the 97.57 it was; 8.7 x 29.75 =
-      // 258.825. Back at the first rate every line follows the rule: 22 x 4.43 = 97.46.
-      await flow.run.openDashboardQuote(flow.page, id);
-      await changeRate("0.7392");
-      await flow.checkOutput(quote(["53.20", "258.83", "97.68"], ["409.71", "36.87", "446.58"], { prices: ["10.64", "29.75", "4.44"] }));
-      await changeRate("0.7391537");
-      const now = quote(["53.20", "258.83", "97.46"], ["409.49", "36.85", "446.34"]);
-      await flow.checkQuote(now);
-
-      // 901 x 4.43 = 3,991.43 and 900 x 4.43 = 3,987.00, though 5,400.00 x 0.7391537 is 3,991.43 too.
-      await changeQuantity("chair", "901");
-      await flow.checkOutput(quote(["53.20", "258.83", "3,991.43"], ["4,303.46", "387.31", "4,690.77"], { chairCount: 901 }));
-      await changeQuantity("chair", "900");
-      const fewer = quote(["53.20", "258.83", "3,987.00"], ["4,299.03", "386.91", "4,685.94"], { chairCount: 900 });
-      await flow.checkQuote(fewer);
-      await flow.toDashboard();
-      await flow.checkCard(id, fewer);
     },
   },
 
@@ -1480,10 +1500,13 @@ for (const [name, { draft, catalogueItems, steps }] of Object.entries(scenarios)
     await run.seedDatabase();
     flow = new QuoteFlow(run, await run.signedInPage());
     await steps(flow);
-    // saves: the most one browser sent to one address; the app allows 30 a minute.
+    // On a fast computer a whole scenario can fall in one minute: too many saves fail here, whether or not the app refused one.
+    assert(!run.saves.tooMany(), "too many saves");
+    // saves: the most one browser sent to one address.
     run.finish({ scenario: name, storage, saves: run.saves.most(), seconds: Math.round((Date.now() - started) / 1000) });
   } catch (error) {
     console.error("FAIL " + name);
+    if (run.saves.tooMany()) console.error(run.saves.tooMany());
     run.fail(error);
     await flow?.page.screenshot({ path: run.runRoot + "/failure.png" }).catch(() => {});
   } finally {
