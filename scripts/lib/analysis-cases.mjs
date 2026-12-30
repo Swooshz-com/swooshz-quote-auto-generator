@@ -88,7 +88,7 @@ export class AnalysisCases {
     } catch (error) {
       this.check(name, false, { error: String(error?.message || error).slice(0, 500), starts, page: await outcome(page).catch(() => null) });
     } finally {
-      await page.unrouteAll({ behavior: "ignoreErrors" });
+      if (!page.isClosed()) await page.unrouteAll({ behavior: "ignoreErrors" });
       await page.context().close();
     }
   }

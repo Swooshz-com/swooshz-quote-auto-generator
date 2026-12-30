@@ -21,6 +21,9 @@ class TypedPricesBrowserTest(unittest.TestCase):
     def test_a_new_analysis_keeps_typed_and_included_prices_and_names_one_it_cannot_keep(self):
         run_part(self, 'analysis', 'playwright-typed-prices.mjs')
 
+    def test_words_on_the_service_rows_and_a_list_price_chosen_later_stay(self):
+        run_part(self, 'chosen', 'playwright-typed-prices.mjs')
+
 
 if __name__ == '__main__':
     unittest.main()

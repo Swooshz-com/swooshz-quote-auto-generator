@@ -656,6 +656,37 @@ try {
   assert.equal(await tagged("synthetic-tag-a"), copyTemplateId, "the server stored the pick");
   await shot(page, "manage-template-tag", ".pricing-reference-settings-panel");
 
+  step("Cancel shows how many pricing references use a template, also after one was tagged with the template open");
+  const usage = (id) => page.locator("#qtList .qt-row", { has: page.locator(`#qtMore-${id}`) }).locator(".qt-row-meta");
+  await openTemplates(page);
+  await listReady(page);
+  assert.equal(await usage(extra.id).innerText(), "Not used by any pricing reference yet");
+  await page.getByRole("button", { name: "Edit Tag me", exact: true }).click();
+  await page.locator("#settingsPricingTab").click();
+  await page.locator("#deletePricingReferenceSelect").selectOption("company::synthetic-tag-b");
+  await tagSelect.selectOption(extra.id);
+  await tagStatus.getByText('Quotes priced with "Synthetic Tag B" now use Tag me.').waitFor();
+  await page.locator("#settingsTemplatesTab").click();
+  assert.equal((await editorState(page)).editing, true);
+  await page.locator("#qtCancelButton").click();
+  await listReady(page);
+  assert.equal(await usage(extra.id).innerText(), "Used by 1 pricing reference");
+  await page.waitForFunction((id) => document.activeElement.id === id, `qtMore-${extra.id}`);
+  // Opened and cancelled without leaving the section, the list is not read again.
+  const listReads = [];
+  const countReads = (request) => { if (request.method() === "GET" && request.url() === base + API) listReads.push(1); };
+  page.on("request", countReads);
+  await page.getByRole("button", { name: "Edit Tag me", exact: true }).click();
+  await page.locator("#qtCancelButton").click();
+  assert.equal(await focusId(page), `qtMore-${extra.id}`);
+  page.off("request", countReads);
+  assert.deepEqual(listReads, []);
+  await page.locator("#settingsPricingTab").click();
+  await page.locator("#deletePricingReferenceSelect").selectOption("company::synthetic-tag-b");
+  await tagSelect.selectOption("default");
+  await tagStatus.getByText('Quotes priced with "Synthetic Tag B" now use the workspace default (Standard copy).').waitFor();
+  await page.locator("#deletePricingReferenceSelect").selectOption("company::synthetic-tag-a");
+
   step("the pricing reference's template by keyboard: arrow keys only look, Escape goes back, Enter saves once");
   tagPosts.length = 0;
   await tagSelect.focus();
@@ -791,7 +822,6 @@ try {
   await shot(page, "manage-template-not-saved", ".pricing-reference-settings-panel");
   await page.locator("#pricingReferenceCloseButton").click();
 
-  step("at the limit New template is off and the limit message shows; delete one");
   const standard = await (await context.request.get(base + "/api/settings/quote-templates")).json();
   const definition = standard.templates.find((template) => template.builtin).definition;
   for (let n = 2; n <= 10; n += 1) {
@@ -800,6 +830,120 @@ try {
     });
     assert.equal(saved.status(), 200);
   }
+  step("the wheel and the page area's own scroll bars move only the page area; Totals and the title moved print where the editor shows them");
+  {
+    // Headless browsers hide scroll bars, so this step has a browser that draws them.
+    const drawing = await chromium.launch({ headless: true, ignoreDefaultArgs: ["--hide-scrollbars"], ...(channel ? { channel } : {}) });
+    try {
+      const own = await drawing.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true, storageState: await context.storageState() });
+      await own.route("**/*", (route) => (new URL(route.request().url()).origin === base ? route.fallback() : route.abort("blockedbyclient")));
+      const editor = await own.newPage();
+      editor.on("pageerror", (error) => problems.push(`pageerror: ${error.message}`));
+      await editor.route("**/api/log", (route) => route.fulfill({ status: 204, body: "" }));
+      await editor.goto(base);
+      await editor.waitForFunction(() => typeof state !== "undefined" && !state.isBooting);
+      await openTemplates(editor);
+      // A template that is there already: the server takes 20 new ones a minute, and the steps around this one need them.
+      await editor.getByRole("button", { name: "Edit Synthetic 7", exact: true }).click();
+      await editor.locator("#qtEditorView").waitFor({ state: "visible" });
+      // The Settings window widens for the editor.
+      await editor.locator(".pricing-reference-settings-panel.is-wide").evaluate((panel) => Promise.all(panel.getAnimations().map((animation) => animation.finished)));
+      const scrolls = () => editor.evaluate(() => {
+        const at = document.querySelector("#qtStage");
+        const place = (selector) => { const { x, y } = document.querySelector(selector).getBoundingClientRect(); return [x, y]; };
+        return { area: [at.scrollTop, at.scrollLeft], rest: [document.querySelector("#pricingReferenceEditorBody").scrollTop, scrollX, scrollY,
+          ...["#pricingReferenceModal h2, #pricingReferenceModal h3", "#settingsTemplatesTab", "#qtEditorFooter"].map(place)] };
+      });
+      const began = await scrolls();
+      // The page area scrolled this way by that act, and everything around it stayed where it was.
+      const movesOnlyTheArea = async (how, axis, act) => {
+        const was = (await scrolls()).area[axis];
+        await act();
+        await editor.waitForFunction(({ axis: side, from }) => { const at = document.querySelector("#qtStage"); return Math.abs([at.scrollTop, at.scrollLeft][side] - from) > 20; },
+          { axis, from: was }, { timeout: 5000 }).catch(() => assert.fail(`${how} does not scroll the page area`));
+        assert.deepEqual((await scrolls()).rest, began.rest, `${how} moves more than the page area`);
+      };
+      const area = () => editor.evaluate(() => {
+        const at = document.querySelector("#qtStage");
+        const box = at.getBoundingClientRect();
+        const body = document.querySelector("#pricingReferenceEditorBody").getBoundingClientRect();
+        return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, down: box.width - at.clientWidth - 2 * at.clientLeft, across: box.height - at.clientHeight - 2 * at.clientTop,
+          thumbs: [at.clientHeight ** 2 / at.scrollHeight, at.clientWidth ** 2 / at.scrollWidth], inside: box.right <= body.right + 1 && box.bottom <= Math.min(body.bottom, innerHeight) + 1 };
+      });
+      // Takes a scroll bar by its handle, which lies at the bar's start, and pulls it along and back.
+      const drag = async (axis, by) => {
+        const now = await area();
+        const start = 20 + now.thumbs[axis] / 2 - 10;
+        const [x, y] = axis ? [now.left + start, now.bottom - now.across / 2] : [now.right - now.down / 2, now.top + start];
+        await editor.mouse.move(x, y);
+        await editor.mouse.down();
+        await editor.mouse.move(x + (axis ? by : 0), y + (axis ? 0 : by), { steps: 6 });
+      };
+      const middle = async () => { const now = await area(); await editor.mouse.move((now.left + now.right) / 2, (now.top + now.bottom) / 2); };
+      const toStart = () => editor.locator("#qtStage").evaluate((node) => { node.scrollTo({ top: 0, left: 0, behavior: "instant" }); });
+      let seenArea = await area();
+      assert.ok(seenArea.down >= 5 && seenArea.inside, `the page area has no up-down scroll bar of its own inside the Settings window: ${JSON.stringify(seenArea)}`);
+      await middle();
+      await movesOnlyTheArea("the wheel", 0, () => editor.mouse.wheel(0, 120));
+      await toStart();
+      await movesOnlyTheArea("its up-down scroll bar", 0, () => drag(0, 60));
+      await editor.mouse.up();
+      for (let i = 0; i < 12; i += 1) await editor.locator("#qtZoomIn").click();
+      assert.equal(await editor.locator("#qtZoomValue").innerText(), "150%");
+      await toStart();
+      seenArea = await area();
+      assert.ok(seenArea.across >= 5 && seenArea.down >= 5 && seenArea.inside, `at 150% the page area has no sideways scroll bar of its own: ${JSON.stringify(seenArea)}`);
+      await movesOnlyTheArea("its sideways scroll bar", 1, () => drag(1, 60));
+      await editor.mouse.up();
+      await toStart();
+      await middle();
+      await movesOnlyTheArea("the wheel sideways", 1, () => editor.mouse.wheel(120, 0));
+      await editor.getByRole("button", { name: "Whole page", exact: true }).click();
+
+      // Where each block stands, as the side panel says it, and that nothing is marked to fix.
+      const stands = async (type, name) => {
+        await editor.locator(`#qtPaperWrap [data-block-type="${type}"]`).filter({ hasText: name }).first().click();
+        assert.equal(await editor.locator("#qtSide h5").innerText(), name);
+        const row = editor.getByLabel("Starts at row", { exact: true });
+        const { col, span, marked } = await editor.evaluate(() => ({ col: document.querySelector('#qtSide [aria-label="Starts at column"]').selectedOptions[0].textContent.trim(),
+          span: Number(document.querySelector('#qtSide [aria-label="Spans (columns)"]').value), marked: document.querySelectorAll("#qtPaperWrap .has-problem").length }));
+        return { row: await row.count() ? Number(await row.inputValue()) : null, col, span, marked, status: await editor.locator("#qtStatus").innerText() };
+      };
+      const READY = { marked: 0, status: "Ready to save" };
+      assert.deepEqual(await stands("totals", "Totals"), { row: null, col: "D", span: 3, ...READY });
+      await editor.keyboard.press("ArrowLeft");
+      await stands("quote_details", "Project title");
+      await editor.keyboard.press("ArrowRight");
+      await editor.keyboard.press("ArrowDown");
+      const asMoved = async (when) => {
+        assert.deepEqual(await stands("totals", "Totals"), { row: null, col: "C", span: 3, ...READY }, `${when}: Totals`);
+        assert.deepEqual(await stands("quote_details", "Project title"), { row: 19, col: "B", span: 3, ...READY }, `${when}: the title`);
+        const date = await stands("quote_details", "Quote date");
+        assert.deepEqual([date.row, date.col], [16, "A"], `${when}: the date`);
+      };
+      await asMoved("moved");
+      await editor.locator("#qtSaveButton").click();
+      await editor.locator("#qtListStatus").getByText('"Synthetic 7" is ready to tag to a pricing reference in Pricing Reference > Manage.').waitFor();
+      await editor.getByRole("button", { name: "Edit Synthetic 7", exact: true }).click();
+      await editor.locator("#qtEditorView").waitFor({ state: "visible" });
+      await asMoved("opened again");
+      const sample = editor.waitForEvent("download", { timeout: 60000 });
+      await editor.locator("#qtPreviewExcel").click();
+      const file = await sample;
+      assert.equal(file.suggestedFilename(), "quote-template-preview.xlsx");
+      await editor.locator("#qtFooterNote").getByText("The sample Excel file was downloaded.").waitFor();
+      const saved = path.join(RUN, "moved-blocks.xlsx");
+      await file.saveAs(saved);
+      const { places } = JSON.parse(execFileSync(PYTHON, ["scripts/read_quote_files.py", "xlsx-cells", saved], { encoding: "utf8" }));
+      const placed = (words) => Object.keys(places).filter((cell) => places[cell] === words);
+      // 46037 is 15 January 2026, the sample quote's date, as Excel counts days.
+      assert.deepEqual([placed("46037.0"), placed("Sample exhibition booth")], [["A16"], ["B19"]], "the Excel does not hold the date and the title where the editor shows them");
+    } finally {
+      await drawing.close();
+    }
+  }
+
+  step("at the limit New template is off and the limit message shows; delete one");
   await page.locator("#settingsButton").click();
   await page.locator("#settingsTemplatesTab").click();
   await page.locator("#qtCounter").getByText("10 of 10 saved").waitFor();
@@ -823,6 +967,18 @@ try {
   assert.match(await page.locator("#qtDeleteDetail").innerText(),
     /^\d+ pricing references? uses? it\. (It|They) will switch to the workspace default \(Standard\)\. It is the workspace default, so Standard becomes the default\. Quotes already made keep their layout\.$/);
   await page.locator("#qtDeleteCancel").click();
+
+  step("two templates saved under one name before the server refused that: each saves again as it is");
+  const [first, second] = await page.evaluate(() => ["Synthetic 8", "Synthetic 9"].map((name) => quoteTemplatesSettings.savedTemplates().find((template) => template.name === name).id));
+  sql("update sqag_quote_templates set name = 'SYNTHETIC 8' where template_id = ?", second);
+  await page.locator("#settingsPricingTab").click();
+  await openTemplates(page);
+  await listReady(page);
+  await page.getByRole("button", { name: "Edit SYNTHETIC 8", exact: true }).click();
+  await page.locator("#qtSaveButton").click();
+  await page.locator("#qtListStatus").getByText('"SYNTHETIC 8" is ready').waitFor();
+  assert.deepEqual(await page.evaluate((ids) => ids.map((id) => quoteTemplatesSettings.template(id)).map(({ name, save_number }) => [name, save_number]), [first, second]),
+    [["Synthetic 8", 1], ["SYNTHETIC 8", 2]]);
 
   step("the last free place is taken meanwhile: the draft stays, and Save works once a place is free");
   const answers = []; // the server's answer to each new template the page sends
@@ -857,7 +1013,11 @@ try {
   await startChangedCopy(page, "Same name");
   const same = (await otherAdmin("POST", API, { definition: { ...definition, name: "Same name" } })).template;
   assert.deepEqual(await pressSave(), [409]);
+  // The server's own refusal, which names the name and not the limit, shows where the page's own check does.
+  await page.locator("#qtNameError").getByText("Another template already has this name.", { exact: true }).waitFor();
+  assert.ok(await page.locator("#qtSaveError").isHidden(), "the name says it, not a second message");
   await listReady(page);
+  assert.deepEqual([await focusId(page), await page.locator("#qtNameInput").inputValue(), (await editorState(page)).editing], ["qtNameInput", "Same name", true]);
   assert.deepEqual(await pressSave(), [], "a name that is taken is never sent");
   assert.equal(await page.locator("#qtNameError").innerText(), "Another template already has this name.");
   assert.deepEqual([await focusId(page), (await editorState(page)).editing], ["qtNameInput", true]);

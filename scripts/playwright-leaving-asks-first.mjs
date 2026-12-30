@@ -540,8 +540,9 @@ async function bell() {
     await logout.signInAgain(run.server.baseUrl);
     const after = await dot();
     await page.route("**/api/whats-new", async (route) => {
-      const { entries } = await (await route.fetch()).json();
-      return route.fulfill({ json: { entries: [{ date: "2099-01-01", title: "Synthetic newer update", points: ["Synthetic"] }, ...entries] } });
+      const { updates } = await (await route.fetch()).json();
+      const places = [{ id: "everywhere", name: "Everywhere", changes: [{ text: "Synthetic newer change", note: "", before: "" }] }];
+      return route.fulfill({ json: { latest: { date: "2099-01-01", places }, updates: [{ date: "2099-01-01", changes: 1 }, ...updates] } });
     });
     await page.reload();
     await LogoutPage.booted(page);

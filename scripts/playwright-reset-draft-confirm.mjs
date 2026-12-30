@@ -187,14 +187,28 @@ try {
   await page.locator("#cancelResetDraftButton").click();
   result.afterLogoutQuestion = logoutQuestion;
 
-  // Upload: the reference file.
+  // Upload: the reference file, Known details, and the sizes taken from them, which would go along with the next analysis.
+  const upload = () => page.evaluate(() => ({ files: state.images.length, details: elements.knownDetails.value, size: state.boothDimensions.booth_size,
+    source: state.boothDimensions.dimension_source, card: Boolean(state.knownDetailsSize.proposal || state.knownDetailsSize.decision) }));
+  const noUpload = (seen) => seen.files === 0 && seen.details === "" && seen.source === "default" && !seen.card;
   await checkStep(page, {
     step: "images", panel: "images", buttonId: "resetImagesButton", cancel: "Escape",
-    change: async () => {},
-    probe: () => page.evaluate(() => state.images.length),
-    changed: (count) => count === 1,
-    cleared: (count) => count === 0,
+    change: async () => {
+      await page.locator("#knownDetails").fill("Old booth 10 m x 10 m, two floors");
+      await page.evaluate(() => {
+        state.boothDimensions = normalizeBoothDimensions({ booth_width: 10, booth_depth: 10, dimension_source: "staff" });
+        state.knownDetailsSize = { proposal: null, decision: { booth_size: "10m x 10m", decision: "applied" } };
+        keepQuoteChange();
+      });
+    },
+    probe: upload,
+    changed: (seen) => seen.files === 1 && seen.details.startsWith("Old booth") && seen.source !== "default" && seen.card,
+    cleared: noUpload,
   });
+  await page.reload();
+  await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting, null, { timeout: 60000 });
+  result.resetUploadRefreshed = { view: await page.evaluate(() => state.activeAppView), ...await upload() };
+  assert(result.resetUploadRefreshed.view === "quote" && noUpload(result.resetUploadRefreshed), "a refresh brought back what Reset Draft on Upload cleared", result.resetUploadRefreshed);
   await page.context().close();
 
   // Exchange rate: a foreign currency needs a rate above 0 before Customer Next, and the server refuses one too.

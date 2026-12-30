@@ -543,7 +543,9 @@ const onFinishedQuote = (seat) => [
     // Both copies first: the steps that delete them need them also when a check here fails.
     kit.have.copies = [await app.duplicate(id)];
     kit.have.copies.push(await app.duplicate(id));
-    const [copy] = kit.have.copies;
+    const [copy, opened] = kit.have.copies;
+    must((await app.step()) === "output" && (await app.quoteId()) === opened, "the copy did not open by itself at Output");
+    mustBeSameRows(rows, await app.rows(), "the copy has other rows");
     await app.openQuote(copy);
     mustBeSameRows(rows, await app.rows(), "the copy has other rows");
     must(!(await app.server(copy)).exports?.xlsx?.exists, "the copy has an Excel nobody made");
@@ -837,7 +839,7 @@ export const CORE_STEPS = [
     const seen = await app.analyse();
     kit.have.quote = kit.have.draft;
     return seen;
-  }, { usd: AI_DRAFT_RESERVE_USD, skips: "Known details with a stated size, that no AI spend shows" }),
+  }, { usd: AI_DRAFT_RESERVE_USD, skips: "Known details with a stated size, a part seen in several renders, that no AI spend shows" }),
   step("admin", "QB-09", "Confirm with an undecided line is refused", async (kit, app) => {
     kit.need("quote", "the run's analysed quote");
     if (!(await app.findLine("undecided"))) throw new NotRun("the analysis left no line to decide");

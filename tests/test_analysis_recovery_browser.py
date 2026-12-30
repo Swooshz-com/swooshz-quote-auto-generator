@@ -81,6 +81,7 @@ let messages = [];
 const referenceFilesDependencySignature = (images) => (images.every((image) => image.fingerprint) ? JSON.stringify(images.map((image) => image.fingerprint)) : "");
 const quoteBasisPersistenceProjection = () => ({ quote_basis_sections: state.quoteBasisSections });
 const outputRowsToLineItems = (rows) => rows;
+const rowsAtQuoteRate = (rows) => rows;
 const unreadDraftJob = () => state.activeJob;
 const clearActiveJob = () => { state.activeJob = null; };
 const renderMessages = (texts, tone, options) => { if (texts.length) messages.push([texts[0], tone, options.source]); };

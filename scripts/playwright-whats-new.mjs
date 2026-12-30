@@ -1,8 +1,11 @@
-// What's new in the top bar (#198): the bell, its New dot, the panel and the full changelog, as staff see them in the
-// internal password mode live runs. The notes come from a route stub with synthetic text, plus one read of the real
-// /api/whats-new. Covers B1 to B9 of the plan: first visit, a newer note, Full changelog, no notes, a failed read,
-// note text that looks like markup, keyboard and click-outside closing, the top bar at six widths and at every width from 300
-// to 1340 px in both views, blocked storage. B10: notes still loading, on first load and on retry. B11: a read that is never answered.
+// What's new in the top bar (#198): the bell, its New dot and the panel of folds, as staff see them in the internal
+// password mode live runs. The notes come from a route stub with synthetic text, plus one walk through the real
+// /api/whats-new. B1 to B3: first visit, a newer update, Older updates. B4 to B6: no notes, a failed read, note text that
+// looks like markup. B7: keyboard and click-outside closing. B8: the top bar at six widths and at every width from 300 to
+// 1340 px in both views. B9: blocked storage. B10: notes still loading, on first load and on retry. B11: a read that is
+// never answered. B12: places and changes open and close. B13: an older update is read when it is pressed. B14: sizes,
+// scrolling and motion with everything open. B15: the bell and the panel by touch, on two tablets and two phones, upright and
+// on their side.
 // Synthetic data, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import fs from "node:fs/promises";
@@ -15,43 +18,61 @@ const run = new SyntheticQuoteRun("whats-new");
 const result = { cases: [], screenshots: {} };
 const passed = (id) => result.cases.push({ id, result: "PASS" });
 
-const note = (date, title, points) => ({ date, title, points });
+const change = (text, note = "", before = "") => ({ text, note, before });
+const place = (id, name, ...changes) => ({ id, name, changes });
+const update = (date, ...places) => ({ date, places });
+const LATEST = update("2026-12-10",
+  place("start", "Check these first", change("Every tick on a saved quote now saves by itself.", "To try things out, copy the quote first.", "A change could be lost.")),
+  place("everywhere", "Everywhere", change("Reset Draft asks first on every step.", "", "One wrong click cleared the step."), change("Problems with a step show in one message."),
+    change("Less waiting for the quote list.", "Most of all with many quotes.")),
+  place("settings", "Settings", change("Admins: choose a template for each pricing reference.", "In Pricing Reference, Manage.")));
 const OLDER = [
-  note("2026-11-26", "Booth size from Known details", ["Type the booth size in Known details and the analysis offers to apply it."]),
-  note("2026-11-18", "Quote Basis group blocks", ["Quote Basis groups related lines into blocks."]),
-  note("2026-11-06", "Faster quote list", ["The quote list opens faster."]),
+  update("2026-11-26", place("basis", "Quote Basis", change("Booth size from Known details.", "Type it there and the analysis offers to apply it."), change("Lines show in blocks."))),
+  update("2026-11-18", place("output", "Output", change("Totals line up."))),
+  update("2026-11-06", place("dashboard", "Dashboard", change("The quote list opens faster."))),
 ];
-const LATEST = note("2026-12-10", "Safer saving and clearer messages", ["Reset Draft asks before it clears a step.", "Problems with a step show in one message."]);
-const NEWER = note("2026-12-20", "Clearer quote list", ["The quote list shows who saved each quote."]);
-const MARKUP = note("2026-12-12", "<script>window.whatsNewInjected = 1</script> & \"quotes\"", ["<img src=x onerror=\"window.whatsNewInjected = 2\"> & 'single' \"double\""]);
+const NEWER = update("2026-12-20", place("dashboard", "Dashboard", change("The quote list shows who saved each quote.")));
+const MARKUP = update("2026-12-12", place("start", "<b>Check</b> & \"these\"",
+  change("<script>window.whatsNewInjected = 1</script> & \"quotes\"", "<img src=x onerror=\"window.whatsNewInjected = 2\"> & 'single'", "<svg onload=\"window.whatsNewInjected = 3\">")));
+const lineOf = ({ date, places }) => ({ date, changes: places.reduce((sum, { changes }) => sum + changes.length, 0) });
+const firstRead = (updates) => ({ latest: updates[0] || null, updates: updates.map(lineOf) });
 
-// The notes the stubbed route answers with; null answers a failed read with a support reference. A reply, when set,
-// is answered exactly as given instead (status and raw body).
-let served = { entries: [LATEST, ...OLDER] };
+// The updates the stubbed route answers with, as the server does: the newest in full and a line for each, or the one a
+// date asks for. null answers a failed read with a support reference. A reply, when set, is answered exactly as given
+// instead (status and raw body).
+let served = [LATEST, ...OLDER];
 let reply = null;
 // While held, the route keeps every read waiting; release() lets them answer with what is served by then.
 let held = null;
 let reads = 0;
+let olderReads = [];
 const hold = () => {
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   held = gate;
   return () => { held = null; release(); };
 };
-const stub = (page) => page.route("**/api/whats-new", async (route) => {
-  reads += 1;
+const NOTES_ROUTE = /\/api\/whats-new(\?|$)/;
+const stub = (page) => page.route(NOTES_ROUTE, async (route) => {
+  const date = new URL(route.request().url()).searchParams.get("date");
+  if (date === null) reads += 1;
+  else olderReads.push(date);
   if (held) await held;
   if (reply === "dropped") return route.abort("connectionreset");
   if (reply) return route.fulfill({ status: reply.status, contentType: "application/json", body: reply.body });
-  if (served) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(served) });
+  if (served && date !== null) {
+    const found = served.find((one) => one.date === date);
+    return route.fulfill({ status: found ? 200 : 404, contentType: "application/json", body: JSON.stringify(found ? { update: found } : { error: "Not found", error_code: "NOT_FOUND" }) });
+  }
+  if (served) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(firstRead(served)) });
   return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Request failed. Reference: ERR-0A1B2C3D."], error_reference: "ERR-0A1B2C3D" }) });
 });
 
 const ready = (page) => page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionDashboardBusy
   && typeof whatsNewPanel !== "undefined" && whatsNewPanel.status !== "idle" && !whatsNewPanel.loading, null, { timeout: 60000 });
 
-async function freshPage({ intercept = true, init = null, address = "" } = {}) {
-  const page = await run.signedInPage({ address });
+async function freshPage({ intercept = true, init = null, address = "", device = {} } = {}) {
+  const page = await run.signedInPage({ address, device });
   if (init) await page.context().addInitScript(init);
   if (intercept) await stub(page);
   // The sign-in page already loaded the app once; load it again with the stub (and any init script) in place.
@@ -75,16 +96,35 @@ const view = (page) => page.evaluate(() => {
     title: document.querySelector("#whatsNewTitle").textContent,
     summary: summary.hidden ? "" : summary.textContent,
     footer: footer.hidden ? "" : document.querySelector("#whatsNewViewButton").innerText.replace(/\s+/g, " ").trim(),
-    cards: [...panel.querySelectorAll(".whats-new-entry")].map((card) => ({
-      date: card.querySelector("time").getAttribute("datetime"), isNew: card.classList.contains("is-new"),
-      badge: Boolean(card.querySelector(".whats-new-badge")), title: card.querySelector("h4").textContent,
-      points: [...card.querySelectorAll("li")].map((item) => item.textContent),
+    places: [...panel.querySelectorAll(".whats-new-place")].map((node) => ({
+      id: node.dataset.whatsNewPlace, name: node.querySelector(".whats-new-place-name").textContent,
+      count: node.querySelector(".whats-new-place-count").firstChild.textContent, open: node.querySelector(".whats-new-place-button").getAttribute("aria-expanded"),
+      shown: node.querySelector(".whats-new-place-changes").getClientRects().length > 0,
+      changes: [...node.querySelectorAll(".whats-new-change")].map((item) => {
+        const button = item.querySelector("button");
+        const more = item.querySelector(".whats-new-note");
+        return { text: item.querySelector(".whats-new-change-row span").textContent, note: more?.querySelector("p:not(.whats-new-before)")?.textContent || "",
+          before: more?.querySelector(".whats-new-before")?.textContent || "", open: button ? button.getAttribute("aria-expanded") : null,
+          shown: Boolean(more && more.getClientRects().length) };
+      }),
     })),
-    rows: [...panel.querySelectorAll(".whats-new-row")].map((row) => row.dataset.whatsNewDate),
+    lines: [...panel.querySelectorAll(".whats-new-update")].map((line) => ({ date: line.dataset.whatsNewDate, when: line.querySelector("time").textContent,
+      count: line.querySelector("small").textContent, isNew: Boolean(line.querySelector(".whats-new-badge")) })),
     notice: panel.querySelector(".whats-new-empty")?.textContent || "",
     seen: (() => { try { return localStorage.getItem("swooshz_whats_new_seen_v1"); } catch { return "blocked"; } })(),
   };
 });
+
+// The places as the panel must show them when an update opens: every one closed, its changes ready inside.
+const closedPlaces = ({ places }) => places.map(({ id, name, changes }) => ({ id, name, count: String(changes.length), open: "false", shown: false,
+  changes: changes.map(({ text, note, before }) => ({ text, note, before: before && `Before: ${before}`, open: note || before ? "false" : null, shown: false })) }));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const lines = (updates, fresh) => updates.map((one, index) => {
+  const { date, changes } = lineOf(one);
+  const [year, month, day] = date.split("-").map(Number);
+  return { date, when: `${day} ${["Nov", "Dec"][month - 11]} ${year}`, count: changes === 1 ? "1 change" : `${changes} changes`, isNew: index < fresh };
+});
+const focused = (page) => page.evaluate(() => document.activeElement?.id || document.activeElement?.dataset.whatsNewDate || "");
 
 const open = async (page) => {
   await page.locator("#whatsNewButton").click();
@@ -96,22 +136,27 @@ const open = async (page) => {
 try {
   await run.start({ raw: {} });
 
-  // B1. First visit with notes: the dot and its name; opening marks the newest New and clears the dot, also after a reload.
+  // B1. First visit with notes: the dot and its name; opening shows the newest update, every place closed, and clears the dot, also after a reload.
   {
-    served = { entries: [LATEST, ...OLDER] };
+    served = [LATEST, ...OLDER];
     const page = await freshPage();
     let seen = await view(page);
     assert(seen.dot && seen.name === "What's new, new update" && !seen.open && seen.expanded === "false", "B1: first visit has no dot", seen);
     assert(await page.locator("#whatsNewButton").getAttribute("title") === "What's new", "B1: the bell has no tooltip");
     await open(page);
     seen = await view(page);
-    assert(seen.open && seen.expanded === "true" && seen.title === "Updated 10 Dec 2026" && seen.summary === "1 update since your last visit."
-      && seen.cards.length === 1 && seen.cards[0].isNew && seen.cards[0].badge && seen.cards[0].date === LATEST.date
-      && JSON.stringify(seen.cards[0].points) === JSON.stringify(LATEST.points)
-      && JSON.stringify(seen.rows) === JSON.stringify([OLDER[0].date, OLDER[1].date]) && seen.footer === "Full changelog ›",
-    "B1: the open panel is not the latest note marked New with two older rows", seen);
+    assert(seen.open && seen.expanded === "true" && seen.title === "Updated 10 Dec 2026" && seen.summary === "5 changes"
+      && same(seen.places, closedPlaces(LATEST)) && !seen.lines.length && seen.footer === "Older updates",
+    "B1: the open panel is not every place of the newest update, closed", seen);
+    await page.locator("#whatsNewViewButton").click();
+    seen = await view(page);
+    assert(same(seen.lines, lines([LATEST, ...OLDER], 1)), "B1: a first visit marks more than the newest update New", seen);
+    await page.locator("#whatsNewViewButton").click();
+    seen = await view(page);
     assert(!seen.dot && seen.name === "What's new" && seen.seen === LATEST.date, "B1: opening did not clear the dot", seen);
-    assert(await page.evaluate(() => document.activeElement?.id) === "whatsNewCloseButton", "B1: opening did not move focus into the panel");
+    await page.locator("#whatsNewCloseButton").click();
+    await open(page);
+    assert(await focused(page) === "whatsNewCloseButton", "B1: opening did not move focus into the panel");
     await page.reload();
     await ready(page);
     seen = await view(page);
@@ -119,7 +164,7 @@ try {
     await page.context().close();
     passed("B1-first-visit-dot-new-and-seen");
 
-    // B2. A newer note: the dot returns; only notes newer than the last seen are New, and the count says so.
+    // B2. A newer update: the dot returns; only updates newer than the last seen are New in the list.
     const again = await freshPage({ init: () => {
       // Once only: a later reload keeps what the page itself wrote.
       if (!localStorage.getItem("swooshz_whats_new_seen_v1")) localStorage.setItem("swooshz_whats_new_seen_v1", "2026-11-18");
@@ -128,52 +173,61 @@ try {
     assert(seen.dot && seen.name === "What's new, new update", "B2: newer notes did not show the dot", seen);
     await open(again);
     seen = await view(again);
-    assert(seen.summary === "2 updates since your last visit." && seen.cards.length === 2 && seen.cards.every((card) => card.isNew && card.badge)
-      && seen.cards.map((card) => card.date).join() === [LATEST.date, OLDER[0].date].join()
-      && JSON.stringify(seen.rows) === JSON.stringify([OLDER[1].date, OLDER[2].date]),
-    "B2: the New notes are not exactly those newer than the last seen", seen);
+    assert(seen.title === "Updated 10 Dec 2026" && same(seen.places, closedPlaces(LATEST)), "B2: the newest update did not open", seen);
+    await again.locator("#whatsNewViewButton").click();
+    seen = await view(again);
+    assert(same(seen.lines, lines([LATEST, ...OLDER], 2)), "B2: the New updates are not exactly those newer than the last seen", seen);
     await again.locator("#whatsNewCloseButton").click();
-    served = { entries: [NEWER, LATEST, ...OLDER] };
+    served = [NEWER, LATEST, ...OLDER];
     await again.reload();
     await ready(again);
     seen = await view(again);
     assert(seen.dot && seen.name === "What's new, new update", "B2: a newer note did not bring the dot back", seen);
     await open(again);
     seen = await view(again);
-    assert(seen.title === "Updated 20 Dec 2026" && seen.summary === "1 update since your last visit." && seen.cards.length === 1
-      && seen.cards[0].date === NEWER.date && seen.cards[0].isNew, "B2: more than the newest note is New", seen);
+    assert(seen.title === "Updated 20 Dec 2026" && seen.summary === "1 change" && same(seen.places, closedPlaces(NEWER)), "B2: the newer update is not shown", seen);
 
-    // B3. Full changelog: every note newest first in the same panel; Back to latest returns; an older row opens it too.
+    // B3. Older updates: one line for every update, newest first, in the same panel; a line opens that update in the
+    // same folds; Older updates goes back to the list at that line, and Back to the latest to the newest.
     await again.locator("#whatsNewViewButton").click();
     seen = await view(again);
-    assert(seen.open && seen.title === "Full changelog" && seen.summary === "Every update, newest first."
-      && seen.cards.map((card) => card.date).join() === [NEWER, LATEST, ...OLDER].map((entry) => entry.date).join()
-      && seen.cards.filter((card) => card.isNew).length === 1 && seen.cards[0].isNew && seen.rows.length === 0
-      && seen.footer === "‹ Back to latest", "B3: the full changelog is not every note newest first", seen);
+    assert(seen.open && seen.title === "Older updates" && seen.summary === "One line for each. Press one to read it."
+      && same(seen.lines, lines([NEWER, LATEST, ...OLDER], 1)) && !seen.places.length && seen.footer === "Back to the latest",
+    "B3: Older updates is not one line for every update, newest first", seen);
+    assert(await focused(again) === "whatsNewCloseButton", "B3: the focus is not at the top of the list", { focus: await focused(again) });
     assert(await again.locator(".whats-new-panel").count() === 1 && await again.locator('[aria-modal="true"]:visible').count() === 0,
-      "B3: the full changelog opened a second dialog");
+      "B3: Older updates opened a second dialog");
+    await again.locator(`.whats-new-update[data-whats-new-date="${OLDER[0].date}"]`).click();
+    await again.waitForFunction(() => document.querySelector(".whats-new-place"));
+    seen = await view(again);
+    assert(seen.title === "Updated 26 Nov 2026" && seen.summary === "2 changes" && same(seen.places, closedPlaces(OLDER[0]))
+      && seen.footer === "Older updates" && await focused(again) === "whatsNewCloseButton", "B3: a line did not open its update", seen);
+    await again.locator("#whatsNewViewButton").click();
+    assert((await view(again)).title === "Older updates" && await focused(again) === OLDER[0].date, "B3: going back is not at the line pressed", { focus: await focused(again) });
     await again.locator("#whatsNewViewButton").click();
     seen = await view(again);
-    assert(seen.title === "Updated 20 Dec 2026" && seen.footer === "Full changelog ›" && seen.rows.length === 2, "B3: Back to latest did not return", seen);
-    await again.locator(`.whats-new-row[data-whats-new-date="${OLDER[0].date}"]`).click();
+    assert(seen.title === "Updated 20 Dec 2026" && seen.footer === "Older updates" && same(seen.places, closedPlaces(NEWER)), "B3: Back to the latest did not return", seen);
+    // The newest update's own line shows it too, and asks for nothing.
+    olderReads = [];
+    await again.locator("#whatsNewViewButton").click();
+    await again.locator(`.whats-new-update[data-whats-new-date="${NEWER.date}"]`).click();
     seen = await view(again);
-    assert(seen.title === "Full changelog" && await again.evaluate(() => document.activeElement?.id) === "whatsNewViewButton",
-      "B3: an older row did not open the full changelog", seen);
+    assert(seen.title === "Updated 20 Dec 2026" && same(seen.places, closedPlaces(NEWER)) && !olderReads.length, "B3: the newest update's line did not show it", { seen, olderReads });
     await again.context().close();
     passed("B2-newer-note-dot-returns-only-newer-are-new");
-    passed("B3-full-changelog-and-back");
+    passed("B3-older-updates-and-back");
   }
 
   // B4. No notes: "No updates yet", no dot, no footer. B5. A failed read: the same layout says the updates could not be
   // loaded, with its support reference; no dot; the rest of the app still works.
   {
-    served = { entries: [] };
+    served = [];
     const page = await freshPage();
     let seen = await view(page);
     assert(!seen.dot && seen.name === "What's new", "B4: an empty list shows the dot", seen);
     await open(page);
     seen = await view(page);
-    assert(seen.title === "What's new" && !seen.summary && !seen.footer && seen.cards.length === 0
+    assert(seen.title === "What's new" && !seen.summary && !seen.footer && !seen.places.length
       && seen.notice === "No updates yetChanges show here after each update to the app.", "B4: the empty state is wrong", seen);
     const emptyLook = await page.evaluate(() => {
       const box = document.querySelector(".whats-new-empty");
@@ -192,7 +246,7 @@ try {
     assert(!seen.dot && seen.name === "What's new", "B5: a failed read shows the dot", seen);
     await open(failed);
     seen = await view(failed);
-    assert(seen.title === "What's new" && !seen.summary && !seen.footer && seen.cards.length === 0
+    assert(seen.title === "What's new" && !seen.summary && !seen.footer && !seen.places.length
       && seen.notice === "Updates could not be loaded.Close this and try again in a moment. Your quotes are not affected. Reference: ERR-0A1B2C3D. Code: INTERNAL_ERROR.",
     "B5: the error state is wrong", seen);
     const errorLook = await failed.evaluate(() => {
@@ -208,34 +262,47 @@ try {
     await failed.screenshot({ path: result.screenshots.error });
     // Opening again tries again; a good answer then shows the notes.
     await failed.locator("#whatsNewCloseButton").click();
-    served = { entries: [LATEST] };
+    served = [LATEST];
     await open(failed);
     await failed.waitForFunction(() => whatsNewPanel.status === "ready");
     seen = await view(failed);
-    assert(seen.title === "Updated 10 Dec 2026" && seen.cards.length === 1, "B5: opening again did not try again", seen);
+    assert(seen.title === "Updated 10 Dec 2026" && same(seen.places, closedPlaces(LATEST)) && !seen.footer, "B5: opening again did not try again", seen);
     await failed.locator("#whatsNewCloseButton").click();
     passed("B5-failed-read-same-layout-as-empty");
 
     // B5 wrong shape, on the same page (sign-ins are limited to 10 a minute per client). A list that is not in the
-    // expected shape shows the error state, never part of a list: each bad list also carries a good note newer than
-    // the one just seen, so a reader that dropped only the bad entry, or stopped at it, would show a card and the dot.
+    // expected shape shows the error state, never part of it: each bad answer also carries good parts newer than what was
+    // just seen, so a reader that dropped only the bad part, or stopped at it, would show a place and the dot.
     // Only a well-formed ERR- reference is ever shown.
-    const list = (entries) => ({ status: 200, body: JSON.stringify({ entries }) });
+    const answer = (body) => ({ status: 200, body: JSON.stringify(body) });
+    const good = firstRead([NEWER, LATEST]);
+    const withLine = (line) => answer({ ...good, updates: [...good.updates, line] });
+    const withPlace = (bad) => answer({ ...good, latest: { ...NEWER, places: [...NEWER.places, bad] } });
+    const withChange = (bad) => withPlace({ id: "output", name: "Output", changes: [change("A good change."), bad] });
     const ERROR_TEXT = "Updates could not be loaded.Close this and try again in a moment. Your quotes are not affected. Code: INTERNAL_ERROR.";
     const cases = [
-      ["bad month", list([NEWER, note("2026-13-01", "Bad month", ["A point."])])],
-      ["bad day", list([NEWER, note("2026-11-32", "Bad day", ["A point."])])],
-      ["date not text", list([NEWER, { date: 20261101, title: "Number date", points: ["A point."] }])],
-      ["blank title", list([NEWER, note("2026-11-01", "   ", ["A point."])])],
-      ["title not text", list([NEWER, { date: "2026-11-01", title: ["Listed title"], points: ["A point."] }])],
-      ["number point", list([NEWER, note("2026-11-01", "Number point", ["A point.", 3])])],
-      ["points not a list", list([NEWER, { date: "2026-11-01", title: "Points as text", points: "A point." }])],
-      ["no points", list([NEWER, { date: "2026-11-01", title: "No points" }])],
-      ["null entry", list([NEWER, null])],
-      ["entry not an object", list([NEWER, "2026-11-01 Text entry"])],
-      ["entries as text", { status: 200, body: JSON.stringify({ entries: JSON.stringify([NEWER]) }) }],
-      ["no entries key", { status: 200, body: JSON.stringify({ notes: [NEWER] }) }],
-      ["bare list", { status: 200, body: JSON.stringify([NEWER]) }],
+      ["bad month", withLine({ date: "2026-13-01", changes: 1 })],
+      ["bad day", withLine({ date: "2026-11-32", changes: 1 })],
+      ["date not text", withLine({ date: 20261101, changes: 1 })],
+      ["count not a number", withLine({ date: "2026-11-01", changes: "1" })],
+      ["no count", withLine({ date: "2026-11-01" })],
+      ["null line", withLine(null)],
+      ["unknown place", withPlace({ id: "constructor", name: "Somewhere", changes: [change("A change.")] })],
+      ["place without a name", withPlace({ id: "output", name: " ", changes: [change("A change.")] })],
+      ["place without changes", withPlace({ id: "output", name: "Output", changes: [] })],
+      ["null place", withPlace(null)],
+      ["blank change", withChange(change("   "))],
+      ["change not text", withChange(change(3))],
+      ["note not text", withChange(change("A change.", ["A note."]))],
+      ["no before", withChange({ text: "A change.", note: "" })],
+      ["null change", withChange(null)],
+      ["places not a list", answer({ ...good, latest: { date: NEWER.date, places: "Output" } })],
+      ["newest is not the first line", answer({ ...good, latest: { ...LATEST, date: "2026-12-19" } })],
+      ["newest missing", answer({ ...good, latest: null })],
+      ["newest without lines", answer({ ...good, updates: [] })],
+      ["lines as text", answer({ ...good, updates: JSON.stringify(good.updates) })],
+      ["the former format", answer({ entries: [{ date: NEWER.date, title: "A title", points: ["A point."] }] })],
+      ["bare list", answer(good.updates)],
       ["not JSON", { status: 200, body: "<html><body>Updates</body></html>" }],
       ["odd reference", { status: 500, body: JSON.stringify({ status: "failed", error_reference: "ERR-<b>12</b>" }) }],
     ];
@@ -249,7 +316,7 @@ try {
       const seen = await view(failed);
       const status = await failed.evaluate(() => whatsNewPanel.status);
       if (before.dot || before.name !== "What's new") problems.push({ name, problem: "dot shown", before });
-      if (status !== "error" || seen.title !== "What's new" || seen.summary || seen.footer || seen.cards.length || seen.rows.length
+      if (status !== "error" || seen.title !== "What's new" || seen.summary || seen.footer || seen.places.length || seen.lines.length
         || seen.notice !== ERROR_TEXT) problems.push({ name, problem: "not the error state", status, seen });
       await failed.locator("#whatsNewCloseButton").click();
     }
@@ -264,13 +331,13 @@ try {
 
   // B6. Note text that looks like markup shows as text and runs nothing.
   {
-    served = { entries: [MARKUP, LATEST] };
+    served = [MARKUP, LATEST];
     const page = await freshPage();
     await open(page);
     const seen = await view(page);
-    assert(seen.cards[0].title === MARKUP.title && seen.cards[0].points[0] === MARKUP.points[0], "B6: note text did not show as text", seen);
+    assert(same(seen.places, closedPlaces(MARKUP)), "B6: note text did not show as text", seen);
     const injected = await page.evaluate(() => ({ flag: window.whatsNewInjected ?? null,
-      nodes: document.querySelectorAll("#whatsNewPanel script, #whatsNewPanel img").length }));
+      nodes: document.querySelectorAll("#whatsNewPanel script, #whatsNewPanel img, #whatsNewBody b:not(.whats-new-before > b), #whatsNewPanel [onload]").length }));
     assert(injected.flag === null && injected.nodes === 0, "B6: note text became markup", injected);
     await page.context().close();
     passed("B6-markup-shows-as-text");
@@ -280,7 +347,7 @@ try {
   // gives the bell its focus back; a click outside closes it; it does not open over an open dialog; a dialog opened over
   // it closes first on Escape.
   {
-    served = { entries: [LATEST, ...OLDER] };
+    served = [LATEST, ...OLDER];
     const page = await freshPage();
     // Keyboard first, so the browser shows focus rings: Tab back from New Quote.
     await page.locator("#newQuoteButton").focus();
@@ -296,7 +363,7 @@ try {
     assert(focus.matches && focus.visible && focus.outline !== "none" && focus.width !== "0px", "B7: the bell has no focus ring", focus);
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => !document.querySelector("#whatsNewPanel").hidden);
-    const order = ["#whatsNewCloseButton", `.whats-new-row[data-whats-new-date="${OLDER[0].date}"]`, `.whats-new-row[data-whats-new-date="${OLDER[1].date}"]`, "#whatsNewViewButton"];
+    const order = ["#whatsNewCloseButton", ...LATEST.places.map(({ id }) => `#whatsNewPlace-${id}`), "#whatsNewViewButton"];
     for (const [index, selector] of order.entries()) {
       if (index) await page.keyboard.press("Tab");
       focus = await ring(selector);
@@ -369,7 +436,7 @@ try {
   // B8. The top bar at six widths: no sideways scroll, nothing overlaps, and with the panel closed every existing
   // control keeps its place and order against the base app (the bell removed and the title row's room taken back).
   {
-    served = { entries: [LATEST, ...OLDER] };
+    served = [LATEST, ...OLDER];
     const page = await freshPage();
     const CONTROLS = ["#topbarBrandButton h1", "#topbarBrandButton .brand-mark", "#topbarAuthState", ".topbar-privacy-link[href='/terms']",
       ".topbar-privacy-link[href='/privacy']", "#newQuoteButton", "#settingsButton", "#newQuoteButton span", "#settingsButton span", ".topbar"];
@@ -478,9 +545,9 @@ try {
       await page.screenshot({ path: openShot });
       if (mobile && width < 640) {
         // A tap on the dimmed page lands on the dim, not on what is underneath, and closes the panel.
-        const spot = { x: 12, y: height - 12 };
+        const spot = { x: 12, y: 40 };
         const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.id || "", spot);
-        assert(hit === "whatsNewBackdrop", `B8 ${width}: a tap beside the sheet reaches the page underneath`, { hit });
+        assert(hit === "whatsNewBackdrop", `B8 ${width}: a tap above the sheet reaches the page underneath`, { hit });
         await page.mouse.click(spot.x, spot.y);
         const after = await page.evaluate(() => ({ open: !document.querySelector("#whatsNewPanel").hidden, focus: document.activeElement?.id }));
         assert(!after.open && after.focus === "whatsNewButton", `B8 ${width}: a tap on the dim did not close the panel`, after);
@@ -500,7 +567,7 @@ try {
   // never a third, with the bar never taller). Nothing scrolls
   // sideways, and the open panel stays fully on the screen, also on tablet sizes and short windows.
   {
-    served = { entries: [LATEST, ...OLDER] };
+    served = [LATEST, ...OLDER];
     const page = await freshPage();
     const measure = () => page.evaluate(() => {
       const anchor = document.querySelector("#whatsNewAnchor");
@@ -586,7 +653,7 @@ try {
 
   // B9. Blocked storage: the dot shows, the panel opens, nothing throws, and the dot clears for this page.
   {
-    served = { entries: [LATEST, ...OLDER] };
+    served = [LATEST, ...OLDER];
     const page = await freshPage({ init: () => {
       const key = "swooshz_whats_new_seen_v1";
       const getItem = Storage.prototype.getItem;
@@ -598,7 +665,7 @@ try {
     assert(seen.dot, "B9: blocked storage hid the dot", seen);
     await open(page);
     seen = await view(page);
-    assert(seen.open && seen.cards.length === 1 && seen.cards[0].isNew && !seen.dot, "B9: blocked storage broke the panel", seen);
+    assert(seen.open && same(seen.places, closedPlaces(LATEST)) && !seen.dot, "B9: blocked storage broke the panel", seen);
     await page.context().close();
     passed("B9-blocked-storage");
   }
@@ -606,7 +673,7 @@ try {
   // B10. A slow reply: the panel says "Loading updates" with the app's typing dots, in the "No updates yet" box, on
   // first load and on a retry, and gives way to whatever the read brings. It never covers notes already shown.
   {
-    served = { entries: [] };
+    served = [];
     // Its own client: the cases above can use up the ten sign-ins a minute one client gets.
     const page = await freshPage({ address: "198.51.100.10" });
     const problems = [];
@@ -622,27 +689,27 @@ try {
         box: text(style), strong: text(strong), width: Math.round(box.getBoundingClientRect().width), boxes: document.querySelectorAll(".whats-new-empty").length };
     });
     const dots = () => page.evaluate(() => {
-      const group = document.querySelector("#whatsNewBody .basis-chat-typing-dots");
+      const group = document.querySelector("#whatsNewNotice .basis-chat-typing-dots");
       return group && { hidden: group.getAttribute("aria-hidden"), live: Boolean(group.closest('[aria-live="polite"]')),
-        nestedLive: document.querySelectorAll("#whatsNewBody [aria-live], #whatsNewBody [role=status], #whatsNewBody [aria-busy=true]").length,
+        nestedLive: document.querySelectorAll("#whatsNewNotice [aria-live], #whatsNewNotice [role=status], #whatsNewNotice [aria-busy=true]").length,
         dots: [...group.children].map((dot) => {
           const style = getComputedStyle(dot);
           return { shown: dot.getBoundingClientRect().width > 0, name: style.animationName, count: style.animationIterationCount, seconds: parseFloat(style.animationDuration) };
         }) };
     });
-    // Every text the panel's body shows from now on, one per change.
+    // Every text the panel's notice and body show from now on, one per change.
     const watch = () => page.evaluate(() => {
-      const body = document.querySelector("#whatsNewBody");
+      const parts = ["#whatsNewNotice", "#whatsNewBody"].map((id) => document.querySelector(id));
       window.whatsNewTexts = [];
       window.whatsNewWatch?.disconnect();
-      window.whatsNewWatch = new MutationObserver(() => window.whatsNewTexts.push(body.textContent));
-      window.whatsNewWatch.observe(body, { childList: true, subtree: true, characterData: true });
+      window.whatsNewWatch = new MutationObserver(() => window.whatsNewTexts.push(parts.map((part) => part.textContent).join("|")));
+      parts.forEach((part) => window.whatsNewWatch.observe(part, { childList: true, subtree: true, characterData: true }));
     });
     const texts = () => page.evaluate(() => window.whatsNewTexts);
     const settled = () => page.waitForFunction(() => !whatsNewPanel.loading && ["ready", "error"].includes(whatsNewPanel.status));
     const closeIt = () => page.locator("#whatsNewCloseButton").click();
     const isLoading = (seen) => seen.open && seen.notice === LOADING && seen.title === "What's new" && !seen.summary && !seen.footer
-      && !seen.cards.length && !seen.rows.length && !seen.dot && seen.name === "What's new";
+      && !seen.places.length && !seen.lines.length && !seen.dot && seen.name === "What's new";
     // The page as it stands while its first read still waits.
     const reloadHeld = async () => {
       const release = hold();
@@ -654,9 +721,9 @@ try {
     await open(page);
     const emptyLook = await look();
 
-    // First load, slow: loading, the same after closing and opening again, then the notes, still marked New.
+    // First load, slow: loading, the same after closing and opening again, then the notes.
     let release = await reloadHeld();
-    served = { entries: [LATEST, ...OLDER] };
+    served = [LATEST, ...OLDER];
     const before = reads;
     await open(page);
     let seen = await view(page);
@@ -690,8 +757,8 @@ try {
     release();
     await settled();
     seen = await view(page);
-    check("notes replace loading", seen.title === "Updated 10 Dec 2026" && seen.cards.length === 1 && seen.cards[0].isNew && !seen.notice
-      && seen.footer === "Full changelog ›", seen);
+    check("notes replace loading", seen.title === "Updated 10 Dec 2026" && same(seen.places, closedPlaces(LATEST)) && !seen.notice
+      && seen.footer === "Older updates", seen);
     check("focus stays", await page.evaluate(() => document.activeElement?.id) === "whatsNewCloseButton");
     check("one change to the notes", (await texts()).length === 1, await texts());
     // Notes already shown: opening again, or reading again behind them, never shows loading.
@@ -703,14 +770,14 @@ try {
     await page.waitForFunction(() => Boolean(whatsNewPanel.loading));
     await page.locator("#whatsNewViewButton").click();
     seen = await view(page);
-    check("notes stay while read again", seen.title === "Full changelog" && seen.cards.length === 4 && !seen.notice, seen);
+    check("notes stay while read again", seen.title === "Older updates" && seen.lines.length === 4 && !seen.notice, seen);
     release();
     await again;
     check("no loading over notes", !(await texts()).some((text) => text.includes(LOADING)), await texts());
 
     // Closed while loading: the reply lands unseen (the dot shows for a newer note), and opening shows the notes at once.
     release = await reloadHeld();
-    served = { entries: [NEWER, LATEST] };
+    served = [NEWER, LATEST];
     await open(page);
     check("loading before closing", isLoading(await view(page)), await view(page));
     await closeIt();
@@ -721,7 +788,7 @@ try {
     await watch();
     await open(page);
     seen = await view(page);
-    check("opened after a closed load", seen.title === "Updated 20 Dec 2026" && seen.cards.length === 1
+    check("opened after a closed load", seen.title === "Updated 20 Dec 2026" && same(seen.places, closedPlaces(NEWER))
       && !(await texts()).some((text) => text.includes(LOADING)), { seen, texts: await texts() });
 
     // Failed first load: loading, then the error. Each retry: the old error goes, loading, then what the read brings.
@@ -736,7 +803,7 @@ try {
     for (const [name, answer, notes, expected] of [
       ["retry, reply lost", "dropped", null, ERROR_TEXT + " Code: CONNECTION_LOST."],
       ["retry, fails again", null, null, ERROR_TEXT + " Reference: ERR-0A1B2C3D. Code: INTERNAL_ERROR."],
-      ["retry, no notes", null, { entries: [] }, "No updates yetChanges show here after each update to the app."],
+      ["retry, no notes", null, [], "No updates yetChanges show here after each update to the app."],
     ]) {
       await closeIt();
       release = hold();
@@ -762,21 +829,21 @@ try {
   // stopped half way, and opening again asks again. After 29 seconds it still loads, so a slow answer is not given up
   // too early. The page's clock is moved on, so nobody waits.
   {
-    served = { entries: [LATEST] };
+    served = [LATEST];
     const page = await freshPage({ address: "198.51.100.11" });
     const ERROR_TEXT = "Updates could not be loaded.Close this and try again in a moment. Your quotes are not affected. Code: CONNECTION_LOST.";
     // Answers with the start of a reply and then nothing more.
     const stalled = http.createServer((request, response) => {
       response.writeHead(200, { "content-type": "application/json" });
-      response.write('{"entries": [');
+      response.write('{"updates": [');
     });
     await new Promise((resolve) => stalled.listen(0, "127.0.0.1", resolve));
     const halfReply = (route) => route.continue({ url: `http://127.0.0.1:${stalled.address().port}/` });
     try {
       await page.clock.install();
       for (const [name, stall] of [["no answer", () => {}], ["half an answer", halfReply]]) {
-        await page.route("**/api/whats-new", stall);
-        const asked = page.waitForRequest("**/api/whats-new");
+        await page.route(NOTES_ROUTE, stall);
+        const asked = page.waitForRequest(NOTES_ROUTE);
         await page.reload();
         await asked;
         await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionDashboardBusy, null, { timeout: 60000 });
@@ -786,7 +853,7 @@ try {
         await page.clock.fastForward(30000);
         await page.waitForFunction(() => !whatsNewPanel.loading, null, { timeout: 10000 }).catch(() => {});
         seen = await view(page);
-        assert(seen.notice === ERROR_TEXT && !seen.dot && !seen.cards.length, `B11: ${name}: the panel still waits after 30 seconds`, seen);
+        assert(seen.notice === ERROR_TEXT && !seen.dot && !seen.places.length, `B11: ${name}: the panel still waits after 30 seconds`, seen);
         // Asked again with the clock stopped, so the read starts at a known moment and its limit can be timed from there.
         await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000);
         await page.locator("#whatsNewCloseButton").click();
@@ -800,7 +867,7 @@ try {
         seen = await view(page);
         assert(seen.notice === ERROR_TEXT, `B11: ${name}: the second read still waits after 30 seconds`, seen);
         await page.clock.resume();
-        await page.unroute("**/api/whats-new", stall);
+        await page.unroute(NOTES_ROUTE, stall);
         await page.locator("#whatsNewCloseButton").click();
         await open(page);
         await page.waitForFunction(() => whatsNewPanel.status === "ready", null, { timeout: 10000 });
@@ -815,18 +882,254 @@ try {
     passed("B11-read-never-answered");
   }
 
-  // The real route: the repository's own notes file, read after sign-in.
+  // B12. Places and changes open and close in place, by pointer and by keyboard, and say so to a screen reader. A change
+  // with nothing more to say is plain text. What was opened is closed again the next time the panel opens.
   {
-    const page = await freshPage({ intercept: false });
-    const file = JSON.parse(await fs.readFile(path.join(sourceRoot, "webapp/whats_new.json"), "utf8"));
+    served = [LATEST, ...OLDER];
+    const page = await freshPage({ address: "198.51.100.12" });
     await open(page);
-    const seen = await view(page);
+    const placeButton = (id) => page.locator(`#whatsNewPlace-${id}`);
+    const icons = await page.evaluate(() => [...document.querySelectorAll(".whats-new-place-icon")].map((icon) => ({ color: getComputedStyle(icon).color, paths: icon.childElementCount, width: icon.getBoundingClientRect().width })));
+    assert(icons.length === 3 && icons.every((icon) => icon.paths > 0 && icon.width === 20) && icons[0].color === "rgb(180, 83, 9)"
+      && icons.slice(1).every((icon) => icon.color === "rgb(15, 118, 110)"), "B12: a place has no icon, or Check these first is not the amber one", icons);
+    await placeButton("everywhere").click();
+    let everywhere = (await view(page)).places;
+    assert(everywhere.map((one) => one.shown).join() === "false,true,false" && everywhere[1].open === "true", "B12: a press did not open exactly that place", everywhere);
+    const spoken = await page.evaluate(() => {
+      const button = document.querySelector("#whatsNewPlace-everywhere");
+      const region = document.getElementById(button.getAttribute("aria-controls"));
+      return { name: button.innerText.replace(/\s+/g, " ").trim(), heading: button.parentElement.tagName, role: region.getAttribute("role"),
+        label: region.getAttribute("aria-labelledby"), inside: region.contains(document.querySelector("#whatsNewNote-everywhere-1")),
+        liveBody: Boolean(document.querySelector("#whatsNewBody").closest("[aria-live]")), ids: document.querySelectorAll("#whatsNewPanel [id]").length === new Set([...document.querySelectorAll("#whatsNewPanel [id]")].map((node) => node.id)).size };
+    });
+    assert(spoken.name === "Everywhere 3 changes" && spoken.heading === "H4" && spoken.role === "region" && spoken.label === "whatsNewPlace-everywhere"
+      && spoken.inside && !spoken.liveBody && spoken.ids, "B12: a place does not name itself and its changes", spoken);
+    const rows = page.locator('[data-whats-new-place="everywhere"] .whats-new-change');
+    await rows.nth(2).locator("button").click();
+    everywhere = (await view(page)).places[1].changes;
+    assert(everywhere.map((one) => one.shown).join() === "false,false,true" && everywhere[2].open === "true" && everywhere[2].note === "Most of all with many quotes.",
+      "B12: a press did not open exactly that change's note", everywhere);
+    assert(await rows.nth(1).locator("button").count() === 0, "B12: a change with no note is a button");
+    await rows.nth(1).click();
+    assert(same((await view(page)).places[1].changes, everywhere), "B12: a press on plain text did something");
+    // Keyboard: Enter and Space open and close, the focus stays on what was pressed.
+    await rows.nth(0).locator("button").focus();
+    for (const [key, shown] of [["Enter", true], ["Space", false], ["Space", true], ["Enter", false]]) {
+      await page.keyboard.press(key);
+      const now = (await view(page)).places[1].changes[0];
+      assert(now.shown === shown && now.open === String(shown) && await page.evaluate(() => document.activeElement?.getAttribute("aria-controls")) === "whatsNewNote-everywhere-1",
+        `B12: ${key} did not turn the note`, now);
+    }
+    await page.keyboard.press("Enter");
+    const muted = await page.evaluate(() => [".whats-new-before", ".whats-new-note"].map((name) => getComputedStyle(document.querySelector(`#whatsNewNote-everywhere-1${name === ".whats-new-note" ? "" : " " + name}`)).color));
+    assert(muted[0] === "rgb(95, 112, 130)" && muted[0] !== muted[1] && (await view(page)).places[1].changes[0].before === "Before: One wrong click cleared the step.", "B12: the Before line is not the muted one", muted);
+    await placeButton("everywhere").click();
+    assert((await view(page)).places.every((one) => !one.shown && one.open === "false"), "B12: a second press did not close the place");
+    await placeButton("start").click();
+    await page.keyboard.press("Escape");
+    await open(page);
+    assert(same((await view(page)).places, closedPlaces(LATEST)), "B12: the panel opened with a place already open", await view(page));
+    await page.context().close();
+    passed("B12-places-and-changes-open-and-close");
+  }
+
+  // B13. An older update's notes are asked for when its line is pressed, and once: loading, then its places; an error
+  // says so in the same box and the next press asks again; an answer for another update is refused; an answer that comes
+  // after the person went on does not change what they read.
+  {
+    served = [LATEST, ...OLDER];
+    olderReads = [];
+    const page = await freshPage({ address: "198.51.100.13" });
+    const press = (one) => page.locator(`.whats-new-update[data-whats-new-date="${one.date}"]`).click();
+    const footer = () => page.locator("#whatsNewViewButton").click();
+    const settled = (one) => page.waitForFunction((date) => ["ready", "error"].includes(whatsNewPanel.older.get(date)?.status), one.date);
+    await open(page);
+    await footer();
+    assert(!olderReads.length, "B13: an older update was asked for before it was pressed", olderReads);
+    let release = hold();
+    await press(OLDER[0]);
+    let seen = await view(page);
+    assert(seen.title === "Updated 26 Nov 2026" && seen.summary === "2 changes" && seen.notice === "Loading updates" && !seen.places.length && seen.footer === "Older updates",
+      "B13: an older update still on its way does not say so", seen);
+    // Gone on to another line before the first answer came.
+    await footer();
+    await press(OLDER[1]);
+    release();
+    await Promise.all([settled(OLDER[0]), settled(OLDER[1])]);
+    seen = await view(page);
+    assert(seen.title === "Updated 18 Nov 2026" && same(seen.places, closedPlaces(OLDER[1])) && !seen.notice, "B13: a late answer changed what is read", seen);
+    await footer();
+    await press(OLDER[0]);
+    seen = await view(page);
+    assert(same(seen.places, closedPlaces(OLDER[0])) && same(olderReads, [OLDER[0].date, OLDER[1].date]), "B13: an update already read was asked for again", { seen, olderReads });
+    const ERROR_TEXT = "Updates could not be loaded.Close this and try again in a moment. Your quotes are not affected.";
+    for (const [name, answer, updates, expected] of [
+      ["refused", null, null, ERROR_TEXT + " Reference: ERR-0A1B2C3D. Code: INTERNAL_ERROR."],
+      ["lost", "dropped", [LATEST, ...OLDER], ERROR_TEXT + " Code: CONNECTION_LOST."],
+      ["gone", null, [LATEST], ERROR_TEXT + " Code: NOT_FOUND."],
+      ["another update", { status: 200, body: JSON.stringify({ update: OLDER[1] }) }, [LATEST], ERROR_TEXT + " Code: INTERNAL_ERROR."],
+    ]) {
+      await footer();
+      reply = answer;
+      served = updates;
+      await press(OLDER[2]);
+      await settled(OLDER[2]);
+      seen = await view(page);
+      assert(seen.notice === expected && !seen.places.length && seen.title === "Updated 6 Nov 2026", `B13: ${name}: the error is wrong`, seen);
+    }
+    reply = null;
+    served = [LATEST, ...OLDER];
+    await footer();
+    await press(OLDER[2]);
+    await page.waitForFunction(() => document.querySelector(".whats-new-place"));
+    assert(same((await view(page)).places, closedPlaces(OLDER[2])), "B13: the next press did not bring the update");
+    await page.context().close();
+    passed("B13-older-update-read-when-pressed");
+  }
+
+  // B15. Touch only: every press is a tap, as on a real tablet or phone. The panel is under the top bar on a wide screen and a
+  // sheet over a dimmed page on a narrow one, up to 880 px. There a tap beside the panel only closes it; on a wide screen the
+  // page stays in use, so the tap also presses what it lands on.
+  for (const [index, [device, width, height]] of [["tablet", 1024, 768], ["tablet", 768, 1024], ["phone", 375, 812], ["phone", 412, 915]].entries()) {
+    served = [LATEST, ...OLDER];
+    const page = await freshPage({ address: `198.51.100.${120 + index}`, device: { viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } });
+    const bell = page.locator("#whatsNewButton");
+    const shown = async (open) => {
+      await page.waitForFunction((wanted) => document.querySelector("#whatsNewPanel").hidden !== wanted, open, { timeout: 10000 })
+        .catch(() => { throw new Error(`B15 ${device} ${width}: one tap did not ${open ? "open" : "close"} the panel`); });
+      if (open) await page.locator("#whatsNewPanel").evaluate((panel) => Promise.all(panel.getAnimations().map((animation) => animation.finished)));
+    };
+    const tapOpen = async (where) => {
+      await bell.tap();
+      await shown(true);
+      const seen = await page.evaluate(() => {
+        const box = (selector) => { const { left, right, top, bottom, width: w, height: h } = document.querySelector(selector).getBoundingClientRect(); return { left, right, top, bottom, w, h }; };
+        const backdrop = document.querySelector("#whatsNewBackdrop");
+        return { panel: box("#whatsNewPanel"), bell: box("#whatsNewButton"), close: box("#whatsNewCloseButton"), viewport: { w: innerWidth, h: innerHeight },
+          dimmed: !backdrop.hidden && getComputedStyle(backdrop).display !== "none", scroll: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+      });
+      const at = `B15 ${device} ${where}`;
+      const narrow = seen.viewport.w <= 880;
+      assert(seen.panel.left >= 0 && seen.panel.top >= 0 && seen.panel.right <= seen.viewport.w + 0.5 && seen.panel.bottom <= seen.viewport.h + 0.5 && seen.scroll <= 0,
+        `${at}: the open panel does not fit the screen`, seen);
+      assert(seen.dimmed === narrow, `${at}: the page is ${narrow ? "not " : ""}dimmed behind the panel`, seen);
+      if (narrow) assert([seen.bell, seen.close].every((button) => button.w >= 44 && button.h >= 44), `${at}: the bell or the X is smaller than 44 px`, seen);
+      else assert(seen.panel.top >= seen.bell.bottom, `${at}: the panel is not under the top bar`, seen);
+    };
+    const tapClose = async () => { await page.locator("#whatsNewCloseButton").tap(); await shown(false); };
+    assert((await view(page)).dot, `B15 ${device} ${width}: the bell has no dot before the first tap`);
+    const tapFooter = async () => { await page.locator("#whatsNewViewButton").tap(); return view(page); };
+    await tapOpen(width);
+    let seen = await view(page);
+    assert(seen.title === "Updated 10 Dec 2026" && same(seen.places, closedPlaces(LATEST)) && !seen.dot, `B15 ${device} ${width}: the first tap does not show the latest update, every place closed, or leaves the dot`, seen);
+    await page.locator("#whatsNewPlace-everywhere").tap();
+    await page.locator('[data-whats-new-place="everywhere"] .whats-new-change button').first().tap();
+    seen = await view(page);
+    assert(seen.places.map((one) => one.shown).join() === "false,true,false" && seen.places[1].changes.map((one) => one.shown).join() === "true,false,false",
+      `B15 ${device} ${width}: a tap on a place and one on its first change do not open exactly those`, seen);
+    seen = await tapFooter();
+    assert(seen.open && seen.title === "Older updates" && same(seen.lines, lines([LATEST, ...OLDER], 1)), `B15 ${device} ${width}: a tap on Older updates does not list every update`, seen);
+    await page.locator(`.whats-new-update[data-whats-new-date="${OLDER[0].date}"]`).tap();
+    await page.waitForFunction(() => document.querySelector(".whats-new-place"));
+    seen = await view(page);
+    assert(seen.open && seen.title === "Updated 26 Nov 2026" && same(seen.places, closedPlaces(OLDER[0])), `B15 ${device} ${width}: a tap on an older update does not show it`, seen);
+    await tapFooter();
+    seen = await tapFooter();
+    assert(seen.open && seen.title === "Updated 10 Dec 2026", `B15 ${device} ${width}: a tap on Back to the latest does not go back`, seen);
+    await tapClose();
+    // A tap on a control in sight beside the open panel, under the dimmed page.
+    const tapBeside = async (where) => {
+      await tapOpen(where);
+      const before = await page.evaluate(() => {
+        window.pressedBeside = [];
+        window.besideListener ||= document.addEventListener("click", (event) => { const control = event.target.closest("button, a, label, input"); if (control) window.pressedBeside.push(control.id || control.textContent.trim()); }, true) || true;
+        const tenths = [5, 1, 2, 3, 4, 6, 7, 8, 9];
+        for (const control of document.querySelectorAll("button:enabled, a[href], label")) {
+          const { left, top, width: w, height: h } = control.getBoundingClientRect();
+          for (const at of w && h ? tenths.flatMap((down) => tenths.map((across) => ({ x: left + w * across / 10, y: top + h * down / 10 }))) : []) {
+            const under = document.elementsFromPoint(at.x, at.y);
+            if (under[0]?.id === "whatsNewBackdrop" && control.contains(under[1])) return { view: state.activeAppView, control: control.id || control.textContent.trim(), at };
+          }
+        }
+        return { view: state.activeAppView, control: "" };
+      });
+      assert(before.control, `B15 ${device} ${where}: no control is in sight beside the panel to tap on`, before);
+      await page.touchscreen.tap(before.at.x, before.at.y);
+      await shown(false);
+      const after = await page.evaluate(() => ({ view: state.activeAppView, pressed: window.pressedBeside }));
+      assert(after.view === before.view && !after.pressed.length, `B15 ${device} ${where}: a tap beside the panel pressed ${before.control} under it`, after);
+    };
+    const narrow = width <= 880;
+    if (narrow) await tapBeside(`${width}, Dashboard`);
+    else await tapOpen(width);
+    // On a wide screen the panel is still open here, and this one tap closes it too.
+    await page.locator("#newQuoteButton").tap();
+    await shown(false);
+    await page.locator("#imageIntake").waitFor({ state: "visible" });
+    await page.waitForFunction(() => !appIsBusy(), null, { timeout: 20000 });
+    if (narrow) await tapBeside(`${width}, Upload`);
+    else { await tapOpen(`${width}, Upload`); await tapClose(); }
+    await page.setViewportSize({ width: height, height: width });
+    await tapOpen(`${height}, on its side`);
+    await tapClose();
+    await page.context().close();
+  }
+  passed("B15-bell-by-touch");
+
+  // The real route: the repository's own notes file, read after sign-in, every place and note of every update opened.
+  // B14, on the same page with all of it open: nothing scrolls sideways, only the panel's body scrolls, everything to
+  // press is at least 44 px high on a phone, and with reduced motion nothing turns.
+  {
+    const page = await freshPage({ intercept: false, address: "198.51.100.14" });
+    const file = JSON.parse(await fs.readFile(path.join(sourceRoot, "webapp/whats_new.json"), "utf8"));
+    const shown = async () => (await view(page)).places.map(({ id, changes }) => ({ place: id, changes: changes.map(({ text, note, before }) => ({ text, note, before })) }));
+    const written = ({ places }) => places.map(({ place: id, changes }) => ({ place: id, changes: changes.map(({ text, note = "", before = "" }) => ({ text, note, before: before && `Before: ${before}` })) }));
+    const openAll = () => page.evaluate(() => document.querySelectorAll('#whatsNewBody [aria-expanded="false"]').forEach((button) => button.click()));
+    await open(page);
     if (file.entries.length) {
-      assert(seen.cards.length >= 1 && seen.cards[0].date === file.entries[0].date, "the real notes did not show", seen);
+      assert(same(await shown(), written(file.entries[0])), "the real notes are not every change of the newest entry", await view(page));
+      result.screenshots.folds = path.join(run.runRoot, "whats-new-folds-1440.png");
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.screenshot({ path: result.screenshots.folds });
+      await openAll();
+      const problems = [];
+      for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [880, 900], [768, 1024], [520, 900], [375, 812]]) {
+        await page.setViewportSize({ width, height });
+        const found = await page.evaluate(() => {
+          const panel = document.querySelector("#whatsNewPanel");
+          const body = document.querySelector("#whatsNewBody");
+          const wide = [document.documentElement, panel, body, ...body.querySelectorAll("*")].filter((node) => !node.closest("svg, .sr-only") && node.scrollWidth > node.clientWidth && node.clientWidth);
+          const scrollers = [...panel.querySelectorAll("*")].filter((node) => ["auto", "scroll"].includes(getComputedStyle(node).overflowY));
+          const rect = panel.getBoundingClientRect();
+          return { wide: wide.map((node) => node.className || node.tagName), scrollers: scrollers.map((node) => node.id), long: body.scrollHeight > body.clientHeight,
+            small: [...panel.querySelectorAll("button")].map((button) => ({ button: button.className, ...button.getBoundingClientRect().toJSON() }))
+              .filter(({ width, height }) => width < 44 || height < 44).map(({ button, width, height }) => ({ button, width, height })),
+            onScreen: rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight };
+        });
+        if (found.wide.length || !same(found.scrollers, ["whatsNewBody"]) || !found.long || !found.onScreen || (width <= 880 && found.small.length)) problems.push({ width, ...found });
+        if ([1440, 375].includes(width)) {
+          result.screenshots["all-open-" + width] = path.join(run.runRoot, `whats-new-all-open-${width}.png`);
+          await page.screenshot({ path: result.screenshots["all-open-" + width] });
+        }
+      }
+      const turning = () => page.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".whats-new-chevron")).transitionDuration));
+      const moving = await turning();
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const still = await turning();
+      if (!(moving > 0.1 && still < 0.001)) problems.push({ moving, still });
+      assert(!problems.length, "B14: the open panel scrolls sideways, scrolls inside a scroll, has small buttons or moves", problems);
+      for (const entry of file.entries.slice(1)) {
+        await page.locator("#whatsNewViewButton").click();
+        await page.locator(`.whats-new-update[data-whats-new-date="${entry.date}"]`).click();
+        await page.waitForFunction(() => document.querySelector(".whats-new-place"));
+        assert(same(await shown(), written(entry)), "an older real update is not every change of its entry", await view(page));
+      }
     } else {
+      const seen = await view(page);
       assert(seen.notice.startsWith("No updates yet") && !seen.dot, "the real, empty notes file did not show No updates yet", seen);
     }
     await page.context().close();
+    passed("B14-everything-open-fits");
     passed("real-route-repository-file");
   }
 

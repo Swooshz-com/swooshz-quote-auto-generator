@@ -1,7 +1,7 @@
 // The steps of a whole quote, as staff do them, for scripts/e2e-quote-flow.mjs: Quote Basis review, Output prices,
 // the Excel and PDF files and the Dashboard. A scenario states what it expects in plain values; checkQuote compares
 // them with the screen and with what a customer reads in the two files.
-import { assert } from "./synthetic-quote-run.mjs";
+import { assert, duplicateQuote } from "./synthetic-quote-run.mjs";
 import { spawnCollect } from "./artifact-checks.mjs";
 import { signIn } from "../internal-password-browser-test.mjs";
 import { createHash } from "node:crypto";
@@ -219,14 +219,16 @@ export class QuoteFlow {
   }
 
   // The quote as the server saved it: its rows with their prices, its totals, and the file it keeps is the one staff just
-  // opened.
-  async checkSaved({ rows, subtotal, tax, total }, kind, bytes) {
+  // opened. A quote in another currency than its price list holds each unit price as the list has it (listPrices, in the
+  // order of the rows) and each amount in its own currency.
+  async checkSaved({ rows, subtotal, tax, total, listPrices }, kind, bytes) {
     const response = await this.page.request.get(`${this.run.server.baseUrl}/api/quote-sessions/${await this.quoteId()}`);
     const saved = (await response.json()).quote_session;
     // An Included line is saved with no price and an amount of 0, one to be priced later with neither.
     const price = (row) => row.price_mode === "Included" && row.effective_unit_price === undefined && row.amount === 0 ? ["Included", "Included"]
       : row.effective_unit_price === undefined && row.amount === "" ? ["-", "Price to be discussed"]
-        : [row.effective_unit_price, row.amount].map((value) => typeof value === "number" ? money(value) : value);
+        : [row.effective_unit_price, listPrices ? row.approved_quote_amount : row.amount].map((value) => typeof value === "number" ? money(value) : value);
+    if (listPrices) rows = rows.map((row, index) => index < listPrices.length ? row.with(3, listPrices[index]) : row);
     same(saved.draft_state.outputRows.map((row) => [row.section, row.description, `${Number(row.quantity)} ${row.unit}`, ...price(row)]), rows, "the saved quote does not hold the expected rows and prices");
     const { commercials } = saved;
     same([commercials.subtotal, commercials.tax_amount, commercials.grand_total].map(money), [subtotal, tax, total], "the saved quote does not hold the expected totals");
@@ -250,6 +252,17 @@ export class QuoteFlow {
     const bytes = await fs.readFile(await file.path());
     await this.idle();
     return bytes;
+  }
+
+  // An Excel just downloaded holds the rows and totals Output shows now, whatever they are.
+  async checkExcelIsOutput(bytes) {
+    const [shown, read] = [await this.output(), await this.readFile("xlsx", bytes)];
+    const amount = (value) => typeof value === "number" ? money(value) : value;
+    same(read.rows.map((row, index) => [unwrapped(row.description, shown.rows[index]?.[1]), `${row.quantity} ${row.unit}`, amount(row.amount)]),
+      shown.rows.map(([, words, quantity, , value]) => [words, quantity, value]), "the Excel does not hold the rows Output shows");
+    const { subtotal, total } = await this.shownTotals();
+    const currency = subtotal.split(" ")[0];
+    same([read.totals.at(0), read.totals.at(-1)].map((row) => `${currency} ${amount(row.amount)}`), [subtotal, total], "the Excel does not hold the totals Output shows");
   }
 
   // View PDF, then the file its Open PDF button opens. Needs LibreOffice or Excel, as the app does.
@@ -336,6 +349,49 @@ export class QuoteFlow {
       `the ${kind === "xlsx" ? "Excel" : "PDF"} file does not show the logo where the quote template puts it, on every page`, { pages, places, wanted });
   }
 
+  // Quote Company as staff see it: each field, and the logo on the page by the SHA-256 of its picture.
+  async company() {
+    const { fields, picture } = await this.page.evaluate(() => ({
+      fields: Object.fromEntries([...document.querySelectorAll("#quoteCompanyPanel [contenteditable='true'], #quoteCompanyPanel textarea")]
+        .filter((field) => field.id).map((field) => [field.id, (field.value ?? field.innerText).trim()])),
+      picture: document.querySelector("#headerLogoPreview img")?.src.split(",")[1] || "" }));
+    return { fields, logo: fingerprint(Buffer.from(picture, "base64"))[1] };
+  }
+
+  // Save New on Quote Company under this name. overwrites: the name is taken, so staff are asked first and press Overwrite.
+  async saveProfile(name, { overwrites = false } = {}) {
+    await this.page.locator("#savePresetButton").click();
+    await this.page.locator("#profileNameInput").fill(name);
+    await this.page.locator("#confirmProfileNameButton").click();
+    if (overwrites) {
+      await this.page.locator("#confirmProfileOverwriteButton").waitFor({ state: "visible", timeout: 30000 });
+      same(await this.page.evaluate(() => ["#profileOverwriteTitle", "#profileOverwriteText"].map((id) => document.querySelector(id).innerText.replace(/\s+/g, " ").trim())),
+        [`Overwrite "${name}"?`, `A profile named "${name}" already exists. Overwrite it with the current quote company defaults? The saved profile settings will be replaced.`],
+        "a name already taken does not ask before it overwrites");
+      await this.page.locator("#confirmProfileOverwriteButton").click();
+    }
+    await this.presetSays(`Saved "${name}".`);
+    await this.idle();
+  }
+
+  async loadProfile(name) {
+    await this.page.locator("#presetSelect").selectOption({ label: name });
+    await this.page.locator("#loadPresetButton").click();
+    await this.page.locator("#confirmProfileLoadButton").click();
+    await this.presetSays(`Loaded "${name}".`);
+    await this.idle();
+  }
+
+  async presetSays(words) {
+    await this.page.waitForFunction((text) => document.querySelector("#presetStatus").innerText.trim() === text, words, { timeout: 30000 })
+      .catch(async () => same(await this.page.locator("#presetStatus").innerText(), words, "Quote Company does not say what became of the profile"));
+  }
+
+  // The names under Saved Profiles in Current Profile.
+  savedProfiles() {
+    return this.page.locator('#presetSelect optgroup[label="Saved Profiles"] option').allInnerTexts();
+  }
+
   // An admin, in a browser of their own, changes one cost in Settings, Pricing Reference, Manage.
   async changeReferenceCost(description, cost) {
     const admin = await this.run.signedInPage();
@@ -384,14 +440,10 @@ export class QuoteFlow {
     return saves;
   }
 
-  // Duplicate Quote from the Dashboard; returns the copy's id.
+  // Duplicate Quote from the Dashboard; returns the id of the copy, which is then open.
   async duplicate(quoteId) {
-    await this.page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).click();
-    await this.page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
-    await this.page.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && (state.quoteSessionRestoreError
-      || (state.activeAppView === "dashboard" && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id)), quoteId, { timeout: 90000 });
-    const { id, refused } = await this.page.evaluate(() => ({ id: state.dashboardActiveSessionId, refused: state.quoteSessionRestoreError }));
-    assert(!refused, "the new quote was not made", refused);
+    const { id, view, error } = await duplicateQuote(this.page, quoteId);
+    assert(!error && view === "quote", "the new quote was not made and opened", { error, view });
     return id;
   }
 
@@ -408,8 +460,9 @@ export class QuoteFlow {
   }
 
   // The server refused a step because the pricing reference changed. The message says how to go on, and these are its steps:
-  // the list on Customer shows no reference until staff choose one, then Next.
-  async chooseReferenceAgain() {
+  // the list on Customer shows no reference until staff choose one, then Next. rate: for a quote in a currency of its own
+  // whose reference went to another one: Next asks for the rate between the two, and goes on once it is typed.
+  async chooseReferenceAgain({ rate = "" } = {}) {
     await this.page.waitForFunction(() => !appIsBusy() && quoteCommercialReviewRequired(), null, { timeout: 60000 });
     await this.idle();
     const said = await this.page.locator("#stepMessagePopupMessages:visible, #excelGeneratingModal:visible").allInnerTexts();
@@ -421,6 +474,12 @@ export class QuoteFlow {
       "the pricing reference list does not ask staff to choose");
     await this.page.locator("#profileSelect").selectOption("company::synthetic-reference");
     await this.page.locator("#sideNextButton").click();
+    if (rate) {
+      await this.page.locator("#stepMessagePopupMessages").getByText("Complete Customer details: Exchange rate above 0.").waitFor({ timeout: 60000 });
+      await this.page.locator("#quoteExchangeRate").fill(rate);
+      await this.page.locator("#quoteExchangeRate").press("Tab");
+      await this.page.locator("#sideNextButton").click();
+    }
     await this.page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company", null, { timeout: 60000 });
     await this.idle();
   }

@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 for (const key of Object.keys(process.env)) {
   if (/(API_KEY|TOKEN|SECRET|CREDENTIAL)/i.test(key)) process.env[key] = "";
@@ -40,6 +41,8 @@ const profileId = "synthetic-exhibition-fixture-template";
 const quoteCurrency = (args.find((arg) => arg.startsWith("--currency=")) || "--currency=USD").split("=")[1];
 const fxRate = quoteCurrency === "SGD" ? 1 : 0.7391;
 const cents = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
+// A line is its quantity times the unit price shown: 9.50 x 0.7391 = 7.02145 shows 7.02, so 4 stools are 28.08, not 28.09.
+const quotedAmount = (quantity, price) => cents(quantity * cents(price * fxRate));
 
 // Normalized basis quantities are canonical text; seeded saved rows may be numeric.
 const exactPositiveQuantity = (value, expected) => {
@@ -562,6 +565,9 @@ try {
   }
   const unresolved = await page.evaluate(() => ({ reason: basisConfirmBlockReason(), lines: unresolvedConfirmLines(state.quoteBasisSections), pending: state.quoteBasisSections.flatMap((section) => (section.lines || []).filter((line) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line)).map((line) => ({ section: section.id, id: line.id, tag: line.tag, text: line.text, keyword: line.pricing_keyword }))) }));
   assert(!unresolved.reason, "basis still blocked after resolving every line", unresolved);
+  const stepTitle = () => page.locator("#sideDrawerTitle").innerText();
+  const basisTitle = await stepTitle();
+  assert(basisTitle === "Quote Basis", "the step before Confirm is not titled Quote Basis", basisTitle);
 
   // U2: Confirm Quotation Basis must show its preparing state before slow network work completes.
   const selectionResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/quote-sessions/pricing-selections");
@@ -578,6 +584,8 @@ try {
   const preparingTitle = await page.locator("#excelGeneratingTitle").innerText();
   const confirmEvents = await page.evaluate(() => ({ events: window.__ownerUatEvents, profile: window.__ownerUatProfile }));
   await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 90000 });
+  const outputTitle = await stepTitle();
+  assert(outputTitle === "Output", "the step after Confirm is not titled Output", outputTitle);
   await page.waitForFunction(() => !state.isPreparingOutput && !appIsBusy(), null, { timeout: 90000 });
   const selectionHttpResponse = await selectionResponse;
   const selectionBody = await selectionHttpResponse.json();
@@ -643,7 +651,7 @@ try {
       const row = await rowFor(expected.id);
       const price = expected.item.sale_unit_price;
       const quoted = cents(price * fxRate);
-      const amount = cents(cents(expected.quantity * price) * fxRate);
+      const amount = quotedAmount(expected.quantity, price);
       pricing.push({ id: expected.id, catalogId: expected.item.id, price, quoted, amount, row });
       assert(row?.authority?.variant === "catalog" && row.authority.catalog_item_id === expected.item.id && row.authority.price === price, "selected catalogue authority missing or wrong", { expected, row });
       assert(Number(row.reference) === price && Number(row.quoted.replace(/,/g, "")) === quoted && Number(row.amount.replace(/,/g, "")) === amount, "quoted price/amount differ from catalogue x FX", { expected: { price, quoted, amount }, row });
@@ -665,7 +673,7 @@ try {
     await page.locator('[data-output-editor-field="quantity"]').fill("3");
     await page.locator('[data-output-editor-field="quantity"]').press("Enter");
     let edited = await editedRow();
-    assert(Number(edited.amount.replace(/,/g, "")) === cents(cents(3 * editedItem.sale_unit_price) * fxRate), "quantity edit amount", edited);
+    assert(Number(edited.amount.replace(/,/g, "")) === quotedAmount(3, editedItem.sale_unit_price), "quantity edit amount", edited);
     await (await cellFor("unit_price_override", '[data-output-denomination="quote"]')).click();
     await page.locator("[data-output-included-action]").click();
     edited = await editedRow();
@@ -835,10 +843,8 @@ try {
       const selectionsBefore = result.selectionStatuses.length;
       await page.locator('[data-quote-session-id="' + sessionId + '"]').first().click();
       await page.locator('[data-dashboard-panel-action="duplicate-session"]').click();
-      await page.waitForFunction((id) => !appIsBusy() && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, sessionId);
-      const targetId = await page.evaluate(() => state.dashboardActiveSessionId);
-      await page.locator('[data-dashboard-panel-action="modify-session"]').click();
-      await page.waitForFunction((id) => !appIsBusy() && state.activeAppView === "quote" && state.quoteSessionId === id, targetId);
+      await page.waitForFunction((id) => !appIsBusy() && state.activeAppView === "quote" && state.quoteSessionId !== id, sessionId);
+      const targetId = await page.evaluate(() => state.quoteSessionId);
       assert(await page.evaluate(() => state.activeSidePanel) === "output", "the duplicated quote did not open at Output");
       const before = await page.evaluate(() => ({ rows: state.outputRows, reset: state.originalOutputRows, fx: collectQuoteExchangeRate() }));
       const targetPath = path.join(dirs.data, "quote-sessions", targetId, "quote-session.json");
@@ -961,8 +967,8 @@ try {
       const after = await page.evaluate(() => ({ rows: state.outputRows, reset: state.originalOutputRows, fx: collectQuoteExchangeRate() }));
       assert(after.rows.length === 2 && JSON.stringify(after.rows.map((row) => row.source_basis_line_id)) === JSON.stringify(before.rows.map((row) => row.source_basis_line_id)),
         "Output selection/reopen rebuilt the basis or reordered the subset");
-      assert(JSON.stringify(after.reset) === JSON.stringify(before.reset) && after.fx === before.fx
-        && JSON.stringify(after.rows.find((row) => row.source_basis_line_id === "u1-graphic")) === JSON.stringify(before.rows.find((row) => row.source_basis_line_id === "u1-graphic")),
+      const manual = (rows) => rows.find((row) => row.source_basis_line_id === "u1-graphic");
+      assert(isDeepStrictEqual(after.reset, before.reset) && after.fx === before.fx && isDeepStrictEqual(manual(after.rows), manual(before.rows)),
         "Output selection changed reset rows, manual pricing or FX");
       const copiedDownload = page.waitForEvent("download", { timeout: 90000 });
       await page.locator("#sideDownloadButton").click();
@@ -982,10 +988,8 @@ try {
       await page.waitForFunction(() => !appIsBusy() && state.activeAppView === "dashboard");
       await page.locator('[data-quote-session-id="' + sessionId + '"]').first().click();
       await page.locator('[data-dashboard-panel-action="duplicate-session"]').click();
-      await page.waitForFunction((id) => !appIsBusy() && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, sessionId);
-      const duplicateId = await page.evaluate(() => state.dashboardActiveSessionId);
-      await page.locator('[data-dashboard-panel-action="modify-session"]').click();
-      await page.waitForFunction((id) => !appIsBusy() && state.activeAppView === "quote" && state.quoteSessionId === id, duplicateId);
+      await page.waitForFunction((id) => !appIsBusy() && state.activeAppView === "quote" && state.quoteSessionId !== id, sessionId);
+      const duplicateId = await page.evaluate(() => state.quoteSessionId);
       await page.locator('button[data-side-panel="customer"]').click();
       const replacementOption = await page.locator("#profileSelect option").evaluateAll((options, id) => options.map((option) => option.value).find((value) => value.endsWith("::" + id)), fixtureId + "-replacement");
       assert(replacementOption, "replacement reference is absent");
