@@ -366,6 +366,47 @@ const cases = {
     await toDashboard();
     return {};
   },
+
+  // A copy opens by itself. Keys pressed while it is made, also with a control behind the loading window focused, and right
+  // after it opened do nothing to the quotes of the Dashboard, and the focus does not stay on a control that is gone.
+  async copying() {
+    await copies(); // so that a key can go to another quote
+    const source = await quote(), quotes = await page.evaluate(() => state.quoteSessions.length);
+    const CARD = `#dashboardSessionsList [data-quote-session-id="${source}"]`, OTHER = '#dashboardSessionsList [data-quote-session-id="quote-keys-two"]', DUPLICATE = '[data-dashboard-panel-action="duplicate-session"]';
+    const shown = () => page.evaluate(() => ({ view: state.activeAppView, active: state.dashboardActiveSessionId, ticked: dashboardSelectedSessionIds(), windows: [...document.querySelectorAll('[aria-modal="true"]')].filter((box) => !box.hidden).map((box) => box.id),
+      gone: document.activeElement !== document.body && !document.activeElement.getClientRects().length }));
+    const press = async (focus, start, when) => {
+      for (const key of ["Delete", "ArrowDown", "ArrowUp", " ", "Enter", "Escape"]) {
+        await page.evaluate((selector) => { document.activeElement?.blur?.(); if (selector) document.querySelector(selector).focus(); }, focus);
+        await page.keyboard.press(key);
+        same(await shown(), start, `${key} with ${focus || "nothing"} focused acted on the Dashboard ${when}`);
+      }
+    };
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    const hold = async (route) => { await held; await route.fallback(); };
+    await page.route(`**/api/quote-sessions/${source}`, hold);
+    await page.locator(CARD).click();
+    await page.locator(DUPLICATE).focus();
+    await page.keyboard.press("Enter");
+    await page.locator("#dashboardLoadingModal").waitFor({ state: "visible", timeout: 5000 });
+    try {
+      const making = await shown();
+      same([making.view, making.active, making.windows], ["dashboard", source, ["dashboardLoadingModal"]], "the loading window does not cover the Dashboard");
+      for (const focus of ["", OTHER]) await press(focus, making, "while a copy is made");
+      await page.locator(OTHER).focus();
+    } finally {
+      release();
+      await page.waitForFunction(() => !appIsBusy() && !state.quoteSessionRestoreBusy, null, { timeout: 60000 });
+      await page.unroute(`**/api/quote-sessions/${source}`, hold);
+    }
+    const open = await shown();
+    assert(open.view === "quote" && open.active !== source && !open.windows.length && !open.gone, "the copy did not open by itself, or the focus stayed on a control that is gone", open);
+    await press("", open, "behind the copy that opened");
+    await toDashboard();
+    same(await page.evaluate(() => state.quoteSessions.length), quotes + 1, "the keys made or deleted a quote");
+    return {};
+  },
 };
 
 try {
