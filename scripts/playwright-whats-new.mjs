@@ -4,7 +4,8 @@
 // looks like markup. B7: keyboard and click-outside closing. B8: the top bar at six widths and at every width from 300 to
 // 1340 px in both views. B9: blocked storage. B10: notes still loading, on first load and on retry. B11: a read that is
 // never answered. B12: places and changes open and close. B13: an older update is read when it is pressed. B14: sizes,
-// scrolling and motion with everything open.
+// scrolling and motion with everything open. B15: the bell and the panel by touch, on two tablets and two phones, upright and
+// on their side.
 // Synthetic data, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import fs from "node:fs/promises";
@@ -70,8 +71,8 @@ const stub = (page) => page.route(NOTES_ROUTE, async (route) => {
 const ready = (page) => page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionDashboardBusy
   && typeof whatsNewPanel !== "undefined" && whatsNewPanel.status !== "idle" && !whatsNewPanel.loading, null, { timeout: 60000 });
 
-async function freshPage({ intercept = true, init = null, address = "" } = {}) {
-  const page = await run.signedInPage({ address });
+async function freshPage({ intercept = true, init = null, address = "", device = {} } = {}) {
+  const page = await run.signedInPage({ address, device });
   if (init) await page.context().addInitScript(init);
   if (intercept) await stub(page);
   // The sign-in page already loaded the app once; load it again with the stub (and any init script) in place.
@@ -985,6 +986,95 @@ try {
     await page.context().close();
     passed("B13-older-update-read-when-pressed");
   }
+
+  // B15. Touch only: every press is a tap, as on a real tablet or phone. The panel is under the top bar on a wide screen and a
+  // sheet over a dimmed page on a narrow one, up to 880 px. There a tap beside the panel only closes it; on a wide screen the
+  // page stays in use, so the tap also presses what it lands on.
+  for (const [index, [device, width, height]] of [["tablet", 1024, 768], ["tablet", 768, 1024], ["phone", 375, 812], ["phone", 412, 915]].entries()) {
+    served = [LATEST, ...OLDER];
+    const page = await freshPage({ address: `198.51.100.${120 + index}`, device: { viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } });
+    const bell = page.locator("#whatsNewButton");
+    const shown = async (open) => {
+      await page.waitForFunction((wanted) => document.querySelector("#whatsNewPanel").hidden !== wanted, open, { timeout: 10000 })
+        .catch(() => { throw new Error(`B15 ${device} ${width}: one tap did not ${open ? "open" : "close"} the panel`); });
+      if (open) await page.locator("#whatsNewPanel").evaluate((panel) => Promise.all(panel.getAnimations().map((animation) => animation.finished)));
+    };
+    const tapOpen = async (where) => {
+      await bell.tap();
+      await shown(true);
+      const seen = await page.evaluate(() => {
+        const box = (selector) => { const { left, right, top, bottom, width: w, height: h } = document.querySelector(selector).getBoundingClientRect(); return { left, right, top, bottom, w, h }; };
+        const backdrop = document.querySelector("#whatsNewBackdrop");
+        return { panel: box("#whatsNewPanel"), bell: box("#whatsNewButton"), close: box("#whatsNewCloseButton"), viewport: { w: innerWidth, h: innerHeight },
+          dimmed: !backdrop.hidden && getComputedStyle(backdrop).display !== "none", scroll: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+      });
+      const at = `B15 ${device} ${where}`;
+      const narrow = seen.viewport.w <= 880;
+      assert(seen.panel.left >= 0 && seen.panel.top >= 0 && seen.panel.right <= seen.viewport.w + 0.5 && seen.panel.bottom <= seen.viewport.h + 0.5 && seen.scroll <= 0,
+        `${at}: the open panel does not fit the screen`, seen);
+      assert(seen.dimmed === narrow, `${at}: the page is ${narrow ? "not " : ""}dimmed behind the panel`, seen);
+      if (narrow) assert([seen.bell, seen.close].every((button) => button.w >= 44 && button.h >= 44), `${at}: the bell or the X is smaller than 44 px`, seen);
+      else assert(seen.panel.top >= seen.bell.bottom, `${at}: the panel is not under the top bar`, seen);
+    };
+    const tapClose = async () => { await page.locator("#whatsNewCloseButton").tap(); await shown(false); };
+    assert((await view(page)).dot, `B15 ${device} ${width}: the bell has no dot before the first tap`);
+    const tapFooter = async () => { await page.locator("#whatsNewViewButton").tap(); return view(page); };
+    await tapOpen(width);
+    let seen = await view(page);
+    assert(seen.title === "Updated 10 Dec 2026" && same(seen.places, closedPlaces(LATEST)) && !seen.dot, `B15 ${device} ${width}: the first tap does not show the latest update, every place closed, or leaves the dot`, seen);
+    await page.locator("#whatsNewPlace-everywhere").tap();
+    await page.locator('[data-whats-new-place="everywhere"] .whats-new-change button').first().tap();
+    seen = await view(page);
+    assert(seen.places.map((one) => one.shown).join() === "false,true,false" && seen.places[1].changes.map((one) => one.shown).join() === "true,false,false",
+      `B15 ${device} ${width}: a tap on a place and one on its first change do not open exactly those`, seen);
+    seen = await tapFooter();
+    assert(seen.open && seen.title === "Older updates" && same(seen.lines, lines([LATEST, ...OLDER], 1)), `B15 ${device} ${width}: a tap on Older updates does not list every update`, seen);
+    await page.locator(`.whats-new-update[data-whats-new-date="${OLDER[0].date}"]`).tap();
+    await page.waitForFunction(() => document.querySelector(".whats-new-place"));
+    seen = await view(page);
+    assert(seen.open && seen.title === "Updated 26 Nov 2026" && same(seen.places, closedPlaces(OLDER[0])), `B15 ${device} ${width}: a tap on an older update does not show it`, seen);
+    await tapFooter();
+    seen = await tapFooter();
+    assert(seen.open && seen.title === "Updated 10 Dec 2026", `B15 ${device} ${width}: a tap on Back to the latest does not go back`, seen);
+    await tapClose();
+    // A tap on a control in sight beside the open panel, under the dimmed page.
+    const tapBeside = async (where) => {
+      await tapOpen(where);
+      const before = await page.evaluate(() => {
+        window.pressedBeside = [];
+        window.besideListener ||= document.addEventListener("click", (event) => { const control = event.target.closest("button, a, label, input"); if (control) window.pressedBeside.push(control.id || control.textContent.trim()); }, true) || true;
+        const tenths = [5, 1, 2, 3, 4, 6, 7, 8, 9];
+        for (const control of document.querySelectorAll("button:enabled, a[href], label")) {
+          const { left, top, width: w, height: h } = control.getBoundingClientRect();
+          for (const at of w && h ? tenths.flatMap((down) => tenths.map((across) => ({ x: left + w * across / 10, y: top + h * down / 10 }))) : []) {
+            const under = document.elementsFromPoint(at.x, at.y);
+            if (under[0]?.id === "whatsNewBackdrop" && control.contains(under[1])) return { view: state.activeAppView, control: control.id || control.textContent.trim(), at };
+          }
+        }
+        return { view: state.activeAppView, control: "" };
+      });
+      assert(before.control, `B15 ${device} ${where}: no control is in sight beside the panel to tap on`, before);
+      await page.touchscreen.tap(before.at.x, before.at.y);
+      await shown(false);
+      const after = await page.evaluate(() => ({ view: state.activeAppView, pressed: window.pressedBeside }));
+      assert(after.view === before.view && !after.pressed.length, `B15 ${device} ${where}: a tap beside the panel pressed ${before.control} under it`, after);
+    };
+    const narrow = width <= 880;
+    if (narrow) await tapBeside(`${width}, Dashboard`);
+    else await tapOpen(width);
+    // On a wide screen the panel is still open here, and this one tap closes it too.
+    await page.locator("#newQuoteButton").tap();
+    await shown(false);
+    await page.locator("#imageIntake").waitFor({ state: "visible" });
+    await page.waitForFunction(() => !appIsBusy(), null, { timeout: 20000 });
+    if (narrow) await tapBeside(`${width}, Upload`);
+    else { await tapOpen(`${width}, Upload`); await tapClose(); }
+    await page.setViewportSize({ width: height, height: width });
+    await tapOpen(`${height}, on its side`);
+    await tapClose();
+    await page.context().close();
+  }
+  passed("B15-bell-by-touch");
 
   // The real route: the repository's own notes file, read after sign-in, every place and note of every update opened.
   // B14, on the same page with all of it open: nothing scrolls sideways, only the panel's body scrolls, everything to

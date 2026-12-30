@@ -89,7 +89,7 @@ class StaleQuoteSavesBrowserTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, (result.stderr or result.stdout)[-4000:])
         evidence = json.loads(result.stdout[result.stdout.index('{'):])
         self.assertEqual(evidence['status'], 'PASS')
-        for path in ('outputPrice', 'dashboard', 'analysis'):
+        for path in ('outputPrice', 'dashboard', 'analysis', 'stoppedExcel'):
             self.assertNotEqual(evidence[path]['copy'], evidence[path]['quote'], path)
         self.assertEqual(evidence['outputPrice']['dialog'], 'Quote not saved')
         self.assertGreaterEqual(evidence['outputPrice']['refused'], 1)

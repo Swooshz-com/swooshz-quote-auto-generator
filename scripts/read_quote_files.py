@@ -24,7 +24,7 @@ printed it, "table", the price table's [left, right] edges, "lines_down", how fa
 table's headings stand, and "logo_places", where each page shows the logo: {"page", "box": [left, top, width, height]}, all in points
 on the paper.
 xlsx-cells, for an Excel made with any quote template: {"columns": {"A": [each cell's words or number, top to bottom]},
-"formulas": [{"formula", "value"}]}.
+"formulas": [{"formula", "value"}], "places": {"A16": that cell's words or number}}.
 """
 from __future__ import annotations
 
@@ -302,11 +302,13 @@ def read_xlsx_cells(path: str) -> dict:
             raise SystemExit("the workbook is damaged")
     columns: dict[str, list] = {}
     formulas = []
-    for (column, _row), cell in sorted(xlsx_cells(path).items(), key=lambda item: item[0][1]):
+    places = {}
+    for (column, row), cell in sorted(xlsx_cells(path).items(), key=lambda item: item[0][1]):
         columns.setdefault(column, []).append(str(cell["value"]))
+        places[f"{column}{row}"] = str(cell["value"])
         if cell["formula"]:
             formulas.append({"formula": cell["formula"], "value": cell["value"]})
-    return {"columns": columns, "formulas": formulas}
+    return {"columns": columns, "formulas": formulas, "places": places}
 
 
 class PrintedLine:

@@ -254,6 +254,17 @@ export class QuoteFlow {
     return bytes;
   }
 
+  // An Excel just downloaded holds the rows and totals Output shows now, whatever they are.
+  async checkExcelIsOutput(bytes) {
+    const [shown, read] = [await this.output(), await this.readFile("xlsx", bytes)];
+    const amount = (value) => typeof value === "number" ? money(value) : value;
+    same(read.rows.map((row, index) => [unwrapped(row.description, shown.rows[index]?.[1]), `${row.quantity} ${row.unit}`, amount(row.amount)]),
+      shown.rows.map(([, words, quantity, , value]) => [words, quantity, value]), "the Excel does not hold the rows Output shows");
+    const { subtotal, total } = await this.shownTotals();
+    const currency = subtotal.split(" ")[0];
+    same([read.totals.at(0), read.totals.at(-1)].map((row) => `${currency} ${amount(row.amount)}`), [subtotal, total], "the Excel does not hold the totals Output shows");
+  }
+
   // View PDF, then the file its Open PDF button opens. Needs LibreOffice or Excel, as the app does.
   async pdf() {
     await this.page.locator("#sideViewPdfButton").click();
@@ -336,6 +347,49 @@ export class QuoteFlow {
     }
     assert(pages.length === read.pages && pages.every((page, index) => page === index + 1) && places.every((place) => allNear(place, wanted, by)),
       `the ${kind === "xlsx" ? "Excel" : "PDF"} file does not show the logo where the quote template puts it, on every page`, { pages, places, wanted });
+  }
+
+  // Quote Company as staff see it: each field, and the logo on the page by the SHA-256 of its picture.
+  async company() {
+    const { fields, picture } = await this.page.evaluate(() => ({
+      fields: Object.fromEntries([...document.querySelectorAll("#quoteCompanyPanel [contenteditable='true'], #quoteCompanyPanel textarea")]
+        .filter((field) => field.id).map((field) => [field.id, (field.value ?? field.innerText).trim()])),
+      picture: document.querySelector("#headerLogoPreview img")?.src.split(",")[1] || "" }));
+    return { fields, logo: fingerprint(Buffer.from(picture, "base64"))[1] };
+  }
+
+  // Save New on Quote Company under this name. overwrites: the name is taken, so staff are asked first and press Overwrite.
+  async saveProfile(name, { overwrites = false } = {}) {
+    await this.page.locator("#savePresetButton").click();
+    await this.page.locator("#profileNameInput").fill(name);
+    await this.page.locator("#confirmProfileNameButton").click();
+    if (overwrites) {
+      await this.page.locator("#confirmProfileOverwriteButton").waitFor({ state: "visible", timeout: 30000 });
+      same(await this.page.evaluate(() => ["#profileOverwriteTitle", "#profileOverwriteText"].map((id) => document.querySelector(id).innerText.replace(/\s+/g, " ").trim())),
+        [`Overwrite "${name}"?`, `A profile named "${name}" already exists. Overwrite it with the current quote company defaults? The saved profile settings will be replaced.`],
+        "a name already taken does not ask before it overwrites");
+      await this.page.locator("#confirmProfileOverwriteButton").click();
+    }
+    await this.presetSays(`Saved "${name}".`);
+    await this.idle();
+  }
+
+  async loadProfile(name) {
+    await this.page.locator("#presetSelect").selectOption({ label: name });
+    await this.page.locator("#loadPresetButton").click();
+    await this.page.locator("#confirmProfileLoadButton").click();
+    await this.presetSays(`Loaded "${name}".`);
+    await this.idle();
+  }
+
+  async presetSays(words) {
+    await this.page.waitForFunction((text) => document.querySelector("#presetStatus").innerText.trim() === text, words, { timeout: 30000 })
+      .catch(async () => same(await this.page.locator("#presetStatus").innerText(), words, "Quote Company does not say what became of the profile"));
+  }
+
+  // The names under Saved Profiles in Current Profile.
+  savedProfiles() {
+    return this.page.locator('#presetSelect optgroup[label="Saved Profiles"] option').allInnerTexts();
   }
 
   // An admin, in a browser of their own, changes one cost in Settings, Pricing Reference, Manage.
