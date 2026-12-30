@@ -5765,33 +5765,84 @@ const browserTabRecovery = new BrowserTabRecovery({
   isHalfDone: (scope) => scope === currentBrowserRecoveryScope() && entryIsHalfDone(),
   isHeldQuote: (record, tabId) => savedQuoteCopyIsUnsaved(record, tabId) || newQuoteCopyHasWork(record),
   onSignIn: (scope) => {
-    if (scope === currentBrowserRecoveryScope()) goOnUnderNewSignIn();
+    if (scope === currentBrowserRecoveryScope()) signInElsewhere.signedIn();
     else if (currentBrowserRecoveryScope()) leaveForAnotherSignIn(scope);
   },
   // Asking who is signed in takes this page to the Signed out page, as any ended sign-in takes it to the sign-in form. A
   // message that comes late, to a window the browser had put to sleep, may find the same person signed in again: then the
   // page stays as it is. So does one with something half done, which can go on once the same person is signed in again.
   onSignOut: (scope) => {
-    if (!scope || scope !== currentBrowserRecoveryScope()) return;
-    state.signedOutElsewhere = true;
-    if (!entryIsHalfDone()) logout.session();
+    if (scope && scope === currentBrowserRecoveryScope()) signInElsewhere.signedOut();
   },
 });
 
-// The same person is signed in again in another window, so nothing here still says otherwise (#209): Logout's Cancel stays on
-// the quote, and a window that stayed open with something half done sends again, which a request refused while signed out
-// had stopped. What was changed meanwhile is saved.
-async function goOnUnderNewSignIn() {
-  state.signedOutElsewhere = false;
-  state.signInEndedAtLogout = false;
-  // A request refused just now may still be finding out whether this page can go to the sign-in.
-  await authenticationRecoveryPromise;
-  if (!state.authenticationRecoveryRequested || state.isPageUnloading || state.isSigningOut) return;
-  if (!await refreshSessionToken({ entriesStayOpen: true })) return;
-  state.authenticationRecoveryRequested = false;
-  renderMessages([], "", { source: "sign_in" });
-  if (logout.quoteIsUnsent()) queueQuoteSessionDraftStateSave();
+// What this window does when another window of this browser signs out, or the same person signs in again there (#209): it
+// asks who is signed in until the server says. Each word of the other windows ends the question about the one before, so a
+// window never asks two at once, and an answer that comes after a newer word is not taken.
+class SignInElsewhere {
+  // The wait before each further question. It grows, as a server that is down has every open window asking.
+  static ASK_AGAIN_MS = [3000, 6000, 12000, 30000];
+
+  constructor() {
+    this.words = 0;
+  }
+
+  // Whether this is still the last word, on a page that stays.
+  newWord() {
+    this.words += 1;
+    const word = this.words;
+    return () => word === this.words && !state.isPageUnloading;
+  }
+
+  // What session() says once it has an answer, or "" when isCurrent ended the question. Nothing is asked while waits().
+  async whoIsSignedIn(isCurrent, waits = () => false) {
+    const { ASK_AGAIN_MS } = SignInElsewhere;
+    for (let asked = 0; isCurrent();) {
+      const waiting = waits();
+      if (!waiting) {
+        const now = await logout.session({ isCurrent });
+        if (now) return now;
+        asked += 1;
+      }
+      await delay(ASK_AGAIN_MS[waiting ? 0 : Math.min(asked, ASK_AGAIN_MS.length) - 1]);
+    }
+    return "";
+  }
+
+  // The answer takes this page to the Signed out page, once nothing here is half done. Something started between the question
+  // and its answer keeps the page here, so it is asked again once that is done.
+  async signedOut() {
+    const isCurrent = this.newWord();
+    state.signedOutElsewhere = true;
+    while (await this.whoIsSignedIn(isCurrent, entryIsHalfDone) === "signed out" && entryIsHalfDone());
+  }
+
+  // Nothing here still says that nobody is signed in: Logout's Cancel stays on the quote, and a window that stayed open with
+  // something half done sends again, which a request refused while signed out had stopped. What was changed meanwhile is saved.
+  async signedIn() {
+    const isCurrent = this.newWord();
+    state.signedOutElsewhere = false;
+    state.signInEndedAtLogout = false;
+    // A request refused just now may still be finding out whether this page can go to the sign-in.
+    await authenticationRecoveryPromise;
+    if (!state.authenticationRecoveryRequested || state.isSigningOut) return;
+    if (await this.whoIsSignedIn(isCurrent) !== "signed in") return;
+    state.authenticationRecoveryRequested = false;
+    renderMessages([], "", { source: "sign_in" });
+    if (logout.quoteIsUnsent()) queueQuoteSessionDraftStateSave();
+    // The sign-in message stood in the place of the one about an answer of the AI that this page still has to read. It is
+    // said each time, also when staff closed the last one's.
+    if (unreadDraftJob()) {
+      renderMessages([], "", { source: "analysis" });
+      sayUnreadAnalysis();
+    } else if (state.activeJob?.type === "basis_chat" && basisChatIsKept()) {
+      renderMessages([], "", { source: "basis_chat" });
+      sayUnreadReReply();
+    }
+  }
 }
+
+const signInElsewhere = new SignInElsewhere();
 
 // A stored quote copy that QuoteSaveConflict.held() would hold once restored.
 function recoveryRecordIsHeld(record) {
@@ -18821,6 +18872,13 @@ function closeBasisChatOverlay() {
   }
 }
 
+// A kept Re message whose reply could not be read: said in its chat, or on the page when the chat is closed.
+function sayUnreadReReply(data = {}) {
+  const message = failureMessage(`The AI reply about ${keptBasisChatLine()} could not be read. ${BASIS_CHAT_UNREAD_ADVICE}`, data, "RESULT_NOT_READY");
+  if (elements.basisChatOverlay.hidden) renderMessages([message], "error", { source: "basis_chat" });
+  else appendBasisChatMessage("assistant", message);
+}
+
 function basisChatPayload(text, continuation = null) {
   return {
     ...buildPayload(),
@@ -18948,11 +19006,7 @@ async function buildAiBasisChatResponse(text, options = {}) {
     setBasisChatBusy(false, token);
     syncControlStates();
     // Asked to sign in, staff read that message first.
-    if (!state.authenticationRecoveryRequested) {
-      const message = failureMessage(`The AI reply about ${keptBasisChatLine()} could not be read. ${BASIS_CHAT_UNREAD_ADVICE}`, answer.data, "RESULT_NOT_READY");
-      if (elements.basisChatOverlay.hidden) renderMessages([message], "error", { source: "basis_chat" });
-      else appendBasisChatMessage("assistant", message);
-    }
+    if (!state.authenticationRecoveryRequested) sayUnreadReReply(answer.data);
     return { preserved: true };
   };
   try {
@@ -20465,6 +20519,8 @@ async function leaveForAnotherSignIn(scope) {
 }
 
 async function applySessionData(data = {}, { entriesStayOpen = false } = {}) {
+  // A page that leaves for somebody else's sign-in takes no late answer: it would send again with the sign-in of before.
+  if (state.isRecoveryScopeTransitioning) return false;
   if (!entriesStayOpen && commitActiveOutputEditor() === "blocked") return false;
   const nextRecoveryScope = String(data.browser_recovery_scope || "").trim();
   if (!data.csrf_token || !nextRecoveryScope) return false;
@@ -20473,7 +20529,6 @@ async function applySessionData(data = {}, { entriesStayOpen = false } = {}) {
     await leaveForAnotherSignIn(nextRecoveryScope);
     return false;
   }
-  state.isRecoveryScopeTransitioning = false;
   state.signedOutElsewhere = false;
   state.csrfHeaderName = data.csrf_header || CSRF_HEADER_NAME;
   state.csrfToken = data.csrf_token;
@@ -24467,6 +24522,11 @@ async function startJobOnce(type, payload, jobId) {
   return found.unknown ? started : found;
 }
 
+// No answer at all is a lost connection; an answer the page cannot read says the result is not read yet.
+function sayUnreadAnalysis(data = {}) {
+  renderMessages([failureMessage(ANALYSIS_UNREAD_MESSAGE, data, "RESULT_NOT_READY")], "error", { source: "analysis" });
+}
+
 // The job could not be read, so it stays in the page: staff check it again, and no new analysis starts by itself.
 function handleInterruptedJobPoll(jobType = "draft", polled = {}) {
   const data = polled?.data || polled || {};
@@ -24474,11 +24534,8 @@ function handleInterruptedJobPoll(jobType = "draft", polled = {}) {
     state.isAnalysisRunning = false;
     showQuoteBeforeAnalysis();
     clearAiFailureBanner();
-    // No answer at all is a lost connection; an answer the page cannot read says the result is not read yet.
     // Asked to sign in, staff read that message first.
-    if (!state.authenticationRecoveryRequested) {
-      renderMessages([failureMessage(ANALYSIS_UNREAD_MESSAGE, data, "RESULT_NOT_READY")], "error", { source: "analysis" });
-    }
+    if (!state.authenticationRecoveryRequested) sayUnreadAnalysis(data);
   } else {
     state.isGenerating = false;
     setResultStatus("Connection interrupted", "is-warn");
@@ -28017,7 +28074,9 @@ class Logout {
         redirect: "manual",
         signal,
       });
-      if (response.ok) return { now: "signed out", location: response.headers.get("X-SQAG-Logout-Location") };
+      // Only the app's own answer signs out: a proxy or a Wi-Fi page may answer 200 to anything.
+      const location = response.status === 204 ? response.headers.get("X-SQAG-Logout-Location") : "";
+      if (location) return { now: "signed out", location };
       const data = await jsonFromResponse(response);
       // The session had already ended.
       if (response.status === 401 && data?.status === "auth_required") return { now: "signed out" };
@@ -28027,20 +28086,14 @@ class Logout {
     }
   }
 
-  // What the server says of this page's sign-in: "signed in", and its token is taken as it is now; "signed out"; "somebody
-  // else", for whom this page then leaves, as their sign-in is not this page's to end; or "" without an answer.
-  async session() {
+  // What the server says of this page's sign-in: "signed in", which is taken as it is now; "signed out"; "somebody else", for
+  // whom this page then leaves, as their sign-in is not this page's to end; or "" without an answer, or with one that comes
+  // when isCurrent says it no longer counts.
+  async session({ isCurrent = () => true } = {}) {
     const { ok, status, data } = await getJson("/api/session", { logFetchFailure: false, signal: AbortSignal.timeout(Logout.SESSION_LIMIT_MS) });
     if (status === 401 && data?.status === "auth_required") return "signed out";
-    const scope = ok ? String(data?.browser_recovery_scope || "").trim() : "";
-    if (!scope || !data.csrf_token) return "";
-    if (scope !== currentBrowserRecoveryScope()) {
-      await leaveForAnotherSignIn(scope);
-      return "somebody else";
-    }
-    state.csrfToken = data.csrf_token;
-    state.signedOutElsewhere = false;
-    return "signed in";
+    if (!isCurrent() || !ok || !String(data?.browser_recovery_scope || "").trim() || !data.csrf_token) return "";
+    return await applySessionData(data, { entriesStayOpen: true }) ? "signed in" : "somebody else";
   }
 
   // The server has signed out by now, so a copy that cannot be cleared here never keeps the page open. The other windows
