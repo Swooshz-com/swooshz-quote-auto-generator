@@ -301,8 +301,11 @@ const cases = {
     assert(/ERR-0BAD5170/.test(await message.innerText()) && said.y >= 0 && said.y + said.height <= first.y, "the reason is not in view above the buttons", { said, first });
     const picture = await phone.picture("does-not-open");
     // A quote that is not on the page of the list has no card to say it in: the popup does.
-    await phone.page.evaluate((id) => { state.dashboardActiveSessionId = id; dashboardQuoteFailure(id, "Synthetic reason."); }, quotes[6]);
-    assert(await phone.page.locator("#stepMessagePopup").innerText().then((text) => text.includes("Synthetic reason.")), "nothing says why a quote on another page does not open");
+    for (const [work, say] of [["open", 'dashboardQuoteFailure(id, "Synthetic reason to open.")'], ["copy", 'dashboardRestoreError("Synthetic reason to copy.")']]) {
+      await phone.page.evaluate(`{ const id = ${JSON.stringify(quotes[6])}; state.dashboardActiveSessionId = id; ${say}; }`);
+      const popup = await phone.page.locator("#stepMessagePopup").innerText();
+      assert(popup.includes(`Synthetic reason to ${work}.`), `nothing says why a quote on another page does not ${work}`, popup);
+    }
     return { picture };
   },
   // A refused delete leaves the quote open; a quote that is deleted takes its card and its actions with it.
