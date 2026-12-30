@@ -6,6 +6,7 @@ import { FinishedQuoteChecks, DETAILS } from "./lib/finished-quote.mjs";
 import { QuoteFlow } from "./lib/quote-flow-steps.mjs";
 import { duplicateQuote, assert } from "./lib/synthetic-quote-run.mjs";
 import { signIn } from "./internal-password-browser-test.mjs";
+import { LogoutPage } from "./lib/logout-page.mjs";
 
 const NO_FILES = "Quote copied. The copy has the same Output but no Excel or PDF yet: on the Output step, press Download Excel or View PDF to make them.";
 const NOT_READY = "Quote copied, but the copy is not ready for Excel or PDF yet: do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
@@ -370,64 +371,198 @@ async function overtaken(checks) {
   checks.expect([(await onPage(page)).quote, (await onPage(page)).step, await checks.said()], [refreshedCopy, "basis", ""], "the refreshed copy of a quote that waits for Confirm");
 }
 
-// The sign-in ends while the copy is made. Staff sign in again: the copy they asked for is finished and opens.
+// Every copy this page saves, by its number, once each.
+const copiesSavedBy = (page) => {
+  const copies = [];
+  page.on("request", (request) => {
+    if (!isPost(request) || new URL(request.url()).pathname !== "/api/quote-sessions") return;
+    const { session_id: id } = request.postDataJSON();
+    if (!copies.includes(id)) copies.push(id);
+  });
+  return copies;
+};
+// press, and the sign-in ends at the first request that isIt. Resolves on the sign-in page.
+const endAt = async (page, path, isIt, press) => {
+  let done = false;
+  const watch = async (route) => {
+    if (done || !isIt(route.request())) return route.fallback();
+    done = true;
+    await page.context().clearCookies();
+    return route.fulfill({ status: 401, contentType: "application/json", body: '{"status":"auth_required","errors":["Sign in required."]}' });
+  };
+  await page.route(path, watch);
+  await press();
+  await page.waitForURL("**/login", { timeout: 60000 });
+  await page.unroute(path, watch);
+};
+// The Dashboard actions this browser would take up again.
+const kept = (page) => page.evaluate(() => Object.values(localStorage).filter((value) => value.includes('"sourceSessionId"')).map((value) => JSON.parse(value).type));
+
+// The sign-in ends while the copy is made. The same person signs in again: the copy they asked for is finished and opens.
 async function signedOut(checks) {
   const { page, run } = checks;
   const source = await sourceQuote(checks);
   const count = () => page.evaluate(() => state.quoteSessions.length);
-  const ended = async (route) => {
-    await page.context().clearCookies();
-    await route.fulfill({ status: 401, contentType: "application/json", body: '{"status":"auth_required","errors":["Sign in required."]}' });
-  };
-  // Duplicate Quote, and the sign-in ends at this request. Returns the copy's id, on the sign-in page.
-  const endAt = async (path, isIt) => {
-    let copy = "", done = false;
-    const watch = async (route) => {
-      const request = route.request();
-      if (isPost(request) && new URL(request.url()).pathname === "/api/quote-sessions") copy = request.postDataJSON().session_id;
-      if (done || !isIt(request)) return route.fallback();
-      done = true;
-      return ended(route);
-    };
-    await page.route(path, watch);
-    if (path !== SAVES) await page.route(SAVES, watch);
-    await pressDuplicate(page, source.id);
-    await page.waitForURL("**/login", { timeout: 60000 });
-    await page.unroute(path, watch);
-    if (path !== SAVES) await page.unroute(SAVES, watch);
-    return copy;
-  };
-  const at = (path) => (request) => isPost(request) && new URL(request.url()).pathname === path;
+  const quotes = await count();
+  const copies = copiesSavedBy(page);
+  const press = () => pressDuplicate(page, source.id);
+  const reads = `**/api/quote-sessions/${source.id}`;
   let saves = 0;
-  const moments = {
-    "at the copy's prices": [PRICES, at("/api/quote-sessions/pricing-selections")],
-    "at its first save": [SAVES, isPost],
-    "at its last save": [SAVES, (request) => isPost(request) && (saves += 1) === 2],
-  };
-  let quotes = await count();
-  for (const [when, [path, isIt]] of Object.entries(moments)) {
-    const copy = await endAt(path, isIt);
-    await signIn(page, run.server.baseUrl);
-    await settled(checks);
+  const finishedOnce = async (when) => {
+    checks.expect(copies.length, 1, `the sign-in ended ${when}: the copy was made under more than one number`);
+    const [copy] = copies;
     checks.expect([(await onPage(page)).quote, await dialog(page), await checks.said()], [copy, "", NO_FILES], `the sign-in ended ${when}: the copy does not open or has no note`);
     await checkFinished(checks, copy, source.prices, `the sign-in ended ${when}`);
+    checks.expect(await kept(page), [], `the sign-in ended ${when}: the finished copy would be made again`);
     // The new sign-in is this page's now: a refresh stays on the copy.
     await checks.flow.refresh();
     await settled(checks);
     checks.expect(await page.evaluate(() => [state.activeAppView, state.quoteSessionId]), ["quote", copy], `the sign-in ended ${when}: a refresh leaves the copy`);
     await leave(checks);
-    checks.expect(await count(), quotes += 1, `the sign-in ended ${when}: the copy was not made once`);
+    checks.expect(await count(), quotes + 1, `the sign-in ended ${when}: the copy was not made once`);
     // The list shows five quotes: the source stays among them.
     await run.api(page, "DELETE", `/api/quote-sessions/${copy}`);
     await checks.flow.refresh();
-    quotes -= 1;
+    copies.length = 0;
+  };
+  const moments = {
+    "at its source": [reads, () => true],
+    "at its prices": [PRICES, isPost],
+    "at its first save": [SAVES, isPost],
+    "at its last save": [SAVES, (request) => isPost(request) && (saves += 1) === 2],
+  };
+  for (const [when, [path, isIt]] of Object.entries(moments)) {
+    await endAt(page, path, isIt, press);
+    await signIn(page, run.server.baseUrl);
+    await settled(checks);
+    await finishedOnce(when);
   }
 
+  // It ends again while the page finishes the copy.
+  await endAt(page, PRICES, isPost, press);
+  await endAt(page, PRICES, isPost, () => signIn(page, run.server.baseUrl));
+  await signIn(page, run.server.baseUrl);
+  await settled(checks);
+  await finishedOnce("a second time");
+
+  // The copy cannot be finished: its source is gone, or the server does not take it. The page says so, once.
+  const answer = (status, body) => (route) => (status === 404 || isPost(route.request()) ? route.fulfill({ status, contentType: "application/json", body }) : route.fallback());
+  const failures = {
+    "whose source is gone": ["dashboard", reads, answer(404, '{"error":"Not found","error_code":"NOT_FOUND"}')],
+    // It stays open on its own steps, not saved yet, as when nobody was signed out.
+    "the server does not take": ["quote", SAVES, answer(500, '{"status":"failed","errors":["Synthetic"]}')],
+  };
+  for (const [which, [view, path, fail]] of Object.entries(failures)) {
+    copies.length = 0;
+    await endAt(page, SAVES, isPost, press);
+    const [copy] = copies.splice(0);
+    await page.route(path, fail);
+    await signIn(page, run.server.baseUrl);
+    await settled(checks);
+    const said = await checks.said();
+    checks.expect([await page.evaluate(() => state.activeAppView), await kept(page), / Code: [A-Z_]+\.$/.test(said)], [view, [], true], `a copy ${which} does not say so (${said})`);
+    await page.unroute(path, fail);
+    await checks.flow.refresh();
+    await settled(checks);
+    checks.expect([copies.filter((id) => id !== copy), await checks.said(), await page.evaluate(() => state.dashboardOperation)], [[], "", null], `a copy ${which} was taken up again`);
+    await leave(checks);
+  }
+}
+
+// The sign-in ends while the copy is made, and the copy is not to go on: the page asks nothing for it and shows nothing of it.
+async function notResumed(checks) {
+  const { page, run, flow } = checks;
+  const source = await sourceQuote(checks);
+  const reads = `**/api/quote-sessions/${source.id}`;
+  const copies = copiesSavedBy(page);
+  const press = () => pressDuplicate(page, source.id);
+  const endAtPrices = async () => {
+    await endAt(page, PRICES, isPost, press);
+    checks.expect(await kept(page), ["duplicate"], "the copy is not kept for the next sign-in");
+    return copies.pop();
+  };
+  const stopped = async (when, copy) => {
+    await settled(checks);
+    checks.expect([await page.evaluate(() => [state.activeAppView, state.dashboardOperation]), copies, await kept(page), await dialog(page)],
+      [["dashboard", null], [], [], ""], `${when}: the copy went on`);
+    checks.expect(catalogue((await checks.quote(copy)).draft_state.outputRows), 0, `${when}: the copy got its prices`);
+    await run.api(page, "DELETE", `/api/quote-sessions/${copy}`);
+    await flow.refresh();
+    await nextAddress(checks);
+    copies.length = 0;
+  };
+
+  const late = await endAtPrices();
+  await page.evaluate(() => {
+    const [key, value] = Object.entries(localStorage).find(([, text]) => text.includes('"sourceSessionId"'));
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(value), startedAt: new Date(Date.now() - 16 * 60000).toISOString() }));
+  });
+  await signIn(page, run.server.baseUrl);
+  await stopped("16 minutes later", late);
+
+  // Logout before this page is there again: in another window, then in this one, whose pricing references cannot be read.
+  const elsewhere = await endAtPrices();
+  const other = await page.context().newPage();
+  await signIn(other, run.server.baseUrl);
+  await LogoutPage.booted(other);
+  const there = new LogoutPage(other);
+  if (!(await there.press()).signedOut) await there.anyway();
+  checks.expect(await kept(other), [], "Logout in another window leaves the copy to be made");
+  await other.close();
+  await signIn(page, run.server.baseUrl);
+  await stopped("Logout in another window", elsewhere);
+
+  const own = await endAtPrices();
+  const refuse = (route) => route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+  await page.route("**/api/profiles", refuse);
+  await signIn(page, run.server.baseUrl);
+  await page.waitForFunction(() => typeof state !== "undefined" && elements.dashboardLoadingTitle.textContent === "Workspace unavailable", null, { timeout: 60000 });
+  // Voice control and screen readers press it behind that window too.
+  await page.locator("#topbarLogoutLink").evaluate((link) => link.click());
+  await page.waitForFunction(() => location.pathname === "/signed-out" || (typeof elements !== "undefined" && !elements.resetDraftConfirmModal.hidden), null, { timeout: 40000 });
+  if (new URL(page.url()).pathname !== "/signed-out") await new LogoutPage(page).anyway();
+  checks.expect(await kept(page), [], "Logout leaves the copy to be made");
+  await page.unroute("**/api/profiles", refuse);
+  await signIn(page, run.server.baseUrl);
+  await stopped("Logout in this window", own);
+
+  // Modify quote is no copy: a new sign-in shows the Dashboard, as before.
+  await endAt(page, reads, () => true, async () => {
+    await page.locator(`#dashboardSessionsList [data-quote-session-id="${source.id}"]`).click();
+    await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="modify-session"]').click();
+  });
+  checks.expect(await kept(page), [], "a quote being opened is kept for the next sign-in");
+  await signIn(page, run.server.baseUrl);
+  await settled(checks);
+  checks.expect(await page.evaluate(() => [state.activeAppView, state.dashboardOperation]), ["dashboard", null], "Modify quote went on after a new sign-in");
+
   // Another person signs in on this computer: nothing of the copy goes on under their name.
-  await endAt(PRICES, moments["at the copy's prices"][1]);
+  const theirs = await endAtPrices();
+  const asked = [];
+  page.on("request", (request) => { if (request.url().includes(theirs) || request.url().includes(source.id)) asked.push(request.url()); });
   await signIn(page, run.server.baseUrl, "alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password");
   await settled(checks);
-  checks.expect(await page.evaluate(() => [state.activeAppView, state.quoteSessionId || "", state.dashboardOperation]), ["dashboard", "", null], "the copy went on for another person");
+  checks.expect([await page.evaluate(() => [state.activeAppView, state.quoteSessionId || "", state.dashboardOperation]), copies, asked, await kept(page), await dialog(page)],
+    [["dashboard", "", null], [], [], [], ""], "the copy went on for another person");
+}
+
+// Another quote was left for the Dashboard with an answer of the AI that waits for staff, and the sign-in ends while a copy
+// is made: that answer comes back, and the copy does not cover it.
+async function heldBack(checks) {
+  const { page, run, flow } = checks;
+  const source = await sourceQuote(checks);
+  await run.buildToBasis(page, { details: { ...DETAILS, customer: "Synthetic Other Customer" } });
+  const quote = await flow.quoteId();
+  await flow.askAbout("carpet", "Make it 48 sqm", { text: "sqm synthetic carpet tile", tag: null, quantity: 48, unit: null });
+  await page.locator("#backToDashboardButton").click();
+  await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+  await nextAddress(checks);
+  const copies = copiesSavedBy(page);
+  await endAt(page, `**/api/quote-sessions/${source.id}`, () => true, () => pressDuplicate(page, source.id));
+  await signIn(page, run.server.baseUrl);
+  await settled(checks);
+  checks.expect([await page.evaluate(() => [state.quoteSessionId, state.dashboardOperation, basisChatReplyWaits(state.basisChat, state.activeJob)]), copies.filter((id) => id !== quote), await kept(page)],
+    [[quote, null, true], [], []], "the copy covered the answer that waits for staff");
 }
 
 // Save as a new quote, and only its last save fails: Output shows the prices the page holds, and staff read which quote they are on.
@@ -505,4 +640,4 @@ async function newQuote(checks) {
   await checkFinished(checks, cut.quote, source.prices, "an answer that was cut off, after Reopen");
 }
 
-await new FinishedQuoteChecks("copy-opens").runPart({ opened, unsaved, refreshed, overtaken, signedOut, newQuote, beside });
+await new FinishedQuoteChecks("copy-opens").runPart({ opened, unsaved, refreshed, overtaken, signedOut, notResumed, heldBack, newQuote, beside });

@@ -22789,7 +22789,10 @@ function dashboardQuoteFailure(sessionId, message) {
 function dashboardRestoreError(message, code = "STATE_CONFLICT") {
   // Also the reason of a copy's refused save, which is not the list's.
   state.quoteSessionLoadError = "";
-  state.quoteSessionRestoreError = withErrorCode(message || "This quote session does not have saved draft data to modify.", code);
+  const reason = withErrorCode(message || "This quote session does not have saved draft data to modify.", code);
+  state.quoteSessionRestoreError = reason;
+  // As above: where no quote's panel is there to say it, the popup does. A copy that was refused is open on its own steps.
+  if (state.activeAppView !== "dashboard" || !state.dashboardActiveSessionId) renderMessages([reason], "error", { anyView: true });
   renderQuoteDashboard();
 }
 
@@ -28703,8 +28706,8 @@ async function boot() {
     if (takenFrom) workspaceView = { ...(workspaceView || buildWorkspaceViewSnapshot()), activeAppView: "quote", activeSidePanel: safeSessionJson()?.activeSidePanel };
     newSignIn = workspaceViewIsFromEarlierSignIn(workspaceView);
     if (newSignIn && workspaceView.activeAppView === "quote") startupReads.start("/api/quote-sessions");
-    const recoveringAuthentication = authenticationRecoveryMarkerPresent();
-    if (recoveringAuthentication || newSignIn) {
+    const signedInAgain = authenticationRecoveryMarkerPresent() || newSignIn;
+    if (signedInAgain) {
       if (!copyKeptForSignIn()) clearDashboardOperation();
       if (workspaceView) {
         const kept = safeSessionJson();
@@ -28737,6 +28740,12 @@ async function boot() {
     }
     // On the Dashboard nothing waits for a quote saved whole: opening it from there reads it from the server first (#429).
     if (quoteRestored && !(settled && state.activeAppView === "dashboard")) await reconcileRestoredQuoteWithServer({ adoptedLegacyCopy });
+    // The copy goes on after a new sign-in, but never over another quote whose work this page still holds: that comes back.
+    if (signedInAgain && dashboardOperation && quoteRestored && state.quoteSessionId && state.quoteSessionId !== dashboardOperation.targetSessionId
+      && !keptQuoteIsSettled()) {
+      clearDashboardOperation();
+      dashboardOperation = null;
+    }
     earlierFiles.then((files) => draftFileContents.load(files)).catch(() => {});
     if (state.activeAppView === "quote") showQuoteFlow();
     else showDashboard({ load: false });
@@ -28758,7 +28767,8 @@ async function boot() {
   // What goes on now, or a save of the page just left that is still on its way, may change the list after it was read.
   const listMayChange = Boolean(state.activeJob || dashboardOperation || ownQuoteSaves.unanswered());
   await resumeSavedJob();
-  if (dashboardOperation && !state.activeJob) {
+  const goesOn = Boolean(dashboardOperation && !state.activeJob);
+  if (goesOn) {
     const resumed = await resumeDashboardOperation(dashboardOperation);
     if (resumed) {
       restoreRestorableOverlay();
@@ -28777,7 +28787,8 @@ async function boot() {
       await returnToDashboard();
     }
   } else {
-    showDashboard({ load: false });
+    // An action that could not go on is on the Dashboard already and has said why: showing it again would close that.
+    if (!goesOn) showDashboard({ load: false });
     await loadQuoteDashboard({ preserveViewState: !leftQuote, ...(listMayChange ? {} : { read: readEarly }) });
   }
   // What the restored copy holds beyond the server's is saved now, not only with the next change (#209).

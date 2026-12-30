@@ -118,14 +118,20 @@ export class QuoteFlow {
     await this.idle();
   }
 
-  // Re on one line: select it, send a message, and Apply the canned reply (null keeps the line's tag, quantity or unit).
-  async revise(lineId, message, reply) {
+  // Re on one line: select it, send a message, and wait for the canned reply (null keeps the line's tag, quantity or unit).
+  async askAbout(lineId, message, reply) {
     await fs.writeFile(path.join(this.run.runRoot, "basis-chat-reply.json"), JSON.stringify(reply));
     await this.run.openPanel(this.page, "basis");
     await this.page.locator(`#basisReviewSurface li[data-basis-key="${lineId}"] .basis-line-tool`).click();
     await this.page.locator("#basisChatPrompt").fill(message);
     await this.page.locator("#basisChatSendButton").click();
-    await this.page.locator("#basisChatApplyButton:not([disabled])").click({ timeout: 30000 });
+    await this.page.locator("#basisChatApplyButton:not([disabled])").waitFor({ state: "visible", timeout: 30000 });
+  }
+
+  // The same, and Apply.
+  async revise(lineId, message, reply) {
+    await this.askAbout(lineId, message, reply);
+    await this.page.locator("#basisChatApplyButton").click();
     await this.page.locator("#basisChatOverlay").waitFor({ state: "hidden", timeout: 15000 });
     await this.idle();
   }
