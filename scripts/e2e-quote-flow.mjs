@@ -376,6 +376,7 @@ const scenarios = {
       const sourceId = await flow.quoteId();
       await flow.toDashboard();
       const copyId = await flow.duplicate(sourceId);
+      await flow.toDashboard();
       await flow.checkCounts([2, 1, 1], "the copy has files before it is generated");
       await flow.run.openDashboardQuote(flow.page, copyId);
       await flow.checkQuote(before);
@@ -403,6 +404,7 @@ const scenarios = {
       await flow.toDashboard();
 
       const laterCopyId = await flow.duplicate(sourceId);
+      await flow.toDashboard();
       // The finished quotes still count as generated. Their files are not offered while the reference differs.
       await flow.checkCounts([4, 3, 1], "the copy made after the change, or its source, is counted wrongly");
       await flow.run.openDashboardQuote(flow.page, laterCopyId);
@@ -444,8 +446,9 @@ const scenarios = {
         const shown = await flow.page.locator("#quoteTaxRate").inputValue();
         assert(shown === expected, message, { shown, expected });
       };
-      const copyOf = async (quoteId) => {
+      const copyOf = async (quoteId, onceOpen = async () => {}) => {
         const copyId = await flow.duplicate(quoteId);
+        await onceOpen();
         await flow.run.openDashboardQuote(flow.page, copyId);
         await flow.nextToOutput();
       };
@@ -505,7 +508,7 @@ const scenarios = {
       await flow.checkQuote(typed, ["xlsx"]);
       const typedId = await flow.quoteId();
       await flow.toDashboard();
-      await Promise.all([checkTax(), copyOf(typedId)]);
+      await copyOf(typedId, checkTax);
       await flow.checkOutput(typed);
       await flow.toDashboard();
 
@@ -789,8 +792,10 @@ const scenarios = {
       // the other currency is there again when they choose that one again (#260).
       const inCurrency = (currency) => onCustomer(() => flow.page.locator("#quoteCurrency").selectOption(currency));
       const priced = (price, subtotal, total, currency) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", price, subtotal], MANAGEMENT, WASTE], subtotal, total, currency });
-      await inCurrency("AUD");
-      await onCustomer(() => type("#quoteExchangeRate", "3"));
+      await onCustomer(async () => {
+        await flow.page.locator("#quoteCurrency").selectOption("AUD");
+        await type("#quoteExchangeRate", "3");
+      });
       await flow.checkOutput(priced("43.20", "1,555.20", "1,695.17", "AUD"));
       await inCurrency("SGD");
       await flow.checkQuote({ ...priced("14.40", "518.40", "565.06", "SGD"), tax: "46.66", details: DETAILS, pages: 2 });
@@ -1071,7 +1076,20 @@ const scenarios = {
       await flow.checkCard(id, saved);
 
       // In a duplicate too. 6 x 10.64 = 63.84, and back at 5 it is 53.20; the lines beside it stay.
+      // Also when the page is loaded again before the copy has its prices.
+      const prices = "**/api/quote-sessions/pricing-selections";
+      const asked = new Promise((resolve) => { flow.page.route(prices, resolve, { times: 1 }); });
+      await flow.page.locator(`#dashboardSessionsList [data-quote-session-id="${id}"]`).click();
+      await flow.page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
+      await asked;
+      await flow.refresh();
+      await flow.idle();
+      assert(await flow.quoteId() !== id, "the copy did not open after the refresh");
+      await flow.checkOutput(saved);
+      await flow.toDashboard();
       const copyId = await flow.duplicate(id);
+      await flow.checkOutput(saved);
+      await flow.toDashboard();
       await flow.checkCard(copyId, saved);
       await flow.run.openDashboardQuote(flow.page, copyId);
       await flow.checkQuote(saved, ["xlsx"]);

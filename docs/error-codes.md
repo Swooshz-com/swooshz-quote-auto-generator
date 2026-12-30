@@ -175,6 +175,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Output | Made, but the session view could not refresh | Message only | RESULT_NOT_READY |
 | Output, Dashboard | A saved Excel or PDF cannot be downloaded: its link is refused, or its file is gone (a newer file, a changed pricing reference, a deleted quote) | Unmapped (an Excel link said nothing; the PDF tab showed the raw answer) | NOT_FOUND, SCOPE_DENIED, CAPACITY_UNAVAILABLE, CONNECTION_LOST, in the popup; a View PDF tab reads the same words |
 | Any step | Quote could not be saved (Next, Dashboard, Download), offline included | Message only | By cause: CONNECTION_LOST, BASIS_STALE, NEEDS_INPUT, UPLOAD_LIMIT_EXCEEDED and the rest of the list |
+| Any step | Duplicate Quote made the copy, but its last save, the one with its prices, failed: the copy opens from the page with all of its work, and the "Quote not saved" dialog says what the saved copy may lack | Message only (said on the Dashboard, without a way to the copy) | By cause: CONNECTION_LOST, RATE_LIMITED and the rest of the list |
 | Any step | A save went through without the files or logo staff changed, because the quote's saved files could not be read | Unmapped (nothing was said until Dashboard or Logout, and then only that the quote could not be saved) | By cause: CONNECTION_LOST, INTERNAL_ERROR and the rest of the list |
 | Upload, Customer, Quote Company | Next not saved over a slow, lost connection while an autosave waits | Unmapped ("Preparing Output" closed and nothing was said) | CONNECTION_LOST |
 | Any step | Quote changed elsewhere ("Quote not saved"), or its Save as a new quote not done | Message only | BASIS_STALE, STATE_CONFLICT; PRICING_REFERENCE_UNAVAILABLE when the pricing references could not be read |
@@ -271,6 +272,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `Quote could not be saved. Check the quote details and try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved. Check your permission to save quotes and try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved. Enter an exchange rate above 0 on the Customer step.` | 1 | Its code is added where it is shown |
+| `Quote could not be saved. The exchange rate on the Customer step is for the pricing reference picked there. Press Next there to use that one, or choose this quote's own pricing reference again and enter its rate.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved. Please sign in again and try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved. Please try again before generating the quote.` | 1 | Its code is added where it is shown |
 | `Quote templates are not available on this server.` | 1 | Information; nothing failed |
@@ -307,6 +309,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `The pricing selection could not be saved. Reopen the saved quote and try again.` | 1 | Its code is added where it is shown |
 | `The profile may have been deleted, but the profile list could not be read to check. Press Delete to check again.` | 1 | Its code is added where it is shown |
 | `The profile may have been saved, but the profile list could not be read to check. Press Save to check again.` | 1 | Its code is added where it is shown |
+| `The quote is copied and open here, but its last save did not go through: the saved copy may not have its catalogue prices yet. Press Dashboard to save it again.` | 1 | Its code is added where it is shown |
 | `The quote template was not saved.` | 1 | A title, step state or short label; the message beside it has the code |
 | `The selected file could not be securely verified. Please try adding it again.` | 1 | Its code is added where it is shown |
 | `The server did not answer, so this page cannot tell whether your last change was saved. Reopen the quote and make that change again, or save your work as a new quote. Reopen drops the changes on this page. Save as a new quote keeps them and leaves the other quote as it is.` | 1 | Its code is added where it is shown |

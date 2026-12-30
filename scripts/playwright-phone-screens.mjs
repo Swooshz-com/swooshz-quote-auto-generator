@@ -411,8 +411,8 @@ try {
   await flow.toDashboard();
   await size(COMPUTER); // the copy is only needed for the list
   const second = await flow.duplicate(first);
+  await flow.toDashboard();
   await size(PHONE);
-  await page.evaluate(() => stepMessagePopup.dismiss()); // "Quote copied." lies over the panel for a few seconds
   await page.evaluate(() => setDashboardSelection("", { mode: "clear" }));
   const card = (quote) => page.locator(`#dashboardSessionsList [data-quote-session-id="${quote}"]`);
   const tap = async (quote) => { await card(quote).click(); await still(); };

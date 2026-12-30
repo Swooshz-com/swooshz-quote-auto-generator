@@ -1,7 +1,7 @@
 // An admin who opens a quote made by another staff member reads every step and downloads its files, and
 // nothing is written: no save, no copy, no AI or generate action. Database storage, as live: quotes have
 // owners. Staff see no more than before, and own quotes are unchanged. Synthetic data, no paid AI.
-import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { SyntheticQuoteRun, assert, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
 import { copiedQuoteStateDifferences } from "./lib/copied-quote-state.mjs";
 import { QuoteFlow } from "./lib/quote-flow-steps.mjs";
 import path from "node:path";
@@ -397,23 +397,22 @@ try {
   await run.openDashboardQuote(operator, draftId);
   assert(await operator.evaluate(() => state.quoteViewOnly === false) && (await view(operator)).open.length > 0, "an operator's own quote opened view only");
   // Duplicate of another staff member's finished quote: the copy is the admin's own, editable quote and an exact copy
-  // of the source's saved state (INT-SQAG-202611270013): it opens at Output with the same Customer, Quote Basis and
+  // of the source's saved state (INT-SQAG-202611270013): it opens at Output, by itself and with Modify quote, with the same Customer, Quote Basis and
   // Output, priced for the copy, without asking for Next in Customer again. The source keeps its file.
   if (await admin.evaluate(() => state.activeAppView !== "dashboard")) await toDashboard(admin);
-  const sourceCard = admin.locator(`#dashboardSessionsList [data-quote-session-id="${generatedId}"]`);
-  await sourceCard.click();
-  await admin.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
-  await admin.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && state.dashboardActiveSessionId
-    && state.dashboardActiveSessionId !== id, generatedId, { timeout: 90000 });
-  const copyId = await admin.evaluate(() => state.dashboardActiveSessionId);
+  const { id: copyId, ...copyOpened } = await duplicateQuote(admin, generatedId);
+  assert(copyOpened.view === "quote" && copyOpened.step === "output" && await admin.evaluate(() => state.quoteViewOnly === false),
+    "the copy of another user's quote did not open by itself as the admin's own", copyOpened);
   // The copy has no files yet, and staff are told how to make them.
   const copyNote = await admin.locator("#stepMessagePopup").innerText();
-  assert(copyNote.replace(/\s+/g, " ").includes("Quote copied. The copy has the same Output but no Excel or PDF yet: open it and press Download Excel or View PDF to make them."),
+  assert(copyNote.replace(/\s+/g, " ").includes("Quote copied. The copy has the same Output but no Excel or PDF yet: on the Output step, press Download Excel or View PDF to make them."),
     "Duplicate Quote does not say that the copy has no files yet", copyNote);
   // XLSX and PDF of the quote selected on the Dashboard: a link, or greyed out.
   const panelFiles = () => admin.locator("#dashboardSelectedSessionPanel").evaluate((panel) => ({
     links: [...panel.querySelectorAll("a.dashboard-export-link")].map((link) => link.querySelector(".dashboard-selected-action-label").innerText.trim()),
     off: [...panel.querySelectorAll(".dashboard-export-missing[aria-disabled='true']")].map((item) => item.innerText.trim()) }));
+  await toDashboard(admin);
+  await admin.locator(`#dashboardSessionsList [data-quote-session-id="${copyId}"]`).click();
   const noFiles = await panelFiles();
   assert(JSON.stringify(noFiles) === JSON.stringify({ links: [], off: ["XLSX", "PDF"] }), "a copy without files offers one on the Dashboard", noFiles);
   const copied = await detail(admin, copyId);
