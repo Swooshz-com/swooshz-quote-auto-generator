@@ -2083,15 +2083,20 @@ steps, run `python -m unittest tests.test_service_price_grants tests.test_quote_
 tests.test_quote_api_composition`. One canned AI reply runs through the real
 analysis, pricing cores and generator to the stored workbook, with fixed expected
 amounts: a straight-through quote prices its matched line and leaves the other to
-be discussed; a size the AI estimated in its first reply, the size re-ask predicted
+be discussed; a size the AI estimated in its first reply (also on a line without an
+id, or whose unit stands only in its words), the size re-ask predicted
 or the booth-size rule set gets no price and the quote stops for a person, while
-staff keep that match; the rows equal the staff normalize
+staff keep that match; a line the AI excluded, or whose words say it is by others, is
+priced later; of items with one name the line gets the price of the one staff are
+shown; at an exchange rate the amount is the quantity times the printed unit price,
+and a quote in another currency with no rate stops; the rows equal the staff normalize
 route's; pricing again after a price edit or a reference switch uses only the list
 it runs on; an item that list no longer has (the line back in its measured unit),
-a list holding the line's name twice, an item the line's words contradict, a line
-not included, another client's item id, an invented id and a price the AI wrote
-give no price; a changed stored price, grant or seal prints nothing; a line the
-price job returned no row for stops the export; and a price job whose reference is
+a list holding the line's name twice, an item with the name in another script's other
+words, an item the line's words contradict, a line refused its item and counted in the
+AI's unit, a line not included, another client's item id, an invented id and a price
+the AI wrote give no price; a line that only resembles an item is priced later; a changed
+stored price, grant or seal prints nothing; and a price job whose reference is
 gone is refused. The composition case repeats the
 straight-through quote on PostgreSQL. No v1 operation is served, so browser and
 owner UAT are not required.

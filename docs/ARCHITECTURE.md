@@ -330,14 +330,17 @@ company details from the request's own workspace and captured profile, and its c
 and project from the create call. No v1 HTTP operation reaches the service yet.
 A service request has no quote session, where staff quotes keep their catalogue
 price grants, so each price job issues its own (`webapp/service_price_grants.py`):
-it reads what the analysis matched from the draft's seal, looks the item up by
-name in the price list the job runs on, and keeps the grants with the rows it
-priced. The export holds exactly those grants. A line whose item that list no
-longer has is priced later. A predicted size (the AI's own estimate, the size
+it reads what the analysis matched from the draft's seal, takes that very item on
+the price list of the analysis and the one item of its name on any other, and keeps
+the grants with the rows it priced. The export holds exactly those grants. A line
+whose item that list no longer has is priced later, and so is one that is not ours
+to supply: the AI excluded it (the seal marks its row) or its words say so (owner
+INT-SQAG-202612240011). A predicted size (the AI's own estimate, the size
 re-ask or the booth-size rule; the seal marks its row) is unknown, so its line gets
 no grant (owner INT-SQAG-202612180002 and -0003). The export stops for a person (`NEEDS_INPUT`) for a
-line with such a size, whose unit does not fit, whose stored price or grant was
-changed, or that the price job returned no row for. Staff
+line with such a size, whose unit does not fit, or whose stored price or grant was
+changed, and for a matched line of a quote in another
+currency than its price list when no exchange rate is named. Staff
 jobs stay on the in-memory `JOBS` dict until the staff screens move onto the
 API.
 

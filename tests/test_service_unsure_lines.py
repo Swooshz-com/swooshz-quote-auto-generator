@@ -209,7 +209,7 @@ class ServiceUnsureLinesTest(unittest.TestCase):
 
     @staticmethod
     def with_a_price(row):
-        """The service grants no catalogue price yet (#334), so a test gives this row one."""
+        """No listed item matches this row, so a test gives it a price."""
         row = {**{key: value for key, value in row.items() if key != "deferred_pricing"}, "unit_price_override": 100, "status": "manual-price"}
         return {**row, "pricing_authority": s.build_pricing_authority("manual", row, price=100)}
 
@@ -555,8 +555,8 @@ class ServiceUnsureLinesTest(unittest.TestCase):
         self.assertEqual({line["bucket"] for line in lines.values()}, {"unmatched"})
 
     def test_a_flagged_line_keeps_its_price_and_the_total_stays_the_same(self):
-        # Owner, INT-SQAG-202612130005 Q5: a duplicate is flagged, never merged or dropped. The service grants no
-        # catalogue price yet (#334), so the price core's answer is given here; the step and projection are real.
+        # Owner, INT-SQAG-202612130005 Q5: a duplicate is flagged, never merged or dropped. The price
+        # core's answer is given here; the step and projection are real.
         draft = money_draft(drop=("p4", "p5"))
         record, _, _ = self.quote(canned_reply(PLATFORM))
         money = {}

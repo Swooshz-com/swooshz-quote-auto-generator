@@ -455,8 +455,6 @@ class FeatureSteps:
             # The basis the rows were priced on, with any line accepted to be priced later.
             payload["quote_basis_sections"] = priced["quote_basis_sections"]
         payload["session_id"] = deferral_session_id(request)
-        if unpriced_row_ids(basis, priced):
-            return _needs("NEEDS_INPUT")
         # Admission checked the live rows were still these; an edit since then does not reach this export.
         # While they are the same, the live copy is used, for the reference's current tax label.
         live = self._cores.price_list(payload, auth_session)
@@ -694,17 +692,6 @@ def deferral_session_id(request: RequestRecord) -> str:
     digest = hashlib.sha256("\0".join(("sqag.quote-service.deferral.v1", request.workspace_id,
                                          request.request_id)).encode("utf-8")).hexdigest()
     return "quote-svc-" + digest[:40]
-
-
-def unpriced_row_ids(basis: dict[str, Any], priced: dict[str, Any]) -> set[str]:
-    """The drafted rows the price job returned no row for.
-
-    The server prices only approved lines, so a line it neither priced nor offered to price later
-    (the reference has a near match a person should look at) has no row. The staff page shows that
-    line as still to settle; a service quote stops for a person instead of printing without it."""
-    drafted, kept = ({row.get("source_basis_line_id") for row in source.get("line_items") or [] if isinstance(row, dict)}
-                     for source in (basis, priced))
-    return {row_id for row_id in drafted - kept if row_id}
 
 
 def confirmed_basis(basis: dict[str, Any]) -> dict[str, Any]:

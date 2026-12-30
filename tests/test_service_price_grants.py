@@ -23,6 +23,7 @@ from tests.gateway_test_support import FixtureHttpResponse, responses_envelope
 from tests.publication_storage_support import s
 from tests.test_generate_quote import cell_value
 from tests.test_quote_steps import StepsCases, deferral_draft
+from tests.test_webapp import delete_opened_pricing_reference
 from webapp import api_projection
 from webapp import quote_service as qs
 from webapp import quote_steps
@@ -184,9 +185,13 @@ class ServicePriceGrantsTest(unittest.TestCase):
                                           quantity=None, unit=None)
             return draft
 
-        def estimated_draft():
+        def estimated_draft(dropped=(), **changes):
             draft = canned(b2, counter[:3] + (3, "nos"))
-            draft["quote_basis_sections"][1]["lines"][1]["quantity_estimated"] = True
+            draft["quote_basis_sections"][1]["lines"][1].update({"quantity_estimated": True, **changes})
+            for key in dropped:
+                draft["quote_basis_sections"][1]["lines"][1].pop(key, None)
+            if "id" in dropped:  # A row would name a line the reply does not have.
+                draft["line_items"].pop()
             return draft
         for name, draft, sizes, items, line_id, sends in (
                 ("rule: a counter with no count, 1 nos", canned(b2, counter), None, (item(), COUNTER), "b4", 2),
@@ -194,7 +199,11 @@ class ServicePriceGrantsTest(unittest.TestCase):
                 ("rule: a floor with no area, the booth's 36 sqm", floor_draft(), None, (item(), floor), "b1", 2),
                 ("re-ask: the AI predicts 3 counters", canned(b2, counter), {"b4": (3, "nos")}, (item(), COUNTER),
                  "b4", 2),
-                ("first reply: the AI estimates 3 counters", estimated_draft(), None, (item(), COUNTER), "b4", 1)):
+                ("first reply: the AI estimates 3 counters", estimated_draft(), None, (item(), COUNTER), "b4", 1),
+                ("first reply: its unit stands only in the words", estimated_draft(("unit",), text="3 nos Curved reception counter"),
+                 None, (item(), COUNTER), "b4", 1),
+                ("first reply: the line has no id, the server gives it one", estimated_draft(("id",)), None, (item(), COUNTER),
+                 "line-1", 1)):
             with self.subTest(case=name), self.analysed(draft, sizes) as world:
                 flow = object.__new__(Flow)
                 flow.test, flow.world, flow.charged = self, world, []
@@ -270,8 +279,8 @@ class ServicePriceGrantsTest(unittest.TestCase):
                              ("492.0", 492.0, 536.28))
 
     def test_a_line_whose_item_the_reference_no_longer_has_is_priced_later(self):
-        # An id alone is no match: two references can use one id for different items. The line goes back
-        # to the wording it was measured in.
+        # An id alone is no match: two references can use one id for different items. The line keeps its
+        # own words, the item's name included.
         draft = canned(("b2", "Workspace printed graphics", "workspace-row", 12, "sqm"),
                        ("b3", "Workspace printed graphics with a fabric finish", "workspace-row", 5, "sqm"),
                        ("b4", "Curved reception counter", "counter-row", 2, "nos"))
@@ -290,7 +299,7 @@ class ServicePriceGrantsTest(unittest.TestCase):
             self.assertEqual(flow.state(), "completed", flow.error())
             self.assertEqual(flow.printed()[0], {
                 "Synthetic raised platform": TO_BE_DISCUSSED, "Workspace printed graphics": TO_BE_DISCUSSED,
-                "With a fabric finish": TO_BE_DISCUSSED, "Curved reception counter": "200.0"})
+                "Workspace printed graphics - With a fabric finish": TO_BE_DISCUSSED, "Curved reception counter": "200.0"})
 
     def test_a_list_with_the_lines_name_twice_or_a_contradicting_item_grants_nothing(self):
         # G2 PR 602 L1: the new list must hold exactly one item with the line's name, and the line's own
@@ -388,16 +397,100 @@ class ServicePriceGrantsTest(unittest.TestCase):
             flow.export()
             self.assertEqual((flow.state(), flow.error(), flow.world.artifacts.files), ("needs_input", "NEEDS_INPUT", {}))
 
-    def test_a_line_the_price_job_returns_no_row_for_stops_the_quote(self):
-        # The reference holds a near match for b2, so the server offers no "price later" for it and prices no
-        # row. b4 is priced, so without the check this quote would be stored with b2 silently missing.
+    def test_a_line_that_only_resembles_an_item_is_priced_later_beside_a_priced_one(self):
+        # The reference holds a near match for b2: no one is there to pick or refuse it, and its price is never taken.
         draft = canned(("b2", "Curved lightbox tower", "", 12, "sqm"),
                        ("b4", "Curved reception counter", "counter-row", 2, "nos"))
         with self.flow(draft, (item(), {**COUNTER, "section": "Graphics"})) as flow:
-            rows = flow.price()
-            self.assertEqual((set(rows), rows["b4"]["unit_price_override"]), ({"b1", "b4"}, 100.0))
+            self.assertEqual((set(flow.price()), set(flow.grants())), ({"b1", "b2", "b4"}, {"b4"}))
             flow.export()
-            self.assertEqual((flow.state(), flow.error(), flow.world.artifacts.files), ("needs_input", "NEEDS_INPUT", {}))
+            self.assertEqual(flow.state(), "completed", flow.error())
+            self.assertEqual(flow.printed()[0], {
+                "Synthetic raised platform": TO_BE_DISCUSSED, "Curved lightbox tower": TO_BE_DISCUSSED,
+                "Curved reception counter": "200.0"})
+
+    def test_a_line_that_is_not_ours_is_priced_later(self):
+        # Owner INT-SQAG-202612240011. Both lines match the catalogue's item: staff decide on the page, a service quote has
+        # no one to, so it must not charge for the line. The item's own name saying so is no such line.
+        b2, b4 = ("b2", "Workspace printed graphics", "workspace-row", 12, "sqm"), ("b4", "Curved reception counter", "counter-row", 2, "nos")
+        excluded = canned(b2, b4)
+        excluded["quote_basis_sections"][1]["lines"][0]["tag"] = "Exclude"
+        no_id = copy.deepcopy(excluded)
+        no_id["quote_basis_sections"][1]["lines"][0].pop("id")
+        no_id["line_items"].pop(1)
+        named = item(description="Workspace printed graphics by others")
+        for name, draft, row, words, amount in (
+                ("the AI excluded it", excluded, item(), "Workspace printed graphics", TO_BE_DISCUSSED),
+                ("the AI excluded it and gave it no id", no_id, item(), "Workspace printed graphics", TO_BE_DISCUSSED),
+                ("its words do", canned((b2[0], b2[1] + " by others", *b2[2:]), b4), item(),
+                 "Workspace printed graphics - By others", TO_BE_DISCUSSED),
+                ("the item is named so", canned((b2[0], named["description"], *b2[2:]), b4), named, named["description"], "240.0")):
+            with self.subTest(case=name), self.flow(draft, (row, COUNTER)) as flow:
+                flow.price()
+                self.assertEqual(set(flow.grants()), {"b4"} | ({"b2"} if amount == "240.0" else set()))
+                flow.export()
+                self.assertEqual(flow.state(), "completed", flow.error())
+                self.assertEqual(flow.printed()[0], {
+                    "Synthetic raised platform": TO_BE_DISCUSSED, words: amount, "Curved reception counter": "200.0"})
+
+    def test_items_with_one_name_give_the_price_of_the_one_staff_are_shown(self):
+        # The price list holds the name twice. What tells the two apart is main's rule; the grant follows its answer.
+        b2 = ("b2", "Workspace printed graphics", "workspace-row", 12, "sqm")
+        piece = item(77.0, id="by-piece", unit_hint="nos")
+        for name, line, items, granted in (
+                ("another unit", b2, (item(), piece), "workspace-row"),
+                ("another unit, and the AI names the wrong one", (*b2[:2], "by-piece", *b2[3:]), (item(), piece), "workspace-row"),
+                ("other remarks", b2, (item(), item(23.0, id="row-2", remarks=["Backlit"])), "workspace-row"),
+                ("only another price", b2, (item(), item(23.0, id="row-2")), None)):
+            with self.subTest(case=name), self.flow(canned(line), items) as flow:
+                rows = flow.price()
+                self.assertEqual({row_id: grant["grant"]["catalog_item_id"] for row_id, grant in flow.grants().items()},
+                                 {"b2": granted} if granted else {})
+                self.assertEqual(rows["b2"].get("unit_price_override"), 20.0 if granted else None)
+
+    def test_another_list_gives_a_name_in_another_script_only_its_own_price(self):
+        # The two names differ only in the words of the other script, which the English name alone does not say.
+        plain, woven = "Carpet \u5e73\u7eb9", "Carpet \u7f16\u7ec7"
+        with self.flow(canned(("b2", plain, "workspace-row", 12, "sqm")), (item(description=plain),)) as flow:
+            self.assertEqual(flow.price()["b2"]["unit_price_override"], 20.0)
+            for name, rows, price in (("both", (item(31.0, id="a", description=woven), item(32.0, id="b", description=plain)), 32.0),
+                                      ("only the other", (item(31.0, id="a", description=woven),), None)):
+                with self.subTest(list=name):
+                    flow.switch(*rows)
+                    self.assertEqual(flow.price()["b2"].get("unit_price_override"), price)
+
+    def test_a_line_refused_its_item_is_counted_in_the_ais_unit_and_gets_no_price(self):
+        # The AI measured 12 sqm and named an item sold by the piece: main takes the item off and counts the line in sqm.
+        # An item of that name sold by the sqm in the next list is not one the analysis matched.
+        with self.flow(canned(("b2", "Workspace printed graphics", "workspace-row", 12, "sqm")), (item(77.0, unit_hint="nos"),)) as flow:
+            rows = flow.world.request(flow.rid).json("basis_json")["pricing_analysis_seal"]["rows"]
+            self.assertEqual([row for row in rows if row["id"] == "b2"], [{"id": "b2", "quantity": 12.0, "unit": "sqm"}])
+            for name, change in (("the same list", lambda: None), ("a list that has it by the sqm", lambda: flow.switch(item()))):
+                with self.subTest(list=name):
+                    change()
+                    row = flow.price()["b2"]
+                    self.assertEqual((row["quantity"], row["unit"], row.get("unit_price_override"), flow.grants()), (12, "sqm", None, {}))
+
+    def test_a_quote_in_another_currency_needs_an_exchange_rate(self):
+        # 14.40 x 1.3499 prints 19.44, and 5 of it are 97.20; converted whole it would be 97.19. Without a rate the
+        # list's 72.00 was printed as USD 72.00.
+        draft = canned(("b2", "Workspace printed graphics", "workspace-row", 5, "sqm"))
+        for currency, rate, state, amount in (("USD", 1.3499, "completed", "97.2"), ("USD", None, "needs_input", None),
+                                              ("SGD", None, "completed", "72.0")):
+            with self.subTest(currency=currency, rate=rate), self.analysed(draft) as world:
+                world.details.pop("quote_exchange_rate", None)
+                world.details.update(quote_currency=currency, **({"quote_exchange_rate": rate} if rate else {}))
+                flow = object.__new__(Flow)
+                flow.test, flow.world, flow.charged = self, world, []
+                flow.save_reference(world.authority.pricing_reference_id, item(14.4))
+                flow.rid = world.create(world.straight()).request_id
+                self.assertTrue(world.runner.run_once())
+                self.assertEqual(flow.state(), state, flow.error())
+                self.assertEqual(set(flow.grants()), {"b2"} if amount else set())
+                if amount:
+                    self.assertEqual(flow.printed()[0]["Workspace printed graphics"], amount)
+                else:
+                    self.assertEqual(world.artifacts.files, {})
 
     def test_a_changed_price_or_grant_in_the_stored_rows_prints_nothing(self):
         def price(data):
@@ -455,7 +548,7 @@ class ServicePriceGrantsTest(unittest.TestCase):
     def test_a_price_job_whose_reference_is_gone_is_refused(self):
         with self.flow() as flow:
             flow.world.service.price(flow.context, idempotency_key=flow.world.key(), quote_request_id=flow.rid, **REVISIONS)
-            self.assertTrue(flow.world.fixture.storage.delete_pricing_reference(flow.world.authority.pricing_reference_id))
+            self.assertTrue(delete_opened_pricing_reference(flow.world.fixture.storage, flow.world.authority.pricing_reference_id))
             self.assertTrue(flow.world.runner.run_once())
             self.assertEqual((flow.state(), flow.error(), flow.rows()),
                              ("needs_input", "PRICING_REFERENCE_UNAVAILABLE", None))
