@@ -144,9 +144,9 @@ export async function verifyOwnerUatChecks(page, sessionId, outputDir) {
     } finally {state.pricingReferenceId=prior.id;state.pricingReferenceSource=prior.source;state.pricingReferences=prior.references;setQuoteCurrencyControls(prior.currency);elements.quoteExchangeRate.value=prior.fx;}
   },predecessor);
   assert.equal(legacy.mode,'reference');assert.equal(legacy.tag,undefined);assert.equal(legacy.price,1);assert.equal(legacy.amount,'2.00');
-  // R08 uses actual production math, line first; 0.1 x 1.15 is exactly half a cent and rounds up.
-  const math=await page.evaluate(()=>({line:quoteAmountValue(roundCommercialCents(3,1.01),1.37),unit:quoteAmountValue(1.01,1.37),edge:roundCommercialCents(.1,1.15)}));
-  assert.deepEqual(math,{line:4.15,unit:1.38,edge:.12});
+  // R08 uses actual production math, the shown unit price first (1.38, so 4.14 for three); 0.1 x 1.15 is exactly half a cent and rounds up.
+  const math=await page.evaluate(()=>({line:convertedLineAmount({quantity:3,unitPrice:1.01,rate:1.37,basisAmount:3.03}),unit:roundCommercialCents(1.01,1.37),edge:roundCommercialCents(.1,1.15)}));
+  assert.deepEqual(math,{line:4.14,unit:1.38,edge:.12});
   const headings=await page.locator('.output-match-table thead th').allTextContents();
   assert.equal(headings[4],'Reference price SGD');assert.equal(headings[5],'FX AUD per SGD');assert.equal(headings[6],'Quoted unit price AUD');
   // R09 actual text bounds must remain inside every desktop heading cell.
@@ -284,7 +284,7 @@ async function verifyDelayedGenerationAdmission(page,cell,editor,index,outputDir
   await page.evaluate(()=>clearQuoteSessionDraftSaveTimer());
   let releaseSave,signalSave;
   const gate=new Promise(resolve=>releaseSave=resolve),entered=new Promise(resolve=>signalSave=resolve);
-  const pauseSave=async route=>{if(route.request().method()==='POST'){signalSave();await gate;}await route.continue();};
+  const passing=[];const pauseSave=route=>{const pass=(async()=>{if(route.request().method()==='POST'){signalSave();await gate;}await route.continue();})();passing.push(pass);return pass;};
   let jobs=0;const observe=request=>{if(request.method()==='POST' && new URL(request.url()).pathname==='/api/jobs')jobs++;};
   await page.route('**/api/quote-sessions',pauseSave);page.on('request',observe);
   try {
@@ -318,7 +318,8 @@ async function verifyDelayedGenerationAdmission(page,cell,editor,index,outputDir
     assert.equal(jobs,1,'Resolved editor positive control dispatches exactly one real generation job');
     const evidence={busyOpeningRefused:true,focusTrail,invalidRetained:'1.005',negativeJobs:0,positiveJobs:jobs,revisionPreserved:true};
     await fs.writeFile(path.join(outputDir,'fxui-delayed-generation-proof.json'),JSON.stringify(evidence,null,2));return evidence;
-  } finally {releaseSave();await page.unroute('**/api/quote-sessions',pauseSave);page.off('request',observe);}
+  // A held save goes on before its handler is taken off: else that breaks the save, and its error hides the check that failed.
+  } finally {releaseSave();await Promise.allSettled(passing);await page.unroute('**/api/quote-sessions',pauseSave);page.off('request',observe);}
 }
 
 

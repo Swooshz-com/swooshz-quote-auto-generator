@@ -140,7 +140,7 @@ class OwnerUatContractTest(unittest.TestCase):
                     amounts[description] = float(cells['E'])
         self.assertEqual(amounts, {'nos synthetic wall light': 2.0, 'nos synthetic ceiling light': 300.0})
 
-    def test_fxui_r08_real_xlsx_line_first_runtime_rounding(self):
+    def test_fxui_r08_a_converted_line_in_the_xlsx_is_quantity_times_the_shown_price(self):
         import hashlib
         from tests.test_generate_quote import KONCEPT_LAYOUT, cell_value, find_cell_ref, commercial_test_brief
         payload, _ = self._owner_selected_suggestion_payload(True)
@@ -152,26 +152,27 @@ class OwnerUatContractTest(unittest.TestCase):
         payload['quote_session']['commercials'].update(currency='AUD', exchange_rate=1.37)
         payload['quote_session']['draft_state']['quoteDetails'].update(currency='AUD', exchange_rate=1.37)
         admitted = webapp.normalize_line_items(payload)
-        self.assertEqual(admitted[0]['approved_quote_amount'], 4.15)
+        # 1.01 x 1.37 = 1.3837, shown as 1.38; three of them are 4.14.
+        self.assertEqual(admitted[0]['approved_quote_amount'], 4.14)
         identity = payload['quote_session']['draft_state']['quoteDetails']['commercial_snapshot']['pricing_basis']
         brief = commercial_test_brief({'currency': 'AUD', 'exchange_rate': 1.37, 'line_items': admitted, 'tax': {'label': 'GST', 'rate': 0}})
         lines = quote.prepare_lines(brief, [], allow_ambiguous=False, authority_required=True, trusted_pricing_reference=identity)
-        self.assertEqual(quote.line_amount_value(lines[0], 1.37), 4.15)
-        target = ROOT / '_logs/browser/fxui-line-first.xlsx'
+        self.assertEqual(quote.line_amount_value(lines[0], 1.37), 4.14)
+        target = ROOT / '_logs/browser/fxui-shown-price.xlsx'
         target.parent.mkdir(parents=True, exist_ok=True)
         quote.write_quote_layout_xlsx(KONCEPT_LAYOUT, target, brief, lines)
         with zipfile.ZipFile(target) as archive:
             sheet = ET.fromstring(archive.read('xl/worksheets/sheet1.xml'))
             workbook = ET.fromstring(archive.read('xl/workbook.xml'))
         total_row = quote.parse_cell_ref(find_cell_ref(sheet, 'Total'))[0]
-        self.assertEqual(float(cell_value(sheet, f'E{total_row}')), 4.15)
+        self.assertEqual(float(cell_value(sheet, f'E{total_row}')), 4.14)
         ns = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
         # The red exclusions block (#363) prints 5 rows before the terms.
         self.assertEqual([n.text for n in workbook.findall('.//s:definedName', ns)
                           if n.get('name') == '_xlnm.Print_Area'], ['Quotation!$A$1:$I$52'])
-        (target.parent / 'fxui-line-first-proof.json').write_text(json.dumps({
+        (target.parent / 'fxui-shown-price-proof.json').write_text(json.dumps({
             'bytes': target.stat().st_size, 'sha256': hashlib.sha256(target.read_bytes()).hexdigest(),
-            'referencePrice': 1.01, 'quantity': 3, 'fx': 1.37, 'approvedAmount': 4.15}), encoding='utf-8')
+            'referencePrice': 1.01, 'quantity': 3, 'fx': 1.37, 'approvedAmount': 4.14}), encoding='utf-8')
 
     def test_restored_dashboard_search_is_visible(self):
         self.browser_contract(dict(mode='dashboard'))

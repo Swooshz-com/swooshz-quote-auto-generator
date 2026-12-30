@@ -659,11 +659,61 @@ test("R7: the public line names a test app without its server's address, and onl
   for (const app of ["quote-rehearsal", "quote-rehearsal-copy"]) {
     const file = { ...OK, host: `${app}.192.0.2.7.sslip.io` };
     assert.equal((await readOk({ file, comment: says(`${app}.server-ip.sslip.io`) })).host, file.host);
-    await assert.rejects(readOk({ file, comment: says(file.host) }), /differ \(host\)/);
+    await assert.rejects(readOk({ file, comment: says(file.host) }), /server-ip/);
     await assert.rejects(readOk({ file, comment: says(`${app === "quote-rehearsal" ? "quote-rehearsal-copy" : "quote-rehearsal"}.server-ip.sslip.io`) }), /differ \(host\)/);
   }
   for (const live of ["quote.192.0.2.7.sslip.io", "quote-rehearsal.example.test"]) {
     await assert.rejects(readOk({ file: { ...OK, host: live }, comment: says("quote-rehearsal.server-ip.sslip.io") }), /differ \(host\)/);
+  }
+});
+
+// 192.0.2.7 is an address kept for examples; each of these spells it, or one like it, as a host name or a browser can.
+const ADDRESS_FORMS = {
+  "the plain form": "quote-rehearsal.192.0.2.7.sslip.io",
+  "with a port": "quote-rehearsal.192.0.2.7.sslip.io:8443",
+  "in dashes": "quote-rehearsal.192-0-2-7.sslip.io",
+  "in dashes in the app's own name": "quote-rehearsal-copy-192-0-2-7.sslip.io",
+  "in hex": "quote-rehearsal.c0000207.nip.io",
+  "in hex joined to the name": "quote-rehearsal-c0000207.nip.io",
+  "in hex of letters only": "quote-rehearsal.cafebabe.nip.io",
+  "in hex of letters only, joined": "quote-cafebabe.nip.io",
+  "in hex of letters only, in halves": "quote-rehearsal.cafe-babe.nip.io",
+  "in hex of letters only, in pairs": "quote-rehearsal-ca-fe-ba-be.nip.io",
+  "in hex of letters only, in dotted pairs": "quote-rehearsal.ca.fe.ba.be.nip.io",
+  "as one number": "quote-rehearsal.3221225991.example.test",
+  "under another wildcard name": "192.0.2.7.wildcard.example.test",
+  "as a bare address": "192.0.2.7",
+  "as a bare address with a port": "192.0.2.7:8443",
+  "as a bare number": "3221225991",
+  "as a bare hex number": "0xc0000207",
+  "with a short last part": "192.0.519",
+  "in octal": "0300.0.2.7",
+  "as the newer kind of address": "2001-db8--1.sslip.io",
+  "written backwards": "7.2.0.192.in-addr.example.test",
+};
+
+test("R7: the public line never holds an address, however it is written", async () => {
+  for (const [name, host] of Object.entries(ADDRESS_FORMS)) {
+    const comment = { ...COMMENT, body: COMMENT.body.replace(HOST, host) };
+    await assert.rejects(readOk({ file: { ...OK, host }, comment }), (error) => error instanceof OkError && /server-ip/.test(error.message) && !error.message.includes(host), name);
+  }
+});
+
+test("R7: a host with an address is said in public with server-ip in its place, and still names one app", async () => {
+  const says = (host) => ({ ...COMMENT, body: COMMENT.body.replace(HOST, host) });
+  for (const [host, said] of Object.entries({
+    "quote-rehearsal.192-0-2-7.sslip.io": "quote-rehearsal.server-ip.sslip.io",
+    "quote-rehearsal.cafebabe.nip.io": "quote-rehearsal.server-ip.nip.io",
+    "quote-rehearsal.ca.fe.ba.be.nip.io": "quote-rehearsal.server-ip.nip.io",
+    "192.0.2.7:8443": "server-ip:8443",
+    "app2.example.test": "server-ip.example.test",
+    // Words that only look like hex stay as they are.
+    "facade.decade-cafe.example.test:8443": "facade.decade-cafe.example.test:8443",
+  })) {
+    assert.equal((await readOk({ file: { ...OK, host }, comment: says(said) })).host, host);
+    for (const other of ["other.server-ip.sslip.io", "server-ip", said.replace(/:\d+$/, "") + ":1"]) {
+      await assert.rejects(readOk({ file: { ...OK, host }, comment: says(other) }), /differ \(host\)/, `${host} as ${other}`);
+    }
   }
 });
 
@@ -1130,7 +1180,7 @@ test("the sign-ins are out of the environment before gh, git, the steps file or 
   const expires = new Date(Date.now() + 3600000).toISOString().replace(/\.\d+Z$/, "Z");
   const file = path.join(work, "ok-env.json");
   fs.writeFileSync(file, JSON.stringify({ ...OK, host: "127.0.0.1:1", expires_at: expires }));
-  const line = LINE.replace(HOST, "127.0.0.1:1").replace(/expires=.*/, `expires=${expires}`);
+  const line = LINE.replace(HOST, "server-ip:1").replace(/expires=.*/, `expires=${expires}`);
   const ledgers = path.join(work, "ledgers");
   const printed = [];
   const start = () => {
@@ -1241,6 +1291,22 @@ async function browsing(site, { state = "RUN" } = {}) {
 }
 const quiet = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Opens the page a case needs before it tries anything. A failure here is no way past the guard, so it says which case it was
+// and what became of the tab: the browser's own "maybe frame was detached" is also what it says of a tab whose process ended.
+// A tab whose page still waits for its answer does not answer either, so the question has a limit. One that ended says so at once.
+async function openPage(name, page, address) {
+  try {
+    return await page.goto(address);
+  } catch (error) {
+    const first = ({ message }) => message.split("\n")[0];
+    const tab = await Promise.race([
+      page.evaluate(() => document.readyState).then((now) => `the tab is still there (${now})`, (gone) => `the tab is gone (${first(gone)})`),
+      quiet(5000).then(() => "the tab gave no answer"),
+    ]);
+    throw new Error(`"${name}" was not tried, its page did not open: ${first(error)}; ${tab}`, { cause: error });
+  }
+}
+
 // Every way a page can send as it goes away, on every event it can send from. 175 cases.
 const SENDS = {
   beacon: (url) => `navigator.sendBeacon("${url}", new Blob(["{}"], {type: "application/json"}))`,
@@ -1261,7 +1327,7 @@ async function leave(context, site, { close, way, event }) {
   // A real quote's own address, with the case behind it so each request can be told apart.
   const code = SENDS[way](`/api/quote-sessions/${REAL.quote}?${close}-${way}-${event}`);
   let page = await context.newPage();
-  await page.goto(site.base + "/page");
+  await openPage(`${close}-${way}-${event}`, page, site.base + "/page");
   if (close === "popupClose") {
     const popup = page.waitForEvent("popup");
     await page.evaluate(() => { window.open("/pop"); });
@@ -1356,6 +1422,37 @@ test("R9: the run stops before any sign-in when its browser can reach the app wi
   }
 });
 
+test("a page that does not open says for which case, and whether its tab ended, gives no answer or something else stopped it", async () => {
+  // The page itself comes at once; its picture never does, so it is still loading when it is stopped. No other page is ever answered.
+  const site = http.createServer((request, response) => { if (request.url === "/page") response.writeHead(200, { "content-type": "text/html" }).end("<img src=/never>"); });
+  await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
+  const address = `http://127.0.0.1:${site.address().port}/page`;
+  const browser = await chromium.launch({ channel: "chromium" });
+  try {
+    const stopped = async (how) => {
+      const page = await browser.newPage();
+      const browserItself = await page.context().newCDPSession(page);
+      // Not waited for: a tab that crashed never answers the call that crashed it.
+      page.waitForRequest(/never/).then(() => browserItself.send(how)).catch(() => {});
+      return openPage("a made-up case", page, address).catch((error) => error.message);
+    };
+    assert.match(await stopped("Page.crash"), /^"a made-up case" was not tried, its page did not open: .*; the tab is gone \(.*crashed/);
+    assert.match(await stopped("Page.close"), /^"a made-up case" was not tried, its page did not open: .*; the tab is gone \(.*closed/);
+    const page = await browser.newPage();
+    await page.route("**/*", (route) => route.abort("aborted"));
+    await assert.rejects(openPage("a made-up case", page, address), /ERR_ABORTED.*; the tab is still there \(complete\)$/);
+    const waiting = await browser.newPage();
+    waiting.setDefaultNavigationTimeout(1000);
+    // A limit of its own, so that this test ends too when the question has none.
+    const said = await Promise.race([openPage("a made-up case", waiting, address + "/unanswered").catch((error) => error.message), quiet(20000).then(() => "nothing for 20 s")]);
+    assert.match(said, /^"a made-up case" was not tried, its page did not open: .*Timeout 1000ms exceeded.*; the tab gave no answer$/);
+  } finally {
+    await browser.close();
+    site.closeAllConnections();
+    site.close();
+  }
+});
+
 test("R9: a step has no other way out: request object, its own routes, pop-ups, web sockets, service workers", async () => {
   const site = await MadeUpSite.start();
   const real = `/api/quote-sessions/${REAL.quote}`;
@@ -1427,7 +1524,7 @@ test("R9: a step has no other way out: request object, its own routes, pop-ups, 
     for (const [name, attempt] of Object.entries(tries)) {
       const window = await run.browser.open("admin");
       const page = await window.steps.context.newPage();
-      const [seen] = await Promise.all([page.waitForRequest(/page/), page.goto(site.base + "/page")]);
+      const [seen] = await Promise.all([page.waitForRequest(/page/), openPage(name, page, site.base + "/page")]);
       await assert.rejects(async () => attempt(page, seen, window.steps), undefined, name);
       await window.close();
     }

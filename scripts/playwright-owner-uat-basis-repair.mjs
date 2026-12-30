@@ -40,6 +40,8 @@ const profileId = "synthetic-exhibition-fixture-template";
 const quoteCurrency = (args.find((arg) => arg.startsWith("--currency=")) || "--currency=USD").split("=")[1];
 const fxRate = quoteCurrency === "SGD" ? 1 : 0.7391;
 const cents = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
+// A line is its quantity times the unit price shown: 9.50 x 0.7391 = 7.02145 shows 7.02, so 4 stools are 28.08, not 28.09.
+const quotedAmount = (quantity, price) => cents(quantity * cents(price * fxRate));
 
 // Normalized basis quantities are canonical text; seeded saved rows may be numeric.
 const exactPositiveQuantity = (value, expected) => {
@@ -561,6 +563,9 @@ try {
   }
   const unresolved = await page.evaluate(() => ({ reason: basisConfirmBlockReason(), lines: unresolvedConfirmLines(state.quoteBasisSections), pending: state.quoteBasisSections.flatMap((section) => (section.lines || []).filter((line) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line)).map((line) => ({ section: section.id, id: line.id, tag: line.tag, text: line.text, keyword: line.pricing_keyword }))) }));
   assert(!unresolved.reason, "basis still blocked after resolving every line", unresolved);
+  const stepTitle = () => page.locator("#sideDrawerTitle").innerText();
+  const basisTitle = await stepTitle();
+  assert(basisTitle === "Quote Basis", "the step before Confirm is not titled Quote Basis", basisTitle);
 
   // U2: Confirm Quotation Basis must show its preparing state before slow network work completes.
   const selectionResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/quote-sessions/pricing-selections");
@@ -577,6 +582,8 @@ try {
   const preparingTitle = await page.locator("#excelGeneratingTitle").innerText();
   const confirmEvents = await page.evaluate(() => ({ events: window.__ownerUatEvents, profile: window.__ownerUatProfile }));
   await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 90000 });
+  const outputTitle = await stepTitle();
+  assert(outputTitle === "Output", "the step after Confirm is not titled Output", outputTitle);
   await page.waitForFunction(() => !state.isPreparingOutput && !appIsBusy(), null, { timeout: 90000 });
   const selectionHttpResponse = await selectionResponse;
   const selectionBody = await selectionHttpResponse.json();
@@ -642,7 +649,7 @@ try {
       const row = await rowFor(expected.id);
       const price = expected.item.sale_unit_price;
       const quoted = cents(price * fxRate);
-      const amount = cents(cents(expected.quantity * price) * fxRate);
+      const amount = quotedAmount(expected.quantity, price);
       pricing.push({ id: expected.id, catalogId: expected.item.id, price, quoted, amount, row });
       assert(row?.authority?.variant === "catalog" && row.authority.catalog_item_id === expected.item.id && row.authority.price === price, "selected catalogue authority missing or wrong", { expected, row });
       assert(Number(row.reference) === price && Number(row.quoted.replace(/,/g, "")) === quoted && Number(row.amount.replace(/,/g, "")) === amount, "quoted price/amount differ from catalogue x FX", { expected: { price, quoted, amount }, row });
@@ -664,7 +671,7 @@ try {
     await page.locator('[data-output-editor-field="quantity"]').fill("3");
     await page.locator('[data-output-editor-field="quantity"]').press("Enter");
     let edited = await editedRow();
-    assert(Number(edited.amount.replace(/,/g, "")) === cents(cents(3 * editedItem.sale_unit_price) * fxRate), "quantity edit amount", edited);
+    assert(Number(edited.amount.replace(/,/g, "")) === quotedAmount(3, editedItem.sale_unit_price), "quantity edit amount", edited);
     await (await cellFor("unit_price_override", '[data-output-denomination="quote"]')).click();
     await page.locator("[data-output-included-action]").click();
     edited = await editedRow();

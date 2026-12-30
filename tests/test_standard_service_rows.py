@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 from tests import test_webapp as existing
@@ -378,6 +379,41 @@ class StandardServiceRowsTest(unittest.TestCase):
         [on_basis] = [line for section in step["sections"] for line in section["lines"] if line["id"] == PM]
         return (float(row["quantity"]), row["unit"], row["price_mode"], row["variant"], row["price"]), (float(on_basis["quantity"]), on_basis["unit"])
 
+    def test_words_typed_on_a_standard_row_stay_with_its_price(self):
+        """The analysis put the standard words back beside the price typed for other ones, without a word (#445 row 52)."""
+        size = {"apply_size": {**FIRST_ANALYSIS, "project": {"booth_width": 6, "booth_depth": 6}}}
+        again, reset = {"adopt": SECOND_ANALYSIS}, {"reset": True}
+        orders = ([again], [again, again], [again, reset], [again, reset, again], [reset, again], [again, size], [again, size, reset],
+                  [{"analyse": {"draft": SECOND_ANALYSIS, "after_refresh": True}}], [again, {"tag": {"id": PM, "tag": "Exclude"}}, again])
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            runs = [(line_id, words, price, section, [next(iter(step)) for step in order], pool.submit(
+                        self.run_steps, [{"adopt": FIRST_ANALYSIS}, {"tag": {"id": PM, "tag": "Include"}}, {"tag": {"id": WASTE, "tag": "Include"}}, {"confirmed": True},
+                                         *({"edit": {"id": line_id, "field": field, "value": value}} for field, value in
+                                           (("description", words), *([("section", section)] if section else []), *([("unit_price_override", price)] if price else []))), *order]))
+                    for line_id, words, price, section in ((PM, "Site office, hired", "900", ""), (WASTE, "2 x skip hire, 3 trips", "120", ""),
+                                                           (WASTE, "Skip hire: two trips", "120", "Site services"), (PM, "2 x site visits, managed", "", ""))  # Included, as the row starts
+                    for order in orders]
+        for line_id, words, price, section, order, run in runs:
+            with self.subTest(words, section=section, order=order):
+                step = run.result()["steps"][-1]
+                [item] = [item for item in step["line_items"] if item["source_basis_line_id"] == line_id]
+                [(title, on_basis)] = [(part["title"], line) for part in step["sections"] for line in part["lines"] if line["id"] == line_id]
+                self.assertEqual((item["description"], float(item["quantity"]), item["unit"], item["variant"], item["price"]),
+                                 (words, 1, "nos", *(("manual", float(price)) if price else ("included", 0))))
+                self.assertEqual((on_basis["text"], title), (words, section or {PM: "Project management fee", WASTE: "Waste disposal"}[line_id]))
+                self.assertEqual((step["findings"], step["basis_agrees"]), ([], True))
+                other = {PM: WASTE, WASTE: PM}[line_id]
+                self.assertEqual([item["description"] for item in step["line_items"] if item["source_basis_line_id"] == other],
+                                 [{PM: "Lump sum for project management", WASTE: "Waste disposal / Recycling at production venue"}[other]])
+
+    def test_quantity_and_unit_typed_on_an_included_standard_row_stay(self):
+        size = {"apply_size": {**FIRST_ANALYSIS, "project": {"booth_width": 6, "booth_depth": 6}}}
+        again = {"adopt": SECOND_ANALYSIS}
+        for order in ([again], [again, again], [again, {"reset": True}], [again, size]):
+            with self.subTest(order=[next(iter(step)) for step in order]):
+                step = self.run_steps([*self.TICKED, self.edit("quantity", "2"), self.edit("unit", "lot"), *order])["steps"][-1]
+                self.assertEqual(self.fee(step), ((2, "lot", "Included", "included", 0), (2, "lot")))
+
     def test_a_typed_price_keeps_the_quantity_and_unit_it_was_typed_for(self):
         """2 x 500 is 1,000 for the customer, and stays that after any number of analyses."""
         size = {"apply_size": {**FIRST_ANALYSIS, "project": {"booth_width": 6, "booth_depth": 6}}}
@@ -393,11 +429,13 @@ class StandardServiceRowsTest(unittest.TestCase):
         """Its words or unit were changed after the price was typed. Included would be given to the customer without a word."""
         typed = [*self.TICKED, self.edit("unit_price_override", "500")]
         again = {"adopt": SECOND_ANALYSIS}
-        for name, edit, unit in (("words", self.edit("description", "Management on site"), "nos"), ("unit", self.edit("unit", "lot"), "lot")):
+        for name, edit, unit, words in (("words", self.edit("description", "2 x management on site"), "nos", "2 x management on site"),
+                                        ("unit", self.edit("unit", "lot"), "lot", "Lump sum for project management")):
             steps = self.run_steps([*typed, edit, again, again, {"reset": True}])["steps"][-3:]
             for count, step in enumerate(steps, 1):
                 with self.subTest(name, step=count):
                     self.assertEqual(self.fee(step), ((1, unit, "Priced", "historical", None), (1, unit)))
+                    self.assertEqual([item["description"] for item in step["line_items"] if item["source_basis_line_id"] == PM], [words])
 
     def test_a_price_typed_in_another_currency_waits_for_it_through_every_analysis(self):
         again = {"adopt": SECOND_ANALYSIS}
@@ -598,6 +636,11 @@ class TypedServicePriceThroughConfirmTest(unittest.TestCase):
 
     def through(self, *steps):
         """The last step's page, and each service row that has an amount in the brief the Excel is made from."""
+        step, brief = self.brief(*steps)
+        return step, {item["source_basis_line_id"]: (float(item["quantity"]), item["unit"], item["approved_quote_amount"])
+                      for item in brief if "approved_quote_amount" in item}
+
+    def brief(self, *steps):
         server = StandardServiceRowsServerTest()
         reference = webapp.exact_pricing_reference_authority(server.payload("Include", "Include"))["detail"]
         given = {key: reference[key] for key in ("id", "source", "currency", "digest_sha256")}
@@ -626,8 +669,20 @@ class TypedServicePriceThroughConfirmTest(unittest.TestCase):
                     page.stdin.flush()
             step = answer["steps"][-1]
             brief = webapp.payload_to_brief(sent(step["raw"]))["line_items"]
-        return step, {item["source_basis_line_id"]: (float(item["quantity"]), item["unit"], item["approved_quote_amount"])
-                      for item in brief if "approved_quote_amount" in item}
+        return step, brief
+
+    def test_the_excel_has_the_words_typed_for_a_price_after_a_re_analyse(self):
+        size, again, reset, confirm = self.SIZE, self.AGAIN, self.RESET, self.CONFIRM
+        typed = [*self.typed(PM, description="Site office, hired", quantity="2", unit_price_override="500"),
+                 *self.typed(WASTE, section="Site services", description="2 x skip hire, 3 trips", unit="lot", unit_price_override="120")]
+        orders = ([again, confirm], [again, again, confirm], [again, confirm, again, confirm], [again, reset, confirm], [again, confirm, reset, confirm],
+                  [again, size, confirm], [confirm, again, confirm], [reset, again, confirm], [size, confirm], [size, confirm, size, confirm])
+        for order in orders:
+            with self.subTest(order=[next(iter(step)) for step in order]):
+                step, brief = self.brief(*typed, *order)
+                self.assertEqual({row["source_basis_line_id"]: (row["section"], row["description"], float(row["quantity"]), row["unit"], row["approved_quote_amount"]) for row in brief},
+                                 {PM: ("Project management fee", "Site office, hired", 2, "nos", 1000), WASTE: ("Site services", "2 x skip hire, 3 trips", 1, "lot", 120)})
+                self.assertFalse([message for message in step["said"] if "replaced" in message])
 
     def test_the_excel_has_the_typed_price_in_every_order_of_steps(self):
         size, again, reset, confirm = self.SIZE, self.AGAIN, self.RESET, self.CONFIRM

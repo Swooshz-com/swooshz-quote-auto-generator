@@ -83,6 +83,31 @@ const steps = {
     state.outputRows = [syntheticRow()];
   },
   reference(id) { state.quoteCommercialSnapshot = null; state.pricingReferenceSelectionIntent = { id, source: "local" }; applyPendingPricingReferenceSelection(); },
+  // A quote saved in USD at this rate, opened again: lines of [quantity, unit price, amount]. Without an amount the line was
+  // saved by an earlier release, which converted it whole.
+  async openLines({ rate, lines }) {
+    steps.currency("USD"); steps.rate(String(rate));
+    const draft = { ...savedQuote({ currency: "USD", rate }), quoteDetails: JSON.parse(JSON.stringify(collectQuoteDetails())) };
+    draft.outputRows = lines.map(([quantity, price, amount], index) => {
+      const row = { source_basis_line_id: "line-" + index, section: "Floors", description: "Synthetic carpet " + index, quantity, unit: "sqm", price_mode: "Priced" };
+      row.pricing_authority = buildPricingAuthority("manual", row, { price });
+      return JSON.parse(JSON.stringify({ ...normalizeOutputRow(row), approved_quote_amount: amount ?? roundCommercialCents(roundCommercialCents(quantity, price), rate) }));
+    });
+    draft.quoteBasisSections[0].lines = draft.outputRows.map((row) => ({ id: row.source_basis_line_id, tag: "Include", text: row.description, quantity: row.quantity, unit: row.unit }));
+    await applyQuoteSessionSnapshot(draft, { sessionId: "quote-synthetic", forceQuoteView: true, restoreFurthestPanel: true, serverDraftVersion: "", serverFiles: [] });
+  },
+  rateTyping(text) { fields.quoteExchangeRate.value = text; handleQuoteDetailFieldChange({ type: "input", target: fields.quoteExchangeRate }); },
+  quantities(typed) { Object.entries(typed).forEach(([index, quantity]) => changeOutputRow(Number(index), { ...state.outputRows[index], quantity })); },
+  // Each line's amount as Output shows it and as the page saves it.
+  amounts() {
+    const saved = buildSessionSnapshot();
+    return { shown: state.outputRows.map((row) => Number(outputCellDisplayValue(row, "amount").replaceAll(",", ""))),
+      saved: saved.outputRows.map((row) => row.approved_quote_amount), rate: saved.quoteDetails.exchange_rate };
+  },
+  // The quote as it is saved, opened again.
+  async reopened() {
+    await applyQuoteSessionSnapshot(JSON.parse(JSON.stringify(currentQuoteSessionDraftState())), { sessionId: "quote-synthetic", forceQuoteView: true, restoreFurthestPanel: true, serverDraftVersion: "", serverFiles: [] });
+  },
   // The quote as a page saved it in this currency at this rate, opened from the Dashboard. prices: the reference its own
   // record of its prices names, if it has one. gone: its pricing reference was deleted since. currencyTyped: staff chose the currency.
   async open(saved) {
@@ -143,7 +168,7 @@ const savedQuote = ({ currency, rate, prices = "", gone = false, currencyTyped =
   if (gone) state.pricingReferences = [];
   if (prices) details.commercial_snapshot = { ...quoteCommercialSnapshotForDetails(details, { lifecycle: state.quoteCommercialLifecycle }), pricing_basis: priceRecord(prices) };
   return JSON.parse(JSON.stringify({ version: QUOTE_SESSION_STATE_VERSION, quoteCommercialLifecycle: state.quoteCommercialLifecycle, pricingReferenceId: state.pricingReferenceId, pricingReferenceSource: "local",
-    quoteDetails: details, outputRows: [{ ...state.outputRows[0], approved_quote_amount: quoteAmountValue(518.4, rate) }], lineItems: [], quoteBasisSections: [{ id: "floors", title: "Floors", lines: [{ id: "line-1", tag: "Include", text: "Synthetic carpet", quantity: 36, unit: "sqm" }] }], basisConfirmed: true, quoteSessionId: "quote-synthetic",
+    quoteDetails: details, outputRows: [{ ...state.outputRows[0], approved_quote_amount: convertedLineAmount({ quantity: 36, unitPrice: 14.4, rate, basisAmount: 518.4 }) }], lineItems: [], quoteBasisSections: [{ id: "floors", title: "Floors", lines: [{ id: "line-1", tag: "Include", text: "Synthetic carpet", quantity: 36, unit: "sqm" }] }], basisConfirmed: true, quoteSessionId: "quote-synthetic",
     quoteCommercialTouched: { quoteCurrency: currencyTyped, quoteExchangeRate: true, quoteTaxLabel: false, quoteTaxRate: false }, outputRevision: 5, downloadFileRevision: 5, downloadFile: state.downloadFile }));
 };
 // The server's part of Duplicate; what the page makes of the copy it opens for that is its own.

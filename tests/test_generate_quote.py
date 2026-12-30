@@ -3007,8 +3007,9 @@ class GenerateQuoteRowsTest(unittest.TestCase):
 
     def test_a_saved_converted_amount_stays_in_the_new_files(self):
         # Saved before half a cent rounded up (#390): 17 x 40.25 = 684.25, at 0.74 that is 506.345, saved as 506.34.
-        # A new Excel and PDF show 506.34, as the screen does; a saved amount the old sum never gave is worked out anew.
-        for saved, amount, total in ((506.34, 506.34, 551.91), (506.33, 506.35, 551.92)):
+        # A new Excel and PDF show 506.34, as the screen does; a saved amount no earlier rule gave is worked out anew:
+        # 40.25 x 0.74 = 29.785, shown as 29.79; 17 x 29.79 = 506.43; GST 45.5787, so 45.58; together 552.01.
+        for saved, amount, total in ((506.34, 506.34, 551.91), (506.33, 506.43, 552.01)):
             with self.subTest(saved=saved):
                 brief = commercial_test_brief({
                     "exchange_rate": 0.74,

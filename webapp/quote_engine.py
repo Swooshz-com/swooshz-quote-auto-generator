@@ -86,11 +86,6 @@ def row_basis_amount(quantity: float, unit_price: float, saved: float | None = N
     return round_commercial_cents(quantity, unit_price, saved)
 
 
-def row_quote_amount(basis_amount: float, exchange_rate: float, saved: float | None = None) -> float | None:
-    """Convert an already rounded line using the caller's validated rate; `saved` as for `row_basis_amount`."""
-    return round_commercial_cents(basis_amount, exchange_rate, saved)
-
-
 def quote_commercial_historical_effective_unit_price(
     row: dict[str, Any],
     *,
@@ -124,6 +119,11 @@ def comparable_catalog_description_key(value: Any) -> str:
 def comparable_catalog_description_key_without_leading_unit(value: Any) -> str:
     key = comparable_catalog_description_key(value)
     return re.sub(r"^(?:m2|sqm|m length|m run|m|nos|no|lot|sets?)\s+", "", key).strip()
+
+
+def other_script_words(value: Any) -> str:
+    """The letters and digits of a text that comparable_catalog_description_key leaves out: those of any other script."""
+    return "".join(char for char in str(value or "").casefold() if not char.isascii() and (char.isalpha() or char.isdecimal()))
 
 
 def bracketed_catalog_reference_parts(value: Any) -> tuple[str, str] | None:
@@ -160,21 +160,40 @@ def bracketed_reference_matches_catalog_item(value: Any, item: dict[str, Any]) -
     )
 
 
+SPATIAL_RELATIONS = r"in front of|next to|at|around|near|beside|behind"
+# These can also join two parts of one thing ("print on board"), so they only ever keep an item, never refuse one.
+PLACE_RELATIONS = rf"{SPATIAL_RELATIONS}|over|above|on"
+# What rules out or joins in a wording.
+NEGATION_OR_COORDINATION = re.compile(
+    r"\b(?:no|not|never|nowhere|without|neither|nor|except|excluding|excluded|removed|omitted|deleted|absent|and|or|only)\b|\b[a-z]+n['\u2019]t\b",
+    re.IGNORECASE,
+)
+
+
 def catalog_spatial_context_parts(value: Any) -> tuple[str, str] | None:
     """Split only a single, unambiguous spatial relation in independent wording.
 
     This recognises grammar, not catalogue objects. Negation, coordination and
     punctuation leave the existing conservative family checks in charge.
     """
+    return _parts_around_one_relation(value, SPATIAL_RELATIONS)
+
+
+def catalog_place_parts(value: Any) -> tuple[str, str] | None:
+    """As `catalog_spatial_context_parts`, with every word of `PLACE_RELATIONS`: what stands there, and where."""
+    return _parts_around_one_relation(value, PLACE_RELATIONS)
+
+
+def _parts_around_one_relation(value: Any, words: str) -> tuple[str, str] | None:
     text = clean_customer_quote_line_text(value)
     scope_text = re.sub(r"^(?:sqm|m|nos?|pcs?|lot|sets?)\.\s+", "", text, flags=re.IGNORECASE)
     # A single final full stop ends this phrase; ellipses and sentence breaks do not.
     scope_text = re.sub(r"(?<!\.)\.$", "", scope_text)
     if re.search(r"\.(?:\s|$)|\s[-\u2013\u2014]\s", scope_text):
         return None
-    if re.search(r"\b(?:no|not|never|nowhere|without|neither|nor|except|excluding|excluded|removed|omitted|deleted|absent|and|or|only)\b|\b[a-z]+n['\u2019]t\b|[,;:!?()\[\]/&+]", text, re.IGNORECASE):
+    if NEGATION_OR_COORDINATION.search(text) or re.search(r"[,;:!?()\[\]/&+]", text):
         return None
-    relations = list(re.finditer(r"\b(?:in front of|next to|at|around|near|beside|behind)\b", text, re.IGNORECASE))
+    relations = list(re.finditer(rf"\b(?:{words})\b", text, re.IGNORECASE))
     if len(relations) != 1:
         return None
     relation = relations[0]
@@ -469,6 +488,10 @@ class CatalogRowEvidence:
         return frozenset(tuple(key.split()) for key in self.reference_keys) - {()}
 
     @cached_property
+    def other_script(self) -> str:
+        return other_script_words(next(iter(catalog_reference_values(self.item)), ""))
+
+    @cached_property
     def inference_tokens(self) -> frozenset[str]:
         return frozenset(
             token
@@ -540,6 +563,7 @@ class CatalogEvidence:
         self._rows = {id(item): CatalogRowEvidence(item) for item in self.items if isinstance(item, dict)}
         self._wording: dict[tuple[Callable[[Any], Any], str], Any] = {}
         self._details: dict[tuple[frozenset[str], frozenset[str]], DetailFamilyEvidence] = {}
+        self._scripts_meant: dict[tuple[str, str], str | None] = {}
 
     @classmethod
     def of(cls, catalog_items: list[dict[str, Any]] | CatalogEvidence | None) -> CatalogEvidence:
@@ -595,9 +619,65 @@ class CatalogEvidence:
             families.setdefault(row.identity, set()).update(row.families)
         return families
 
+    @cached_property
+    def joining_words(self) -> frozenset[str]:
+        """Words that only ever stand between two others in this catalogue's names and object families, as "under" in "storage
+        under counter": never first or last in a phrase, which a mark, a word the check passes over or a size it starts with
+        also ends. A colour, material or shape is not among them."""
+        inner: set[str] = set()
+        outer: set[str] = set().union(*CATALOG_DISTINGUISHING_ATTRIBUTE_GROUPS)
+        for row in self._rows.values():
+            for name in (*catalog_reference_values(row.item), *(family.replace("_", " ") for family in catalog_item_object_families(row.item))):
+                tokens = [catalog_inference_token(part) for part in re.findall(r"[a-z0-9]+|[^\w\s]", name.lower())]
+                ends = [True]
+                for token in tokens:
+                    ends.append(not token.isalnum() or token in CATALOG_INFERENCE_STOP_WORDS or (ends[-1] and not token.isalpha()))
+                for before, token, after in zip(ends, tokens, [*ends[2:], True]):
+                    if token.isalpha():
+                        (outer if before or after else inner).add(token)
+        return frozenset(inner - outer)
+
     def ids_with_reference_key(self, key: str, selected: CatalogRowEvidence) -> set[str]:
         own = {selected.identity} if selected.identity and key in selected.reference_keys else set()
         return self._ids_by_key.get(key, set()) | own
+
+    @cached_property
+    def _ids_by_script(self) -> dict[str, dict[str, set[str]]]:
+        """The rows of each key by the words of their names that no key holds: those in another script."""
+        ids: dict[str, dict[str, set[str]]] = {}
+        for row in self._identified_rows:
+            for key in row.reference_keys:
+                ids.setdefault(key, {}).setdefault(row.other_script, set()).add(row.identity)
+        return ids
+
+    def script_meant(self, key: str, text: Any) -> str | None:
+        """Which rows with this key a text means, by their words in another script: those it says first, or else the rows without
+        any. None where that does not tell its rows apart."""
+        scripts = self._ids_by_script.get(key, {})
+        if len(scripts) < 2:
+            return None
+        said = self.read(other_script_words, text)
+        if (key, said) not in self._scripts_meant:
+            named = [script for script in scripts if script and script in said]
+            self._scripts_meant[key, said] = min(
+                named, key=lambda script: (said.find(script), -len(script)), default="" if "" in scripts else None)
+        return self._scripts_meant[key, said]
+
+    def script_fits(self, selected: CatalogRowEvidence, text: Any) -> bool:
+        """Whether a text's words in another script leave it this row."""
+        return all(self.script_meant(key, text) in (None, selected.other_script) for key in selected.reference_keys)
+
+    def ids_of_the_same_name(self, item: dict[str, Any], text: Any = None) -> set[str]:
+        """The other rows that have this one's name, whatever unit each starts with; or those that a text which names it cannot
+        tell from it."""
+        selected = self.row(item)
+        ids: set[str] = set()
+        for key in selected.reference_keys:
+            if key or selected.other_script:
+                rows = self._ids_by_script.get(key, {})
+                meant = selected.other_script if text is None else self.script_meant(key, text)
+                ids |= self._ids_by_key.get(key, set()) if meant is None else rows.get(meant, set())
+        return ids - {selected.identity}
 
     def longest_names(
         self, words: list[str], selected: CatalogRowEvidence, *, at_start: bool,
@@ -637,19 +717,26 @@ def catalog_family_evidence_tokens(
     """Return independent row-detail tokens, selected-reference evidence, and mismatch state."""
     evidence = CatalogEvidence.of(catalog_items)
     selected = evidence.row(item)
-    only_selected = {selected.identity} if selected.identity else None
+
     bracketed = evidence.read(bracketed_catalog_reference_parts, line_text)
+
+    def named(ids: set[str]) -> bool:
+        # A name that several rows have is this row's too: its id, and then the unit, tell them apart (#446).
+        return bool(selected.identity) and selected.identity in ids and evidence.script_fits(selected, bracketed[0] if bracketed else line_text)
+
     if bracketed:
         reference, detail = bracketed
         reference_key = evidence.read(comparable_catalog_description_key_without_leading_unit, reference)
-        if reference_key and evidence.ids_with_reference_key(reference_key, selected) == only_selected:
+        # A name all in another script has no key: it is this row's when the script is.
+        known = reference_key or selected.other_script and selected.other_script == evidence.read(other_script_words, reference)
+        if known and named(evidence.ids_with_reference_key(reference_key, selected)):
             return evidence.read(catalog_family_tokens, detail), True, False, clean_text(detail)
         return set(), False, True, ""
 
     description_words = evidence.read(comparable_catalog_description_key_without_leading_unit, line_text).split()
     longest, _starts, matching_ids = evidence.longest_names(description_words, selected, at_start=True)
     if longest:
-        if matching_ids == only_selected:
+        if named(matching_ids):
             # A name in original unbracketed wording is independent evidence.
             # Do not erase it when it is the primary of a spatial description.
             spatial = evidence.read(catalog_spatial_context_parts, line_text)
@@ -659,13 +746,15 @@ def catalog_family_evidence_tokens(
 
     longest, matching_positions, matching_ids = evidence.longest_names(description_words, selected, at_start=False)
     if longest:
-        if matching_ids == only_selected and len(matching_positions) == 1:
+        if named(matching_ids) and len(matching_positions) == 1:
             start = next(iter(matching_positions))
             detail_words = description_words[:start] + description_words[start + longest:]
             detail_text = " ".join(detail_words)
             return evidence.read(catalog_family_tokens, detail_text), True, False, detail_text
         return set(), False, True, ""
 
+    if "" in selected.reference_keys and not evidence.script_fits(selected, line_text):
+        return set(), False, True, ""
     detail_text = evidence.read(comparable_catalog_description_key_without_leading_unit, line_text)
     return evidence.read(catalog_family_tokens, detail_text), False, False, detail_text
 
@@ -709,6 +798,34 @@ def catalog_detail_matches_other_catalog_object_family(
     )
 
 
+def other_object_is_only_the_place(line_text: Any, item: dict[str, Any], evidence: CatalogEvidence) -> bool:
+    """Whether the other listed object in a line only says where this item stands, as in "arm light over the counter".
+
+    The words in front of the place word have to name this item in full and, read as a line of their own, fit it. An object
+    that takes words from both sides ("print on foam board") is no place: it is another item. So is one that the line names only
+    in part but by this item's name and more, as "wall over 3m" does "wall over 3m high": the line means the longer item."""
+    bracketed = evidence.read(bracketed_catalog_reference_parts, line_text)
+    text = bracketed[1] if bracketed else line_text
+    placed = evidence.read(catalog_place_parts, text)
+    if not placed:
+        return False
+    whole, primary, place = (set(evidence.read(catalog_family_token_sequence, part)) for part in (text, *placed))
+    own = evidence.own_families(evidence.row(item))
+    if not any(family <= primary for family in own) or catalog_line_contradicts_item(placed[0], item, catalog_items=evidence):
+        return False
+    said = evidence.detail_evidence(whole, whole)
+    if not all(family <= primary or family <= place for family in said.named - own):
+        return False
+    longer = (families - own for words, families in said.partly_named.items() if not words <= primary and any(family <= words for family in own))
+    return not any(longer)
+
+
+def names_several_catalog_items(line_text: Any, item: dict[str, Any], catalog_items: list[dict[str, Any]] | CatalogEvidence) -> bool:
+    """Whether the words name this item and another alike, so that they alone cannot choose between the two."""
+    evidence = CatalogEvidence.of(catalog_items)
+    return bool(evidence.ids_of_the_same_name(item, line_text)) and catalog_family_evidence_tokens(line_text, item, evidence)[1]
+
+
 def catalog_line_contradicts_item(
     line_text: Any,
     item: dict[str, Any],
@@ -737,7 +854,7 @@ def catalog_line_contradicts_item(
         evidence,
         selected_reference_established=selected_reference,
         detail_text=detail_text,
-    ):
+    ) and not other_object_is_only_the_place(line_text, item, evidence):
         return True
     if selected_reference or not line_tokens or not item_tokens:
         return False
@@ -773,6 +890,115 @@ def unresolved_detail_contradicts_selected_reference(
             reference_only = bool(detail_key) and detail_key in evidence.row(item).reference_keys
             detail = f"[ {bracketed[0]} ]" if reference_only else f"[ {bracketed[0]} ] - {clean_text(detail)}"
     return catalog_line_contradicts_item(detail, item, catalog_items=evidence)
+
+
+# A longer wording is refused without naming its words: each word asks the check again on the words around it.
+CLASHING_WORDS_MAX_LINE_WORDS = 100
+
+
+def wording_without_item_name(text: Any, names: list[str]) -> str:
+    """A wording without brackets, less the item's whole name where it says it. As in the check, a name that is the main thing
+    of a spatial description stays."""
+    wording = clean_customer_quote_line_text(text)
+    words = wording.split()
+    said = [(key, position) for position, word in enumerate(words) for key in comparable_catalog_description_key(word).split()]
+    for name in names:
+        keys = comparable_catalog_description_key_without_leading_unit(name).split()
+        for start in range(len(said) - len(keys) + 1 if keys else 0):
+            found = said[start:start + len(keys)]
+            if [key for key, _position in found] == keys:
+                starts_with_it = comparable_catalog_description_key_without_leading_unit(wording).split()[:len(keys)] == keys
+                if starts_with_it and catalog_spatial_context_parts(wording):
+                    return wording
+                of_name = {position for _key, position in found}
+                return " ".join(word for position, word in enumerate(words) if position not in of_name)
+    return wording
+
+
+def words_that_contradict_item(
+    text: Any, item: dict[str, Any], contradicts: Callable[[str], bool], *, joining: frozenset[str] = frozenset(),
+) -> list[str]:
+    """The words of a refused wording that do not fit the item, in their order; [] when none can be named.
+
+    `contradicts` is the check that refused the wording, and it alone decides. While it refuses what is left of the wording
+    under the item's name, that is cut down to the fewest words it still refuses, and the last of those that can be at fault
+    is named and taken out. A word of the item's own name in any form the check reads as the same cannot be, nor can one
+    that only joins others: the check's own grammar, and `joining`, the catalogue's (`CatalogEvidence.joining_words`).
+    """
+    names = catalog_reference_values(item)
+    reference, detail = bracketed_catalog_reference_parts(text) or (names[0] if names else "", wording_without_item_name(text, names))
+    words = detail.split()
+    if not reference or len(words) > CLASHING_WORDS_MAX_LINE_WORDS:
+        return []
+
+    def refused(positions: set[int], *lead: str) -> bool:
+        said = " ".join([*lead, *(words[position] for position in sorted(positions))])
+        return contradicts(f"[ {reference} ] - {said}" if said else f"[ {reference} ]")
+
+    if refused(set()):
+        return []
+
+    def read(wording: str) -> set[str]:
+        return set(catalog_family_token_sequence(wording))
+
+    own_words = CatalogRowEvidence(item).inference_tokens.union(*map(read, names))
+    # "100 mm" is the "100mm" of a name.
+    own = {position for position, word in enumerate(words) if read(word) <= own_words}
+    for position in range(len(words) - 1):
+        if (joined := read(words[position] + words[position + 1])) and joined <= own_words:
+            own |= {position, position + 1}
+    grammar = {position for pattern in (re.compile(rf"\b(?:{PLACE_RELATIONS})\b", re.IGNORECASE), NEGATION_OR_COORDINATION)
+               for match in pattern.finditer(detail)
+               for position in range(detail.count(" ", 0, match.start()), detail.count(" ", 0, match.end()) + 1)
+               if set(re.findall(r"\w+", words[position])) <= set(re.findall(r"\w+", match.group()))}
+    can_be_named = {position for position, word in enumerate(words) if not read(word) <= own_words | joining} - own - grammar
+    # A word the check passes over unless it is a whole object by itself, as "with" or "speaker".
+    passed_over = {position for position in can_be_named if catalog_inference_tokens(words[position]) <= own_words}
+
+    def fewest_refused(positions: set[int]) -> set[int]:
+        # The item's own words go last: one of them can make another word fit, as "white" does "black" in "black and white".
+        fewest, before = set(positions), 0
+        while len(fewest) != before:
+            before = len(fewest)
+            for group in (sorted(fewest - own, reverse=True), sorted(fewest & own, reverse=True)):
+                # Half of them at a time, then half of that, down to one by one.
+                size = len(group)
+                while size:
+                    for start in range(0, len(group), size):
+                        part = fewest.intersection(group[start:start + size])
+                        if part and refused(fewest - part):
+                            fewest -= part
+                    size //= 2
+        return fewest
+
+    # What the wording leaves out of the item's name, but for a colour, material or shape.
+    said_words = set().union(*map(read, words), *CATALOG_DISTINGUISHING_ATTRIBUTE_GROUPS)
+    rest_of_name = [word for name in names[:1] for word in comparable_catalog_description_key_without_leading_unit(name).split()
+                    if not read(word) <= said_words]
+
+    def clashes_beside(clash: set[int], own_word: int) -> bool:
+        # An own word can clash too when the line says no more of the name, as "white" of "bar stool, white" does where a white
+        # bar stool with backrest is listed: then the rest of the name goes before it.
+        lead = rest_of_name if refused({own_word}) else []
+        return refused(clash | {own_word} | grammar, *lead)
+
+    left, named, unnamed = set(range(len(words))), set(), set()
+    while refused(left):
+        clash = fewest_refused(left)
+        at_fault = (clash & can_be_named) - (passed_over if len(clash) > 1 else set())
+        position = max(at_fault or clash)
+        # It must clash beside each own word that was taken out too: that word may be what makes it fit.
+        (named if at_fault and all(clashes_beside(clash, other) for other in unnamed & own) else unnamed).add(position)
+        left.remove(position)
+    for position in sorted(named):
+        if not refused(left | {position}):
+            left.add(position)
+            named.remove(position)
+    said: dict[str, str] = {}
+    for position in sorted(named):
+        word = re.sub(r"^[\s,.;:()\"']+|[\s,.;:()\"']+$", "", words[position])
+        said.setdefault(word.casefold(), word)
+    return list(said.values())
 
 
 def explicit_catalog_keyword_has_usable_overlap(
@@ -1100,6 +1326,11 @@ def pricing_catalog_runtime_lookup(payload_json: dict[str, Any]) -> dict[str, di
             "description": clean_customer_quote_line_text(raw_description),
             "pricing_reference_description": raw_description,
             "sale_unit_price": pricing_reference_sale_unit_price(item),
+            "remarks": [
+                clean_text(remark)
+                for remark in (item.get("remarks") if isinstance(item.get("remarks"), list) else [])
+                if clean_text(remark)
+            ],
             "aliases": [
                 clean_text(alias)
                 for alias in (item.get("aliases") if isinstance(item.get("aliases"), list) else [])
