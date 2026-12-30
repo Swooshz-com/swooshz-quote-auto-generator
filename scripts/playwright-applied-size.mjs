@@ -1,7 +1,8 @@
 // Known details Apply with a floor area, through Confirm to the workbook: lines whose words start with the booth's
 // size keep their quantity, unit and match, the whole-floor line takes the applied area, and the booth profile
 // under Detected booth states only that area. Then prices typed on the two service rows, on a quote and on its copy: Apply,
-// Confirm, Reset Draft on Quote Basis and Confirm leave them in the workbook (#445). Synthetic data, a fake AI reply, no paid AI.
+// Confirm, Reset Draft on Quote Basis and Confirm leave them in the workbook (#445). Then Apply on three full-floor lines, one
+// changed by staff before: what the page says of each and of the booth. Synthetic data, a fake AI reply, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { spawnSync } from "node:child_process";
@@ -138,11 +139,77 @@ const appliedThroughToWorkbook = async () => {
   return exported;
 };
 
+// A booth of 8m x 9m whose floor area staff give as 96 sqm. Two lines say the size in their words; the third is the whole
+// floor by its quantity alone, and staff type another size on it before Apply.
+const FLOOR = [
+  { id: "fl-carpet", section: "Synthetic Floors", text: "sqm synthetic carpet tile throughout the 8m x 9m floor", quantity: 72, unit: "sqm", keyword: "synthetic-floors-synthetic-carpet-tile", applied: 96 },
+  { id: "fl-platform", section: "Synthetic Floors", text: "Raised platform to the full 8m x 9m floor", quantity: 72, unit: "sqm", keyword: "", applied: 96 },
+  { id: "fl-vinyl", section: "Synthetic Floors", text: "sqm synthetic vinyl floor finish", quantity: 72, unit: "sqm", keyword: "synthetic-floors-synthetic-vinyl-floor-finish", typed: 80, applied: 80 },
+  { id: "fl-graphic", section: "Synthetic Graphics", text: "sqm synthetic printed wall graphic", quantity: 12, unit: "sqm", keyword: "synthetic-graphics-synthetic-printed-wall-graphic", applied: 12 },
+];
+const floorScenario = { raw: {
+  analysis_findings: [], blocking_clarification_questions: [],
+  project: { booth_width: 8, booth_depth: 9, staff_booth_size: { booth_width: null, booth_depth: null, booth_area_sqm: 96, stated: "clear" } },
+  quote_basis_sections: ["Synthetic Floors", "Synthetic Graphics"].map((title) => ({ id: slug(title), title, lines: [
+    ...FLOOR.filter((line) => line.section === title).map(({ id, text, quantity, unit, keyword }) => ({ id, tag: "Include", text, quantity, unit, confidence_pct: 90, pricing_keyword: keyword })),
+    ...(title === "Synthetic Floors" ? [{ id: "fl-profile", tag: "Confirm", text: "8m x 9m booth footprint, corner", quantity: null, unit: null, confidence_pct: 90, pricing_keyword: "" }] : []),
+  ] })),
+  line_items: FLOOR.map(({ id, section, text, quantity, unit, keyword }) => ({ source_basis_line_id: id, section, description: text, quantity, unit, pricing_keyword: keyword })),
+} };
+const NOTE = "Booth size from Known details is 96 sqm, but the AI analysis used 72 sqm, so 2 full-floor lines were resized to match and 1 full-floor line kept the change staff made. Check the other area-based quantities before generating.";
+const staffChangeKept = async (page) => {
+  await run.buildToBasis(page, { knownDetails: "Booth is 96 sqm" });
+  const shown = () => page.evaluate((ids) => Object.fromEntries(ids.map((id) => {
+    const row = document.querySelector(`#basisReviewSurface li[data-basis-key="${id}"]`);
+    return [id, { words: row.querySelector(".basis-line-text").innerText.replace(/\s+/g, " ").trim(), size: row.querySelector(".basis-quantity-text").innerText.trim() }];
+  })), FLOOR.map((line) => line.id));
+  const drafted = await shown();
+  assert(/Booth size update/i.test(await page.locator("#basisReviewSurface [data-known-details-size-proposal]").innerText())
+    && JSON.stringify(await page.locator("#basisReviewSurface [data-known-details-size]").allInnerTexts()) === '["Discard","Apply"]'
+    && FLOOR.every(({ id, quantity }) => drafted[id].size === `${quantity} sqm`), "the booth size is not offered on the drafted lines", drafted);
+  const { id: typedId, typed } = FLOOR.find((line) => line.typed);
+  await (await run.basisControl(page, typedId, "[data-basis-quantity-edit]")).click();
+  const box = page.locator("#basisReviewSurface .basis-quantity-text input").first();
+  await box.fill(String(typed));
+  await box.press("Enter");
+  await staff.idle(page);
+  await applySize(page);
+  await staff.idle(page);
+  const applied = async (stage) => {
+    const [lines, booth] = [await shown(), await detected(page)];
+    for (const { id, text, applied: size } of FLOOR) {
+      assert(lines[id].size === `${size} sqm`, `${stage}: the line does not show ${size} sqm`, { id, ...lines[id] });
+      assert(!lines[id].words.includes("8m x 9m") && (!text.includes("8m x 9m") || lines[id].words.includes("96 sqm")), `${stage}: the line's words do not give the applied size`, { id, ...lines[id] });
+    }
+    assert(booth.includes("96 sqm booth footprint, corner") && !booth.includes("8m x 9m"), `${stage}: Detected booth does not state the applied size`, booth);
+    assert(booth.includes(NOTE), `${stage}: Detected booth does not count the lines that were resized and the one staff changed`, booth);
+  };
+  await applied("applied");
+  const sessionId = await page.evaluate(() => state.quoteSessionId);
+  await staff.toDashboard(page);
+  await run.openDashboardQuote(page, sessionId);
+  await run.openPanel(page, "basis");
+  await applied("reopened");
+  await staff.toOutput(page);
+  const output = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#pricingMatchesBody tr[data-output-row]")].map((row) => {
+    const cell = (label) => [...row.querySelectorAll("td")].find((item) => item.dataset.outputLabel.startsWith(label)).innerText.replace(/\s+/g, " ").trim();
+    return [state.outputRows[Number(row.dataset.outputRow)].source_basis_line_id, { words: cell("Description"), size: `${cell("Quantity")} ${cell("Unit")}` }];
+  })));
+  for (const { id, text, applied: size } of FLOOR) {
+    assert(output[id]?.size === `${size} sqm` && !output[id].words.includes("8m x 9m") && (!text.includes("8m x 9m") || output[id].words.includes("96 sqm")),
+      "Output does not hold the line as Apply left it", { id, ...output[id], expected: size });
+  }
+  await page.context().close();
+  return output;
+};
+
 try {
-  await run.start(scenario);
+  await run.start(floorScenario);
+  const floorLines = await staffChangeKept(await run.signedInPage({ address: "198.51.100.4" }));
+  await run.setScenario(scenario);
   // Two staff at once, each with quotes of their own.
   const [exported, servicePrices] = await Promise.all([appliedThroughToWorkbook(), typedServicePrices()]);
-  run.finish({ exported, servicePrices });
+  run.finish({ floorLines, exported, servicePrices });
 } catch (error) {
   run.fail(error);
 } finally {

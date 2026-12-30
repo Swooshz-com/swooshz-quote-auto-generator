@@ -17,6 +17,8 @@ CHECKS = (
     'otherTabsNewQuoteKeepsFiles',
     'duplicateTabOpensDashboard',
     'duplicateLeavesOriginalTab',
+    'browsersOwnDuplicateOpensDashboard',
+    'browsersOwnDuplicateLeavesOriginalTab',
     'newerServerCopyWinsOnRefresh',
     'unsavedChangeHeldOnRefresh',
     'earlierBuildCopyAdoptedOnce',

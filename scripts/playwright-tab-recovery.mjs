@@ -5,8 +5,12 @@
 // them and says "Quote not saved";
 // a copy saved by the earlier build is adopted once (a held one opens with the dialog); Logout leaves nothing behind.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
+import { signIn } from "./internal-password-browser-test.mjs";
 import { LogoutPage } from "./lib/logout-page.mjs";
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { chromium } from "playwright";
 
 const run = new SyntheticQuoteRun("tab-recovery");
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
@@ -150,6 +154,49 @@ try {
     check("duplicateTabOpensDashboard", opened.view === "dashboard" && opened.quote !== quoteX
       && JSON.stringify(ids) !== JSON.stringify(copied), { opened, copiedKeys: copied.map(([key]) => key) });
     check("duplicateLeavesOriginalTab", a.view === "quote" && a.quote === quoteX, a);
+  });
+
+  // The same with the browser's own Duplicate, which no page can start: a small extension made for this check asks the
+  // browser for it, as the tab's menu does. It needs a browser profile of its own.
+  await scenarioStep("browsersOwnDuplicateOpensDashboard", async () => {
+    const extension = path.join(run.runRoot, "duplicate-extension");
+    await fs.mkdir(extension);
+    await fs.writeFile(path.join(extension, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "Synthetic Duplicate", version: "1", background: { service_worker: "background.js" } }));
+    await fs.writeFile(path.join(extension, "background.js"), "");
+    const own = await chromium.launchPersistentContext(path.join(run.runRoot, "duplicate-profile"), { channel: "chromium", headless: true,
+      viewport: { width: 1280, height: 900 }, args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`] });
+    try {
+      await own.route("**/*", (route) => (run.server.boundary.admit(route.request().url()) ? route.fallback() : route.abort("blockedbyclient")));
+      const worker = own.serviceWorkers()[0] || await own.waitForEvent("serviceworker", { timeout: 30000 });
+      const original = own.pages()[0];
+      original.on("pageerror", (error) => run.pageErrors.push(error.message));
+      await original.setExtraHTTPHeaders({ "X-Forwarded-For": "198.51.100.43" });
+      await signIn(original, run.server.baseUrl);
+      await run.buildToBasis(original, { details: { customer: "Synthetic Duplicated Customer" } });
+      await idle(original);
+      const shown = async (page) => ({ ...await view(page), step: await page.evaluate(() => state.activeSidePanel), customer: await page.evaluate(() => elements.clientName.value),
+        lines: await page.locator("#basisReviewSurface li[data-basis-key]").allInnerTexts(), dialog: await dialogTitle(page) });
+      const before = await shown(original);
+      const [copy] = await Promise.all([own.waitForEvent("page", { timeout: 30000 }), worker.evaluate(async () => {
+        const [tab] = await chrome.tabs.query({ active: true });
+        await chrome.tabs.duplicate(tab.id);
+      })]);
+      await booted(copy);
+      const opened = await shown(copy);
+      const left = await shown(original);
+      await reload(original);
+      const refreshed = await shown(original);
+      await reload(copy);
+      const copyRefreshed = await shown(copy);
+      const onDashboard = (tab) => tab.view === "dashboard" && !tab.quote && !tab.dialog;
+      const same = (tab) => JSON.stringify(tab) === JSON.stringify(before);
+      result.browsersDuplicate = { before, opened, left, refreshed, copyRefreshed };
+      check("browsersOwnDuplicateOpensDashboard", before.view === "quote" && before.quote && onDashboard(opened) && onDashboard(copyRefreshed), result.browsersDuplicate);
+      check("browsersOwnDuplicateLeavesOriginalTab", before.step === "basis" && before.customer === "Synthetic Duplicated Customer" && before.lines.length > 0
+        && before.files > 0 && same(left) && same(refreshed), result.browsersDuplicate);
+    } finally {
+      await own.close();
+    }
   });
 
   // The other computer changes a line and saves it: the step tab saves the tick at once.

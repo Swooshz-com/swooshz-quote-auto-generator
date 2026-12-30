@@ -11,6 +11,8 @@ import json
 import os
 import signal
 import sys
+import time
+import types
 from pathlib import Path
 
 ROOT = Path(sys.argv[1]).resolve()
@@ -150,6 +152,19 @@ def serve(storage: str) -> int:
         'before-converted-lines': {'converted_line_amount': lambda *, rate, basis_amount, saved=None, **_numbers:
                                    webapp.round_commercial_cents(basis_amount, rate, saved)},
     }
+    # While this file is beside the scenario, every Excel run waits once its file is made, and says so by a line in it, so
+    # a driver can have two runs on one quote overlap. A driver that never takes it away fails its runs after a minute.
+    hold_excel, make_file = scenario_path.parent / 'hold-excel', webapp.subprocess.run
+    def held_run(command, *args, **kwargs):
+        made = make_file(command, *args, **kwargs)
+        if '--out' in command and hold_excel.exists():
+            with hold_excel.open('a', encoding='utf-8') as waiting: waiting.write('waiting\n')
+            limit = time.monotonic() + 60
+            while hold_excel.exists():
+                if time.monotonic() > limit: raise RuntimeError('the held Excel run was never let go')
+                time.sleep(0.05)
+        return made
+    webapp.subprocess = types.SimpleNamespace(**{**vars(webapp.subprocess), 'run': held_run})
     class OwnerUatHandler(HarnessHandler):
         def do_POST(self):
             webapp.MAX_DRAFT_PDF_PAGES = sys.maxsize if before_page_limit.exists() else page_limit
