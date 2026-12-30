@@ -336,16 +336,22 @@ and project from the create call. No v1 HTTP operation reaches the service yet.
 A service request has no quote session, where staff quotes keep their catalogue
 price grants, so each price job issues its own (`webapp/service_price_grants.py`):
 it reads what the analysis matched from the draft's seal, takes that very item on
-the price list of the analysis and the one item of its name on any other, and keeps
-the grants with the rows it priced. The export holds exactly those grants. A line
-whose item that list no longer has is priced later, and so is one that is not ours
-to supply: the AI excluded it (the seal marks its row) or its words say so (owner
+the price list of the analysis, and keeps the grants with the rows it priced. On any
+other list it takes the item with the same section, name and remarks, sold in the same
+unit. The seal knows them by a short digest of every word (`catalog_item_wording_digest`;
+only capitals and runs of spaces are read alike); items alike in all of that are one
+offer at one price, and at two prices the line gets none. The export holds exactly
+those grants. A line whose item that list no longer has is priced later, also where
+only the item's section, name or remarks were edited after the draft, and so is one
+that is not ours to supply: the AI excluded it (the seal marks its row) or its words say so (owner
 INT-SQAG-202612240011). A predicted size (the AI's own estimate, the size
 re-ask or the booth-size rule; the seal marks its row) is unknown, so its line gets
 no grant (owner INT-SQAG-202612180002 and -0003). The export stops for a person (`NEEDS_INPUT`) for a
-line with such a size, whose unit does not fit, or whose stored price or grant was
-changed, and for a matched line of a quote in another
-currency than its price list when no exchange rate is named. Staff
+line with such a size, whose unit does not fit, whose item is now sold in another unit
+(also "m" for "m run") or gone while one of the same wording is listed in another unit,
+or whose stored price or grant was changed, for a matched line on an edited list
+whose draft was sealed before the seal held that digest, and for a matched line of a
+quote in another currency than its price list when no exchange rate is named. Staff
 jobs stay on the in-memory `JOBS` dict until the staff screens move onto the
 API.
 

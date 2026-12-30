@@ -8,13 +8,15 @@ The export that follows holds the same grants, on the same price list.
 Which rows the analysis matched, to which item id and in which unit, is read from the seal the server
 put on the draft. On the price list of the analysis a line gets the price of that very item, the one
 staff are shown. On any other list an item id proves nothing: two lists can use one id for different
-items. There the line gets the price of the one item of the same name that a staff selection of it
-would pass, by the app's own rules (`CatalogEvidence.ids_of_the_same_name`,
-`pricing_selection_compatibility_refusal`); with several such items, or where the line's words leave
-open whether they mean it on that list (`items_a_line_may_mean`), a person has to choose. The name is
-read from the stored line (its catalogue wording), which only the server writes: a service caller
-cannot edit rows. A line whose item the list no longer has loses it and is measured in its own unit
-again, so the price step can offer to price it later.
+items. There the line's item is the one with the section, name and remarks of the item it was matched
+to, which the seal knows by a digest (`catalog_item_wording_digest`), sold in the same unit. The line
+gets its price where a staff selection of it would pass (`pricing_selection_compatibility_refusal`).
+Several items alike in all of that are one offer at one price; at two prices, or where the line's
+words leave open whether they mean it on that list (`items_a_line_may_mean`), a person has to choose.
+So has one where an item of that wording is now listed only in another unit, or where the seal is
+older than the digest. A line whose item the list no longer has, also because its section, name or
+remarks were edited, loses it and is measured in its own unit again, so the price step can offer to
+price it later.
 
 A predicted size (the AI's own estimate, the size re-ask or the booth-size rule; the seal marks its
 row) is not a known size, so its line gets no price here and stays unresolved for a person (owner
@@ -35,6 +37,7 @@ from typing import Any
 
 from webapp.quote_engine import (
     CatalogEvidence, bracketed_catalog_reference_parts, catalog_item_unit_hint, items_a_line_may_mean, line_has_exclusion_scope,
+    pricing_reference_sale_unit_price,
 )
 
 # What a line or row carries from the item it was matched to in the draft's price list.
@@ -70,6 +73,9 @@ class ServicePriceGrants:
         evidence = CatalogEvidence(list(lookup.values()))
         analysed = sealed["reference"]
         same_list = (analysed["source"], analysed["id"], analysed["digest"]) == (source, reference_id, digest)
+        worded: dict[str, list[dict[str, Any]]] = {}
+        for item in () if same_list else lookup.values():
+            worded.setdefault(server.catalog_item_wording_digest(item), []).append(item)
         grants: dict[str, dict[str, Any]] = {}
         for entry in sealed["rows"]:
             view = views.get(entry["id"]) or {}
@@ -77,15 +83,14 @@ class ServicePriceGrants:
             if (not row or not line or line.get("tag") != "Include" or not line.get("pricing_keyword")
                     or entry.get("size") == "predicted" or entry.get("catalog_item_id") != line["pricing_keyword"]):
                 continue
-            named = [entry["catalog_item_id"]] if same_list else self._items_named_as(line, evidence)
-            if not named or self._is_not_ours(entry, line):
+            wording = entry.get("catalog_item_wording")
+            if self._is_not_ours(entry, line) or (not same_list and wording and wording not in worded):
                 self._unmatch(line, row, entry["unit"])
                 continue
-            fitting = [item for item in map(lookup.get, named) if item
-                       and not server.pricing_selection_compatibility_refusal(line, row, entry["unit"], item, evidence)]
-            # Asked last: it may only refuse the one item left, never choose between two of one name.
-            if len(fitting) == 1 and (same_list or not items_a_line_may_mean(line.get("text"), fitting[0], evidence)):
-                [item] = fitting
+            item = lookup.get(entry["catalog_item_id"]) if same_list else self._the_offer(entry, worded.get(wording, []))
+            # Asked last: they may only refuse the one item left, never choose between two alike.
+            if (item and not server.pricing_selection_compatibility_refusal(line, row, entry["unit"], item, evidence)
+                    and (same_list or not items_a_line_may_mean(line.get("text"), item, evidence))):
                 for target in (line, row):
                     self._drop_item(target)
                     target["pricing_keyword"] = item["id"]
@@ -98,11 +103,16 @@ class ServicePriceGrants:
                     "catalog_source": source, "catalog_digest": digest, "reference_id": reference_id}}
         return payload, grants
 
-    @staticmethod
-    def _items_named_as(line: dict[str, Any], evidence: CatalogEvidence) -> list[str]:
-        """The ids of this list's items with the name of the item the line was matched to."""
-        name = line.get("pricing_reference_description") or line.get("catalog_description")
-        return sorted(evidence.ids_of_the_same_name({"pricing_reference_description": name}))
+    def _the_offer(self, entry: dict[str, Any], alike: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """Of the items worded as the one the line was matched to, the one sold in its unit; None where they stand at two prices.
+        "m run" and "m" count the same but are two items; capitals do not tell two units apart."""
+        def unit(value: Any) -> str:
+            return self._server.canonical_pricing_authority_unit(value).lower()
+
+        sold = [item for item in alike if unit(catalog_item_unit_hint(item)) == unit(entry["catalog_unit"])]
+        if len({pricing_reference_sale_unit_price(item) for item in sold}) != 1:
+            return None
+        return next((item for item in sold if item["id"] == entry["catalog_item_id"]), sold[0])
 
     @staticmethod
     def _is_not_ours(entry: dict[str, Any], line: dict[str, Any]) -> bool:

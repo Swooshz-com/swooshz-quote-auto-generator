@@ -27150,6 +27150,15 @@ def provider_measured_rows(raw_rows: list[Any], raw_sections: list[dict[str, Any
         for line_id, line in lines.items() if line_id not in with_row)]
 
 
+def catalog_item_wording_digest(item: dict[str, Any]) -> str:
+    """A short digest of all a person wrote of an item: its section, name and every remark, whole. By it an analysis seal knows its
+    item again on an edited price list (`webapp/service_price_grants.py`), so it has to prove two items the same: only capitals
+    are read alike (runs of spaces the lookup already joins). `ItemsNamedByTheReply.shown` reads more loosely, to know when to
+    ask staff. A digest, not the words: remarks are internal and the seal goes to the page."""
+    wording = [item["section"].lower(), item["pricing_reference_description"].lower(), [remark.lower() for remark in item["remarks"]]]
+    return hashlib.sha256(json.dumps(wording).encode("utf-8")).hexdigest()[:16]
+
+
 class ItemsNamedByTheReply:
     """Which listed item each line and row of an AI reply is, before anything is priced (#446).
 
@@ -27296,6 +27305,7 @@ def issue_pricing_analysis_seal(
     re-ask or the booth-size rule), is marked `"size": "predicted"`, and one the AI excluded on an API
     quote `"tag": "Exclude"` (`service_price_marks`). A quote service never prices either
     (`webapp/service_price_grants.py`); a staff quote keeps such a size, and staff decide such a line.
+    A matched row also carries the digest of its item's wording, which only a quote service reads.
     """
     key = pricing_analysis_seal_key()
     scope = pricing_ledger_scope_for_auth_session(auth_session)
@@ -27308,6 +27318,7 @@ def issue_pricing_analysis_seal(
     if not source or not reference_id or not PRICING_REFERENCE_DIGEST_RE.fullmatch(digest):
         return None
     session = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else {}
+    catalog_lookup = pricing_catalog_runtime_lookup_for_payload(payload, profile_id_from_payload(payload), auth_session=auth_session)
     counts: dict[str, int] = {}
     for item in line_items:
         row_id = safe_resource_id(item.get("source_basis_line_id"), "") if isinstance(item, dict) else ""
@@ -27334,6 +27345,8 @@ def issue_pricing_analysis_seal(
             and pricing_units_share_quantity_basis(unit, catalog_unit)
         ):
             entry.update(catalog_item_id=clean_text(claim["catalog_item_id"]), catalog_unit=catalog_unit)
+            if matched := catalog_lookup.get(entry["catalog_item_id"]):
+                entry["catalog_item_wording"] = catalog_item_wording_digest(matched)
         rows.append(entry)
     body = {
         "schema": PRICING_ANALYSIS_SEAL_SCHEMA,
