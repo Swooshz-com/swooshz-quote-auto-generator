@@ -17,20 +17,39 @@ unreadable or partial result rolls back, and so does a result that did not
 walk live's host (--live-url, compared by hash), started before the switch
 (--switched-at), downloaded files or did not compare them with Pass A. Before any effect it checks that the
 checkout is the clean deployment/internal branch pinned to the candidate and
-that the Coolify app is live's (named quote-internal). Then: rewrite the pin
-to the previous image, commit, push (never forced), deploy the app with
-Coolify's deploy API and wait for the deployment to finish. Without --execute
-it only prints the plan. The record holds ids, statuses and timings only.
+that the Coolify app is live's (named quote-internal), and reads which commit
+Coolify holds for it. Then: rewrite the pin to the previous image, commit, push
+(never forced), move the commit Coolify holds to that new commit and read it
+back (skipped when Coolify takes the branch's newest), deploy the app with
+Coolify's deploy API, wait for the deployment to finish, and ask live itself.
+Without --execute it only prints the plan.
+
+It says "rolled back" only when live answers with the previous version: every
+page file under /static/ that both versions have and that differs between them
+is served exactly as the previous version's commit holds it. Live serves those
+files without a sign-in. That shows which version's page files live runs; it
+does not show the image id or the settings. When no page file differs, live's
+answer cannot tell the versions apart: the plan says so, and the rollback is
+done but never claimed (exit 1).
+
+The record holds ids, statuses and timings only, and is written at every step:
+`steps` is what was done, `under_way` the effect the script stopped in (it may
+or may not have happened), `not_done` the effects after it. A record of a run
+that began and did not end as rolled back is never written over: the same
+command again is refused before it reads or changes anything else, and gives
+that run's next step. So is any file that is not a record of this script.
 
 Exit codes: 0 walk passed, nothing done; 10 rolled back; 3 rollback needed but
-not executed (no --execute); 2 refused before any effect; 1 rollback failed
-(live may still run the candidate: act at once).
+not executed (no --execute); 2 refused before any effect; 1 rollback failed or
+not proved (live may still run the candidate: act at once).
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -42,7 +61,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 IMAGE_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -53,24 +72,37 @@ COMPOSE = Path("deploy") / "internal" / "compose.yaml"
 LIVE_APP_NAME = "quote-internal"
 SOURCE_LINE = "# Application image source: {}\n"
 IMAGE_LINE = '    image: "{}"\n'
-DEPLOY_DONE = {"finished"}
-DEPLOY_FAILED = {"failed", "cancelled", "cancelled-by-user", "error"}
+# Coolify's statuses of a deployment. Any other one (failed, cancelled-by-user, skipped, or one it gets later) is an end
+# without a rollback.
+DEPLOY_RUNNING = {"queued", "in_progress"}
+DEPLOY_DONE = "finished"
+STATUS_RE = re.compile(r"^[a-z][a-z_-]{0,39}$")
 DEPLOY_TIMEOUT_S = 15 * 60
+LIVE_ANSWER_TIMEOUT_S = 5 * 60
+POLL_S = 10
+PAGE_FILES = "webapp/static"
+NO_FIXED_COMMIT = "HEAD"  # what Coolify holds when an app takes its branch's newest commit
+PIN_COMMIT, PIN_PUSHED, COMMIT_MOVED = "pin commit", "pin pushed", "Coolify's fixed commit moved"
+DEPLOY_STARTED, DEPLOY_FINISHED = "deploy started", "deploy finished"
+LIVE_IS_BACK = "live answers with the previous version"
+EFFECTS = (PIN_COMMIT, PIN_PUSHED, COMMIT_MOVED, DEPLOY_STARTED, DEPLOY_FINISHED, LIVE_IS_BACK)
+SCHEMA = "sqag-live-rollback/v1"
+STATUSES = ("running", "not_needed", "planned", "refused", "failed", "rolled_back")
+BY_HAND = "docs/internal-uat-coolify-deploy.md, step 8.5, 'A rollback by hand'"
 
 
 class Refusal(Exception):
     pass
 
 
-def origin_sha256(url: str) -> str:
-    """Hash of the URL's origin as the walk records it (JavaScript's URL.origin)."""
+def live_origin(url: str) -> str:
+    """The URL's origin as the walk reads it (JavaScript's URL.origin)."""
     parts = urllib.parse.urlsplit(url)
     host = (parts.hostname or "").lower()
     if parts.scheme != "https" or not host or parts.username or parts.password or parts.path not in ("", "/") or parts.query or parts.fragment:
         raise Refusal("--live-url must be live's https origin with no path")
     port = parts.port
-    origin = f"https://{host}" + (f":{port}" if port and port != 443 else "")
-    return hashlib.sha256(origin.encode("utf-8")).hexdigest()
+    return f"https://{host}" + (f":{port}" if port and port != 443 else "")
 
 
 def utc_time(text: str, label: str) -> datetime:
@@ -117,7 +149,7 @@ class Git:
         self.checkout = checkout
 
     def run(self, *args: str) -> str:
-        done = subprocess.run(["git", "-C", str(self.checkout), *args], capture_output=True, text=True, timeout=120)
+        done = subprocess.run(["git", "-C", str(self.checkout), *args], capture_output=True, encoding="utf-8", timeout=120)
         if done.returncode != 0:
             raise RuntimeError(f"git {args[0]} failed (exit {done.returncode})")
         return done.stdout.strip()
@@ -127,6 +159,16 @@ class Git:
 
     def clean(self) -> bool:
         return self.run("status", "--porcelain") == ""
+
+    def changed_page_files(self, candidate: str, previous: str) -> dict[str, tuple[str, str]]:
+        """Page file name -> (candidate's blob id, previous version's), for each file both have and that differs."""
+        fields = self.run("diff-tree", "-r", "-z", "--diff-filter=M", candidate, previous, "--", PAGE_FILES).split("\0")
+        changed = {}
+        for entry, path in zip(fields[::2], fields[1::2]):
+            _old_mode, _new_mode, old, new, _status = entry.split()
+            if old != new:
+                changed[path.removeprefix(PAGE_FILES + "/")] = (old, new)
+        return changed
 
     def commit_all(self, message: str) -> str:
         self.run("add", "--", str(COMPOSE))
@@ -177,6 +219,13 @@ class Coolify:
     def app_name(self, uuid: str) -> str:
         return str(self.call("GET", f"/applications/{uuid}").get("name") or "")
 
+    def held_commit(self, uuid: str) -> str:
+        """The commit Coolify deploys for this app: a fixed one, NO_FIXED_COMMIT, or "" when it does not say."""
+        return str(self.call("GET", f"/applications/{uuid}").get("git_commit_sha") or "")
+
+    def hold_commit(self, uuid: str, commit: str) -> None:
+        self.call("PATCH", f"/applications/{uuid}", {"git_commit_sha": commit})
+
     def deploy(self, uuid: str) -> str:
         body = self.call("POST", f"/deploy?uuid={uuid}")
         deployments = body.get("deployments") if isinstance(body, dict) else None
@@ -189,22 +238,56 @@ class Coolify:
         return str(self.call("GET", f"/deployments/{deployment}").get("status") or "")
 
 
+class LiveApp:
+    """What live serves without a sign-in: its page files, byte for byte as the version's commit holds them."""
+
+    def __init__(self, origin: str) -> None:
+        self.origin = origin
+
+    def page_file(self, name: str) -> str | None:
+        """The git blob id of the file as live serves it now, or None without a usable answer."""
+        # The query changes on every call, so a cache on the way cannot answer for live.
+        request = urllib.request.Request(f"{self.origin}/static/{urllib.parse.quote(name)}?asked={time.time_ns()}",
+                                         headers={"Cache-Control": "no-cache", "User-Agent": "sqag-live-rollback"})
+        try:
+            with urllib.request.build_opener(_NoRedirect).open(request, timeout=30) as response:
+                body = response.read()
+        except (OSError, http.client.HTTPException):
+            return None
+        return hashlib.sha1(b"blob %d\0" % len(body) + body, usedforsecurity=False).hexdigest()
+
+
 class LiveRollback:
     """Owns the rollback's checks and the order of its effects."""
 
     def __init__(self, args: argparse.Namespace, git: Git, coolify_factory: Callable[[], Coolify],
+                 live_factory: Callable[[str], LiveApp] = LiveApp,
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> None:
         self.args = args
         self.git = git
         self.coolify_factory = coolify_factory
+        self.live_factory = live_factory
         self.sleep = sleep
         self.clock = clock
         self.record: dict[str, Any] = {
-            "schema": "sqag-live-rollback/v1", "candidate_image": args.candidate_image,
+            "schema": SCHEMA, "candidate_image": args.candidate_image,
             "previous_image": args.previous_image, "status": "running", "steps": [],
+            "under_way": None, "not_done": list(EFFECTS),
         }
 
+    def save(self) -> None:
+        self.args.record.write_text(json.dumps(self.record, indent=2) + "\n", encoding="utf-8")
+
+    def begin(self, effect: str) -> None:
+        self.record["under_way"] = effect
+        self.record["not_done"] = list(EFFECTS[EFFECTS.index(effect) + 1:])
+        # A record that cannot be written for a moment must not stop a rollback half way; the last save is strict.
+        with contextlib.suppress(OSError):
+            self.save()
+
     def step(self, name: str, status: str = "pass", **detail: Any) -> None:
+        if name == self.record["under_way"]:
+            self.record["under_way"] = None
         self.record["steps"].append({"name": name, "status": status, **detail})
 
     def check_inputs(self) -> None:
@@ -233,17 +316,82 @@ class LiveRollback:
             raise Refusal("the deployment checkout has uncommitted changes")
         return self.rolled_back_text()
 
+    def changed_page_files(self) -> dict[str, tuple[str, str]]:
+        try:
+            changed = self.git.changed_page_files(self.args.candidate_source, self.args.previous_source)
+        except RuntimeError:
+            raise Refusal("the deployment checkout does not have both versions' commits: fetch them there "
+                          "(git fetch origin <commit>), then run this again") from None
+        self.step("live's answer can tell the two versions apart", "pass" if changed else "no", page_files=len(changed))
+        return changed
+
+    def move_held_commit(self, coolify: Coolify, held: str, commit: str) -> None:
+        """Coolify builds the commit it holds, whatever the branch says, so that one must be the rollback."""
+        self.begin(COMMIT_MOVED)
+        if held == NO_FIXED_COMMIT:
+            self.step(COMMIT_MOVED, "not needed")
+            return
+        coolify.hold_commit(self.args.live_app_uuid, commit)
+        if coolify.held_commit(self.args.live_app_uuid) != commit:
+            raise RuntimeError("Coolify still holds another commit than the rollback's")
+        self.step(COMMIT_MOVED, was=held[:7], now=commit[:7])
+
+    def deploy(self, coolify: Coolify) -> None:
+        self.begin(DEPLOY_STARTED)
+        deployment = coolify.deploy(self.args.live_app_uuid)
+        self.step(DEPLOY_STARTED)
+        self.begin(DEPLOY_FINISHED)
+        started = self.clock()
+        while True:
+            status = coolify.deployment_status(deployment)
+            if status == DEPLOY_DONE:
+                break
+            if status not in DEPLOY_RUNNING:
+                raise RuntimeError(f"the rollback deployment ended: {status if STATUS_RE.match(status) else 'an unknown status'}")
+            if self.clock() - started > DEPLOY_TIMEOUT_S:
+                raise RuntimeError(f"the rollback deployment did not finish within {DEPLOY_TIMEOUT_S // 60} minutes")
+            self.sleep(POLL_S)
+        self.step(DEPLOY_FINISHED, seconds=round(self.clock() - started))
+
+    @staticmethod
+    def why_live_is_not_back(live: LiveApp, changed: Mapping[str, tuple[str, str]]) -> str:
+        """Empty when live serves the previous version's page files, else what it does instead."""
+        served = {}
+        for name in changed:
+            served[name] = live.page_file(name)
+            if served[name] is None:
+                return "live does not answer"
+        if all(served[name] == previous for name, (_candidate, previous) in changed.items()):
+            return ""
+        if all(served[name] == candidate for name, (candidate, _previous) in changed.items()):
+            return "live still answers with the new version"
+        return "live answers with the page files of neither version"
+
+    def wait_for_live(self, live: LiveApp, changed: Mapping[str, tuple[str, str]]) -> None:
+        self.begin(LIVE_IS_BACK)
+        if not changed:
+            raise RuntimeError("the deploy finished, but both versions have the same page files, so live's answer cannot show "
+                               "which one runs: look at the image live runs")
+        started = self.clock()
+        while why := self.why_live_is_not_back(live, changed):
+            if self.clock() - started > LIVE_ANSWER_TIMEOUT_S:
+                raise RuntimeError(f"the deploy finished, but {why}")
+            self.sleep(POLL_S)
+        self.step(LIVE_IS_BACK, page_files=len(changed), seconds=round(self.clock() - started))
+
     def run(self) -> int:
-        passed, reason = walk_passed(self.args.pass_b_result, origin_sha256(self.args.live_url),
+        origin = live_origin(self.args.live_url)
+        passed, reason = walk_passed(self.args.pass_b_result, hashlib.sha256(origin.encode("utf-8")).hexdigest(),
                                      utc_time(self.args.switched_at, "--switched-at"))
         self.record["decision"] = "keep" if passed else "rollback"
         self.record["reason"] = reason
         if passed:
-            self.record["status"] = "not_needed"
+            self.record.update(status="not_needed", not_done=[])
             return 0
         self.check_inputs()
         text = self.check_checkout()
         self.step("checkout pinned to the candidate")
+        changed = self.changed_page_files()
         if not self.args.execute:
             self.record["status"] = "planned"
             return 3
@@ -251,24 +399,64 @@ class LiveRollback:
         if coolify.app_name(self.args.live_app_uuid) != LIVE_APP_NAME:
             raise Refusal(f"the Coolify app is not {LIVE_APP_NAME}")
         self.step("Coolify app is live's")
+        held = coolify.held_commit(self.args.live_app_uuid)
+        if not held:
+            raise Refusal("Coolify does not say which commit it holds for live, so a deploy could start the new version again")
+        self.save()  # strict: without a record there is no rollback to begin
+        self.begin(PIN_COMMIT)
         (self.args.deploy_checkout / COMPOSE).write_bytes(text.encode("utf-8"))
         commit = self.git.commit_all(f"Roll back internal image to {self.args.previous_source[:7]} after the live check failed")
-        self.step("pin commit", commit=commit[:7])
+        self.step(PIN_COMMIT, commit=commit[:7])
+        self.begin(PIN_PUSHED)
         self.git.push()
-        self.step("pin pushed")
-        deployment = coolify.deploy(self.args.live_app_uuid)
-        self.step("deploy started")
-        started = self.clock()
-        while True:
-            status = coolify.deployment_status(deployment)
-            if status in DEPLOY_DONE:
-                break
-            if status in DEPLOY_FAILED or self.clock() - started > DEPLOY_TIMEOUT_S:
-                raise RuntimeError(f"the rollback deployment ended {status or 'without a status'}")
-            self.sleep(10)
-        self.step("deploy finished", seconds=round(self.clock() - started))
+        self.step(PIN_PUSHED)
+        self.move_held_commit(coolify, held, commit)
+        self.deploy(coolify)
+        self.wait_for_live(self.live_factory(origin), changed)
         self.record["status"] = "rolled_back"
         return 10
+
+
+def began(record: Mapping[str, Any]) -> bool:
+    return record["under_way"] is not None or any(step["name"] in EFFECTS for step in record["steps"])
+
+
+def next_step(record: Mapping[str, Any]) -> str:
+    """What a person does after a run that did not end as rolled back. It says only what that run knows about live."""
+    if not began(record):
+        return ("This run changed nothing and did not ask live, which may run either version. When an earlier run left a record, "
+                f"go on from that one. Else correct this and run it again, or go back by hand: {BY_HAND}.")
+    begin = record["under_way"] or next(iter(record["not_done"]), None)
+    where = f"{BY_HAND}, beginning with '{begin}'" if begin else BY_HAND
+    return f"Live may still run the new version. Do not run this again. Go back by hand at once: {where}."
+
+
+def is_own_record(record: Any) -> bool:
+    if not isinstance(record, dict) or record.get("schema") != SCHEMA or record.get("status") not in STATUSES:
+        return False
+    steps, not_done = record.get("steps"), record.get("not_done")
+    return (isinstance(steps, list) and all(isinstance(step, dict) and isinstance(step.get("name"), str) for step in steps)
+            and isinstance(not_done, list) and all(effect in EFFECTS for effect in not_done)
+            and "under_way" in record and record["under_way"] in (None, *EFFECTS))
+
+
+def refusal_to_write_over(path: Path) -> dict[str, Any] | None:
+    """What to say instead of running when this run would destroy what an earlier one left at `path`, or None."""
+    try:
+        earlier = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError):
+        earlier = None
+    if not is_own_record(earlier):
+        return {"error": "the --record file is not a record this script can read, so it was left as it is",
+                "next": "It may be all that an earlier run left: read it, and ask live which version it runs "
+                        f"({BY_HAND}, the last step). Then give another --record file, or go on by hand."}
+    if earlier["status"] == "rolled_back" or not began(earlier):
+        return None
+    look_first = "That run may still be working: first make sure that it has ended. " if earlier["status"] == "running" else ""
+    return {"error": "an earlier run began this rollback and did not end as rolled back; its record was left as it is",
+            "under_way": earlier["under_way"], "not_done": earlier["not_done"], "next": look_first + next_step(earlier)}
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -289,22 +477,28 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def run(argv: list[str] | None, env: dict[str, str], git_factory=Git, coolify_factory=Coolify, **timing: Any) -> tuple[int, dict[str, Any]]:
     args = parse_args(argv)
+    refusal = refusal_to_write_over(args.record)
+    if refusal:
+        return 2, {"status": "refused", **refusal}
     rollback = LiveRollback(args, git_factory(args.deploy_checkout), lambda: coolify_factory(env), **timing)
     try:
         code = rollback.run()
     except Refusal as exc:
-        rollback.record.update(status="refused", error=str(exc))
+        rollback.record.update(status="refused", error=str(exc), next=next_step(rollback.record))
         code = 2
-    except Exception as exc:  # names only: messages may carry URLs or paths
-        rollback.record.update(status="failed", error=f"{type(exc).__name__}: {exc}" if isinstance(exc, RuntimeError) else type(exc).__name__)
+    except (Exception, KeyboardInterrupt) as exc:  # names only: messages may carry URLs or paths
+        error = f"{type(exc).__name__}: {exc}" if isinstance(exc, RuntimeError) else type(exc).__name__
+        rollback.record.update(status="failed", error="stopped by hand" if isinstance(exc, KeyboardInterrupt) else error,
+                               next=next_step(rollback.record))
         code = 1
-    args.record.write_text(json.dumps(rollback.record, indent=2) + "\n", encoding="utf-8")
+    rollback.save()
     return code, rollback.record
 
 
 def main(argv: list[str] | None = None) -> int:
     code, record = run(argv, dict(os.environ))
-    print(json.dumps({"decision": record.get("decision"), "status": record["status"], "error": record.get("error")}))
+    shown = ("decision", "status", "error", "under_way", "not_done", "next")
+    print(json.dumps({key: record.get(key) for key in shown}))
     return code
 
 
