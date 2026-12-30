@@ -709,7 +709,11 @@ async function copied(checks) {
   await save.click();
   await comesTrue(other, () => !appIsBusy() && !state.quoteSessionRestoreBusy && !elements.excelGeneratingModal.hidden);
   const both = await other.evaluate(() => [elements.excelGeneratingTitle.textContent, elements.excelGeneratingMessage.textContent]);
-  checks.expect([saves >= 2, both[0], /^Quote could not be saved\./.test(both[1]), both[1].endsWith(NOT_COPIED)], [true, "Quote not saved", true, true], `the copy's refused last save and its missing files are not said together (${both[1]})`);
+  checks.expect([saves >= 2, both[0], /^Your work is in a new quote now, Ref [0-9A-Z-]{8}\. Its last save did not go through/.test(both[1]), both[1].endsWith(NOT_COPIED)], [true, "Quote not saved", true, true], `the copy's refused last save and its missing files are not said together (${both[1]})`);
+  // The next save goes through: the files are still missing, so the box stays.
+  await other.evaluate(() => queueQuoteSessionDraftStateSave({ sessionStateSaved: true, delay: 0 }));
+  await comesTrue(other, () => !refusedQuoteSave.own().unsent && !quoteHasUnsentChange());
+  checks.expect([saves >= 3, await other.evaluate(() => [elements.excelGeneratingModal.hidden, elements.excelGeneratingMessage.textContent])], [true, [false, both[1]]], "the box that names the missing files closed by itself");
   await other.context().close();
 }
 
