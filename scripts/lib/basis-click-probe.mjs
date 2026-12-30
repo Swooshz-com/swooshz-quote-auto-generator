@@ -73,6 +73,13 @@ export function measureQuoteSizes(page) {
         ...(row.pricing_authority?.variant === "catalog" ? { reincluded_catalog_selection: "x".repeat(14) } : {}) };
     };
     const added = (item, more) => Math.max(0, chars({ ...item, ...more }) - chars(item));
+    // The same inside a text that holds the quote, where every quotation mark takes one character more.
+    const addedAsText = (item, more) => Math.max(0, chars(JSON.stringify({ ...item, ...more })) - chars(JSON.stringify(item)));
+    // The page looks at a row's price a second time when the row no longer has the words its price was given for, such as
+    // "[ item ]" for "item": it then checks the price's own words against themselves (pricingAuthorityPresentationRow).
+    const secondLook = ({ description = "", pricing_authority: { variant, context } }) =>
+      (variant === "catalog" && canonicalPricingAuthorityText(description) !== canonicalPricingAuthorityText(context.description) ? 2 * chars(context) : 0);
+    const basisFlags = total(lines, ({ line }) => Math.max(0, flags.tag.length - normalizeBasisTag(line.tag).length));
     const noMarks = { deferred_pricing: null, unmatched_pricing_offer: null, reincluded_catalog_selection: null };
     return {
       quote_bytes: chars(draft), quote_as_text_bytes: chars(JSON.stringify(draft)), sections_bytes: chars(draft.quoteBasisSections), basis_bytes: chars(draft.quoteBasis),
@@ -82,13 +89,17 @@ export function measureQuoteSizes(page) {
       // The rest are costs read from the draft's own lines and rows, which its own limit bounds.
       line_flags_bytes: total(lines, ({ line }) => added(line, flags)),
       row_marks_bytes: total(rows, (row) => added(row, marks(row))),
+      // Each line's tag stands in the quote's basis text too, and once a click saved the whole quote, the browser copy's
+      // restore key holds all of it again, as text.
+      basis_flags_bytes: basisFlags,
+      restored_ticks_bytes: basisFlags + total(lines, ({ line }) => addedAsText(line, flags)) + total(rows, (row) => addedAsText(row, marks(row))),
       // A line save that sends every line: each line's entry and each row's.
       line_request_bytes: total(lines, ({ section, line }) => chars({ section_id: section.id, id: line.id || "", source_line_item_id: line.source_line_item_id || "", ...flags }))
         + total(rows, (row) => chars({ source_basis_line_id: row.source_basis_line_id, ...noMarks, ...marks(row) })),
-      // One price check of every priced Output row: the words its price was given for, and its own.
+      // One price check of every priced Output row: the words its price was given for, and its own; and a second look where it takes one.
       price_checked_rows: checkedRows.length,
       price_check_bytes: total(checkedRows, ({ source_basis_line_id = "", section = "", description = "", unit = "", pricing_keyword = "", pricing_authority }) =>
-        chars(pricing_authority.context) + chars({ source_basis_line_id, section, description, unit, pricing_keyword })),
+        chars(pricing_authority.context) + chars({ source_basis_line_id, section, description, unit, pricing_keyword }) + secondLook({ description, pricing_authority })),
     };
   });
 }
@@ -106,12 +117,20 @@ export const VIEW_BYTES = 4 * 1024;
 // One save copies the draft, builds two comparison keys (two serialisations each) and posts it.
 const DRAFT_SERIALISATIONS_PER_SAVE = 6;
 
-// What ticks and Xs since the quote was measured can have added to each copy of it.
-const growth = (sizes) => sizes.line_flags_bytes + sizes.row_marks_bytes;
-const clickAllowance = (sizes) => SMALL_CALLS_BYTES + sizes.line_flags_bytes + growth(sizes) + PRICE_CHECKS * sizes.price_check_bytes;
+// The basis texts a click or a line save, and a whole-quote save, writes beside the copies of the quote.
+const BASIS_TEXTS_PER_CLICK = 2;
+const BASIS_TEXTS_PER_SAVE = 4;
+
+// What ticks and Xs since the quote was measured can have added to each copy of it, and to its browser copy, which holds
+// it once more as its restore key after a click saved the whole quote.
+export const ticksInDraft = (sizes) => sizes.line_flags_bytes + sizes.row_marks_bytes + sizes.basis_flags_bytes;
+export const ticksInBrowserCopy = (sizes) => ticksInDraft(sizes) + sizes.restored_ticks_bytes;
+const copyAndTexts = (sizes) => SMALL_CALLS_BYTES + ticksInBrowserCopy(sizes) + BASIS_TEXTS_PER_CLICK * sizes.basis_flags_bytes;
+const clickAllowance = (sizes) => copyAndTexts(sizes) + sizes.line_flags_bytes + PRICE_CHECKS * sizes.price_check_bytes;
 const idleAllowance = (sizes) => SMALL_CALLS_BYTES + sizes.line_flags_bytes;
-const lineSaveAllowance = (sizes) => SMALL_CALLS_BYTES + growth(sizes) + sizes.line_request_bytes;
-const quoteSaveAllowance = (sizes) => SMALL_CALLS_BYTES + (DRAFT_SERIALISATIONS_PER_SAVE + 1) * growth(sizes) + PRICE_CHECKS * sizes.price_check_bytes;
+const lineSaveAllowance = (sizes) => copyAndTexts(sizes) + sizes.line_request_bytes;
+const quoteSaveAllowance = (sizes) => SMALL_CALLS_BYTES + DRAFT_SERIALISATIONS_PER_SAVE * ticksInDraft(sizes) + ticksInBrowserCopy(sizes)
+  + BASIS_TEXTS_PER_SAVE * sizes.basis_flags_bytes + PRICE_CHECKS * sizes.price_check_bytes;
 // The most a click and its line save, or a whole-quote save, may serialise beyond exact copies.
 export const rowAndLineAllowance = (sizes) => Math.max(clickAllowance(sizes) + lineSaveAllowance(sizes), quoteSaveAllowance(sizes));
 
@@ -124,10 +143,10 @@ export const rowAndLineAllowance = (sizes) => Math.max(clickAllowance(sizes) + l
 export function quoteClickBudget(sizes) {
   return {
     ...CLICK_COUNT_BUDGET,
-    serialisedBytesPerClick: sizes.browser_copy_bytes + sizes.sections_bytes + 2 * sizes.basis_bytes + clickAllowance(sizes),
+    serialisedBytesPerClick: sizes.browser_copy_bytes + sizes.sections_bytes + BASIS_TEXTS_PER_CLICK * sizes.basis_bytes + clickAllowance(sizes),
     serialisedBytesPerIdleClick: sizes.sections_bytes + idleAllowance(sizes),
-    serialisedBytesPerQuoteSave: DRAFT_SERIALISATIONS_PER_SAVE * sizes.quote_bytes + sizes.browser_copy_bytes + 4 * sizes.basis_bytes + quoteSaveAllowance(sizes),
-    serialisedBytesPerLineSave: sizes.browser_copy_bytes + 2 * sizes.basis_bytes + lineSaveAllowance(sizes),
+    serialisedBytesPerQuoteSave: DRAFT_SERIALISATIONS_PER_SAVE * sizes.quote_bytes + sizes.browser_copy_bytes + BASIS_TEXTS_PER_SAVE * sizes.basis_bytes + quoteSaveAllowance(sizes),
+    serialisedBytesPerLineSave: sizes.browser_copy_bytes + BASIS_TEXTS_PER_CLICK * sizes.basis_bytes + lineSaveAllowance(sizes),
   };
 }
 
