@@ -190,3 +190,43 @@ test("no staff sign-in, no paid AI, a save over the request limit, one answered 
   assert.deepEqual(await app.everything(), before, "something staff had is not as it was");
   assertNothingPrivate(out, settings, printed);
 });
+
+test("the OK's AI ledger can no longer be read: the run stops, says so, and still takes its items away", { timeout: 200000 }, async () => {
+  const before = await app.everything();
+  const settings = app.settings();
+  const printed = [];
+  let made = 0;
+  const code = await drive(settings, (line) => {
+    printed.push(line);
+    // The run's first quote is there, and nothing has been paid for on it yet.
+    if (/^PASS +UP-02 .*\(admin/.test(line)) { fs.appendFileSync(path.join(settings.work, "ledgers", "ok-12345.jsonl"), "junk\n"); made += 1; }
+  });
+  assert.equal(made, 1);
+  assert.deepEqual(await app.everything(), before, "something of the run is left");
+  assert.equal(code, 1, "a run that started never says it did not");
+  const { result } = outputOf(settings);
+  assert.match(result.stopped, /the AI ledger of this OK cannot be read/);
+  assert.deepEqual([result.clean_up.ok, result.clean_up.left, result.ai], [true, [], { within_cap: false, not_read: "the AI ledger of this OK cannot be read" }]);
+});
+
+test("the AI ledger breaks after the last paid step: all is taken away, the run is no pass, and clean says so too", { timeout: 200000 }, async () => {
+  const before = await app.everything();
+  // Less than any paid step may cost, so none runs and the run is short. The OK still has its ledger.
+  const settings = app.settings({ cap: 0.2, env: ADMIN_ENV });
+  const printed = [];
+  let made = 0;
+  const code = await drive(settings, (line) => {
+    printed.push(line);
+    // The first step after the last one that asks the ledger.
+    if (/^PART +DB-12 .*\(admin/.test(line)) { fs.appendFileSync(path.join(settings.work, "ledgers", "ok-12345.jsonl"), "junk\n"); made += 1; }
+  });
+  assert.equal(made, 1);
+  assert.deepEqual(await app.everything(), before, "something of the run is left");
+  const { out, result } = outputOf(settings);
+  assert.deepEqual([code, result.result, result.stopped, result.counts.fail, result.clean_up.ok, result.ai.not_read], [1, "fail", null, 0, true, "the AI ledger of this OK cannot be read"], printed.join("\n"));
+  assert.ok(printed.includes("Paid AI: the AI ledger of this OK cannot be read. No more paid AI may run under this OK."), "the run does not say why it is no pass");
+  // Clean only says whether something is left. It names the ledger beside that.
+  const said = [];
+  assert.equal(await drive(app.again(settings, { command: "clean", list: path.join(out, "items.jsonl") }), (line) => said.push(line)), 0, said.join("\n"));
+  assert.ok(said.some((line) => line.startsWith("AI ledger: the AI ledger of this OK cannot be read.")), said.join("\n"));
+});

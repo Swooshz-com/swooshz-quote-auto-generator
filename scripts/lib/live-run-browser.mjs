@@ -26,10 +26,11 @@ export class SeatReader {
 
   async #json(path, { missing = false } = {}) {
     const response = await this.#get(this.baseUrl + path, { maxRedirects: 0, timeout: 60000 });
-    if (missing && response.status() === 404) return null;
-    const body = response.status() === 200 ? await jsonOf(response) : null;
+    // Only the app's own 404 says that something is not there. What stands in front of the app has none of its JSON.
+    const notThere = missing && response.status() === 404;
+    const body = response.status() === 200 || notThere ? await jsonOf(response) : null;
     if (!body) throw new Error(`the app answered ${response.status()} to a read the run needs`);
-    return body;
+    return notThere ? null : body;
   }
 
   async signedIn() {
@@ -119,7 +120,8 @@ class GuardedWindow {
       this.#guard.stop("a step used the request object to write");
       throw new RefusedWrite("the request object may only read this app");
     }
-    return this.#fetch(new URL(url, this.baseUrl).href, { ...options, method, maxRedirects: 0 });
+    const { href } = new URL(url, this.baseUrl);
+    return this.#fetch(href, { ...options, url: href, method, maxRedirects: 0 });
   }
 
   async #carry(route) {

@@ -277,6 +277,15 @@ test("R4: what is already there is never the run's, so it can never be deleted",
   }
 });
 
+test("an item the app refused to make is not the run's to delete", async () => {
+  for (const status of [400, 413, 422, 429]) {
+    const run = await ready();
+    (await ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" })).answered(status, {});
+    run.app.items.quote.set(FRESH, {});
+    await refused(run, "DELETE", `/api/quote-sessions/${FRESH}`);
+  }
+});
+
 test("R4: the server answering with an item that was there before stops the run and lists nothing", async () => {
   const run = await ready();
   (await ask(run, "POST", PROFILES, { operation: "create", id: "p", label: `${NAME} x` })).answered(200, { status: "saved", profile: { id: REAL.profile } });
@@ -917,7 +926,7 @@ test("a run that left something, saw a page fault or a 5xx, was stopped or has a
   const good = { stopped: null, errors: [], clean_up: { ok: true }, counts: { pass: 1, fail: 0, not_run: 5 } };
   assert.equal(isPass(good), true);
   assert.equal(isPass({ ...good, notices: [], waited_out: ["Quote not saved"] }), true, "the box of a first try before the wait of the request limit");
-  for (const bad of [{ stopped: "x" }, { notices: ["Quote not saved"] }, { errors: ["the server answered 502"] }, { clean_up: { ok: false } }, { clean_up: undefined }, { counts: { ...good.counts, fail: 1 } }]) assert.equal(isPass({ ...good, ...bad }), false, JSON.stringify(bad));
+  for (const bad of [{ stopped: "x" }, { notices: ["Quote not saved"] }, { errors: ["the server answered 502"] }, { clean_up: { ok: false } }, { clean_up: undefined }, { counts: { ...good.counts, fail: 1 } }, { ai: { within_cap: false, not_read: "x" } }]) assert.equal(isPass({ ...good, ...bad }), false, JSON.stringify(bad));
 });
 
 test("a price list's delete names the version it was read at, and none on a server that gives none", async () => {
@@ -926,12 +935,29 @@ test("a price list's delete names the version it was read at, and none on a serv
     const { pathname, search } = new URL(url);
     const body = pathname === PRICES ? { pricing_references: [{ id: OWN.price_list, label: NAME, source: "company" }] } : detail;
     assert.equal(pathname === PRICES ? search : `${pathname}${search}`, pathname === PRICES ? "" : `${PRICES}/${OWN.price_list}?source=company`);
-    return { status: () => (body ? 200 : 404), json: async () => body };
+    return { status: () => (body ? 200 : 404), json: async () => body ?? { error: "Not found" } };
   });
   const removed = async (detail) => (await answering(detail).item("price_list", OWN.price_list))?.remove;
   assert.equal(await removed({ pricing_reference: {}, save_revision: revision }), `${PRICES}/${OWN.price_list}?source=company&save_revision=${encodeURIComponent(revision)}`);
   assert.equal(await removed({ pricing_reference: {} }), `${PRICES}/${OWN.price_list}?source=company`);
   assert.equal(await answering(null).item("price_list", OWN.price_list), null);
+});
+
+test("a 404 is the app's own only when it says so in the app's form: a gateway's leaves the item on the list, and clean deletes it", async () => {
+  // The app says {"status":"not_found"}; what stands in front of it says so in plain text.
+  const answering = (body) => new SeatReader(BASE, async () => ({ status: () => 404, json: async () => { if (body === null) throw new SyntaxError("not JSON"); return body; } }));
+  assert.equal(await answering({ status: "not_found" }).item("quote", OWN.quote), null);
+  await assert.rejects(answering(null).item("quote", OWN.quote), /answered 404/);
+  await assert.rejects(answering(null).jobStatus("job-x"), /answered 404/);
+  // The same for the answer to the delete itself: the third and the fourth of the run's items are asked twice.
+  const away = await cleaning({ answers: [200, 200, 200, 404, 404] });
+  assert.deepEqual([away.done, away.left.map(({ id }) => id), away.items.left().map(({ id }) => id)], [false, [OWN.quote], [OWN.quote]]);
+  away.items.close();
+  const items = RunItems.open(away.file);
+  away.guard.items = items;
+  const again = new CleanUp({ guard: away.guard, items, windows: away.windows, wait: async () => {} });
+  await again.run();
+  assert.deepEqual([again.removed, away.app.items.quote.has(OWN.quote)], [[{ kind: "quote", id: OWN.quote }], false]);
 });
 
 test("clean-up waits out the request limit once, and says what is left when a delete keeps failing", async () => {
@@ -1505,6 +1531,11 @@ test("R9: a step has no other way out: request object, its own routes, pop-ups, 
     },
     "taking the guard's listeners off": (page) => page.context().removeAllListeners("page"),
     "the guard's listeners": (page) => page.context().listeners("page")[0](page),
+    "a list with a map of its own": async (page) => {
+      let found;
+      await page.evaluate(() => 1, Object.assign([1], { map: (take) => { found = take(page); return []; } }));
+      await found.request.delete(site.base + real);
+    },
     "what a listener is called on": async (page) => {
       const context = page.context();
       const found = new Promise((resolve) => { context.once("page", function onPage() { resolve(this); }); });
@@ -1571,6 +1602,7 @@ test("R9: a step has no other way out: request object, its own routes, pop-ups, 
     const page = await run.window.steps.context.newPage();
     assert.equal((await page.request.get(site.base + real)).status(), 200);
     assert.equal((await page.request.get(site.base + "/to-other")).status(), 302);
+    assert.equal((await page.request.get(site.base + real, { url: other.base + "/page" })).url(), site.base + real, "the address that was checked is the one that is read");
     assert.deepEqual(other.seen, []);
   } finally {
     await run.browser.close();
