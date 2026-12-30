@@ -421,16 +421,23 @@ const cases = {
     await page.evaluate(() => loadQuoteDashboard({ preserveViewState: true }));
     await phone.ready();
     assert(await out("the list was read again") === 0, "the list read again moved the page");
-    // A finger on the page before the first list is there.
+    // A finger, a wheel or a key on the page before the first list is there.
     let arrive;
-    const held = new Promise((resolve) => { arrive = resolve; });
+    let held;
     await page.route((url) => url.pathname === "/api/quote-sessions", async (route) => { await held; return route.fallback(); });
-    await page.reload();
-    await page.waitForFunction(() => typeof state !== "undefined" && state.quoteSessionsLoading, null, { timeout: 30000 });
-    await page.touchscreen.tap(phone.viewport.width / 2, 8);
-    arrive();
-    await phone.ready();
-    await out("staff touched the page first");
+    for (const [touch, by] of Object.entries({
+      finger: () => page.touchscreen.tap(phone.viewport.width / 2, 8),
+      wheel: () => page.mouse.wheel(0, 40),
+      key: () => page.keyboard.press("PageDown"),
+    })) {
+      held = new Promise((resolve) => { arrive = resolve; });
+      await page.reload();
+      await page.waitForFunction(() => typeof state !== "undefined" && state.quoteSessionsLoading, null, { timeout: 30000 });
+      await by();
+      arrive();
+      await phone.ready();
+      await out(`${touch}: staff touched the page first`);
+    }
     // The phone's own keyboard makes the window lower: the search box stays where staff tapped it.
     const search = page.locator("#dashboardSearchInput");
     const top = () => search.evaluate((box) => Math.round(box.getBoundingClientRect().top));

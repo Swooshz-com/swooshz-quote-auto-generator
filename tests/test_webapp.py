@@ -29643,6 +29643,8 @@ const notSavedDialogs = [];
 const showQuoteNotSavedModal = message => notSavedDialogs.push(message);
 const clearDashboardOperation = () => { state.dashboardOperation = null; };
 const renderQuoteDashboard = () => {};
+// A computer: a quote opens in the list on a phone only (tests/test_phone_quote_actions_browser.py).
+const quoteInList = { onPhone: false, turnToOpenQuote() {}, showOnArrival() {} };
 const scrollDashboardSessionIntoView = () => {};
 const loadProfiles = async () => true; // Duplicate reads the profiles and pricing references again: here they have not changed.
 const takePricingReferenceTax = () => false;
