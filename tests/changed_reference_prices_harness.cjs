@@ -232,6 +232,27 @@ const cases = {
       assert.deepEqual(back, when.includes("Included") ? ["included", 0] : json("KEEPS"), "a refused Confirm does not give the line its price back " + when);
       assert.equal(other, "included", "another line changed " + when);
     }
+    // Output names the line whose price went, also where that price is older than the last Confirm or Re-Analyse; no other line.
+    run(`
+      const replaced = (list, more = {}, { held = true, item = "vinyl" } = {}) => {
+        quoteOf(list);
+        state.outputRows = [normalizeOutputRow({ ...list[0], ...more }), ...list.slice(1)];
+        state.lineItems = inRest(state.outputRows);
+        if (held) HeldOutput.clearForBasisChange(); else Object.assign(state, { outputRows: [], originalOutputRows: [] });
+        if (item) pick(line(0));
+        const confirm = new HeldOutput(state.heldOutput), rows = confirm.basisRows(state.lineItems);
+        return confirm.keptIn(rows.map((one, at) => (at || !item ? normalizeOutputRow(one) : priced("door", "catalog", { price: 10.4, catalogItem: state.pricingReferences[0].items[0] }, { pricing_keyword: "vinyl", quantity: one.quantity })))).messages;
+      };
+    `);
+    const named = ["Quote Basis changed, so what was typed in Output was replaced for \"door floor\" (Unit price). Check this row."];
+    for (const [when, code, expected] of [
+      ["after Re-Analyse", "replaced([free, included], {}, { held: false })", named],
+      ["after a Confirm since", "replaced([free, included])", named],
+      ["with a price typed since", `replaced([priced("door", "none"), included], { ...free })`, named],
+      ["with nothing picked", "replaced([free, included], {}, { held: false, item: null })", []],
+      ["for an Included line", `replaced([priced("door", "included"), free], {}, { held: false })`, []],
+    ]) assert.deepEqual(json(code), expected, "Output does not say what was replaced " + when);
+
     // The pricing reference lost the item, so Confirm took it off the row and asked for a price. Nobody picked an item since staff
     // typed one, so it stays.
     run(`

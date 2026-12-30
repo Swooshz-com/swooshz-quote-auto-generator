@@ -6,7 +6,7 @@
 // section, one that cannot stay, and one whose line is gone (#445 row 50). Words typed on a service row stay with its price, and
 // a list price chosen after the analysis stays at Reset Draft (rows 52 and 57).
 // Quote Basis says what Output says of a line priced later at a size typed there (row 105), and an item picked for a line whose
-// price was typed brings its own price at the first Confirm (row 61).
+// price was typed brings its own price at the first Confirm, which Output names (row 61).
 // Run one part: node scripts/playwright-typed-prices.mjs waiting|currency|copies|prices|analysis|chosen|picked|long.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
@@ -20,10 +20,12 @@ const staff = new OutputStaff(run);
 const LATER = ["-", "Price to be discussed"], INCLUDED = ["Included", "Included"], ASKED = ["???", "???"];
 const NAMES = { carpet: "sqm synthetic carpet tile", vinyl: "sqm synthetic vinyl floor finish", door: "Hidden storage door",
   chair: "nos. synthetic cafe chair", counter: "Reception counter with timber top" };
-// Two lines the analysis found only possible items for, and the item staff pick for each.
+// Three lines the analysis found only possible items for, and the item staff pick for each.
 const POSSIBLE = [{ id: "lamp", section: "Synthetic Lighting And AV", text: "ceiling spotlight fitting", quantity: 3, unit: "nos" },
-  { id: "table", section: "Synthetic Rentals", text: "round bistro table", quantity: 2, unit: "nos" }];
-const PICKED = { lamp: "nos. synthetic spotlight 3 inch", table: "nos. synthetic round table" };
+  { id: "table", section: "Synthetic Rentals", text: "round bistro table", quantity: 2, unit: "nos" },
+  { id: "cabinet", section: "Synthetic Rentals", text: "tall storage cabinet", quantity: 5, unit: "nos" }];
+const AS_ANALYSED = Object.fromEntries(POSSIBLE.map(({ id, text }) => [id, { text }]));
+const PICKED = { lamp: "nos. synthetic spotlight 3 inch", table: "nos. synthetic round table", cabinet: "nos. synthetic storage cabinet" };
 const LINES = [
   { id: "carpet", section: "Synthetic Floors", text: NAMES.carpet, quantity: 10, unit: "sqm", keyword: "synthetic-floors-synthetic-carpet-tile" },
   { id: "vinyl", section: "Synthetic Floors", text: NAMES.vinyl, quantity: 10, unit: "sqm", keyword: "synthetic-floors-synthetic-vinyl-floor-finish" },
@@ -349,13 +351,16 @@ const parts = {
       await flow.idle();
       LINES.find((line) => line.id === id).text = PICKED[id];
     };
+    // Output names the lines whose typed price went with the pick, and no other.
+    const named = async (id, when) => same(await page.evaluate(() => state.outputErrors),
+      [`Quote Basis changed, so what was typed in Output was replaced for "${PICKED[id]}" (Unit price). Check this row.`], "Output does not name the price that was replaced " + when);
     const left = async (when) => same(await basisSays(page, "counter"), ["Unmatched", true], "Quote Basis does not say that the line is priced later " + when);
     await run.buildToBasis(page);
     await staff.toOutput(page);
     for (const [line, field, value] of [["carpet", "unit_price_override", "15"], ["door", "unit_price_override", "500"], ["chair", "unit_price_override", "Included"],
-      ["lamp", "unit_price_override", "21"], ["table", "unit_price_override", "22"], ["counter", "quantity", "3"]]) await staff.typeInOutput(page, line, field, value, { saved: false });
+      ["lamp", "unit_price_override", "21"], ["table", "unit_price_override", "22"], ["cabinet", "unit_price_override", "23"], ["counter", "quantity", "3"]]) await staff.typeInOutput(page, line, field, value, { saved: false });
     await staff.idle(page);
-    const typed = { ...BEFORE, carpet: ["15.00", "150.00"], vinyl: ["10.40", "104.00"], lamp: ["21.00", "63.00"], table: ["22.00", "44.00"] };
+    const typed = { ...BEFORE, carpet: ["15.00", "150.00"], vinyl: ["10.40", "104.00"], lamp: ["21.00", "63.00"], table: ["22.00", "44.00"], cabinet: ["23.00", "115.00"] };
     await checkOutput(flow, typed, "as typed");
     await left("at a quantity typed in Output");
 
@@ -363,25 +368,43 @@ const parts = {
     await pick("lamp");
     const picked = { ...typed, lamp: ["11.70", "35.10"] };
     await confirmAgain(flow, picked, "after an item was picked for a line with a typed price");
+    await named("lamp", "after an item was picked");
     await left("after Confirm");
     await run.openPanel(page, "output");
-    await checkExcel(flow, { amounts: { carpet: 150, vinyl: 104, door: 1000, chair: "Included", counter: LATER[1], lamp: 35.1, table: 44 },
-      totals: [1333.1, 119.98, 1453.08], currency: "SGD" }, "after an item was picked");
+    const excel = { amounts: { carpet: 150, vinyl: 104, door: 1000, chair: "Included", counter: LATER[1], lamp: 35.1, table: 44, cabinet: 115 },
+      totals: [1448.1, 130.33, 1578.43], currency: "SGD" };
+    await checkExcel(flow, excel, "after an item was picked");
 
     await staff.typeInOutput(page, "counter", "unit", "sets");
     await left("at a unit typed in Output");
     await flow.refresh();
     await left("after a refresh");
-    // The block's tick, pressed for other lines, leaves it for later too.
+    // The block's tick, pressed for other lines, changes nothing for it; the block's X takes it out and the same block's tick puts it back.
     await flow.decideBlock("Unmatched", "Bespoke Works", "Include");
-    await confirmAgain(flow, picked, "at another unit");
+    await left("after the block's tick");
+    assert(await page.evaluate(() => state.outputRows.length > 0 && !outputIsOlder()), "a tick that changes nothing asks for a new Confirm");
+    await flow.decideBlock("Unmatched", "Bespoke Works", "Exclude");
+    same(await basisSays(page, "counter"), ["Unmatched", false], "the block's X takes the line to another block");
+    await flow.decideBlock("Unmatched", "Bespoke Works", "Include");
+    await left("after the block's X and tick");
+    await confirmAgain(flow, picked, "after the block's X and tick, at another unit");
     await left("after Confirm at another unit");
+    await run.openPanel(page, "output");
+    await checkExcel(flow, excel, "after the block's X and tick");
     // Another quantity from Re, then the line's tick.
     await run.moveTo(page, "203.0.113.18");
     await flow.revise("counter", "Make it 4", { text: NAMES.counter, tag: null, quantity: 4, unit: null });
     await flow.decideLine("counter", "Include");
     await confirmAgain(flow, picked, "after Re gave another quantity and staff ticked the line");
     await left("after Re");
+
+    // Re-Analyse keeps the typed prices. An item picked then brings its own as well, and Output names that line too.
+    await flow.analyseAgain(cannedDraft(LINES.map((line) => ({ ...line, ...(AS_ANALYSED[line.id] || {}) }))));
+    await pick("lamp");
+    await pick("cabinet");
+    picked.cabinet = ["21.60", "108.00"];
+    await confirmAgain(flow, picked, "after Re-Analyse and an item picked for a line with a typed price");
+    await named("cabinet", "after Re-Analyse");
 
     // The same when the quote's currency has changed since: Confirm says which other prices no longer count, and the next one prices the line.
     const id = await flow.quoteId();
