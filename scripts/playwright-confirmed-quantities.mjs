@@ -3,7 +3,7 @@
 // Confirm, whatever size the catalogue name, the line's words or an AI reply starts with. Every step is done as staff do
 // it, in the real page.
 // All cases are checked at every stage before the run fails. Synthetic data, mocked AI reply, loopback only, no paid AI.
-import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { SyntheticQuoteRun, assert, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -189,11 +189,7 @@ try {
   checkWorkbook("workbook", await download(page, "source.xlsx"));
 
   await toDashboard(page);
-  await page.locator(`#dashboardSessionsList [data-quote-session-id="${sessionId}"]`).click();
-  await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
-  await page.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && state.activeAppView === "dashboard"
-    && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, sessionId, { timeout: 90000 });
-  const copyId = await page.evaluate(() => state.dashboardActiveSessionId);
+  const { id: copyId } = await duplicateQuote(page, sessionId);
   page = await reopen(copyId, "output");
   // A copy prices its rows afresh and asks again for one whose size was changed in Output only; its size is kept.
   check("copy", await screenRows(page), { fields: ["quantity", "unit", "description"] });

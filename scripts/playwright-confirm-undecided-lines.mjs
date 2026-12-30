@@ -4,7 +4,7 @@
 // lines look undecided does too, and it and its copy open at Quote Basis, where those lines are (#334). The server refuses such a Confirm too (#334), so a page opened before an update,
 // which lacks the page's own check, cannot drop a line. Synthetic data, loopback only, no paid AI.
 // Run one part: node scripts/playwright-confirm-undecided-lines.mjs reanalysed|older|unfinished.
-import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { SyntheticQuoteRun, assert, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -253,15 +253,13 @@ async function older() {
   }
   await fs.writeFile(run.recordPath(quoteId), confirmed);
 
-  // Its copy opens at Quote Basis too, and has every row in Output: the decided ones priced for the copy, the undecided
+  // Its copy opens by itself, at Quote Basis too, and has every row in Output: the decided ones priced for the copy, the undecided
   // catalogue one asking for its price.
   await toDashboard(page);
-  await page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).click();
-  await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
-  await page.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && state.activeAppView === "dashboard"
-    && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, quoteId, { timeout: 90000 });
-  await run.openDashboardQuote(page, await page.evaluate(() => state.dashboardActiveSessionId));
-  assert(await page.evaluate(() => state.activeSidePanel) === "basis" && await undecided(page) === 2, "the older quote's copy did not open at Quote Basis");
+  const copy = await duplicateQuote(page, quoteId);
+  assert(copy.view === "quote" && copy.step === "basis" && await undecided(page) === 2, "the older quote's copy did not open at Quote Basis", copy);
+  await run.openDashboardQuote(page, copy.id);
+  assert(await page.evaluate(() => state.activeSidePanel) === "basis" && await undecided(page) === 2, "Modify quote did not open the copy at Quote Basis");
   await run.openPanel(page, "output");
   result.copy = await output(page);
   const spotlight = finished.findIndex((row) => row.includes("spotlight"));
