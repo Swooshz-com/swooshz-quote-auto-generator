@@ -5505,7 +5505,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(result["line_items"][0]["description"], "Workspace fallback item")
         self.assertEqual(result["line_items"][0]["quantity"], 36)
 
-    def test_hosted_draft_missing_workspace_profile_fails_closed_without_bundled_defaults(self):
+    def test_hosted_draft_missing_workspace_profile_goes_on_without_starter_lines_or_bundled_defaults(self):
         tmp_path = test_temp_root() / f"hosted-draft-missing-profile-{time.time_ns()}"
         database_url = f"sqlite:///{(tmp_path / 'sqag-storage.sqlite3').as_posix()}"
         env = isolated_env(
@@ -5538,9 +5538,8 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             storage.save_pricing_reference(workspace_pricing_reference("workspace-pricing"))
             result = webapp.draft_quote_basis(payload, auth_session=auth_session)
 
-        self.assertEqual(result["status"], "blocked")
-        self.assertEqual(result["errors"], [webapp.PROFILE_SELECTION_ERROR_MESSAGE])
-        self.assertNotIn("line_items", result)
+        self.assertEqual((result["status"], result["source"]), ("drafted", "openai"))
+        self.assertEqual(result["line_items"], [])
 
     def test_protected_draft_job_missing_remote_ai_is_blocked_not_degraded(self):
         payload = valid_payload()
@@ -7973,7 +7972,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         with mock.patch.object(webapp, "profile_defaults_source_for_payload", return_value=profile) as source:
             prompt = draft_prompt(payload)
 
-        source.assert_called_once()  # A missing or foreign profile is still refused before any prompt.
+        source.assert_not_called()  # Not even read for it: the analysis comes before the Quote Company step (#732).
         for marked in ("Marked Label", "Marked description", "Marked Generator", "marked-profile"):
             self.assertNotIn(marked, prompt)
         self.assertTrue(prompt.startswith("Analyze the uploaded reference images and quote context for a quotation."))
@@ -13100,18 +13099,21 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(brief["company"]["logo_data_url"], "")
         self.assertTrue(any("Header logo" in error for error in errors))
 
-    def test_create_draft_job_requires_complete_quote_details_before_ai(self):
+    def test_only_a_file_asks_for_complete_quote_details(self):
+        # The analysis is the second step, before the Customer and Quote Company steps are filled in (#732).
         payload = valid_payload()
         payload["client"]["address"] = ""
         payload["project_number"] = ""
 
-        with mock.patch.object(webapp, "draft_quote_basis") as draft:
-            result = webapp.create_job("draft", payload)
-
-        self.assertEqual(result["status"], "blocked")
-        self.assertIn("Client address", result["errors"][0])
-        self.assertIn("Project number", result["errors"][0])
-        draft.assert_not_called()
+        for job_type in ("draft", "basis_chat"):
+            with self.subTest(job=job_type):
+                self.assertIsNone(webapp.quote_job_admission(copy.deepcopy(payload), job_type)[1])
+        for job_type in ("generate", "generate_pdf"):
+            with self.subTest(job=job_type), mock.patch.object(webapp, "run_job_worker") as worker:
+                result = webapp.create_job(job_type, copy.deepcopy(payload))
+                self.assertEqual(result["status"], "blocked")
+                self.assertEqual(result["errors"], ["Fill quote details before continuing: Client address, Project number."])
+                worker.assert_not_called()
 
     def test_create_draft_job_publishes_completed_result(self):
         ai_draft = {
@@ -13721,7 +13723,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         prompt = draft_prompt(payload)
 
         self.assertIn('"source": "default"', prompt)
-        self.assertIn("Do not derive booth dimensions from the quotation title", prompt)
+        self.assertIn("Do not derive booth dimensions from any title shown in the references", prompt)
         # The server adds its own default-size reminder under Detected booth (#334).
         self.assertIn("The booth itself is never a quote line", prompt)
         self.assertNotIn("must appear as a Confirm line", prompt)
@@ -13791,7 +13793,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         content = json.loads(urlopen.call_args.args[0].data.decode("utf-8"))["input"][0]["content"]
         input_files = [item for item in content if item.get("type") == "input_file"]
         uploaded_images = [item for item in content if item.get("type") == "input_image" and item.get("detail") == "high"]
-        self.assertEqual(input_files[0]["filename"], "synthetic-deck.pdf")
+        self.assertEqual(input_files[0]["filename"], "reference-1.pdf")
         self.assertEqual(input_files[0]["file_data"], synthetic_pdf())
         self.assertEqual(len(uploaded_images), 2)
 
@@ -13826,7 +13828,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         content = json.loads(urlopen.call_args.args[0].data.decode("utf-8"))["input"][0]["content"]
         input_files = [item for item in content if item.get("type") == "input_file"]
         high_detail_images = [item for item in content if item.get("type") == "input_image" and item.get("detail") == "high"]
-        self.assertEqual(input_files[0]["filename"], "synthetic-deck.pdf")
+        self.assertEqual(input_files[0]["filename"], "reference-1.pdf")
         self.assertEqual(input_files[0]["file_data"], synthetic_pdf())
         self.assertEqual(
             [item["image_url"] for item in high_detail_images],
@@ -13859,7 +13861,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         input_files = [item for item in content if item.get("type") == "input_file"]
         uploaded_images = [item for item in content if item.get("type") == "input_image" and item.get("detail") == "high"]
         self.assertEqual(len(input_files), 1)
-        self.assertEqual(input_files[0]["filename"], "synthetic-deck.pdf")
+        self.assertEqual(input_files[0]["filename"], "reference-1.pdf")
         self.assertEqual(input_files[0]["file_data"], synthetic_pdf())
         self.assertEqual(len(uploaded_images), 1)
 
@@ -13888,7 +13890,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         input_files = [item for item in content if item.get("type") == "input_file"]
         uploaded_images = [item for item in content if item.get("type") == "input_image" and item.get("detail") == "high"]
         self.assertEqual(len(input_files), 1)
-        self.assertEqual(input_files[0]["filename"], "synthetic-deck.pdf")
+        self.assertEqual(input_files[0]["filename"], "reference-1.pdf")
         self.assertEqual(len(uploaded_images), 2)
         self.assertEqual(uploaded_images[-1]["image_url"],
                          webapp.ai_image_copy_for_upload(base64.b64decode(synthetic_image("JPEG").partition(",")[2])))

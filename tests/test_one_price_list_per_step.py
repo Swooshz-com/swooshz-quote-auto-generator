@@ -472,7 +472,7 @@ class CopyAsStoredTest(OneListCases, unittest.TestCase):
 class SameRefusalsTest(OneListCases, unittest.TestCase):
     def test_refusals_come_in_the_order_they_did_and_a_browsers_copy_is_never_used(self):
         storage_failed = (503, "SQAG storage is not available for this workspace.")
-        bad_rate = (400, "Enter an exchange rate above 0 on the Customer step.")
+        bad_rate = (400, "Enter an exchange rate above 0 on the Upload step.")
         with self.quote() as quote:
             good, dearer = quote.stored_list(), quote.dearer_list()
             quote.keep(quote.call("POST", SELECT, quote.pick(2))["quote_session"])

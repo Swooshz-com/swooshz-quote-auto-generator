@@ -472,7 +472,7 @@ QUOTE_COMMERCIAL_SNAPSHOT_PRESENCE_KEYS = (
     "rich_text",
 )
 QUOTE_COMMERCIAL_REVIEW_MESSAGE = "Pricing review required: saved quote commercial state requires review before generation."
-QUOTE_EXCHANGE_RATE_INVALID_MESSAGE = "Enter an exchange rate above 0 on the Customer step."
+QUOTE_EXCHANGE_RATE_INVALID_MESSAGE = "Enter an exchange rate above 0 on the Upload step."
 QUOTE_EXCHANGE_RATE_INVALID_REASON = "exchange_rate_invalid"
 NO_USABLE_QUOTE_BASIS_RULE = "no_usable_quote_basis"
 NO_BOOTH_SHOWN_RULE = "no_booth_shown"
@@ -17035,8 +17035,11 @@ class DatabaseSqagStorage:
         status = metadata.get("status") if isinstance(metadata.get("status"), dict) else {}
         if status.get("quote_generated") is True:
             return True
-        progress = quote_session_draft_progress(metadata.get("draft_state") if isinstance(metadata.get("draft_state"), dict) else {})
-        return progress.get("active_side_panel") in {"basis", "output"}
+        progress = metadata.get("listed_progress")  # worked out already for a quote of the list (_listed_quote)
+        if progress is None:
+            progress = quote_session_draft_progress(metadata.get("draft_state") if isinstance(metadata.get("draft_state"), dict) else {})
+        # Every step but Upload: the quote was analysed.
+        return progress.get("active_side_panel", "images") != "images"
 
     def _quote_session_owner_id(self, metadata: dict[str, Any]) -> str:
         owner = metadata.get("owner") if isinstance(metadata.get("owner"), dict) else {}
@@ -19340,7 +19343,7 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
         quote: dict[str, Any] = {
             "metadata": {
                 **{key: metadata[key] for key in self._LISTED_KEYS if key in metadata},
-                "draft_state": {"activeSidePanel": progress["active_side_panel"], "workflowStage": progress["workflow_stage"]} if progress else {},
+                "listed_progress": progress,
             },
             "readable": readable, "saved": {}, "short_row": {}, "identities": {}, "own_proof": False,
         }
@@ -23798,10 +23801,6 @@ def profile_defaults_source_for_payload(payload: dict[str, Any], auth_session: d
     return profile
 
 
-def profile_defaults_blocked_result() -> dict[str, Any]:
-    return {"status": "blocked", "errors": [PROFILE_SELECTION_ERROR_MESSAGE], "error_code": "PROFILE_UNAVAILABLE"}
-
-
 def profile_default_quote_basis(profile: ProfilePack | dict[str, Any]) -> dict[str, Any]:
     if isinstance(profile, ProfilePack):
         return profile.default_quote_basis
@@ -23816,9 +23815,22 @@ def profile_default_line_items(profile: ProfilePack | dict[str, Any]) -> list[An
     return value if isinstance(value, list) else []
 
 
+def draft_starter_profile(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> ProfilePack | dict[str, Any]:
+    """The company profile whose starter lines a draft may use, or an empty one.
+
+    The analysis comes before the Quote Company step (#732), so a draft needs no profile: one that was not chosen, is gone
+    or is not the caller's gives no starter lines. Only a generation asks for one (`profile_selection_error`)."""
+    try:
+        return profile_defaults_source_for_payload(payload, auth_session=auth_session)
+    except SqagStorageAccessError as exc:
+        if exc.reason != "workspace_profile_missing_or_unavailable":
+            raise
+        return {}
+
+
 def default_quote_basis(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> dict[str, str]:
     basis = payload.get("quote_basis") if isinstance(payload.get("quote_basis"), dict) else {}
-    profile = profile_defaults_source_for_payload(payload, auth_session=auth_session)
+    profile = draft_starter_profile(payload, auth_session=auth_session)
     profile_basis = profile_default_quote_basis(profile)
     defaults = {
         "surfaces": clean_multiline(basis.get("surfaces")) or clean_multiline(profile_basis.get("surfaces")) or "Confirm: Please confirm visible walls, fascia, arches, beams, columns, and painted finishes.",
@@ -23840,7 +23852,7 @@ def default_line_items(payload: dict[str, Any], auth_session: dict[str, Any] | N
     area = round(area, 2)
     graphics_area = round(max(1.0, area / 2), 2)
     formula_values = {"area": area, "half_area_min_1": graphics_area}
-    profile = profile_defaults_source_for_payload(payload, auth_session=auth_session)
+    profile = draft_starter_profile(payload, auth_session=auth_session)
     profile_items = profile_default_line_items(profile)
     items: list[dict[str, Any]] = []
     for raw in profile_items:
@@ -24609,11 +24621,8 @@ def build_quote_draft_prompt(
     # The caller passes the catalogue it built once and its draft route's input size; the size stop runs
     # here, so no prompt skips it (#446). It also passes the industry pack every draft reads (#446 S5).
     prompt_catalog.require_fits(input_tokens)
-    project = payload.get("project") if isinstance(payload.get("project"), dict) else {}
-    client = payload.get("client") if isinstance(payload.get("client"), dict) else {}
-    # Refuses a profile that is missing or no longer the caller's. Nothing of it goes to the AI provider:
-    # its label and description are the company's own words and help no draft.
-    profile_defaults_source_for_payload(payload, auth_session=auth_session)
+    # Never the client's name, the contact person or the quotation title (#732), nor any word of the company profile:
+    # none of them helps a draft, and the AI provider needs none.
     user_feedback = clean_multiline(payload.get("user_feedback"))
     include_current_draft = bool(user_feedback)
     line_items = payload.get("line_items") if include_current_draft and isinstance(payload.get("line_items"), list) else []
@@ -24622,12 +24631,7 @@ def build_quote_draft_prompt(
     derived_dimensions = booth_dimensions_from_payload(payload)
     brief_context = {
         "user_feedback": user_feedback,
-        "client": {
-            "name": clean_text(client.get("name")),
-            "attention": clean_text(client.get("attention")),
-        },
         "project": {
-            "title": clean_text(project.get("title")),
             "booth_dimensions_hint": booth_dimensions_prompt_hint(derived_dimensions),
             "staff_confirmed_facts": known_details_text(payload),
         },
@@ -24682,7 +24686,7 @@ def build_quote_draft_prompt(
         + ("" if response_contract else "Each section must include id, title, and lines. Each physical line must have one unique stable id, tag, text, confidence_pct, quantity and unit. ") +
         "All section id, physical line id, and linked source_basis_line_id values must be JSON strings. Use unique section ids matching ^[a-z0-9]+(?:-[a-z0-9]+)*$ (lowercase ASCII letters and digits, separated by single hyphens). Physical line id and linked source_basis_line_id values must match ^[A-Za-z0-9_-]+$ (ASCII letters, digits, underscores, and hyphens only). Use the same id in its linked line_items source_basis_line_id; never reuse an identity for separate physical scope. "
         + ("Pure informational notes use null measurements and need no output item. " if response_contract else "Pure informational notes may omit measurements and need no output item. ") +
-        "quote_basis_sections line text and line_items.description are customer-facing quotation text. Do not include provenance, reasoning, analysis, or source phrases such as taken from quotation title, visible in image, as seen in render, AI detected, assumed from, likely, appears to be, from reference image, or suggested by image. "
+        "quote_basis_sections line text and line_items.description are customer-facing quotation text. Do not include provenance, reasoning, analysis, or source phrases such as taken from a title in the references, visible in image, as seen in render, AI detected, assumed from, likely, appears to be, from reference image, or suggested by image. "
         + ("Put analysis reasons only in analysis_findings. " if response_contract else "Put analysis reasons only in analysis_findings or internal notes. ") +
         "Use quote_basis_sections as the operator review surface for the same pricing sentences that will become output rows. "
         "Every line_items row must correspond to a quote_basis_sections line, and every customer-visible priced or manual-pricing quote_basis_sections line must have a matching line_items row. Do not add output-only rows or hidden catalog variants. "
@@ -24707,7 +24711,7 @@ def build_quote_draft_prompt(
         "The JSON must also include a project object with booth_width and booth_depth as numbers in metres. "
         "When the references or quote context give only a floor area, set project.booth_area_sqm to that area in sqm "
         "instead of inventing booth_width and booth_depth. "
-        "Do not derive booth dimensions from the quotation title. Use explicit booth-size fields in Quote context JSON when supplied; otherwise infer booth_width and booth_depth from the uploaded images or reference PDFs. "
+        "Do not derive booth dimensions from any title shown in the references. Use explicit booth-size fields in Quote context JSON when supplied; otherwise infer booth_width and booth_depth from the uploaded images or reference PDFs. "
         "If dimensions are still unclear, use a reasonable default booth size instead of leaving dimensions empty. "
         + BOOTH_PROFILE_RULE + NOTE_LINE_RULE +
         "Use those dimensions for area-based quantities and quote-basis wording. "
@@ -31920,7 +31924,8 @@ def prepare_draft_media(references):
             single_send.append(image)
             media.append((f"Reference {source}, uploaded image", image))
             continue
-        filename = safe_segment(clean_text(reference["name"]) or "reference.pdf", "reference.pdf")
+        # The uploaded name can hold the client's: the AI gets a plain one, by the file's place among all files (#732).
+        filename = f"reference-{source}.pdf"
         raw = decode_reference_data_url_bytes(reference, MAX_PDF_BYTES)
         try:
             pages = render_pdf_pages_with_pdfium(raw, filename, pages_remaining, complete=True)
@@ -33382,13 +33387,6 @@ def draft_quote_basis(
     remote_errors: list[str] = []
     error_reference = ""
 
-    if configured_storage_mode() == "database" or protected_job_routes_enabled(auth_session):
-        try:
-            profile_defaults_source_for_payload(payload, auth_session=auth_session)
-        except SqagStorageAccessError:
-            log_database_profile_resolution_block(payload)
-            return profile_defaults_blocked_result()
-
     openai_key = read_dotenv_value(OPENROUTER_API_KEY_ENV_NAME)
     image_count, pdf_count = ai_payload_media_counts(payload)
     analysis_mode = draft_analysis_mode(payload)
@@ -33429,11 +33427,7 @@ def draft_quote_basis(
                 auth_session=auth_session,
                 draft_configuration=draft_configuration,
             )
-            try:
-                fallback_line_items = normalize_line_items(payload, auth_session=auth_session) or default_line_items(payload, auth_session=auth_session)
-            except SqagStorageAccessError:
-                log_database_profile_resolution_block(payload)
-                return profile_defaults_blocked_result()
+            fallback_line_items = normalize_line_items(payload, auth_session=auth_session) or default_line_items(payload, auth_session=auth_session)
             fallback_project = booth_dimensions_from_payload(payload)
             try:
                 result = finalized_remote_draft_result(
@@ -33556,12 +33550,8 @@ def draft_quote_basis(
                 return protected_ai_draft_blocked_result(error_reference, exc)
 
     if remote_errors:
-        try:
-            fallback_line_items = normalize_line_items(payload, auth_session=auth_session) or default_line_items(payload, auth_session=auth_session)
-            fallback, fallback_sections = confirm_only_basis_from_basis(default_quote_basis(payload, auth_session=auth_session))
-        except SqagStorageAccessError:
-            log_database_profile_resolution_block(payload)
-            return profile_defaults_blocked_result()
+        fallback_line_items = normalize_line_items(payload, auth_session=auth_session) or default_line_items(payload, auth_session=auth_session)
+        fallback, fallback_sections = confirm_only_basis_from_basis(default_quote_basis(payload, auth_session=auth_session))
         fallback_project = booth_dimensions_from_payload(payload)
         warning_messages = [
             "Remote AI analysis was unavailable, so I used a local starter draft from the current quote details. Review it carefully or regenerate later.",
@@ -33594,12 +33584,8 @@ def draft_quote_basis(
         }, auth_session=auth_session)
 
     error_reference = new_error_reference()
-    try:
-        fallback_line_items = normalize_line_items(payload, auth_session=auth_session) or default_line_items(payload, auth_session=auth_session)
-        fallback, fallback_sections = confirm_only_basis_from_basis(default_quote_basis(payload, auth_session=auth_session))
-    except SqagStorageAccessError:
-        log_database_profile_resolution_block(payload)
-        return profile_defaults_blocked_result()
+    fallback_line_items = normalize_line_items(payload, auth_session=auth_session) or default_line_items(payload, auth_session=auth_session)
+    fallback, fallback_sections = confirm_only_basis_from_basis(default_quote_basis(payload, auth_session=auth_session))
     fallback_project = booth_dimensions_from_payload(payload)
     warnings = safe_error_messages([
         f"Remote AI is not configured on this PC. Selected provider is {provider_label}. Add {missing_env} to .env, restart the local server, then regenerate analysis.",
@@ -36853,52 +36839,49 @@ def create_or_update_quote_session(
 
 QUOTE_SESSION_DRAFT_PROGRESS_LABELS = {
     "images": "Upload",
+    "basis": "Quote Basis",
     "customer": "Customer",
     "quote_company": "Quote Company",
-    "basis": "Quote Basis",
     "output": "Output",
 }
 
 
 def quote_session_draft_progress(draft_state: dict[str, Any]) -> dict[str, str]:
+    """The first unfinished step of a saved quote, the one it opens at (app.js `savedQuoteStep`), never the step staff
+    last stood on: Upload until it was analysed, then Quote Basis until it is confirmed (#732)."""
     if not isinstance(draft_state, dict) or not draft_state:
         return {}
     workflow_stage = clean_text(draft_state.get("workflowStage"))
-    sequence = list(QUOTE_SESSION_DRAFT_PROGRESS_LABELS.keys())
-    active_side_panel = clean_text(draft_state.get("activeSidePanel"))
-    active_index = sequence.index(active_side_panel) if active_side_panel in sequence else 0
-    furthest_index = active_index
     quote_basis = draft_state.get("quoteBasis") if isinstance(draft_state.get("quoteBasis"), dict) else {}
-    has_basis_text = any(clean_text(value) for value in quote_basis.values())
+    confirmed = bool(draft_state.get("basisConfirmed"))
     has_output = bool(
         draft_state.get("outputRows")
         or draft_state.get("originalOutputRows")
         or draft_state.get("downloadFile")
         or draft_state.get("pdfFile")
-        or draft_state.get("basisConfirmed")
+        or confirmed
         or workflow_stage in {"completed", "pricing_review", "generating"}
     )
     has_basis = bool(
-        has_output
-        or draft_state.get("lineItems")
+        draft_state.get("lineItems")
         or draft_state.get("quoteBasisSections")
         or draft_state.get("analysisFindings")
-        or has_basis_text
+        or any(clean_text(value) for value in quote_basis.values())
     )
-    if has_output:
-        furthest_index = max(furthest_index, sequence.index("output"))
-    elif has_basis:
-        furthest_index = max(furthest_index, sequence.index("basis"))
-    elif draft_state.get("images"):
-        furthest_index = max(furthest_index, sequence.index("customer"))
-    active_side_panel = sequence[furthest_index]
-    label = QUOTE_SESSION_DRAFT_PROGRESS_LABELS.get(active_side_panel, "")
-    if not label:
-        return {}
+    # Quote Basis is also where the AI's open questions and a failed analysis are.
+    reached_basis = has_basis or workflow_stage == "basis_review" or bool(draft_state.get("blockingClarificationQuestions"))
+    if not has_output:
+        step = "basis" if reached_basis else "images"
+    elif has_basis and not confirmed:
+        step = "basis"
+    else:
+        # The page works out whether Customer and Quote Company are finished, and saves the first that is not.
+        saved_step = clean_text(draft_state.get("activeSidePanel"))
+        step = saved_step if saved_step in {"customer", "quote_company"} else "output"
     return {
-        "active_side_panel": active_side_panel,
+        "active_side_panel": step,
         "workflow_stage": workflow_stage,
-        "label": label,
+        "label": QUOTE_SESSION_DRAFT_PROGRESS_LABELS[step],
     }
 
 
@@ -39528,18 +39511,15 @@ def quote_job_admission(
         if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
             log_database_pricing_reference_resolution_block(payload)
         return payload, QuoteJobRefusal((pricing_reference_error,), "pricing_reference_invalid", True)
+    # The analysis and Re come before the Customer and Quote Company steps (#732): only a file needs their details.
     if job_type in {"generate", "generate_pdf"}:
         payload = generation_payload_with_profile_defaults(payload, auth_session=auth_session)
-    missing_details = quote_detail_missing_fields(payload)
-    if missing_details:
-        action_label = {
-            "draft": "AI analysis",
-            "basis_chat": "AI basis chat",
-        }.get(job_type, "continuing")
-        return payload, QuoteJobRefusal(
-            (f"Fill quote details before {action_label}: {', '.join(missing_details)}.",),
-            "quote_details_missing",
-        )
+        missing_details = quote_detail_missing_fields(payload)
+        if missing_details:
+            return payload, QuoteJobRefusal(
+                (f"Fill quote details before continuing: {', '.join(missing_details)}.",),
+                "quote_details_missing",
+            )
     pricing_reference_error = pricing_reference_authority_error(payload, auth_session=auth_session)
     if pricing_reference_error:
         if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
@@ -42012,27 +41992,6 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                         payload,
                         auth_session=self.current_auth_session(),
                     )
-                    if pricing_reference_error:
-                        if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
-                            log_database_pricing_reference_resolution_block(payload)
-                        errors = safe_error_messages([pricing_reference_error])
-                        write_local_log("draft_blocked", {"errors": errors})
-                        self.send_json(
-                            pricing_reference_authority_blocked_result(
-                                payload,
-                                errors,
-                                auth_session=self.current_auth_session(),
-                            ),
-                            status=400,
-                        )
-                        return
-                    missing_details = quote_detail_missing_fields(payload)
-                    if missing_details:
-                        errors = safe_error_messages([f"Fill quote details before AI analysis: {', '.join(missing_details)}."])
-                        write_local_log("draft_blocked", {"errors": errors})
-                        self.send_json({"status": "blocked", "errors": errors, "error_code": "NEEDS_INPUT"}, status=400)
-                        return
-                    pricing_reference_error = pricing_reference_authority_error(payload, auth_session=self.current_auth_session())
                     if pricing_reference_error:
                         if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
                             log_database_pricing_reference_resolution_block(payload)

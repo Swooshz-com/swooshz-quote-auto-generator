@@ -248,9 +248,9 @@ class DraftRequestContractTest(unittest.TestCase):
                 for index, url in enumerate(urls):
                     if url == self.pdf:
                         expected.extend([
-                            {"type": "input_file", "filename": f"synthetic-{index}", "file_data": url},
+                            {"type": "input_file", "filename": f"reference-{index + 1}.pdf", "file_data": url},
                             {"type": "input_text", "text": (
-                                f"Rendered PDF page images follow for synthetic-{index} (pages 1). "
+                                f"Rendered PDF page images follow for reference-{index + 1}.pdf (pages 1). "
                                 "Use these images for visual layout, labels, dimensions, and render details; "
                                 "the original PDF file remains attached for full document context."
                             )},
@@ -1211,7 +1211,7 @@ class DraftRequestContractTest(unittest.TestCase):
         original = server.render_pdf_pages_with_pdfium
 
         def render(raw, name, max_pages, **options):
-            if name == "synthetic-1":
+            if name == "reference-2.pdf":
                 raise server.DraftBatchError("pdf_page_render", page=2)
             return original(raw, name, max_pages, **options)
 
@@ -1221,6 +1221,7 @@ class DraftRequestContractTest(unittest.TestCase):
         details = server.ai_error_log_details("err-0123456789ab", error.exception)
         self.assertEqual((details["source_number"], details["page_number"]), (2, 2))
         self.assertNotIn("synthetic-1", str(details))
+        self.assertNotIn("reference-2", str(details))
         self.send.assert_not_called()
 
     def test_batch_timeout_and_partial_observations_stop_without_synthesis(self):

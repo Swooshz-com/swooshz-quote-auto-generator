@@ -294,7 +294,7 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
     def test_a_currency_chosen_beside_a_picked_reference_is_never_saved_at_a_rate_nobody_typed(self):
         """A finished quote went to THB at 1 in the background, with a picked reference's box empty or full: nobody typed that 1.
         Without a rate the server refuses the save, so the saved quote stays as it was, and staff read what to do."""
-        rate_first = "Quote could not be saved. Enter an exchange rate above 0 on the Customer step. Code: NEEDS_INPUT."
+        rate_first = "Quote could not be saved. Enter an exchange rate above 0 on the Upload step. Code: NEEDS_INPUT."
         next_first = ("Quote could not be saved. The exchange rate on the Customer step is for the pricing reference picked there. Press Next there to use that one, "
                       "or choose this quote's own pricing reference again and enter its rate. Code: NEEDS_INPUT.")
         walk = [["currency", "THB"], ["notSaved", None], ["pick", "ref-aud"], ["notSaved", None], ["rate", "22"], ["notSaved", None], ["pick", "ref-sgd"], ["notSaved", None], ["pick", "ref-aud"], ["take", None]]
