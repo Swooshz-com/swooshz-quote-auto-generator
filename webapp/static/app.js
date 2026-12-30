@@ -17684,6 +17684,7 @@ function applyPossiblePricingMatch(sectionId, lineIndex, matchIndex) {
     return ["m", "m length", "m run"].includes(canonical) ? "length:metre" : canonical;
   };
   if (match.unit && quantityBasis(currentLine.unit) && quantityBasis(currentLine.unit) === quantityBasis(match.unit)) nextLine.unit = match.unit;
+  delete nextLine.catalog_unit_price; // It was another item's; the server gives this one its price at Confirm.
   delete nextLine.custom_pricing;
   delete nextLine.custom_confirmed;
   delete nextLine.custom;

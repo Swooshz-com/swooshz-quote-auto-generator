@@ -251,6 +251,12 @@ class ListedLinesTest(unittest.TestCase):
         items = [{**item, "internal_cost": 8} if item["id"] == "tile" else item for item in self.price_list["items"] if item["id"] != "tv-stand"]
         now = self.buttons_of(drafted, {**self.price_list, "items": items})
         self.assertEqual((now["work"], now["screen"]), (["Synthetic carpet tile, 16.00 SGD per sqm"], ["LED TV, 200.00 SGD per nos", "LED TV on mobile floor stand, nos"]))
+        # A price that an older quote kept on the line is not the price of the item pressed.
+        [line] = [line for section in drafted["quote_basis_sections"] for line in section["lines"] if line["id"] == "work"]
+        line["catalog_unit_price"] = 77
+        picked = self.page(drafted, {"pick": {"id": "work", "item": "tile"}}, price_list={**self.price_list, "items": items})[-1]["raw"]
+        [line] = [line for section in picked["quote_basis_sections"] for line in section["lines"] if line["id"] == "work"]
+        self.assertEqual((line["pricing_keyword"], line.get("catalog_unit_price")), ("tile", None))
 
     def test_a_line_and_its_row_that_name_one_item_each_are_offered_both(self):
         plain, heavy = CARPETS
