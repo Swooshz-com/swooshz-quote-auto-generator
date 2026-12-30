@@ -1,7 +1,7 @@
-// What staff can read and reach on a phone: Re's answer buttons, the steps, Output's prices, the Dashboard's figures and
-// the tap that goes to them, the box a "This step is blocked" message names, the letters under B, I and U, and an
-// admin's template editor and price list. Every check measures the real page after real clicks and typing, and all of
-// them are reported together. Synthetic data, loopback only, no paid AI.
+// What staff can read and reach on a phone: Re's answer buttons, the steps, Output's prices, the box a "This step is
+// blocked" message names, the letters under B, I and U, and an admin's template editor and price list. The Dashboard has
+// its own check (playwright-phone-quote-actions.mjs). Every check measures the real page after real clicks and typing, and
+// all of them are reported together. Synthetic data, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { QuoteFlow, cannedDraft } from "./lib/quote-flow-steps.mjs";
 import fs from "node:fs/promises";
@@ -406,68 +406,8 @@ try {
   await page.evaluate(() => { state.outputRows[0].quantity = 36; renderPricingMatches(state.outputRows); syncControlStates(); });
   await flow.idle();
 
-  // Dashboard: every tap on a quote goes to its panel, which shows every figure; ticking several stays at the list.
-  const first = await flow.quoteId();
-  await flow.toDashboard();
-  await size(COMPUTER); // the copy is only needed for the list
-  const second = await flow.duplicate(first);
-  await flow.toDashboard();
-  await size(PHONE);
-  await page.evaluate(() => setDashboardSelection("", { mode: "clear" }));
-  const card = (quote) => page.locator(`#dashboardSessionsList [data-quote-session-id="${quote}"]`);
-  const tap = async (quote) => { await card(quote).click(); await still(); };
-  const atPanel = async (name) => check(name, await reachable("#dashboardSelectedSessionPanel .dashboard-selected-summary-grid > *")
-    && !await page.evaluate(() => state.dashboardSelectionMode), "it stays at the list or starts ticking");
-  await tap(first);
-  await atPanel("a tap on a quote brings its panel into view");
-  await picture("dashboard-tap-375");
-  const figures = await page.locator(".dashboard-selected-summary-grid").evaluate((grid) => [grid.clientHeight, grid.scrollHeight]);
-  check("the Dashboard's figures show without a scroll of their own", figures[0] >= figures[1] - 1, figures);
-  await tap(first);
-  await atPanel("a second tap on the same quote goes to its panel again");
-  await tap(second);
-  await atPanel("a tap on the next quote goes to its panel");
-  await flow.refresh();
-  await card(second).waitFor({ state: "visible", timeout: 20000 });
-  await tap(second);
-  await atPanel("a tap after a refresh goes to the panel");
-  await page.locator("#dashboardSelectModeButton").click();
-  await tap(first);
-  const ticked = await page.evaluate(() => [state.dashboardSelectionMode, dashboardSelectedSessionIds().length]);
-  check("after Select a tap ticks and stays at the list", String(ticked) === "true,2" && await reachable(`#dashboardSessionsList [data-quote-session-id="${first}"] .dashboard-session-title-group`), ticked);
-  await page.evaluate(() => setDashboardSelection("", { mode: "clear" }));
-  // In a window as wide as a small tablet a button of the panel comes to lie where the quote was: the second tap of a
-  // double tap does not press it, a key at once and a tap a moment later do. Delete session only asks.
-  await size({ width: 600, height: 960 });
-  const DELETE = "#dashboardSelectedSessionPanel .dashboard-delete-action";
-  const question = page.locator("#quoteSessionDeleteModal");
-  await tap(first);
-  const target = await page.locator(DELETE).boundingBox();
-  const [x, y] = [target.x + target.width / 2, target.y + target.height / 2];
-  await page.evaluate(() => setDashboardSelection("", { mode: "clear" }));
-  await card(first).evaluate((item, y) => { const box = item.getBoundingClientRect(); scrollBy(0, box.top + box.height / 2 - y); }, y);
-  await still();
-  const on = (selector) => page.evaluate(([x, y, selector]) => Boolean(document.elementFromPoint(x, y)?.closest(selector)), [x, y, selector]);
-  assert(await on(`[data-quote-session-id="${first}"]`), "the quote does not lie where the panel's button comes");
-  await page.mouse.click(x, y);
-  await page.mouse.click(x, y);
-  await still();
-  assert(await question.isVisible() || await on(DELETE), "the panel's button did not come under the finger");
-  check("the second tap of a double tap on a quote presses nothing in its panel", await question.isHidden(), "it asks to delete the quote");
-  if (await question.isVisible()) await page.keyboard.press("Escape");
-  await page.evaluate(() => setDashboardSelection("", { mode: "clear" }));
-  await card(first).click();
-  await page.locator(DELETE).press("Enter");
-  check("a key presses the panel's button at once", await question.isVisible(), "nothing asks");
-  if (await question.isVisible()) await page.keyboard.press("Escape");
-  await tap(first);
-  await page.waitForFunction(() => typeof dashboardPanelJump === "undefined" || performance.now() - dashboardPanelJump.wentAt > PageJump.SEEN_AFTER_MS, null, { timeout: 5000 });
-  await page.locator(DELETE).click();
-  check("a later tap presses the panel's button", await question.isVisible(), "nothing asks");
-  if (await question.isVisible()) await page.keyboard.press("Escape");
-  await page.evaluate(() => setDashboardSelection("", { mode: "clear" }));
-
   // An admin's screens at the same width.
+  await flow.toDashboard();
   await size({ width: PHONE.width, height: 812 });
   await page.locator("#settingsButton").click();
   await page.locator("#settingsTemplatesTab").click();
