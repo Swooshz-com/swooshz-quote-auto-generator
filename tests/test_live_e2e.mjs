@@ -503,6 +503,10 @@ test("Pass B compares the record of a withdrawn file, and stops when it is not P
   assert.equal(compared(withdrawn, withdrawn), "same record");
   // Withdrawn on the copy and offered again on live: the settings were put back.
   assert.equal(compared(withdrawn, files), "same record");
+  // Only the Excel is offered on both sides: the PDF was compared by its record alone, so the files are not called the same.
+  const excelOnly = readbackOf(offered(1, 900), unoffered(2, 40));
+  assert.equal(compared(excelOnly, excelOnly), "same record");
+  assert.throws(() => compared(excelOnly, readbackOf(offered(1, 900), unoffered(9, 40))), /pdf file differs/);
   for (const [name, live] of Object.entries({
     "another file is recorded": readbackOf(unoffered(9, 900), unoffered(2, 40)),
     "another size is recorded": readbackOf(unoffered(1, 900), unoffered(2, 41)),
@@ -515,7 +519,7 @@ test("Pass B compares the record of a withdrawn file, and stops when it is not P
   assert.throws(() => compared(withdrawn, readbackOf(offered(9, 900), offered(2, 40))), /xlsx file differs/, "another file is offered");
 });
 
-test("a picked quote that is missing from live's list goes on only when live says it is gone", async () => {
+test("a quote of the manifest or of Pass A that is missing from live's list goes on only when live says it is gone", async () => {
   const listed = [{ session_id: id(1) }];
   const answers = { [id(2)]: [404, { error: "Not found" }], [id(3)]: [200, { quote_session: { session_id: id(3) } }], [id(4)]: [503, { error_code: "RESULT_NOT_READY" }], [id(5)]: [404, "404 page not found"] };
   const run = (expectedFiles) => ({
@@ -526,9 +530,17 @@ test("a picked quote that is missing from live's list goes on only when live say
     } },
   });
   assert.deepEqual(await goneFromLive(run(new Map()), [id(1), id(2)], listed), [id(2)]);
-  for (const n of [3, 4, 5]) await assert.rejects(goneFromLive(run(new Map()), [id(1), id(n)], listed), /A manifest quote is not listed/, `quote ${n}`);
+  // Pass A also walks the newest quotes: one of them that is gone counts the same, and is named once.
+  const walkedByA = (...numbers) => run(new Map(numbers.map((n) => [id(n), {}])));
+  assert.deepEqual(await goneFromLive(walkedByA(1, 2), [id(1)], listed), [id(2)]);
+  assert.deepEqual(await goneFromLive(walkedByA(1, 2), [id(1), id(2)], listed), [id(2)]);
+  assert.deepEqual(await goneFromLive(walkedByA(1), [id(1)], listed), []);
+  for (const n of [3, 4, 5]) {
+    await assert.rejects(goneFromLive(run(new Map()), [id(1), id(n)], listed), /A quote of the manifest or of Pass A is not listed/, `quote ${n}`);
+    await assert.rejects(goneFromLive(walkedByA(1, n), [id(1)], listed), /A quote of the manifest or of Pass A is not listed/, `quote ${n}, not picked`);
+  }
   // Pass A walks the copy, where nobody may have deleted anything yet.
-  await assert.rejects(goneFromLive(run(undefined), [id(1), id(2)], listed), /A manifest quote is not listed/);
+  await assert.rejects(goneFromLive(run(undefined), [id(1), id(2)], listed), /A quote of the manifest or of Pass A is not listed/);
 });
 
 test("Pass B names every picked quote it did not compare, with the reason, and counts both", () => {
@@ -543,9 +555,17 @@ test("Pass B names every picked quote it did not compare, with the reason, and c
       { id: id(5), reason: "check not finished" }, { id: id(6), reason: "no longer on live" },
     ],
   });
-  // A manifest that picks no quote is judged by the newest ones it walked.
-  assert.deepEqual(comparedFiles([], { steps, targets: [id(8)] }), { compared: 1, compared_by_record: [], not_compared: [] });
+  // A manifest that picks no quote is judged by the newest ones it walked, and by those that are gone.
+  assert.deepEqual(comparedFiles([], { steps, targets: [id(8)] }), { compared: 1, compared_by_record: [], not_compared: [{ id: id(6), reason: "no longer on live" }] });
   assert.equal(comparedFiles([], { steps: [], targets: [] }).compared, 0);
+});
+
+test("Pass B names a quote that is gone from live though nobody picked it, and does not count it as a picked one", () => {
+  const steps = [{ name: "walk targets", status: "pass", detail: { gone: [id(9)] } }, { name: "quote 1", status: "pass", detail: { id: id(1), pass_a: "same files" } }];
+  const named = { compared: 1, compared_by_record: [], not_compared: [{ id: id(9), reason: "no longer on live" }] };
+  assert.deepEqual(comparedFiles([id(1)], { steps, targets: [id(1)] }), named);
+  assert.deepEqual(comparedFiles([], { steps, targets: [id(1)] }), named, "a manifest that picks no quote");
+  assert.throws(() => requireCompared(named), (error) => /1 quote.* no longer on live/.test(error.message) && !/Nothing was compared/.test(error.message) && error.stepFacts === named);
 });
 
 test("Pass B ends as a pass only when it compared something and no picked quote is gone", () => {
@@ -556,7 +576,7 @@ test("Pass B ends as a pass only when it compared something and no picked quote 
   for (const pass_a of ["same files", "same record"]) {
     assert.equal(requireCompared(facts(pass_a)).compared, 1);
     // Deleted by staff or lost by the release: the app answers the same, so a person has to say which.
-    assert.throws(() => requireCompared(facts(pass_a, [id(2)])), (error) => /1 picked quote.* no longer on live/.test(error.message) && error.stepFacts.not_compared[0].id === id(2), pass_a);
+    assert.throws(() => requireCompared(facts(pass_a, [id(2)])), (error) => /1 quote.* no longer on live/.test(error.message) && error.stepFacts.not_compared[0].id === id(2), pass_a);
   }
   assert.throws(() => requireCompared(facts("no file on either side")), (error) => /Nothing was compared/.test(error.message) && error.stepFacts.compared === 0);
 });
@@ -565,12 +585,17 @@ test("Pass B takes only a passing Pass A walk that downloaded the files", async 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "sqag-pass-a-"));
   const write = async (body) => { const file = path.join(dir, "a.json"); await fs.writeFile(file, JSON.stringify(body)); return file; };
   const step = { name: "quote 1 reopens read-only", status: "pass", detail: { id: id(1), updated_at: "t", files: { xlsx: { available: true, sha256: hex(1), size_bytes: 9 } } } };
-  const good = { schema: "sqag-rehearsal-check/v1", profile: "live-readonly", result: "pass", downloaded_files: true, steps: [step] };
+  const good = { schema: "sqag-rehearsal-check/v1", profile: "live-readonly", result: "pass", downloaded_files: true, comparison_format: rehearsalCheck.COMPARISON_FORMAT, steps: [step] };
   assert.deepEqual([...(await readPassAFiles(await write(good))).keys()], [id(1)]);
   for (const bad of [{ ...good, result: "fail" }, { ...good, downloaded_files: false }, { ...good, profile: "seed" }, { ...good, steps: [] }]) {
     await assert.rejects(readPassAFiles(await write(bad)), UsageError);
   }
   await assert.rejects(readPassAFiles(path.join(dir, "missing.json")), /unreadable/);
+  // Scripts that keep other facts of a file: healthy quotes would read as changed files, and 8.5 would then ask for a rollback.
+  const { comparison_format: _sign, ...older } = good;
+  for (const other of [older, { ...good, comparison_format: rehearsalCheck.COMPARISON_FORMAT + 1 }, { ...good, comparison_format: String(rehearsalCheck.COMPARISON_FORMAT) }]) {
+    await assert.rejects(readPassAFiles(await write(other)), (error) => error instanceof UsageError && /same scripts for both passes/.test(error.message));
+  }
 
   // A picked quote that Pass A did not walk stops Pass B before any request.
   const manifest = path.join(dir, "cases.json");

@@ -44,9 +44,10 @@
 // Its last line says how many picked quotes it compared, names those of them
 // compared by their record alone (their files are not offered), and names each
 // one it did not compare, with the reason. A file or a record that differs stops
-// it; it fails at its end when a picked quote is no longer on live, or when it
-// compared nothing. --targets-out and
-// --download-files are refused on any host that does not say rehearsal.
+// it; it fails at its end when a quote that Pass A walked, picked or not, is no
+// longer on live, or when it compared nothing. Both passes need the same
+// scripts: a Pass A result of others is refused before the walk. --targets-out
+// and --download-files are refused on any host that does not say rehearsal.
 // --click-budget (Pass A only) runs the Quote Basis click probe
 // (scripts/lib/basis-click-probe.mjs, the CI click-budget job's) on the largest
 // manifest quotes, in a separate browser where every save is answered locally
@@ -89,6 +90,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixtureDir = path.join(root, "tests", "fixtures", "quote-generator", "pricing-references", "synthetic-exhibition-fixture-pricing");
 const layoutFixture = path.join(root, "tests", "fixtures", "quote-generator", "profiles", "synthetic-exhibition-fixture-template", "quotation-layout.xlsx");
 const RESULT_SCHEMA = "sqag-rehearsal-check/v1";
+// What a walk keeps of each file for the comparison of Pass B with Pass A. Raise it when exportFacts or the comparison
+// changes. A result without it was made by older scripts, some of which kept no hash of a file that is not offered.
+export const COMPARISON_FORMAT = 1;
 const PROFILES = ["seed", "verify", "reopen", "live-readonly"];
 const VALUE_FLAGS = new Set(["--profile", "--base-url", "--result", "--seed-file", "--asset-out", "--manifest", "--targets-out", "--ai-ledger", "--ai-cap-usd", "--expect-files", "--db-guard"]);
 const BOOLEAN_FLAGS = new Map([
@@ -434,6 +438,7 @@ class Run {
       this.result.walked_origin_sha256 = sha256(options.baseUrl);
       this.result.downloaded_files = options.downloadFiles === true;
       this.result.compared_with_pass_a = Boolean(options.expectFiles);
+      this.result.comparison_format = COMPARISON_FORMAT;
     }
   }
 
@@ -1087,7 +1092,7 @@ const GONE = "no longer on live";
 
 // Pass B: the recorded hashes on live must equal what Pass A downloaded from the
 // copy. Of a file that one side does not offer only the record is compared, and
-// that is said in words. A quote with no record on either side is never the same.
+// that is said in words, also when the quote's other file was compared as a file. A quote with no record on either side is never the same.
 export function compareWithPassA(id, readback, files, expected) {
   const before = expected.get(id);
   if (!before) return { pass_a: "not walked" };
@@ -1104,28 +1109,30 @@ export function compareWithPassA(id, readback, files, expected) {
     else byRecord += 1;
   }
   assert(before.generated !== true || readback.status?.quote_generated === true, "The quote no longer counts as generated, as it did on the copy: no stored file that it names was found.");
-  if (same) return { pass_a: SAME_FILES };
-  return { pass_a: byRecord ? SAME_RECORD : "no file on either side" };
+  if (byRecord) return { pass_a: SAME_RECORD };
+  return { pass_a: same ? SAME_FILES : "no file on either side" };
 }
 
-// The picked quotes that are not in live's list. Only Pass B may go on without one, and only when the app itself answers
-// that it has no such quote. Staff may have deleted it since the copy, or the release lost it: the app answers the same for
+// The picked quotes, and in Pass B every other one Pass A walked, that are not in live's list, which the app always gives
+// whole. Only Pass B may go on without one, and only when the app itself answers that it has no such quote. Staff may have deleted it since the copy, or the release lost it: the app answers the same for
 // a stored quote it cannot read. So it is named, the walk goes on, and the run fails at its end (requireCompared).
 export async function goneFromLive(run, picked, list) {
-  const missing = picked.filter((id) => !list.some((session) => session.session_id === id));
+  const wanted = new Set([...picked, ...(run.options.expectedFiles?.keys() ?? [])]);
+  const missing = [...wanted].filter((id) => !list.some((session) => session.session_id === id));
   for (const id of missing) {
     let gone = false;
     if (run.options.expectedFiles) {
       const response = await run.api.get(`${run.baseUrl}/api/quote-sessions/${encodeURIComponent(id)}`);
       gone = response.status() === 404 && (await response.json().catch(() => null))?.error === "Not found";
     }
-    assert(gone, "A manifest quote is not listed.");
+    assert(gone, "A quote of the manifest or of Pass A is not listed.");
   }
   return missing;
 }
 
 // How many of the picked quotes this Pass B compared with Pass A's, which of them by their record alone, and each one it did
-// not, with the reason. A manifest that picks no quote is judged by the newest ones it walked.
+// not, with the reason. A manifest that picks no quote is judged by the newest ones it walked. A quote that is gone is
+// named whether it was picked or not, but only a picked one can count as compared.
 export function comparedFiles(picked, result) {
   const found = new Map();
   for (const { status, detail } of result.steps) {
@@ -1133,15 +1140,17 @@ export function comparedFiles(picked, result) {
     if (status === "pass" && detail?.pass_a) found.set(detail.id, detail.pass_a);
   }
   const ids = picked.length ? picked : result.targets ?? [];
-  const notCompared = ids.filter((id) => ![SAME_FILES, SAME_RECORD].includes(found.get(id))).map((id) => ({ id, reason: found.get(id) ?? "check not finished" }));
-  return { compared: ids.length - notCompared.length, compared_by_record: ids.filter((id) => found.get(id) === SAME_RECORD), not_compared: notCompared };
+  const compared = ids.filter((id) => [SAME_FILES, SAME_RECORD].includes(found.get(id)));
+  const goneToo = [...found.keys()].filter((id) => found.get(id) === GONE && !ids.includes(id));
+  const notCompared = [...ids.filter((id) => !compared.includes(id)), ...goneToo].map((id) => ({ id, reason: found.get(id) ?? "check not finished" }));
+  return { compared: compared.length, compared_by_record: ids.filter((id) => found.get(id) === SAME_RECORD), not_compared: notCompared };
 }
 
-// A run that compared nothing, or that misses a picked quote, never ends as a pass: a person decides (runbook step 8.5).
+// A run that compared nothing, or that misses a quote Pass A walked, never ends as a pass: a person decides (runbook step 8.5).
 export function requireCompared(facts) {
   const gone = facts.not_compared.filter(({ reason }) => reason === GONE).length;
   const failures = [
-    ...(gone ? [`${gone} picked quote(s) no longer on live: ask staff who deleted them.`] : []),
+    ...(gone ? [`${gone} quote(s) of Pass A no longer on live: ask staff who deleted them.`] : []),
     ...(facts.compared ? [] : ["Nothing was compared with Pass A: compare the picked quotes by hand."]),
   ];
   if (failures.length) throw Object.assign(new Error(failures.join(" ")), { stepFacts: facts });
@@ -1518,6 +1527,9 @@ export async function readPassAFiles(file) {
   }
   if (result?.schema !== RESULT_SCHEMA || result.profile !== "live-readonly" || result.result !== "pass" || result.downloaded_files !== true) {
     throw new UsageError("--expect-files must be a passing Pass A walk result (live-readonly with --download-files)");
+  }
+  if (result.comparison_format !== COMPARISON_FORMAT) {
+    throw new UsageError("--expect-files was made by other scripts than these, so it cannot be compared: use the same scripts for both passes. Nothing was checked, so this is no reason to roll back.");
   }
   const expected = new Map();
   for (const step of result.steps || []) {

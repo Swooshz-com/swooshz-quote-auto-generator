@@ -771,9 +771,10 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      > 5. It puts live back to the version before if the live check, that run
      >    or your own test on live fails. These known failures do not count:
      >    <each, with its task>. One exception: if the live check fails only
-     >    because a picked quote is gone from live, or because it had nothing to
-     >    compare, live stays when staff say they deleted that quote, or when
-     >    the agent finds the quotes in order by hand. If not, it goes back.
+     >    because a quote it checked on the copy is gone from live, or because
+     >    it had nothing to compare, live stays when staff say they deleted that
+     >    quote, or when the agent finds the quotes in order by hand. If not, it
+     >    goes back.
      > 6. The live run signs in as two people: your saved admin sign-in and the
      >    test staff sign-in.
      >
@@ -888,20 +889,26 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    quote's recorded XLSX and PDF hashes and sizes on live with what Pass A
    downloaded and checked on the copy, unless the quote was saved again after
    the copy was taken. It does not start when a picked quote is missing from
-   Pass A's result. Its last line says how many picked quotes it compared
-   (`compared`). `compared_by_record` names those of them whose files the copy
-   or live does not offer, because their company profile or pricing reference
-   was saved again: the hash and size in the app's record are the same on both
-   sides. That proves the record, not each stored file. `not_compared` names
-   each other quote with the reason:
-   - `changed since`: staff saved it after the copy was taken.
+   Pass A's result, or when other scripts than these made that result: run both
+   passes with the same scripts. A run that did not start checked nothing and
+   writes no result: mend what it names and run it again, before 8.5.
+   Its last line says how many picked quotes it compared (`compared`).
+   `compared_by_record` names those of them with a file that the copy or live
+   does not offer, because their company profile or pricing reference was saved
+   again, or the quote was edited after its files were made: the hash and size in
+   the app's record are the same on both sides. That proves the record, not each
+   stored file. `not_compared` names each other picked quote, and each other
+   quote of Pass A that is gone, with the reason:
+   - `changed since`: staff saved it after the copy was taken. The check can pass
+     with such a quote, so ask about each one as 8.5 says, before live is kept.
    - `no file on either side`: no file of it is recorded on the copy or on live.
    - `no longer on live`: the app answers that it has no such quote. It says the
      same for a quote staff deleted and for a stored one it cannot read.
    - `check not finished`: the walk stopped first.
 
    A file or a record that differs, or that is gone for another reason, stops the
-   check. A run that misses a picked quote, or that compared none, goes on to its
+   check. A run that misses a quote Pass A walked, picked or one of the newest,
+   or that compared none, goes on to its
    end and then fails on its last step, `files compared with Pass A`: see
    8.5. Every channel it opens is read-only: the browser and
    its own API requests send only reads and the sign-in form, refuse
@@ -940,7 +947,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - **10** means that live itself answers with the previous version: the page
      files under `/static/` that differ between the two versions are the previous
      version's. It does not show the image id or the settings. Run Pass B again
-     on the previous image and record the release as failed.
+     on the previous image and record the release as failed. Its record is kept:
+     the same command again is refused (2) and says what the file holds, and a
+     later rollback needs a new `--record` file.
    - **2** refused: this run changed nothing, and it did not ask live, which
      may already run either version. When an earlier run left a record, go on
      from that one, and ask live (the last step of a rollback by hand, below).
@@ -953,8 +962,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      - The record says what was done (`steps`), what may or may not have happened
        (`under_way`) and what was not done (`not_done`).
      - The same command again is refused (2) and gives the same next step. The
-       script never writes over the record of a run that began and did not end
-       as rolled back, nor over a file it cannot read as its own.
+       script never writes over the record of a run that began, however it
+       ended, nor over a file it cannot read as its own.
      - Once live has answered with the previous version, the run is settled. Keep
        its record with the release's evidence and give a later rollback a new
        `--record` file. That is safe: every run checks the checkout's pin before

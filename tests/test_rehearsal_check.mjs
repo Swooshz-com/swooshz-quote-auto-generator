@@ -647,6 +647,9 @@ async function runAllProfiles(t, storage) {
     if (storage === "database") {
       makeQuoteUnreadable(both[1]);
       await passBOf(withdrawnA, "pass-b-lost", { compared: 1, compared_by_record: [both[0]], not_compared: [{ id: both[1], reason: "no longer on live" }] }, { code: 1 });
+      // The same when nobody picked it: Pass A walked it, so it is named all the same.
+      await pick(both[0]);
+      await passBOf(withdrawnA, "pass-b-lost-not-picked", { compared: 1, compared_by_record: [both[0]], not_compared: [{ id: both[1], reason: "no longer on live" }] }, { code: 1 });
     }
     const exit = await harness.stop();
     stopped = true;
