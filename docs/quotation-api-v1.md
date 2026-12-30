@@ -611,6 +611,13 @@ Where the price list holds the same name more than once, the item the analysis n
 item of that name is counted in the line's unit, that one is taken. The line gets neither and is priced later if the section,
 unit, name and remarks of two that fit are the same and only their prices differ, or if the analysis names one of them for the
 line and the other for its price row. Names in different scripts, such as "LED" with two different Chinese words, are two names.
+Names that differ only in capitals, full stops, commas, quotes or the unit in front are the same name.
+A line whose words leave open whether it is the item the analysis names has no item either, and is priced later: work on that
+item or a thing for it ("Labour for removal of carpet tile", "Supply of carpet tile"), part of a longer listed name ("LED TV on
+stand" or "LED TV w/o stand" where "LED TV" and "LED TV on mobile floor stand" are listed), or another listed item's name in its
+own script. If the price list changes after the analysis and the new one leaves such a line open, the line gets no price and stops
+for a person: it is in `review` with `price_status` `unresolved`, the other lines keep their prices, and an export ends in
+`needs_input`. On the list it was analysed on, a line is not asked again.
 
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,

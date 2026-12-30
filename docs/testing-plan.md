@@ -2666,6 +2666,14 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
   as "at" and "near" do, when the words in front of them name the item in full; they never refuse an item, so a name that
   holds one of them ("Carpet on underlay") is read whole. A line of another object still takes no listed price, nor does
   one that means a longer listed item ("Partition wall over 3m", with "Partition wall over 3m high" listed too).
+  A line whose words leave open whether it is the item the AI names has no price until staff pick from the items it may be, the
+  AI's own first: work on it or a thing for it ("Labour for removal of carpet tile", but also "Supply of carpet tile"), a longer
+  listed item said in part ("LED TV on stand"), whatever the line says of the rest ("LED TV w/o stand"), or another item's name in
+  Chinese. A size in front in a unit the app reads ("4 pcs of") says nothing of that. Names that differ only in capitals, stops,
+  commas or the unit in front are one name. A quote confirmed or drafted by an earlier release keeps its prices and its "Price to
+  be discussed" when it is made again. `LeftOpenTest` words every pair of a made-up list in 25 ways, plain and in brackets: no line
+  that was refused before gets a price without staff. `tests.test_service_price_grants` proves the same of an API quote that is
+  priced on a changed price list.
 
 ## Pricing match measurement
 
