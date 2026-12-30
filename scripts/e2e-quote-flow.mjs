@@ -1254,6 +1254,77 @@ const scenarios = {
     },
   },
 
+  // A company profile with a logo of 1 MB: saved, loaded and used on a quote, then saved again under its name in other
+  // letters. Another browser gives that profile another logo and other details; the first quote, opened again in either
+  // browser, keeps its own, and so do the Excel and the PDF made then (#197).
+  "company-profile-saved-again": {
+    seconds: 32, // 23 in its first CI run, with room for a slow one
+    draft: cannedDraft([carpet(36), spotlight(5)]),
+    async steps(flow) {
+      const { page, run } = flow;
+      const later = "synthetic big logo";
+      let company = null;
+      await run.buildToBasis(page, { details: DETAILS, atCompany: async () => {
+        const big = await run.logoPicture(page, 1000, 840);
+        assert(big.length > 950000 && big.length < 1050000, "the logo is not of about 1 MB", big.length);
+        await page.locator("#headerLogoInput").setInputFiles({ name: "big-logo.png", mimeType: "image/png", buffer: big });
+        await page.waitForFunction(() => state.headerLogo?.name === "big-logo.png", null, { timeout: 30000 });
+        company = await flow.company();
+        same(company.logo, run.logo.sha256, "Quote Company does not show the 1 MB logo");
+        await flow.saveProfile("Synthetic Big Logo");
+        await page.locator("#headerDetailsEditor").fill("Synthetic other header");
+        await page.locator("#headerLogoInput").setInputFiles({ name: "other-logo.png", mimeType: "image/png", buffer: await run.png(page, 120, 60) });
+        await page.waitForFunction(() => state.headerLogo?.name === "other-logo.png", null, { timeout: 30000 });
+        await flow.loadProfile("Synthetic Big Logo");
+        same(await flow.company(), company, "the loaded profile does not hold the logo and the details it was saved with");
+      } });
+      await run.tickOpenLines(page);
+      await flow.confirmPricing();
+      const quote = {
+        rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", "14.40", "518.40"], [LIGHTING, "nos. synthetic spotlight 6 inch", "5 nos", "14.30", "71.50"], MANAGEMENT, WASTE],
+        subtotal: "589.90", tax: "53.09", total: "642.99", details: DETAILS, pages: 2,
+      };
+      await flow.checkQuote(quote);
+      const id = await flow.quoteId();
+      // The same name in other letters renames the profile; the open quote stays as it is.
+      await run.openPanel(page, "quote_company");
+      const others = (await flow.savedProfiles()).filter((name) => name !== "Synthetic Big Logo");
+      await flow.saveProfile(later, { overwrites: true });
+      same((await flow.savedProfiles()).sort(), [...others, later].sort(), "Current Profile does not list the profile once, under its new letters");
+      await run.openPanel(page, "output");
+      await flow.checkOutput(quote);
+      // Another browser saves other details and another logo over it, from a quote of its own that is never analysed.
+      const logo = run.logo;
+      const other = new QuoteFlow(run, await run.signedInPage({ address: "203.0.113.3" }));
+      await run.buildToBasis(other.page, { startAnalysis: false, details: { customer: "Another Synthetic Customer" }, atCompany: async () => {
+        await other.loadProfile(later);
+        await other.page.locator("#headerLogoInput").setInputFiles({ name: "second-logo.png", mimeType: "image/png", buffer: await run.png(other.page, 200, 80) });
+        await other.page.waitForFunction(() => state.headerLogo?.name === "second-logo.png", null, { timeout: 30000 });
+        await other.page.locator("#headerDetailsEditor").fill("Synthetic second header");
+        await other.page.locator("#quoteCompanyNameEditor").fill("Synthetic Second Company");
+        await other.saveProfile(later, { overwrites: true });
+      } });
+      const changed = await run.api(other.page, "GET", "/api/settings/profiles");
+      assert(changed.body.company_profiles.find((profile) => profile.label === later)?.defaults?.company?.header_details === "Synthetic second header",
+        "the other browser's profile was not saved");
+      await other.page.context().close();
+      run.logo = logo;
+      // The first quote in both browsers: its own company and logo, and both files made again from them.
+      await page.locator("#backToDashboardButton").click();
+      await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+      await flow.refresh();
+      await run.openDashboardQuote(page, id);
+      // The second opens it once the first has its files: making them saves the quote, and a browser behind that gets none.
+      for (const open of [async () => flow, () => flow.secondBrowser(id)]) {
+        const reopened = await open();
+        await run.openPanel(reopened.page, "quote_company");
+        same(await reopened.company(), company, "the reopened quote does not keep the company and logo it was made with");
+        await run.openPanel(reopened.page, "output");
+        await reopened.checkQuote(quote);
+      }
+    },
+  },
+
   // One quote open in two browsers. The first changes a price; the second, still showing the old price, gets neither file,
   // and once it reopens the quote it shows the new price and both files hold it.
   "two-browsers-on-one-quote": {
@@ -1355,8 +1426,9 @@ const scenarios = {
   },
 };
 
-// The suites leg 1's CI job also runs, by package script, each with its slowest time over 24 green CI runs of 23 and 24 Dec 2026.
-const otherSuites = { "playwright:alpha-smoke": 21, "playwright:quote-templates": 76 };
+// The suites leg 1's CI job also runs, by package script, each with its slowest time over 24 green CI runs of 23 and 24 Dec 2026;
+// the templates are planned above theirs (76 s) for the step that moves and prints a template (#390).
+const otherSuites = { "playwright:alpha-smoke": 21, "playwright:quote-templates": 95 };
 // parseArgs refuses any argument it does not know.
 const { values: args } = parseArgs({ options: { only: { type: "string" }, shard: { type: "string" }, of: { type: "string" }, list: { type: "boolean" } } });
 let chosen = { scenarios: Object.keys(scenarios) };
