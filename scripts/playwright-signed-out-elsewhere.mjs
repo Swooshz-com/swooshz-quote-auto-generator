@@ -654,8 +654,27 @@ async function goesOnAgain() {
     return { ok: stays && ends === "Signed out page" && !before && saved, detail: { stays, ends, before, sent, saved } };
   });
 
+  // Row 91. A name is half typed between the question and its answer: the window stays, and leaves by itself once that is
+  // put away.
+  await testCase("aNameStartedDuringTheQuestionHoldsTheWindowOnlyUntilItIsPutAway", async (page) => {
+    const { other } = await twoWindows(page);
+    const { answered, release } = await holdSession(page);
+    await signOutIn(other);
+    await answered();
+    await halfTypeName(page);
+    release();
+    const refused = await popup(page);
+    const stays = { path: new URL(page.url()).pathname, typed: await page.locator("#profileNameInput").inputValue().catch(() => "") };
+    if (refused) await page.locator("#stepMessagePopupClose").click();
+    await page.locator("#cancelProfileNameButton").click();
+    const ends = await reachesSignIn(page);
+    return { ok: refused.includes("Sign in is required. Keep this page open") && stays.path === "/" && stays.typed === "Synthetic booth prof" && ends === "Signed out page",
+      detail: { refused, stays, ends } };
+  });
+
   // Row 89. The AI is at work when the window is signed out, and the window cannot leave, as the browser has no room for its
-  // copy. Once it goes on it says that the answer still waits, and one press reads it without asking the AI again.
+  // copy. Each time it goes on it says that the answer still waits, also once staff have closed the last word of it, and one
+  // press reads it without asking the AI again.
   const refusedWhileTheAiWorks = async (page, other) => {
     await page.evaluate(() => {
       const { setItem } = Storage.prototype;
@@ -664,15 +683,20 @@ async function goesOnAgain() {
         return setItem.call(this, key, value);
       };
     });
-    await signOutIn(other);
-    await refusedOnce(page);
-    await page.waitForFunction(() => !appIsBusy(), null, { timeout: 20000 });
-    const refused = await said(page);
-    await signInAt(other);
-    const on = await goesOn(page);
-    return { ok: on && refused.includes("Sign in is required. Keep this page open"), refused, on, waits: (await popup(page)).replace(/\s+/g, " ") };
+    const logout = new LogoutPage(other);
+    const rounds = [];
+    for (let times = 0; times < 2; times += 1) {
+      await signOutIn(other, logout);
+      await refusedOnce(page);
+      await page.waitForFunction(() => !appIsBusy(), null, { timeout: 20000 });
+      const refused = await said(page);
+      await signInAt(other);
+      rounds.push({ refused, on: await goesOn(page), waits: await popup(page) });
+      if (rounds.at(-1).waits) await page.locator("#stepMessagePopupClose").click();
+    }
+    return { rounds, says: (words) => rounds.every(({ refused, on, waits }) => on && refused.includes("Sign in is required. Keep this page open") && words.test(waits)) };
   };
-  await testCase("aWaitingAnalysisIsSaidAndReadOnce", async (page, starts) => {
+  await testCase("aWaitingAnalysisIsSaidEachTimeAndReadOnce", async (page, starts) => {
     const { release, other } = await analysisAndWindow(page);
     const seen = await refusedWhileTheAiWorks(page, other);
     release();
@@ -680,10 +704,10 @@ async function goesOnAgain() {
     await page.waitForFunction(() => state.lineItems.length && !state.isAnalysisRunning, null, { timeout: 60000 }).catch(() => {});
     await settled(page);
     const after = await outcome(page);
-    return { ok: seen.ok && /^The analysis result could not be read\. .+Press Re-Analyse to check it again\..+ Code: RESULT_NOT_READY\.$/.test(seen.waits) && basisArrived(after) && !after.confirmOpen,
+    return { ok: seen.says(/^The analysis result could not be read\. .+Press Re-Analyse to check it again\..+ Code: RESULT_NOT_READY\.$/) && basisArrived(after) && !after.confirmOpen,
       detail: { seen, after, starts: starts.length } };
   });
-  await testCase("aWaitingReReplyIsSaidAndReadOnce", async (page) => {
+  await testCase("aWaitingReReplyIsSaidEachTimeAndReadOnce", async (page) => {
     const { other } = await twoWindows(page);
     await halfTypeReMessage(page, "should be red");
     await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ text: "sqm synthetic carpet tile - red", tag: null, quantity: null, unit: null }));
@@ -693,10 +717,9 @@ async function goesOnAgain() {
     await page.locator("#basisChatCloseButton").click();
     const seen = await refusedWhileTheAiWorks(page, other);
     release();
-    if (await said(page)) await page.locator("#stepMessagePopupClose").click();
     await page.locator("#basisReviewSurface [data-revise-section]").first().click();
     const read = await page.waitForFunction(() => !elements.basisChatProposalActions.hidden && !elements.basisChatApplyButton.disabled, null, { timeout: 60000 }).then(() => true, () => false);
-    return { ok: seen.ok && /^The AI reply about ".+" could not be read\. .+Press Re on that line to check it again\..+ Code: RESULT_NOT_READY\.$/.test(seen.waits) && read, detail: { seen, read } };
+    return { ok: seen.says(/^The AI reply about ".+" could not be read\. .+Press Re on that line to check it again\..+ Code: RESULT_NOT_READY\.$/) && read, detail: { seen, read } };
     // The quote's analysis and the one Re message, whose AI is not counted here.
   }, { expectedStarts: 2, expectedCalls: 1 });
 

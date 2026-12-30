@@ -5809,10 +5809,12 @@ class SignInElsewhere {
     return "";
   }
 
-  // The answer takes this page to the Signed out page, once nothing here is half done.
+  // The answer takes this page to the Signed out page, once nothing here is half done. Something started between the question
+  // and its answer keeps the page here, so it is asked again once that is done.
   async signedOut() {
+    const isCurrent = this.newWord();
     state.signedOutElsewhere = true;
-    await this.whoIsSignedIn(this.newWord(), entryIsHalfDone);
+    while (await this.whoIsSignedIn(isCurrent, entryIsHalfDone) === "signed out" && entryIsHalfDone());
   }
 
   // Nothing here still says that nobody is signed in: Logout's Cancel stays on the quote, and a window that stayed open with
@@ -5828,9 +5830,15 @@ class SignInElsewhere {
     state.authenticationRecoveryRequested = false;
     renderMessages([], "", { source: "sign_in" });
     if (logout.quoteIsUnsent()) queueQuoteSessionDraftStateSave();
-    // The sign-in message stood in the place of the one about an answer of the AI that this page still has to read.
-    if (unreadDraftJob()) sayUnreadAnalysis();
-    else if (state.activeJob?.type === "basis_chat" && basisChatIsKept()) sayUnreadReReply();
+    // The sign-in message stood in the place of the one about an answer of the AI that this page still has to read. It is
+    // said each time, also when staff closed the last one's.
+    if (unreadDraftJob()) {
+      renderMessages([], "", { source: "analysis" });
+      sayUnreadAnalysis();
+    } else if (state.activeJob?.type === "basis_chat" && basisChatIsKept()) {
+      renderMessages([], "", { source: "basis_chat" });
+      sayUnreadReReply();
+    }
   }
 }
 
