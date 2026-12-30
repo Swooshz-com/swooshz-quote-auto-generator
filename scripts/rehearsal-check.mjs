@@ -271,10 +271,13 @@ export async function readDbGuard(file, baseUrl, now = Date.now()) {
   if (!record.service_name || record.service_name !== service) {
     throw new UsageError("--db-guard is for another service than --base-url");
   }
+  if (typeof record.endpoint_id !== "string" || !record.endpoint_id) {
+    throw new UsageError("--db-guard names no database endpoint: run the guard and set-service again");
+  }
   if (record.neon_api !== "checked") {
     throw new UsageError("--db-guard does not say neon_api checked (Neon's API did not confirm the branch): run the guard with the Neon key and set-service again");
   }
-  return { service_name: record.service_name, host: String(record.host || ""), branch_name: record.branch_name ?? null, neon_api: String(record.neon_api || ""), checked_at: record.checked_at };
+  return { service_name: record.service_name, host: String(record.host || ""), endpoint_id: record.endpoint_id, branch_name: record.branch_name ?? null, neon_api: String(record.neon_api || ""), checked_at: record.checked_at };
 }
 
 // Paid AI runs only with the owner's OK and a run ledger, refused before any request.
@@ -1248,9 +1251,9 @@ async function readJson(file) {
 }
 
 // Which copy of live this is: its guarded database, or on a local test server its address. One database has two hosts,
-// ep-<id> and ep-<id>-pooler: its endpoint id names both.
+// ep-<id> and ep-<id>-pooler, and one endpoint id.
 export function copyIdentity({ dbGuardResult, baseUrl }) {
-  return sha256(dbGuardResult ? `${dbGuardResult.host.split(".")[0].replace(/-pooler$/, "")} ${dbGuardResult.branch_name}` : baseUrl);
+  return sha256(dbGuardResult ? `${dbGuardResult.endpoint_id} ${dbGuardResult.branch_name}` : baseUrl);
 }
 
 // The quotes a walk may take besides the picked ones. On the copy of live only those that came from live: live never had

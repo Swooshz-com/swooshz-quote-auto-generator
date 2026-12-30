@@ -449,11 +449,12 @@ test("writing to a hosted database, or anything on the copy of live, needs a fre
   assert.equal(needsDbGuard(parseArgs(args("seed", "http://127.0.0.1:8000", "--allow-loopback-http", "--ai-ok", "--ai-ledger", "l.json"), env)), false);
   // A passing, recent set-service record for this service is read; its service, host and branch name are kept for the result.
   const options = await loadRunInputs(parseArgs(seed(copy, "--db-guard", await guardFile()), env));
-  assert.deepEqual(Object.keys(options.dbGuardResult), ["service_name", "host", "branch_name", "neon_api", "checked_at"]);
+  assert.deepEqual(Object.keys(options.dbGuardResult), ["service_name", "host", "endpoint_id", "branch_name", "neon_api", "checked_at"]);
   assert.equal(options.dbGuardResult.branch_name, "rehearsal-copy-abc1234");
   const now = Date.now();
   const refusals = [
     [{ status: "refused", reason: "target is a recorded production endpoint" }, /not a passing set-service record/],
+    [{ endpoint_id: undefined }, /names no database endpoint/],
     // A bare guard result proves nothing about what the service was given.
     [{ schema: "sqag-db-guard/v1" }, /not a passing set-service record/],
     [{ checked_at: new Date(now - DB_GUARD_MAX_AGE_MS - 60000).toISOString() }, /older than 12 hours/],
@@ -668,7 +669,7 @@ test("a second Pass A on the same copy walks no quote made there, so Pass B miss
   await fs.writeFile(cases, JSON.stringify({ ...JSON.parse(await fs.readFile(committedManifest, "utf8")), approval: { approved: true, approved_at: "2026-11-20", record: "issuecomment-1234567" }, cases: [{ id: id(1), reasons: ["generated"] }] }));
   const inputs = async (guard = {}) => loadRunInputs(parseArgs([...base, "--manifest", cases, "--live-quotes", list, "--db-guard", await guardFile(guard)], env));
   const write = async (ids, copy) => fs.writeFile(list, JSON.stringify(targetsDocument(ids, [], copy, SAVED_UNTIL)));
-  const thisCopy = rehearsalCheck.copyIdentity({ dbGuardResult: { host: "ep-quiet-copy-a1b2c3.example.test", branch_name: "rehearsal-copy-abc1234" } });
+  const thisCopy = rehearsalCheck.copyIdentity({ dbGuardResult: { endpoint_id: "ep-quiet-copy-a1b2c3", branch_name: "rehearsal-copy-abc1234" } });
   await write([1, 2, 3, 4].map(id), thisCopy);
   const options = await inputs();
   // On the copy: the four quotes of live, then three that the seed, a check and the test there made, which are the newest.
@@ -690,13 +691,18 @@ test("a second Pass A on the same copy walks no quote made there, so Pass B miss
   // Pass B on live takes every quote of the login, as before.
   assert.deepEqual(rehearsalCheck.cameFromLive({}, own), own);
 
-  // The same database under its other address (with or without the pooler) is the same copy.
-  await inputs({ host: "ep-quiet-copy-a1b2c3-pooler.example.test" });
+  // The same database under its other address is the same copy: its first list is taken, and a later listing never writes over it.
+  const pooled = await inputs({ host: "ep-quiet-copy-a1b2c3-pooler.example.test" });
+  const first = await fs.readFile(list, "utf8");
+  const relisted = listingRun(list);
+  relisted.options.copyId = pooled.copyId;
+  await assert.rejects(rehearsalCheck.writeWalkTargets(relisted, [id(1)], own, SAVED_LATER, async () => ({ status: {} })), /keep that file/);
+  assert.equal(await fs.readFile(list, "utf8"), first);
 
   // No list, one of another copy or of older scripts, or one without a picked quote: nothing starts.
   const refused = (error) => error instanceof UsageError && /not a quote list of this copy/.test(error.message);
   await assert.rejects(inputs({ branch_name: "rehearsal-copy-def5678" }), refused);
-  await assert.rejects(inputs({ host: "ep-other-copy-a1b2c3.example.test" }), refused);
+  await assert.rejects(inputs({ endpoint_id: "ep-other-copy-a1b2c3" }), refused);
   for (const text of ["{", "null", JSON.stringify(targetsDocument([id(1)], [], undefined, SAVED_UNTIL)), JSON.stringify({ ...targetsDocument([id(1)], [], thisCopy, SAVED_UNTIL), quote_ids: ["a name"] }), JSON.stringify(targetsDocument([], [], thisCopy, SAVED_UNTIL)), JSON.stringify(targetsDocument([id(1)], [], thisCopy, null))]) {
     await fs.writeFile(list, text);
     await assert.rejects(inputs(), refused, text);

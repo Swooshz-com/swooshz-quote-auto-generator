@@ -100,6 +100,8 @@ create, test, delete, with no new decisions per run.
   the candidate's own guard, which may look for the Neon key under another name:
   its `NEON_KEY_ENV` in `scripts/neon_branch_guard.py`. Hand the saved key over
   under that name inside the one command, never in a file.
+  The walks of 8.1, 8.2 and 8.4 always run from one checkout of `main`, with the
+  same `$out`, kept as it is until 8.5 is done (8.1 says so again).
 
 ### One-time rehearsal setup
 
@@ -712,12 +714,22 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      when the first fails, and a failed step keeps all its facts in its
      `detail` (sizes, budgets, lock, samples, every failure in `failures`);
      its `error` is cut.
-     A click step with no `samples` and an error such as "is not a function" or
-     "is not defined" measured nothing: the check asked this app for code it does
-     not have. That says nothing about the app's speed and is no pass. Mend the
-     check on `main` and run Pass A again before anything writes to the copy.
-     Every other failed click step counts against the app, one that ran out of
-     time or found another lock too.
+     Two failures of the click check are the check's own, not the app's:
+     - **A redrawn list**, as above, and no other message on any quote.
+     - **An app too old for the check:** the step has no `samples` and an error
+       such as "is not a function" or "is not defined", so it measured nothing.
+       Measure those clicks with the candidate's own scripts: Pass A with
+       `--click-budget` from the candidate's checkout, its result in a file of its
+       own. That click check must pass.
+
+     The result still says `fail`, which Pass B refuses. So when every failed step
+     is one of these two, keep that result under another name and run the same
+     walk again at once without `--click-budget`, before anything is saved on the
+     copy: this result is the `pass-a.json` for Pass B. Every other failed click step counts against the
+     app, one that ran out of time or found another lock too, and the walk is never
+     run without the check to get past it. A failed click check alone needs no new
+     copy: as long as none of the walked quotes was saved in between, the next
+     Pass A on this copy, a mended candidate's too, is good for Pass B.
      Pass A passes only if all three checks pass, `pass-a-targets.json` lists the
      same ids as `walk-targets.json`, in any order (the first walk only), and
      `copy-app.js` has the same hash as `rehearsal-app.js`. Any failure holds
