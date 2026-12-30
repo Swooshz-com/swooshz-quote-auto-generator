@@ -286,6 +286,18 @@ test("an item the app refused to make is not the run's to delete", async () => {
   }
 });
 
+test("a quote the app called someone else's, or did not make, gets no change of lines and no Excel", async () => {
+  for (const [status, state] of [[409, "not_ours"], [400, "planned"], [500, "planned"]]) {
+    for (const [route, data] of [["/api/quote-sessions/line-decisions", { session_id: FRESH, lines: [] }], ["/api/jobs", job("generate", FRESH)]]) {
+      const run = await ready();
+      (await ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" })).answered(status, {});
+      run.app.items.quote.set(FRESH, { viewOnly: true });
+      await refused(run, "POST", route, data);
+      assert.deepEqual([run.items.find("quote", FRESH).state, run.guard.refused.at(-1).reason], [state, "a quote that is not the run's"], `${status} ${route}`);
+    }
+  }
+});
+
 test("R4: the server answering with an item that was there before stops the run and lists nothing", async () => {
   const run = await ready();
   (await ask(run, "POST", PROFILES, { operation: "create", id: "p", label: `${NAME} x` })).answered(200, { status: "saved", profile: { id: REAL.profile } });
@@ -944,11 +956,16 @@ test("a price list's delete names the version it was read at, and none on a serv
 });
 
 test("a 404 is the app's own only when it says so in the app's form: a gateway's leaves the item on the list, and clean deletes it", async () => {
-  // The app says {"status":"not_found"}; what stands in front of it says so in plain text.
+  // The app says {"error":"Not found"} to a read and {"status":"not_found"} to a delete; what stands in front of it says so in
+  // plain text, or in JSON of its own.
   const answering = (body) => new SeatReader(BASE, async () => ({ status: () => 404, json: async () => { if (body === null) throw new SyntaxError("not JSON"); return body; } }));
-  assert.equal(await answering({ status: "not_found" }).item("quote", OWN.quote), null);
-  await assert.rejects(answering(null).item("quote", OWN.quote), /answered 404/);
-  await assert.rejects(answering(null).jobStatus("job-x"), /answered 404/);
+  for (const own of [{ error: "Not found" }, { status: "not_found" }]) {
+    assert.deepEqual([await answering(own).item("quote", OWN.quote), await answering(own).jobStatus("job-x")], [null, "missing"], JSON.stringify(own));
+  }
+  for (const other of [null, {}, [], "Not found", { message: "no route" }, { status: 404 }, { error: { code: 404 } }]) {
+    await assert.rejects(answering(other).item("quote", OWN.quote), /answered 404/, JSON.stringify(other));
+    await assert.rejects(answering(other).jobStatus("job-x"), /answered 404/, JSON.stringify(other));
+  }
   // The same for the answer to the delete itself: the third and the fourth of the run's items are asked twice.
   const away = await cleaning({ answers: [200, 200, 200, 404, 404] });
   assert.deepEqual([away.done, away.left.map(({ id }) => id), away.items.left().map(({ id }) => id)], [false, [OWN.quote], [OWN.quote]]);
@@ -1277,21 +1294,23 @@ test("Re: what a model's words decide is not run and leaves the line as it was, 
 });
 
 // The sheet of quoteShown's quote: the second row's words go on in the line below.
-const SHEET = { A14: "1.0", C14: "Structure", A16: "1.1", B16: "3 nos", C16: "Planted words", E16: "100.05", A19: "2.1", B19: "1 lot", C19: "Other words", E19: "Included" };
+const SHEET = { A14: "1.0", C14: "Structure", A16: "1.1", B16: "3 nos", C16: "Planted words", E16: "100.05", A19: "2.1", B19: "1 lot", C19: "Other words", E19: "Included", E22: "100.05", E24: "109.05" };
 
 test("a row of the Excel whose quantity or amount is another row's, and a line with an X that is still there, are faults", async () => {
-  const run = async ({ places = {}, words = "", typed = OWN.quote } = {}) => {
+  const run = async ({ places = {}, words = "", typed = OWN.quote, tagged = true } = {}) => {
     const app = quoteShown();
     const sheet = { ...SHEET, ...places };
     Object.assign(app, { idle: async () => {}, boxesDuring: async () => ["made up", ["Regenerating Excel|Building the workbook from the current reviewed rows."]], text: async () => "", page: { locator: () => ({ waitFor: async () => {} }) },
       server: async () => ({ exports: { xlsx: { stale: false } } }), workbook: async () => ({ places: sheet, cells: Object.values(sheet), words: `${Object.values(sheet).join(" ")} ${words}`, formulas: [100.05, 109.05].map((value) => ({ formula: "SUM(A1:A2)", value })) }) });
-    return CORE_STEPS.find(({ lines }) => lines.includes("XP-01")).run({ have: { typed }, need: () => OWN.quote }, app);
+    return CORE_STEPS.find(({ lines }) => lines.includes("XP-01")).run({ have: { typed, tagged }, need: () => OWN.quote }, app);
   };
   assert.equal((await run()).rows, 2);
   const swapped = /a row of the Excel does not have its own quantity and amount beside it: \{"rows":2,"astray":(1|2)\}/;
   for (const places of [{ E16: "Included", E19: "100.05" }, { B16: "1 lot", B19: "3 nos" }, { E16: "100.06" }, { E19: "0" }, { B16: "" }, { E16: "", E17: "100.05" }]) await assert.rejects(run({ places }), swapped, JSON.stringify(places));
   await assert.rejects(run({ words: "TEST LED arm light" }), { message: "the line with an X is in the Excel" });
   assert.equal((await run({ words: "TEST LED arm light", typed: FRESH })).rows, 2);
+  // A run that could not make its own template has the workspace's, which may have no quantity.
+  assert.equal((await run({ places: { B16: "", B19: "" }, tagged: false })).rows, 2);
 });
 
 test("the PDF has each row's amount as a whole one, twice where two rows have the same", () => {
@@ -1320,6 +1339,42 @@ test("the same quote with another template: other rows, other totals or a word o
   await assert.rejects(run({ cells: ["=1+1"] }), /the Excel still uses the run's template/);
   await assert.rejects(run({ words: "Planted words" }), /a row is missing from the Excel/);
   await assert.rejects(run({ values: [100.05] }), /totals are not formulas that give the app's totals/);
+});
+
+// As the app fills in a default template that is no copy of Standard: one without a quantity column, and one whose
+// description is so narrow that the service row goes on in the line below.
+const OTHER_LAYOUTS = {
+  "no quantity column": { A14: "1.0", C14: "Structure", A16: "1.1", C16: "Planted words", E16: "100.05", A18: "2.0", C18: "Services", A20: "2.1", C20: "Lump sum for project management", E20: "250.0", A22: "2.2", C22: "Other words", E22: "Included" },
+  "a narrow description": { A14: "1.0", C14: "Structure", A16: "1.1", B16: "3", C16: "Planted words", D16: "nos", E16: "100.05", A18: "2.0", C18: "Services", A20: "2.1", B20: "1", C20: "Lump sum for project", D20: "nos", E20: "250.0", C21: "management", A23: "2.2", B23: "1", C23: "Other words", D23: "lot", E23: "Included" },
+};
+const LAYOUT_TOTALS = { D26: "Total", E26: "350.05", D27: "GST 9%", E27: "31.5", D28: "Grand total", E28: "381.55" };
+
+test("the workspace's default template may lay the table out in any valid way; a row or an amount that is not there is still a fault", async () => {
+  const run = async (sheet, { amounts = ["100.05", "250.00", "Included"], subtotal = 350.05, total = 381.55 } = {}) => {
+    const app = quoteShown({ shown: { subtotal: `SGD ${subtotal}`, total: `SGD ${total}` } });
+    const [first, last] = await app.rows();
+    const rows = [first, { id: "standard-project-management-fee", section: "Services", description: "Lump sum for project management", quantity: 1, unit: "nos", mode: "", shown: 250 }, last];
+    const places = Object.fromEntries(Object.entries({ ...sheet, ...LAYOUT_TOTALS, E26: String(subtotal), E28: String(total) }).filter(([, words]) => words));
+    const columns = {};
+    for (const [place, words] of Object.entries(places)) (columns[place[0]] ??= []).push(words);
+    const formulas = [subtotal, 31.5, total].map((value) => ({ formula: "SUM(E16:E25)", value }));
+    Object.assign(app, { rows: async () => rows, output: async () => ({ rows: [["Structure", "Planted words", "3 nos", "33.35", amounts[0]], ["Services", rows[1].description, "1 nos", "250.00", amounts[1]], ["Services", "Other words", "1 lot", "Included", amounts[2]]] }),
+      home: async () => {}, settings: async () => {}, pickPriceList: async () => {}, closeSettings: async () => {}, openQuote: async () => {}, excel: async () => {}, closeReady: async () => {},
+      page: { locator: () => ({ selectOption: async () => {} }), waitForFunction: async () => {} }, readFile: async () => ({ columns, formulas, places }), workbook: AppPage.prototype.workbook });
+    const labelled = { id: OWN.quote, rows, subtotal, total };
+    return CORE_STEPS.find(({ lines }) => lines.includes("XP-05")).run({ have: { label: "=1+1", tagged: true }, need: (what) => (what === "labelled" ? labelled : NAME) }, app);
+  };
+  for (const [name, sheet] of Object.entries(OTHER_LAYOUTS)) {
+    assert.equal((await run(sheet)).rows, 3, name);
+    const [service, included] = sheet.E22 ? ["E20", "E22"] : ["E20", "E23"];
+    for (const fault of [{ E16: "" }, { E16: "100.06" }, { [service]: "" }, { [service]: "2500.0" }, { [included]: "" }]) {
+      await assert.rejects(run({ ...sheet, ...fault }), { message: 'the Excel does not have each row\'s amount: {"rows":3,"missing":1}' }, `${name} ${JSON.stringify(fault)}`);
+    }
+    // The total of the sheet is no row's amount.
+    await assert.rejects(run({ ...sheet, E16: "" }, { subtotal: 100.05 }), /does not have each row's amount/, name);
+    await assert.rejects(run({ ...sheet, C16: "Planted" }), /a row is missing from the Excel/, name);
+  }
+  await assert.rejects(run({ ...OTHER_LAYOUTS["a narrow description"], C21: "" }), /a row is missing from the Excel/);
 });
 
 test("the OK runs out half way: nothing more is written, and clean-up still works", async () => {
@@ -1459,7 +1514,7 @@ class MadeUpSite {
       if (this.hold) await this.hold;
       return json({ quote_session: { session_id: id } });
     }
-    if (quote && method === "GET") return this.quotes.has(quote) ? json({ quote_session: { view_only: this.quotes.get(quote), ai_spend: { total: { status: "none" } } } }) : json({}, 404);
+    if (quote && method === "GET") return this.quotes.has(quote) ? json({ quote_session: { view_only: this.quotes.get(quote), ai_spend: { total: { status: "none" } } } }) : json({ error: "Not found" }, 404);
     if (quote && method === "DELETE") return json({}, this.quotes.delete(quote) ? 200 : 404);
     if (url === "/static/app.js") return say(200, "text/javascript", "app");
     if (url === "/to-page") return say(302, "text/plain", "", { location: "/page?there" });

@@ -61,7 +61,17 @@ export class StaffsApp {
     await save("admin", "/api/settings/pricing-references", { id: "planted-list", label: "Planted price list", tax: { label: "GST", rate: 0.09 }, currency: "SGD",
       items: [scenario.pricing_import.items[0]] });
     const { templates } = await (await app.pages.admin.request.get(`${run.server.baseUrl}/api/settings/quote-templates`)).json();
-    await save("admin", "/api/settings/quote-templates", { definition: { ...templates[0].definition, name: "Planted template" } });
+    // Their default template is no copy of Standard: it has a unit column in place of a quantity, and a description so narrow
+    // that the service row "Lump sum for project management" takes two lines.
+    const definition = { ...structuredClone(templates[0].definition), name: "Planted template" };
+    [definition.grid.columns[2].width, definition.page.first_page_rows, definition.page.page_rows] = [32, 48, 50];
+    const table = definition.blocks.find(({ type }) => type === "item_table");
+    table.columns = table.columns.filter(({ key }) => key !== "quantity");
+    table.columns.find(({ key }) => key === "description").span = 1;
+    table.columns.push({ key: "unit", label: "Unit", col: 4, span: 1, align: "center" });
+    const { template: { id } } = await save("admin", "/api/settings/quote-templates", { definition });
+    const { templates: saved } = await (await app.pages.admin.request.get(`${run.server.baseUrl}/api/settings/quote-templates`)).json();
+    await save("admin", "/api/settings/quote-templates/default", { template_id: id, save_number: saved.find((template) => template.id === id).save_number });
     for (const seat of ["admin", "staff"]) await save(seat, "/api/settings/profiles", { operation: "create", id: `planted-${seat}`, label: "Planted company", defaults: { company: { name: CUSTOMER } } });
     return app;
   }

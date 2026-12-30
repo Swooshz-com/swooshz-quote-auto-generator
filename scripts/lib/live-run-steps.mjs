@@ -146,8 +146,20 @@ function rowsMissing(rows, words, letters = Infinity) {
   return wanted.filter((text) => { const at = left.indexOf(text); if (at >= 0) left = `${left.slice(0, at)}\n${left.slice(at + text.length)}`; return at < 0; }).length;
 }
 
-// How many rows of Output do not stand in the Excel with their own quantity and amount beside their words: the first line of
-// the words, the number, and the amount or the words in its place, such as Included, are cells of one row of the sheet.
+// Whether a cell of the Excel has a row's amount as Output shows it, or the words in its place, such as Included.
+const isAmount = (cell, shown) => (/\d/.test(shown) ? /^[\d.]+$/.test(cell) && Math.abs(Number(cell) - amount(shown)) < 0.006 : squash(cell) === squash(shown));
+
+// How many of the rows' amounts the Excel leaves out, wherever its template puts them. A cell counts for one row, and a
+// total's for none.
+function amountsMissing(amounts, places, formulas) {
+  const left = Object.values(places);
+  const take = (matches) => { const at = left.findIndex(matches); if (at >= 0) left.splice(at, 1); return at >= 0; };
+  for (const { value } of formulas) take((cell) => cell !== "" && Number(cell) === Number(value));
+  return amounts.filter((shown) => !take((cell) => isAmount(cell, shown))).length;
+}
+
+// For a template that is a copy of Standard: how many rows of Output do not stand in the Excel with their own quantity and
+// amount beside their words. The first line of the words, the number and the amount are cells of one row of the sheet.
 function rowsAstray(rows, amounts, places) {
   const lines = new Map();
   for (const [place, words] of Object.entries(places)) {
@@ -156,10 +168,9 @@ function rowsAstray(rows, amounts, places) {
   }
   const left = [...lines.values()];
   return rows.filter(({ description, quantity }, at) => {
-    const [text, sum] = [squash(description), amounts[at]];
+    const text = squash(description);
     const startsIt = (cell) => squash(cell).length >= Math.min(18, text.length) && text.startsWith(squash(cell));
-    const isAmount = (cell) => (/\d/.test(sum) ? /^[\d.]+$/.test(cell) && Math.abs(Number(cell) - amount(sum)) < 0.006 : squash(cell) === squash(sum));
-    const found = left.findIndex((cells) => cells.some(startsIt) && cells.some((cell) => parseFloat(cell) === quantity) && cells.some(isAmount));
+    const found = left.findIndex((cells) => cells.some(startsIt) && cells.some((cell) => parseFloat(cell) === quantity) && cells.some((cell) => isAmount(cell, amounts[at])));
     if (found >= 0) left.splice(found, 1);
     return found < 0;
   }).length;
@@ -212,15 +223,21 @@ async function mustHaveItsTotals(kit, app, id) {
   return { currency, rate, rows: rows.length, subtotal: net, tax, total: gross };
 }
 
-// What a downloaded Excel holds, once it has every row of Output, its quantity and amount beside it, and formulas that give
-// Output's totals.
-async function readExcel(app, bytes) {
+// What a downloaded Excel holds, once it has every row of Output with its amount, and formulas that give Output's totals.
+// runsTemplate: it is laid out by the run's own copy of Standard, so each row's quantity and amount stand beside its words.
+// The workspace's own template may have no quantity, or a description so narrow that a row's words take more lines.
+async function readExcel(app, bytes, { runsTemplate }) {
   const { cells, words, formulas, places } = await app.workbook(bytes);
   const { rows, amounts, subtotal, total, later } = await onScreen(app);
   const missing = rowsMissing(rows, words);
   must(!missing, "a row is missing from the Excel", { rows: rows.length, missing });
-  const astray = rowsAstray(rows, amounts, places);
-  must(!astray, "a row of the Excel does not have its own quantity and amount beside it", { rows: rows.length, astray });
+  if (runsTemplate) {
+    const astray = rowsAstray(rows, amounts, places);
+    must(!astray, "a row of the Excel does not have its own quantity and amount beside it", { rows: rows.length, astray });
+  } else {
+    const lost = amountsMissing(amounts, places, formulas);
+    must(!lost, "the Excel does not have each row's amount", { rows: rows.length, missing: lost });
+  }
   const values = formulas.map(({ value }) => Number(value));
   must([subtotal, total].every((shown) => values.some((value) => Math.abs(value - shown) < 0.006)), "the Excel's totals are not formulas that give the app's totals", { app: [subtotal, total], excel: values });
   return { cells, words, formulas, rows, subtotal, total, later };
@@ -534,7 +551,7 @@ const onFiles = (seat, which, texts = []) => [
     must(boxes.includes("Regenerating Excel|Building the workbook from the current reviewed rows."), "the box of the Excel has other words", boxes);
     await page.locator("#excelGeneratingModal").waitFor({ state: "hidden" });
     await app.idle();
-    const { cells, words, formulas, rows, subtotal, total, later } = await readExcel(app, bytes);
+    const { cells, words, formulas, rows, subtotal, total, later } = await readExcel(app, bytes, { runsTemplate: Boolean(kit.have.tagged) });
     must(kit.have.typed !== id || !squash(words).includes(squash(LIGHT)), "the line with an X is in the Excel");
     // Its formulas are sums of cells and a rate times a cell: no typed words among them.
     must(formulas.every(({ formula }) => /^=?(SUM\([A-Z\d:,]+\)|ROUND\([A-Z]+\d+\*[\d.]+,2\))$/.test(squash(formula))), "typed words became a formula", formulas.length);
@@ -1117,13 +1134,13 @@ export const CORE_STEPS = [
     await page.waitForFunction((says) => document.querySelector("#pricingReferenceModal").innerText.includes(says), `Quotes priced with "${list}" now use the workspace default (`);
     await app.closeSettings();
     await app.openQuote(before.id);
-    const { cells, rows, subtotal, total } = await readExcel(app, await app.excel());
+    const { cells, rows, subtotal, total } = await readExcel(app, await app.excel(), { runsTemplate: false });
     await app.closeReady();
     mustBeSameRows(before.rows, rows, "with another template the quote has other rows");
     must(subtotal === before.subtotal && total === before.total, "with another template the quote has other totals");
     must(!cells.includes(kit.have.label), "the Excel still uses the run's template");
     return { rows: rows.length, subtotal, total, label: "gone" };
-  }, { skips: "how each Excel looks, and which template the workspace default is" }),
+  }, { skips: "how each Excel looks, that a row's quantity and amount stand beside its words with the workspace default, and which template that is" }),
 ];
 
 // After a release's extra steps (--steps), because these take the made-up items away.

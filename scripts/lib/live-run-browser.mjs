@@ -14,6 +14,8 @@ const READS = new Set(["GET", "HEAD"]);
 export class CutOffError extends Error {}
 
 const jsonOf = async (response) => response.json().catch(() => null);
+// The app's 404 has a text in "error", or the status "not_found". What stands in front of it may answer in JSON of its own.
+const saysNotThere = (body) => typeof body?.error === "string" || body?.status === "not_found";
 
 // Reads what the guard and clean-up need to know, as the person signed in to one browser.
 export class SeatReader {
@@ -26,10 +28,11 @@ export class SeatReader {
 
   async #json(path, { missing = false } = {}) {
     const response = await this.#get(this.baseUrl + path, { maxRedirects: 0, timeout: 60000 });
-    // Only the app's own 404 says that something is not there. What stands in front of the app has none of its JSON.
-    const notThere = missing && response.status() === 404;
-    const body = response.status() === 200 || notThere ? await jsonOf(response) : null;
-    if (!body) throw new Error(`the app answered ${response.status()} to a read the run needs`);
+    const asked = missing && response.status() === 404;
+    const body = response.status() === 200 || asked ? await jsonOf(response) : null;
+    // Only the app's own 404 says that something is not there.
+    const notThere = asked && saysNotThere(body);
+    if (!body || (asked && !notThere)) throw new Error(`the app answered ${response.status()} to a read the run needs`);
     return notThere ? null : body;
   }
 
