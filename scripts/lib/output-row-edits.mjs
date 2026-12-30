@@ -1,7 +1,7 @@
 // Output as staff use it, for browser checks of what they edit there (#445): a quote with every kind of Output row, each
 // changed in another way, and the steps staff take on a quote (type in Output, confirm, duplicate, download).
 // Synthetic data, no paid AI.
-import { assert } from "./synthetic-quote-run.mjs";
+import { assert, duplicateQuote } from "./synthetic-quote-run.mjs";
 import path from "node:path";
 
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
@@ -80,17 +80,10 @@ export class OutputStaff {
   });
   duplicate = async (page, sourceId) => {
     await this.toDashboard(page);
-    const card = page.locator(`#dashboardSessionsList [data-quote-session-id="${sourceId}"]`);
-    await card.waitFor({ state: "visible", timeout: 20000 });
-    await card.click();
-    await page.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]`).click();
-    await page.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && (state.quoteSessionRestoreError
-      || (state.activeAppView === "dashboard" && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id)), sourceId, { timeout: 90000 });
-    const done = await page.evaluate(() => ({ id: state.dashboardActiveSessionId, error: state.quoteSessionRestoreError,
-      notice: stepMessagePopup.isOpen() ? stepMessagePopup.text : "" }));
-    assert(!done.error, "Duplicate failed", done.error);
-    this.copyNotices.push(done.notice);
-    return done.id;
+    const copy = await duplicateQuote(page, sourceId);
+    assert(!copy.error && copy.view === "quote", "Duplicate failed, or the copy did not open", copy);
+    this.copyNotices.push(copy.said);
+    return copy.id;
   };
   // Every line still waiting for a decision gets its tick (Include, or Custom for a line with no catalogue match), one
   // after another without waiting for each to be saved, as staff tick. The ticks are saved together.
