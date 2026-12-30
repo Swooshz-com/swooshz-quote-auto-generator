@@ -2659,8 +2659,10 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
 - `tests.test_lines_keep_their_listed_item`: a line the AI ties to a listed item keeps the item, its words and its price, in the
   staff Excel's cells and in the API draft. Where two items share a name, the AI's id decides, then the unit. Both are offered
   to staff, and the line has no price until they pick, where section, unit, name and remarks are the same (match terms,
-  which staff never see, do not count), and where the AI's line names one and its row the other. Offers that read alike
-  also say their price, or else their section; `tests.test_quote_truth_browser` picks one in the page. Names that differ
+  which staff never see, do not count), and where the AI's line names one and its row the other. Every offer, on every
+  line, says its item's price and unit as the price list in use has them, also on a quote saved before; one whose item is gone shows
+  no price, and two that still read alike say their section. For each offer the amount in the Excel is the price on its button times
+  the quantity. `tests.test_quote_truth_browser` picks one in the page. Names that differ
   only in another script are two names. A line that no id ties to an item takes neither. Words in front of a listed name stay on the line as those behind it do; the Excel
   prints a line at its list price by the listed name alone, as before. "over", "above" and "on" say where a thing stands,
   as "at" and "near" do, when the words in front of them name the item in full; they never refuse an item, so a name that
@@ -2669,11 +2671,12 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
   A line whose words leave open whether it is the item the AI names has no price until staff pick from the items it may be, the
   AI's own first: work on it or a thing for it ("Labour for removal of carpet tile", but also "Supply of carpet tile"), a longer
   listed item said in part ("LED TV on stand"), whatever the line says of the rest ("LED TV w/o stand"), or another item's name in
-  Chinese. A size in front in a unit the app reads ("4 pcs of") says nothing of that. Names that differ only in capitals, stops,
-  commas or the unit in front are one name. A quote confirmed or drafted by an earlier release keeps its prices and its "Price to
+  Chinese. Where the AI named the longer item, the shorter one that the line says is offered too. A size in front in a unit the app
+  reads ("4 pcs of") says nothing of that. Names that differ only in capitals, stops, commas, hyphens, brackets or the unit in front
+  are one name; a minus sign tells two apart. A quote confirmed or drafted by an earlier release keeps its prices and its "Price to
   be discussed" when it is made again. `LeftOpenTest` words every pair of a made-up list in 25 ways, plain and in brackets: no line
   that was refused before gets a price without staff. `tests.test_service_price_grants` proves the same of an API quote that is
-  priced on a changed price list.
+  priced on a changed price list, and that an API draft of an earlier release keeps its prices on its own list.
 
 ## Pricing match measurement
 
