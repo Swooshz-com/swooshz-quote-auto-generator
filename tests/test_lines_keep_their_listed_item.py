@@ -3,7 +3,7 @@ words leave open whether it is that item waits for staff, who are offered the it
 
 A canned AI reply goes over the app's own routes, as in `tests/test_staff_and_api_same_quote.py`: for staff through the real
 analysis, the page's own code, the price step and the workbook generator, up to the cells of the Excel. For the API it goes up to
-the draft, because an API quote prices no listed line yet. All data is made up.
+the draft: a line without its item gets no price after it (`tests/test_service_price_grants.py`). All data is made up.
 """
 import contextlib
 import copy

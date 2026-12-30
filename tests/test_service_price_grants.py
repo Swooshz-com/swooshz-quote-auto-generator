@@ -329,6 +329,19 @@ class ServicePriceGrantsTest(unittest.TestCase):
                 flow.switch(item())
                 self.assertEqual(set(flow.world.cores.grants.issue(*self.price_job_input(flow))[1]), {"b2", "b3"})
 
+    def test_a_list_that_leaves_open_whether_the_line_is_its_item_grants_nothing(self):
+        # The first list has one item each line can mean; the next one also has a shorter and a longer one, and no one is there to pick.
+        stand, wall = "LED TV on mobile floor stand", "Partition wall"
+        first = (item(320.0, id="stand", description=stand, unit_hint="nos", object_families=["mobile_tv_stand"]), item(30.0, id="wall", description=wall, object_families=["partition"]))
+        draft = canned(("b2", f"[ {stand} ] - LED TV w/o stand", "stand", 2, "nos"), ("b3", f"{wall}, white", "wall", 9, "sqm"))
+        with self.flow(draft, first) as flow:
+            self.assertEqual(set(flow.price()) - {"b1"}, {"b2", "b3"})
+            self.assertEqual(set(flow.grants()), {"b2", "b3"})
+            flow.switch(*first, item(200.0, id="tv", description="LED TV", unit_hint="nos", object_families=["led_tv"]),
+                        item(70.0, id="white", description=f"{wall}, white, with door", object_families=["partition"]))
+            priced = flow.price()
+            self.assertEqual((flow.grants(), {row_id for row_id in ("b2", "b3") if "unit_price_override" in priced[row_id]}), ({}, set()))
+
     @staticmethod
     def price_job_input(flow):
         """What a price job hands `ServicePriceGrants.issue`: the confirmed basis on the live list, the seal, the caller."""

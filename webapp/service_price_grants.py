@@ -10,7 +10,8 @@ put on the draft. On the price list of the analysis a line gets the price of tha
 staff are shown. On any other list an item id proves nothing: two lists can use one id for different
 items. There the line gets the price of the one item of the same name that a staff selection of it
 would pass, by the app's own rules (`CatalogEvidence.ids_of_the_same_name`,
-`pricing_selection_compatibility_refusal`); with several such items a person has to choose. The name is
+`pricing_selection_compatibility_refusal`); with several such items, or where the line's words leave
+open whether they mean it on that list (`items_a_line_may_mean`), a person has to choose. The name is
 read from the stored line (its catalogue wording), which only the server writes: a service caller
 cannot edit rows. A line whose item the list no longer has loses it and is measured in its own unit
 again, so the price step can offer to price it later.
@@ -33,7 +34,7 @@ import copy
 from typing import Any
 
 from webapp.quote_engine import (
-    CatalogEvidence, bracketed_catalog_reference_parts, catalog_item_unit_hint, line_has_exclusion_scope,
+    CatalogEvidence, bracketed_catalog_reference_parts, catalog_item_unit_hint, items_a_line_may_mean, line_has_exclusion_scope,
 )
 
 # What a line or row carries from the item it was matched to in the draft's price list.
@@ -81,7 +82,8 @@ class ServicePriceGrants:
                 self._unmatch(line, row, entry["unit"])
                 continue
             fitting = [item for item in map(lookup.get, named) if item
-                       and not server.pricing_selection_compatibility_refusal(line, row, entry["unit"], item, evidence)]
+                       and not server.pricing_selection_compatibility_refusal(line, row, entry["unit"], item, evidence)
+                       and (same_list or not items_a_line_may_mean(line.get("text"), item, evidence))]
             if len(fitting) == 1:
                 [item] = fitting
                 for target in (line, row):
