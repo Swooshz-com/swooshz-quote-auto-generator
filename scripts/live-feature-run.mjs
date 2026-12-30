@@ -156,7 +156,8 @@ class LiveFeatureRun {
     await this.guard.startCleanUp();
     // Before the quotes go: what their AI calls cost can be read only while they are there.
     await this.ai.settle().catch(() => {});
-    if (this.ai.ledger?.summary().within_cap === false) this.print("Paid AI: a cost was not reported, or the total is over the OK's cap. No more paid AI may run under this OK.");
+    const paid = this.ai.summary();
+    if (paid.within_cap === false) this.print(`Paid AI: ${paid.not_read ?? "a cost was not reported, or the total is over the OK's cap"}. No more paid AI may run under this OK.`);
     const cleanUp = new CleanUp({ guard: this.guard, items: this.items, windows: this.windows, wait: this.wait });
     await cleanUp.run();
     const check = await cleanUp.check().catch((error) => ({ not_checked: this.say(error) }));
@@ -252,7 +253,8 @@ async function start({ guard, chromium, ...rest }) {
 // What a run must have done to count as a pass. A line that was not run, or run only in part, is told, and is no failure.
 // A box of the app such as "Quote not saved" is one: the steps after it went on, but the app lost a save. Only the box of a
 // first try that the request limit refused is none: that step waited a minute and was done again (waited_out).
-export const isPass = ({ stopped, errors, notices, clean_up: cleanUp, counts }) => !stopped && !errors?.length && !notices?.length && cleanUp?.ok === true && counts.fail === 0;
+// Nor is a run a pass when the OK's AI ledger can no longer be read: nobody can then say what was spent under that OK.
+export const isPass = ({ stopped, errors, notices, clean_up: cleanUp, counts, ai }) => !stopped && !errors?.length && !notices?.length && cleanUp?.ok === true && counts.fail === 0 && !ai?.not_read;
 
 const seatsOf = (logins) => Object.fromEntries(Object.entries(logins).map(([seat, { email }]) => [seat, { email }]));
 
@@ -326,7 +328,7 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
   const count = (wanted) => lines.filter((row) => row.result === wanted).length;
   Object.assign(result, {
     counts: { lines: checklist.lines.size, rows: lines.length, pass: count("PASS"), part: count("PART"), fail: count("FAIL"), not_run: count("NOT RUN") },
-    ai: ledger?.summary() ?? { cap_usd: 0, spent_usd: 0 }, sent: guard.sent, refused: guard.refused.map((entry) => ({ ...entry, reason: live.say(entry.reason) })),
+    ai: ai.summary(), sent: guard.sent, refused: guard.refused.map((entry) => ({ ...entry, reason: live.say(entry.reason) })),
     finished_at: new Date().toISOString(),
   });
   const passed = isPass(result);
@@ -369,7 +371,7 @@ async function clean(options, { taken, releaseFiles, chromium, ledgers, wait, pr
     try {
       for (const seat of Object.keys(logins)) live.windows[seat] = live.windowOf(await live.signIn(seat));
       const done = await live.takeAway();
-      await fs.writeFile(path.join(live.out, `clean-${Date.now()}.json`), JSON.stringify({ schema: "sqag-live-run-clean/v1", tag: items.tag, host, at: new Date().toISOString(), ...done, ...(ledger ? { ai: ledger.summary() } : {}), sent: guard.sent }, null, 2) + "\n");
+      await fs.writeFile(path.join(live.out, `clean-${Date.now()}.json`), JSON.stringify({ schema: "sqag-live-run-clean/v1", tag: items.tag, host, at: new Date().toISOString(), ...done, ...(ledger ? { ai: ai.summary() } : {}), sent: guard.sent }, null, 2) + "\n");
       print(!done.ok ? "FAIL: something of the run is left, or could not be checked."
         : `PASS: ${done.removed.length} items taken away, ${done.not_seen.length ? `nothing else of the run is there now, but ${done.not_seen.length} may still appear.` : "nothing of the run is left."}`);
       return done.ok ? 0 : 1;

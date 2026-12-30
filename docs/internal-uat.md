@@ -71,13 +71,28 @@ messages current by hand.
   - AN-07, QB-14 and QB-15: the agent by hand on the local made-up server. Their
     CI tests do not make them a `PASS`.
   - XP-07, LF-03 and LF-04: the owner.
-- **What no step does yet, and why:** the lines of staff that need a paid
-  analysis (the staff sign-in may use no paid AI in the run); shared profiles
-  (the run may not touch what it did not make); an old Excel kept beside newer
-  prices, another currency at rate 1 and a typed price on Waste disposal (its
-  second quote has one rate and one priced service row, to keep the run short);
-  the 375 px width; SI-11 and SI-12, which use up the sign-in tries or end the
-  sign-in that the rest needs. Do these by hand on a test app.
+- **What no step does yet, and why.** Do these by hand on a test app:
+  - The 375 px width: the run has the desktop width only.
+  - The lines of staff that need paid AI: the staff sign-in may use none in the
+    run.
+  - SI-08, SI-10 to SI-13 and ER-02: they end the sign-in that the rest needs,
+    use up its tries, or need a looser guard.
+  - Shared profiles, DB-17, FB-01, PR-06, PR-10 and PR-12: they touch what the
+    run did not make, or need more paid AI. QB-16 needs more paid AI too.
+  - RO-04: its box counts as a lost save, so the run would be no pass.
+  - UP-05: it sends 40 MB through live to see a rule of the page.
+  - The stated size of AN-03, RE-02 and a line's text through Re in RU-04: a
+    model's words decide them. A failed step rolls live back, so RE-03 is
+    `NOT RUN`, never `FAIL`, when the AI gives another answer than the change
+    asked for.
+  - The lines marked "On the copy only", and those that need an old quote.
+  - The lines that need a person's eye, or a fault nobody can plan.
+  - An old Excel kept beside newer prices, another currency at rate 1 and a
+    typed price on Waste disposal: the second quote has one rate and one priced
+    service row, to keep the run short.
+  - The rest: the page alone decides them, and live serves the page file that
+    CI tested. DB-04, DB-05, DB-07 and the buttons of PR-07 have no browser test
+    in CI either.
 - **Order:** top to bottom. Earlier sections make the quotes, profiles and
   references that later sections use.
 - **Role:** `A` admin, `S` staff (the operator role), `B` both. A `B` line runs
