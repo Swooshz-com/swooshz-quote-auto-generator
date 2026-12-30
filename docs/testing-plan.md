@@ -2652,9 +2652,10 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
   names an item is taken for the booth, on any tag or on an API estimate. A quote confirmed by an earlier release without such
   a floor line opens with the Output it had and shows the line for staff to decide.
 - `tests.test_staff_and_api_same_quote`: one large picture, one Known details text and one AI reply, quoted by staff
-  over the app's own routes and by an API caller. The AI is asked exactly the same, and both quotes have the same
-  lines, words, sizes and priced-later marks, which the staff Excel shows line by line. Prices and totals are not
-  compared: an API quote takes no price from the pricing reference today, so it ends with no Excel.
+  over the app's own routes and by an API caller. The AI is asked the same, and the same lines reach the staff Excel
+  and the API quote's: words, sizes, prices, amounts and priced-later marks. Not compared: the page's own
+  Project management and Waste disposal rows (an API quote has none), and the totals, which differ only when staff
+  price Project management fee or Waste disposal.
 - `tests.test_lines_keep_their_listed_item`: a line the AI ties to a listed item keeps the item, its words and its price, in the
   staff Excel's cells and in the API draft. Where two items share a name, the AI's id decides, then the unit. Both are offered
   to staff, and the line has no price until they pick, where section, unit, name and remarks are the same (match terms,
