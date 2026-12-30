@@ -584,19 +584,19 @@ async function goesOnAgain() {
     return { id, other, logout, sent };
   };
   const changeIsSaved = async (id) => JSON.stringify((await run.record(id)).draft_state).includes(CHANGED);
-  // The window's question who is signed in is answered by the server at once and reaches the window only when released.
+  // The window's questions who is signed in are answered by the server at once and reach the window only when released.
   const holdSession = async (page) => {
     await page.evaluate(() => { Logout.SESSION_LIMIT_MS = 60000; });
     let release;
-    let arrived;
+    let held = 0;
     const released = new Promise((resolve) => { release = resolve; });
-    const answered = new Promise((resolve) => { arrived = resolve; });
     await page.route("**/api/session", async (route) => {
       const response = await route.fetch();
-      arrived();
+      held += 1;
       await released;
       await route.fulfill({ response }).catch(() => {});
-    }, { times: 1 });
+    });
+    const answered = async (count = 1) => { for (const until = Date.now() + 20000; held < count && Date.now() < until;) await page.waitForTimeout(50); };
     return { answered, release };
   };
 
@@ -618,13 +618,19 @@ async function goesOnAgain() {
     await page.evaluate(() => { window.clearAllSessionFiles = () => new Promise(() => {}); });
     const { answered, release } = await holdSession(page);
     await signInAt(other);
-    await answered;
+    await answered();
+    // One more question, as a save refused for its old token asks it.
+    await page.evaluate(() => { void refreshSessionToken(); });
+    await answered(2);
     await signOutIn(other, logout);
+    const leaving = () => page.evaluate(() => state.isRecoveryScopeTransitioning);
+    const late = page.waitForFunction(() => state.isRecoveryScopeTransitioning, null, { timeout: 30000 })
+      .then(() => { release(); return page.waitForTimeout(1500); }).then(leaving);
     await signInAt(other, ...ANOTHER_PERSON);
-    release();
+    const stillLeaving = await late;
     const left = await leavesByItself(page, id);
     const saved = await changeIsSaved(id);
-    return { ok: left && !sent.length && !saved, detail: { left, sent, saved } };
+    return { ok: stillLeaving && left && !sent.length && !saved, detail: { stillLeaving, left, sent, saved } };
   });
 
   // Row 90. The same with the same person signed out once more: the window stays while the name is half typed, leaves by
@@ -633,7 +639,7 @@ async function goesOnAgain() {
     const { id, other, logout, sent } = await refusedWithAChange(page);
     const { answered, release } = await holdSession(page);
     await signInAt(other);
-    await answered;
+    await answered();
     await signOutIn(other, logout);
     release();
     await page.waitForTimeout(3000);
