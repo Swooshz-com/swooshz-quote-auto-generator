@@ -7,7 +7,7 @@
 //        [--seed-file <seed result.json>] [--asset-out <app.js file>] [--no-ai]
 //        [--ai-ok --ai-ledger <run ledger.json> [--ai-cap-usd 1]]
 //        [--manifest deploy/rehearsal/live-cases.json [--targets-out <file.json> [--targets-only]]
-//         [--download-files [--click-budget] | --expect-files <Pass A result.json>]]
+//         [--download-files --live-quotes <targets file> [--click-budget] | --expect-files <Pass A result.json>]]
 //        [--db-guard <rehearsal_database_url.py set-service record.json>]
 //        [--allow-loopback-http [--file-storage]]
 //
@@ -36,7 +36,12 @@
 // open each listed quote. On a fresh copy of live that opening fails until the
 // bucket copy has run on the ids file, so the run order is: --targets-only,
 // copy, --targets-only again (docs/internal-uat-coolify-deploy.md, step 8.1).
-// --targets-only stops after the targets file.
+// --targets-only stops after the targets file. That first list, made before
+// anything writes to the copy, says which quotes came from live: Pass A takes it
+// as --live-quotes and walks no other quote, so one that a check or a test made
+// on the copy is never looked for on live. A list of another copy is refused.
+// Its result names each walked quote that was saved on the copy since that list
+// (saved_on_copy): Pass B refuses such a result, as live never had that save.
 // Downloads write a telemetry row on the server, so only Pass A (a rehearsal
 // host) may pass --download-files: it fetches each available export and checks
 // its bytes against the recorded hash. Pass B on live downloads nothing: it
@@ -44,9 +49,10 @@
 // Its last line says how many picked quotes it compared, names those of them
 // compared by their record alone (their files are not offered), and names each
 // one it did not compare, with the reason. A file or a record that differs stops
-// it; it fails at its end when a picked quote is no longer on live, or when it
-// compared nothing. --targets-out and
-// --download-files are refused on any host that does not say rehearsal.
+// it; it fails at its end when a quote that Pass A walked, picked or not, is no
+// longer on live, or when it compared nothing. Both passes need the same
+// scripts: a Pass A result of others is refused before the walk. --targets-out
+// and --download-files are refused on any host that does not say rehearsal.
 // --click-budget (Pass A only) runs the Quote Basis click probe
 // (scripts/lib/basis-click-probe.mjs, the CI click-budget job's) on the largest
 // manifest quotes, in a separate browser where every save is answered locally
@@ -76,7 +82,7 @@
 import { signIn } from "./internal-password-browser-test.mjs";
 import { pdfFontNames, unexpectedPdfFonts, validatePdf, validateXlsx } from "./lib/artifact-checks.mjs";
 import { AI_CAP_MAX_USD, AI_PRICING_ENRICHMENT_USD, AiCapError, loadBudget, reportedUsd, saveBudget } from "./lib/ai-budget.mjs";
-import { copyTargets, derivedReasons, ManifestError, MAX_CANDIDATES, targetsDocument, validateManifest, walkTargets } from "./lib/live-cases.mjs";
+import { copyTargets, derivedReasons, listedOnCopy, ManifestError, MAX_CANDIDATES, targetsDocument, validateManifest, walkTargets } from "./lib/live-cases.mjs";
 import { showDrawnBooth } from "./lib/drawn-booth.mjs";
 import { LINE_SAVE_ROUTE, WHOLE_QUOTE_SAVE_ROUTE, openedDraftLimit, probeOpenQuote, quoteSavePost } from "./lib/basis-click-probe.mjs";
 import { createHash } from "node:crypto";
@@ -89,8 +95,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixtureDir = path.join(root, "tests", "fixtures", "quote-generator", "pricing-references", "synthetic-exhibition-fixture-pricing");
 const layoutFixture = path.join(root, "tests", "fixtures", "quote-generator", "profiles", "synthetic-exhibition-fixture-template", "quotation-layout.xlsx");
 const RESULT_SCHEMA = "sqag-rehearsal-check/v1";
+// What a walk keeps of each file for the comparison of Pass B with Pass A. Raise it when exportFacts or the comparison
+// changes. A result without it was made by older scripts, some of which kept no hash of a file that is not offered.
+export const COMPARISON_FORMAT = 1;
 const PROFILES = ["seed", "verify", "reopen", "live-readonly"];
-const VALUE_FLAGS = new Set(["--profile", "--base-url", "--result", "--seed-file", "--asset-out", "--manifest", "--targets-out", "--ai-ledger", "--ai-cap-usd", "--expect-files", "--db-guard"]);
+const VALUE_FLAGS = new Set(["--profile", "--base-url", "--result", "--seed-file", "--asset-out", "--manifest", "--targets-out", "--ai-ledger", "--ai-cap-usd", "--expect-files", "--live-quotes", "--db-guard"]);
 const BOOLEAN_FLAGS = new Map([
   ["--no-ai", "noAi"], ["--allow-loopback-http", "allowLoopbackHttp"], ["--file-storage", "fileStorage"],
   ["--ai-ok", "aiOk"], ["--targets-only", "targetsOnly"], ["--download-files", "downloadFiles"], ["--click-budget", "clickBudget"],
@@ -212,6 +221,10 @@ function checkWalkFlags(options) {
   if (options.targetsOnly && !options.targetsOut) throw new UsageError("--targets-only needs --targets-out");
   if ((options.downloadFiles || options.expectFiles) && !options.manifest) throw new UsageError("--download-files and --expect-files need --manifest");
   if (options.downloadFiles && options.expectFiles) throw new UsageError("use --download-files (Pass A) or --expect-files (Pass B), not both");
+  if (options.downloadFiles && !options.liveQuotes) {
+    throw new UsageError("--download-files needs --live-quotes <targets file>: the copy's first list (--targets-only) says which quotes came from live");
+  }
+  if (options.liveQuotes && !options.downloadFiles) throw new UsageError("--live-quotes is for Pass A only (live-readonly with --download-files)");
   if (options.clickBudget && !(walk && options.downloadFiles)) {
     throw new UsageError("--click-budget is for Pass A only (live-readonly with --download-files on the copy of live)");
   }
@@ -258,10 +271,13 @@ export async function readDbGuard(file, baseUrl, now = Date.now()) {
   if (!record.service_name || record.service_name !== service) {
     throw new UsageError("--db-guard is for another service than --base-url");
   }
+  if (typeof record.endpoint_id !== "string" || !record.endpoint_id) {
+    throw new UsageError("--db-guard names no database endpoint: run the guard and set-service again");
+  }
   if (record.neon_api !== "checked") {
     throw new UsageError("--db-guard does not say neon_api checked (Neon's API did not confirm the branch): run the guard with the Neon key and set-service again");
   }
-  return { service_name: record.service_name, host: String(record.host || ""), branch_name: record.branch_name ?? null, neon_api: String(record.neon_api || ""), checked_at: record.checked_at };
+  return { service_name: record.service_name, host: String(record.host || ""), endpoint_id: record.endpoint_id, branch_name: record.branch_name ?? null, neon_api: String(record.neon_api || ""), checked_at: record.checked_at };
 }
 
 // Paid AI runs only with the owner's OK and a run ledger, refused before any request.
@@ -434,6 +450,7 @@ class Run {
       this.result.walked_origin_sha256 = sha256(options.baseUrl);
       this.result.downloaded_files = options.downloadFiles === true;
       this.result.compared_with_pass_a = Boolean(options.expectFiles);
+      this.result.comparison_format = COMPARISON_FORMAT;
     }
   }
 
@@ -475,7 +492,7 @@ async function loadFixture() {
   return { reference, catalog, items: [first, second].map((item) => ({ ...item, price: Number(item.sale_unit_price ?? item.default_quote_amount) })) };
 }
 
-function attachTrace(run, page) {
+export function attachTrace(run, page) {
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (url.origin === run.baseUrl && url.pathname === "/api/quote-sessions" && request.method() === "POST") {
@@ -490,11 +507,16 @@ function attachTrace(run, page) {
       if (url.origin === run.baseUrl && response.status() >= 400 && run.trace.refused.length < 20) {
         run.trace.refused.push(`${request.method()} ${url.pathname.replace(/[A-Za-z0-9_-]{16,}/g, ":id")} ${response.status()}`);
       }
-      if (url.origin !== run.baseUrl || !(response.headers()["content-type"] || "").includes("application/json")) return;
+      if (url.origin !== run.baseUrl) return;
       let payload = null;
       try { payload = request.postDataJSON(); } catch { payload = null; }
-      if (url.pathname === "/api/quote-sessions" && request.method() === "POST") {
-        run.trace.saves.push({ sequence: request.__rehearsalSequence || 0, status: response.status(), payload, body: await response.json() });
+      // Written down at the same moment as a refusal, before the body is read: stepBlockReason names both.
+      const save = url.pathname === "/api/quote-sessions" && request.method() === "POST"
+        ? { sequence: request.__rehearsalSequence || 0, status: response.status(), payload, body: null } : null;
+      if (save) run.trace.saves.push(save);
+      if (!(response.headers()["content-type"] || "").includes("application/json")) return;
+      if (save) {
+        save.body = await response.json();
       } else if (["/api/line-items/normalize", "/api/quote-sessions/pricing-selections"].includes(url.pathname) && request.method() === "POST") {
         run.trace.normalizations.push({ status: response.status(), body: await response.json() });
       } else if (url.pathname === "/api/jobs" && request.method() === "POST") {
@@ -708,7 +730,7 @@ async function createQuoteDraft(run, images, projectNumber) {
 }
 
 // Why the page did not go on: codes and counts only, never quote text.
-async function stepBlockReason(run, before) {
+export async function stepBlockReason(run, before) {
   const saves = run.trace.saves.filter((item) => item.sequence > before).map((item) => item.status);
   const app = await run.page.evaluate(() => ({
     busy: appBusyTitle(), view: state.activeAppView,
@@ -1087,7 +1109,8 @@ const GONE = "no longer on live";
 
 // Pass B: the recorded hashes on live must equal what Pass A downloaded from the
 // copy. Of a file that one side does not offer only the record is compared, and
-// that is said in words. A quote with no record on either side is never the same.
+// that is said in words, also when the quote's other file was compared as a file. A quote with no record on
+// either side is never the same.
 export function compareWithPassA(id, readback, files, expected) {
   const before = expected.get(id);
   if (!before) return { pass_a: "not walked" };
@@ -1104,28 +1127,31 @@ export function compareWithPassA(id, readback, files, expected) {
     else byRecord += 1;
   }
   assert(before.generated !== true || readback.status?.quote_generated === true, "The quote no longer counts as generated, as it did on the copy: no stored file that it names was found.");
-  if (same) return { pass_a: SAME_FILES };
-  return { pass_a: byRecord ? SAME_RECORD : "no file on either side" };
+  if (byRecord) return { pass_a: SAME_RECORD };
+  return { pass_a: same ? SAME_FILES : "no file on either side" };
 }
 
-// The picked quotes that are not in live's list. Only Pass B may go on without one, and only when the app itself answers
-// that it has no such quote. Staff may have deleted it since the copy, or the release lost it: the app answers the same for
-// a stored quote it cannot read. So it is named, the walk goes on, and the run fails at its end (requireCompared).
+// The picked quotes, and in Pass B every other one Pass A walked, that are not in live's list, which the app always gives
+// whole. Only Pass B may go on without one, and only when the app itself answers that it has no such quote. Staff may have
+// deleted it since the copy, or the release lost it: the app answers the same for a stored quote it cannot read. So it is
+// named, the walk goes on, and the run fails at its end (requireCompared).
 export async function goneFromLive(run, picked, list) {
-  const missing = picked.filter((id) => !list.some((session) => session.session_id === id));
+  const wanted = new Set([...picked, ...(run.options.expectedFiles?.keys() ?? [])]);
+  const missing = [...wanted].filter((id) => !list.some((session) => session.session_id === id));
   for (const id of missing) {
     let gone = false;
     if (run.options.expectedFiles) {
       const response = await run.api.get(`${run.baseUrl}/api/quote-sessions/${encodeURIComponent(id)}`);
       gone = response.status() === 404 && (await response.json().catch(() => null))?.error === "Not found";
     }
-    assert(gone, "A manifest quote is not listed.");
+    assert(gone, "A quote of the manifest or of Pass A is not listed.");
   }
   return missing;
 }
 
 // How many of the picked quotes this Pass B compared with Pass A's, which of them by their record alone, and each one it did
-// not, with the reason. A manifest that picks no quote is judged by the newest ones it walked.
+// not, with the reason. A manifest that picks no quote is judged by the newest ones it walked. A quote that is gone is
+// named whether it was picked or not, but only a picked one can count as compared.
 export function comparedFiles(picked, result) {
   const found = new Map();
   for (const { status, detail } of result.steps) {
@@ -1133,15 +1159,17 @@ export function comparedFiles(picked, result) {
     if (status === "pass" && detail?.pass_a) found.set(detail.id, detail.pass_a);
   }
   const ids = picked.length ? picked : result.targets ?? [];
-  const notCompared = ids.filter((id) => ![SAME_FILES, SAME_RECORD].includes(found.get(id))).map((id) => ({ id, reason: found.get(id) ?? "check not finished" }));
-  return { compared: ids.length - notCompared.length, compared_by_record: ids.filter((id) => found.get(id) === SAME_RECORD), not_compared: notCompared };
+  const compared = ids.filter((id) => [SAME_FILES, SAME_RECORD].includes(found.get(id)));
+  const goneToo = [...found.keys()].filter((id) => found.get(id) === GONE && !ids.includes(id));
+  const notCompared = [...ids.filter((id) => !compared.includes(id)), ...goneToo].map((id) => ({ id, reason: found.get(id) ?? "check not finished" }));
+  return { compared: compared.length, compared_by_record: ids.filter((id) => found.get(id) === SAME_RECORD), not_compared: notCompared };
 }
 
-// A run that compared nothing, or that misses a picked quote, never ends as a pass: a person decides (runbook step 8.5).
+// A run that compared nothing, or that misses a quote Pass A walked, never ends as a pass: a person decides (runbook step 8.5).
 export function requireCompared(facts) {
   const gone = facts.not_compared.filter(({ reason }) => reason === GONE).length;
   const failures = [
-    ...(gone ? [`${gone} picked quote(s) no longer on live: ask staff who deleted them.`] : []),
+    ...(gone ? [`${gone} quote(s) of Pass A no longer on live: ask staff who deleted them.`] : []),
     ...(facts.compared ? [] : ["Nothing was compared with Pass A: compare the picked quotes by hand."]),
   ];
   if (failures.length) throw Object.assign(new Error(failures.join(" ")), { stepFacts: facts });
@@ -1185,10 +1213,16 @@ async function walkQuote(run, sessionId) {
 // object_artifact_storage_unavailable). So a failed opening keeps the ids file
 // and says to run the copy. readQuote is a read through the run's read-only
 // request context; the only other effect is writing the local targets file.
-export async function writeWalkTargets(run, manifestIds, own, readQuote) {
+export async function writeWalkTargets(run, manifestIds, own, newest, readQuote) {
+  const { targetsOut, copyId, liveList } = run.options;
   const quoteIds = copyTargets(manifestIds, own);
-  const save = (candidates) => fs.writeFile(run.options.targetsOut, JSON.stringify(targetsDocument(quoteIds, candidates), null, 2) + "\n", "utf8");
+  // A later list would take what was made or saved on the copy for live's.
+  const first = listedOnCopy(await readJson(targetsOut), copyId);
+  const savedUntil = (liveList ?? first)?.saved_until ?? newest;
+  const save = (candidates) => fs.writeFile(targetsOut, JSON.stringify(targetsDocument(quoteIds, candidates, copyId, savedUntil), null, 2) + "\n", "utf8");
   await run.step("copy ids file", async () => {
+    const later = first ? quoteIds.filter((id) => !first.quote_ids.includes(id) && !manifestIds.includes(id)) : [];
+    assert(!later.length, `The targets file holds this copy's first list, and ${later.length} quote(s) were made since: keep that file, it says which quotes came from live.`);
     await save([]);
     return { quote_ids: quoteIds.length, own_not_listed: own.filter((session) => !quoteIds.includes(session.session_id)).length };
   });
@@ -1206,6 +1240,37 @@ export async function writeWalkTargets(run, manifestIds, own, readQuote) {
     await save(candidates);
     return { candidates: candidates.length };
   });
+}
+
+async function readJson(file) {
+  try {
+    return JSON.parse(await fs.readFile(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+// Which copy of live this is: its guarded database, or on a local test server its address. One database has two hosts,
+// ep-<id> and ep-<id>-pooler, and one endpoint id.
+export function copyIdentity({ dbGuardResult, baseUrl }) {
+  return sha256(dbGuardResult ? `${dbGuardResult.endpoint_id} ${dbGuardResult.branch_name}` : baseUrl);
+}
+
+// The quotes a walk may take besides the picked ones. On the copy of live only those that came from live: live never had
+// the ones that a check or a test made there, and Pass B would call them lost.
+export function cameFromLive(options, own) {
+  return options.liveList ? own.filter((session) => options.liveList.quote_ids.includes(session.session_id)) : own;
+}
+
+// The newest save in a quote list, to the millisecond.
+export function newestSave(list) {
+  const times = list.map((session) => Date.parse(session.updated_at)).filter(Number.isFinite);
+  return times.length ? new Date(Math.max(...times)).toISOString() : null;
+}
+
+// The walked quotes that are no longer as they came from live: saved on the copy since its first list.
+export function savedOnCopy(walked, liveList) {
+  return walked.filter((detail) => !(Date.parse(detail.updated_at) <= Date.parse(liveList.saved_until))).map((detail) => detail.id);
 }
 
 async function liveWalk(run, manifest) {
@@ -1229,7 +1294,8 @@ async function liveWalk(run, manifest) {
     }
     throw new Error(mismatch);
   });
-  const own = list.filter((session) => !session.dashboard_summary_only);
+  const allOwn = list.filter((session) => !session.dashboard_summary_only);
+  const own = cameFromLive(run.options, allOwn);
   await run.step("walk targets", async () => {
     const gone = await goneFromLive(run, ids, list);
     const present = ids.filter((id) => !gone.includes(id));
@@ -1238,15 +1304,16 @@ async function liveWalk(run, manifest) {
     }
     const value = walkTargets(present, own, newest);
     run.result.targets = value;
-    return { manifest: present.length, newest: value.length - present.length, ...(gone.length && { gone }) };
+    return { manifest: present.length, newest: value.length - present.length, ...(gone.length && { gone }), ...(run.options.liveList && { not_from_live: allOwn.length - own.length }) };
   });
-  if (run.options.targetsOut) await writeWalkTargets(run, ids, own, (id) => quoteSession(run, id));
+  if (run.options.targetsOut) await writeWalkTargets(run, ids, own, newestSave(list), (id) => quoteSession(run, id));
   if (run.options.targetsOnly) return;
-  const walked = [];
+  const reopened = [];
   for (const [index, id] of run.result.targets.entries()) {
-    const detail = await run.step(`quote ${index + 1} reopens read-only`, async () => ({ id, ...(await walkQuote(run, id)) }));
-    if (ids.includes(id)) walked.push(detail);
+    reopened.push(await run.step(`quote ${index + 1} reopens read-only`, async () => ({ id, ...(await walkQuote(run, id)) })));
   }
+  if (run.options.liveList) run.result.saved_on_copy = savedOnCopy(reopened, run.options.liveList);
+  const walked = reopened.filter((detail) => ids.includes(detail.id));
   if (run.options.clickBudget) {
     // Clicks need a quote this login can edit; one made by another staff member opens view only.
     const viewOnly = walked.filter((detail) => detail.view_only).map((detail) => detail.id);
@@ -1519,6 +1586,13 @@ export async function readPassAFiles(file) {
   if (result?.schema !== RESULT_SCHEMA || result.profile !== "live-readonly" || result.result !== "pass" || result.downloaded_files !== true) {
     throw new UsageError("--expect-files must be a passing Pass A walk result (live-readonly with --download-files)");
   }
+  if (result.comparison_format !== COMPARISON_FORMAT) {
+    throw new UsageError("--expect-files was made by other scripts than these, so it cannot be compared: use the same scripts for both passes. Nothing was checked, so this is no reason to roll back.");
+  }
+  // Live never had a save made on the copy, so each such quote would read as "changed since".
+  if (!Array.isArray(result.saved_on_copy) || result.saved_on_copy.length) {
+    throw new UsageError(`--expect-files does not hold live's own quotes: ${result.saved_on_copy?.length || "an unknown number"} of them were saved on the copy before that walk. Give the first passing Pass A of this copy. Nothing was checked, so this is no reason to roll back.`);
+  }
   const expected = new Map();
   for (const step of result.steps || []) {
     if (/^quote [0-9]+ reopens read-only$/.test(step?.name) && step.status === "pass" && step.detail?.id) {
@@ -1542,6 +1616,15 @@ export async function loadRunInputs(options) {
     options.manifestIds = validateManifest(manifest, { requireApproval: !options.targetsOnly });
   }
   if (options.dbGuard) options.dbGuardResult = await readDbGuard(options.dbGuard, options.baseUrl);
+  if (options.targetsOut || options.liveQuotes) options.copyId = copyIdentity(options);
+  if (options.liveQuotes) {
+    options.liveList = listedOnCopy(await readJson(options.liveQuotes), options.copyId);
+    if (!options.liveList) {
+      throw new UsageError("--live-quotes is missing or is not a quote list of this copy: give the targets file that --targets-only wrote before anything was saved on this copy. Nothing was walked.");
+    }
+    const unlisted = options.manifestIds.ids.filter((id) => !options.liveList.quote_ids.includes(id));
+    if (unlisted.length) throw new UsageError(`--live-quotes lacks ${unlisted.length} picked quote(s): ${unlisted.join(", ")}`);
+  }
   if (options.expectFiles) {
     options.expectedFiles = await readPassAFiles(options.expectFiles);
     // A picked quote that Pass A did not walk could not be compared, and live would be kept without it.
@@ -1568,9 +1651,10 @@ async function main(argv) {
   const result = await runChecks(options, playwright);
   const compared = options.expectedFiles ? comparedFiles(options.manifestIds.ids, result) : {};
   Object.assign(result, compared);
+  const savedThere = result.saved_on_copy?.length ? { saved_on_copy: result.saved_on_copy } : {};
   if (options.budget) await saveBudget(options.aiLedger, options.budget);
   await fs.writeFile(options.result, JSON.stringify(result, null, 2) + "\n", "utf8");
-  console.log(JSON.stringify({ profile: result.profile, result: result.result, steps: result.steps.length, ...compared }));
+  console.log(JSON.stringify({ profile: result.profile, result: result.result, steps: result.steps.length, ...compared, ...savedThere }));
   return result.result === "pass" ? 0 : 1;
 }
 
