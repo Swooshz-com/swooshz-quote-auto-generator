@@ -550,6 +550,8 @@ async function runAllProfiles(t, storage) {
       // Downloads write telemetry rows, which is why only Pass A on the copy downloads.
       assert.ok(tableRowCounts().sqag_telemetry_events > countsBeforeA.sqag_telemetry_events, "the row count did not see Pass A's download telemetry");
     }
+    // Nothing was saved on the copy after its first list, so Pass B takes this result.
+    assert.deepEqual(passA.parsed.saved_on_copy, []);
     // Pass B (live): no download, no candidate list; live's recorded hashes must equal Pass A's.
     front.log.length = 0;
     const countsBeforeB = storage === "database" ? tableRowCounts() : null;
@@ -598,6 +600,7 @@ async function runAllProfiles(t, storage) {
     await harnessSessionSecret(harness.origin, false);
     front.state.addedCode = "";
     assert.deepEqual(front.log.filter((line) => !/^(GET|HEAD) /.test(line)), ["POST /login"], "the failed probe sent a write to the server");
+    assert.deepEqual(lockedA.parsed.saved_on_copy, [changed], "a quote saved on the copy after its first list");
     const failedSteps = lockedA.parsed.steps.filter((entry) => /^click budget on quote [0-9]+$/.test(entry.name));
     assert.deepEqual(failedSteps.map((entry) => entry.status), ["fail", "fail"], "both quotes are probed and fail");
     const lockedStep = failedSteps.find((entry) => entry.detail?.id === changed);
@@ -641,6 +644,7 @@ async function runAllProfiles(t, storage) {
     // A copy taken when every picked quote's files were withdrawn already, as on live on 28 Dec 2026: healthy, by their records.
     const both = manifestIds.slice(0, 2);
     await pick(...both);
+    await fs.writeFile(listFile, JSON.stringify(targetsDocument(ids.quote_ids, [], copyIdentity({ baseUrl: front.origin }), new Date().toISOString())));
     // It also takes the newest quote, but never the one that verify made here after the copy's first list.
     await fs.writeFile(manifestFile, JSON.stringify({ ...JSON.parse(await fs.readFile(manifestFile, "utf8")), newest_own_quotes: 1 }));
     const withdrawnA = await result("live-readonly", ["--manifest", manifestFile, "--download-files", "--live-quotes", listFile], "pass-a-withdrawn");
@@ -752,7 +756,7 @@ describe("the walks on a local synthetic server", { concurrency: WALKS_AT_ONCE }
       front.log.length = 0;
       await harnessSessionSecret(harness.origin, true);
       const listFile = path.join(dirs.results, "walk-targets.json");
-      await fs.writeFile(listFile, JSON.stringify(targetsDocument([others.published_session_id, own.published_session_id], [], copyIdentity({ baseUrl: front.origin }))));
+      await fs.writeFile(listFile, JSON.stringify(targetsDocument([others.published_session_id, own.published_session_id], [], copyIdentity({ baseUrl: front.origin }), new Date().toISOString())));
       const passA = await result("live-readonly", ["--manifest", manifestFile, "--download-files", "--live-quotes", listFile, "--click-budget"], "pass-a");
       await harnessSessionSecret(harness.origin, false);
       assert.deepEqual(front.log.filter((line) => !/^(GET|HEAD) /.test(line)), ["POST /login"], "Pass A sent a write to the server");

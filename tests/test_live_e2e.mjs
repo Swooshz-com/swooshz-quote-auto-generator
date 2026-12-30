@@ -80,6 +80,9 @@ test("the manifest refuses anything but opaque ids, fixed reasons and an approva
   }
 });
 
+const SAVED_UNTIL = "2026-11-20T00:00:00.000Z";
+const SAVED_LATER = "2026-11-21T00:00:00.000Z";
+
 test("walk targets: manifest quotes first, then the newest owned quotes, ids only", () => {
   const own = [
     { session_id: id(2), updated_at: "2026-11-01" },
@@ -89,8 +92,8 @@ test("walk targets: manifest quotes first, then the newest owned quotes, ids onl
   ];
   assert.deepEqual(walkTargets([id(1)], own, 2), [id(1), id(3), id(4)]);
   assert.deepEqual(walkTargets([], own, 0), []);
-  const doc = targetsDocument([id(1)], [{ id: id(1), reasons: ["generated", "made-up"], sections: 2, lines: 5 }], hex(9));
-  assert.deepEqual(doc, { schema: "sqag-live-walk-targets/v1", copy: hex(9), quote_ids: [id(1)], candidates: [{ id: id(1), reasons: ["generated"], sections: 2, lines: 5 }] });
+  const doc = targetsDocument([id(1)], [{ id: id(1), reasons: ["generated", "made-up"], sections: 2, lines: 5 }], hex(9), SAVED_UNTIL);
+  assert.deepEqual(doc, { schema: "sqag-live-walk-targets/v1", copy: hex(9), saved_until: SAVED_UNTIL, quote_ids: [id(1)], candidates: [{ id: id(1), reasons: ["generated"], sections: 2, lines: 5 }] });
   assert.throws(() => targetsDocument(["quote-name"], []), ManifestError);
 });
 
@@ -151,11 +154,11 @@ test("on a fresh copy of live the ids go to the targets file before any quote is
   const missingFiles = async (quoteId) => {
     opened.push(quoteId);
     const onDisk = JSON.parse(await fs.readFile(file, "utf8"));
-    assert.deepEqual(onDisk, { schema: "sqag-live-walk-targets/v1", quote_ids: [id(2), id(5), id(4), id(3), id(1)], candidates: [] }, "the ids were not written before the first readback");
+    assert.deepEqual(onDisk, { schema: "sqag-live-walk-targets/v1", saved_until: SAVED_UNTIL, quote_ids: [id(2), id(5), id(4), id(3), id(1)], candidates: [] }, "the ids were not written before the first readback");
     throw new Error("Quote readback returned HTTP 503.");
   };
   const first = listingRun(file);
-  await assert.rejects(writeWalkTargets(first, [id(2)], own, missingFiles), /HTTP 503\. .*copy_live_objects_to_rehearsal\.py.*--targets-only/);
+  await assert.rejects(writeWalkTargets(first, [id(2)], own, SAVED_UNTIL, missingFiles), /HTTP 503\. .*copy_live_objects_to_rehearsal\.py.*--targets-only/);
   assert.deepEqual(opened, [id(2)]);
   assert.deepEqual(first.steps.map((entry) => [entry.name, entry.status]), [["copy ids file", "pass"], ["targets file", "fail"]]);
   assert.deepEqual(first.steps[0].detail, { quote_ids: 5, own_not_listed: 0 });
@@ -163,7 +166,7 @@ test("on a fresh copy of live the ids go to the targets file before any quote is
   // After the copy, the same listing opens each quote and writes the candidates with their reasons.
   const copied = async (quoteId) => ({ session_id: quoteId, status: { quote_generated: quoteId === id(2) }, draft_state: { quoteBasisSections: [{ lines: [{}, {}] }] }, draft_files: [] });
   const second = listingRun(file);
-  await writeWalkTargets(second, [id(2)], own, copied);
+  await writeWalkTargets(second, [id(2)], own, SAVED_UNTIL, copied);
   assert.deepEqual(second.steps.map((entry) => [entry.name, entry.status]), [["copy ids file", "pass"], ["targets file", "pass"]]);
   assert.deepEqual(second.steps[1].detail, { candidates: 5 });
   const listed = JSON.parse(await fs.readFile(file, "utf8"));
@@ -174,15 +177,24 @@ test("on a fresh copy of live the ids go to the targets file before any quote is
   // Listed again after a check or a test made a quote on the copy: that quote never came from live, so the first list stays.
   const kept = await fs.readFile(file, "utf8");
   const third = listingRun(file);
-  await assert.rejects(writeWalkTargets(third, [id(2)], [...own, { session_id: id(6), updated_at: "2026-11-06" }], copied), /1 quote\(s\) were made since: keep that file/);
+  await assert.rejects(writeWalkTargets(third, [id(2)], [...own, { session_id: id(6), updated_at: "2026-11-06" }], SAVED_UNTIL, copied), /1 quote\(s\) were made since: keep that file/);
   assert.equal(await fs.readFile(file, "utf8"), kept);
   // A quote the owner picks later is no such quote, and the list of another copy is written over.
-  await writeWalkTargets(listingRun(file), [id(7)], own, copied);
-  assert.equal(JSON.parse(await fs.readFile(file, "utf8")).quote_ids[0], id(7));
+  await writeWalkTargets(listingRun(file), [id(7)], own, SAVED_LATER, copied);
+  const again = JSON.parse(await fs.readFile(file, "utf8"));
+  assert.equal(again.quote_ids[0], id(7));
+  // Listed again after somebody saved a quote of live on the copy: the first list's time stays, or that save would pass as live's own.
+  assert.equal(again.saved_until, SAVED_UNTIL);
   const nextCopy = listingRun(file);
   nextCopy.options.copyId = hex(8);
-  await writeWalkTargets(nextCopy, [], [{ session_id: id(6), updated_at: "2026-11-06" }], copied);
-  assert.deepEqual([JSON.parse(await fs.readFile(file, "utf8"))].map((document) => [document.copy, document.quote_ids]), [[hex(8), [id(6)]]]);
+  await writeWalkTargets(nextCopy, [], [{ session_id: id(6), updated_at: "2026-11-06" }], SAVED_LATER, copied);
+  assert.deepEqual([JSON.parse(await fs.readFile(file, "utf8"))].map((document) => [document.copy, document.saved_until, document.quote_ids]), [[hex(8), SAVED_LATER, [id(6)]]]);
+  // A Pass A that lists again under a new name keeps the time of the first list it was given.
+  const secondPassA = listingRun(path.join(dir, "pass-a-targets-2.json"));
+  secondPassA.options.liveList = again;
+  await writeWalkTargets(secondPassA, [id(2)], own, SAVED_LATER, copied);
+  assert.equal(JSON.parse(await fs.readFile(secondPassA.options.targetsOut, "utf8")).saved_until, SAVED_UNTIL);
+  await fs.rm(secondPassA.options.targetsOut);
   // The listing writes nothing on disk but the targets file.
   assert.deepEqual(await fs.readdir(dir), ["walk-targets.json"]);
   await fs.rm(dir, { recursive: true, force: true });
@@ -196,7 +208,7 @@ test("the candidate list opens at most 30 quotes and reports the owned quotes pa
   const own = Array.from({ length: 55 }, (_, index) => ({ session_id: `quote-${index.toString(16).padStart(24, "0")}`, updated_at: `2026-11-20T${String(index).padStart(4, "0")}` }));
   const opened = [];
   const run = listingRun(file);
-  await writeWalkTargets(run, [], own, async (quoteId) => { opened.push(quoteId); return { status: {} }; });
+  await writeWalkTargets(run, [], own, SAVED_UNTIL, async (quoteId) => { opened.push(quoteId); return { status: {} }; });
   assert.deepEqual(run.steps[0].detail, { quote_ids: MAX_COPY_QUOTES, own_not_listed: 55 - MAX_COPY_QUOTES });
   assert.equal(opened.length, 30);
   const listed = JSON.parse(await fs.readFile(file, "utf8"));
@@ -600,7 +612,7 @@ test("Pass B takes only a passing Pass A walk that downloaded the files", async 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "sqag-pass-a-"));
   const write = async (body) => { const file = path.join(dir, "a.json"); await fs.writeFile(file, JSON.stringify(body)); return file; };
   const step = { name: "quote 1 reopens read-only", status: "pass", detail: { id: id(1), updated_at: "t", files: { xlsx: { available: true, sha256: hex(1), size_bytes: 9 } } } };
-  const good = { schema: "sqag-rehearsal-check/v1", profile: "live-readonly", result: "pass", downloaded_files: true, comparison_format: rehearsalCheck.COMPARISON_FORMAT, steps: [step] };
+  const good = { schema: "sqag-rehearsal-check/v1", profile: "live-readonly", result: "pass", downloaded_files: true, comparison_format: rehearsalCheck.COMPARISON_FORMAT, saved_on_copy: [], steps: [step] };
   assert.deepEqual([...(await readPassAFiles(await write(good))).keys()], [id(1)]);
   for (const bad of [{ ...good, result: "fail" }, { ...good, downloaded_files: false }, { ...good, profile: "seed" }, { ...good, steps: [] }]) {
     await assert.rejects(readPassAFiles(await write(bad)), UsageError);
@@ -610,6 +622,11 @@ test("Pass B takes only a passing Pass A walk that downloaded the files", async 
   const { comparison_format: _sign, ...older } = good;
   for (const other of [older, { ...good, comparison_format: rehearsalCheck.COMPARISON_FORMAT + 1 }, { ...good, comparison_format: String(rehearsalCheck.COMPARISON_FORMAT) }]) {
     await assert.rejects(readPassAFiles(await write(other)), (error) => error instanceof UsageError && /same scripts for both passes/.test(error.message));
+  }
+  // A later walk on the copy, after the UAT saved a quote there: live would read as "changed since", and a healthy release would go back.
+  const { saved_on_copy: _saved, ...silent } = good;
+  for (const later of [{ ...good, saved_on_copy: [id(1)] }, silent, { ...good, saved_on_copy: 0 }]) {
+    await assert.rejects(readPassAFiles(await write(later)), (error) => error instanceof UsageError && /first passing Pass A.*Nothing was checked/.test(error.message));
   }
 
   // A picked quote that Pass A did not walk stops Pass B before any request.
@@ -650,7 +667,7 @@ test("a second Pass A on the same copy walks no quote made there, so Pass B miss
   const [list, cases] = [path.join(dir, "walk-targets.json"), path.join(dir, "cases.json")];
   await fs.writeFile(cases, JSON.stringify({ ...JSON.parse(await fs.readFile(committedManifest, "utf8")), approval: { approved: true, approved_at: "2026-11-20", record: "issuecomment-1234567" }, cases: [{ id: id(1), reasons: ["generated"] }] }));
   const inputs = async (guard = {}) => loadRunInputs(parseArgs([...base, "--manifest", cases, "--live-quotes", list, "--db-guard", await guardFile(guard)], env));
-  const write = async (ids, copy) => fs.writeFile(list, JSON.stringify(targetsDocument(ids, [], copy)));
+  const write = async (ids, copy) => fs.writeFile(list, JSON.stringify(targetsDocument(ids, [], copy, SAVED_UNTIL)));
   const thisCopy = rehearsalCheck.copyIdentity({ dbGuardResult: { host: "ep-quiet-copy-a1b2c3.example.test", branch_name: "rehearsal-copy-abc1234" } });
   await write([1, 2, 3, 4].map(id), thisCopy);
   const options = await inputs();
@@ -662,6 +679,14 @@ test("a second Pass A on the same copy walks no quote made there, so Pass B miss
     api: { get: async () => ({ status: () => 404, json: async () => ({ error: "Not found" }) }) } }, options.manifestIds.ids, onLive.map((n) => ({ session_id: id(n) })));
   assert.deepEqual(await passB(1, 2, 3, 4), [], "a healthy live");
   assert.deepEqual(await passB(1, 2, 4), [id(3)], "live lost a quote nobody picked");
+  // A quote of live that the UAT saved on the copy is walked, and named: it is no longer as live has it.
+  const reads = (savedAt) => [{ id: id(1), updated_at: "2026-11-20T00:00:00.000900Z" }, { id: id(2), updated_at: "2026-11-20T00:00:00Z" }, { id: id(4), updated_at: savedAt }];
+  assert.deepEqual(rehearsalCheck.savedOnCopy(reads("2026-11-04T10:00:00Z"), options.liveList), []);
+  for (const savedAt of ["2026-11-20T00:00:00.001Z", "2026-11-25T15:02:54.309221Z", null, "no time"]) {
+    assert.deepEqual(rehearsalCheck.savedOnCopy(reads(savedAt), options.liveList), [id(4)], String(savedAt));
+  }
+  assert.equal(rehearsalCheck.newestSave([...own, { session_id: id(5) }, { session_id: id(6), updated_at: "2026-11-20T00:00:00.000900Z" }]), SAVED_UNTIL);
+  assert.equal(rehearsalCheck.newestSave([]), null);
   // Pass B on live takes every quote of the login, as before.
   assert.deepEqual(rehearsalCheck.cameFromLive({}, own), own);
 
@@ -669,7 +694,7 @@ test("a second Pass A on the same copy walks no quote made there, so Pass B miss
   const refused = (error) => error instanceof UsageError && /not a quote list of this copy/.test(error.message);
   await assert.rejects(inputs({ branch_name: "rehearsal-copy-def5678" }), refused);
   await assert.rejects(inputs({ host: "ep-other-copy-a1b2c3.example.test" }), refused);
-  for (const text of ["{", "null", JSON.stringify(targetsDocument([id(1)], [])), JSON.stringify({ ...targetsDocument([id(1)], [], thisCopy), quote_ids: ["a name"] }), JSON.stringify({ ...targetsDocument([], [], thisCopy) })]) {
+  for (const text of ["{", "null", JSON.stringify(targetsDocument([id(1)], [], undefined, SAVED_UNTIL)), JSON.stringify({ ...targetsDocument([id(1)], [], thisCopy, SAVED_UNTIL), quote_ids: ["a name"] }), JSON.stringify(targetsDocument([], [], thisCopy, SAVED_UNTIL)), JSON.stringify(targetsDocument([id(1)], [], thisCopy, null))]) {
     await fs.writeFile(list, text);
     await assert.rejects(inputs(), refused, text);
   }

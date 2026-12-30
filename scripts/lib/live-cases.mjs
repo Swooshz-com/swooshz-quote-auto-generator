@@ -105,13 +105,15 @@ export function copyTargets(manifestIds, ownSessions) {
 }
 
 // quote_ids: the copy ids (copyTargets). candidates: what the owner picks manifest cases from.
-// `copy` names the copy of live the ids were read on (a hash).
-export function targetsDocument(targets, candidates, copy) {
+// `copy` names the copy of live the ids were read on (a hash); `saved_until` is the newest save it held then, so a quote
+// with a later one was saved on the copy.
+export function targetsDocument(targets, candidates, copy, savedUntil) {
   if (targets.length > MAX_COPY_QUOTES) throw new ManifestError(`the targets file holds at most ${MAX_COPY_QUOTES} quote ids`);
   for (const id of targets) if (!QUOTE_ID_RE.test(id)) throw new ManifestError("a target is not an opaque quote id");
   return {
     schema: TARGETS_SCHEMA,
     copy,
+    saved_until: savedUntil,
     quote_ids: targets,
     candidates: candidates.slice(0, MAX_CANDIDATES).map((item) => ({
       id: item.id, reasons: item.reasons.filter((code) => REASON_CODES.includes(code)), sections: item.sections, lines: item.lines,
@@ -119,8 +121,9 @@ export function targetsDocument(targets, candidates, copy) {
   };
 }
 
-// The quote ids of a targets file made on this very copy, or null for anything else.
+// A targets file made on this very copy, or null for anything else.
 export function listedOnCopy(document, copy) {
-  const ids = document?.schema === TARGETS_SCHEMA && document.copy === copy ? document.quote_ids : null;
-  return Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === "string" && QUOTE_ID_RE.test(id)) ? ids : null;
+  if (document?.schema !== TARGETS_SCHEMA || document.copy !== copy || !Number.isFinite(Date.parse(document.saved_until))) return null;
+  const ids = document.quote_ids;
+  return Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === "string" && QUOTE_ID_RE.test(id)) ? document : null;
 }

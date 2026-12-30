@@ -629,7 +629,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      copy until Pass A has passed: a picked quote that a check or a person
      saves first can no longer be compared with live (8.4). If Pass A itself is
      wrong and has to be mended, keep its result file and leave the picked
-     quotes alone until it has run again.
+     quotes alone until it has run again: the first passing `pass-a.json` is
+     the one Pass B needs. When one of the walked quotes was saved before any
+     Pass A passed, this copy can give none: make a new copy.
      Pass B (8.4) needs the same scripts as Pass A. Run both from one checkout
      and keep it until 8.5 is done; when Pass B refuses Pass A's result as made
      by other scripts, run Pass B from the checkout that made it.
@@ -645,6 +647,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      The walk reopens every manifest quote and the newest quotes the login
      owns that came from live. The step `walk targets` counts the others as
      `not_from_live`: live never had them, so Pass B must not look for them.
+     Its last line and result name in `saved_on_copy` each walked quote that was
+     saved on the copy after the first list. Pass B refuses a result with one.
      It downloads each quote's current XLSX and PDF and checks them
      against their recorded hashes; a quote with no current PDF (Excel-only,
      the default) is recorded, not failed. It checks that every block has its
@@ -704,9 +708,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `detail` (sizes, budgets, lock, samples, every failure in `failures`);
      its `error` is cut. Pass A passes only if all three
      checks pass, `pass-a-targets.json` lists the same ids as
-     `walk-targets.json`, in any order (on a second walk all but those deleted on
-     the copy since), and `copy-app.js` has the same hash as
-     `rehearsal-app.js`. Any failure holds promotion. Keep the copy up for
+     `walk-targets.json`, in any order (the first walk only), and
+     `copy-app.js` has the same hash as `rehearsal-app.js`. Any failure holds promotion. Keep the copy up for
      8.2.
 
    **8.2 UAT on the copy, before live: the agent first, then the owner.**
@@ -827,13 +830,40 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      owner gives a new OK.
    - **UAT fail.** The fix goes back to the builder. The next candidate
      replaces the image on the same copy: set its `REHEARSAL_IMAGE_ID`,
-     redeploy and run 8.1's walk and checks again, then this step again. The
-     second walk takes the same `walk-targets.json`; do not list again. So it
-     walks the picked quotes and the newest of live's own, and none that the
-     checks, the feature run or the UAT made here. Give its result another name
-     and keep the first `pass-a.json`: Pass B compares with the last one, and the
-     first shows what a quote was before the UAT changed it (8.5). A picked quote
-     deleted on the copy stops the walk: that needs a new copy.
+     redeploy and run 8.1's walk and checks again, then this step again.
+     - Give every file they write a new name (`pass-a-2.json`,
+       `pass-a-targets-2.json`, `copy-app-2.js` and so on). As it stands, the
+       command writes over the first `pass-a.json`, the one file Pass B needs.
+     - The walk takes the same `walk-targets.json`. Do not list the copy ids or
+       the candidates again, and do not copy files again, once something wrote to
+       the copy. So it walks no quote that the checks, the feature run or the UAT
+       made here. It proves that this candidate opens the quotes, and may name
+       some in `saved_on_copy`. A picked quote deleted on the copy stops it: that
+       needs a new copy.
+     - The past-quotes count (8.1) stays the first one: run again, it also counts
+       what was made here, and `walk-targets.json` cannot tell them apart, as it
+       lacks the quotes of other staff.
+     - **Straight after that walk, compare this candidate with the first Pass
+       A**, on the copy, from the checkout that made it and in the same session
+       (the rehearsal sign-in):
+
+       ```powershell
+       node scripts\rehearsal-check.mjs --profile live-readonly --base-url $copy --manifest deploy\rehearsal\live-cases.json --expect-files "$out\pass-a.json" --result "$out\candidate-2-compared.json" --db-guard $copyGuard
+       ```
+
+       Like Pass B it compares the recorded files, whether each is offered and
+       whether the quote counts as generated, never how a quote looks. So a
+       candidate that answers one of those differently stops here, as it would on
+       live, where a healthy release would then go back. Do not go on to 8.3 with
+       such a difference:
+       - It is a mistake: back to the builder.
+       - It is wanted: the first Pass A no longer fits. Give Pass B this
+         candidate's own Pass A if its `saved_on_copy` is empty, else make a new
+         copy (8.1).
+       - A quote saved here reads `changed since`, one deleted here `no longer on
+         live`, and that one, or nothing left to compare, fails the last step. That
+         is no fault of the candidate: compare those quotes' `files` and
+         `generated` in the two Pass A results by hand.
    - **Cap and cleanup.** Without a pass or an extension 24 hours after the
      hand-off, or when the owner abandons the candidate, live is not touched
      and step 9 runs.
@@ -888,7 +918,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `webapp/static` that differs, or look at the image live runs.
 
    **8.4 Pass B: the live read-only walk.** Run the live read-only check with
-   the same manifest and Pass A's result. It reads the live sign-in from
+   the same manifest and the first passing Pass A's result, `pass-a.json`, also
+   when a later candidate was walked on the copy (8.2 has the one exception). It
+   reads the live sign-in from
    `SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL` and
    `SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD` only, never the rehearsal
    names, and `toolkit env run` feeds them from the credential store to this
@@ -906,9 +938,10 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    quote's recorded XLSX and PDF hashes and sizes on live with what Pass A
    downloaded and checked on the copy, unless the quote was saved again after
    the copy was taken. It does not start when a picked quote is missing from
-   Pass A's result, or when other scripts than these made that result: run both
-   passes with the same scripts. A run that did not start checked nothing and
-   writes no result: mend what it names and run it again, before 8.5.
+   Pass A's result, when other scripts than these made that result (run both
+   passes with the same scripts), or when a quote in it was saved on the copy
+   first (give it the first passing one). A run that did not start checked
+   nothing and writes no result: mend what it names and run it again, before 8.5.
    Its last line says how many picked quotes it compared (`compared`).
    `compared_by_record` names those of them with a file that the copy or live
    does not offer, because their company profile or pricing reference was saved
@@ -999,10 +1032,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - Nothing compared: look at each quote in `not_compared`. `changed since` is
      in order when staff say they saved it after the copy was taken; the
      recorded hashes and sizes are in both results, in the `files` of its
-     `reopens read-only` step. After a second Pass A on the same copy it can
-     also be the UAT that saved the quote there: then `updated_at` in the first
-     `pass-a.json` is the one on live, and it is in order when the hashes and
-     sizes there are live's too. `no file on either side` is in order when it is a
+     `reopens read-only` step. `no file on either side` is in order when it is a
      draft: Pass A has `generated` false.
 
    All in order: record who said what and what was compared, and keep the
