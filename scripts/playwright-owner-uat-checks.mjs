@@ -289,14 +289,17 @@ async function verifyDelayedGenerationAdmission(page,cell,editor,index,outputDir
   await page.route('**/api/quote-sessions',pauseSave);page.on('request',observe);
   try {
     await page.locator('#sideDownloadButton').click();await entered;
-    const focusTrail=[];let reachedPrice=false;
-    for(let count=0;count<40;count++) {
-      await page.keyboard.press('Shift+Tab');
-      const focus=await page.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,field:document.activeElement.dataset.outputEditField}));focusTrail.push(focus);
-      if(focus.field==='unit_price_override'){reachedPrice=true;break;}
+    // Tab does not reach the page behind the open window; a price focused there some other way still does not open.
+    const focusTrail=[];
+    for(const key of ['Shift+Tab','Shift+Tab','Shift+Tab','Tab','Tab','Tab']) {
+      await page.keyboard.press(key);
+      focusTrail.push(await page.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,field:document.activeElement.dataset.outputEditField})));
     }
-    assert.equal(reachedPrice,true,'Exercise keyboard traversal behind the existing modal');
-    await page.keyboard.press('Enter');assert.equal(await editor.count(),0,'Busy generation must refuse opening another editor');
+    assert(focusTrail.every(({field})=>!field),'Tab reached a price behind the open window: '+JSON.stringify(focusTrail));
+    await page.locator('tr[data-output-row="'+index+'"] [data-output-edit-field="unit_price_override"]').focus();
+    // The window stops the key itself, so the click is what meets the price's own refusal while the page is busy.
+    await page.keyboard.press('Enter');assert.equal(await editor.count(),0,'A key opened a price behind the open window');
+    await cell.locator('.output-cell-text').dispatchEvent('click');assert.equal(await editor.count(),0,'Busy generation must refuse opening another editor');
     // Inject only a transient editor fixture to challenge final dispatch even if
     // a future entry or delayed event bypasses the busy opening guard.
     await page.evaluate(i=>{

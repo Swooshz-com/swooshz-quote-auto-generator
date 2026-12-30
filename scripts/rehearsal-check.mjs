@@ -124,6 +124,9 @@ const TERMINAL = ["completed", "degraded", "needs_review", "blocked", "failed"];
 const AI_DRAFT_TIMEOUT_MS = 240000;
 const GENERATION_TIMEOUT_MS = 120000;
 const SAVE_TIMEOUT_MS = 30000;
+// How long a step of the page may wait for the app's answer to its save before it counts as stuck. A slow server still
+// answers: one of CI's took more than 30 s (run 50603363045, 20 Dec 2026).
+const STEP_SAVE_TIMEOUT_MS = 120000;
 // The pricing-reference save runs AI enrichment on a real server (about 36 s
 // on the d07c910 rehearsal), so it gets a longer limit than other saves.
 export const PRICING_SAVE_TIMEOUT_MS = 120000;
@@ -635,6 +638,18 @@ export function quoteSaveWaitMs(saveTimes, now) {
   return Number.isFinite(last) ? Math.max(0, last + QUOTE_SAVE_WINDOW_MS - now) : 0;
 }
 
+// A press that saves the quote before the page goes on to the panel `there`. The page counts as busy ("Output is being prepared.")
+// until the app has answered the save, also while the next step is shown already, so the press is over only then. The app's own
+// "Quote not saved" box fails it at once; the limit is for an answer that never comes.
+async function pressAndSave(run, button, there) {
+  const { page } = run;
+  const before = run.trace.sequence;
+  await page.locator(button).click();
+  const end = await page.waitForFunction((panel) => !appIsBusy() && (document.querySelector("#excelGeneratingModal.is-ready") ? "refused"
+    : document.querySelector(panel) && "there"), there, { timeout: STEP_SAVE_TIMEOUT_MS }).then((value) => value.jsonValue(), () => "stuck");
+  if (end !== "there") throw new Error(`${button} did not lead to ${there} (${end}). ${await stepBlockReason(run, before)}`);
+}
+
 async function createQuoteDraft(run, images, projectNumber) {
   const wait = quoteSaveWaitMs(run.trace.saveTimes, Date.now());
   if (wait > 0) {
@@ -649,8 +664,7 @@ async function createQuoteDraft(run, images, projectNumber) {
   await page.locator("#imageIntake").waitFor({ state: "visible", timeout: 15000 });
   await page.locator("#imageInput").setInputFiles({ name: "rehearsal-booth-render.png", mimeType: "image/png", buffer: images.render });
   await page.locator("#fileList .file-item").filter({ hasText: "rehearsal-booth-render.png" }).waitFor({ state: "visible", timeout: 15000 });
-  await page.locator("#sideNextButton").click();
-  await page.locator("#customerDetailsPanel").waitFor({ state: "visible", timeout: 15000 });
+  await pressAndSave(run, "#sideNextButton", "#customerDetailsPanel.is-active");
   await page.locator("#profileSelect").selectOption({ label: PACK_LABEL });
   for (const [selector, value] of [
     ["#clientNameEditor", CUSTOMER], ["#clientAttentionEditor", "Rehearsal Review Team"],
@@ -659,8 +673,7 @@ async function createQuoteDraft(run, images, projectNumber) {
     ["#projectNumberEditor", projectNumber],
   ]) await page.locator(selector).fill(value);
   await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
-  await page.locator("#sideNextButton").click();
-  await page.locator("#quoteCompanyPanel").waitFor({ state: "visible", timeout: 15000 });
+  await pressAndSave(run, "#sideNextButton", "#quoteCompanyPanel.is-active");
   const companyOption = run.options.fileStorage ? "" : `${COMPANY_PROFILE_PREFIX}${run.companyProfileId}`;
   if (companyOption) {
     assert(run.companyProfileId, "No seeded company profile to select.");
@@ -677,11 +690,7 @@ async function createQuoteDraft(run, images, projectNumber) {
     ["#companyTitleEditor", "Project Manager"], ["#companyDateLabelEditor", "Date:"],
     ["#personLabelEditor", "Name:"], ["#stampLabelEditor", STAMP_LABEL], ["#dateLabelEditor", "Date:"],
   ]) await page.locator(selector).fill(value);
-  const before = run.trace.sequence;
-  await page.locator("#topbarBrandButton").click();
-  await page.locator("#quoteDashboardPanel.is-active").waitFor({ state: "visible", timeout: 20000 }).catch(async (error) => {
-    throw new Error(`${error.message.split("\n")[0]} ${await dashboardBlockReason(run, before)}`);
-  });
+  await pressAndSave(run, "#topbarBrandButton", "#quoteDashboardPanel.is-active");
   // The page opens the dashboard only once the whole quote is saved. On a slow browser the save that follows the logo may have
   // sent it all before the click, which then sends nothing: any save of this quote counts, and the server says what it holds.
   const saved = await waitUntil(() => [...run.trace.saves].reverse().find((item) => item.sequence > start && item.status === 200
@@ -698,14 +707,14 @@ async function createQuoteDraft(run, images, projectNumber) {
   return sessionId;
 }
 
-// Why the dashboard did not open: codes and counts only, never quote text.
-async function dashboardBlockReason(run, before) {
+// Why the page did not go on: codes and counts only, never quote text.
+async function stepBlockReason(run, before) {
   const saves = run.trace.saves.filter((item) => item.sequence > before).map((item) => item.status);
   const app = await run.page.evaluate(() => ({
     busy: appBusyTitle(), view: state.activeAppView,
     errors: document.querySelectorAll("#stepMessagePopup.is-error:not([hidden]) #stepMessagePopupMessages p").length,
   })).catch(() => ({}));
-  return `Saves since the click: ${saves.join(", ") || "none"}. App busy: ${app.busy || "no"}; view: ${app.view || "unknown"}; error messages: ${app.errors ?? "unknown"}. Refused requests: ${run.trace.refused.join("; ") || "none"}.`;
+  return `Saves since the click: ${run.trace.sequence - before} sent, answers: ${saves.join(", ") || "none"}. App busy: ${app.busy || "no"}; view: ${app.view || "unknown"}; error messages: ${app.errors ?? "unknown"}. Refused requests: ${run.trace.refused.join("; ") || "none"}.`;
 }
 
 // The same deterministic basis the alpha smoke uses: two catalogue lines, no AI.
