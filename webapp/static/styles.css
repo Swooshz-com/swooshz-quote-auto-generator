@@ -4204,8 +4204,12 @@ h3 {
 /* ============================================================
    IMAGE INTAKE
    ============================================================ */
+/* On Upload the files are on the left and the card with the prices on the right (owner, INT-SQAG-202612250026). */
 .image-intake {
+  display: grid;
   grid-area: intake;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  align-items: start;
   margin-bottom: 0;
   padding: 17px 0;
   border: 1px solid var(--line);
@@ -4312,6 +4316,10 @@ h3 {
 .dropzone:hover .drop-action {
   border-color: var(--green);
   color: var(--green);
+}
+
+.image-intake-files {
+  min-width: 0;
 }
 
 .image-intake .known-details-control {
@@ -4464,7 +4472,7 @@ h3 {
 }
 
 .side-workspace .file-list {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -4586,13 +4594,15 @@ h3 {
 
 .pricing-reference-panel {
   box-sizing: border-box;
-  display: grid;
-  grid-template-columns: minmax(0, 260px) minmax(0, 292px) minmax(0, 1fr);
-  gap: 16px 34px;
-  align-items: stretch;
-  margin: 17px 17px 18px;
-  padding: 14px 0 16px;
-  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0 17px 0 0;
+  padding: 16px;
+  border: 1px solid #d1dae5;
+  border-radius: var(--radius-md);
+  background: #ffffff;
+  box-shadow: var(--shadow-sm);
 }
 
 .company-preset-panel {
@@ -4614,6 +4624,11 @@ h3 {
   font-weight: 850;
 }
 
+.pricing-reference-panel h3 {
+  flex: 1 0 100%;
+  font-size: 16px;
+}
+
 .pricing-reference-panel p,
 .company-preset-panel p {
   margin: 0;
@@ -4628,7 +4643,13 @@ h3 {
   min-width: 0;
 }
 
-.pricing-reference-copy,
+.pricing-reference-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
 .company-preset-copy {
   display: grid;
   align-self: center;
@@ -4637,12 +4658,7 @@ h3 {
 }
 
 .pricing-reference-heading {
-  display: flex;
-  flex-direction: column;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 8px;
-  width: 100%;
+  display: contents;
 }
 
 .company-preset-heading {
@@ -4678,16 +4694,6 @@ h3 {
   min-width: 0;
 }
 
-.pricing-reference-control-group {
-  grid-column: 2;
-  grid-row: 1;
-}
-
-.pricing-reference-panel .quote-commercial-card {
-  grid-column: 3;
-  grid-row: 1;
-}
-
 .company-preset-panel .company-preset-profile-card {
   grid-column: 2;
 }
@@ -4713,9 +4719,17 @@ h3 {
   height: 100%;
 }
 
-.pricing-reference-panel .pricing-reference-card,
-.company-preset-panel .company-preset-profile-card {
-  min-height: 156px;
+.pricing-reference-panel .pricing-reference-card {
+  height: auto;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}
+
+.pricing-reference-panel .quote-commercial-card {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
 }
 
 .quote-commercial-fields {
@@ -4755,7 +4769,6 @@ h3 {
   width: 100%;
 }
 
-.pricing-reference-card .compact-control,
 .company-preset-profile-card .compact-control {
   width: min(258px, 100%);
 }
@@ -4763,7 +4776,6 @@ h3 {
 .pricing-reference-baseline {
   display: grid;
   gap: 8px;
-  width: min(258px, 100%);
 }
 
 .pricing-reference-baseline-title {
@@ -4782,8 +4794,9 @@ h3 {
 
 .pricing-reference-baseline-chip {
   display: inline-grid;
+  flex: 1;
   gap: 2px;
-  min-width: 104px;
+  min-width: 0;
   padding: 7px 10px;
   border: 1px solid #d8e4f2;
   border-radius: var(--radius-sm);
@@ -5061,11 +5074,15 @@ h3 {
   align-items: end;
 }
 
+.side-workspace .pricing-reference-panel label,
+.side-workspace .pricing-reference-panel .field-control,
 .side-workspace .quote-details-panel label,
 .side-workspace .quote-details-panel .field-control {
   font-weight: 780;
 }
 
+.side-workspace .pricing-reference-panel input,
+.side-workspace .pricing-reference-panel select,
 .side-workspace .quote-details-panel input,
 .side-workspace .quote-details-panel textarea,
 .side-workspace .quote-details-panel select {
@@ -8794,12 +8811,16 @@ body.privacy-page {
     justify-content: stretch;
   }
 
-  .pricing-reference-panel,
-  .pricing-reference-controls,
-  .pricing-reference-control-group,
+  .image-intake {
+    display: block;
+  }
+
+  .pricing-reference-panel {
+    margin: 18px 17px 0;
+  }
+
   .company-preset-panel,
   .company-preset-controls,
-  .pricing-reference-panel .settings-note,
   .company-preset-panel .settings-note {
     justify-items: stretch;
     width: 100%;
@@ -8807,27 +8828,20 @@ body.privacy-page {
     text-align: left;
   }
 
-  .pricing-reference-panel,
   .company-preset-panel {
     width: auto;
   }
 
-  .pricing-reference-panel,
-  .pricing-reference-controls,
-  .pricing-reference-control-group,
   .company-preset-panel,
   .company-preset-controls {
     grid-template-columns: 1fr;
   }
 
-  .pricing-reference-control-group,
-  .pricing-reference-panel .quote-commercial-card,
   .company-preset-control-group {
     grid-column: auto;
     grid-row: auto;
   }
 
-  .pricing-reference-copy,
   .company-preset-copy {
     grid-row: auto;
   }

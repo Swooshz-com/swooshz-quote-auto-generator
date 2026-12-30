@@ -36847,7 +36847,7 @@ QUOTE_SESSION_DRAFT_PROGRESS_LABELS = {
 
 
 def quote_session_draft_progress(draft_state: dict[str, Any]) -> dict[str, str]:
-    """The first unfinished step of a saved quote, the one it opens at (app.js `savedQuoteStep`), never the step staff
+    """The first unfinished step of a saved quote, the one it opens at (app.js `firstUnfinishedStep`), never the step staff
     last stood on: Upload until it was analysed, then Quote Basis until it is confirmed (#732)."""
     if not isinstance(draft_state, dict) or not draft_state:
         return {}
