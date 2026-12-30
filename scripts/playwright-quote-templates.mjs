@@ -656,6 +656,37 @@ try {
   assert.equal(await tagged("synthetic-tag-a"), copyTemplateId, "the server stored the pick");
   await shot(page, "manage-template-tag", ".pricing-reference-settings-panel");
 
+  step("Cancel shows how many pricing references use a template, also after one was tagged with the template open");
+  const usage = (id) => page.locator("#qtList .qt-row", { has: page.locator(`#qtMore-${id}`) }).locator(".qt-row-meta");
+  await openTemplates(page);
+  await listReady(page);
+  assert.equal(await usage(extra.id).innerText(), "Not used by any pricing reference yet");
+  await page.getByRole("button", { name: "Edit Tag me", exact: true }).click();
+  await page.locator("#settingsPricingTab").click();
+  await page.locator("#deletePricingReferenceSelect").selectOption("company::synthetic-tag-b");
+  await tagSelect.selectOption(extra.id);
+  await tagStatus.getByText('Quotes priced with "Synthetic Tag B" now use Tag me.').waitFor();
+  await page.locator("#settingsTemplatesTab").click();
+  assert.equal((await editorState(page)).editing, true);
+  await page.locator("#qtCancelButton").click();
+  await listReady(page);
+  assert.equal(await usage(extra.id).innerText(), "Used by 1 pricing reference");
+  await page.waitForFunction((id) => document.activeElement.id === id, `qtMore-${extra.id}`);
+  // Opened and cancelled without leaving the section, the list is not read again.
+  const listReads = [];
+  const countReads = (request) => { if (request.method() === "GET" && request.url() === base + API) listReads.push(1); };
+  page.on("request", countReads);
+  await page.getByRole("button", { name: "Edit Tag me", exact: true }).click();
+  await page.locator("#qtCancelButton").click();
+  assert.equal(await focusId(page), `qtMore-${extra.id}`);
+  page.off("request", countReads);
+  assert.deepEqual(listReads, []);
+  await page.locator("#settingsPricingTab").click();
+  await page.locator("#deletePricingReferenceSelect").selectOption("company::synthetic-tag-b");
+  await tagSelect.selectOption("default");
+  await tagStatus.getByText('Quotes priced with "Synthetic Tag B" now use the workspace default (Standard copy).').waitFor();
+  await page.locator("#deletePricingReferenceSelect").selectOption("company::synthetic-tag-a");
+
   step("the pricing reference's template by keyboard: arrow keys only look, Escape goes back, Enter saves once");
   tagPosts.length = 0;
   await tagSelect.focus();
@@ -824,6 +855,18 @@ try {
     /^\d+ pricing references? uses? it\. (It|They) will switch to the workspace default \(Standard\)\. It is the workspace default, so Standard becomes the default\. Quotes already made keep their layout\.$/);
   await page.locator("#qtDeleteCancel").click();
 
+  step("two templates saved under one name before the server refused that: each saves again as it is");
+  const [first, second] = await page.evaluate(() => ["Synthetic 8", "Synthetic 9"].map((name) => quoteTemplatesSettings.savedTemplates().find((template) => template.name === name).id));
+  sql("update sqag_quote_templates set name = 'SYNTHETIC 8' where template_id = ?", second);
+  await page.locator("#settingsPricingTab").click();
+  await openTemplates(page);
+  await listReady(page);
+  await page.getByRole("button", { name: "Edit SYNTHETIC 8", exact: true }).click();
+  await page.locator("#qtSaveButton").click();
+  await page.locator("#qtListStatus").getByText('"SYNTHETIC 8" is ready').waitFor();
+  assert.deepEqual(await page.evaluate((ids) => ids.map((id) => quoteTemplatesSettings.template(id)).map(({ name, save_number }) => [name, save_number]), [first, second]),
+    [["Synthetic 8", 1], ["SYNTHETIC 8", 2]]);
+
   step("the last free place is taken meanwhile: the draft stays, and Save works once a place is free");
   const answers = []; // the server's answer to each new template the page sends
   page.on("response", (response) => { if (response.request().method() === "POST" && response.url() === base + API) answers.push(response.status()); });
@@ -857,7 +900,11 @@ try {
   await startChangedCopy(page, "Same name");
   const same = (await otherAdmin("POST", API, { definition: { ...definition, name: "Same name" } })).template;
   assert.deepEqual(await pressSave(), [409]);
+  // The server's own refusal, which names the name and not the limit, shows where the page's own check does.
+  await page.locator("#qtNameError").getByText("Another template already has this name.", { exact: true }).waitFor();
+  assert.ok(await page.locator("#qtSaveError").isHidden(), "the name says it, not a second message");
   await listReady(page);
+  assert.deepEqual([await focusId(page), await page.locator("#qtNameInput").inputValue(), (await editorState(page)).editing], ["qtNameInput", "Same name", true]);
   assert.deepEqual(await pressSave(), [], "a name that is taken is never sent");
   assert.equal(await page.locator("#qtNameError").innerText(), "Another template already has this name.");
   assert.deepEqual([await focusId(page), (await editorState(page)).editing], ["qtNameInput", true]);

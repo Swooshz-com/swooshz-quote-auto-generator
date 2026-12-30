@@ -1,0 +1,686 @@
+{
+ "customer_summary": {
+  "customer_name": "Synthetic Customer",
+  "project_name": "Synthetic Project",
+  "show_name": "Synthetic Show",
+  "project_number": "SQ-MY53RQNO",
+  "event_or_project_date": "2026-12-27"
+ },
+ "pricing_reference": {
+  "id": "synthetic-reference",
+  "display_name": "Synthetic Reference",
+  "source": "company"
+ },
+ "commercials": {
+  "currency": "USD",
+  "tax_label": "GST",
+  "tax_rate": 0.09,
+  "exchange_rate": 1,
+  "subtotal": 180,
+  "tax_amount": 16.2,
+  "grand_total": 196.2
+ },
+ "status": {
+  "quote_generated": true
+ },
+ "draft_state": {
+  "version": 5,
+  "activeAppView": "quote",
+  "quoteSessionDraftSaveStarted": true,
+  "profileId": "",
+  "pricingReferenceId": "synthetic-reference",
+  "pricingReferenceSource": "company",
+  "quoteCommercialLifecycle": "NEW_UNINITIALISED",
+  "quoteCommercialReview": null,
+  "quoteCommercialTouched": {
+   "quoteCurrency": true,
+   "quoteExchangeRate": false,
+   "quoteTaxLabel": false,
+   "quoteTaxRate": false
+  },
+  "quoteDetails": {
+   "quote_date": "2026-12-27",
+   "project_number": "SQ-MY53RQNO",
+   "client": {
+    "name": "Synthetic Customer",
+    "attention": "Synthetic Reviewer",
+    "title": "Synthetic Lead",
+    "address": "Synthetic address"
+   },
+   "project": {
+    "title": "Synthetic Project",
+    "show_name": "Synthetic Show",
+    "known_details": ""
+   },
+   "company": {
+    "name": "Synthetic Quote Company",
+    "header_details": "Synthetic Quote Company | Singapore"
+   },
+   "currency": "USD",
+   "exchange_rate": 1,
+   "tax": {
+    "label": "GST",
+    "rate": 0.09
+   },
+   "quote_text": {
+    "terms_heading": "Terms & Conditions:",
+    "payment_terms": [],
+    "notes_heading": "Note:",
+    "standard_notes": [],
+    "acceptance_text": "We accept the quotation amount and the terms",
+    "person_label": "Person in charge",
+    "stamp_label": "Company name & stamp",
+    "date_label": "Date:"
+   },
+   "signature": {
+    "company_signatory": "Synthetic Signatory",
+    "company_title": "Synthetic Title",
+    "company_date_label": "Date:"
+   },
+   "rich_text": {
+    "clientName": "<div>Synthetic Customer</div>",
+    "clientAttention": "<div>Synthetic Reviewer</div>",
+    "clientTitle": "<div>Synthetic Lead</div>",
+    "clientAddress": "<div>Synthetic address</div>",
+    "projectTitle": "<div>Synthetic Project</div>",
+    "projectNumber": "<div>SQ-MY53RQNO</div>",
+    "headerDetails": "<div>Synthetic Quote Company | Singapore</div>",
+    "termsHeading": "<div>Terms &amp; Conditions:</div>",
+    "paymentTerms": "<div><br></div>",
+    "notesHeading": "<div>Note:</div>",
+    "standardNotes": "<div><br></div>",
+    "quoteCompanyName": "<div>Synthetic Quote Company</div>",
+    "acceptanceText": "<div>We accept the quotation amount and the terms</div>",
+    "companySignatory": "<div>Synthetic Signatory</div>",
+    "companyTitle": "<div>Synthetic Title</div>",
+    "companyDateLabel": "<div>Date:</div>",
+    "personLabel": "<div>Person in charge</div>",
+    "stampLabel": "<div>Company name &amp; stamp</div>",
+    "dateLabel": "<div>Date:</div>"
+   },
+   "commercial_snapshot": {
+    "schema": "swooshz.quote-commercial-snapshot.v2",
+    "version": 2,
+    "owner": "quote",
+    "lifecycle": "NEW_UNINITIALISED",
+    "origin": "new_quote",
+    "presence": {
+     "currency": "captured",
+     "exchange_rate": "captured",
+     "tax": "captured",
+     "company_name": "captured",
+     "header_details": "captured",
+     "logo": "captured",
+     "terms_heading": "captured",
+     "payment_terms": "intentional_empty",
+     "notes_heading": "captured",
+     "standard_notes": "intentional_empty",
+     "acceptance_text": "captured",
+     "person_label": "captured",
+     "stamp_label": "captured",
+     "date_label": "captured",
+     "company_signatory": "captured",
+     "company_title": "captured",
+     "company_date_label": "captured",
+     "rich_text": "captured"
+    },
+    "pricing_basis": {
+     "currency": "SGD",
+     "source": "company",
+     "id": "synthetic-reference",
+     "digest": "sha256:ae4dc5fdae2d94224eb92c525c4e97f497e1b631d05ac383935ea497f89cccac"
+    }
+   }
+  },
+  "workflowStage": "completed",
+  "quoteBasis": {
+   "platform": "Confirm: Booth size defaults to 6m x 6m because no clear dimensions were found; confirm before generating.",
+   "bespoke-works": "Custom: Hidden storage door",
+   "standard-project-management-fee": "Include: Lump sum for project management",
+   "standard-waste-disposal": "Include: Waste disposal / Recycling at production venue",
+   "synthetic-structures": "Include: [ nos. synthetic timber wall ]"
+  },
+  "quoteBasisSections": [
+   {
+    "id": "synthetic-structures",
+    "title": "Synthetic Structures",
+    "lines": [
+     {
+      "tag": "Include",
+      "text": "[ nos. synthetic timber wall ]",
+      "id": "wall",
+      "confidence": 95,
+      "quantity": "1",
+      "unit": "nos",
+      "pricing_keyword": "synthetic-structures-synthetic-timber-wall",
+      "catalog_description": "nos. synthetic timber wall",
+      "pricing_reference_description": "nos. synthetic timber wall",
+      "catalog_unit_price": 100,
+      "category_order": 2,
+      "item_order": 26,
+      "custom_confirmed": false
+     }
+    ]
+   },
+   {
+    "id": "bespoke-works",
+    "title": "Bespoke Works",
+    "lines": [
+     {
+      "tag": "Custom",
+      "text": "Hidden storage door",
+      "id": "door",
+      "confidence": 95,
+      "quantity": "1",
+      "unit": "nos",
+      "custom_pricing": true,
+      "custom_confirmed": true
+     }
+    ]
+   },
+   {
+    "id": "platform",
+    "title": "Platform / Flooring",
+    "lines": [
+     {
+      "tag": "Confirm",
+      "text": "Booth size defaults to 6m x 6m because no clear dimensions were found; confirm before generating.",
+      "confidence": 50
+     }
+    ]
+   },
+   {
+    "id": "standard-project-management-fee",
+    "title": "Project management fee",
+    "lines": [
+     {
+      "tag": "Include",
+      "text": "Lump sum for project management",
+      "id": "standard-project-management-fee",
+      "quantity": 1,
+      "unit": "nos",
+      "confidence": 100,
+      "custom_confirmed": false
+     }
+    ]
+   },
+   {
+    "id": "standard-waste-disposal",
+    "title": "Waste disposal",
+    "lines": [
+     {
+      "tag": "Include",
+      "text": "Waste disposal / Recycling at production venue",
+      "id": "standard-waste-disposal",
+      "quantity": 1,
+      "unit": "nos",
+      "confidence": 100,
+      "custom_confirmed": false
+     }
+    ]
+   }
+  ],
+  "lineItems": [
+   {
+    "section": "Synthetic Structures",
+    "description": "nos. synthetic timber wall",
+    "quantity": "1",
+    "unit": "nos",
+    "output_unit_locked": true,
+    "pricing_keyword": "synthetic-structures-synthetic-timber-wall",
+    "price_mode": "Priced",
+    "source_basis_line_id": "wall",
+    "pricing_authority": {
+     "schema": "swooshz.pricing-authority.v1",
+     "version": 1,
+     "variant": "catalog",
+     "context": {
+      "source_basis_line_id": "wall",
+      "section": "Synthetic Structures",
+      "description": "nos. synthetic timber wall",
+      "unit": "nos",
+      "pricing_keyword": "synthetic-structures-synthetic-timber-wall"
+     },
+     "price": 100,
+     "currency": "SGD",
+     "catalog_source": "company",
+     "catalog_item_id": "synthetic-structures-synthetic-timber-wall",
+     "catalog_digest": "sha256:ae4dc5fdae2d94224eb92c525c4e97f497e1b631d05ac383935ea497f89cccac",
+     "catalog_section": "Synthetic Structures",
+     "catalog_description": "nos. synthetic timber wall",
+     "catalog_unit": "nos"
+    },
+    "catalog_unit_price": 100,
+    "catalog_description": "nos. synthetic timber wall",
+    "pricing_reference_description": "nos. synthetic timber wall",
+    "category_order": 2,
+    "item_order": 26,
+    "basis_order": 100001,
+    "status": "matched",
+    "effective_unit_price": 100,
+    "pricing_basis_amount": 100,
+    "approved_quote_amount": 100,
+    "pricing_basis_currency": "SGD",
+    "pricing_reference_source": "company",
+    "pricing_reference_id": "synthetic-reference",
+    "pricing_basis_digest": "sha256:ae4dc5fdae2d94224eb92c525c4e97f497e1b631d05ac383935ea497f89cccac",
+    "unit_price_override": 100
+   },
+   {
+    "section": "Bespoke Works",
+    "description": "Hidden storage door, painted white",
+    "quantity": "2",
+    "unit": "nos",
+    "output_unit_locked": true,
+    "pricing_keyword": "",
+    "price_mode": "Priced",
+    "source_basis_line_id": "door",
+    "pricing_authority": {
+     "schema": "swooshz.pricing-authority.v1",
+     "version": 1,
+     "variant": "manual",
+     "context": {
+      "source_basis_line_id": "door",
+      "section": "Bespoke Works",
+      "description": "Hidden storage door, painted white",
+      "unit": "nos",
+      "pricing_keyword": ""
+     },
+     "price": 40,
+     "currency": "SGD",
+     "price_currency": "USD"
+    },
+    "basis_order": 200001,
+    "status": "unmatched",
+    "effective_unit_price": 40,
+    "pricing_basis_amount": 80,
+    "approved_quote_amount": 80,
+    "unit_price_override": 40
+   },
+   {
+    "section": "Project management fee",
+    "description": "Lump sum for project management",
+    "quantity": 1,
+    "unit": "nos",
+    "output_unit_locked": true,
+    "pricing_keyword": "",
+    "price_mode": "Included",
+    "source_basis_line_id": "standard-project-management-fee",
+    "pricing_authority": {
+     "schema": "swooshz.pricing-authority.v1",
+     "version": 1,
+     "variant": "included",
+     "context": {
+      "source_basis_line_id": "standard-project-management-fee",
+      "section": "Project management fee",
+      "description": "Lump sum for project management",
+      "unit": "nos",
+      "pricing_keyword": ""
+     },
+     "price": 0,
+     "currency": "SGD"
+    },
+    "basis_order": 400001,
+    "approved_quote_amount": 0,
+    "display_price": "Included"
+   },
+   {
+    "section": "Waste disposal",
+    "description": "Waste disposal / Recycling at production venue",
+    "quantity": 1,
+    "unit": "nos",
+    "output_unit_locked": true,
+    "pricing_keyword": "",
+    "price_mode": "Included",
+    "source_basis_line_id": "standard-waste-disposal",
+    "pricing_authority": {
+     "schema": "swooshz.pricing-authority.v1",
+     "version": 1,
+     "variant": "included",
+     "context": {
+      "source_basis_line_id": "standard-waste-disposal",
+      "section": "Waste disposal",
+      "description": "Waste disposal / Recycling at production venue",
+      "unit": "nos",
+      "pricing_keyword": ""
+     },
+     "price": 0,
+     "currency": "SGD"
+    },
+    "basis_order": 500001,
+    "approved_quote_amount": 0,
+    "display_price": "Included"
+   }
+  ],
+  "outputRows": [
+   {
+    "section": "Synthetic Structures",
+    "description": "nos. synthetic timber wall",
+    "quantity": "1",
+    "unit": "nos",
+    "price_mode": "Priced",
+    "unit_price_override": 100,
+    "catalog_unit_price": 100,
+    "pricing_basis_amount": 100,
+    "catalog_description": "nos. synthetic timber wall",
+    "pricing_reference_description": "nos. synthetic timber wall",
+    "pricing_keyword": "synthetic-structures-synthetic-timber-wall",
+    "source_basis_line_id": "wall",
+    "pricing_authority": {
+     "schema": "swooshz.pricing-authority.v1",
+     "version": 1,
+     "variant": "catalog",
+     "context": {
+      "source_basis_line_id": "wall",
+      "section": "Synthetic Structures",
+      "description": "nos. synthetic timber wall",
+      "unit": "nos",
+      "pricing_keyword": "synthetic-structures-synthetic-timber-wall"
+     },
+     "price": 100,
+     "currency": "SGD",
+     "catalog_source": "company",
+     "catalog_item_id": "synthetic-structures-synthetic-timber-wall",
+     "catalog_digest": "sha256:ae4dc5fdae2d94224eb92c525c4e97f497e1b631d05ac383935ea497f89cccac",
+     "catalog_section": "Synthetic Structures",
+     "catalog_description": "nos. synthetic timber wall",
+     "catalog_unit": "nos"
+    },
+    "category_order": 2,
+    "item_order": 26,
+    "basis_order": 100001,
+    "status": "matched",
+    "amount": 100,
+    "effective_unit_price": 100,
+    "approved_quote_amount": 100,
+    "pricing_basis_currency": "SGD",
+    "pricing_reference_source": "company",
+    "pricing_reference_id": "synthetic-reference",
+    "pricing_basis_digest": "sha256:ae4dc5fdae2d94224eb92c525c4e97f497e1b631d05ac383935ea497f89cccac"
+   },
+   {
+    "section": "Bespoke Works",
+    "description": "Hidden storage door, painted white",
+    "quantity": "2",
+    "unit": "nos",
+    "price_mode": "Priced",
+    "unit_price_override": 40,
+    "catalog_unit_price": "",
+    "pricing_basis_amount": 80,
+    "catalog_description": "",
+    "pricing_reference_description": "",
+    "pricing_keyword": "",
+    "source_basis_line_id": "door",
+    "pricing_authority": {
+     "schema": "swooshz.pricing-authority.v1",
+     "version": 1,
+     "variant": "manual",
+     "context": {
+      "source_basis_line_id": "door",
+      "section": "Bespoke Works",
+      "description": "Hidden storage door, painted white",
+      "unit": "nos",
+      "pricing_keyword": ""
+     },
+     "price": 40,
+     "currency": "SGD",
+     "price_currency": "USD"
+    },
+    "category_order": "",
+    "item_order": "",
+    "basis_order": 200001,
+    "status": "unmatched",
+    "amount": 80,
+    "effective_unit_price": 40,
+    "approved_quote_amount": 80
+   },
+   {
+    "section": "Project management fee",
+    "description": "Lump sum for project management",
+    "quantity": 1,
+    "unit": "nos",
+    "price_mode": "Included",
+    "unit_price_override": "",
+    "catalog_description": "",
+    "pricing_reference_description": "",
+    "pricing_keyword": "",
+    "source_basis_line_id": "standard-project-management-fee",
+    "pricing_authority": {
+     "schema": "swooshz.pricing-authority.v1",
+     "version": 1,
+     "variant": "included",
+     "context": {
+      "source_basis_line_id": "standard-project-management-fee",
+      "section": "Project management fee",
+      "description": "Lump sum for project management",
+      "unit": "nos",
+      "pricing_keyword": ""
+     },
+     "price": 0,
+     "currency": "SGD"
+    },
+    "category_order": "",
+    "item_order": "",
+    "basis_order": 400001,
+    "status": "",
+    "amount": 0,
+    "approved_quote_amount": 0,
+    "display_price": "Included"
+   },
+   {
+    "section": "Waste disposal",
+    "description": "Waste disposal / Recycling at production venue",
+    "quantity": 1,
+    "unit": "nos",
+    "price_mode": "Included",
+    "unit_price_override": "",
+    "catalog_description": "",
+    "pricing_reference_description": "",
+    "pricing_keyword": "",
+    "source_basis_line_id": "standard-waste-disposal",
+    "pricing_authority": {
+     "schema": "swooshz.pricing-authority.v1",
+     "version": 1,
+     "variant": "included",
+     "context": {
+      "source_basis_line_id": "standard-waste-disposal",
+      "section": "Waste disposal",
+      "description": "Waste disposal / Recycling at production venue",
+      "unit": "nos",
+      "pricing_keyword": ""
+     },
+     "price": 0,
+     "currency": "SGD"
+    },
+    "category_order": "",
+    "item_order": "",
+    "basis_order": 500001,
+    "status": "",
+    "amount": 0,
+    "approved_quote_amount": 0,
+    "display_price": "Included"
+   }
+  ],
+  "outputSortMode": "pricing_reference",
+  "boothDimensions": {
+   "booth_width": "6",
+   "booth_depth": "6",
+   "booth_size": "6m x 6m",
+   "dimension_source": "default"
+  },
+  "standardServiceRows": {
+   "standard-project-management-fee": "Include",
+   "standard-waste-disposal": "Include"
+  },
+  "basisConfirmed": true,
+  "aiFailed": false,
+  "draftSource": "openai",
+  "lastAnalysisMode": "standard",
+  "activeSidePanel": "output",
+  "outputRevision": 7,
+  "downloadFileRevision": 7,
+  "pdfFileRevision": -1,
+  "customerStepCheckpoint": {
+   "customer": {
+    "client": {
+     "name": "Synthetic Customer",
+     "attention": "Synthetic Reviewer",
+     "title": "Synthetic Lead",
+     "address": "Synthetic address"
+    },
+    "project": {
+     "title": "Synthetic Project",
+     "show_name": "Synthetic Show",
+     "known_details": ""
+    },
+    "quote_date": "2026-12-27",
+    "project_number": "SQ-MY53RQNO"
+   }
+  },
+  "originalOutputRows": [
+   {
+    "section": "Synthetic Structures",
+    "description": "nos. synthetic timber wall",
+    "quantity": "1",
+    "unit": "nos",
+    "price_mode": "Priced",
+    "unit_price_override": 100,
+    "catalog_unit_price": 100,
+    "pricing_basis_amount": 100,
+    "catalog_description": "nos. synthetic timber wall",
+    "pricing_reference_description": "nos. synthetic timber wall",
+    "pricing_keyword": "synthetic-structures-synthetic-timber-wall",
+    "source_basis_line_id": "wall",
+    "pricing_authority": {
+     "schema": "swooshz.pricing-authority.v1",
+     "version": 1,
+     "variant": "catalog",
+     "context": {
+      "source_basis_line_id": "wall",
+      "section": "Synthetic Structures",
+      "description": "nos. synthetic timber wall",
+      "unit": "nos",
+      "pricing_keyword": "synthetic-structures-synthetic-timber-wall"
+     },
+     "price": 100,
+     "currency": "SGD",
+     "catalog_source": "company",
+     "catalog_item_id": "synthetic-structures-synthetic-timber-wall",
+     "catalog_digest": "sha256:ae4dc5fdae2d94224eb92c525c4e97f497e1b631d05ac383935ea497f89cccac",
+     "catalog_section": "Synthetic Structures",
+     "catalog_description": "nos. synthetic timber wall",
+     "catalog_unit": "nos"
+    },
+    "category_order": 2,
+    "item_order": 26,
+    "basis_order": 100001,
+    "status": "matched",
+    "amount": 100,
+    "effective_unit_price": 100,
+    "approved_quote_amount": 100,
+    "pricing_basis_currency": "SGD",
+    "pricing_reference_source": "company",
+    "pricing_reference_id": "synthetic-reference",
+    "pricing_basis_digest": "sha256:ae4dc5fdae2d94224eb92c525c4e97f497e1b631d05ac383935ea497f89cccac"
+   },
+   {
+    "section": "Bespoke Works",
+    "description": "Hidden storage door",
+    "quantity": "1",
+    "unit": "nos",
+    "price_mode": "Priced",
+    "unit_price_override": "",
+    "catalog_unit_price": "",
+    "pricing_basis_amount": null,
+    "catalog_description": "",
+    "pricing_reference_description": "",
+    "pricing_keyword": "",
+    "source_basis_line_id": "door",
+    "pricing_authority": {
+     "schema": "swooshz.pricing-authority.v1",
+     "version": 1,
+     "variant": "none",
+     "context": {
+      "source_basis_line_id": "door",
+      "section": "Bespoke Works",
+      "description": "Hidden storage door",
+      "unit": "nos",
+      "pricing_keyword": ""
+     }
+    },
+    "category_order": "",
+    "item_order": "",
+    "basis_order": 200001,
+    "status": "unmatched",
+    "deferred_pricing": "678ca05dd5dba0bd05acfcb7cac5f4c12553ead84d5df1eaa9c73ec064ecf0b0",
+    "amount": ""
+   },
+   {
+    "section": "Project management fee",
+    "description": "Lump sum for project management",
+    "quantity": 1,
+    "unit": "nos",
+    "price_mode": "Included",
+    "unit_price_override": "",
+    "catalog_description": "",
+    "pricing_reference_description": "",
+    "pricing_keyword": "",
+    "source_basis_line_id": "standard-project-management-fee",
+    "pricing_authority": {
+     "schema": "swooshz.pricing-authority.v1",
+     "version": 1,
+     "variant": "included",
+     "context": {
+      "source_basis_line_id": "standard-project-management-fee",
+      "section": "Project management fee",
+      "description": "Lump sum for project management",
+      "unit": "nos",
+      "pricing_keyword": ""
+     },
+     "price": 0,
+     "currency": "SGD"
+    },
+    "category_order": "",
+    "item_order": "",
+    "basis_order": 400001,
+    "status": "",
+    "amount": 0,
+    "approved_quote_amount": 0,
+    "display_price": "Included"
+   },
+   {
+    "section": "Waste disposal",
+    "description": "Waste disposal / Recycling at production venue",
+    "quantity": 1,
+    "unit": "nos",
+    "price_mode": "Included",
+    "unit_price_override": "",
+    "catalog_description": "",
+    "pricing_reference_description": "",
+    "pricing_keyword": "",
+    "source_basis_line_id": "standard-waste-disposal",
+    "pricing_authority": {
+     "schema": "swooshz.pricing-authority.v1",
+     "version": 1,
+     "variant": "included",
+     "context": {
+      "source_basis_line_id": "standard-waste-disposal",
+      "section": "Waste disposal",
+      "description": "Waste disposal / Recycling at production venue",
+      "unit": "nos",
+      "pricing_keyword": ""
+     },
+     "price": 0,
+     "currency": "SGD"
+    },
+    "category_order": "",
+    "item_order": "",
+    "basis_order": 500001,
+    "status": "",
+    "amount": 0,
+    "approved_quote_amount": 0,
+    "display_price": "Included"
+   }
+  ]
+ }
+}

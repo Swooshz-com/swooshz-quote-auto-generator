@@ -543,7 +543,9 @@ const onFinishedQuote = (seat) => [
     // Both copies first: the steps that delete them need them also when a check here fails.
     kit.have.copies = [await app.duplicate(id)];
     kit.have.copies.push(await app.duplicate(id));
-    const [copy] = kit.have.copies;
+    const [copy, opened] = kit.have.copies;
+    must((await app.step()) === "output" && (await app.quoteId()) === opened, "the copy did not open by itself at Output");
+    mustBeSameRows(rows, await app.rows(), "the copy has other rows");
     await app.openQuote(copy);
     mustBeSameRows(rows, await app.rows(), "the copy has other rows");
     must(!(await app.server(copy)).exports?.xlsx?.exists, "the copy has an Excel nobody made");

@@ -24,7 +24,7 @@ function replaceOnce(before, after) {
 const local = (file) => JSON.stringify(pathToFileURL(path.join(root, 'scripts', file)).href);
 replaceOnce('const sourceRoot = fileURLToPath(new URL("..", import.meta.url));', 'const sourceRoot = process.cwd();');
 replaceOnce('import { signIn } from "./internal-password-browser-test.mjs";', `import { signIn } from ${local('internal-password-browser-test.mjs')};
-import { CLICK_COUNT_BUDGET, PRICE_CHECKS, blockButton, groupActions, installClickProbe, judgeClickCounts, judgeQuoteSizes, lineButton, linesIn, measureClicks, measureQuoteSizes, probeOpenQuote, quoteClickBudget, quoteSavePost } from ${local('lib/basis-click-probe.mjs')};`);
+import { CLICK_COUNT_BUDGET, PRICE_CHECKS, SMALL_CALLS_BYTES, blockButton, groupActions, installClickProbe, judgeClickCounts, judgeQuoteSizes, lineButton, linesIn, measureClicks, measureQuoteSizes, probeOpenQuote, quoteClickBudget, quoteSavePost, ticksInBrowserCopy, ticksInDraft } from ${local('lib/basis-click-probe.mjs')};`);
 replaceOnce('import { SyntheticBrowserBoundary, freshBrowserRun } from "./synthetic-browser-boundary.mjs";',
   `import { SyntheticBrowserBoundary, freshBrowserRun } from ${local('synthetic-browser-boundary.mjs')};`);
 // Real-shaped fillers: lines with a possible catalogue match (Review), bespoke lines with no catalogue
@@ -216,11 +216,20 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     // Unmatched line X'd, every other line ticked, a block at a time.
     await freshPage();
     await openQuoteBasis();
+    const beforeTicks = await measureQuoteSizes(page);
     for (const group of ["Matched", "Review", "Unmatched"]) for (const lineId of await page.evaluate((name) => [...document.querySelectorAll('#basisReviewSurface .basis-review-grid[aria-label="' + name + '"] .basis-review-item')]
       .map((block) => block.querySelector("li[data-basis-key]")?.dataset.basisKey).filter(Boolean), group)) {
       await (await blockButton(page, lineId, group === "Unmatched" ? "Exclude" : "Include")).click();
       await page.waitForFunction(() => !appIsBusy() && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
     }
+    // What those clicks wrote stays inside what the sizes before them allowed for, also once the whole quote was saved: the
+    // browser copy then holds it in its restore key too (#260 row 28).
+    assert(await page.evaluate(async (id) => await ensureQuoteSession({ quoteGenerated: false, synchronizeDraft: true }) === id, sessionId), "the ticked quote was not saved");
+    const afterTicks = await measureQuoteSizes(page);
+    const wrote = Object.fromEntries(["quote_bytes", "basis_bytes", "browser_copy_bytes"].map((name) => [name, afterTicks[name] - beforeTicks[name]]));
+    result.clickBudget.ticksWrote = { ...wrote, allowed: { basis_flags_bytes: beforeTicks.basis_flags_bytes, draft: ticksInDraft(beforeTicks), browser_copy: ticksInBrowserCopy(beforeTicks) } };
+    check(wrote.basis_bytes <= beforeTicks.basis_flags_bytes && wrote.quote_bytes <= ticksInDraft(beforeTicks) + SMALL_CALLS_BYTES && wrote.browser_copy_bytes <= ticksInBrowserCopy(beforeTicks) + SMALL_CALLS_BYTES,
+      "ticks and Xs wrote more than the allowance for them", result.clickBudget.ticksWrote);
     const blocked = await page.evaluate(() => basisConfirmBlockReason());
     assert(!blocked, "the quote cannot be confirmed", blocked);
     await page.locator("#sideNextButton").click();
@@ -235,32 +244,56 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     await installClickProbe(page);
 
     // What a click and its line save spend on price checks, so the allowance stays true to the page.
-    await page.evaluate(() => {
-      const real = window.pricingAuthorityContextMatches;
-      window.__priceChecks = { characters: 0 };
-      window.pricingAuthorityContextMatches = function (...values) {
-        const stringify = JSON.stringify;
-        JSON.stringify = function (...inner) { const text = stringify.apply(this, inner); window.__priceChecks.characters += text.length; return text; };
-        try { return real.apply(this, values); } finally { JSON.stringify = stringify; }
-      };
-      window.__withoutPriceCount = () => { window.pricingAuthorityContextMatches = real; };
-    });
-    const outputSizes = await measureQuoteSizes(page);
-    await page.evaluate(() => { window.__priceChecks.characters = 0; });
-    const costed = [];
-    await clickOnce(true, quoteClickBudget(outputSizes), costed, matched);
-    output.priceChecks = { characters: await page.evaluate(() => { window.__withoutPriceCount(); return window.__priceChecks.characters; }), allowed: PRICE_CHECKS * outputSizes.price_check_bytes };
-    await clickOnce(false, quoteClickBudget(outputSizes), costed, matched);
-    check(costed.length === 0, "a click on a quote in Output went over", costed);
-    check(outputSizes.price_checked_rows >= 20, "the quote has too few Output rows to test their allowance", outputSizes);
-    check(output.priceChecks.characters <= output.priceChecks.allowed && output.priceChecks.characters * 1.25 >= output.priceChecks.allowed,
-      "the allowance for price checks no longer fits what the page spends on them", output.priceChecks);
+    const spentOnPriceChecks = async (which) => {
+      await page.evaluate(() => {
+        const real = window.pricingAuthorityContextMatches;
+        window.__priceChecks = { characters: 0 };
+        window.pricingAuthorityContextMatches = function (...values) {
+          const stringify = JSON.stringify;
+          JSON.stringify = function (...inner) { const text = stringify.apply(this, inner); window.__priceChecks.characters += text.length; return text; };
+          try { return real.apply(this, values); } finally { JSON.stringify = stringify; }
+        };
+        window.__withoutPriceCount = () => { window.pricingAuthorityContextMatches = real; };
+      });
+      const sizes = await measureQuoteSizes(page);
+      await page.evaluate(() => { window.__priceChecks.characters = 0; });
+      const costed = [];
+      await clickOnce(true, quoteClickBudget(sizes), costed, matched);
+      const spent = { characters: await page.evaluate(() => { window.__withoutPriceCount(); return window.__priceChecks.characters; }), allowed: PRICE_CHECKS * sizes.price_check_bytes };
+      await clickOnce(false, quoteClickBudget(sizes), costed, matched);
+      check(costed.length === 0, "a click on a quote in Output went over: " + which, costed);
+      check(sizes.price_checked_rows >= 20, "the quote has too few Output rows to test their allowance: " + which, sizes);
+      check(spent.characters <= spent.allowed && spent.characters * 1.25 >= spent.allowed,
+        "the allowance for price checks no longer fits what the page spends on them: " + which, spent);
+      return spent;
+    };
+    output.priceChecks = await spentOnPriceChecks("as confirmed");
 
     // With Output rows too, one extra copy fails, and so does a whole-quote save by a click that leaves Output alone.
     const leavesOutput = ["no fault", "a second copy of the draft per click", "a second copy of the draft per save", "a tick or X that saves the whole quote"];
     const inRenderedRows = ["the quote among the rendered Output rows", "buildSessionSnapshot", "const copy = original(); return { ...copy, pricingMatches: [...copy.pricingMatches, copy.quoteSessionRestoredDraftKey] };", ["rendered Output rows are larger"], true];
     await tryFaults([...clickFaults.filter(([fault]) => leavesOutput.includes(fault)), inRenderedRows], { line: matched, limit: outputLimit, facts: output.faults });
     check(output.faults.length === leavesOutput.length + 1, "a fault check for a quote in Output is missing", output.faults.length);
+
+    // A price given for the bracketed words of the same item still stands, and the page looks at it twice (#260 row 28): a
+    // healthy quote. The same page looking at every price once more is a fault, with or without such rows.
+    const bracketed = (on) => page.evaluate((on) => {
+      if (!on) return window.__plainWords();
+      const rows = state.outputRows.filter((row) => row.pricing_authority?.variant === "catalog");
+      const words = rows.map((row) => row.pricing_authority.context.description);
+      window.__plainWords = () => rows.forEach((row, at) => { row.pricing_authority.context.description = words[at]; });
+      rows.forEach((row, at) => { row.pricing_authority.context.description = "[ " + words[at] + " ]"; if (!normalizeOutputPricingAuthority(row.pricing_authority, row)) row.pricing_authority.context.description = words[at]; });
+      return rows.filter((row, at) => row.pricing_authority.context.description !== words[at]).length;
+    }, on);
+    const checkedAgain = ["every price checked once more", "pricingAuthorityContextMatches", "original(); return original();", [tooMuch]];
+    output.price_faults = [];
+    await tryFaults([checkedAgain], { line: matched, limit: outputLimit, facts: output.price_faults });
+    output.bracketedRows = await bracketed(true);
+    check(output.bracketedRows >= 10, "the quote has too few rows whose price was given for bracketed words", output.bracketedRows);
+    output.bracketedPriceChecks = await spentOnPriceChecks("prices given for bracketed words");
+    await tryFaults([checkedAgain], { line: matched, limit: outputLimit, facts: output.price_faults });
+    await bracketed(false);
+    check(output.price_faults.length === 2, "a fault check of the price checks is missing", output.price_faults.length);
 
     // Staff delete a row on Output: the X and the tick of its line save the whole quote, which is right (#260 row 27).
     await page.locator("#outputButton").click();

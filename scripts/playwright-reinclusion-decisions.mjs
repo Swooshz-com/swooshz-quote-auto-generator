@@ -1,7 +1,7 @@
 // The last decision on a line X'd, saved and ticked back in is the one that is saved, reopened, priced and
 // exported, whatever the route to it. Each row of the tables below is one route on its own line; a line ends
 // as `Include` (priced at Confirm) or `Exclude` (never in Output or the workbook). Synthetic data, no paid AI.
-import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { SyntheticQuoteRun, assert, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -184,12 +184,7 @@ const expectPriced = async (page, table) => {
   }
 };
 
-const duplicate = async (page, sessionId) => {
-  await page.locator(`#dashboardSessionsList [data-quote-session-id="${sessionId}"]`).click();
-  await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
-  await page.waitForFunction((id) => !appIsBusy() && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, sessionId, { timeout: 30000 });
-  return page.evaluate(() => state.dashboardActiveSessionId);
-};
+const duplicate = async (page, sessionId) => (await duplicateQuote(page, sessionId)).id;
 
 try {
   await run.start(scenario);
