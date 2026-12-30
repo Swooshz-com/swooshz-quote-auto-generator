@@ -1,7 +1,7 @@
 // An admin who opens a quote made by another staff member reads every step and downloads its files, and
 // nothing is written: no save, no copy, no AI or generate action. Database storage, as live: quotes have
 // owners. Staff see no more than before, and own quotes are unchanged. Synthetic data, no paid AI.
-import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { SyntheticQuoteRun, assert, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
 import { copiedQuoteStateDifferences } from "./lib/copied-quote-state.mjs";
 import path from "node:path";
 
@@ -396,15 +396,12 @@ try {
   await run.openDashboardQuote(operator, draftId);
   assert(await operator.evaluate(() => state.quoteViewOnly === false) && (await view(operator)).open.length > 0, "an operator's own quote opened view only");
   // Duplicate of another staff member's finished quote: the copy is the admin's own, editable quote and an exact copy
-  // of the source's saved state (INT-SQAG-202611270013): it opens at Output with the same Customer, Quote Basis and
+  // of the source's saved state (INT-SQAG-202611270013): it opens at Output, by itself and with Modify quote, with the same Customer, Quote Basis and
   // Output, priced for the copy, without asking for Next in Customer again. The source keeps its file.
   if (await admin.evaluate(() => state.activeAppView !== "dashboard")) await toDashboard(admin);
-  const sourceCard = admin.locator(`#dashboardSessionsList [data-quote-session-id="${generatedId}"]`);
-  await sourceCard.click();
-  await admin.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
-  await admin.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && state.dashboardActiveSessionId
-    && state.dashboardActiveSessionId !== id, generatedId, { timeout: 90000 });
-  const copyId = await admin.evaluate(() => state.dashboardActiveSessionId);
+  const { id: copyId, ...copyOpened } = await duplicateQuote(admin, generatedId);
+  assert(copyOpened.view === "quote" && copyOpened.step === "output" && await admin.evaluate(() => state.quoteViewOnly === false),
+    "the copy of another user's quote did not open by itself as the admin's own", copyOpened);
   const copied = await detail(admin, copyId);
   assert(copied.status === 200 && !("view_only" in copied.session) && (await detail(operator, copyId)).status === 404,
     "the copy of another user's quote is not the admin's own", copied.status);

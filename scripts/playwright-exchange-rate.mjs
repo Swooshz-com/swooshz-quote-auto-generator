@@ -174,6 +174,24 @@ const parts = {
     const id = await flow.quoteId();
     await staff.toDashboard(page);
     await openSaying(flow, id, "", "with 1 typed");
+    // A copy opens by itself and keeps that 1 for EUR only: another currency chosen on it waits for its rate, also after a
+    // refresh, and until then the saved copy is the one in EUR.
+    await staff.toDashboard(page);
+    const copy = await flow.duplicate(id), words = await said(page);
+    assert(words.startsWith("Quote copied.") && !words.includes("exchange rate"), "the copy asks about the 1 staff typed", words);
+    await dismiss(page);
+    await run.openPanel(page, "customer");
+    await currency(page, "THB");
+    same([await box(page), await refused(page)], ["", RATE_MISSING], "an opened copy does not ask for the rate of its new currency");
+    await flow.refresh();
+    await flow.idle();
+    same([await flow.quoteId(), await box(page)], [copy, ""], "a refresh of the copy typed a rate");
+    const { commercials } = await savedQuote(page, copy);
+    same([commercials.currency, commercials.exchange_rate, commercials.grand_total], ["EUR", 1, 109], "the copy was worked out with a rate nobody typed");
+    await dismiss(page);
+    await rate(page, "26.5");
+    await fromCustomerToOutput(flow);
+    await check(flow, "THB", [2650], [2650, 238.5, 2888.5], "on the copy, once its rate is typed");
   },
 
   // A finished quote in USD. Staff choose THB and pick another pricing reference: until the quote's own two currencies have a
@@ -237,8 +255,10 @@ const parts = {
     await asSavedBefore(page, id);
     await page.reload();
     await page.waitForFunction(() => !state.isBooting && !appIsBusy(), null, { timeout: 60000 });
-    const copy = await flow.duplicate(id);
-    assert(!(await said(page)).includes("exchange rate"), "Duplicate speaks of the rate before the copy is opened", await said(page));
+    const copy = await flow.duplicate(id), words = await said(page);
+    assert(words.startsWith("Quote copied.") && words.includes(ASKED), "the opened copy does not say in one message that it is copied and at which rate", words);
+    await dismiss(page);
+    await staff.toDashboard(page);
 
     await openSaying(flow, id, ASKED, "as the version before saved it");
     await flow.refresh();
@@ -278,6 +298,8 @@ const parts = {
     const id = await flow.quoteId();
     await staff.toDashboard(page);
     const copy = await flow.duplicate(id);
+    await dismiss(page);
+    await staff.toDashboard(page);
     const chooseSgdAgain = async () => {
       await flow.refresh();
       await flow.idle();

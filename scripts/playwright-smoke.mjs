@@ -5457,6 +5457,10 @@ async function main() {
     recoveryPhaseArmed = false;
     releaseRecoveryDuplicateRequest();
     releaseRecoveryDuplicateRequest = null;
+    // The copy opens by itself, also after the refresh; its card is on the Dashboard.
+    await page.waitForFunction((id) => state.activeAppView === "quote" && state.quoteSessionId === id && !appIsBusy(),
+      interruptedDuplicateOperation.targetSessionId, { timeout: 15000 });
+    await page.locator("#backToDashboardButton").click();
     duplicatedTargetCard = page.locator(`.dashboard-session-card[data-quote-session-id="${interruptedDuplicateOperation.targetSessionId}"]`);
     await duplicatedTargetCard.waitFor({ state: "visible", timeout: 15000 });
     await page.locator("#dashboardLoadingModal").waitFor({ state: "hidden", timeout: 15000 });

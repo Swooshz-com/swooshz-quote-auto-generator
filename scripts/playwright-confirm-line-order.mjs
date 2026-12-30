@@ -2,7 +2,7 @@
 // Review, then Unmatched, also when a section's lines are split between them. A successful Re-Analyse returns every
 // line to Confirm, the two standard service rows included; one that fails changes nothing, and one picked up after a
 // refresh ends as it does on an open page. Synthetic data, loopback only, no paid AI.
-import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { SyntheticQuoteRun, assert, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("confirm-line-order");
 const REFUSAL = "Rows need a decision. Resolve all review lines before confirming quotation basis. Code: NEEDS_INPUT.";
@@ -141,11 +141,7 @@ try {
   const quoteId = await page.evaluate(() => state.quoteSessionId);
   await page.locator("#backToDashboardButton").click();
   await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
-  await page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).click();
-  await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
-  await page.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && state.activeAppView === "dashboard"
-    && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, quoteId, { timeout: 90000 });
-  await run.openDashboardQuote(page, await page.evaluate(() => state.dashboardActiveSessionId));
+  await duplicateQuote(page, quoteId);
   same(await standardTags(page), DECIDED, "the copy does not hold its source's decisions on the standard service rows");
   await page.context().close();
 

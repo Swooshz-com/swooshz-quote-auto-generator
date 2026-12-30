@@ -11,7 +11,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
 import { LogoutPage } from "./lib/logout-page.mjs";
-import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
+import { SyntheticQuoteRun, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("saved-file-list");
 const line = { id: "carpet", section: "Synthetic Floors", text: "sqm synthetic carpet tile", quantity: 36, unit: "sqm",
@@ -915,11 +915,7 @@ try {
       const saved = ((await serverQuote(other, id)).draft_files || []).find((file) => file.session_file_key === key);
       return saved ? label(saved.data_url) : "nothing";
     };
-    await other.locator(`#dashboardSessionsList [data-quote-session-id="${quote}"]`).click();
-    await other.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
-    await other.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && state.activeAppView === "dashboard"
-      && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, quote, { timeout: 90000 });
-    const copied = await underNewKey(await other.evaluate(() => state.dashboardActiveSessionId));
+    const copied = await underNewKey((await duplicateQuote(other, quote)).id);
     await run.openDashboardQuote(other, quote);
     // The server's file stays listed under its own name and key, as when the names differ; the new file has no content here.
     const out = result.sameSizeReplacement = { size: replacement.buffer.length, copied, opened: await view(other),

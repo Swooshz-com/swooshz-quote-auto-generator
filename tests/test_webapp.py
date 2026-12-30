@@ -25275,10 +25275,9 @@ function currentBrowserRecoveryScope() { return "test-scope"; }
 function setDashboardLoadingState(isLoading, options = {}) { state.loading = isLoading; state.loadingTitle = options.title || ""; }
 function showDashboard() { state.dashboardShown = true; }
 async function loadQuoteDashboard() {}
-function renderQuoteDashboard() { state.rendered = true; }
-function scrollDashboardSessionIntoView(sessionId) { state.scrolledSessionId = sessionId; }
-function clearDashboardOperation() { state.dashboardOperation = null; state.cleared = true; }
 let duplicateOptions = null;
+let openedCopy = null;
+async function openSavedCopy(operation) { openedCopy = operation; return true; }
 async function duplicateDashboardQuote(sourceSessionId, options) { duplicateOptions = { sourceSessionId, ...options }; return true; }
 async function modifyDashboardQuote() { throw new Error("Unexpected modify recovery"); }
 eval([
@@ -25297,12 +25296,11 @@ eval([
   };
   state.quoteSessions = [{ session_id: "quote-target123" }];
   assert.strictEqual(await resumeDashboardOperation(operation), true);
+  // A copy that reached the server is opened, and finished if it was not (tests/test_copy_opens_browser.py): never made twice.
   assert.strictEqual(duplicateOptions, null);
-  assert.strictEqual(state.dashboardActiveSessionId, "quote-target123");
-  assert.strictEqual(state.loading, false);
+  assert.deepStrictEqual([openedCopy.sourceSessionId, openedCopy.targetSessionId], ["quote-source123", "quote-target123"]);
 
   state.quoteSessions = [];
-  state.cleared = false;
   assert.strictEqual(await resumeDashboardOperation(operation), true);
   assert.strictEqual(duplicateOptions.sourceSessionId, "quote-source123");
   assert.strictEqual(duplicateOptions.targetSessionId, "quote-target123");
@@ -28425,6 +28423,7 @@ eval(extractFunction("unchangedDraftLedgerMatches"));
 eval(extractFunction("isPlainObject"));
 eval(extractFunction("normalizeStandardServiceDecisions"));
 for (const name of ["recordSavedExclusions", "pendingReinclusionTagged", "restorePendingReinclusions"]) eval(extractFunction(name));
+eval(extractFunction("renderQuoteStepContents"));
 eval(extractFunction("applyQuoteSessionSnapshot", true));
 
 const savedBasis = { currency: "SGD", source: "local", id: "saved-reference", digest: savedDigest };
@@ -28747,6 +28746,7 @@ eval([
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches",
   "isPlainObject", "normalizeStandardServiceDecisions",
   "recordSavedExclusions", "pendingReinclusionTagged", "restorePendingReinclusions",
+  "renderQuoteStepContents",
   "applyQuoteSessionSnapshot",
   "applyPendingPricingReferenceSelection",
 ].map((name) => extractFunction(name)).join("\n"));
@@ -29015,6 +29015,7 @@ eval([
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches",
   "isPlainObject", "normalizeStandardServiceDecisions",
   "recordSavedExclusions", "pendingReinclusionTagged", "restorePendingReinclusions",
+  "renderQuoteStepContents",
   "applyQuoteSessionSnapshot",
   "mergeDashboardDraftSummaryDetails",
 ].map((name) => extractFunction(name)).join("\n"));
@@ -29669,7 +29670,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startJobOnce", "showQuoteBeforeAnalysis", "handleDraftBasis", "handleGenerate", "giveExcelAlreadyMade", "downloadFileIsFresh", "lineItemsSayTheSame", "recoveryDraftValueFingerprint", "saveFinishedRun", "outputRowsAreTheLines", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow", "copiedQuoteBasis", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "forgetConfirmedCopiedMatches",
   "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "customerStepTextsAsSaved", "priceDuplicatedOutput",
-  "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "withTypedPricesInOtherCurrency", "typedPriceInOtherCurrency", "typedPriceCurrency", "copiedOutputRow", "copiedRowHasCataloguePrice", "includedBasisLines", "dropRefusedCopy",
+  "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "withTypedPricesInOtherCurrency", "typedPriceInOtherCurrency", "typedPriceCurrency", "copiedOutputRow", "copiedRowHasCataloguePrice", "includedBasisLines", "dropRefusedCopy", "draftHasOutput", "whileCopying", "openCopyOnPage",
   "sameLineItemSourceIdentities", "sameLineItemSourceOrder", "copiedRowsMissingMessage", "adoptGenerationOutputRows", "authenticationRecoveryNavigating"];
 if (scenario.realRefresh || scenario.kind === "excel" || scenario.kind === "dashboard-failure") required.push("getJson", "applySessionData", "renderAuthState");
 if (scenario.refreshBoundary) required.push("markPageUnloading");
@@ -29743,7 +29744,7 @@ if (scenario.originalBoundary) required.push("clearActiveJob", "activeJobBrowser
 if (scenario.originalBoundary || scenario.path === "duplicate") required.push("saveSessionState", "quoteWorkflowStage", "exchangeRatesByKey", "buildSessionSnapshot");
 if (scenario.path === "duplicate") required.push(
   "quoteSessionSnapshotForRestoration",
-  "applyQuoteSessionSnapshot", "forgetQuoteErrors", "activeJobBrowserSnapshot", "mergeDashboardDraftImagesWithAvailablePayloads",
+  "applyQuoteSessionSnapshot", "renderQuoteStepContents", "forgetQuoteErrors", "activeJobBrowserSnapshot", "mergeDashboardDraftImagesWithAvailablePayloads",
   "dashboardDraftPayloadIsReferenceFile", "dashboardDraftLogoSessionFileKey",
   "dashboardDraftImagePayloadMatches", "dashboardDraftImageFileFieldsMatch", "quoteCommercialSnapshotRawValues", "normalizeQuoteCommercialSnapshot",
   "quoteCommercialSnapshotPricingBasis", "quoteCommercialStrictDataEqual", "quoteCommercialRestorationReviewReason",

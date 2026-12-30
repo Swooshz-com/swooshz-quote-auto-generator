@@ -371,11 +371,11 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
             for life, seen in self.walks(self.opened(["refresh", None], **saved)).items():
                 with self.subTest(name, life=life):
                     self.assertEqual([step["said"] for step in seen], [said, said])
-            # Duplicate leaves staff on the Dashboard; the copy says it when they open it.
+            # The copy opens by itself and says it, and again each time staff open it.
             own, saved = saved.get("own", "SGD"), {key: value for key, value in saved.items() if key != "own"}
             for life, seen in self.walks({life: {"life": life, "currency": own, "walk": [["duplicate", saved], ["reopen", None]]} for life in LIVES}).items():
                 with self.subTest(name + ", duplicated", life=life):
-                    self.assertEqual([[text for text in step["said"] if "exchange rate of 1" in text] for step in seen], [[], [ASKED] if name == "opened for reading" else said])
+                    self.assertEqual([[text for text in step["said"] if "exchange rate of 1" in text] for step in seen], [[ASKED] if name == "opened for reading" else said] * 2)
 
     def test_next_asks_for_the_rate_when_it_reads_that_the_reference_went_to_another_currency(self):
         """Not that the quote could not be saved: staff have a box to fill in, and what they typed to check."""
