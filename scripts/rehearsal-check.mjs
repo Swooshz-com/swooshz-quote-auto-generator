@@ -480,7 +480,7 @@ async function loadFixture() {
   return { reference, catalog, items: [first, second].map((item) => ({ ...item, price: Number(item.sale_unit_price ?? item.default_quote_amount) })) };
 }
 
-function attachTrace(run, page) {
+export function attachTrace(run, page) {
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (url.origin === run.baseUrl && url.pathname === "/api/quote-sessions" && request.method() === "POST") {
@@ -495,11 +495,16 @@ function attachTrace(run, page) {
       if (url.origin === run.baseUrl && response.status() >= 400 && run.trace.refused.length < 20) {
         run.trace.refused.push(`${request.method()} ${url.pathname.replace(/[A-Za-z0-9_-]{16,}/g, ":id")} ${response.status()}`);
       }
-      if (url.origin !== run.baseUrl || !(response.headers()["content-type"] || "").includes("application/json")) return;
+      if (url.origin !== run.baseUrl) return;
       let payload = null;
       try { payload = request.postDataJSON(); } catch { payload = null; }
-      if (url.pathname === "/api/quote-sessions" && request.method() === "POST") {
-        run.trace.saves.push({ sequence: request.__rehearsalSequence || 0, status: response.status(), payload, body: await response.json() });
+      // Written down at the same moment as a refusal, before the body is read: stepBlockReason names both.
+      const save = url.pathname === "/api/quote-sessions" && request.method() === "POST"
+        ? { sequence: request.__rehearsalSequence || 0, status: response.status(), payload, body: null } : null;
+      if (save) run.trace.saves.push(save);
+      if (!(response.headers()["content-type"] || "").includes("application/json")) return;
+      if (save) {
+        save.body = await response.json();
       } else if (["/api/line-items/normalize", "/api/quote-sessions/pricing-selections"].includes(url.pathname) && request.method() === "POST") {
         run.trace.normalizations.push({ status: response.status(), body: await response.json() });
       } else if (url.pathname === "/api/jobs" && request.method() === "POST") {
@@ -713,7 +718,7 @@ async function createQuoteDraft(run, images, projectNumber) {
 }
 
 // Why the page did not go on: codes and counts only, never quote text.
-async function stepBlockReason(run, before) {
+export async function stepBlockReason(run, before) {
   const saves = run.trace.saves.filter((item) => item.sequence > before).map((item) => item.status);
   const app = await run.page.evaluate(() => ({
     busy: appBusyTitle(), view: state.activeAppView,

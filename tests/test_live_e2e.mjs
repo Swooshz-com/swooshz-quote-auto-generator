@@ -607,6 +607,28 @@ test("Pass B takes only a passing Pass A walk that downloaded the files", async 
   await assert.rejects(picked(id(1), id(2)), (error) => error instanceof UsageError && error.message.includes(id(2)) && !error.message.includes(id(1)));
 });
 
+test("a step that a refused save stopped names the answer as soon as the refusal, whatever its body does", async () => {
+  const origin = "https://app.example.test";
+  const saveAnswered = (status, type, json) => {
+    const listeners = {}, page = { on: (name, listener) => { listeners[name] = listener; }, evaluate: async () => ({ busy: "", view: "quote", errors: 0 }) };
+    const run = { baseUrl: origin, page, trace: { jobs: [], saves: [], normalizations: [], pending: [], refused: [], saveTimes: [], sequence: 0 } };
+    rehearsalCheck.attachTrace(run, page);
+    const request = { url: () => `${origin}/api/quote-sessions`, method: () => "POST", postDataJSON: () => ({ draft: 1 }) };
+    listeners.request(request);
+    listeners.response({ request: () => request, url: request.url, status: () => status, headers: () => ({ "content-type": type }), json });
+    return run;
+  };
+  const never = () => new Promise(() => {});  // the headers are there, the body is still on its way
+  for (const [status, type, json] of [[503, "application/json", never], [502, "text/html", async () => { throw new SyntaxError("not JSON"); }]]) {
+    const reason = await rehearsalCheck.stepBlockReason(saveAnswered(status, type, json), 0);
+    assert.match(reason, new RegExp(`Saves since the click: 1 sent, answers: ${status}\\..*Refused requests: POST /api/quote-sessions ${status}\\.`));
+  }
+  // The body still reaches the record once it is read.
+  const saved = saveAnswered(200, "application/json", async () => ({ status: "saved" }));
+  await Promise.all(saved.trace.pending);
+  assert.deepEqual([saved.trace.saves, saved.trace.refused], [[{ sequence: 1, status: 200, payload: { draft: 1 }, body: { status: "saved" } }], []]);
+});
+
 function fakeRoute(method, url) {
   const calls = [];
   return {
