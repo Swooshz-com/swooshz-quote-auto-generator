@@ -11,6 +11,9 @@ class CopyOpensBrowserTest(BrowserParts, unittest.TestCase):
     test_a_copy_opens_as_modify_quote_opens_it_with_its_files_sent_once = part('opened')
     test_a_copy_whose_last_save_fails_opens_with_its_unsaved_work_and_says_so = part('unsaved')
     test_a_copy_is_finished_or_says_what_it_lacks_after_a_refresh = part('refreshed')
+    test_a_copy_meets_its_own_late_first_save_and_a_change_that_waits_for_confirm = part('overtaken')
+    test_a_copy_is_finished_after_a_new_sign_in = part('signedOut')
+    test_a_new_quote_whose_last_save_fails_shows_its_prices_and_its_name = part('newQuote')
     test_the_notes_of_a_copy_reach_staff_together_and_other_open_work_is_kept = part('beside')
 
 

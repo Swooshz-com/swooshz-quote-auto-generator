@@ -20549,6 +20549,15 @@ function authenticationRecoveryDraftSnapshot() {
   return snapshot;
 }
 
+// This tab's record of a copy that is being made, as it is stored, or null. The copy goes on once the same person signs in
+// again, as after a refresh (#445). A quote that was being opened does not: a new sign-in shows the Dashboard.
+function copyKeptForSignIn() {
+  try {
+    const kept = window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY));
+    return JSON.parse(kept)?.type === "duplicate" ? kept : null;
+  } catch { return null; }
+}
+
 function finishAuthenticationRecovery() {
   if (!authenticationRecoveryMarkerPresent()) return;
   try {
@@ -20559,7 +20568,7 @@ function finishAuthenticationRecovery() {
     if (saved && (saved.browserRecoveryScope !== currentBrowserRecoveryScope()
       || (saved.activeJob && !keptRe && !(saved.activeJob.type === "draft" && saved.activeJob.phase === "running"))
       || (saved.basisChat?.authorityOwner && !keptRe && !keptReply) || (saved.basisChat?.proposal && !keptReply))) return;
-    if (window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== null) return;
+    if (window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== copyKeptForSignIn()) return;
     window.localStorage.removeItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY));
   } catch { /* Retain the replay fence until a verified idle snapshot is durable. */ }
 }
@@ -20662,10 +20671,11 @@ async function recoverRequiredAuthentication(status, data = {}) {
         const workspaceText = JSON.stringify({ ...buildWorkspaceViewSnapshot(), restorableOverlay: snapshot.restorableOverlay });
         window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), snapshotText);
         window.localStorage.setItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY), workspaceText);
-        window.localStorage.removeItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY));
+        const keptCopy = copyKeptForSignIn();
+        if (!keptCopy) window.localStorage.removeItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY));
         if (window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) !== snapshotText
           || window.localStorage.getItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY)) !== workspaceText
-          || window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== null) throw new Error("Recovery storage failed.");
+          || window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== keptCopy) throw new Error("Recovery storage failed.");
         ownQuoteSaves.copyWritten();
         await persistSessionFiles(fileRecords);
         if (!isCurrent()) return false;
@@ -21410,11 +21420,13 @@ function quoteSessionSaveFailureCode(failure = null) {
 
 // A copy opens from this page also when its last save, the one with its prices, did not go through (#445).
 const COPY_LAST_SAVE_FAILED_MESSAGE = "The quote is copied and open here, but its last save did not go through: the saved copy may not have its catalogue prices yet. Press Dashboard to save it again.";
+// The same for Save as a new quote, after the words that name the new quote.
+const NEW_QUOTE_LAST_SAVE_FAILED_MESSAGE = "Its last save did not go through: the saved quote may not have its catalogue prices yet. Press Dashboard to save it again. The other quote was not changed.";
 
 function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
   let message = "Quote could not be saved. Please try again before generating the quote.";
   if (failure?.copy_unsaved) {
-    message = COPY_LAST_SAVE_FAILED_MESSAGE;
+    message = failure.copy_unsaved;
   } else if (failure?.files_unread) {
     message = QUOTE_FILES_UNREAD_MESSAGE;
   } else if (failure?.draft_stale) {
@@ -21525,7 +21537,7 @@ class RefusedQuoteSave {
     return Math.max(0, this.own().retryAt - Date.now());
   }
 
-  // copy_unsaved: the last save of a new copy, said whatever refused it.
+  // copy_unsaved: what staff read of a new copy whose last save failed, whatever refused it.
   refused(failure) {
     if (failure.page_unloading || !(failure.copy_unsaved || failure.status === 429 || failure.status >= 500 || failure.fetch_failed)) return;
     this.own().refusals += 1;
@@ -23368,13 +23380,9 @@ async function whileCopying(operation, copy) {
   }
 }
 
-// Opens the copy this page holds at the step where Modify quote opens it, from the page itself: the server is not asked
-// for it again (#445). made: what saveDraftAsNewQuote returned. The page keeps what its last save did not get to the
-// server, and staff are told; everything else to know about the copy is said in one message.
-function openCopyOnPage(made, leavesOut) {
-  const copyHasOutput = state.outputRows.length > 0;
-  // The checks behind Download Excel's "Price every row first." and the commercial-details hold, read on the copy.
-  const copyReadyForFiles = copyHasOutput && outputRowsValid().valid && !quoteCommercialReviewRequired();
+// Shows the copy this page holds at the step where Modify quote opens it, from the page itself: the server is not asked
+// for it again (#445). made: what saveDraftAsNewQuote returned. The page keeps what its last save did not get to the server.
+function showCopyOnPage(made) {
   const copySessionId = safeQuoteSessionId(state.quoteSessionId);
   state.dashboardSelectionMode = false;
   state.dashboardSelectedSessionIds = [];
@@ -23388,7 +23396,16 @@ function openCopyOnPage(made, leavesOut) {
   showQuoteFlow();
   if (made.notSaved || quoteSaveConflict.held()) saveSessionState();
   else rememberRestoredQuoteSessionBaseline(copySessionId);
-  if (made.notSaved) refusedQuoteSave.refused({ ...made.notSaved, copy_unsaved: true });
+}
+
+// Opens the copy and tells staff what its last save did not get to the server; everything else to know about the copy is
+// said in one message. While its Quote Basis waits for Confirm there is nothing to say of its Excel and PDF yet.
+function openCopyOnPage(made, leavesOut) {
+  const copyHasOutput = state.outputRows.length > 0 && state.basisConfirmed;
+  // The checks behind Download Excel's "Price every row first." and the commercial-details hold, read on the copy.
+  const copyReadyForFiles = copyHasOutput && outputRowsValid().valid && !quoteCommercialReviewRequired();
+  showCopyOnPage(made);
+  if (made.notSaved) refusedQuoteSave.refused({ ...made.notSaved, copy_unsaved: COPY_LAST_SAVE_FAILED_MESSAGE });
   // The source's Excel and PDF stay with the source (owner answer B3); the copy stops right before Generate (#445).
   const [readyMessage, notReadyMessage] = generationProfileIdForPayload()
     ? [DUPLICATE_HAS_NO_FILES_MESSAGE, DUPLICATE_NOT_READY_MESSAGE]
@@ -23407,6 +23424,14 @@ function copyWaitsForPrices(sourceRows, rows) {
   return rows.length === sourceRows.length && sourceRows.some(copiedRowHasCataloguePrice) && sourceRows.every((source, index) => (
     HeldOutput.idOf(source) === HeldOutput.idOf(rows[index]) && words(normalizeOutputRow(source)) === words(rows[index])
       && (!copiedRowHasCataloguePrice(source) || !PRICING_AUTHORITY_TRUSTED_VARIANTS.has(rows[index].pricing_authority?.variant))));
+}
+
+// Whether the copy still has the currency and rate its source was saved with. One changed since, as in another tab, ends the
+// source's amounts. In the currency of its prices a quote is at 1, whatever rate it was saved with.
+function copyHasRateOf(source) {
+  const { currency, exchange_rate: rate = 1 } = source.quoteDetails || {};
+  return normalizeCurrencyLabel(currency || selectedPricingReferenceCurrency()) === collectQuoteCurrency()
+    && (quoteIsInReferenceCurrency() || quoteFxMultiplier(rate) === quoteFxMultiplier());
 }
 
 // The page was loaded again after the first save of a copy: the copy is on the server, maybe without its catalogue prices.
@@ -23433,7 +23458,7 @@ async function openSavedCopy(operation) {
       const waits = draftHasOutput(source) && source.basisConfirmed === true && state.basisConfirmed === true
         && copyWaitsForPrices(source.outputRows, state.outputRows);
       // As when the copy is made: its lines keep the amounts its source was saved with (saveDraftAsNewQuote).
-      if (waits) state.savedLineAmounts = SavedLineAmounts.ofDraft(source, quoteFxMultiplier());
+      if (waits && copyHasRateOf(source)) state.savedLineAmounts = SavedLineAmounts.ofDraft(source, quoteFxMultiplier());
       made = waits ? await priceDuplicatedOutput(session, operationIsCurrent, targetSessionId, source.outputRows, state.outputRows) : { session };
       if (!made) return false;
       // Refused because the save this page sent before it was loaded again got there first: the copy is as that one left it.
@@ -23497,6 +23522,9 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     const copied = await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, operation.targetSessionId, operationIsCurrent);
     if (!copied) return false;
     if (copied.error !== undefined && !copied.notSaved) {
+      // Refused because the first save this page sent before it was loaded again got there first: the copy is on the server,
+      // and is finished as one that was there when the page came back.
+      if (isResume && operationIsCurrent() && quoteSaveConflict.held() && quoteHeldCode() === "BASIS_STALE") return openSavedCopy(operation);
       if (!state.isPageUnloading) {
         // Not once the person has signed out or is asked to sign in again: the page is then no longer this copy's.
         if (copied.neverSaved && operationIsCurrent()) dropRefusedCopy();
@@ -27494,9 +27522,19 @@ class QuoteSaveConflict {
     if (!copied || !isCurrent()) return false;
     const them = filesMissing === 1 ? "it" : "them";
     const missing = filesMissing ? ` ${withErrorCode(`${filesMissing} file${filesMissing === 1 ? "" : "s"} could not be copied, because the other quote no longer has ${them}. Add ${them} again.`, "NOT_FOUND")}` : "";
+    if (copied.notSaved) {
+      // The work is on this page as the new quote, with its prices: the next save sends them.
+      showCopyOnPage(copied);
+      const here = `Your work is in a new quote now, Ref ${dashboardShortSessionReference({ session_id: state.quoteSessionId })}.`;
+      // Held, as when the answer was cut off, the dialog has its two ways out and says why.
+      const held = this.held();
+      const failure = held ? copied.notSaved : { ...copied.notSaved, copy_unsaved: `${here} ${NEW_QUOTE_LAST_SAVE_FAILED_MESSAGE}` };
+      // The dialog closes by itself once a save goes through, but not while it also names files to add again.
+      refusedQuoteSave.refused(filesMissing ? copied.notSaved : failure);
+      showQuoteNotSavedModal((held ? `${here} ` : "") + quoteSessionDraftSynchronizationFailureMessage(failure) + missing);
+      return false;
+    }
     if (!copied.session) {
-      // The work is on this page as the new quote, not yet saved: the next save tries again.
-      if (copied.notSaved) refusedQuoteSave.refused(copied.notSaved);
       showQuoteNotSavedModal((copied.error || "Your work could not be saved as a new quote. Please try again.") + missing);
       return false;
     }
@@ -28667,12 +28705,13 @@ async function boot() {
     if (newSignIn && workspaceView.activeAppView === "quote") startupReads.start("/api/quote-sessions");
     const recoveringAuthentication = authenticationRecoveryMarkerPresent();
     if (recoveringAuthentication || newSignIn) {
-      clearDashboardOperation();
+      if (!copyKeptForSignIn()) clearDashboardOperation();
       if (workspaceView) {
         const kept = safeSessionJson();
         workspaceView = { ...workspaceView, restorableOverlay: overlayKeptForSignIn(workspaceView.restorableOverlay, kept?.activeJob, kept?.basisChat) };
       }
-    } else dashboardOperation = restoredDashboardOperation();
+    }
+    dashboardOperation = restoredDashboardOperation();
     if (dashboardOperation) setDashboardLoadingState(true, dashboardOperationLoadingOptions(dashboardOperation));
     try {
       profilesReady = await loadProfiles(readEarly);

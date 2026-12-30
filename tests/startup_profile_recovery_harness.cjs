@@ -64,6 +64,7 @@ async function check(mode, kept = {}) {
     returnToDashboard: async () => calls.push(['return-to-dashboard']),
     authenticationRecoveryMarkerPresent: () => false,
     restoredDashboardOperation: () => kept.operation || null,
+    copyKeptForSignIn: () => (kept.operation?.type === 'duplicate' ? 'kept' : null),
     dashboardOperationLoadingOptions: () => ({}),
     loadProfiles: async (read) => {
       calls.push(['profiles', (await read('/api/profiles')).data.early || '']);
