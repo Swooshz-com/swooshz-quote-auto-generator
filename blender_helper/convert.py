@@ -17,7 +17,8 @@ rendering: those for rendering count. Loose points, loose edges and lines withou
 are not measured; nor is what is hidden from the camera, a Shadow Catcher or in a collection set to Indirect Only.
 Drawn is the one list of all this, taken from what Blender itself lists when it draws; the .glb is written from
 that list and nothing else, and the note parts_missing says when something drawn is not in it, may have another
-size, or is measured though the pictures or the file's own render show a hole there (Holdout).
+size, or is measured though the pictures or the file's own render show a hole there (Holdout, set on a thing or a
+collection or used in a material).
 
 The file's own scene is never resized: sizes and the .glb are turned into metres on the way out.
 
@@ -171,9 +172,13 @@ def moves_what_is_kept_twice():
 def asks_for_a_camera():
     """Whether Geometry Nodes ask for the scene's camera, which is not there while measuring and another one in each
     picture, or for the view of a camera, which goes by the shape of the picture."""
-    return any(node.bl_idname in {"GeometryNodeInputActiveCamera", "GeometryNodeCameraInfo"} and not node.mute
-               and any(socket.is_linked for socket in node.outputs)
+    return any(node.bl_idname in {"GeometryNodeInputActiveCamera", "GeometryNodeCameraInfo"} and is_in_use(node)
                for tree in bpy.data.node_groups if tree.bl_idname == "GeometryNodeTree" for node in tree.nodes)
+
+
+def is_in_use(node):
+    """Whether a node is on and something takes what it gives."""
+    return not node.mute and any(socket.is_linked for socket in node.outputs)
 
 
 def clean_scene(source, view_layer):
@@ -348,7 +353,7 @@ class Drawn:
     def __init__(self, engine):
         self._engine = engine  # what the file itself renders with
         # The scene's own objects of which, and of whose copies, the pictures show a hole (Holdout), as Cycles makes them:
-        # those set so, or in a collection that is.
+        # those set so, or in a collection that is. A material can do the same (cuts_a_hole).
         self._holes = {obj for obj in bpy.data.objects if obj.holdout_get()}
         # Those in a collection set to Indirect Only; Cycles shows the hole of a holdout all the same.
         self._indirect = {obj for obj in bpy.data.objects if obj.indirect_only_get()} - self._holes
@@ -359,7 +364,7 @@ class Drawn:
         # Something drawn has no faces to export (hair, points, smoke), was a copy too many, may not be counted with the
         # part it belongs to, is another size in the pictures or a hole in them.
         self.missing = any(may_stand_unlisted(obj) or stands_on_some_particles(obj) for obj in bpy.data.objects)
-        moving = {material for material in bpy.data.materials if moves_the_surface(material)}
+        noted = {material for material in bpy.data.materials if moves_the_surface(material) or cuts_a_hole(material)}
         self._path = []  # what is being listed: one of the scene's own objects, then what in it places the next ones
         self._most = 4 * MAX_NODES  # so many nodes are kept while Blender lists: export_glb cuts them to the limit
         depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -387,7 +392,7 @@ class Drawn:
                 continue
             node.drawn = True
             node.shaped = obj.type == "MESH"
-            if moving and any(slot.material and slot.material.original in moving for slot in obj.material_slots):
+            if noted and any(slot.material and slot.material.original in noted for slot in obj.material_slots):
                 self.missing = True
             self.missing = self.missing or self._is_a_hole(obj, source)
             place = instance.matrix_world.copy()
@@ -575,6 +580,23 @@ def moves_the_surface(material):
     """Whether the material really moves the surface it is on, which only a render does."""
     output = material.node_tree and material.node_tree.get_output_node("CYCLES")
     return bool(output) and material.displacement_method != "BUMP" and output.inputs["Displacement"].is_linked
+
+
+def cuts_a_hole(material):
+    """Whether the material has a Holdout in use, also in a node group: Cycles and EEVEE show a hole there. One that is mixed
+    in at nothing, that leads nowhere further on or that no face has costs a note for nothing. A damaged file can hold a
+    loop of groups."""
+    waiting, asked = [material.node_tree], {None}
+    while waiting:
+        tree = waiting.pop()
+        if tree in asked:
+            continue
+        asked.add(tree)
+        for node in filter(is_in_use, tree.nodes):
+            if node.bl_idname == "ShaderNodeHoldout":
+                return True
+            waiting.append(getattr(node, "node_tree", None))  # only a group has one
+    return False
 
 
 def draws_nothing(obj):

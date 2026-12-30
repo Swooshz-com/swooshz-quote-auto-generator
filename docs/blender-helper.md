@@ -49,6 +49,10 @@ A thing set to Holdout is measured and exported as any other, but the helper's p
 `parts_missing`, whatever engine it renders with. Cycles, which makes the pictures, goes by the setting of the scene's own
 object and by that of a collection it stands in, so of a placed copy by those of what places it. EEVEE also goes by the
 setting of the copied thing itself: a file that renders with it is noted for that too, as its own render shows the hole.
+A Holdout node in the material of something drawn cuts the same hole, in the pictures and in the file's own render with
+Cycles or EEVEE, so that has the same note, whatever engine the file renders with. The node must be in use: not muted and
+linked, itself or in a node group that is. Not asked is how much of it shows: a file where it is mixed in at nothing, or
+where no face has the material, is noted for nothing.
 
 Some settings are in a file twice, once for working in it and once for rendering: whether a modifier is on, how fine
 Subdivision is, how many steps a Screw takes, how smooth a curve or metaball is, how many particles show. The sizes and
