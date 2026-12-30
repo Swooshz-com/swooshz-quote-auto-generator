@@ -536,14 +536,17 @@ class ServicePriceGrantsTest(unittest.TestCase):
             for name, other in (("changed", changed), ("another workspace's", foreign), ("missing", None)):
                 with self.subTest(seal=name):
                     self.assertEqual(grants.issue(payload, other, auth), (payload, {}))
-            # A line moved to another real item since the analysis: the seal names the item it matched.
-            moved = copy.deepcopy(payload)
-            line = next(line for section in moved["quote_basis_sections"] for line in section["lines"] if line["id"] == "b2")
-            line.update(pricing_keyword="wall-row", text="[ Painted timber wall ]", catalog_description="Painted timber wall",
-                        pricing_reference_description="Painted timber wall")
-            row = next(row for row in moved["line_items"] if row["source_basis_line_id"] == "b2")
-            row.update(pricing_keyword="wall-row", description="Painted timber wall")
-            self.assertEqual(grants.issue(moved, seal, auth)[1], {})
+            # A line moved to another real item since the analysis: the seal names the item it matched. Where the
+            # list was edited too, the item is looked up by name, and only the seal says it was another.
+            flow.save_reference(flow.world.authority.pricing_reference_id, item(), {**wall, "sale_unit_price": 998.0, "internal_cost": 499.0})
+            for name, moved in (("the analysis's list", copy.deepcopy(payload)), ("an edited list", self.price_job_input(flow)[0])):
+                with self.subTest(moved_on=name):
+                    line = next(line for section in moved["quote_basis_sections"] for line in section["lines"] if line["id"] == "b2")
+                    line.update(pricing_keyword="wall-row", text="[ Painted timber wall ]", catalog_description="Painted timber wall",
+                                pricing_reference_description="Painted timber wall")
+                    row = next(row for row in moved["line_items"] if row["source_basis_line_id"] == "b2")
+                    row.update(pricing_keyword="wall-row", description="Painted timber wall")
+                    self.assertEqual(grants.issue(moved, seal, auth)[1], {})
 
     def test_a_price_job_whose_reference_is_gone_is_refused(self):
         with self.flow() as flow:
