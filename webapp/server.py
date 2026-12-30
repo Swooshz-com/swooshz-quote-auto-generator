@@ -20474,7 +20474,8 @@ class QuoteTemplateStore:
             )
             return self._row(connection, template_id)
 
-        return self.storage._run_storage_transaction(insert)
+        with self.storage._storage_save():
+            return self.storage._run_storage_transaction(insert)
 
     def update(self, template_id: str, definition: Any, save_number: Any) -> dict[str, Any]:
         if template_id == STANDARD_QUOTE_TEMPLATE_ID:
@@ -20506,7 +20507,8 @@ class QuoteTemplateStore:
                     raise self._stale()
             return current
 
-        return self.storage._run_storage_transaction(overwrite)
+        with self.storage._storage_save():
+            return self.storage._run_storage_transaction(overwrite)
 
     def delete(self, template_id: str, save_number: Any) -> None:
         """Remove a saved template permanently. Pricing references tagged with it fall back at generation time."""
@@ -20550,7 +20552,8 @@ class QuoteTemplateStore:
                 )
             return template_id
 
-        return self.storage._run_storage_transaction(mark)
+        with self.storage._storage_save():
+            return self.storage._run_storage_transaction(mark)
 
 
 def quote_template_store_for_storage(storage: Any) -> QuoteTemplateStore | None:
@@ -42766,10 +42769,10 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     record = store.create(payload.get("definition"))
                 else:
                     record = store.update(target, payload.get("definition"), payload.get("save_number"))
-                default = store.default()
+                # Stored. The save's own transaction read all the answer needs: another read could fail and call it failed.
                 self.send_json({
                     "status": "saved",
-                    "template": quote_template_summary(record, default["id"] if default else STANDARD_QUOTE_TEMPLATE_ID),
+                    "template": quote_template_summary(record, record["id"] if record["is_default"] else STANDARD_QUOTE_TEMPLATE_ID),
                 })
                 return True
         except SqagStorageAccessError as exc:

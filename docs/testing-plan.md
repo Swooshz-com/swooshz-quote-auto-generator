@@ -983,7 +983,9 @@ the owner-approved CI lane.
   missing record is logged; an AI step is refused before the AI is called, and a record
   refused after the call still refuses the step. A new AI call must go through
   `gateway_request`; a new record of a change that is already stored uses
-  `record_stored_change`.
+  `record_stored_change`. The same file covers a quote template save the database
+  refuses (answered like the other Settings saves, nothing stored) and one stored just
+  before the database is lost (answered as saved).
 
 - Browser harness startup and cleanup: run `python -m unittest tests.test_smoke_harness_lifecycle tests.test_owner_harness_lifecycle`. Preserve non-zero startup failures, handle already-exited children, and register exit listeners before signalling. Synthetic browser login must use its actual loopback origin; generated carriers must resolve shared helper imports from the maintained source.
 - Missing AI pricing import configuration: run the Markdown missing-configuration test in `tests.test_webapp` and `tests.test_pricing_import_telemetry`. Assert zero sends, unsaved/non-saveable state, a configuration-required review layout, and matching support references. Keep transport, refusal and invalid-output negative controls distinct.
