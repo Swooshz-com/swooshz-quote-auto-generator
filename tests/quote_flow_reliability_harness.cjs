@@ -9,7 +9,7 @@ const textConstant = name => source.match(new RegExp(`^const ${name} = "(.*)";$`
 const SIDE_PANEL_SEQUENCE = JSON.parse(source.match(/^const SIDE_PANEL_SEQUENCE = (.*);$/m)[1]);
 // Upload whose files and details are saved: its Next only asks to start the analysis.
 const UPLOAD_NEXT = ["withQuoteStepLoading", "goToNextSidePanel", "advanceUploadStep", "goOnFromUpload"];
-const UPLOAD_ALREADY_SAVED = { pendingPricingReferenceSelectionChanged: () => false, pricingReferenceChoiceIsOwed: () => false, keptDraftJobForPage: () => null,
+const UPLOAD_ALREADY_SAVED = { renderMessages() {}, pendingPricingReferenceSelectionChanged: () => false, pricingReferenceChoiceIsOwed: () => false, keptDraftJobForPage: () => null,
   takePricingReferenceTaxToGoOn: () => false, quoteSessionDraftIsConfirmed: () => true, quoteSessionDraftComparisonKey: () => "", sessionFileRecordsFromDraft: () => [] };
 function extract(name) {
   const match = new RegExp("(?:async )?function " + name + "\\(").exec(source);

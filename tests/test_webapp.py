@@ -15950,6 +15950,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                     "draft_state": {
                         "outputRows": [{"description": "Edited output row", "quantity": 2}],
                         "workflowStage": "completed",
+                        "basisConfirmed": True,
                         "quoteCommercialReview": durable_missing_snapshot_review(),
                         "activeSidePanel": "output",
                         "analysisFindings": [{"text": "Synthetic visible finding"}],
@@ -19696,10 +19697,9 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn("if (appIsBusy()) return;", js)
         self.assertIn("state.isPreparingOutput", js)
         self.assertIn("await loadProfiles();", js)
-        self.assertIn("Complete Customer details before starting analysis", js)
-        self.assertIn("Complete Quote Company details before starting analysis", js)
-        self.assertIn("Complete Customer details before opening Quote Company", js)
-        self.assertIn('if (step === "quote_company") return startAnalysisBlockReason();', js)
+        self.assertIn('missingDetailsReason("Complete Upload details", missingUploadFields())', js)
+        self.assertNotIn("details before starting analysis", js)
+        self.assertIn('if (step === "images") return quoteHasDerivedResults() ? uploadBlockReason({ pressed: true }) : startAnalysisBlockReason({ pressed: true });', js)
         self.assertNotIn("|| (isBasisStep ? basisBlockReason : sidePanelBlockReason(nextPanel))", js)
         self.assertIn('elements.sideNextButton.setAttribute("aria-disabled"', js)
         self.assertIn('elements.sideNextButton.classList.add("primary-button")', js)
@@ -19785,10 +19785,10 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn("[hidden]", css)
         self.assertIn("sidePanelBlockReason", js)
         self.assertIn("Add reference files before opening this step.", js)
-        self.assertIn("Complete Customer and Quote Company details before opening Output", js)
+        self.assertIn("Complete Customer and Quote Company details before generating quotation", js)
         self.assertNotIn('pricingBlockReason.replace("opening Pricing", "opening Output")', js)
-        self.assertIn("Click Start Analysis from Quote Company before opening Quote Basis.", js)
-        self.assertIn("Confirm Quotation Basis before opening Output.", js)
+        self.assertIn("Click ${uploadNextName()} in Upload before opening Quote Basis.", js)
+        self.assertIn("Confirm Quotation Basis before opening ${opening}.", js)
         self.assertIn("Resolve all review lines before confirming quotation basis.", js)
         self.assertIn('querySelectorAll("button[data-side-panel]")', js)
         self.assertNotIn('querySelectorAll("[data-side-panel]")', js)
@@ -19827,7 +19827,9 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         apply_reference_body = js.split("function applyPendingPricingReferenceSelection()", 1)[1].split("function handleProfileSelectionChange()", 1)[0]
         profile_change_body = js.split("function handleProfileSelectionChange()", 1)[1].split("function buildPayload(options = {})", 1)[0]
         next_panel_body = js.split("async function goToNextSidePanel", 1)[1].split("function handleQuoteBasisClick", 1)[0]
-        quote_company_next_body = next_panel_body.split('if (state.activeSidePanel === "quote_company") {', 1)[1].split('if (state.activeSidePanel === "basis") {', 1)[0]
+        upload_save_body = js.split("async function saveUploadStep(", 1)[1].split("\nasync function ", 1)[0]
+        upload_next_body = js.split("async function advanceUploadStep()", 1)[1].split("\nasync function ", 1)[0]
+        upload_goes_on_body = js.split("function goOnFromUpload()", 1)[1].split("\n}", 1)[0]
         self.assertIn("loadDefaultProfilePreset({ silent: true })", initial_values_body)
         self.assertNotIn("state.pricingReferenceId =", profile_change_body)
         self.assertNotIn("clearGeneratedQuoteState();", profile_change_body)
@@ -19837,11 +19839,14 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn("clearGeneratedQuoteState();", apply_reference_body)
         self.assertIn("persistLastPricingReferenceSelection();", apply_reference_body)
         self.assertIn('state.activeSidePanel === "customer"', next_panel_body)
-        self.assertIn("applyPendingPricingReferenceSelection();", next_panel_body)
-        self.assertIn("requestStartAnalysis();", quote_company_next_body)
-        self.assertIn("quoteHasDerivedResults()", quote_company_next_body)
-        self.assertIn('setSidePanel("basis"', quote_company_next_body)
-        self.assertIn("saveQuoteSessionDraftState", quote_company_next_body)
+        self.assertIn('setSidePanel("output"', next_panel_body)
+        self.assertIn("return await advanceUploadStep();", next_panel_body)
+        self.assertIn("applyPendingPricingReferenceSelection();", upload_save_body)
+        self.assertIn("saveQuoteSessionDraftState", upload_save_body)
+        self.assertIn("withQuoteStepLoading(saveUploadStep) === true ? goOnFromUpload() : false", upload_next_body)
+        self.assertIn("requestStartAnalysis()", upload_goes_on_body)
+        self.assertIn("quoteHasDerivedResults()", upload_goes_on_body)
+        self.assertIn('setSidePanel("basis"', upload_goes_on_body)
         self.assertIn('id="quoteDependencyConfirmModal"', html)
         self.assertIn("quoteDependencyChangesForNext()", next_panel_body)
         self.assertNotIn("loadDefaultProfilePreset", profile_change_body)
@@ -29600,6 +29605,10 @@ const analysisRunningMessage = () => "Synthetic analysis";
 const ANALYSIS_SENDING_MESSAGE = "Synthetic sending";
 const currentGenerator = () => ({ imageNoun: "image" });
 const missingDetailFields = () => [];
+const uploadBlockReason = () => "";
+const uploadNextName = () => "Start Analysis";
+const boothSizeGoesToAnalysis = () => false;
+const firstUnfinishedStep = () => state.activeSidePanel;
 const newClientJobId = () => "job-synthetic-stable";
 const quoteCommercialOverrideSnapshot = () => ({ owner: "quote", currency: "SGD" });
 let restoredOverrides = 0;
@@ -29724,7 +29733,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "quoteSessionDraftStateCanSave",
   "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "quoteHasRows", "takeChangedPricingReference", "openBoxHoldsSave", "saveQuoteSessionDraftState", "ensureQuoteSession",
   "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startJobOnce", "showQuoteBeforeAnalysis", "handleDraftBasis", "handleGenerate", "giveExcelAlreadyMade", "downloadFileIsFresh", "lineItemsSayTheSame", "recoveryDraftValueFingerprint", "saveFinishedRun", "outputRowsAreTheLines", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
-  "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow", "copiedQuoteBasis", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "forgetConfirmedCopiedMatches",
+  "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "samePricingReferenceBasis", "finishDashboardOperation", "copiedQuotePricingRow", "copiedQuoteBasis", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "forgetConfirmedCopiedMatches",
   "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "customerStepTextsAsSaved", "priceDuplicatedOutput",
   "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "withTypedPricesInOtherCurrency", "typedPriceInOtherCurrency", "typedPriceCurrency", "copiedOutputRow", "copiedRowHasCataloguePrice", "includedBasisLines", "dropRefusedCopy", "draftHasOutput", "whileCopying", "showCopyOnPage", "openCopyOnPage",
   "sameLineItemSourceIdentities", "sameLineItemSourceOrder", "copiedRowsMissingMessage", "adoptGenerationOutputRows", "authenticationRecoveryNavigating"];
@@ -35559,39 +35568,12 @@ async function main() {
       buffer: Buffer.from(onePixelPng, "base64"),
     });
     await page.locator("#fileList .file-item").waitFor({ state: "visible", timeout: 15000 });
-    await page.locator("#sideNextButton", { hasText: "Next: Customer" }).click();
-    await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
     await page.waitForFunction((id) => Array.from(document.querySelectorAll("#profileSelect option")).some((option) => option.value === `company::${id}`), referenceId, { timeout: 30000 });
     const referenceValue = `company::${referenceId}`;
     await page.locator("#profileSelect").selectOption(referenceValue);
-    await page.locator("#clientNameEditor").fill("G3 Browser Client");
-    await page.locator("#clientAttentionEditor").fill("Browser Contact");
-    await page.locator("#clientTitleEditor").fill("Project Manager");
-    await page.locator("#clientAddressEditor").fill("1 Browser Street\nSingapore 000001");
-    await page.locator("#projectTitleEditor").fill("G3 Browser Quote");
-    await page.locator("#showName").fill("G3 Browser Show");
-    await page.locator("#quoteDate").fill("2026-09-11");
-    await page.locator("#projectNumberEditor").fill("G3-BROWSER-001");
-    await page.locator("#sideNextButton", { hasText: "Next: Quote Company" }).click();
-    await page.locator("#quoteCompanyPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
-    await page.locator("#headerLogoInput").setInputFiles({
-      name: "g3-logo.png",
-      mimeType: "image/png",
-      buffer: Buffer.from(onePixelPng, "base64"),
-    });
-    await page.waitForFunction(() => Boolean(state.headerLogo?.data_url), null, { timeout: 15000 });
-    await page.locator("#headerDetailsEditor").fill("G3 Browser Quote Co\n1 Browser Street");
-    await page.locator("#termsHeadingEditor").fill("Commercial Terms");
-    await page.locator("#paymentTermsEditor").fill("Payment upon confirmation.");
-    await page.locator("#notesHeadingEditor").fill("Notes");
-    await page.locator("#acceptanceTextEditor").fill("We accept this quotation.");
-    await page.locator("#companySignatoryEditor").fill("G3 Signatory");
-    await page.locator("#companyTitleEditor").fill("Director");
-    await page.locator("#companyDateLabelEditor").fill("Date:");
-    await page.locator("#personLabelEditor").fill("Authorised person");
-    await page.locator("#stampLabelEditor").fill("Company stamp");
-    await page.locator("#dateLabelEditor").fill("Signed date:");
-    await page.locator("#quoteCompanyNameEditor").fill("G3 Browser Quote Co");
+    // Start Analysis saves the quote and asks; Cancel, as no AI is asked here.
+    await page.locator("#sideNextButton", { hasText: "Start Analysis" }).click();
+    await page.locator("#analysisConfirmCancelButton").click();
     await page.waitForFunction(() => Boolean(state.quoteSessionId), null, { timeout: 30000 });
 
     const fresh = await page.evaluate(async () => {
@@ -35627,7 +35609,7 @@ async function main() {
       state.originalOutputRows = snapshotOutputRows(state.outputRows);
       state.basisConfirmed = true;
       setWorkflowStage("completed");
-      setSidePanel("output", { force: true });
+      setSidePanel("customer", { force: true });
       const saved = await saveQuoteSessionDraftState({ quoteGenerated: true });
       if (!saved?.session_id) throw new Error(`fresh quote session was not saved: ${JSON.stringify({
         saved,
@@ -35659,6 +35641,39 @@ async function main() {
     assert.strictEqual(fresh.lineItem.pricing_basis_amount, 40);
     assert.strictEqual(fresh.lineItem.approved_quote_amount, 40);
     assert.strictEqual(fresh.outputRow.amount, 40);
+
+    await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    await page.locator("#clientNameEditor").fill("G3 Browser Client");
+    await page.locator("#clientAttentionEditor").fill("Browser Contact");
+    await page.locator("#clientTitleEditor").fill("Project Manager");
+    await page.locator("#clientAddressEditor").fill("1 Browser Street\nSingapore 000001");
+    await page.locator("#projectTitleEditor").fill("G3 Browser Quote");
+    await page.locator("#showName").fill("G3 Browser Show");
+    await page.locator("#quoteDate").fill("2026-09-11");
+    await page.locator("#projectNumberEditor").fill("G3-BROWSER-001");
+    await page.locator("#sideNextButton", { hasText: "Next: Quote Company" }).click();
+    await page.locator("#quoteCompanyPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    await page.locator("#headerLogoInput").setInputFiles({
+      name: "g3-logo.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(onePixelPng, "base64"),
+    });
+    await page.waitForFunction(() => Boolean(state.headerLogo?.data_url), null, { timeout: 15000 });
+    await page.locator("#headerDetailsEditor").fill("G3 Browser Quote Co\n1 Browser Street");
+    await page.locator("#termsHeadingEditor").fill("Commercial Terms");
+    await page.locator("#paymentTermsEditor").fill("Payment upon confirmation.");
+    await page.locator("#notesHeadingEditor").fill("Notes");
+    await page.locator("#acceptanceTextEditor").fill("We accept this quotation.");
+    await page.locator("#companySignatoryEditor").fill("G3 Signatory");
+    await page.locator("#companyTitleEditor").fill("Director");
+    await page.locator("#companyDateLabelEditor").fill("Date:");
+    await page.locator("#personLabelEditor").fill("Authorised person");
+    await page.locator("#stampLabelEditor").fill("Company stamp");
+    await page.locator("#dateLabelEditor").fill("Signed date:");
+    await page.locator("#quoteCompanyNameEditor").fill("G3 Browser Quote Co");
+    await page.locator("#sideNextButton", { hasText: "Next: Output" }).click();
+    await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
 
     const savedDetail = await responseJson(page, `/api/quote-sessions/${fresh.sessionId}`);
     assert.strictEqual(savedDetail.status, 200, JSON.stringify(savedDetail.body));
@@ -35706,8 +35721,8 @@ async function main() {
     }));
     await page.locator("#sideNextButton", { hasText: "Next: Quote Company" }).click();
     await page.locator("#quoteCompanyPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
-    await page.locator("#sideNextButton", { hasText: "Next: Quote Basis" }).click();
-    await page.locator("#quoteBasisPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    await page.locator("#sideNextButton", { hasText: "Next: Output" }).click();
+    await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 15000 });
     const unchangedAfter = await page.evaluate(() => ({
       basis: JSON.stringify(state.quoteBasisSections),
       lineItems: JSON.stringify(state.lineItems),
@@ -35776,21 +35791,21 @@ async function main() {
       await page.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 30000 });
       await page.locator(`.dashboard-session-card[data-quote-session-id="${fresh.sessionId}"]`).click();
       await page.locator(`[data-dashboard-panel-action="modify-session"][data-quote-session-id="${fresh.sessionId}"]`).click();
-      await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 30000 });
+      await page.locator("#imageIntake.is-active").waitFor({ state: "visible", timeout: 30000 });
       await page.waitForFunction(() => state.quoteSessionRestoreBusy === false, null, { timeout: 30000 });
     } else {
-      await page.locator('button[data-side-panel="customer"]:not([disabled])').click();
-      await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 30000 });
+      await page.locator('button[data-side-panel="images"]').click();
+      await page.locator("#imageIntake.is-active").waitFor({ state: "visible", timeout: 30000 });
     }
     const blockedRestored = await page.evaluate(() => ({
       panel: state.activeSidePanel,
-      forwardLocked: ["quote_company", "basis", "output"].every((panel) => document.querySelector(`[data-side-panel="${panel}"]`).disabled),
+      forwardLocked: ["basis", "customer", "quote_company", "output"].every((panel) => document.querySelector(`[data-side-panel="${panel}"]`).disabled),
       review: state.quoteCommercialReview,
       lifecycle: state.quoteCommercialLifecycle,
       output: JSON.stringify(state.outputRows),
       selected: elements.profileSelect.value,
     }));
-    assert.strictEqual(blockedRestored.panel, "customer");
+    assert.strictEqual(blockedRestored.panel, "images");
     assert.strictEqual(blockedRestored.forwardLocked, true);
     assert.deepStrictEqual(blockedRestored.review, mismatchReview);
     assert.strictEqual(blockedRestored.output, unchangedBefore.output);
@@ -35798,16 +35813,16 @@ async function main() {
     if (exerciseRestoration) {
       await page.reload({ waitUntil: "domcontentloaded" });
       await page.waitForFunction(() => state.isBooting === false, null, { timeout: 30000 });
-      await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 30000 });
+      await page.locator("#imageIntake.is-active").waitFor({ state: "visible", timeout: 30000 });
     }
     const blockedReloaded = await page.evaluate(() => ({
       panel: state.activeSidePanel,
-      forwardLocked: ["quote_company", "basis", "output"].every((panel) => document.querySelector(`[data-side-panel="${panel}"]`).disabled),
+      forwardLocked: ["basis", "customer", "quote_company", "output"].every((panel) => document.querySelector(`[data-side-panel="${panel}"]`).disabled),
       review: state.quoteCommercialReview,
       output: JSON.stringify(state.outputRows),
       snapshot: state.quoteCommercialSnapshot,
     }));
-    assert.strictEqual(blockedReloaded.panel, "customer");
+    assert.strictEqual(blockedReloaded.panel, "images");
     assert.strictEqual(blockedReloaded.forwardLocked, true);
     assert.deepStrictEqual(blockedReloaded.review, mismatchReview);
     assert.strictEqual(blockedReloaded.output, unchangedBefore.output);
@@ -35827,8 +35842,8 @@ async function main() {
     ]);
     consoleProblems.length = 0;
 
-    await page.locator('button[data-side-panel="customer"]:not([disabled])').click();
-    await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    await page.locator('button[data-side-panel="images"]').click();
+    await page.locator("#imageIntake.is-active").waitFor({ state: "visible", timeout: 15000 });
     await page.locator("#profileSelect").click();
     const afterPointerOpen = await page.evaluate(() => ({
       review: state.quoteCommercialReview,
@@ -35846,10 +35861,8 @@ async function main() {
     await page.locator("#profileSelect").press("Escape");
     assert.strictEqual(await page.evaluate(() => state.pricingReferenceSelectionIntent), null, "opening the list by keyboard chose a reference");
     await page.locator("#profileSelect").press("ArrowDown");
-    // The choice stays while staff look at another step.
-    await page.locator('button[data-side-panel="images"]').click();
-    await page.locator('button[data-side-panel="customer"]:not([disabled])').click();
-    await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    // The later steps wait for Next, and the choice stays.
+    assert.strictEqual(await page.evaluate(() => setSidePanel("customer")), false);
     const afterKeyboardReselection = await page.evaluate(() => ({
       review: state.quoteCommercialReview,
       intent: state.pricingReferenceSelectionIntent,
@@ -35858,8 +35871,8 @@ async function main() {
     assert.deepStrictEqual(afterKeyboardReselection.review, mismatchReview);
     assert.deepStrictEqual(afterKeyboardReselection.intent, { id: referenceId, source: "company" });
     assert.strictEqual(afterKeyboardReselection.selectedValue, referenceValue);
-    await page.locator("#sideNextButton", { hasText: "Next: Quote Company" }).click();
-    await page.locator("#quoteCompanyPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    await page.locator("#sideNextButton", { hasText: "Next: Quote Basis" }).click();
+    await page.locator("#quoteBasisPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
     const recovered = await page.evaluate(() => ({
       review: state.quoteCommercialReview,
       lifecycle: state.quoteCommercialLifecycle,

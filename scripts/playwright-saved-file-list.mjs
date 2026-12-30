@@ -143,6 +143,7 @@ try {
   const builder = await run.signedInPage();
   const built = async (prefix, seed) => {
     await run.buildToBasis(builder, { knownDetails: "Synthetic quote" });
+    await run.tickOpenLines(builder);
     await run.confirm(builder);
     await idle(builder);
     const quote = await builder.evaluate(() => ({ id: state.quoteSessionId, file: state.images[0].name }));

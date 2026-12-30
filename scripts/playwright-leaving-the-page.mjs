@@ -935,7 +935,7 @@ async function confirming() {
   for (let tries = 0; tries < 100 && !release; tries += 1) await page.waitForTimeout(50);
   await changes.typeSize(page, "deck", "23");
   await page.waitForFunction(() => !quoteSessionDraftSaveTimer, null, { timeout: 10000 });
-  await run.confirm(page);
+  await run.confirm(page, { goOn: false });
   await page.waitForTimeout(300);
   release();
   await asked;
@@ -962,7 +962,7 @@ async function confirming() {
   await changes.idle(page);
   await run.tag(page, "carpet", "Include");
   await page.context().route(CONFIRM, async (route) => { await route.fetch(); return route.abort(); }, { times: 1 });
-  await run.confirm(page);
+  await run.confirm(page, { goOn: false });
   await page.waitForFunction(() => !elements.excelGeneratingModal.hidden && !appIsBusy(), null, { timeout: 30000 }).catch(() => {});
   const said = await dialog(page);
   check(!said.includes(CHANGED_ELSEWHERE), "a Confirm whose answer was lost is called another tab's change", said);

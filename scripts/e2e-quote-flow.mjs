@@ -679,10 +679,11 @@ const scenarios = {
       await page.locator("#profileSelect").selectOption("company::other-reference");
       await page.locator("#sideNextButton").click();
       await page.locator("#confirmQuoteDependencyChangeButton").click();
-      await page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "basis", null, { timeout: 60000 });
+      // The old results are cleared, so Upload goes on to ask for a new analysis.
+      await page.locator("#analysisConfirmCancelButton").click({ timeout: 60000 });
       await flow.idle();
-      same(await page.evaluate(() => [state.pricingReferenceId, quoteCommercialReviewRequired(), elements.clientName.value.trim(), state.images.length > 0]),
-        ["other-reference", false, DETAILS.customer, true], "another reference cannot be chosen, or what was typed is lost");
+      same(await page.evaluate(() => [state.activeSidePanel, state.pricingReferenceId, quoteCommercialReviewRequired(), elements.clientName.value.trim(), state.images.length > 0]),
+        ["images", "other-reference", false, DETAILS.customer, true], "another reference cannot be chosen, or what was typed is lost");
     },
   },
 

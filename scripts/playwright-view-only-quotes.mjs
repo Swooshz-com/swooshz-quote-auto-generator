@@ -367,6 +367,7 @@ try {
   await toDashboard(admin);
   await run.openDashboardQuote(admin, ownId);
   await run.tickOpenLines(admin);
+  await run.tag(admin, "vo-edging", "Custom");
   await run.confirm(admin, { goOn: false });
   await admin.locator("#customerDetailsPanel").waitFor({ state: "visible", timeout: 60000 });
   await editCustomerAddress(admin, "Synthetic own address after viewing");

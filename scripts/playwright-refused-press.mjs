@@ -145,10 +145,10 @@ async function messages(checks) {
     if (await checks.said()) await page.locator("#stepMessagePopupClose").click();
   }
   await checks.flow.refresh();
+  // The quote has no Quote Basis, so after a refresh it is on Upload, whose button starts the analysis again.
+  checks.expect(await page.evaluate(() => [state.activeSidePanel, elements.sideNextButton.textContent]), ["images", "Start Analysis"], "after a refresh a quote whose analysis failed cannot start another");
+  checks.expect(await page.evaluate(() => basisConfirmBlockReason()), "There is no quotation basis to confirm yet. Press Re-Analyse to run the analysis.", "Confirm would ask for decisions on no rows");
   await next();
-  checks.expect(/no quotation basis to confirm yet\. Press Re-Analyse/.test(await checks.said()), true, "after a refresh Confirm asks for decisions on no rows");
-  if (await checks.said()) await page.locator("#stepMessagePopupClose").click();
-  await page.locator("#analyseAgainButton").click();
   await page.locator("#analysisConfirmStartButton").click();
   await checks.run.basisReady(page);
   await checks.run.tickOpenLines(page);

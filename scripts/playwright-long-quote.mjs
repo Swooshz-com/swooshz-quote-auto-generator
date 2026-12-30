@@ -223,10 +223,10 @@ async function ticked() {
   await tickPart(page, "a");
   await readDialog(page, "after the ticks");
   same(await savedLines(page), fits, "refused ticks were saved");
+  // Upload saves nothing when it opens; coming back to Quote Basis does.
   await run.openPanel(page, "images");
-  await readDialog(page, "at a change of step");
   await run.openPanel(page, "basis");
-  await readDialog(page, "back at Quote Basis");
+  await readDialog(page, "at a change of step");
   await tickPart(page, "b");
   await tickPart(page, "c");
   await run.tickOpenLines(page);

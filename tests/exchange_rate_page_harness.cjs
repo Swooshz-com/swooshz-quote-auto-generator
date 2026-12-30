@@ -103,7 +103,7 @@ const steps = {
   pick(id) { fields.profileSelect.value = "local::" + id; handleProfileSelectionChange(); },
   take() { applyPendingPricingReferenceSelection(); },
   dashboard() { showDashboard({ load: false }); },
-  customerReset() { clearCustomerDetails(); }, // Reset Draft on Customer
+  uploadReset() { resetImagesDraft(); }, // Reset Draft on Upload
   // The page reads the pricing references again and this one is gone, or it could not read them the first time.
   deleted(id) { state.pricingReferences = state.pricingReferences.filter((entry) => entry.id !== id); renderProfileOptions(); },
   notRead() { const { pricingReferences } = state; [[], pricingReferences].forEach((read) => { state.pricingReferences = read; renderProfileOptions(); }); },
@@ -123,7 +123,7 @@ const steps = {
   },
   // Staff press something that leaves Customer, such as a step's tab or Dashboard.
   leave() { return { left: commitActiveOutputEditor() !== "blocked", bubble: fields.quoteCurrency.bubble }; },
-  async next(options) { Object.assign(state, { activeSidePanel: "customer", images: [{ name: "synthetic.png", type: "image/png", size: 1 }] }); await goToNextSidePanel(options || {}); },
+  async next(options) { Object.assign(state, { activeSidePanel: "images", images: [{ name: "synthetic.png", type: "image/png", size: 1 }] }); await goToNextSidePanel(options || {}); },
   // The server says that the pricing reference changed; staff choose it again, and only Next reads that it went to this currency.
   async nextReads(currency) {
     const page = { loadProfiles, showQuoteNotSavedModal, waitForUiPaint }, { pricingReferenceId: id } = state;

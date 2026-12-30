@@ -26380,7 +26380,10 @@ async function saveUploadStep(saveFailure) {
 // Upload's Next once Upload is saved: to the results, or to the window that starts the analysis. Never from inside the
 // save, which keeps the page busy.
 function goOnFromUpload() {
-  return quoteHasDerivedResults() ? setSidePanel("basis", { notify: true }) : requestStartAnalysis();
+  if (quoteHasDerivedResults()) return setSidePanel("basis", { notify: true });
+  // Staff go on, so the line about a quote left in another tab goes, as at a change of step.
+  renderMessages([], "", { source: "left_new_quote" });
+  return requestStartAnalysis();
 }
 
 async function advanceUploadStep() {

@@ -289,7 +289,7 @@ async function emptied() {
   // Nothing changed since: there is nothing to confirm, and the page says what to do.
   await run.openPanel(page, "basis");
   const asked = watchPrices(page);
-  await run.confirm(page);
+  await run.confirm(page, { goOn: false });
   const nothingLeft = page.getByText("Every row was deleted in Output, so there is nothing to confirm. To bring a row back, change its line on Quote Basis, or X the line and tick it again.");
   await nothingLeft.first().waitFor({ state: "visible", timeout: 15000 });
   await idle(page);

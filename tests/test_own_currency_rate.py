@@ -22,7 +22,7 @@ AT_CONFIRM = f"Check the exchange rate. {ASKED} If 1 is right, press Confirm Quo
 OLD = {"currency": "USD", "rate": 1, "prices": "ref-sgd"}  # as the page put 1 in the box, with no record of a typed rate
 CHECK = "Check the quote's commercial details first."
 UNUSED = "{} custom currency needs its three letters, such as JPY. Type them, or choose a currency from the list. This quote is still in SGD."
-GONE = "The pricing reference picked on Customer is no longer there{} Code: PRICING_REFERENCE_UNAVAILABLE."
+GONE = "The pricing reference picked on Upload is no longer there{} Code: PRICING_REFERENCE_UNAVAILABLE."
 GONE_KEEPS = GONE.format(", so the quote stays with the one it had. Pick another there if it should not.")
 GONE_OWED = GONE.format(". Pick another one.")
 
@@ -231,7 +231,7 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
 
     def test_reset_draft_puts_no_1_in_the_box_for_another_currency_than_the_prices(self):
         """The quote's pricing reference went to AUD, so Reset Draft goes to AUD while the prices are still in SGD."""
-        self.assert_asked_for([["open", {"currency": "SGD", "rate": 1, "prices": "ref-sgd"}], ["wentTo", "AUD"], ["customerReset", None], ["pick", "ref-sgd-other"], ["take", None], ["currency", "AUD"]], "AUD")
+        self.assert_asked_for([["open", {"currency": "SGD", "rate": 1, "prices": "ref-sgd"}], ["wentTo", "AUD"], ["uploadReset", None], ["pick", "ref-sgd-other"], ["take", None], ["currency", "AUD"]], "AUD")
 
     def test_a_refresh_does_not_take_the_box_for_other_prices(self):
         """The 1 of SGD prices in SGD, after the quote's pricing reference went to USD. Nor does opening the quote again."""
@@ -267,7 +267,7 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
                     self.assertEqual([(step["currency"], step["box"], step["rate"]) for step in (seen[3], seen[-1])], [("USD", "1", 1), ("USD", "1.35", 1.35)])
 
     def test_reset_draft_puts_no_1_in_the_box_of_a_quote_whose_prices_nobody_knows(self):
-        steps = [["customerReset", None], ["currency", "USD"], ["currency", "SGD"], ["pick", "ref-aud"], ["take", None]]
+        steps = [["uploadReset", None], ["currency", "USD"], ["currency", "SGD"], ["pick", "ref-aud"], ["take", None]]
         for life, seen in self.walks(self.opened(["deleted", "ref-sgd"], *steps, currency="SGD", rate=1)).items():
             with self.subTest(life=life):
                 self.assertEqual((seen[-1]["currency"], seen[-1]["box"], seen[-1]["rate"], seen[-1]["next"]), ("SGD", "", None, True))
@@ -278,9 +278,9 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
             with self.subTest(refresh=bool(refresh)):
                 self.assert_asked_for([["startAgain", None], ["currency", "USD"], ["currency", "SGD"], *refresh, ["pick", "ref-aud"], ["take", None]], "SGD")
 
-    def test_reset_draft_on_customer_drops_the_picked_reference(self):
+    def test_reset_draft_on_upload_drops_the_picked_reference(self):
         """It cleared the currency and the rate, and Next then took the picked one all the same."""
-        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [["pick", "ref-aud"], ["currency", "USD"], ["rate", "0.9"], ["customerReset", None], ["take", None]]} for life in LIVES}).items():
+        for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [["pick", "ref-aud"], ["currency", "USD"], ["rate", "0.9"], ["uploadReset", None], ["take", None]]} for life in LIVES}).items():
             with self.subTest(life=life):
                 self.assertEqual([(step["list"], step["currency"], step["box"], step["rate"]) for step in seen], [
                     ("ref-aud", "SGD", "1", 1), ("ref-aud", "USD", "", None), ("ref-aud", "USD", "0.9", None), *[("ref-sgd", "SGD", "1", 1)] * 2])
@@ -295,7 +295,7 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
         """A finished quote went to THB at 1 in the background, with a picked reference's box empty or full: nobody typed that 1.
         Without a rate the server refuses the save, so the saved quote stays as it was, and staff read what to do."""
         rate_first = "Quote could not be saved. Enter an exchange rate above 0 on the Upload step. Code: NEEDS_INPUT."
-        next_first = ("Quote could not be saved. The exchange rate on the Upload step is for the pricing reference picked there. Press Start Analysis there to use that one, "
+        next_first = ("Quote could not be saved. The exchange rate on the Upload step is for the pricing reference picked there. Press Next there to use that one, "
                       "or choose this quote's own pricing reference again and enter its rate. Code: NEEDS_INPUT.")
         walk = [["currency", "THB"], ["notSaved", None], ["pick", "ref-aud"], ["notSaved", None], ["rate", "22"], ["notSaved", None], ["pick", "ref-sgd"], ["notSaved", None], ["pick", "ref-aud"], ["take", None]]
         for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():
@@ -382,7 +382,7 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
         for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": [["currency", "GBP"], ["rate", "0.58"], ["nextReads", "EUR"]]} for life in LIVES}).items():
             with self.subTest(life=life):
                 self.assertEqual((seen[2]["box"], seen[2]["sent"], seen[2]["window"]),
-                    ("", {"notSaved": ""}, "This step is blocked. Check the quote's commercial details first. Complete Customer details: Exchange rate above 0. Code: NEEDS_INPUT."))
+                    ("", {"notSaved": ""}, "This step is blocked. Check the quote's commercial details first. Complete Upload details: Exchange rate above 0. Code: NEEDS_INPUT."))
 
     def test_a_new_quote_without_a_pricing_reference_says_nothing_of_the_rate(self):
         """Its rate is 1, and nobody knows yet what its prices will be in."""

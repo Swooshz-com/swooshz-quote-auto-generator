@@ -18,6 +18,8 @@ const ITEM = { section: "Synthetic Structures", id: LINES[0].keyword, descriptio
 // The app puts these on every quote.
 const SERVICES = ["Lump sum for project management", "Waste disposal / Recycling at production venue"];
 const RATE_MISSING = "This step is blocked. Complete Upload details: Exchange rate above 0. Code: NEEDS_INPUT.";
+// Upload's button starts the analysis of a new quote.
+const RATE_MISSING_NEW = RATE_MISSING.replace("This step is", "AI analysis");
 const RATE_IS_FOR_THE_PICKED = "Quote could not be saved. The exchange rate on the Upload step is for the pricing reference picked there. Press Next there to use that one, "
   + "or choose this quote's own pricing reference again and enter its rate.";
 const ASKED = "This quote is in USD at an exchange rate of 1: SGD 100 is charged as USD 100. If that is wrong, type the rate on the Upload step, press Next, "
@@ -151,15 +153,15 @@ const parts = {
     await run.buildToBasis(page, { atUpload: async () => {
       same(await box(page), "1", "the rate is not 1 in the pricing reference's own currency");
       await currency(page, "USD");
-      same([await box(page), await refused(page)], ["", RATE_MISSING], "a new currency does not ask for its rate");
+      same([await box(page), await refused(page)], ["", RATE_MISSING_NEW], "a new currency does not ask for its rate");
       await rate(page, "0.75");
       await currency(page, "THB");
-      same([await box(page), await refused(page)], ["", RATE_MISSING], "the rate typed for USD stayed for THB");
+      same([await box(page), await refused(page)], ["", RATE_MISSING_NEW], "the rate typed for USD stayed for THB");
       // A code that is not three letters says so. Staff may fill in another box first: the cursor stays where they type.
       await currency(page, "__CUSTOM__");
       await page.locator("#quoteCurrencyCustom").fill("12");
       const unused = 'Currency "12" is not used: a custom currency needs its three letters, such as JPY. Type them, or choose a currency from the list. This quote is still in THB.';
-      same([await refused(page), await page.locator("#sideNextButton").getAttribute("title")], [`This step is blocked. ${unused} Code: NEEDS_INPUT.`, unused],
+      same([await refused(page), await page.locator("#sideNextButton").getAttribute("title")], [`AI analysis blocked. ${unused} Code: NEEDS_INPUT.`, unused],
         "a custom currency of the wrong shape does not say why");
       await page.locator("#knownDetails").pressSequentially("Synthetic hall");
       same(await page.locator("#knownDetails").inputValue(), "Synthetic hall", "typing in another box moved the cursor to the currency");
@@ -254,6 +256,8 @@ const parts = {
   async old(flow) {
     const { page } = flow;
     await run.buildToBasis(page);
+    // Finished, as that quote was: its company, logo and profile are this one's.
+    await staff.toOutput(page);
     const id = await flow.quoteId();
     await staff.toDashboard(page);
     await asSavedBefore(page, id);
