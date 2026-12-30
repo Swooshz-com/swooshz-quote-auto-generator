@@ -8,7 +8,7 @@ PostgreSQL service. Synthetic data only; never point it at a real database.
 The bootstrap connection comes from SQAG_TEST_POSTGRES_HOST, _PORT and _USER
 (trust auth, the CI service's superuser). It creates one uniquely named
 database, the three application roles when they are missing, applies the
-migrations live has (through 013; 014 and later stay unapplied there), grants the
+migrations live has (through 021) and any newer one the app requires, grants the
 runtime contract's table and routine privileges, and drops what it created.
 """
 from __future__ import annotations
@@ -22,12 +22,13 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parents[1]
 APP_ROLES = ("sqag_runtime", "sqag_migrator", "sqag_maintenance")
 DATABASE_PREFIX = "sqag_ci_database_mode_"
-# Live has migrations 001 to 013 applied; 014 (quote service) and later are not.
-LIVE_MIGRATION_HEAD = "013_quote_templates_postgres.sql"
-# The oldest head the app's quote storage works on in database mode: 019's generation admissions are required (#209 row 6). The next
-# release applies 014 to 021 on live together before its deploy (owner decision INT-SQAG-202612140023 for 014 to 019), so the app's
-# database mode runs on this head; once live has it, LIVE_MIGRATION_HEAD catches up.
+# Live has migrations 001 to 021 applied (014 to 021 on 29 December 2026, release b0bbdb2).
+LIVE_MIGRATION_HEAD = "021_quote_api_record_guards_postgres.sql"
+# The oldest head the app's quote storage works on in database mode: 019's generation admissions are required (#209 row 6).
 APP_MIGRATION_HEAD = "019_quote_generation_admission_postgres.sql"
+# What the app's database mode runs on: live's schema, or a newer head while the app requires one that the next release applies
+# on live before its deploy. The names start with the migration's number, so the later one is the larger.
+DATABASE_MODE_HEAD = max(LIVE_MIGRATION_HEAD, APP_MIGRATION_HEAD)
 ROLE_OPTIONS = (
     "login nosuperuser nocreatedb nocreaterole noreplication nobypassrls noinherit connection limit -1"
 )
@@ -75,8 +76,8 @@ class DisposableDatabase:
     name: str = field(default_factory=lambda: DATABASE_PREFIX + uuid.uuid4().hex)
     created_roles: list[str] = field(default_factory=list)
     created: bool = False
-    # Other heads are for tests of particular migrations; the app's database mode runs on the head it requires.
-    migration_head: str = APP_MIGRATION_HEAD
+    # Other heads are for tests of particular migrations.
+    migration_head: str = DATABASE_MODE_HEAD
 
     def _connect(self, database: str = "postgres"):
         import psycopg

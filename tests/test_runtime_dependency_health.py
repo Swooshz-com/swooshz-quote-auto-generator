@@ -389,9 +389,9 @@ class RuntimeDependencyHealthPostgresIntegrationTest(unittest.TestCase):
                 fixture._execute_admin(statement)
             self.assertEqual(self.deploy_start(fixture)[0], 0)
 
-    def test_the_guard_check_passes_at_every_step_from_live_on_and_finds_a_switched_off_guard_there(self):
+    def test_the_guard_check_passes_at_every_step_the_app_works_on_and_finds_a_switched_off_guard_there(self):
         settings = disposable.bootstrap_settings()
-        database = disposable.DisposableDatabase(settings, migration_head=disposable.LIVE_MIGRATION_HEAD)
+        database = disposable.DisposableDatabase(settings, migration_head=disposable.APP_MIGRATION_HEAD)
         self.addCleanup(database.drop)
         database.create()
         def url_for(role):
@@ -399,10 +399,10 @@ class RuntimeDependencyHealthPostgresIntegrationTest(unittest.TestCase):
 
         checks = self.forensic_checks(url_for)
         manifest = migration_contract.migration_manifest(ROOT / "migrations")
-        live = len(disposable.live_migrations())
-        self.assertLess(live, len(manifest))
+        oldest = len(disposable.live_migrations(disposable.APP_MIGRATION_HEAD))
+        self.assertLess(oldest, len(manifest))
         with webapp.postgres_storage_connection(url_for("sqag_migrator"), expected_role="sqag_migrator") as migrator:
-            for count in range(live, len(manifest) + 1):
+            for count in range(oldest, len(manifest) + 1):
                 with self.subTest(applied=manifest[count - 1].migration_id):
                     migration_contract.apply_postgres_migrations(migrator, manifest[:count])
                     migrator.commit()
