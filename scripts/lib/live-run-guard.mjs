@@ -257,7 +257,7 @@ class Call {
     if (!search.test(this.url.search)) this.refuse("a delete in a shape the app does not send");
     if (this.body?.length) this.refuse("a delete with a body");
     const entry = await this.settled(kind, this.id);
-    if (!entry || !["planned", "made"].includes(entry.state)) this.refuse(`a ${kind.replace("_", " ")} that is not the run's`);
+    if (!entry || entry.saidNo || !["planned", "made"].includes(entry.state)) this.refuse(`a ${kind.replace("_", " ")} that is not the run's`);
     const forStaff = entry.seat !== this.seat.name;
     if (forStaff && !this.guard.mayCleanForStaff(entry, this.window)) this.refuse("an item another sign-in made");
     // A quote's cost can no longer be read once it is gone. One that cannot be read closes the ledger, not the delete.
@@ -415,7 +415,7 @@ class Ticket {
     try {
       job?.(status);
       if (removes) {
-        if (status === 200 || status === 404) guard.items.gone(removes);
+        if (status === 200) guard.items.gone(removes);
         else guard.items.deleteRefused(removes, status);
       }
       if (entry && entry.state === "planned") {
