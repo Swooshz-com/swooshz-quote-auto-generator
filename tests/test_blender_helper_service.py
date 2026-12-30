@@ -771,7 +771,7 @@ class FileObject:
         self.library, self.parent_type, self.hide_render, self.show_instancer_for_render = None, "OBJECT", False, True
         self.hide_viewport, self.show_instancer_for_viewport = False, True
         self.visible_camera, self.material_slots = True, []
-        self.is_shadow_catcher, self.indirect_only, self.is_holdout = False, False, False
+        self.is_shadow_catcher, self.indirect_only, self.is_holdout, self.in_holdout_collection = False, False, False, False
 
     @property
     def parent(self):
@@ -786,8 +786,8 @@ class FileObject:
     def indirect_only_get(self):
         return self.indirect_only
 
-    def holdout_get(self):
-        return self.is_holdout
+    def holdout_get(self):  # as Blender answers: for its own setting or that of a collection it is in
+        return self.is_holdout or self.in_holdout_collection
 
 
 def painted(method="DISPLACEMENT", linked=True, output=True):
@@ -1031,12 +1031,56 @@ class DrawnTests(unittest.TestCase):
                 self.assertEqual((self.tree(other), other.box, other.missing), (self.tree(drawn), drawn.box, True))
 
     def test_only_a_shape_that_another_engine_shows_is_noted(self):
-        lamp, rig, card, hole = FileObject("lamp", type="LIGHT"), FileObject("rig", type="EMPTY"), FileObject("card"), FileObject("hole")
-        for thing in (lamp, rig, card, hole):
+        tag, lamp, rig, card = FileObject("tag"), FileObject("lamp", type="LIGHT"), FileObject("rig", type="EMPTY"), FileObject("card")
+        for thing in (lamp, rig, card):
             thing.indirect_only = True
-        card.visible_camera, hole.is_holdout = False, True  # hidden from any engine's camera; of a holdout Cycles shows the hole
-        drawn = self.drawn((lamp, 0), (rig, 0), (card, 9), (hole, 1), engine="BLENDER_EEVEE")
-        self.assertEqual((self.tree(drawn), drawn.missing), ([("hole", None)], False))
+        card.visible_camera = False  # EEVEE asks this as well
+        drawn = self.drawn((tag, 1), (lamp, 0), (rig, 0), (card, 9), engine="BLENDER_EEVEE")
+        self.assertEqual((self.tree(drawn), drawn.missing), ([("tag", None)], False))
+
+    def test_what_another_engine_shows_though_cycles_would_hide_it_from_the_camera_is_noted(self):
+        # EEVEE asks a copy only for its own setting, not for that of what places it; Workbench asks neither.
+        for hidden, engine, noted in (("lawn", "CYCLES", False), ("lawn", "BLENDER_EEVEE", True), ("lawn", "BLENDER_WORKBENCH", True),
+                                      ("tuft", "CYCLES", False), ("tuft", "BLENDER_EEVEE", False), ("tuft", "BLENDER_WORKBENCH", True)):
+            with self.subTest(hidden, engine=engine):
+                floor, lawn, tuft = FileObject("floor"), placed_collection("lawn"), FileObject("tuft")
+                {"lawn": lawn, "tuft": tuft}[hidden].visible_camera = False
+                drawn = self.drawn((floor, 0), (lawn, 0), (tuft, 9, lawn, (0,)), engine=engine)
+                self.assertEqual((self.tree(drawn), drawn.box[1][0], drawn.missing), ([("floor", None)], 0.5, noted))
+
+    def test_a_shape_that_is_a_hole_in_the_pictures_or_the_files_own_render_is_measured_and_noted(self):
+        # Cycles makes the pictures, whatever engine the file has. It asks the scene's own object, so of a copy only what
+        # places it. EEVEE also asks a copy for its own setting.
+        every = {"CYCLES", "BLENDER_EEVEE", "BLENDER_WORKBENCH"}
+        for place, setting, engines in (("panel", "is_holdout", every), ("panel", "in_holdout_collection", every),
+                                        ("copy", "is_holdout", every), ("copy", "in_holdout_collection", every),
+                                        ("part", "is_holdout", {"BLENDER_EEVEE"}),
+                                        ("part", "in_holdout_collection", set())):  # the collection it is copied from
+            for engine in sorted(every):
+                with self.subTest(place, setting=setting, engine=engine):
+                    things = {"panel": FileObject("panel"), "copy": placed_collection("copy"), "part": FileObject("part")}
+                    setattr(things[place], setting, True)
+                    drawn = self.drawn((things["panel"], 3), (things["copy"], 0), (things["part"], 1, things["copy"], (0,)), engine=engine)
+                    self.assertEqual(self.tree(drawn), [("copy", None), ("part", "copy"), ("panel", None)])
+                    self.assertEqual((drawn.box[1][0], drawn.missing), (3.5, engine in engines))
+
+    def test_a_hole_of_which_nothing_is_measured_is_not_noted(self):
+        floor, rig, gone, bare = FileObject("floor"), FileObject("rig", type="EMPTY"), FileObject("gone"), FileObject("bare")
+        for thing in (rig, gone, bare):
+            thing.is_holdout = True
+        gone.visible_camera, bare.loop_triangles = False, []
+        for engine in ("CYCLES", "BLENDER_EEVEE"):  # Workbench shows the one that is hidden from the camera
+            self.assertFalse(self.drawn((floor, 0), (rig, 0), (gone, 1), (bare, 2), engine=engine).missing, engine)
+
+    def test_a_hole_in_a_collection_set_to_indirect_only_is_measured(self):
+        for setting in ("is_holdout", "in_holdout_collection"):  # Cycles shows the hole all the same
+            for engine in ("CYCLES", "BLENDER_EEVEE", "BLENDER_WORKBENCH"):
+                with self.subTest(setting, engine=engine):
+                    hole = FileObject("hole")
+                    hole.indirect_only = True
+                    setattr(hole, setting, True)
+                    drawn = self.drawn((hole, 1), engine=engine)
+                    self.assertEqual((self.tree(drawn), drawn.box[1][0], drawn.missing), ([("hole", None)], 1.5, True))
 
     def test_a_thing_that_only_its_copies_tell_of_is_not_named_when_a_render_shows_only_its_shadow(self):
         for setting in ("is_shadow_catcher", "indirect_only"):
@@ -1320,10 +1364,10 @@ def opened(mode="OBJECT", **things):
     return modes, convert.load("blend", "a file")[3]
 
 
-def layer(name, *children, exclude=False, indirect_only=False):
+def layer(name, *children, exclude=False, indirect_only=False, holdout=False):
     """What a view layer keeps of a collection and of those in it."""
-    return types.SimpleNamespace(collection=types.SimpleNamespace(name_full=name), children=children, exclude=exclude,
-                                 indirect_only=indirect_only)
+    return types.SimpleNamespace(collection=types.SimpleNamespace(name_full=name), children=children,
+                                 exclude=exclude, indirect_only=indirect_only, holdout=holdout)
 
 
 class RenderSettingsTests(unittest.TestCase):
@@ -1341,12 +1385,13 @@ class RenderSettingsTests(unittest.TestCase):
         return {name for part, was in zip(parts, before) for name in was if vars(part)[name] != was[name]}
 
     def test_the_new_view_layer_takes_over_what_the_files_own_leaves_out_or_hides(self):
-        own = layer("all", layer("spare", exclude=True), layer("lights", layer("cards", indirect_only=True)), layer("gone"))
-        new = layer("all", layer("lights", layer("cards")), layer("spare"))
+        own = layer("all", layer("spare", exclude=True), layer("lights", layer("cards", indirect_only=True), layer("cut", holdout=True)),
+                    layer("gone"))
+        new = layer("all", layer("lights", layer("cards"), layer("cut")), layer("spare", holdout=True))
         load_convert().copy_layer_settings(own, new)
         lights, spare = new.children
-        self.assertEqual([(each.exclude, each.indirect_only) for each in (lights, *lights.children, spare)],
-                         [(False, False), (False, True), (True, False)])
+        self.assertEqual([(each.exclude, each.indirect_only, each.holdout) for each in (lights, *lights.children, spare)],
+                         [(False, False, False), (False, True, False), (False, False, True), (True, False, False)])
 
     def assert_noted_when_keyed(self, changed):
         """Blender works out a key frame again after the helper has set the setting: sizes and pictures may still differ."""
