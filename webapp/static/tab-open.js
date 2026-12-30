@@ -74,4 +74,21 @@ class OpenTabLock {
   }
 }
 
+// When staff first touched the page since it opened (#443). app.js brings the open quote into view only before that, and it can
+// arrive long after the page is on the screen: what staff did meanwhile is heard here. The time is that of the touch itself, as
+// a busy page hears it late.
+class PageTouch {
+  constructor(windowRef = window) {
+    this.firstAt = Infinity;
+    this.heard = () => {};
+    for (const touch of ["pointerdown", "wheel", "keydown"]) {
+      windowRef.addEventListener(touch, ({ timeStamp }) => {
+        this.firstAt = Math.min(this.firstAt, timeStamp);
+        this.heard();
+      }, { capture: true, passive: true });
+    }
+  }
+}
+
 window.openTabLock = new OpenTabLock();
+window.pageTouch = new PageTouch();

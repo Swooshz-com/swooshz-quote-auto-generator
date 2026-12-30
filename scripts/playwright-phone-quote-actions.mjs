@@ -403,9 +403,16 @@ const cases = {
       assert(same(shown.open, [id]) && !shown.reached.length, `${why}: the quote is closed, or the page went to it`, shown);
       return shown.y;
     };
+    const heard = (name) => page.evaluate((name) => { window.touched = false; window.addEventListener(name, () => { window.touched = true; }, { capture: true, once: true }); }, name);
+    const isHeard = () => page.waitForFunction(() => window.touched, null, { timeout: 10000 });
     await phone.tap(id);
     await phone.reload();
     await phone.isOpen(id, "a refresh, low in the list");
+    await heard("keydown");
+    await page.keyboard.press("Shift");
+    await isHeard();
+    await phone.still();
+    await phone.isOpen(id, "a touch after the page went to the quote");
     // A slow picture: the browser puts the page back only when it has all of it, which may be after the list.
     await page.evaluate(() => { for (const scroller of [window, document.querySelector(".quote-dashboard-panel")]) scroller.scrollTo(0, innerHeight); });
     let finish;
@@ -424,26 +431,66 @@ const cases = {
     await page.evaluate(() => loadQuoteDashboard({ preserveViewState: true }));
     await phone.ready();
     assert(await out("the list was read again") === 0, "the list read again moved the page");
-    // A finger, a wheel or a key on the page before the first list is there.
-    let arrive;
-    let held;
-    await page.route((url) => url.pathname === "/api/quote-sessions", async (route) => { await held; return route.fallback(); });
+    // A finger, a wheel or a key on the page before the first list is there. The list waits until the page has heard it: a
+    // wheel gets there only after the call that turns it is back.
+    const gate = () => { let open; const passed = new Promise((resolve) => { open = resolve; }); return { open, passed }; };
+    let list = gate();
+    let script = gate();
+    script.open();
+    await page.route((url) => url.pathname === "/api/quote-sessions", async (route) => { await list.passed; return route.fallback(); });
+    await page.route((url) => url.pathname === "/static/app.js", async (route) => { await script.passed; return route.fallback(); });
+    const listIsAwaited = () => page.waitForFunction(() => typeof state !== "undefined" && state.quoteSessionsLoading, null, { timeout: 30000 });
     for (const [touch, by] of Object.entries({
       pointerdown: () => page.touchscreen.tap(phone.viewport.width / 2, 8),
       wheel: () => page.mouse.wheel(0, 40),
       keydown: () => page.keyboard.press("PageDown"),
     })) {
-      held = new Promise((resolve) => { arrive = resolve; });
+      list = gate();
       await page.reload();
-      await page.waitForFunction(() => typeof state !== "undefined" && state.quoteSessionsLoading, null, { timeout: 30000 });
-      // The list waits until the page has heard it: a wheel gets there only after the call that turns it is back.
-      await page.evaluate((name) => { window.touched = false; window.addEventListener(name, () => { window.touched = true; }, { capture: true, once: true }); }, touch);
+      await listIsAwaited();
+      await heard(touch);
       await by();
-      await page.waitForFunction(() => window.touched, null, { timeout: 10000 });
-      arrive();
+      await isHeard();
+      list.open();
       await phone.ready();
       await out(`${touch}: staff touched the page first`);
     }
+    // A slow phone shows the page before its script is there: a wheel counts then too.
+    script = gate();
+    await page.reload({ waitUntil: "commit" });
+    await page.waitForFunction(() => performance.getEntriesByName("first-contentful-paint").length, null, { timeout: 30000 });
+    await heard("wheel");
+    await page.mouse.wheel(0, 40);
+    await isHeard();
+    assert(await page.evaluate(() => typeof state) === "undefined", "the page's script was there before the wheel");
+    script.open();
+    await phone.ready();
+    await page.waitForLoadState("load");
+    await phone.still();
+    await out("a wheel before the page's script was there");
+    // And it takes its time to draw the list: a wheel meanwhile is heard only after that.
+    list = gate();
+    await page.reload();
+    await listIsAwaited();
+    await page.evaluate(() => {
+      const draw = renderQuoteDashboard;
+      window.renderQuoteDashboard = () => {
+        draw();
+        if (!state.quoteSessions.length) return;
+        window.renderQuoteDashboard = draw;
+        console.log("the list is being drawn");
+        const end = performance.now() + 1500;
+        while (performance.now() < end);
+      };
+    });
+    await heard("wheel");
+    const drawing = page.waitForEvent("console", (message) => message.text() === "the list is being drawn");
+    list.open();
+    await drawing;
+    await page.mouse.wheel(0, 40);
+    await isHeard();
+    await phone.ready();
+    await out("a wheel while the list was drawn");
     // The phone's own keyboard makes the window lower: the search box stays where staff tapped it.
     const search = page.locator("#dashboardSearchInput");
     const top = () => search.evaluate((box) => Math.round(box.getBoundingClientRect().top));

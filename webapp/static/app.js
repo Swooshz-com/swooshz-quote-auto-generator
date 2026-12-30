@@ -24313,7 +24313,7 @@ class QuoteInList {
     this.said = "";
     this.place = null;
     this.lastPress = null;
-    this.untouched = true;
+    this.arrived = false;
     this.measure();
   }
 
@@ -24331,7 +24331,6 @@ class QuoteInList {
       if (before !== this.onPhone) renderQuoteDashboard();
       this.show();
     });
-    for (const touch of ["pointerdown", "wheel", "keydown"]) window.addEventListener(touch, () => { this.untouched = false; }, { capture: true, passive: true });
   }
 
   card(sessionId) {
@@ -24427,11 +24426,21 @@ class QuoteInList {
 
   // After a refresh the browser puts the page back while the list is still empty, so the open quote is out of sight. The page
   // goes to it with the first list, and once more where the browser puts the page back only after that, with the last picture.
-  // Then, or once staff have touched the page, where it stands is theirs.
+  // Then, or once staff have touched the page, where it stands is theirs: a touch from before the page went to the quote that
+  // is heard only after it, as while the list was drawn, takes it back.
   showOnArrival() {
-    if (!this.untouched) return;
+    const touch = window.pageTouch;
+    if (this.arrived || touch?.firstAt !== Infinity) return;
+    const place = () => [elements.quoteDashboardPanel.scrollTop, window.scrollY];
+    const before = place();
     this.show();
-    if (document.readyState === "complete") this.untouched = false;
+    const wentAt = performance.now();
+    const moved = place().map((top, index) => top - before[index]);
+    touch.heard = () => {
+      touch.heard = () => {};
+      if (touch.firstAt < wentAt) [elements.quoteDashboardPanel, window].forEach((scroller, index) => scroller.scrollBy({ top: -moved[index], behavior: "instant" }));
+    };
+    if (document.readyState === "complete") this.arrived = true;
     else window.addEventListener("load", () => setTimeout(() => this.showOnArrival()), { once: true });
   }
 
