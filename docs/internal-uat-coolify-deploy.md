@@ -593,6 +593,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      result says so and the ids file stays: that is this part's expected
      outcome. A failure of any other kind, or in a step before `targets file`,
      holds the run.
+     This first list also says which quotes came from live, so make it before
+     anything writes to the copy and keep it: Pass A walks no other quote. A
+     listing that finds quotes made since stops and leaves the file as it is.
    - **Plan the copy, then copy** those quotes' files from live's bucket into
      the rehearsal bucket. The copy branch's URL is a per-run value set in
      this session only; the bucket tokens come from the credential store.
@@ -626,16 +629,23 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      copy until Pass A has passed: a picked quote that a check or a person
      saves first can no longer be compared with live (8.4). If Pass A itself is
      wrong and has to be mended, keep its result file and leave the picked
-     quotes alone until it has run again:
+     quotes alone until it has run again.
+     Pass B (8.4) needs the same scripts as Pass A. Run both from one checkout
+     and keep it until 8.5 is done; when Pass B refuses Pass A's result as made
+     by other scripts, run Pass B from the checkout that made it.
+     `--live-quotes` is the first list. Without it, with the list of another
+     copy or with one that lacks a picked quote, Pass A does not start:
 
      ```powershell
-     node scripts\rehearsal-check.mjs --profile live-readonly --base-url $copy --manifest deploy\rehearsal\live-cases.json --targets-out "$out\pass-a-targets.json" --download-files --click-budget --result "$out\pass-a.json" --asset-out "$out\copy-app.js" --db-guard $copyGuard
+     node scripts\rehearsal-check.mjs --profile live-readonly --base-url $copy --manifest deploy\rehearsal\live-cases.json --targets-out "$out\pass-a-targets.json" --download-files --live-quotes "$out\walk-targets.json" --click-budget --result "$out\pass-a.json" --asset-out "$out\copy-app.js" --db-guard $copyGuard
      node scripts\rehearsal-check.mjs --profile seed --base-url $copy --result "$out\copy-seed.json" --ai-ok --ai-ledger $ledger --db-guard $copyGuard
      node scripts\rehearsal-check.mjs --profile verify --base-url $copy --seed-file "$out\copy-seed.json" --result "$out\copy-verify.json" --ai-ok --ai-ledger $ledger --db-guard $copyGuard
      ```
 
      The walk reopens every manifest quote and the newest quotes the login
-     owns. It downloads each quote's current XLSX and PDF and checks them
+     owns that came from live. The step `walk targets` counts the others as
+     `not_from_live`: live never had them, so Pass B must not look for them.
+     It downloads each quote's current XLSX and PDF and checks them
      against their recorded hashes; a quote with no current PDF (Excel-only,
      the default) is recorded, not failed. It checks that every block has its
      own tick and X, the booth box is filled and every line has a quantity
@@ -694,7 +704,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `detail` (sizes, budgets, lock, samples, every failure in `failures`);
      its `error` is cut. Pass A passes only if all three
      checks pass, `pass-a-targets.json` lists the same ids as
-     `walk-targets.json`, in any order, and `copy-app.js` has the same hash as
+     `walk-targets.json`, in any order (on a second walk all but those deleted on
+     the copy since), and `copy-app.js` has the same hash as
      `rehearsal-app.js`. Any failure holds promotion. Keep the copy up for
      8.2.
 
@@ -816,7 +827,13 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      owner gives a new OK.
    - **UAT fail.** The fix goes back to the builder. The next candidate
      replaces the image on the same copy: set its `REHEARSAL_IMAGE_ID`,
-     redeploy and run 8.1's walk and checks again, then this step again.
+     redeploy and run 8.1's walk and checks again, then this step again. The
+     second walk takes the same `walk-targets.json`; do not list again. So it
+     walks the picked quotes and the newest of live's own, and none that the
+     checks, the feature run or the UAT made here. Give its result another name
+     and keep the first `pass-a.json`: Pass B compares with the last one, and the
+     first shows what a quote was before the UAT changed it (8.5). A picked quote
+     deleted on the copy stops the walk: that needs a new copy.
    - **Cap and cleanup.** Without a pass or an extension 24 hours after the
      hand-off, or when the owner abandons the candidate, live is not touched
      and step 9 runs.
@@ -901,6 +918,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    quote of Pass A that is gone, with the reason:
    - `changed since`: staff saved it after the copy was taken. The check can pass
      with such a quote, so ask about each one as 8.5 says, before live is kept.
+     If one is not in order, go back by hand (8.5): after a passing check the
+     rollback command keeps the new version.
    - `no file on either side`: no file of it is recorded on the copy or on live.
    - `no longer on live`: the app answers that it has no such quote. It says the
      same for a quote staff deleted and for a stored one it cannot read.
@@ -973,12 +992,17 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
    When `files compared with Pass A` is the only step
    of Pass B that failed, a person decides before the rollback is run:
-   - `no longer on live`: ask staff who deleted the quote. Somebody did: in
+   - `no longer on live`: the quote came from live, for Pass A walks no other.
+     Ask staff who deleted it; a quote of an earlier feature run may have been
+     cleaned up since (its id is in that run's `items.jsonl`). Somebody did: in
      order. Nobody did, or you cannot find out: the release lost it.
    - Nothing compared: look at each quote in `not_compared`. `changed since` is
      in order when staff say they saved it after the copy was taken; the
      recorded hashes and sizes are in both results, in the `files` of its
-     `reopens read-only` step. `no file on either side` is in order when it is a
+     `reopens read-only` step. After a second Pass A on the same copy it can
+     also be the UAT that saved the quote there: then `updated_at` in the first
+     `pass-a.json` is the one on live, and it is in order when the hashes and
+     sizes there are live's too. `no file on either side` is in order when it is a
      draft: Pass A has `generated` false.
 
    All in order: record who said what and what was compared, and keep the

@@ -8,7 +8,8 @@ import path from "node:path";
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { checkBaseUrl, parseArgs, PRICING_SAVE_TIMEOUT_MS, readOnlyRequestContext, ReadOnlyViolation, scrub, showAllSessions, syntheticImages, UsageError } from "../scripts/rehearsal-check.mjs";
+import { checkBaseUrl, copyIdentity, parseArgs, PRICING_SAVE_TIMEOUT_MS, readOnlyRequestContext, ReadOnlyViolation, scrub, showAllSessions, syntheticImages, UsageError } from "../scripts/rehearsal-check.mjs";
+import { targetsDocument } from "../scripts/lib/live-cases.mjs";
 import { signIn } from "../scripts/internal-password-browser-test.mjs";
 import { chosenWalks, walks, WALKS_AT_ONCE } from "../scripts/lib/rehearsal-legs.mjs";
 
@@ -489,7 +490,7 @@ async function runAllProfiles(t, storage) {
     // Pass A runs on the copy service, which has its own generated session secret over
     // the same rows (#390 run 2, hold 5), so no saved Customer checkpoint matches there.
     await harnessSessionSecret(harness.origin, true);
-    const passA = await result("live-readonly", ["--manifest", manifestFile, "--targets-out", targetsFile, "--download-files", "--click-budget"], "pass-a");
+    const passA = await result("live-readonly", ["--manifest", manifestFile, "--targets-out", targetsFile, "--download-files", "--live-quotes", listFile, "--click-budget"], "pass-a");
     await harnessSessionSecret(harness.origin, false);
     assert.deepEqual(front.log.filter((line) => !/^(GET|HEAD) /.test(line)), ["POST /login"], "Pass A sent a write to the server");
     assert.equal(step(passA.parsed, "no write attempted").status, "pass");
@@ -593,7 +594,7 @@ async function runAllProfiles(t, storage) {
     front.log.length = 0;
     front.state.addedCode = SECOND_COPY_FAULT;
     await harnessSessionSecret(harness.origin, true);
-    const lockedA = await result("live-readonly", ["--manifest", manifestFile, "--download-files", "--click-budget"], "pass-a-changed-customer", { code: 1 });
+    const lockedA = await result("live-readonly", ["--manifest", manifestFile, "--download-files", "--live-quotes", listFile, "--click-budget"], "pass-a-changed-customer", { code: 1 });
     await harnessSessionSecret(harness.origin, false);
     front.state.addedCode = "";
     assert.deepEqual(front.log.filter((line) => !/^(GET|HEAD) /.test(line)), ["POST /login"], "the failed probe sent a write to the server");
@@ -620,7 +621,7 @@ async function runAllProfiles(t, storage) {
     assert.ok(Number.isInteger(doubled.detail.stubbed_saves), JSON.stringify(doubled.detail));
     // Pass B again after staff worked on live: a quote with withdrawn files, one saved since and one deleted. It names all
     // three and goes on to the end, but a run that misses a picked quote is no pass.
-    const pick = async (...picked) => fs.writeFile(manifestFile, JSON.stringify({ ...JSON.parse(await fs.readFile(manifestFile, "utf8")), cases: picked.map((id) => ({ id, reasons: ["generated"] })) }));
+    const pick = async (...picked) => fs.writeFile(manifestFile, JSON.stringify({ ...JSON.parse(await fs.readFile(manifestFile, "utf8")), newest_own_quotes: 0, cases: picked.map((id) => ({ id, reasons: ["generated"] })) }));
     const passBOf = async (expected, name, facts, { code = 0 } = {}) => {
       front.log.length = 0;
       const outcome = await result("live-readonly", ["--manifest", manifestFile, "--expect-files", expected.file], name, { code });
@@ -640,7 +641,12 @@ async function runAllProfiles(t, storage) {
     // A copy taken when every picked quote's files were withdrawn already, as on live on 28 Dec 2026: healthy, by their records.
     const both = manifestIds.slice(0, 2);
     await pick(...both);
-    const withdrawnA = await result("live-readonly", ["--manifest", manifestFile, "--download-files"], "pass-a-withdrawn");
+    // It also takes the newest quote, but never the one that verify made here after the copy's first list.
+    await fs.writeFile(manifestFile, JSON.stringify({ ...JSON.parse(await fs.readFile(manifestFile, "utf8")), newest_own_quotes: 1 }));
+    const withdrawnA = await result("live-readonly", ["--manifest", manifestFile, "--download-files", "--live-quotes", listFile], "pass-a-withdrawn");
+    assert.ok(step(withdrawnA.parsed, "walk targets").detail.not_from_live >= 1, "verify made no quote on the copy");
+    assert.deepEqual(withdrawnA.parsed.targets.filter((quote) => !ids.quote_ids.includes(quote)), [], "Pass A walked a quote made on the copy");
+    await pick(...both);
     await passBOf(withdrawnA, "pass-b-withdrawn", { compared: 2, compared_by_record: both, not_compared: [] });
     // One of them is still stored, but the app cannot read it: it answers as for a deleted quote, and that is never a pass.
     // With file storage, which live does not use, one such record already stops the quote list.
@@ -745,7 +751,9 @@ describe("the walks on a local synthetic server", { concurrency: WALKS_AT_ONCE }
       }));
       front.log.length = 0;
       await harnessSessionSecret(harness.origin, true);
-      const passA = await result("live-readonly", ["--manifest", manifestFile, "--download-files", "--click-budget"], "pass-a");
+      const listFile = path.join(dirs.results, "walk-targets.json");
+      await fs.writeFile(listFile, JSON.stringify(targetsDocument([others.published_session_id, own.published_session_id], [], copyIdentity({ baseUrl: front.origin }))));
+      const passA = await result("live-readonly", ["--manifest", manifestFile, "--download-files", "--live-quotes", listFile, "--click-budget"], "pass-a");
       await harnessSessionSecret(harness.origin, false);
       assert.deepEqual(front.log.filter((line) => !/^(GET|HEAD) /.test(line)), ["POST /login"], "Pass A sent a write to the server");
       const step = (name) => passA.steps.find((entry) => entry.name === name);

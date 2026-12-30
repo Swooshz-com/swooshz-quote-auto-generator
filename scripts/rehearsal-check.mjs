@@ -7,7 +7,7 @@
 //        [--seed-file <seed result.json>] [--asset-out <app.js file>] [--no-ai]
 //        [--ai-ok --ai-ledger <run ledger.json> [--ai-cap-usd 1]]
 //        [--manifest deploy/rehearsal/live-cases.json [--targets-out <file.json> [--targets-only]]
-//         [--download-files [--click-budget] | --expect-files <Pass A result.json>]]
+//         [--download-files --live-quotes <targets file> [--click-budget] | --expect-files <Pass A result.json>]]
 //        [--db-guard <rehearsal_database_url.py set-service record.json>]
 //        [--allow-loopback-http [--file-storage]]
 //
@@ -36,7 +36,10 @@
 // open each listed quote. On a fresh copy of live that opening fails until the
 // bucket copy has run on the ids file, so the run order is: --targets-only,
 // copy, --targets-only again (docs/internal-uat-coolify-deploy.md, step 8.1).
-// --targets-only stops after the targets file.
+// --targets-only stops after the targets file. That first list, made before
+// anything writes to the copy, says which quotes came from live: Pass A takes it
+// as --live-quotes and walks no other quote, so one that a check or a test made
+// on the copy is never looked for on live. A list of another copy is refused.
 // Downloads write a telemetry row on the server, so only Pass A (a rehearsal
 // host) may pass --download-files: it fetches each available export and checks
 // its bytes against the recorded hash. Pass B on live downloads nothing: it
@@ -77,7 +80,7 @@
 import { signIn } from "./internal-password-browser-test.mjs";
 import { pdfFontNames, unexpectedPdfFonts, validatePdf, validateXlsx } from "./lib/artifact-checks.mjs";
 import { AI_CAP_MAX_USD, AI_PRICING_ENRICHMENT_USD, AiCapError, loadBudget, reportedUsd, saveBudget } from "./lib/ai-budget.mjs";
-import { copyTargets, derivedReasons, ManifestError, MAX_CANDIDATES, targetsDocument, validateManifest, walkTargets } from "./lib/live-cases.mjs";
+import { copyTargets, derivedReasons, listedOnCopy, ManifestError, MAX_CANDIDATES, targetsDocument, validateManifest, walkTargets } from "./lib/live-cases.mjs";
 import { showDrawnBooth } from "./lib/drawn-booth.mjs";
 import { LINE_SAVE_ROUTE, WHOLE_QUOTE_SAVE_ROUTE, openedDraftLimit, probeOpenQuote, quoteSavePost } from "./lib/basis-click-probe.mjs";
 import { createHash } from "node:crypto";
@@ -94,7 +97,7 @@ const RESULT_SCHEMA = "sqag-rehearsal-check/v1";
 // changes. A result without it was made by older scripts, some of which kept no hash of a file that is not offered.
 export const COMPARISON_FORMAT = 1;
 const PROFILES = ["seed", "verify", "reopen", "live-readonly"];
-const VALUE_FLAGS = new Set(["--profile", "--base-url", "--result", "--seed-file", "--asset-out", "--manifest", "--targets-out", "--ai-ledger", "--ai-cap-usd", "--expect-files", "--db-guard"]);
+const VALUE_FLAGS = new Set(["--profile", "--base-url", "--result", "--seed-file", "--asset-out", "--manifest", "--targets-out", "--ai-ledger", "--ai-cap-usd", "--expect-files", "--live-quotes", "--db-guard"]);
 const BOOLEAN_FLAGS = new Map([
   ["--no-ai", "noAi"], ["--allow-loopback-http", "allowLoopbackHttp"], ["--file-storage", "fileStorage"],
   ["--ai-ok", "aiOk"], ["--targets-only", "targetsOnly"], ["--download-files", "downloadFiles"], ["--click-budget", "clickBudget"],
@@ -216,6 +219,10 @@ function checkWalkFlags(options) {
   if (options.targetsOnly && !options.targetsOut) throw new UsageError("--targets-only needs --targets-out");
   if ((options.downloadFiles || options.expectFiles) && !options.manifest) throw new UsageError("--download-files and --expect-files need --manifest");
   if (options.downloadFiles && options.expectFiles) throw new UsageError("use --download-files (Pass A) or --expect-files (Pass B), not both");
+  if (options.downloadFiles && !options.liveQuotes) {
+    throw new UsageError("--download-files needs --live-quotes <targets file>: the copy's first list (--targets-only) says which quotes came from live");
+  }
+  if (options.liveQuotes && !options.downloadFiles) throw new UsageError("--live-quotes is for Pass A only (live-readonly with --download-files)");
   if (options.clickBudget && !(walk && options.downloadFiles)) {
     throw new UsageError("--click-budget is for Pass A only (live-readonly with --download-files on the copy of live)");
   }
@@ -1202,9 +1209,14 @@ async function walkQuote(run, sessionId) {
 // and says to run the copy. readQuote is a read through the run's read-only
 // request context; the only other effect is writing the local targets file.
 export async function writeWalkTargets(run, manifestIds, own, readQuote) {
+  const { targetsOut, copyId } = run.options;
   const quoteIds = copyTargets(manifestIds, own);
-  const save = (candidates) => fs.writeFile(run.options.targetsOut, JSON.stringify(targetsDocument(quoteIds, candidates), null, 2) + "\n", "utf8");
+  const save = (candidates) => fs.writeFile(targetsOut, JSON.stringify(targetsDocument(quoteIds, candidates, copyId), null, 2) + "\n", "utf8");
   await run.step("copy ids file", async () => {
+    // A later list would take quotes made on the copy for live's.
+    const first = listedOnCopy(await readJson(targetsOut), copyId);
+    const later = first ? quoteIds.filter((id) => !first.includes(id) && !manifestIds.includes(id)) : [];
+    assert(!later.length, `The targets file holds this copy's first list, and ${later.length} quote(s) were made since: keep that file, it says which quotes came from live.`);
     await save([]);
     return { quote_ids: quoteIds.length, own_not_listed: own.filter((session) => !quoteIds.includes(session.session_id)).length };
   });
@@ -1222,6 +1234,25 @@ export async function writeWalkTargets(run, manifestIds, own, readQuote) {
     await save(candidates);
     return { candidates: candidates.length };
   });
+}
+
+async function readJson(file) {
+  try {
+    return JSON.parse(await fs.readFile(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+// Which copy of live this is: its guarded database, or on a local test server its address.
+export function copyIdentity({ dbGuardResult, baseUrl }) {
+  return sha256(dbGuardResult ? `${dbGuardResult.host} ${dbGuardResult.branch_name}` : baseUrl);
+}
+
+// The quotes a walk may take besides the picked ones. On the copy of live only those that came from live: live never had
+// the ones that a check or a test made there, and Pass B would call them lost.
+export function cameFromLive(options, own) {
+  return options.liveQuoteIds ? own.filter((session) => options.liveQuoteIds.includes(session.session_id)) : own;
 }
 
 async function liveWalk(run, manifest) {
@@ -1245,7 +1276,8 @@ async function liveWalk(run, manifest) {
     }
     throw new Error(mismatch);
   });
-  const own = list.filter((session) => !session.dashboard_summary_only);
+  const allOwn = list.filter((session) => !session.dashboard_summary_only);
+  const own = cameFromLive(run.options, allOwn);
   await run.step("walk targets", async () => {
     const gone = await goneFromLive(run, ids, list);
     const present = ids.filter((id) => !gone.includes(id));
@@ -1254,7 +1286,7 @@ async function liveWalk(run, manifest) {
     }
     const value = walkTargets(present, own, newest);
     run.result.targets = value;
-    return { manifest: present.length, newest: value.length - present.length, ...(gone.length && { gone }) };
+    return { manifest: present.length, newest: value.length - present.length, ...(gone.length && { gone }), ...(run.options.liveQuoteIds && { not_from_live: allOwn.length - own.length }) };
   });
   if (run.options.targetsOut) await writeWalkTargets(run, ids, own, (id) => quoteSession(run, id));
   if (run.options.targetsOnly) return;
@@ -1561,6 +1593,15 @@ export async function loadRunInputs(options) {
     options.manifestIds = validateManifest(manifest, { requireApproval: !options.targetsOnly });
   }
   if (options.dbGuard) options.dbGuardResult = await readDbGuard(options.dbGuard, options.baseUrl);
+  if (options.targetsOut || options.liveQuotes) options.copyId = copyIdentity(options);
+  if (options.liveQuotes) {
+    options.liveQuoteIds = listedOnCopy(await readJson(options.liveQuotes), options.copyId);
+    if (!options.liveQuoteIds) {
+      throw new UsageError("--live-quotes is missing or is not a quote list of this copy: give the targets file that --targets-only wrote before anything was saved on this copy. Nothing was walked.");
+    }
+    const unlisted = options.manifestIds.ids.filter((id) => !options.liveQuoteIds.includes(id));
+    if (unlisted.length) throw new UsageError(`--live-quotes lacks ${unlisted.length} picked quote(s): ${unlisted.join(", ")}`);
+  }
   if (options.expectFiles) {
     options.expectedFiles = await readPassAFiles(options.expectFiles);
     // A picked quote that Pass A did not walk could not be compared, and live would be kept without it.
