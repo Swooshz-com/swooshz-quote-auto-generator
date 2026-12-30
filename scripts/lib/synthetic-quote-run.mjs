@@ -70,6 +70,8 @@ export async function duplicateQuote(page, sourceId, { timeout = 90000 } = {}) {
 // person at one client (POST_RATE_LIMITS and rate_limit_client_id in webapp/server.py). A run's total bounds its busiest
 // minute however fast the run goes. A browser with no address is the loopback client, shared by every such browser.
 export class QuoteSaveCounter {
+  static LIMIT = 30;
+
   constructor() {
     this.sent = new Map();
   }
@@ -94,6 +96,12 @@ export class QuoteSaveCounter {
 
   most() {
     return Math.max(0, ...this.sent.values());
+  }
+
+  // Why the app would refuse a save if the whole run took less than a minute, or "".
+  tooMany() {
+    const [who, count] = [...this.sent].find(([, sent]) => sent > QuoteSaveCounter.LIMIT) || [];
+    return who ? `${count} saves from one browser (${who}): the app takes ${QuoteSaveCounter.LIMIT} a minute. Move steps to a scenario of their own, or to a browser at another address.` : "";
   }
 }
 

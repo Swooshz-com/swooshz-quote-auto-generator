@@ -105,6 +105,8 @@ const steps = {
   },
   // Staff press the tick or X of one line.
   async tag([id, tag]) { const { section, index } = place(id); applyBasisTag(section.id, tag, index); return look(); },
+  // Staff press the tick or X of a block: one group's lines of each section it has.
+  async block([group, tag]) { for (const section of [...state.quoteBasisSections]) retagBasisSectionConfirmLines(section.id, tag, group); return look(); },
   // Staff type a quantity in the line's quantity box.
   async type([id, text]) { const { section, index } = place(id); return applyBasisFreeQuantity(section.id, index, text); },
   // Staff accept Re's change of the line: its words, its quantity or both.

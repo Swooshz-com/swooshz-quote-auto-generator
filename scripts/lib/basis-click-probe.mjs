@@ -108,7 +108,8 @@ export function measureQuoteSizes(page) {
 // the fixed part of a line save, 800 to 1,250 characters.
 export const SMALL_CALLS_BYTES = 2 * 1024;
 // A quote opens before its pictures (#429). Settles once the page has them, or could not read them: it renders once more then.
-export const picturesHere = (page) => page.waitForFunction(() => !draftFileContents.picturesAreComing(), null, { timeout: 60000 });
+// An app from before that opens a quote with its pictures.
+export const picturesHere = (page) => page.waitForFunction(() => !draftFileContents.picturesAreComing?.(), null, { timeout: 60000 });
 // A click checks each priced Output row four times: twice for the Excel button and twice for the PDF button. A
 // whole-quote save does too, for the dashboard's totals; a line save checks none.
 export const PRICE_CHECKS = 4;

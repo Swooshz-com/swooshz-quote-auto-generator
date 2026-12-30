@@ -1,6 +1,6 @@
-"""Signing out in one window while another window of the same browser is open (#209 rows 35 to 38, 42, 43 and
-68), in a real browser: scripts/playwright-signed-out-elsewhere.mjs. Synthetic data and the mock AI only, no paid AI. Its
-five parts have a server and a browser each, so they run side by side."""
+"""Signing out in one window while another window of the same browser is open (#209 rows 35 to 38, 42, 43, 68,
+82, 83 and 89 to 92), in a real browser: scripts/playwright-signed-out-elsewhere.mjs. Synthetic data and the mock AI only, no
+paid AI. Its five parts have a server and a browser each, so they run side by side."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 import subprocess
@@ -23,6 +23,9 @@ CHECKS = {
         'aLateClearingWithoutStorageFailsQuietly',
         'aFileStoreAnotherWindowHoldsDoesNotStopLogout',
         'aVerySlowSignOutNeverTakesTheChange',
+        'aWindowAsksAgainUntilItHasAnAnswer',
+        'aNewQuoteLeavesOnceItsFileIsRead',
+        'aForeignAnswerToLogoutDoesNotSignOut',
     ),
     'goesOnAgain': (
         'aHalfTypedReMessageGoesOutAfterARefusedRequest',
@@ -30,6 +33,14 @@ CHECKS = {
         'anOpenCellStaysOpenWhenTheWindowGoesOn',
         'cancelAtLogoutStaysOnTheQuoteOnceSignedInAgain',
         'aDeleteAndAPreviewGoOutUnderTheNewSignIn',
+        'aWindowGoesOnAfterAFailedQuestion',
+        'nothingGoesOutOnceSomebodyElseSignedIn',
+        'nothingGoesOutOnceSignedOutAgain',
+        'aNameStartedDuringTheQuestionHoldsTheWindowOnlyUntilItIsPutAway',
+        'aWaitingAnalysisIsSaidEachTimeAndReadOnce',
+        'aWaitingReReplyIsSaidEachTimeAndReadOnce',
+        'theSignInMessageComesBackAtEachTry',
+        'aSignInDuringTheWaitTakesTheMessageBack',
     ),
     'samePerson': (
         'theChangeIsThereAfterSigningInAgain',

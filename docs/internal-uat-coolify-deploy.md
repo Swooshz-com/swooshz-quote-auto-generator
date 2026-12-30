@@ -51,7 +51,8 @@ create, test, delete, with no new decisions per run.
   Pass A also runs the Quote Basis click probe on the largest of those quotes.
   Between the two, the agent and then the owner test the candidate on the copy
   (UAT), and live waits for the owner's UAT pass. If Pass B fails,
-  `scripts/live_rollback.py` pins and deploys the previous image. After Pass B
+  `scripts/live_rollback.py` puts the previous image back and asks live which
+  version it runs. After Pass B
   the agent runs the same feature checklist on live with made-up items, and
   live is rolled back if it fails (step 8.6). Paid AI on a
   run is capped at US$1 (`scripts/lib/ai-budget.mjs`) and never starts without
@@ -99,6 +100,8 @@ create, test, delete, with no new decisions per run.
   the candidate's own guard, which may look for the Neon key under another name:
   its `NEON_KEY_ENV` in `scripts/neon_branch_guard.py`. Hand the saved key over
   under that name inside the one command, never in a file.
+  The walks of 8.1, 8.2 and 8.4 always run from one checkout of `main`, with the
+  same `$out`, kept as it is until 8.5 is done (8.1 says so again).
 
 ### One-time rehearsal setup
 
@@ -572,6 +575,12 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      Opening a quote loads its uploaded files, and on the fresh copy those
      are only in live's bucket until the copy runs, so the candidates come
      after the copy.
+   - **Use `main`'s scripts for all of it.** Run every `rehearsal-check.mjs`
+     command of 8.1, 8.2 and 8.4 from one checkout of `main`, with the full-path
+     `$out` and this release's approved `live-cases.json`, whatever the release
+     was cut from. A release cut from live's commit brings older scripts that do
+     not know `--live-quotes`: there Pass A stops at once. Keep that checkout as
+     it is until 8.5 is done, for Pass B needs the very scripts of Pass A.
    - **List the copy ids.** On a host that says rehearsal the walk signs in
      with the rehearsal names, so live's password never reaches the copy:
 
@@ -592,6 +601,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      result says so and the ids file stays: that is this part's expected
      outcome. A failure of any other kind, or in a step before `targets file`,
      holds the run.
+     This first list also says which quotes came from live, so make it before
+     anything writes to the copy and keep it: Pass A walks no other quote. A
+     listing that finds quotes made since stops and leaves the file as it is.
    - **Plan the copy, then copy** those quotes' files from live's bucket into
      the rehearsal bucket. The copy branch's URL is a per-run value set in
      this session only; the bucket tokens come from the credential store.
@@ -625,16 +637,26 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      copy until Pass A has passed: a picked quote that a check or a person
      saves first can no longer be compared with live (8.4). If Pass A itself is
      wrong and has to be mended, keep its result file and leave the picked
-     quotes alone until it has run again:
+     quotes alone until it has run again: the first passing `pass-a.json` is
+     the one Pass B needs. When one of the walked quotes was saved before any
+     Pass A passed, this copy can give none: make a new copy.
+     When Pass B (8.4) refuses Pass A's result as made by other scripts, run
+     Pass B from the checkout that made it.
+     `--live-quotes` is the first list. Without it, with the list of another
+     copy or with one that lacks a picked quote, Pass A does not start:
 
      ```powershell
-     node scripts\rehearsal-check.mjs --profile live-readonly --base-url $copy --manifest deploy\rehearsal\live-cases.json --targets-out "$out\pass-a-targets.json" --download-files --click-budget --result "$out\pass-a.json" --asset-out "$out\copy-app.js" --db-guard $copyGuard
+     node scripts\rehearsal-check.mjs --profile live-readonly --base-url $copy --manifest deploy\rehearsal\live-cases.json --targets-out "$out\pass-a-targets.json" --download-files --live-quotes "$out\walk-targets.json" --click-budget --result "$out\pass-a.json" --asset-out "$out\copy-app.js" --db-guard $copyGuard
      node scripts\rehearsal-check.mjs --profile seed --base-url $copy --result "$out\copy-seed.json" --ai-ok --ai-ledger $ledger --db-guard $copyGuard
      node scripts\rehearsal-check.mjs --profile verify --base-url $copy --seed-file "$out\copy-seed.json" --result "$out\copy-verify.json" --ai-ok --ai-ledger $ledger --db-guard $copyGuard
      ```
 
      The walk reopens every manifest quote and the newest quotes the login
-     owns. It downloads each quote's current XLSX and PDF and checks them
+     owns that came from live. The step `walk targets` counts the others as
+     `not_from_live`: live never had them, so Pass B must not look for them.
+     Its last line and result name in `saved_on_copy` each walked quote that was
+     saved on the copy after the first list. Pass B refuses a result with one.
+     It downloads each quote's current XLSX and PDF and checks them
      against their recorded hashes; a quote with no current PDF (Excel-only,
      the default) is recorded, not failed. It checks that every block has its
      own tick and X, the booth box is filled and every line has a quantity
@@ -691,11 +713,28 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      Both quotes are probed even
      when the first fails, and a failed step keeps all its facts in its
      `detail` (sizes, budgets, lock, samples, every failure in `failures`);
-     its `error` is cut. Pass A passes only if all three
-     checks pass, `pass-a-targets.json` lists the same ids as
-     `walk-targets.json`, in any order, and `copy-app.js` has the same hash as
-     `rehearsal-app.js`. Any failure holds promotion. Keep the copy up for
-     8.2.
+     its `error` is cut.
+     Two failures of the click check are the check's own, not the app's:
+     - **A redrawn list**, as above, and no other message on any quote.
+     - **An app too old for the check:** the step has no `samples` and an error
+       such as "is not a function" or "is not defined", so it measured nothing.
+       Measure those clicks with the candidate's own scripts: Pass A with
+       `--click-budget` from the candidate's checkout, without `--live-quotes`,
+       which its scripts do not know, its result in a file of its own. That click
+       check must pass.
+
+     The result still says `fail`, which Pass B refuses. So when every failed step
+     is one of these two, keep that result under another name and run the same
+     walk again at once without `--click-budget`, before anything is saved on the
+     copy: this result is the `pass-a.json` for Pass B. Every other failed click step counts against the
+     app, one that ran out of time or found another lock too, and the walk is never
+     run without the check to get past it. A failed click check alone needs no new
+     copy: as long as none of the walked quotes was saved in between, the next
+     Pass A on this copy, a mended candidate's too, is good for Pass B.
+     Pass A passes only if all three checks pass, `pass-a-targets.json` lists the
+     same ids as `walk-targets.json`, in any order (the first walk only), and
+     `copy-app.js` has the same hash as `rehearsal-app.js`. Any failure holds
+     promotion. Keep the copy up for 8.2.
 
    **8.2 UAT on the copy, before live: the agent first, then the owner.**
    The copy stays up on the candidate with the copy of live data and files.
@@ -770,9 +809,10 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      > 5. It puts live back to the version before if the live check, that run
      >    or your own test on live fails. These known failures do not count:
      >    <each, with its task>. One exception: if the live check fails only
-     >    because a picked quote is gone from live, or because it had nothing to
-     >    compare, live stays when staff say they deleted that quote, or when
-     >    the agent finds the quotes in order by hand. If not, it goes back.
+     >    because a quote it checked on the copy is gone from live, or because
+     >    it had nothing to compare, live stays when staff say they deleted that
+     >    quote, or when the agent finds the quotes in order by hand. If not, it
+     >    goes back.
      > 6. The live run signs in as two people: your saved admin sign-in and the
      >    test staff sign-in.
      >
@@ -815,6 +855,39 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - **UAT fail.** The fix goes back to the builder. The next candidate
      replaces the image on the same copy: set its `REHEARSAL_IMAGE_ID`,
      redeploy and run 8.1's walk and checks again, then this step again.
+     - Give every file they write a new name (`pass-a-2.json`,
+       `pass-a-targets-2.json`, `copy-app-2.js` and so on). As it stands, the
+       command writes over the first `pass-a.json`, the one file Pass B needs.
+     - The walk takes the same `walk-targets.json`. Do not list the copy ids or
+       the candidates again, and do not copy files again, once something wrote to
+       the copy. So it walks no quote that the checks, the feature run or the UAT
+       made here. It proves that this candidate opens the quotes, and may name
+       some in `saved_on_copy`. A picked quote deleted on the copy stops it: that
+       needs a new copy.
+     - The past-quotes count (8.1) stays the first one: run again, it also counts
+       what was made here, and `walk-targets.json` cannot tell them apart, as it
+       lacks the quotes of other staff.
+     - **Straight after that walk, compare this candidate with the first Pass
+       A**, on the copy, from the same checkout of `main` and in the same session
+       (the rehearsal sign-in):
+
+       ```powershell
+       node scripts\rehearsal-check.mjs --profile live-readonly --base-url $copy --manifest deploy\rehearsal\live-cases.json --expect-files "$out\pass-a.json" --result "$out\candidate-2-compared.json" --db-guard $copyGuard
+       ```
+
+       Like Pass B it compares the recorded files, whether each is offered and
+       whether the quote counts as generated, never how a quote looks. So a
+       candidate that answers one of those differently stops here, as it would on
+       live, where a healthy release would then go back. Do not go on to 8.3 with
+       such a difference:
+       - It is a mistake: back to the builder.
+       - It is wanted: the first Pass A no longer fits. Give Pass B this
+         candidate's own Pass A if its `saved_on_copy` is empty, else make a new
+         copy (8.1).
+       - A quote saved here reads `changed since`, one deleted here `no longer on
+         live`, and that one, or nothing left to compare, fails the last step. That
+         is no fault of the candidate: compare those quotes' `files` and
+         `generated` in the two Pass A results by hand.
    - **Cap and cleanup.** Without a pass or an extension 24 hours after the
      hand-off, or when the owner abandons the candidate, live is not touched
      and step 9 runs.
@@ -848,12 +921,31 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      configuration without them. An earlier image ignores them, so a rollback
      can leave them set.
    - Commit the one-line image pin and its source comment on the
-     `deployment/internal` branch and deploy in Coolify. Record the UTC time
-     the deployment finished as `$switchedAt` (for example
-     `2026-11-21T03:00:00Z`).
+     `deployment/internal` branch, and push it.
+   - Coolify holds live at one fixed commit and builds that one, whatever the
+     branch says. In Coolify, app `quote-internal`, **Git Source**: when the
+     commit there is a fixed one (not `HEAD`), set it to the full id of the
+     commit just pushed, save, and read it back. Without this, Coolify builds
+     the previous version again and the deployment still says finished.
+   - Deploy in Coolify. Record the UTC time the deployment finished as
+     `$switchedAt` (for example `2026-11-21T03:00:00Z`).
+   - Ask live. These two must print the same id, and it must not be the
+     previous version's (the second line with the previous commit). Until they
+     do, live has not switched: read the commit in Coolify again, before 8.4.
 
-   **8.4 Pass B: the live read-only walk.** Run the live read-only check with
-   the same manifest and Pass A's result. It reads the live sign-in from
+     ```powershell
+     curl.exe -sf "https://<live host>/static/app.js?asked=$(Get-Random)" -o "$out\live-app-new.js"; git hash-object --no-filters "$out\live-app-new.js"
+     git rev-parse <candidate commit>:webapp/static/app.js
+     ```
+
+     If both versions have the same `app.js`, use another file of
+     `webapp/static` that differs, or look at the image live runs.
+
+   **8.4 Pass B: the live read-only walk.** From the checkout of `main` that
+   made Pass A (8.1), run the live read-only check with
+   the same manifest and the first passing Pass A's result, `pass-a.json`, also
+   when a later candidate was walked on the copy (8.2 has the one exception). It
+   reads the live sign-in from
    `SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL` and
    `SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD` only, never the rehearsal
    names, and `toolkit env run` feeds them from the credential store to this
@@ -871,22 +963,30 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    quote's recorded XLSX and PDF hashes and sizes on live with what Pass A
    downloaded and checked on the copy, unless the quote was saved again after
    the copy was taken. It does not start when a picked quote is missing from
-   Pass A's result. Its last line says how many picked quotes it compared
-   (`compared`). `compared_by_record` names those of them whose files the copy
-   or live does not offer, because their company profile or pricing reference
-   was saved again: the hash and size in the app's record are the same on both
-   sides. That proves the record, not each stored file. `not_compared` names
-   each other quote with the reason:
-   - `changed since`: staff saved it after the copy was taken.
+   Pass A's result, when other scripts than these made that result (run both
+   passes with the same scripts), or when a quote in it was saved on the copy
+   first (give it the first passing one). A run that did not start checked
+   nothing and writes no result: mend what it names and run it again, before 8.5.
+   Its last line says how many picked quotes it compared (`compared`).
+   `compared_by_record` names those of them with a file that the copy or live
+   does not offer, because their company profile or pricing reference was saved
+   again, or the quote was edited after its files were made: the hash and size in
+   the app's record are the same on both sides. That proves the record, not each
+   stored file. `not_compared` names each other picked quote, and each other
+   quote of Pass A that is gone, with the reason:
+   - `changed since`: staff saved it after the copy was taken. The check can pass
+     with such a quote, so ask about each one as 8.5 says, before live is kept.
+     If one is not in order, go back by hand (8.5): after a passing check the
+     rollback command keeps the new version.
    - `no file on either side`: no file of it is recorded on the copy or on live.
    - `no longer on live`: the app answers that it has no such quote. It says the
      same for a quote staff deleted and for a stored one it cannot read.
    - `check not finished`: the walk stopped first.
 
    A file or a record that differs, or that is gone for another reason, stops the
-   check. A run that misses a picked quote, or that compared none, goes on to its
-   end and then fails on its last step, `files compared with Pass A`: see
-   8.5. Every channel it opens is read-only: the browser and
+   check. A run that misses a quote Pass A walked, picked or one of the newest,
+   or that compared none, goes on to its end and then fails on its last step,
+   `files compared with Pass A`: see 8.5. Every channel it opens is read-only: the browser and
    its own API requests send only reads and the sign-in form, refuse
    anything else before it is sent, and list both in the result. It never
    runs the click probe: a click on live would save. Then run
@@ -897,8 +997,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    **8.5 Roll back unless Pass B fully passed.** Precondition, for 8.6 too: the
    owner's UAT pass covers the rollback (8.2, point 5). If it does not, run it
    without `--execute`: it only prints the plan, and the owner approves the
-   rollback first. From a clean checkout of `deployment/internal` (still
-   pinned to the candidate), run:
+   rollback first. `--deploy-checkout` is a clean checkout of
+   `deployment/internal`, still pinned to the candidate. That branch does not
+   have this script, so run it from the checkout of `main` that ran Pass B:
 
    ```powershell
    node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names COOLIFY_SWOOSHZ_API_URL,COOLIFY_SWOOSHZ_API_TOKEN -- python scripts\live_rollback.py --pass-b-result "$out\live-readonly.json" --live-url https://<live host> --switched-at $switchedAt --candidate-image <candidate image id> --candidate-source <candidate commit> --previous-image <current image id from step 1> --previous-source <its source commit> --deploy-checkout <deployment/internal checkout> --live-app-uuid <live app uuid> --record "$out\rollback.json" --execute
@@ -914,14 +1015,45 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
    It keeps the candidate only for a passing Pass B result that walked live's
    host (compared by hash), started after `$switchedAt`, downloaded nothing
-   and compared the files with Pass A. Exit 0 keeps the candidate. Exit 10
-   means it pinned the previous image, pushed the pin and Coolify finished
-   deploying it: run Pass B again on the previous image and record the
-   release as failed. Exit 2 refused before any effect and exit 1 failed
-   part way: live may still run the candidate, so pin the previous image by
-   hand and deploy at once. When `files compared with Pass A` is the only step
+   and compared the files with Pass A. Otherwise it goes back in this order: it
+   pins the previous image and pushes the pin, moves the commit Coolify holds
+   for live to that new commit and reads it back (Coolify builds the commit it
+   holds, whatever the branch says; with none held it takes the branch's
+   newest and nothing is moved), deploys, and then asks live. Its exits:
+   - **0** keeps the candidate.
+   - **10** means that live itself answers with the previous version: the page
+     files under `/static/` that differ between the two versions are the previous
+     version's. It does not show the image id or the settings. Run Pass B again
+     on the previous image and record the release as failed. Its record is kept:
+     the same command again is refused (2) and says what the file holds, and a
+     later rollback needs a new `--record` file.
+   - **2** refused: this run changed nothing, and it did not ask live, which
+     may already run either version. When an earlier run left a record, go on
+     from that one, and ask live (the last step of a rollback by hand, below).
+     Else correct what it names and run it again, or go back by hand.
+   - **1** stopped part way, or live did not show the previous version: live may
+     still run the candidate.
+     - Do not run it again. Go back by hand at once, from the record's `next`.
+       Only when `next` says that the run changed nothing (Coolify did not
+       answer at the start) may it be run again.
+     - The record says what was done (`steps`), what may or may not have happened
+       (`under_way`) and what was not done (`not_done`).
+     - The same command again is refused (2) and gives the same next step. The
+       script never writes over the record of a run that began, however it
+       ended, nor over a file it cannot read as its own.
+     - Once live has answered with the previous version, the run is settled. Keep
+       its record with the release's evidence and give a later rollback a new
+       `--record` file. That is safe: every run checks the checkout's pin before
+       it changes anything, and asks live at its end.
+     - When the two versions have the same page files, it always ends as 1,
+       because live's answer cannot tell them apart (the plan without
+       `--execute` says it beforehand): look at the image live runs.
+
+   When `files compared with Pass A` is the only step
    of Pass B that failed, a person decides before the rollback is run:
-   - `no longer on live`: ask staff who deleted the quote. Somebody did: in
+   - `no longer on live`: the quote came from live, for Pass A walks no other.
+     Ask staff who deleted it; a quote of an earlier feature run may have been
+     cleaned up since (its id is in that run's `items.jsonl`). Somebody did: in
      order. Nobody did, or you cannot find out: the release lost it.
    - Nothing compared: look at each quote in `not_compared`. `changed since` is
      in order when staff say they saved it after the copy was taken; the
@@ -931,28 +1063,49 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
    All in order: record who said what and what was compared, and keep the
    candidate without the rollback command, which rolls back every failed result.
-   Anything else: run it. A failed identity check also means pinning the
-   previous image and deploying again.
+   Anything else: run it. A failed identity check also means going back, by
+   hand as below.
    - **What staff see after a rollback** (seen on 25 Dec 2026 on the version
      before): a quote analysed on the newer version and not yet confirmed opens,
      but Duplicate says "Failed. Please try again." and makes no copy; confirm
      it first. Nothing is lost. A download that answers 404 just after the file
      was made works when it is pressed again.
-   - **A rollback by hand** puts back both lines `scripts/live_rollback.py`
-     changes, in one commit on `deployment/internal`: the image pin and its
-     `# Application image source:` line, set to the previous version's commit.
-     Step 1 of the next release reads which version live runs from that
-     source line, so a pin put back alone makes the next release compare
-     itself with a version live no longer runs.
+   - **A rollback by hand** goes the same way as the script, in this order:
+     1. The settings that must go back first (**Retired names on rollback**,
+        above). The script does not set them either.
+     2. Both lines `scripts/live_rollback.py` changes, in one commit on
+        `deployment/internal`, pushed: the image pin and its
+        `# Application image source:` line, set to the previous version's commit.
+        Step 1 of the next release reads which version live runs from that
+        source line, so a pin put back alone makes the next release compare
+        itself with a version live no longer runs.
+     3. In Coolify, app `quote-internal`, **Git Source**: when the commit there
+        is a fixed one (not `HEAD`), set it to the full id of the commit from
+        2, save, and read it back. Without this, Coolify builds the candidate
+        again and the deployment still says finished.
+     4. **Redeploy**, and wait until the deployment has finished.
+     5. Ask live. These two must print the same id, and it must not be the
+        candidate's (the second line with the candidate's commit):
+
+        ```powershell
+        curl.exe -sf "https://<live host>/static/app.js?asked=$(Get-Random)" -o "$out\live-app-back.js"; git hash-object --no-filters "$out\live-app-back.js"
+        git rev-parse <previous commit>:webapp/static/app.js
+        ```
+
+        Until they do, live is not back: read the commit in Coolify again
+        (step 3), then go on from there. If both versions have the same
+        `app.js`, use another file of `webapp/static` that differs, or look at
+        the image live runs.
    - Keep the previous version's branch or tag on GitHub until the owner's
      own test on live has passed (8.6): until then live may go back to it,
      and step 1 reads its commit.
    - When a live migration is applied, move `LIVE_MIGRATION_HEAD` in
      `tests/disposable_database_mode.py` and the expected head in
      `tests/test_disposable_database_mode.py` in the next change, so CI keeps
-     recording live's schema. The app's database mode runs on
-     `APP_MIGRATION_HEAD` there: the oldest head the app's quote storage works on, which the
-     release applies on live before its deploy.
+     recording live's schema. The app's database mode in CI runs on live's head,
+     or on `APP_MIGRATION_HEAD` there while that is newer: the oldest head the
+     app's quote storage works on, which the release applies on live before its
+     deploy.
 
    **8.6 The same feature run on live, then the owner's turn.** A release is
    done only when the feature run that passed on the copy has also passed on
@@ -1026,8 +1179,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      re-analysed quote).
    - **Any other failure rolls live back.** Delete the run's items first, the
      pricing reference before the rest, because staff can pick it; if the app
-     cannot, do it right after the rollback. Pin the previous image by hand
-     and deploy, as 8.5 says for a failed identity check. Run Pass B again on
+     cannot, do it right after the rollback. Go back by hand, as 8.5 says.
+     Run Pass B again on
      the previous image, record the release as failed and send the fix to the
      builder. A fault in the run's own script is not an app failure: correct
      it through a reviewed and merged change and repeat the run, which has not

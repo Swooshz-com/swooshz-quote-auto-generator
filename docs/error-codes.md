@@ -348,3 +348,4 @@ state beside a message that has its code, or a text whose code is added where it
 | `Your last changes to this quote are not saved and will be lost.` | 1 | A question before logging out; the reason beside it has the code |
 | `disabled title="Catalogue price unavailable"` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `not available` | 1 | A title, step state or short label; the message beside it has the code |
+| `Its last save did not go through: the saved quote may not have its catalogue prices yet. Press Dashboard to save it again. The other quote was not changed.` | 1 | Its code is added where it is shown |

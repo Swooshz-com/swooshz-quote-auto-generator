@@ -124,14 +124,20 @@ export class QuoteFlow {
     await this.idle();
   }
 
-  // Re on one line: select it, send a message, and Apply the canned reply (null keeps the line's tag, quantity or unit).
-  async revise(lineId, message, reply) {
+  // Re on one line: select it, send a message, and wait for the canned reply (null keeps the line's tag, quantity or unit).
+  async askAbout(lineId, message, reply) {
     await fs.writeFile(path.join(this.run.runRoot, "basis-chat-reply.json"), JSON.stringify(reply));
     await this.run.openPanel(this.page, "basis");
     await this.page.locator(`#basisReviewSurface li[data-basis-key="${lineId}"] .basis-line-tool`).click();
     await this.page.locator("#basisChatPrompt").fill(message);
     await this.page.locator("#basisChatSendButton").click();
-    await this.page.locator("#basisChatApplyButton:not([disabled])").click({ timeout: 30000 });
+    await this.page.locator("#basisChatApplyButton:not([disabled])").waitFor({ state: "visible", timeout: 30000 });
+  }
+
+  // The same, and Apply.
+  async revise(lineId, message, reply) {
+    await this.askAbout(lineId, message, reply);
+    await this.page.locator("#basisChatApplyButton").click();
     await this.page.locator("#basisChatOverlay").waitFor({ state: "hidden", timeout: 15000 });
     await this.idle();
   }
@@ -451,6 +457,18 @@ export class QuoteFlow {
     const { id, view, error } = await duplicateQuote(this.page, quoteId);
     assert(!error && view === "quote", "the new quote was not made and opened", { error, view });
     return id;
+  }
+
+  // Duplicate Quote, and the page is loaded again before the copy has its prices, after `beforeRefresh`; returns the id of the
+  // quote that is open then.
+  async duplicateRefreshed(quoteId, beforeRefresh = async () => {}) {
+    const asked = new Promise((resolve) => { this.page.route("**/api/quote-sessions/pricing-selections", (route) => resolve(route.request().postDataJSON()), { times: 1 }); });
+    await this.page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).click();
+    await this.page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
+    await beforeRefresh((await asked).quote_session.session_id);
+    await this.refresh();
+    await this.idle();
+    return this.quoteId();
   }
 
   // Duplicate Quote refused: staff are told, and the Dashboard lists no new quote, also after a refresh.

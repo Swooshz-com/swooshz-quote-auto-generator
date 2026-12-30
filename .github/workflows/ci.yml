@@ -795,6 +795,10 @@ jobs:
     name: Validate app
     runs-on: ubuntu-24.04
     needs:
+      - nixpacks-contract
+      - quotation-api-spec
+      - blender-helper
+      - uat-checklist-controls
       - validate-checks
       - validate-flows
       - validate-python

@@ -14,6 +14,7 @@ class TypedPricesBrowserTest(BrowserParts, unittest.TestCase):
     test_new_reference_prices_keep_typed_included_and_price_later_lines = part('prices')
     test_a_new_analysis_keeps_typed_and_included_prices_and_names_one_it_cannot_keep = part('analysis')
     test_words_on_the_service_rows_and_a_list_price_chosen_later_stay = part('chosen')
+    test_an_item_picked_for_a_typed_price_brings_its_own_and_quote_basis_says_what_is_priced_later = part('picked')
 
 
 if __name__ == '__main__':
