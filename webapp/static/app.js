@@ -16552,7 +16552,7 @@ function possibleMatchTexts(matches) {
     return price === null ? match.unit : listPriceText(price, normalizeUnit(item.unit || item.unit_hint || ""));
   };
   const texts = matches.map((match) => [match.description, listPrice(match)].filter(Boolean).join(", "));
-  // Names that differ only in capitals, stops or a unit in front, sold by one unit, are one name to the server, and to a reader.
+  // Names that differ only in capitals, stops, hyphens, brackets or a unit in front, sold by one unit, are one name to the server, and to a reader.
   const read = (text, match) => [comparableCatalogueReferenceKey(text), ...(text.match(/[^\x00-\x7f]+/g) || []), match.unit].join(" ");
   return texts.map((text, index) => {
     const alike = texts.some((other, at) => at !== index && (other.toLowerCase() === text.toLowerCase()
