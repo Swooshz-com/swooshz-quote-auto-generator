@@ -908,9 +908,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
    A file or a record that differs, or that is gone for another reason, stops the
    check. A run that misses a quote Pass A walked, picked or one of the newest,
-   or that compared none, goes on to its
-   end and then fails on its last step, `files compared with Pass A`: see
-   8.5. Every channel it opens is read-only: the browser and
+   or that compared none, goes on to its end and then fails on its last step,
+   `files compared with Pass A`: see 8.5. Every channel it opens is read-only: the browser and
    its own API requests send only reads and the sign-in form, refuse
    anything else before it is sent, and list both in the result. It never
    runs the click probe: a click on live would save. Then run

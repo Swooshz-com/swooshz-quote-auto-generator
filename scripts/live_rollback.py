@@ -40,8 +40,8 @@ reads or changes anything else, and gives that run's next step, or says that
 the file holds a finished rollback. So is any file that is not a record of
 this script. A run that has not begun looks at the file again each time before
 it writes there, the last time just before its first change, so of two starts
-at one moment the later one stops. Only two that look within the same few
-thousandths of a second can both go on; git then takes one commit and push.
+at one moment the later one stops. Only two that look within about a hundredth
+of a second of each other can both go on; git then takes one of their pushes.
 
 Exit codes: 0 walk passed, nothing done; 10 rolled back; 3 rollback needed but
 not executed (no --execute); 2 refused before any effect; 1 rollback failed or
@@ -514,11 +514,9 @@ def run(argv: list[str] | None, env: dict[str, str], git_factory=Git, coolify_fa
 
 
 def attempt(rollback: LiveRollback) -> int:
-    """Run it, and put how it ended in its record."""
+    """Run it, and put how it ended in its record. After a RecordKept the save that follows looks again and raises it."""
     try:
         return rollback.run()
-    except RecordKept:
-        raise
     except Refusal as exc:
         rollback.record.update(status="refused", error=str(exc), next=next_step(rollback.record))
         return 2

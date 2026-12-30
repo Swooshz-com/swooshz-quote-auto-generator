@@ -1092,7 +1092,8 @@ const GONE = "no longer on live";
 
 // Pass B: the recorded hashes on live must equal what Pass A downloaded from the
 // copy. Of a file that one side does not offer only the record is compared, and
-// that is said in words, also when the quote's other file was compared as a file. A quote with no record on either side is never the same.
+// that is said in words, also when the quote's other file was compared as a file. A quote with no record on
+// either side is never the same.
 export function compareWithPassA(id, readback, files, expected) {
   const before = expected.get(id);
   if (!before) return { pass_a: "not walked" };
@@ -1114,8 +1115,9 @@ export function compareWithPassA(id, readback, files, expected) {
 }
 
 // The picked quotes, and in Pass B every other one Pass A walked, that are not in live's list, which the app always gives
-// whole. Only Pass B may go on without one, and only when the app itself answers that it has no such quote. Staff may have deleted it since the copy, or the release lost it: the app answers the same for
-// a stored quote it cannot read. So it is named, the walk goes on, and the run fails at its end (requireCompared).
+// whole. Only Pass B may go on without one, and only when the app itself answers that it has no such quote. Staff may have
+// deleted it since the copy, or the release lost it: the app answers the same for a stored quote it cannot read. So it is
+// named, the walk goes on, and the run fails at its end (requireCompared).
 export async function goneFromLive(run, picked, list) {
   const wanted = new Set([...picked, ...(run.options.expectedFiles?.keys() ?? [])]);
   const missing = [...wanted].filter((id) => !list.some((session) => session.session_id === id));
