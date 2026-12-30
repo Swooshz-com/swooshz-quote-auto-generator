@@ -169,9 +169,31 @@ app.close();
 process.exitCode = 0;
 """
 
+SAVES_SCRIPT = r"""
+import { QuoteSaveCounter } from "./scripts/lib/synthetic-quote-run.mjs";
+const saves = new QuoteSaveCounter();
+const send = (times, address, path = "") => { for (let at = 0; at < times; at += 1) saves.count(address, "POST", "http://127.0.0.1/api/quote-sessions" + path); };
+send(QuoteSaveCounter.LIMIT, "203.0.113.1");
+send(QuoteSaveCounter.LIMIT, "203.0.113.2");
+send(1, "203.0.113.1", "/pricing-selections");
+const atTheLimit = saves.tooMany();
+send(1, "203.0.113.2");
+console.log(JSON.stringify({ limit: QuoteSaveCounter.LIMIT, atTheLimit, over: saves.tooMany() }));
+"""
+
 
 class SyntheticQuoteRunServerTest(unittest.TestCase):
     maxDiff = None
+
+    def test_a_run_with_more_saves_from_one_browser_than_the_app_takes_in_a_minute_says_so(self):
+        result = subprocess.run([fixtures.require_node(self), '--input-type=module', '-e', SAVES_SCRIPT],
+                                text=True, capture_output=True, cwd=fixtures.ROOT, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+        saves = json.loads(result.stdout)
+        routes = {*fixtures.webapp.RATE_LIMITED_PER_PERSON, '/api/quote-sessions/:id'}
+        self.assertEqual({fixtures.webapp.POST_RATE_LIMITS[route] for route in routes}, {saves['limit']})
+        self.assertEqual(saves['atTheLimit'], '')
+        self.assertIn('31 saves from one browser (203.0.113.2 /api/quote-sessions): the app takes 30 a minute.', saves['over'])
 
     def test_a_failed_run_says_why_the_app_refused_wherever_its_output_is_cut(self):
         refused = ('2x POST /api/jobs 400 {"reason_code":"made_up_reason","error_code":"MADE_UP",'
