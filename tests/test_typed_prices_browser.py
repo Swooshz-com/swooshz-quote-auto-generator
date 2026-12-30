@@ -24,6 +24,9 @@ class TypedPricesBrowserTest(unittest.TestCase):
     def test_words_on_the_service_rows_and_a_list_price_chosen_later_stay(self):
         run_part(self, 'chosen', 'playwright-typed-prices.mjs')
 
+    def test_an_item_picked_for_a_typed_price_brings_its_own_and_quote_basis_says_what_is_priced_later(self):
+        run_part(self, 'picked', 'playwright-typed-prices.mjs')
+
 
 if __name__ == '__main__':
     unittest.main()

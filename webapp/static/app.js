@@ -16223,6 +16223,7 @@ function withBasisPricingIndex(callback) {
     outputRows: basisRowsBySourceId(state.outputRows),
     lineItems: basisRowsBySourceId(state.lineItems),
     snapshotRows: basisRowsBySourceId(state.originalAnalysisSnapshot?.line_items),
+    heldRows: basisRowsBySourceId(state.heldOutput?.rows),
     currentLines: basisLinesBySourceId(state.quoteBasisSections),
     originalLines: basisLinesBySourceId(state.originalAnalysisSnapshot?.quote_basis_sections),
     referenceIsCurrent: basisAnalysisReferenceIsCurrent(),
@@ -16318,6 +16319,8 @@ function basisAnalysisReferenceIsCurrentForPass() {
   return basisPricingIndex ? basisPricingIndex.referenceIsCurrent : basisAnalysisReferenceIsCurrent();
 }
 
+// The one reading of whether a line can be priced later: where Quote Basis shows it, its label, and what a tick or X of the
+// line, its section or its block does all go by this.
 function basisUnmatchedOffer(line, row, section) {
   if (!row || row.pricing_authority?.variant !== "none" || line.pricing_keyword
     || line.possible_pricing_matches?.length) return "";
@@ -16326,7 +16329,7 @@ function basisUnmatchedOffer(line, row, section) {
   if (!(quantity > 0) || !unit) return "";
   if (canonicalPricingAuthorityText(row.section) !== canonicalPricingAuthorityText(section.title)
     || !sameWordsButTheirSize(line.text, row.description, unit)
-    || quantity !== numberOrNull(row.quantity) || unit !== normalizeUnit(row.unit)) return "";
+    || (!basisRowSizeIsForLater(row) && (quantity !== numberOrNull(row.quantity) || unit !== normalizeUnit(row.unit)))) return "";
   // The receipt is for the pricing reference the quote was analysed with, also after an admin changed it: at Confirm the
   // server checks the line against it as it is then (#209). Another reference takes none.
   const analysed = analysisPricingReference(state.originalAnalysisSnapshot);
@@ -16341,6 +16344,17 @@ function basisUnmatchedOffer(line, row, section) {
   // At any size staff typed since: the server checks the line at the size it has now (`project_deferred_pricing`).
   const original = originalBasisLineForPricing(line, section, ids);
   return original && sameWordsButTheirSize(original.text, line.text, unit) ? receipt : "";
+}
+
+// Whether staff typed the row's size in Output for a line left to price later (#209): its line has another one, and it stays
+// for later. After an X the row no longer says so; the Output set aside then still does, for the size the row has.
+function basisRowSizeIsForLater(row) {
+  if (outputPricingIsDeferred(row)) return true;
+  const id = row.source_basis_line_id;
+  const held = basisPricingIndex ? basisPricingIndex.heldRows.get(id) || []
+    : (state.heldOutput?.rows || []).filter((own) => own.source_basis_line_id === id);
+  return held.length === 1 && outputPricingIsDeferred(held[0])
+    && numberOrNull(held[0].quantity) === numberOrNull(row.quantity) && normalizeUnit(held[0].unit) === normalizeUnit(row.unit);
 }
 
 // Whether two texts are one line's words: the same, or one is the other without the size it begins with, which goes out
@@ -20607,6 +20621,15 @@ function authenticationRecoveryDraftSnapshot() {
   return snapshot;
 }
 
+// This tab's record of a copy that is being made, as it is stored, or null. The copy goes on once the same person signs in
+// again, as after a refresh (#445). A quote that was being opened does not: a new sign-in shows the Dashboard.
+function copyKeptForSignIn() {
+  try {
+    const kept = window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY));
+    return JSON.parse(kept)?.type === "duplicate" ? kept : null;
+  } catch { return null; }
+}
+
 function finishAuthenticationRecovery() {
   if (!authenticationRecoveryMarkerPresent()) return;
   try {
@@ -20617,7 +20640,7 @@ function finishAuthenticationRecovery() {
     if (saved && (saved.browserRecoveryScope !== currentBrowserRecoveryScope()
       || (saved.activeJob && !keptRe && !(saved.activeJob.type === "draft" && saved.activeJob.phase === "running"))
       || (saved.basisChat?.authorityOwner && !keptRe && !keptReply) || (saved.basisChat?.proposal && !keptReply))) return;
-    if (window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== null) return;
+    if (window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== copyKeptForSignIn()) return;
     window.localStorage.removeItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY));
   } catch { /* Retain the replay fence until a verified idle snapshot is durable. */ }
 }
@@ -20720,10 +20743,11 @@ async function recoverRequiredAuthentication(status, data = {}) {
         const workspaceText = JSON.stringify({ ...buildWorkspaceViewSnapshot(), restorableOverlay: snapshot.restorableOverlay });
         window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), snapshotText);
         window.localStorage.setItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY), workspaceText);
-        window.localStorage.removeItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY));
+        const keptCopy = copyKeptForSignIn();
+        if (!keptCopy) window.localStorage.removeItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY));
         if (window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) !== snapshotText
           || window.localStorage.getItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY)) !== workspaceText
-          || window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== null) throw new Error("Recovery storage failed.");
+          || window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== keptCopy) throw new Error("Recovery storage failed.");
         ownQuoteSaves.copyWritten();
         await persistSessionFiles(fileRecords);
         if (!isCurrent()) return false;
@@ -21468,11 +21492,13 @@ function quoteSessionSaveFailureCode(failure = null) {
 
 // A copy opens from this page also when its last save, the one with its prices, did not go through (#445).
 const COPY_LAST_SAVE_FAILED_MESSAGE = "The quote is copied and open here, but its last save did not go through: the saved copy may not have its catalogue prices yet. Press Dashboard to save it again.";
+// The same for Save as a new quote, after the words that name the new quote.
+const NEW_QUOTE_LAST_SAVE_FAILED_MESSAGE = "Its last save did not go through: the saved quote may not have its catalogue prices yet. Press Dashboard to save it again. The other quote was not changed.";
 
 function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
   let message = "Quote could not be saved. Please try again before generating the quote.";
   if (failure?.copy_unsaved) {
-    message = COPY_LAST_SAVE_FAILED_MESSAGE;
+    message = failure.copy_unsaved;
   } else if (failure?.files_unread) {
     message = QUOTE_FILES_UNREAD_MESSAGE;
   } else if (failure?.draft_stale) {
@@ -21583,7 +21609,7 @@ class RefusedQuoteSave {
     return Math.max(0, this.own().retryAt - Date.now());
   }
 
-  // copy_unsaved: the last save of a new copy, said whatever refused it.
+  // copy_unsaved: what staff read of a new copy whose last save failed, whatever refused it.
   refused(failure) {
     if (failure.page_unloading || !(failure.copy_unsaved || failure.status === 429 || failure.status >= 500 || failure.fetch_failed)) return;
     this.own().refusals += 1;
@@ -22333,8 +22359,10 @@ async function loadQuoteDashboard(options = {}) {
       state.dashboardSelectedSessionIds = preservedView.selectedSessionIds.filter((sessionId) => availableIds.has(sessionId));
       state.dashboardActiveSessionId = availableIds.has(preservedView.activeSessionId) ? preservedView.activeSessionId : "";
       state.dashboardSelectionMode = Boolean(preservedView.selectionMode && state.dashboardSelectedSessionIds.length);
+      quoteInList.turnToOpenQuote();
     }
     renderQuoteDashboard();
+    quoteInList.showOnArrival();
     return listRead;
   } finally {
     if (state.quoteSessionDashboardLoadId === loadId && showLoading) setDashboardLoadingState(false);
@@ -22828,15 +22856,19 @@ async function loadQuoteSessionDetail(sessionId = "", { picturesFollow = false }
 function dashboardQuoteFailure(sessionId, message) {
   if (state.activeAppView !== "dashboard") return;
   state.quoteSessionRestoreError = message;
-  if (safeQuoteSessionId(state.dashboardActiveSessionId || "") !== sessionId) renderMessages([message], "error", { anyView: true });
+  // Drawn first: a quote that is not on the page of the list is closed on a phone.
   renderQuoteDashboard();
+  if (safeQuoteSessionId(state.dashboardActiveSessionId || "") !== sessionId) renderMessages([message], "error", { anyView: true });
 }
 
 function dashboardRestoreError(message, code = "STATE_CONFLICT") {
   // Also the reason of a copy's refused save, which is not the list's.
   state.quoteSessionLoadError = "";
-  state.quoteSessionRestoreError = withErrorCode(message || "This quote session does not have saved draft data to modify.", code);
+  const reason = withErrorCode(message || "This quote session does not have saved draft data to modify.", code);
+  state.quoteSessionRestoreError = reason;
   renderQuoteDashboard();
+  // As above: where no quote's panel is there to say it, the popup does. A copy that was refused is open on its own steps.
+  if (state.activeAppView !== "dashboard" || !state.dashboardActiveSessionId) renderMessages([reason], "error", { anyView: true });
 }
 
 function normalizeDashboardOperation(operation = {}) {
@@ -23426,13 +23458,9 @@ async function whileCopying(operation, copy) {
   }
 }
 
-// Opens the copy this page holds at the step where Modify quote opens it, from the page itself: the server is not asked
-// for it again (#445). made: what saveDraftAsNewQuote returned. The page keeps what its last save did not get to the
-// server, and staff are told; everything else to know about the copy is said in one message.
-function openCopyOnPage(made, leavesOut) {
-  const copyHasOutput = state.outputRows.length > 0;
-  // The checks behind Download Excel's "Price every row first." and the commercial-details hold, read on the copy.
-  const copyReadyForFiles = copyHasOutput && outputRowsValid().valid && !quoteCommercialReviewRequired();
+// Shows the copy this page holds at the step where Modify quote opens it, from the page itself: the server is not asked
+// for it again (#445). made: what saveDraftAsNewQuote returned. The page keeps what its last save did not get to the server.
+function showCopyOnPage(made) {
   const copySessionId = safeQuoteSessionId(state.quoteSessionId);
   state.dashboardSelectionMode = false;
   state.dashboardSelectedSessionIds = [];
@@ -23446,7 +23474,16 @@ function openCopyOnPage(made, leavesOut) {
   showQuoteFlow();
   if (made.notSaved || quoteSaveConflict.held()) saveSessionState();
   else rememberRestoredQuoteSessionBaseline(copySessionId);
-  if (made.notSaved) refusedQuoteSave.refused({ ...made.notSaved, copy_unsaved: true });
+}
+
+// Opens the copy and tells staff what its last save did not get to the server; everything else to know about the copy is
+// said in one message. While its Quote Basis waits for Confirm there is nothing to say of its Excel and PDF yet.
+function openCopyOnPage(made, leavesOut) {
+  const copyHasOutput = state.outputRows.length > 0 && state.basisConfirmed;
+  // The checks behind Download Excel's "Price every row first." and the commercial-details hold, read on the copy.
+  const copyReadyForFiles = copyHasOutput && outputRowsValid().valid && !quoteCommercialReviewRequired();
+  showCopyOnPage(made);
+  if (made.notSaved) refusedQuoteSave.refused({ ...made.notSaved, copy_unsaved: COPY_LAST_SAVE_FAILED_MESSAGE });
   // The source's Excel and PDF stay with the source (owner answer B3); the copy stops right before Generate (#445).
   const [readyMessage, notReadyMessage] = generationProfileIdForPayload()
     ? [DUPLICATE_HAS_NO_FILES_MESSAGE, DUPLICATE_NOT_READY_MESSAGE]
@@ -23465,6 +23502,14 @@ function copyWaitsForPrices(sourceRows, rows) {
   return rows.length === sourceRows.length && sourceRows.some(copiedRowHasCataloguePrice) && sourceRows.every((source, index) => (
     HeldOutput.idOf(source) === HeldOutput.idOf(rows[index]) && words(normalizeOutputRow(source)) === words(rows[index])
       && (!copiedRowHasCataloguePrice(source) || !PRICING_AUTHORITY_TRUSTED_VARIANTS.has(rows[index].pricing_authority?.variant))));
+}
+
+// Whether the copy still has the currency and rate its source was saved with. One changed since, as in another tab, ends the
+// source's amounts.
+function copyHasRateOf(source) {
+  const { currency, exchange_rate: rate = 1 } = source.quoteDetails || {};
+  return normalizeCurrencyLabel(currency || selectedPricingReferenceCurrency()) === collectQuoteCurrency()
+    && quoteFxMultiplier(rate) === quoteFxMultiplier();
 }
 
 // The page was loaded again after the first save of a copy: the copy is on the server, maybe without its catalogue prices.
@@ -23491,7 +23536,7 @@ async function openSavedCopy(operation) {
       const waits = draftHasOutput(source) && source.basisConfirmed === true && state.basisConfirmed === true
         && copyWaitsForPrices(source.outputRows, state.outputRows);
       // As when the copy is made: its lines keep the amounts its source was saved with (saveDraftAsNewQuote).
-      if (waits) state.savedLineAmounts = SavedLineAmounts.ofDraft(source, quoteFxMultiplier());
+      if (waits && copyHasRateOf(source)) state.savedLineAmounts = SavedLineAmounts.ofDraft(source, quoteFxMultiplier());
       made = waits ? await priceDuplicatedOutput(session, operationIsCurrent, targetSessionId, source.outputRows, state.outputRows) : { session };
       if (!made) return false;
       // Refused because the save this page sent before it was loaded again got there first: the copy is as that one left it.
@@ -23555,6 +23600,9 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     const copied = await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, operation.targetSessionId, operationIsCurrent);
     if (!copied) return false;
     if (copied.error !== undefined && !copied.notSaved) {
+      // Refused because the first save this page sent before it was loaded again got there first: the copy is on the server,
+      // and is finished as one that was there when the page came back.
+      if (isResume && operationIsCurrent() && quoteSaveConflict.held() && quoteHeldCode() === "BASIS_STALE") return openSavedCopy(operation);
       if (!state.isPageUnloading) {
         // Not once the person has signed out or is asked to sign in again: the page is then no longer this copy's.
         if (copied.neverSaved && operationIsCurrent()) dropRefusedCopy();
@@ -23606,9 +23654,14 @@ function dashboardSessionCard(session = {}) {
   const active = safeQuoteSessionId(state.dashboardActiveSessionId || "") === safeSessionId;
   const selectionMode = Boolean(state.dashboardSelectionMode);
   const checkboxLabel = `Select ${customer} ${project}`.trim();
+  const cardClass = `dashboard-session-card${active ? " is-active" : ""}${selected ? " is-selected" : ""}${selectionMode ? " is-selection-mode" : ""}`;
+  // Each tag whole, so the release checklist's check sees both buttons: the card and, on a phone, what stands above its actions.
+  const cardTag = quoteInList.onPhone
+    ? `<article class="${cardClass}" data-quote-session-id="${escapeHtml(safeSessionId)}">`
+    : `<article class="${cardClass}" data-quote-session-id="${escapeHtml(safeSessionId)}" role="button" tabindex="0" aria-selected="${active ? "true" : "false"}">`;
   return `
-    <article class="dashboard-session-card${active ? " is-active" : ""}${selected ? " is-selected" : ""}${selectionMode ? " is-selection-mode" : ""}" data-quote-session-id="${escapeHtml(safeSessionId)}" role="button" tabindex="0" aria-selected="${active ? "true" : "false"}">
-      <div class="dashboard-session-main">
+    ${cardTag}
+      ${quoteInList.openerTag(safeSessionId)}
         <div class="dashboard-session-record-zone dashboard-session-primary-zone">
           <label class="dashboard-session-select-control" data-dashboard-select-control ${selectionMode ? "" : "hidden"}>
             <input type="checkbox" data-dashboard-select aria-label="${escapeHtml(checkboxLabel)}" ${selected ? "checked" : ""}>
@@ -23659,7 +23712,7 @@ function dashboardSessionCard(session = {}) {
             <span class="dashboard-status-pill ${escapeHtml(status.className)}">${escapeHtml(status.label)}</span>
           </div>
         </div>
-      </div>
+      </div>${quoteInList.openId === safeSessionId ? dashboardSessionActions(session) : ""}
     </article>
   `;
 }
@@ -23834,6 +23887,62 @@ function renderDashboardBulkPanel(selectedIds = []) {
   if (scrolledTo) list().scrollTop = scrolledTo;
 }
 
+const NO_SAVED_DRAFT_TITLE = "No saved draft data is available for this session.";
+
+// The actions and figures of one quote, as the panel shows them and, on a phone, the quote's own card.
+function dashboardDuplicateButton(session = {}) {
+  const canModify = dashboardSessionCanModify(session);
+  return `<button class="secondary-button sample-button dashboard-selected-action dashboard-duplicate-action" type="button" data-dashboard-panel-action="duplicate-session" data-quote-session-id="${escapeHtml(safeQuoteSessionId(session.session_id || ""))}" ${canModify ? "" : "disabled aria-disabled=\"true\""} title="${escapeHtml(canModify ? "Create a duplicated quote draft." : NO_SAVED_DRAFT_TITLE)}">Duplicate Quote</button>`;
+}
+
+function dashboardModifyButton(session = {}) {
+  const canModify = dashboardSessionCanModify(session);
+  return `<button class="primary-button dashboard-selected-action dashboard-modify-action" type="button" data-dashboard-panel-action="modify-session" data-quote-session-id="${escapeHtml(safeQuoteSessionId(session.session_id || ""))}" ${canModify ? "" : "disabled aria-disabled=\"true\""} title="${escapeHtml(canModify ? "Load the saved quote draft for editing." : NO_SAVED_DRAFT_TITLE)}">Modify quote</button>`;
+}
+
+function dashboardDeleteButton(session = {}, label = "Delete session") {
+  return `<button class="secondary-button danger-button dashboard-delete-action" type="button" data-dashboard-panel-action="delete-session" data-quote-session-id="${escapeHtml(safeQuoteSessionId(session.session_id || ""))}">${escapeHtml(label)}</button>`;
+}
+
+// Why the quote could not be opened or copied, or nothing.
+function dashboardRestoreMessage() {
+  const restoreError = String(state.quoteSessionRestoreError || "").trim();
+  return restoreError ? `<p class="dashboard-restore-message" role="status">${escapeHtml(restoreError)}</p>` : "";
+}
+
+function dashboardPricingFigures(session = {}) {
+  return `<div><dt>Currency / FX</dt><dd>${escapeHtml(`${dashboardSessionCurrency(session)} / FX ${quoteExchangeRateText(session.commercials?.exchange_rate)}`)}</dd></div>
+        <div><dt>Pricing Reference</dt><dd>${escapeHtml(session.pricing_reference?.display_name || "Pricing Reference")}</dd></div>
+        <div><dt>Tax / Rate</dt><dd>${escapeHtml(`${dashboardTaxText(session)} / ${dashboardTaxRateText(session)}`)}</dd></div>`;
+}
+
+// What stands below an open quote in its card, on a phone. More details holds what the card does not say above it.
+function dashboardSessionActions(session = {}) {
+  const creator = dashboardSessionCreatorText(session);
+  const details = quoteInList.detailsAreOpen();
+  return `
+      <div class="dashboard-session-actions${quoteInList.justOpened ? " is-opening" : ""}" id="${QuoteInList.ACTIONS_ID}" role="group" aria-label="Actions for ${escapeHtml(dashboardSessionCustomerText(session))}">
+        ${dashboardRestoreMessage()}
+        <div class="dashboard-session-action-row">
+          ${dashboardDuplicateButton(session)}
+          ${dashboardModifyButton(session)}
+        </div>
+        <div class="dashboard-session-action-row">
+          ${dashboardSelectedExportAction(session, "xlsx", "XLSX")}
+          ${dashboardSelectedExportAction(session, "pdf", "PDF")}
+          ${dashboardDeleteButton(session, "Delete")}
+        </div>
+        <button class="dashboard-session-more" type="button" data-dashboard-panel-action="more-details" aria-expanded="${details}" aria-controls="dashboardSessionDetails">
+          <span>More details</span>
+          <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+        </button>
+        <dl class="dashboard-session-details" id="dashboardSessionDetails" ${details ? "" : "hidden"}>
+        ${dashboardPricingFigures(session)}
+        ${creator ? `<div><dt>Created by</dt><dd>${escapeHtml(creator)}</dd></div>` : ""}
+        </dl>
+      </div>`;
+}
+
 function renderDashboardSinglePanel(activeSession = {}) {
   const status = quoteSessionStatus(activeSession);
   const customer = dashboardSessionCustomerText(activeSession);
@@ -23842,14 +23951,9 @@ function renderDashboardSinglePanel(activeSession = {}) {
   const showName = dashboardSessionShowNameText(activeSession);
   const projectNumber = dashboardSessionProjectNumberText(activeSession);
   const profile = activeSession.quote_company_profile?.display_name || "Quote Company";
-  const pricing = activeSession.pricing_reference?.display_name || "Pricing Reference";
-  const safeSessionId = safeQuoteSessionId(activeSession.session_id || "");
   const shortReference = dashboardShortSessionReference(activeSession);
   const createdText = formatDashboardDateTime(activeSession.created_at);
   const modifiedText = dashboardModifiedText(activeSession);
-  const canModify = dashboardSessionCanModify(activeSession);
-  const modifyTitle = canModify ? "Load the saved quote draft for editing." : "No saved draft data is available for this session.";
-  const restoreError = String(state.quoteSessionRestoreError || "").trim();
   elements.dashboardSelectedSessionPanel.innerHTML = `
     <header class="dashboard-selected-header">
       <div>
@@ -23870,9 +23974,7 @@ function renderDashboardSinglePanel(activeSession = {}) {
       <dl class="dashboard-selected-summary-grid">
         <div><dt>Grand Total</dt><dd><span class="dashboard-money">${escapeHtml(formatDashboardMoney(activeSession))}</span></dd></div>
         <div><dt>Subtotal</dt><dd>${escapeHtml(formatDashboardSubtotal(activeSession))}</dd></div>
-        <div><dt>Currency / FX</dt><dd>${escapeHtml(`${dashboardSessionCurrency(activeSession)} / FX ${quoteExchangeRateText(activeSession.commercials?.exchange_rate)}`)}</dd></div>
-        <div><dt>Pricing Reference</dt><dd>${escapeHtml(pricing)}</dd></div>
-        <div><dt>Tax / Rate</dt><dd>${escapeHtml(`${dashboardTaxText(activeSession)} / ${dashboardTaxRateText(activeSession)}`)}</dd></div>
+        ${dashboardPricingFigures(activeSession)}
         <div><dt>Show Name</dt><dd>${showName ? escapeHtml(showName) : "-"}</dd></div>
         <div><dt>Project Number</dt><dd>${projectNumber ? escapeHtml(projectNumber) : "-"}</dd></div>
         <div class="dashboard-selected-company-card"><dt>Quote Company</dt><dd>${escapeHtml(profile)}</dd></div>
@@ -23882,15 +23984,15 @@ function renderDashboardSinglePanel(activeSession = {}) {
           ${dashboardSelectedExportAction(activeSession, "xlsx", "XLSX")}
           ${dashboardSelectedExportAction(activeSession, "pdf", "PDF")}
         </div>
-        ${restoreError ? `<p class="dashboard-restore-message" role="status">${escapeHtml(restoreError)}</p>` : ""}
+        ${dashboardRestoreMessage()}
       </div>
     </div>
     <div class="dashboard-selected-actions dashboard-selected-actions--single">
       <div class="dashboard-selected-action-row">
-      <button class="secondary-button sample-button dashboard-selected-action dashboard-duplicate-action" type="button" data-dashboard-panel-action="duplicate-session" data-quote-session-id="${escapeHtml(safeSessionId)}" ${canModify ? "" : "disabled aria-disabled=\"true\""} title="${escapeHtml(canModify ? "Create a duplicated quote draft." : modifyTitle)}">Duplicate Quote</button>
-      <button class="primary-button dashboard-selected-action dashboard-modify-action" type="button" data-dashboard-panel-action="modify-session" data-quote-session-id="${escapeHtml(safeSessionId)}" ${canModify ? "" : "disabled aria-disabled=\"true\""} title="${escapeHtml(modifyTitle)}">Modify quote</button>
+      ${dashboardDuplicateButton(activeSession)}
+      ${dashboardModifyButton(activeSession)}
       </div>
-      <button class="secondary-button danger-button dashboard-delete-action" type="button" data-dashboard-panel-action="delete-session" data-quote-session-id="${escapeHtml(safeSessionId)}">Delete session</button>
+      ${dashboardDeleteButton(activeSession)}
       <button class="secondary-button dashboard-selected-action dashboard-clear-selection-action" type="button" data-dashboard-panel-action="clear-selection">Clear selection</button>
     </div>
   `;
@@ -23901,7 +24003,10 @@ function renderDashboardSelectedPanel() {
   const activeSession = selectedIds.length === 1
     ? dashboardSessionById(selectedIds[0])
     : dashboardSessionById(state.dashboardActiveSessionId);
-  const showSelected = selectedIds.length > 1 || Boolean(activeSession);
+  // On a phone one quote opens in the list. One ticked on another page of it is still named here.
+  const bulk = selectedIds.length > 1 || (quoteInList.onPhone && selectedIds.length === 1 && !quoteInList.openId);
+  const showSelected = bulk || (!quoteInList.onPhone && Boolean(activeSession));
+  if (elements.dashboardSidePanel) elements.dashboardSidePanel.hidden = quoteInList.onPhone && !bulk;
   if (elements.dashboardEmptySelectionPanel) elements.dashboardEmptySelectionPanel.hidden = showSelected;
   if (!elements.dashboardSelectedSessionPanel) return;
   elements.dashboardSelectedSessionPanel.hidden = !showSelected;
@@ -23909,7 +24014,7 @@ function renderDashboardSelectedPanel() {
     elements.dashboardSelectedSessionPanel.innerHTML = "";
     return;
   }
-  if (selectedIds.length > 1) {
+  if (bulk) {
     renderDashboardBulkPanel(selectedIds);
     return;
   }
@@ -24207,32 +24312,228 @@ function handleDashboardSelectModeButton() {
   setDashboardSelection("", { mode: "visible" });
 }
 
-// On a phone the panel with a quote's figures and buttons lies below the whole list: a tap on a quote goes to it.
-const dashboardPanelJump = new PageJump();
+// On a phone a quote opens in the list: its actions stand right below it, in its own card, and the panel beside the list is
+// there for several ticked quotes only (#443, INT-SQAG-202612300002). Which quote is open is the Dashboard's own choice (the
+// active quote, or the one ticked); this keeps staff's place while the list is drawn again around it.
+class QuoteInList {
+  static ACTIONS_ID = "dashboardSessionActions";
+  // A phone held sideways, where the Dashboard has one column too. A low window on a computer has a fine pointer.
+  static SIDEWAYS = "(max-width: 980px) and (max-height: 500px) and (pointer: coarse)";
+
+  constructor() {
+    this.openId = "";
+    this.justOpened = false;
+    this.detailsOf = "";
+    this.said = "";
+    this.place = null;
+    this.lastPress = null;
+    this.untouched = true;
+    this.measure();
+  }
+
+  // Kept until the width changes: a keyboard that comes up makes the window lower, and that is no other screen.
+  measure() {
+    this.width = window.innerWidth;
+    this.onPhone = onPhoneScreen() || Boolean(globalThis.matchMedia?.(QuoteInList.SIDEWAYS).matches);
+  }
+
+  bind() {
+    window.addEventListener("resize", () => {
+      if (window.innerWidth === this.width) return;
+      const before = this.onPhone;
+      this.measure();
+      if (before !== this.onPhone) renderQuoteDashboard();
+      this.show();
+    });
+    for (const touch of ["pointerdown", "wheel", "keydown"]) window.addEventListener(touch, () => { this.untouched = false; }, { capture: true, passive: true });
+  }
+
+  card(sessionId) {
+    return sessionId ? elements.dashboardSessionsList.querySelector(`.dashboard-session-card[data-quote-session-id="${sessionId}"]`) : null;
+  }
+
+  detailsAreOpen() {
+    return Boolean(this.openId) && this.detailsOf === this.openId;
+  }
+
+  // The card itself is no button on a phone, as it holds some: what stands above its actions is. While ticking, the box is.
+  openerTag(sessionId) {
+    if (!this.onPhone || state.dashboardSelectionMode) return '<div class="dashboard-session-main">';
+    const open = sessionId === this.openId;
+    return `<div class="dashboard-session-main" role="button" tabindex="0" aria-expanded="${open}"${open ? ` aria-controls="${QuoteInList.ACTIONS_ID}"` : ""}>`;
+  }
+
+  draw(sessions) {
+    const list = elements.dashboardSessionsList;
+    const before = this.openId;
+    this.openId = this.onPhone ? this.quoteToOpen(sessions) : "";
+    this.justOpened = Boolean(this.openId) && this.openId !== before;
+    if (this.openId && this.detailsOf !== this.openId) this.detailsOf = "";
+    if (this.onPhone) this.notePlace();
+    list.innerHTML = sessions.map(dashboardSessionCard).join("");
+    this.returnToPlace();
+    // A reason that was not there yet comes into view with the buttons below it.
+    const reason = this.openId ? state.quoteSessionRestoreError : "";
+    if (reason && reason !== this.said) this.show();
+    this.said = reason;
+  }
+
+  // The quote to open, where it is on the page of the list. One tapped, not ticked, that has left the page is closed, so no
+  // key acts on a quote staff do not see.
+  quoteToOpen(sessions) {
+    const ticked = dashboardSelectedSessionIds();
+    if (ticked.length > 1) return "";
+    const sessionId = ticked[0] || safeQuoteSessionId(state.dashboardActiveSessionId || "");
+    if (dashboardVisibleSessionIds(sessions).includes(sessionId)) return sessionId;
+    if (!ticked.length) state.dashboardActiveSessionId = "";
+    return "";
+  }
+
+  // While the list is read again it is empty, and it starts at its first page after that: a quote that is open further on
+  // stays open, and in sight.
+  turnToOpenQuote() {
+    const at = dashboardVisibleSessionIds(filteredDashboardSessions()).indexOf(state.dashboardActiveSessionId);
+    if (this.onPhone && at >= 0) state.dashboardPageIndex = Math.floor(at / (dashboardPageSizeValue() || Infinity));
+  }
+
+  static stopName(stop) {
+    return stop.dataset.dashboardPanelAction || stop.getAttribute("href") || stop.getAttribute("role") || stop.type;
+  }
+
+  // Where the keyboard is in the list. It is kept while the list is read again and stands empty for a moment. A box that a
+  // finger ticked is no place of the keyboard, and would look chosen.
+  notePlace() {
+    const at = document.activeElement;
+    const ticked = at.matches("[data-dashboard-select]") && !at.matches(":focus-visible");
+    const card = !ticked && elements.dashboardSessionsList.contains(at) ? at.closest(".dashboard-session-card") : null;
+    if (card) this.place = { sessionId: card.dataset.quoteSessionId, stop: QuoteInList.stopName(at) };
+    else if (at !== document.body) this.place = null;
+  }
+
+  // Back to the same control, or to its quote where that control is gone.
+  returnToPlace() {
+    if (!this.place) return;
+    const card = this.card(this.place.sessionId);
+    if (card) {
+      const stops = WindowKeys.stops(card);
+      (stops.find((stop) => QuoteInList.stopName(stop) === this.place.stop) || stops[0])?.focus({ preventScroll: true });
+    }
+    if (card || !state.quoteSessionsLoading) this.place = null;
+  }
+
+  // The quote staff press stays where it is while one above it closes.
+  hold(sessionId, change) {
+    const top = () => this.card(sessionId)?.getBoundingClientRect().top;
+    const before = this.onPhone ? top() : undefined;
+    change();
+    if (before === undefined) return;
+    for (const scroller of [elements.quoteDashboardPanel, window]) scroller.scrollBy({ top: (top() ?? before) - before, behavior: "instant" });
+  }
+
+  // The open quote comes into view, by the least the page has to move: whole, or where it is higher than the screen its actions.
+  show(behavior = "instant") {
+    const card = this.card(this.openId);
+    if (!card) return;
+    const room = Math.min(window.innerHeight, elements.quoteDashboardPanel.clientHeight);
+    const calm = Boolean(globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+    (card.offsetHeight < room ? card : card.querySelector(".dashboard-session-actions")).scrollIntoView({ block: "nearest", behavior: calm ? "instant" : behavior });
+  }
+
+  // After a refresh the browser puts the page back while the list is still empty, so the open quote is out of sight. The page
+  // goes to it with the first list, and once more where the browser puts the page back only after that, with the last picture.
+  // Then, or once staff have touched the page, where it stands is theirs.
+  showOnArrival() {
+    if (!this.untouched) return;
+    this.show();
+    if (document.readyState === "complete") this.untouched = false;
+    else window.addEventListener("load", () => setTimeout(() => this.showOnArrival()), { once: true });
+  }
+
+  open(sessionId) {
+    this.hold(sessionId, () => setDashboardSelection(sessionId, { mode: "single" }));
+    this.show("smooth");
+  }
+
+  close() {
+    this.detailsOf = "";
+    setDashboardSelection("", { mode: "clear" });
+  }
+
+  toggle(sessionId) {
+    if (sessionId === this.openId) this.close();
+    else this.open(sessionId);
+  }
+
+  // The arrow keys: the keyboard goes to the quote it opens.
+  goTo(sessionId) {
+    this.open(sessionId);
+    WindowKeys.stops(this.card(sessionId))[0]?.focus({ preventScroll: true });
+  }
+
+  toggleDetails() {
+    this.detailsOf = this.detailsAreOpen() ? "" : this.openId;
+    renderQuoteDashboard();
+    this.show("smooth");
+  }
+
+  // Escape closes the open quote, unless it is leaving a field being edited.
+  escape(event) {
+    if (!this.openId || !dashboardIsInFront() || event.target?.closest?.("input:not([type='checkbox']), select, textarea")) return false;
+    this.close();
+    return true;
+  }
+
+  // The second tap of a double tap lands where the first one did, on what nobody has seen yet: it is left out. A key or a
+  // screen reader's press (detail 0) counts, and so does a quick tap somewhere else.
+  isSecondTap({ detail, timeStamp, clientX, clientY }) {
+    const last = this.lastPress;
+    return Boolean(last) && detail > 0 && timeStamp - last.seenAt < PageJump.SEEN_AFTER_MS
+      && Math.hypot(clientX - last.clientX, clientY - last.clientY) < FINGER_REACH_PX;
+  }
+
+  guard(action) {
+    return (event) => {
+      if (!this.onPhone) return action(event);
+      if (this.isSecondTap(event)) return event.preventDefault();
+      action(event);
+      this.lastPress = { clientX: event.clientX, clientY: event.clientY, seenAt: performance.now() };
+    };
+  }
+}
+
+const quoteInList = new QuoteInList();
+
+function tickDashboardSession(sessionId) {
+  quoteInList.hold(sessionId, () => setDashboardSelection(sessionId, { mode: "toggle" }));
+}
 
 function handleDashboardSessionAction(event) {
+  // The open card's actions do their own work only: a press on one, or between them, is no press on the quote.
+  if (event.target?.closest?.(".dashboard-session-actions")) {
+    handleDashboardQuoteAction(event);
+    return;
+  }
   const selectInput = event.target?.closest?.("[data-dashboard-select]");
   if (selectInput && elements.dashboardSessionsList?.contains(selectInput)) {
     const card = selectInput.closest("[data-quote-session-id]");
-    setDashboardSelection(card?.dataset?.quoteSessionId || "", { mode: "toggle" });
+    tickDashboardSession(card?.dataset?.quoteSessionId || "");
     return;
   }
   const selectControl = event.target?.closest?.("[data-dashboard-select-control]");
   if (selectControl && elements.dashboardSessionsList?.contains(selectControl)) {
     event.preventDefault();
     const card = selectControl.closest("[data-quote-session-id]");
-    setDashboardSelection(card?.dataset?.quoteSessionId || "", { mode: "toggle" });
+    tickDashboardSession(card?.dataset?.quoteSessionId || "");
     return;
   }
   const card = event.target?.closest?.("[data-quote-session-id]");
   if (!card || !elements.dashboardSessionsList?.contains(card)) return;
   const safeSessionId = safeQuoteSessionId(card.dataset.quoteSessionId || "");
   const activeId = safeQuoteSessionId(state.dashboardActiveSessionId || "");
-  const phone = onPhoneScreen();
-  const mode = (state.dashboardSelectionMode || (!phone && safeSessionId && safeSessionId === activeId)) ? "toggle" : "single";
-  setDashboardSelection(safeSessionId, { mode });
-  // Ticking several starts with a tick box or Select.
-  if (phone && mode === "single") dashboardPanelJump.go(elements.dashboardSidePanel, "start");
+  if (state.dashboardSelectionMode) tickDashboardSession(safeSessionId);
+  // On a phone ticking several starts with Select.
+  else if (quoteInList.onPhone) quoteInList.toggle(safeSessionId);
+  else setDashboardSelection(safeSessionId, { mode: safeSessionId && safeSessionId === activeId ? "toggle" : "single" });
 }
 
 function handleDashboardOutsideSelectionClick(event) {
@@ -24259,6 +24560,10 @@ function handleDashboardSessionKeydown(event) {
   if (!card || !elements.dashboardSessionsList?.contains(card)) return;
   event.preventDefault();
   const safeSessionId = safeQuoteSessionId(card.dataset.quoteSessionId || "");
+  if (quoteInList.onPhone) {
+    quoteInList.toggle(safeSessionId);
+    return;
+  }
   const selectedIds = dashboardSelectedSessionIds();
   const activeId = safeQuoteSessionId(state.dashboardActiveSessionId || "");
   const singleSelectedId = selectedIds.length === 1 ? selectedIds[0] : activeId;
@@ -24293,6 +24598,10 @@ function handleDashboardListArrowKey(event) {
   }
   event.preventDefault();
   const nextId = visibleIds[nextIndex];
+  if (quoteInList.onPhone) {
+    quoteInList.goTo(nextId);
+    return true;
+  }
   setDashboardSelection(nextId, { mode: "single" });
   scrollDashboardSessionIntoView(nextId);
   return true;
@@ -24332,22 +24641,23 @@ async function downloadDashboardExport(href = "") {
   return downloadSavedFile(href, /\/download\/pdf(\?|$)/.test(href) ? "quotation.pdf" : "quotation.xlsx");
 }
 
-function handleDashboardSidePanelAction(event) {
+// The buttons of the panel beside the list, and of the quote that is open in the list on a phone.
+function handleDashboardQuoteAction(event) {
   const exportLink = event.target?.closest?.("a.dashboard-export-link[href]");
-  if (exportLink && elements.dashboardSidePanel?.contains(exportLink)) {
+  if (exportLink && event.currentTarget.contains(exportLink)) {
     // Check the session before the browser navigates to the file.
     event.preventDefault();
     downloadDashboardExport(exportLink.getAttribute("href") || "");
     return;
   }
   const removeSelected = event.target?.closest?.("[data-dashboard-remove-selected]");
-  if (removeSelected && elements.dashboardSidePanel?.contains(removeSelected)) {
+  if (removeSelected && event.currentTarget.contains(removeSelected)) {
     event.preventDefault();
     setDashboardSelection(removeSelected.dataset.dashboardRemoveSelected || "", { mode: "toggle" });
     return;
   }
   const action = event.target?.closest?.("[data-dashboard-panel-action]");
-  if (!action || !elements.dashboardSidePanel?.contains(action)) return;
+  if (!action || !event.currentTarget.contains(action)) return;
   const selectedId = safeQuoteSessionId(state.dashboardActiveSessionId || dashboardSelectedSessionIds()[0] || "");
   if (action.dataset.dashboardPanelAction === "modify-session") {
     modifyDashboardQuote(action.dataset.quoteSessionId || selectedId);
@@ -24361,6 +24671,8 @@ function handleDashboardSidePanelAction(event) {
     requestQuoteSessionDelete(dashboardSelectedSessionIds(), { bulk: true });
   } else if (action.dataset.dashboardPanelAction === "clear-selection") {
     setDashboardSelection("", { mode: "clear" });
+  } else if (action.dataset.dashboardPanelAction === "more-details") {
+    quoteInList.toggleDetails();
   }
 }
 
@@ -24425,7 +24737,7 @@ function renderQuoteDashboard() {
   }
   if (elements.dashboardSessionsList) {
     elements.dashboardSessionsList.hidden = hasError || !hasRows;
-    elements.dashboardSessionsList.innerHTML = paged.map(dashboardSessionCard).join("");
+    quoteInList.draw(paged);
   }
   renderDashboardSelectionControls(paged);
   renderDashboardSelectedPanel();
@@ -25157,6 +25469,7 @@ class HeldOutput {
     this.before = HeldOutput.byId(held?.lines || []);
     this.now = HeldOutput.byId(HeldOutput.lines());
     this.sent = new Map();
+    this.pricesOfOtherItem = new Set();
     this.linesOut = new Set((state.quoteBasisSections || []).flatMap((section) => section.lines || [])
       .filter((line) => !basisLineAllowsOutput(line)).flatMap((line) => [line.id, line.source_line_item_id].filter(Boolean).map(String)));
   }
@@ -25204,11 +25517,24 @@ class HeldOutput {
   basisRows(rows) {
     this.made = new Set(outputRowsToLineItems(includedBasisOutputRows(rows)).map(normalizeLineItem));
     return [...rows, ...this.made].map((row) => {
-      const typed = row.reincluded_catalog_selection || this.linesOut.has(HeldOutput.idOf(row)) ? null : this.typedIn(row);
-      const next = typed && this.basisRow(row, typed);
-      if (next) this.sent.set(next, row);
-      return next || row;
+      if (row.reincluded_catalog_selection || this.linesOut.has(HeldOutput.idOf(row))) return row;
+      const typed = this.typedIn(row);
+      const own = this.withoutPriceOfOtherItem(row, typed);
+      const next = (typed && this.basisRow(own, typed)) || own;
+      if (next !== row) this.sent.set(next, row);
+      return next;
     });
+  }
+
+  // A price typed for the row before staff picked an item for its line goes, so this Confirm asks for that item's price
+  // (#209), and Output names the line. A row may also be without its line's item because the pricing reference lost it: that is no pick.
+  withoutPriceOfOtherItem(row, typed) {
+    const item = this.now.get(HeldOutput.idOf(row))?.pricing_keyword;
+    if (!item || item === row.pricing_keyword || row.pricing_authority?.variant !== "manual") return row;
+    if (typed && !typed.changed.has("pricing_keyword") && typed.own.pricing_keyword !== item) return row;
+    this.pricesOfOtherItem.add(HeldOutput.idOf(row));
+    const { pricing_authority, effective_unit_price, unit_price_override, pricing_basis_amount, approved_quote_amount, display_price, status, ...unpriced } = row;
+    return normalizeLineItem({ ...unpriced, pricing_authority: buildPricingAuthority("none", unpriced) });
   }
 
   basisRow(row, { own, confirmed, changed, line, fields }) {
@@ -25295,7 +25621,9 @@ class HeldOutput {
 
   keptRow(built) {
     const typed = this.typedIn(built);
-    if (!typed || !HeldOutput.isEdited(typed)) return { row: built, confirmed: built, replaced: [] };
+    // Also a price typed before the last Confirm or Re-Analyse, which this Output no longer holds as typed.
+    const priceGone = this.pricesOfOtherItem.has(HeldOutput.idOf(built));
+    if (!typed || !HeldOutput.isEdited(typed)) return { row: built, confirmed: built, replaced: priceGone ? ["Unit price"] : [] };
     const { own, confirmed, changed, fields } = typed;
     const { price } = HeldOutput;
     const priceTyped = ["manual", "included"].includes(own.pricing_authority?.variant);
@@ -25334,7 +25662,7 @@ class HeldOutput {
       row,
       confirmed: this.confirmedRow(built, confirmed, { changed, priceTyped, unitChanged }),
       replaced: [...fields.filter((field) => mine[field] !== now[field]).map((field) => HeldOutput.FIELDS[field]),
-        ...(priceTyped && price(own) !== price(confirmed) && price(own) !== price(row) ? ["Unit price"] : [])],
+        ...(priceGone || (priceTyped && price(own) !== price(confirmed) && price(own) !== price(row)) ? ["Unit price"] : [])],
     };
   }
 
@@ -27554,9 +27882,19 @@ class QuoteSaveConflict {
     if (!copied || !isCurrent()) return false;
     const them = filesMissing === 1 ? "it" : "them";
     const missing = filesMissing ? ` ${withErrorCode(`${filesMissing} file${filesMissing === 1 ? "" : "s"} could not be copied, because the other quote no longer has ${them}. Add ${them} again.`, "NOT_FOUND")}` : "";
+    if (copied.notSaved) {
+      // The work is on this page as the new quote, with its prices: the next save sends them.
+      showCopyOnPage(copied);
+      const here = `Your work is in a new quote now, Ref ${dashboardShortSessionReference({ session_id: state.quoteSessionId })}.`;
+      // Held, as when the answer was cut off, the dialog has its two ways out and says why.
+      const held = this.held();
+      const failure = held ? copied.notSaved : { ...copied.notSaved, copy_unsaved: `${here} ${NEW_QUOTE_LAST_SAVE_FAILED_MESSAGE}` };
+      // The dialog closes by itself once a save goes through, but not while it also names files to add again.
+      refusedQuoteSave.refused(filesMissing ? copied.notSaved : failure);
+      showQuoteNotSavedModal((held ? `${here} ` : "") + quoteSessionDraftSynchronizationFailureMessage(failure) + missing);
+      return false;
+    }
     if (!copied.session) {
-      // The work is on this page as the new quote, not yet saved: the next save tries again.
-      if (copied.notSaved) refusedQuoteSave.refused(copied.notSaved);
       showQuoteNotSavedModal((copied.error || "Your work could not be saved as a new quote. Please try again.") + missing);
       return false;
     }
@@ -28296,6 +28634,8 @@ function wireEvents() {
     } else if (stepMessagePopup.isOpen() && !event.target?.closest?.("input, textarea, select, [contenteditable='true']")) {
       // Escape closes a step message as its X does, unless it is leaving a field being edited.
       stepMessagePopup.dismiss();
+    } else if (quoteInList.escape(event)) {
+      event.preventDefault();
     }
   });
 
@@ -28303,10 +28643,11 @@ function wireEvents() {
   elements.topbarBrandButton?.addEventListener("click", handleTopbarBrandClick);
   elements.newQuoteButton.addEventListener("click", startNewQuote);
   elements.dashboardEmptyNewQuoteButton?.addEventListener("click", startNewQuote);
-  elements.dashboardSessionsList?.addEventListener("click", handleDashboardSessionAction);
+  elements.dashboardSessionsList?.addEventListener("click", quoteInList.guard(handleDashboardSessionAction));
   elements.dashboardSessionsList?.addEventListener("keydown", handleDashboardSessionKeydown);
   document.addEventListener("click", handleDashboardOutsideSelectionClick);
-  elements.dashboardSidePanel?.addEventListener("click", dashboardPanelJump.guard(handleDashboardSidePanelAction));
+  elements.dashboardSidePanel?.addEventListener("click", handleDashboardQuoteAction);
+  quoteInList.bind();
   elements.dashboardSelectModeButton?.addEventListener("click", handleDashboardSelectModeButton);
   elements.backToDashboardButton?.addEventListener("click", () => returnToDashboard());
   elements.dashboardStatusFilter?.addEventListener("change", () => {
@@ -28721,14 +29062,15 @@ async function boot() {
     if (takenFrom) workspaceView = { ...(workspaceView || buildWorkspaceViewSnapshot()), activeAppView: "quote", activeSidePanel: safeSessionJson()?.activeSidePanel };
     newSignIn = workspaceViewIsFromEarlierSignIn(workspaceView);
     if (newSignIn && workspaceView.activeAppView === "quote") startupReads.start("/api/quote-sessions");
-    const recoveringAuthentication = authenticationRecoveryMarkerPresent();
-    if (recoveringAuthentication || newSignIn) {
-      clearDashboardOperation();
+    const signedInAgain = authenticationRecoveryMarkerPresent() || newSignIn;
+    if (signedInAgain) {
+      if (!copyKeptForSignIn()) clearDashboardOperation();
       if (workspaceView) {
         const kept = safeSessionJson();
         workspaceView = { ...workspaceView, restorableOverlay: overlayKeptForSignIn(workspaceView.restorableOverlay, kept?.activeJob, kept?.basisChat) };
       }
-    } else dashboardOperation = restoredDashboardOperation();
+    }
+    dashboardOperation = restoredDashboardOperation();
     if (dashboardOperation) setDashboardLoadingState(true, dashboardOperationLoadingOptions(dashboardOperation));
     try {
       profilesReady = await loadProfiles(readEarly);
@@ -28754,6 +29096,12 @@ async function boot() {
     }
     // On the Dashboard nothing waits for a quote saved whole: opening it from there reads it from the server first (#429).
     if (quoteRestored && !(settled && state.activeAppView === "dashboard")) await reconcileRestoredQuoteWithServer({ adoptedLegacyCopy });
+    // The copy goes on after a new sign-in, but never over another quote whose work this page still holds: that comes back.
+    if (signedInAgain && dashboardOperation && quoteRestored && state.quoteSessionId && state.quoteSessionId !== dashboardOperation.targetSessionId
+      && !keptQuoteIsSettled()) {
+      clearDashboardOperation();
+      dashboardOperation = null;
+    }
     earlierFiles.then((files) => draftFileContents.load(files)).catch(() => {});
     if (state.activeAppView === "quote") showQuoteFlow();
     else showDashboard({ load: false });
@@ -28775,7 +29123,8 @@ async function boot() {
   // What goes on now, or a save of the page just left that is still on its way, may change the list after it was read.
   const listMayChange = Boolean(state.activeJob || dashboardOperation || ownQuoteSaves.unanswered());
   await resumeSavedJob();
-  if (dashboardOperation && !state.activeJob) {
+  const goesOn = Boolean(dashboardOperation && !state.activeJob);
+  if (goesOn) {
     const resumed = await resumeDashboardOperation(dashboardOperation);
     if (resumed) {
       restoreRestorableOverlay();
@@ -28790,11 +29139,13 @@ async function boot() {
     // A draft too early to be listed on the Dashboard stays open instead,
     // because leaving would discard it. So does a quote this page cannot save:
     // it says so below, so its work is never dropped by Modify later (#209).
-    if (newSignIn && !resumesAnalysis && !quoteSaveConflict.held() && keptQuoteIsOnDashboard()) {
+    // And so does a copy that was refused just now: leaving would close what says why (#445).
+    if (newSignIn && !goesOn && !resumesAnalysis && !quoteSaveConflict.held() && keptQuoteIsOnDashboard()) {
       await returnToDashboard();
     }
   } else {
-    showDashboard({ load: false });
+    // An action that could not go on is on the Dashboard already and has said why: showing it again would close that.
+    if (!goesOn) showDashboard({ load: false });
     await loadQuoteDashboard({ preserveViewState: !leftQuote, ...(listMayChange ? {} : { read: readEarly }) });
   }
   // What the restored copy holds beyond the server's is saved now, not only with the next change (#209).

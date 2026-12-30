@@ -26,6 +26,10 @@ const JOB_SETS = Object.freeze({
     'quote-basis-click-budget-test',
   ]),
   validate: Object.freeze([
+    'nixpacks-contract',
+    'quotation-api-spec',
+    'blender-helper',
+    'uat-checklist-controls',
     'validate-checks',
     'validate-flows',
     'validate-python',

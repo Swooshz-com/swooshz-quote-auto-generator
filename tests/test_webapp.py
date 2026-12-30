@@ -19036,8 +19036,8 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn("Duplicate Quote", js)
         self.assertIn('data-dashboard-panel-action="duplicate-session"', js)
         self.assertIn('secondary-button sample-button dashboard-selected-action dashboard-duplicate-action', js)
-        dashboard_single_actions = js.split('dashboard-selected-actions dashboard-selected-actions--single', 1)[1].split('data-dashboard-panel-action="delete-session"', 1)[0]
-        self.assertLess(dashboard_single_actions.index('data-dashboard-panel-action="duplicate-session"'), dashboard_single_actions.index('data-dashboard-panel-action="modify-session"'))
+        dashboard_single_actions = js.split('dashboard-selected-actions dashboard-selected-actions--single', 1)[1].split("dashboardDeleteButton(activeSession)", 1)[0]
+        self.assertLess(dashboard_single_actions.index("dashboardDuplicateButton(activeSession)"), dashboard_single_actions.index("dashboardModifyButton(activeSession)"))
         self.assertIn("async function duplicateDashboardQuote", js)
         self.assertIn("Clear selection", js)
         self.assertIn("handleTopbarBrandClick", js)
@@ -19074,12 +19074,13 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn("dashboardSessionProjectNumberText(session)", search_body)
         self.assertIn("<dt>Currency / FX</dt>", js)
         self.assertIn("<dt>Tax / Rate</dt>", js)
-        self.assertIn("FX ${quoteExchangeRateText(activeSession.commercials?.exchange_rate)}", js)
+        self.assertIn("FX ${quoteExchangeRateText(session.commercials?.exchange_rate)}", js)
         selected_grid = js.split('<dl class="dashboard-selected-summary-grid">', 1)[1].split("</dl>", 1)[0]
-        self.assertLess(selected_grid.index("<dt>Subtotal</dt>"), selected_grid.index("<dt>Currency / FX</dt>"))
-        self.assertLess(selected_grid.index("<dt>Currency / FX</dt>"), selected_grid.index("<dt>Pricing Reference</dt>"))
-        self.assertLess(selected_grid.index("<dt>Pricing Reference</dt>"), selected_grid.index("<dt>Tax / Rate</dt>"))
-        self.assertLess(selected_grid.index("<dt>Tax / Rate</dt>"), selected_grid.index("<dt>Show Name</dt>"))
+        pricing_figures = js.split("function dashboardPricingFigures", 1)[1].split("\n}\n", 1)[0]
+        self.assertLess(selected_grid.index("<dt>Subtotal</dt>"), selected_grid.index("dashboardPricingFigures(activeSession)"))
+        self.assertLess(pricing_figures.index("<dt>Currency / FX</dt>"), pricing_figures.index("<dt>Pricing Reference</dt>"))
+        self.assertLess(pricing_figures.index("<dt>Pricing Reference</dt>"), pricing_figures.index("<dt>Tax / Rate</dt>"))
+        self.assertLess(selected_grid.index("dashboardPricingFigures(activeSession)"), selected_grid.index("<dt>Show Name</dt>"))
         self.assertLess(selected_grid.index("<dt>Show Name</dt>"), selected_grid.index("<dt>Project Number</dt>"))
         self.assertLess(selected_grid.index("<dt>Project Number</dt>"), selected_grid.index("<dt>Quote Company</dt>"))
         self.assertNotIn("<dt>Exchange Rate</dt>", js)
@@ -22700,7 +22701,7 @@ eval([
   extractFunction("scrollDashboardSessionIntoView"),
   extractFunction("setDashboardSelection"),
   extractFunction("handleDashboardSelectModeButton"),
-  extractFunction("onPhoneScreen"),
+  extractFunction("tickDashboardSession"),
   extractFunction("handleDashboardSessionAction"),
   extractFunction("handleDashboardOutsideSelectionClick"),
   extractFunction("dashboardIsInFront"),
@@ -22709,7 +22710,8 @@ eval([
 const FINGER_REACH_PX = Number(source.match(/^const FINGER_REACH_PX = (\d+);$/m)[1]);
 const jumpAt = source.indexOf("class PageJump {");
 const PageJump = eval("(" + source.slice(jumpAt, source.indexOf("\n}\n", jumpAt) + 2) + ")");
-const dashboardPanelJump = new PageJump();
+// A computer: how a quote opens on a phone is measured on the real page (tests/test_phone_quote_actions_browser.py).
+const quoteInList = { onPhone: false, hold: (sessionId, change) => change() };
 
 const originalDateNow = Date.now;
 Date.now = () => Date.parse("2026-06-24T12:00:00Z");
@@ -22850,28 +22852,23 @@ handleDashboardSessionAction({ target: activeCard });
 assert.strictEqual(state.dashboardSelectionMode, false);
 assert.deepStrictEqual(state.dashboardSelectedSessionIds, []);
 assert.strictEqual(state.dashboardActiveSessionId, "");
-// On a phone every tap on a quote chooses it and goes to its panel, until ticking is started another way.
-const panelMoves = [];
-let panelTop = 900;
-elements.dashboardSidePanel = {
-  scrollIntoView(options) { panelMoves.push(options); panelTop = 0; },
-  getBoundingClientRect: () => ({ top: panelTop }),
-};
-globalThis.matchMedia = (query) => ({ matches: query === "(max-width: 640px)" });
-for (let tap = 0; tap < 2; tap += 1) handleDashboardSessionAction({ target: activeCard });
-assert.deepStrictEqual(panelMoves, [{ block: "start" }, { block: "start" }]);
-// The second tap of a double tap meets the panel's buttons: it is told by its own time, also on a page that is slow to it.
-const wentAt = dashboardPanelJump.wentAt;
+// The page went by itself to what staff asked for: the second tap of a double tap meets its buttons. It is told by its own
+// time, also on a page that is slow to it.
+let answerTop = 900;
+const answer = { scrollIntoView() { answerTop = 0; }, getBoundingClientRect: () => ({ top: answerTop }) };
+const jump = new PageJump();
+jump.go(answer, "nearest");
+const wentAt = jump.wentAt;
 assert.ok(wentAt > 0);
 for (const [press, second] of [[{ detail: 1, timeStamp: wentAt - 40 }, true], [{ detail: 2, timeStamp: wentAt + 250 }, true],
   [{ detail: 1, timeStamp: wentAt + 900 }, false], [{ detail: 0, timeStamp: wentAt + 1 }, false]]) {
   const calls = [];
-  dashboardPanelJump.guard(() => calls.push("pressed"))({ ...press, preventDefault: () => calls.push("stopped") });
+  jump.guard(() => calls.push("pressed"))({ ...press, preventDefault: () => calls.push("stopped") });
   assert.deepStrictEqual(calls, [second ? "stopped" : "pressed"], JSON.stringify(press));
 }
-// The panel was in its place already: nothing came under the finger, so every press counts.
+// The answer was in its place already: nothing came under the finger, so every press counts.
 const inPlace = new PageJump();
-inPlace.go(elements.dashboardSidePanel, "start");
+inPlace.go(answer, "nearest");
 assert.strictEqual(inPlace.isSecondTap({ detail: 1, timeStamp: performance.now() }), false);
 // It came without a scroll: a press counts at once, unless what came lies in a finger's reach of the press that asked for it.
 for (const [asked, second] of [[{ clientX: 60, clientY: 70 }, true], [{ clientX: 60, clientY: 140 }, false], [{ clientX: 300, clientY: 70 }, false]]) {
@@ -22881,14 +22878,6 @@ for (const [asked, second] of [[{ clientX: 60, clientY: 70 }, true], [{ clientX:
   assert.strictEqual(came.isSecondTap({ detail: 1, timeStamp: performance.now() }), second, JSON.stringify(asked));
   assert.strictEqual(came.isSecondTap({ detail: 0, timeStamp: performance.now() }), false);
 }
-panelMoves.pop();
-assert.strictEqual(state.dashboardSelectionMode, false);
-assert.strictEqual(state.dashboardActiveSessionId, "quote-first");
-handleDashboardSelectModeButton();
-handleDashboardSessionAction({ target: activeCard });
-assert.strictEqual(panelMoves.length, 2);
-assert.deepStrictEqual(state.dashboardSelectedSessionIds, []);
-delete globalThis.matchMedia;
 state.dashboardSelectionMode = true;
 state.dashboardSelectedSessionIds = ["quote-first"];
 state.dashboardActiveSessionId = "quote-first";
@@ -29654,6 +29643,8 @@ const notSavedDialogs = [];
 const showQuoteNotSavedModal = message => notSavedDialogs.push(message);
 const clearDashboardOperation = () => { state.dashboardOperation = null; };
 const renderQuoteDashboard = () => {};
+// A computer: a quote opens in the list on a phone only (tests/test_phone_quote_actions_browser.py).
+const quoteInList = { onPhone: false, turnToOpenQuote() {}, showOnArrival() {} };
 const scrollDashboardSessionIntoView = () => {};
 const loadProfiles = async () => true; // Duplicate reads the profiles and pricing references again: here they have not changed.
 const takePricingReferenceTax = () => false;
@@ -29688,7 +29679,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startJobOnce", "showQuoteBeforeAnalysis", "handleDraftBasis", "handleGenerate", "giveExcelAlreadyMade", "downloadFileIsFresh", "lineItemsSayTheSame", "recoveryDraftValueFingerprint", "saveFinishedRun", "outputRowsAreTheLines", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow", "copiedQuoteBasis", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "forgetConfirmedCopiedMatches",
   "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "customerStepTextsAsSaved", "priceDuplicatedOutput",
-  "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "withTypedPricesInOtherCurrency", "typedPriceInOtherCurrency", "typedPriceCurrency", "copiedOutputRow", "copiedRowHasCataloguePrice", "includedBasisLines", "dropRefusedCopy", "draftHasOutput", "whileCopying", "openCopyOnPage",
+  "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "withTypedPricesInOtherCurrency", "typedPriceInOtherCurrency", "typedPriceCurrency", "copiedOutputRow", "copiedRowHasCataloguePrice", "includedBasisLines", "dropRefusedCopy", "draftHasOutput", "whileCopying", "showCopyOnPage", "openCopyOnPage",
   "sameLineItemSourceIdentities", "sameLineItemSourceOrder", "copiedRowsMissingMessage", "adoptGenerationOutputRows", "authenticationRecoveryNavigating"];
 if (scenario.realRefresh || scenario.kind === "excel" || scenario.kind === "dashboard-failure") required.push("getJson", "applySessionData", "renderAuthState");
 if (scenario.refreshBoundary) required.push("markPageUnloading");
@@ -32244,7 +32235,7 @@ eval([
   "basisAnalysisReferenceIsCurrentForPass",
   "outputIsOlder", "basisPricingRow",
   "formatQuantityNumber", "leadingNumber", "leadingQuantityPrefix", "normalizeQuantityPrefixUnit", "normalizedLineTextQuantityParts", "quantityUnitAliases", "sameWordsButTheirSize", "startsWithQuantityUnit", "stripLeadingQuantityCountFromLineText",
-  "basisUnmatchedOffer",
+  "basisUnmatchedOffer", "basisRowSizeIsForLater", "outputPricingIsDeferred",
   "copiedCatalogueMatchHolds",
   "basisPricingGroup",
   "basisGroupsAsShown",
@@ -32451,7 +32442,7 @@ eval([
   "canonicalPricingAuthorityText",
   "originalBasisLineForPricing",
   "sameWordsButTheirSize",
-  "basisUnmatchedOffer",
+  "basisUnmatchedOffer", "basisRowSizeIsForLater", "outputPricingIsDeferred",
   "copiedCatalogueMatchHolds",
   "basisPricingGroup",
   "basisGroupsAsShown",
@@ -33007,6 +32998,30 @@ for (const [name, tick, exclude] of [
     }
   }
 }
+// A line X'd after staff typed another size for it in Output, which its line does not have: the Output set aside says that it
+// was left for later at that size. The block it stands in and what the block's tick does go by the same.
+const typedSize = { quantity: 3, unit: "sets" };
+const heldRow = (more = {}) => ({ rows: [{ ...unpricedRow, ...typedSize, deferred_pricing: syntheticOffer, ...more }], confirmedRows: [], lines: [] });
+for (const [reason, held, selected, group] of [
+  ["at the size typed", heldRow(), reference, "Unmatched"],
+  ["at another size than the one typed", heldRow({ quantity: 4 }), reference, "Review"],
+  ["at another unit than the one typed", heldRow({ unit: "nos" }), reference, "Review"],
+  ["asking for a price", heldRow({ deferred_pricing: undefined }), reference, "Review"],
+  ["with a typed price", heldRow({ pricing_authority: { variant: "manual" } }), reference, "Review"],
+  ["of another line", heldRow({ source_basis_line_id: "synthetic-other" }), reference, "Review"],
+  ["under another reference", heldRow(), { ...reference, id: "other-reference" }, "Review"],
+]) {
+  resetUnmatched({ tag: "Exclude" }, typedSize, {}, selected);
+  state.heldOutput = held;
+  const stands = () => basisPricingGroup(currentUnmatched(), state.quoteBasisSections[0]);
+  assert.equal(stands(), group, "X'd, " + reason);
+  retagBasisSectionConfirmLines("objects", "Include", "Unmatched");
+  assert.equal(hasDeferral() && hasDeferralStatus(), group === "Unmatched", "the block's tick, " + reason);
+  assert.equal(stands(), group, "ticked, " + reason);
+  retagBasisSectionConfirmLines("objects", "Exclude", "Unmatched");
+  assert.ok(!hasDeferral() && stands() === group, "the block's X, " + reason);
+}
+state.heldOutput = null;
 resetUnmatched({ custom_confirmed: true }, { unmatched_pricing_offer: undefined, deferred_pricing: syntheticOffer });
 assert.ok(hasDeferralStatus(), "legacy deferred draft lost its status");
 retagBasisLine("objects", 0, "Exclude");

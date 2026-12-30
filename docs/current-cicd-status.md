@@ -1,6 +1,6 @@
 # Current CI/CD Status
 
-Last updated: 2026-12-24
+Last updated: 2026-12-30
 
 Last CI check-up: 2026-12-13 (`secure-ci-cd` `ci-checkup.cjs`; see CI Check-up)
 
@@ -170,7 +170,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 ## Dependency Auto-Merge
 
 - Workflow: `.github/workflows/dependency-auto-merge.yml` (a Toolkit copy; change the Toolkit template, not this file).
-- Current setting (since 2026-12-04): `.github/toolkit-programme.json` sets `dependency_updates` to `{"auto_merge": "patch-minor", "github_actions": "owner"}` with no held packages, and the repository allows auto-merge. So pip, npm and Docker patch and minor updates merge on their own once the required checks pass (the botocore update on 2026-12-07 and the grouped pip update on 2026-12-13 merged this way), and GitHub Actions updates wait for the owner.
+- Current setting (since 2026-12-04): `.github/toolkit-programme.json` sets `dependency_updates` to `{"auto_merge": "patch-minor", "github_actions": "owner"}` with no held packages, and the repository allows auto-merge. So pip and npm patch and minor updates merge on their own once the required checks pass (the botocore update on 2026-12-07 and the grouped pip update on 2026-12-13 merged this way). GitHub Actions updates wait for the owner, and so do Docker updates: both images are pinned by digest, so the update carries no version number and the workflow cannot tell that it is a patch or minor one.
 - Triggers: pull requests (opened, reopened, synchronize, edited). Both jobs run only on pull requests Dependabot opened, and never check out the pull request's code; they use only the built-in token, with contents and pull-request write rights for these jobs alone.
 - `Dependency auto-merge`: when Dependabot itself pushed, turns on GitHub auto-merge (merge commit, pinned to the head it checked) for a patch or minor update only when the pull request targets the default branch, the programme binding there sets `dependency_updates.auto_merge` to `patch-minor`, an active ruleset requires a status check, every commit is Dependabot's and signed, and the package is not held. Otherwise it leaves one comment naming why and keeps the pull request for the owner. Major updates, minor updates from a 0.x version, any update from a 0.0.x version, updates whose maintainers changed and GitHub Actions updates (unless the binding sets `github_actions` to `auto-merge`) always wait for the owner; a patch update from a 0.x version (for example 0.4.1 to 0.4.2) can auto-merge. GitHub then merges only after every required check passes. Five-minute timeout.
 - `Dependency auto-merge off after a change by someone else`: when anyone but Dependabot pushes to or re-runs the pull request, or its base branch changes, turns auto-merge off again, confirms it is off (or fails) and comments once. Five-minute timeout.
@@ -198,8 +198,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   (fails on a change that breaks callers of `docs/api/quotation-api-v1-baseline.json`)
   and the `tests/api_spec/` tests. Validate app does not discover `tests/api_spec/`
   (no `__init__.py`); `tests.test_api_catalogue`, which it does run, fails if this
-  job stops running any of them. Not a required check; it is checked green on the
-  exact head before every merge like the other jobs.
+  job stops running any of them. `Validate app` waits for it, so a failure stops a merge.
 - `Blender helper (1/2)` and `Blender helper (2/2)` (job `blender-helper`, added 2 Dec 2026 for the
   3D-file helper, `docs/blender-helper.md`; two legs since 30 Dec 2026, as one took up to 548 s of the
   600 s it should stay within and new Blender tests were due): on
@@ -225,14 +224,26 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   the one file whose full-size pictures are checked, are written to the
   summary of leg 1; every other format is the same booth with small pictures, read,
   measured, exported and pictured by the same script. `hostile.blend`, whose
-  scripts must never run, is also converted exactly as in service. Neither leg is a required check; both are
-  checked green on the exact head before every merge like the other jobs.
+  scripts must never run, is also converted exactly as in service. `Validate app` waits for both
+  legs, so a failure in either stops a merge. The job needs servers outside
+  GitHub: Docker Hub for the base image, Debian's package servers, download.blender.org or its
+  mirrors when the cache is empty, and the address of the one network probe. A fault of theirs
+  therefore stops a merge too, as one of the servers the work jobs, the click budget test and
+  `Dependency audit` need (npm's among them) already did. The way out is to run the failed job
+  again ("Re-run failed jobs" on the run), which also runs `Validate app` again. A leg that hangs
+  runs until its 45-minute limit and the second leg starts only then, so two hanging legs can hold
+  `Validate app` for 90 minutes, and any wait for a runner on top, before it fails. In the green
+  runs of 30 Dec 2026 that were read, the second leg always ended before `Validate app` started,
+  so it held nothing: 5 min 11 s before in run 52726022336, but only 33 seconds in run 52714731323,
+  where it had waited 26 minutes for a runner. On a busy day, or when the Python legs get faster,
+  it can end last and hold the check a little.
 - `Nixpacks Python-only contract`: runs `python scripts/validate_nixpacks_python_contract.py`
   and `python -m unittest tests.test_nixpacks_python_contract`. It requires
   the locked Python-only provider/archive/start contract and exact
   `[phases.setup].nixPkgs = ["...", "libreoffice", "fontconfig", "carlito",
   "liberation_ttf"]`; missing entries, wrong order, malformed arrays, duplicate,
   misplaced, alternate or Apt-substituted converter/font bindings fail closed.
+  `Validate app` waits for it, so a failure stops a merge. Its four work jobs still start when it failed.
 - `Release UAT checklist controls`: runs `python scripts/check_uat_checklist_controls.py`
   (Python only, no dependencies, no other job needed first). It reads every
   button, link, input, select, text area, editable area and focusable element in
@@ -254,7 +265,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   with a computed value), a listed id, class or link path that names a screen or
   panel and is later taken by a new control, a control that replaces another of
   the same counted kind, or a helper called again with new arguments. Messages and the testing plan are
-  not read. Not a required check. Its unit tests
+  not read. `Validate app` waits for it, so a failure stops a merge. Its unit tests
   (`tests.test_uat_checklist_controls`, synthetic pages only) run in
   `Validate app`'s unit step; the repository itself is checked only here.
 - Before the readiness check, `Validate app` provisions the hosted Ubuntu
@@ -323,8 +334,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   Fetched from a normal server: 24 to 43 and 14 to 22 seconds. When the first server was slow
   in a real job, LibreOffice took 150 seconds: the 120-second limit, then 9 seconds
   from the second server. Before this, the LibreOffice step took about 15 to 45 seconds
-  (middle 24). That day ten runs failed on a slow server, five of them on main: LibreOffice
-  after 360 seconds or Playwright at its 5 minutes. The slowest passes were 208 and 285 seconds.
+  (middle 24). That day twelve runs failed on a slow server, five of them on main: LibreOffice
+  after 360 seconds or Playwright at its 5 minutes. The slowest passes were 329 and 285 seconds.
 - `tests/test_ci_apt_sources.py` fails when a step asks a package server without a time
   limit around it, and runs both steps' own commands against a stand-in `apt-get` that
   hangs, fails, ignores the stop signal or sends a damaged file.
@@ -356,7 +367,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - `Validate app` is split into four work jobs that run side by side, plus a
   final job that keeps the `Validate app` name. The four work jobs start after
   the `Secret scan` and `Dependency audit` gates pass (`!cancelled()` with those
-  two results, so they also start when `nixpacks-contract` failed), each on
+  two results, so they also start when `nixpacks-contract` failed; the final job then fails), each on
   `ubuntu-24.04` with a 25-minute timeout, the same environment, the same
   disposable PostgreSQL 17 database and the same setup (Python 3.12.13, Node 22, the runner apt source drop, the saved system packages, LibreOffice and fonts with the readiness check,
   `npm ci`, the Python requirements, Playwright Chromium, the PostgreSQL 17
@@ -450,11 +461,13 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     (CI layout and time budgets); `tests/test_ci_coverage_matrix.py` proves every
     walk and test file is in exactly one leg and every leg is planned within budget.
   - `Validate app` (`validate`): a required check on `main` (see Required
-    Checks below). It waits for the four work jobs with
+    Checks below). It waits for the four work jobs and for the four jobs that are in
+    no other required check (`nixpacks-contract`, `quotation-api-spec`, both
+    `blender-helper` legs and `uat-checklist-controls`) with
     `if: ${{ always() }}`, so it runs even when one failed or was skipped or the
     run was cancelled (see Waiting checks below). Right after checkout its wait
     step runs `node repo/scripts/run-tests.cjs --verify-jobs validate` with
-    `TEST_LEGS: ${{ toJSON(needs) }}`, which fails unless all four succeeded. It
+    `TEST_LEGS: ${{ toJSON(needs) }}`, which fails unless all eight succeeded. It
     then runs `python scripts/check_ci_test_shards.py --of 14`, which fails unless
     every leg reported, all legs ran this commit with the same discovered tests
     and the same plan, each leg ran exactly its planned files, the legs together
@@ -649,8 +662,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   `blender_helper` Docker image and CI's PostgreSQL 17 image. pip, npm and GitHub Actions group patch and
   minor updates; npm, GitHub Actions and Docker wait a short cooldown first
   (three days for npm, seven for GitHub Actions and Docker); pip has no
-  cooldown. pip, npm and Docker patch and minor updates merge on their own once
-  the required checks pass; GitHub Actions, major, early-version (see Dependency
+  cooldown. pip and npm patch and minor updates merge on their own once
+  the required checks pass; GitHub Actions, Docker, major, early-version (see Dependency
   Auto-Merge) and held updates wait for the owner's review. Blender and the
   `.3ds` add-on are not Dependabot packages: the weekly `Blender helper updates`
   workflow opens a tracking issue when either has a newer version, the add-on
@@ -830,9 +843,18 @@ The required checks, on both default-branch rulesets:
   was green on `main` six runs in a row).
 
 Both rulesets require branches to be up to date with `main` before merging. No
-other check is required by GitHub; the remaining CI jobs are checked green on
-the exact pull request head before every merge but are not enforced by the
-rulesets.
+other check is required by GitHub by name, but `Validate app` or `Quote Basis
+click budget` waits for each other job of `ci.yml` and fails when one ends as
+failed, cancelled or skipped. This also holds for the Dependabot pip and npm
+updates that merge on the required checks alone.
+`tests/test_ci_coverage_matrix.py` refuses a job that neither waits for, the
+usual ways to hide a failure (such as `continue-on-error` or `|| true`), a
+condition it does not know, and a dependency audit step that differs from the
+one it declares. It does not see every way: a command in the Nixpacks or API
+spec job that ends in a pipe can still hide its failure, so a change to `ci.yml`
+needs a reader. Of the checks of other workflows, `personal-data` and
+`plain-text` are required, as listed above; the rest are looked at on the exact
+pull request head before every merge but are not enforced by the rulesets.
 
 `Validate app` became required on 14 Dec 2026 (owner step 1A on the CI task), on both
 default-branch rulesets and in `.github/toolkit-programme.json`'s
