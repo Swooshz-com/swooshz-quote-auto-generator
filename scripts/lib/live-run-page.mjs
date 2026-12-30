@@ -38,7 +38,18 @@ export class AppPage extends QuoteFlow {
   }
 
   async text(selector) { return (await this.page.locator(selector).first().innerText()).replace(/\s+/g, " ").trim(); }
-  async fill(values) { for (const [selector, value] of Object.entries(values)) await this.page.locator(selector).fill(value); }
+  // A value of several lines is typed as staff do it in one text: Shift+Enter between its lines.
+  async fill(values) {
+    for (const [selector, value] of Object.entries(values)) {
+      const box = this.page.locator(selector);
+      const [first, ...more] = value.split("\n");
+      await box.fill(first);
+      for (const line of more) {
+        await box.press("Shift+Enter");
+        await box.pressSequentially(line);
+      }
+    }
+  }
 
   async panel(name) {
     await this.page.locator(`button[data-side-panel="${name}"]`).first().click();
@@ -376,6 +387,44 @@ export class AppPage extends QuoteFlow {
       must((round += 1) < 60, "a line keeps no quantity");
       await this.quantity(line, "2", "Enter");
     }
+  }
+
+  basisLine(id) { return this.page.locator(`#basisReviewSurface li[data-basis-key="${id}"]`); }
+
+  // Re on this line: sends the message and waits for the AI. Returns the line as it is, the line as the AI proposes it, or
+  // null, and what the page said in place of a proposal: its kind, its code, and whether the AI's reply could not be used.
+  async askRe(id, message) {
+    const { page } = this;
+    await this.basisLine(id).locator(".basis-line-tool").click();
+    await page.locator("#basisChatPrompt").fill(message);
+    await page.locator("#basisChatSendButton").click();
+    await page.waitForFunction(() => !state.basisChat.busyOwnerId && (state.basisChat.proposal || state.basisChat.completionNotice), null, { timeout: ANALYSIS_MS });
+    // The panel moves to its answer, and takes a press within 0.7 s of that for one that was meant for something else.
+    await page.waitForTimeout(1000);
+    return page.evaluate(() => {
+      const { proposal, completionNotice: notice, sectionId, lineIndex } = state.basisChat;
+      const lineIn = (sections) => {
+        const { text, tag, quantity, unit } = sections.find((section) => section.id === sectionId).lines[lineIndex];
+        return { text, tag: normalizeBasisTag(tag), quantity: basisQuantityText(quantity), unit: normalizeUnit(unit || "") };
+      };
+      return { now: lineIn(state.quoteBasisSections), proposed: proposal ? lineIn(proposal.quoteBasisSections) : null,
+        said: proposal ? null : { kind: notice.kind, code: notice.message.match(/Code: ([A-Z_]+)/)?.[1] ?? "", unusable: notice.message.startsWith(BASIS_CHAT_REPLY_UNUSABLE_MESSAGE) } };
+    });
+  }
+
+  async applyRe() {
+    await this.page.locator("#basisChatApplyButton").click();
+    await this.page.locator("#basisChatOverlay").waitFor({ state: "hidden" });
+    await this.idle();
+  }
+
+  // Leaves Re with the line as it was: Discard where there is a proposal, then the x.
+  async leaveRe() {
+    const discard = this.page.locator("#basisChatKeepButton");
+    if (await discard.isVisible()) await discard.click();
+    await this.page.locator("#basisChatCloseButton").click();
+    await this.page.locator("#basisChatOverlay").waitFor({ state: "hidden" });
+    await this.idle();
   }
 
   async confirmBasis() {

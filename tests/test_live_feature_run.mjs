@@ -1066,12 +1066,18 @@ test("a Duplicate refused by the request limit is tried again against the quote 
     quoteId: async () => app.shown,
     server: async (id) => ({ exports: { xlsx: { exists: id === OWN.quote } } }),
     excel: async () => {},
+    workbook: async () => ({ cells: app.cells }),
     closeReady: async () => {},
   };
+  const terms = ["TEST half on order", "TEST a third before the build-up", "TEST the rest after the show"];
+  app.cells = ["1.00", terms[0], "2.00", terms[1], "3.00", terms[2]];
   const kit = { have: {}, need: () => OWN.quote };
   const duplicate = CORE_STEPS.find(({ lines }) => lines.includes("DB-11"));
   await assert.rejects(duplicate.run(kit, app), /was not made/);
-  assert.deepEqual(await duplicate.run(kit, app), { copies: 2, rows: 1 });
+  assert.deepEqual(await duplicate.run(kit, app), { copies: 2, rows: 1, payment_terms: 3 });
+  // Payment terms that ran together into one, as they did before 28 December 2026, are one cell.
+  app.cells = ["1.00", terms.join(" ")];
+  await assert.rejects(duplicate.run(kit, app), { message: "a payment term has no cell of its own in the copy's Excel: 0" });
 });
 
 test("a copy with other rows fails in words that say where, holds no word of the quote, and leaves both copies for the steps after it", async () => {
@@ -1163,6 +1169,130 @@ test("Output's total is read whatever its card is called, and a total that leave
   for (const [name, amounts] of [["Total", [later]], ["Total excl. 1 line", ["SGD 10.00"]], ["Total excl. 2 lines", ["SGD 10.00", later]]]) {
     await assert.rejects(read(name, amounts), (error) => error.message.includes("Output does not show the quote's totals") && error.message.includes(name) && error.message.includes("GST 9%") && !error.message.includes("Planted"), name);
   }
+});
+
+// A quote on the page, on Output and on the server, for the steps that compare them: 3 nos at 33.35 and one Included line, GST 9%.
+const LISTS = [{ id: "test-live-list", source: "company", label: NAME, currency: "SGD", tax: { label: "GST", rate: 0.09 } }];
+function quoteShown({ header = {}, saved = {}, shown = {} } = {}) {
+  const rows = [{ id: "a", section: "Structure", description: "Planted words", quantity: 3, unit: "nos", mode: "", shown: 33.35 }, { id: "b", section: "Services", description: "Other words", quantity: 1, unit: "lot", mode: "Included", shown: 0 }];
+  const words = { "#outputStatusPill": "Ready", "#outputSourceLabel": NAME, "#outputPricingReferenceCurrency": "SGD", "#outputPricingReferenceTax": "GST 9%", "#outputQuoteExchangeRate": "1", "#outputTotalLines": "2 approved lines", ...header };
+  const app = { window: { baseUrl: BASE }, page: { request: { get: async () => ({ json: async () => ({ pricing_references: LISTS }) }) } },
+    quoteId: async () => OWN.quote, priceEveryRow: async () => 0, rows: async () => rows, text: async (part) => words[part],
+    output: async () => ({ rows: [["Structure", "Planted words", "3 nos", "33.35", "100.05"], ["Services", "Other words", "1 lot", "Included", "Included"]] }),
+    shownTotals: async () => ({ subtotal: "SGD 100.05", total: "SGD 109.05", later: 0, ...shown }),
+    server: async () => ({ pricing_reference: LISTS[0], commercials: { currency: "SGD", exchange_rate: 1, tax_label: "GST", tax_rate: 0.09, subtotal: 100.05, tax_amount: 9, grand_total: 109.05, ...saved } }) };
+  return app;
+}
+
+test("Output's header and totals are held against the saved quote, each part of them and to the cent", async () => {
+  const run = (faults, have = {}) => { const app = quoteShown(faults); return CORE_STEPS.find(({ lines }) => lines.includes("OUT-09")).run({ have, admin: app, need: () => OWN.quote }, app); };
+  assert.deepEqual(await run(), { currency: "SGD", rate: 1, rows: 2, subtotal: 100.05, tax: 9, total: 109.05 });
+  const inUsd = { header: { "#outputPricingReferenceCurrency": "USD", "#outputQuoteExchangeRate": "0.75" }, saved: { currency: "USD", exchange_rate: 0.75 } };
+  assert.equal((await run(inUsd, { typed: OWN.quote })).currency, "USD");
+  await assert.rejects(run({}, { typed: OWN.quote }), /header does not say what the quote has: \["#outputPricingReferenceCurrency","#outputQuoteExchangeRate"\]/);
+  for (const [part, words] of [["#outputStatusPill", "Needs pricing"], ["#outputSourceLabel", "Planted list"], ["#outputPricingReferenceCurrency", "USD"], ["#outputPricingReferenceTax", "GST 8%"], ["#outputQuoteExchangeRate", "0.75"], ["#outputTotalLines", "3 approved lines"]]) {
+    await assert.rejects(run({ header: { [part]: words } }), { message: `Output's header does not say what the quote has: ["${part}"]` });
+  }
+  for (const saved of [{ currency: "USD" }, { exchange_rate: 0.75 }, { tax_rate: 0.08 }, { tax_label: "VAT" }]) await assert.rejects(run({ saved }), /saved with another currency, rate or tax/, JSON.stringify(saved));
+  for (const saved of [{ tax_amount: 9.01, grand_total: 109.06 }, { grand_total: 109.06 }, { tax_amount: null }, { subtotal: null }]) await assert.rejects(run({ saved }), /the saved tax is not its rate times the subtotal, or the total is not their sum/, JSON.stringify(saved));
+  await assert.rejects(run({ saved: { subtotal: 100.04, grand_total: 109.04 } }), /Output shows other totals than the saved quote/);
+  await assert.rejects(run({ shown: { total: "SGD 109.06" } }), /Output shows other totals than the saved quote/);
+  await assert.rejects(run({ shown: { subtotal: "SGD 101.05" } }), /the subtotal is not the sum of the rows/);
+  await assert.rejects(run({ shown: { subtotal: "SGD 100.06" } }), /the amounts on Output do not add up to its subtotal/);
+});
+
+test("an analysis that leaves one question is a fault, and no pass of the line that wants none", async () => {
+  const analysed = (questions) => {
+    const kit = { have: { draft: OWN.quote }, need: () => true };
+    const app = { page: { locator: () => ({ click: async () => {}, waitFor: async () => {} }) }, analyse: async () => ({ lines: 4, undecided: 4, questions }) };
+    return CORE_STEPS.find(({ lines }) => lines.includes("AN-06")).run(kit, app);
+  };
+  assert.equal((await analysed(0)).questions, 0);
+  await assert.rejects(analysed(1), { message: "the analysis stopped to ask: 1" });
+});
+
+test("a PDF that nobody asked for, or a link that does not say whether there is one, is a fault", async (t) => {
+  const file = path.join(work, "linked.xlsx");
+  fs.writeFileSync(file, "made up");
+  t.after(() => fs.rmSync(file));
+  const titles = { [OWN.quote]: ["XLSX ready", "PDF ready"], stale: ["XLSX needs regeneration", "PDF unavailable"], none: ["XLSX unavailable", "PDF unavailable"] };
+  const run = ({ links = {}, pdf = { exists: false }, xlsx = {} } = {}) => {
+    let picked;
+    const said = { ...titles, ...links };
+    const app = { openQuote: async () => {}, rows: async () => [{ id: "a" }], typeCell: async () => {}, home: async () => {}, card: (id) => ({ click: async () => { picked = id; } }),
+      server: async () => ({ exports: { xlsx: { exists: true, size_bytes: 7, ...xlsx }, pdf } }),
+      page: { waitForEvent: async () => ({ path: async () => file }), locator: () => ({ evaluateAll: async () => said[picked], first: () => ({ click: async () => {} }) }) } };
+    return CORE_STEPS.find(({ lines }) => lines.includes("XP-08")).run({ need: (what) => (what === "copies" ? ["stale", "none"] : OWN.quote) }, app);
+  };
+  assert.equal((await run()).pdf_after_excel_alone, "none");
+  await assert.rejects(run({ pdf: { exists: true } }), { message: "a quote has no Excel, or a PDF that nobody asked for" });
+  await assert.rejects(run({ xlsx: { exists: false } }), { message: "a quote has no Excel, or a PDF that nobody asked for" });
+  for (const [quote, link] of [["stale", "PDF needs regeneration"], ["none", "PDF ready"], [OWN.quote, "PDF unavailable"]]) {
+    await assert.rejects(run({ links: { [quote]: [titles[quote][0], link] } }), /the PDF's link does not say whether there is one/, quote);
+  }
+});
+
+test("a deleted quote whose Excel still opens by its address is a fault, and so is one that never did", async () => {
+  const run = async (before, after) => {
+    const gone = new Set();
+    const asked = [];
+    const app = { window: { baseUrl: BASE }, home: async () => {}, card: () => ({ locator: () => ({ check: async () => {} }) }), action: () => ({ click: async () => {} }),
+      server: async (id) => (gone.has(id) ? null : { exports: { xlsx: { url: `/files/${id}.xlsx` } } }),
+      page: { waitForFunction: async (_, ids) => ids.forEach((id) => gone.add(id)), request: { get: async (url) => { asked.push(url); return { status: () => (gone.size ? after : before) }; } },
+        locator: () => ({ click: async () => {}, evaluateAll: async () => ["copy 2", OWN.quote] }) } };
+    const have = { excel: OWN.quote };
+    const saw = await DELETE_STEPS.find(({ seat, lines }) => seat === "staff" && lines.includes("DB-13")).run({ have, need: (what) => (what === "copies" ? ["copy 1", "copy 2"] : OWN.quote) }, app);
+    return [saw, asked];
+  };
+  assert.deepEqual(await run(200, 404), [{ deleted: 2, excel_by_address: [200, 404] }, Array(2).fill(`${BASE}/files/${OWN.quote}.xlsx`)]);
+  await assert.rejects(run(200, 200), { message: "a deleted quote's Excel still opens by its address: 200" });
+  await assert.rejects(run(404, 404), { message: "the quote's Excel does not open by its address: 404" });
+});
+
+test("Re: what a model's words decide is not run and leaves the line as it was, and only the app's own faults fail", async () => {
+  const now = { text: "Project management fee", tag: "Include", quantity: "1", unit: "lot" };
+  const good = { ...now, text: "Project management fee and site coordination" };
+  const priced = { id: "standard-project-management-fee", section: "Services", description: good.text, quantity: 1, unit: "lot", mode: "Custom", shown: 250 };
+  const run = async ({ proposed = null, said = null, line = good.text, row = {}, output = good.text }) => {
+    const did = [];
+    const app = { panel: async () => {}, askRe: async (_, message) => { did.push(message); return { now, proposed, said }; }, leaveRe: async () => { did.push("left"); }, applyRe: async () => { did.push("applied"); },
+      basisLine: () => ({ innerText: async () => line }), confirmBasis: async () => (row ? [{ ...priced, ...row }] : []), output: async () => ({ rows: [["Services", output, "1 lot", "250.00", "250.00"]] }) };
+    const end = await CORE_STEPS.find(({ lines }) => lines.includes("RE-03")).run({ need: () => priced }, app).catch((error) => `${error.constructor.name}: ${error.message}`);
+    assert.equal(did.shift(), 'Add "and site coordination" at the end of this line.');
+    return [end, did];
+  };
+  assert.deepEqual(await run({ proposed: good }), [{ applied: 1, price: 250 }, ["applied"]]);
+  const another = "NotRun: the AI proposed another change than the one asked for";
+  for (const [reply, end] of [
+    [{ proposed: now }, another], [{ proposed: { ...good, unit: "nos" } }, another], [{ proposed: { ...good, quantity: "2" } }, another], [{ proposed: { ...good, tag: "Exclude" } }, another],
+    [{ said: { kind: "clarification", code: "", unusable: false } }, "NotRun: the AI asked a question back"], [{ said: { kind: "answer", code: "", unusable: false } }, "NotRun: the AI answered without a change"],
+    [{ said: { kind: "error", code: "ANALYSIS_FAILED", unusable: true } }, "NotRun: the AI's reply could not be used"],
+    [{ said: { kind: "error", code: "ANALYSIS_FAILED", unusable: false } }, 'Error: Re gave an error in place of the AI\'s reply: "ANALYSIS_FAILED"'],
+  ]) assert.deepEqual(await run(reply), [end, ["left"]], JSON.stringify(reply));
+  const lost = "Error: the row does not have the words that Apply gave its line";
+  for (const [fault, end] of [[{ line: now.text }, "Error: the line does not have the words that Apply gave it"], [{ row: { description: now.text } }, lost], [{ output: now.text }, lost], [{ row: null }, lost],
+    [{ row: { shown: null } }, 'Error: the row lost its typed price or its size through Re: {"shown":null,"quantity":1,"mode":"Custom"}'], [{ row: { quantity: 2 } }, 'Error: the row lost its typed price or its size through Re: {"shown":250,"quantity":2,"mode":"Custom"}']]) {
+    assert.deepEqual(await run({ proposed: good, ...fault }), [end, ["applied"]], JSON.stringify(fault));
+  }
+});
+
+test("the same quote with another template: other rows, other totals or a word of the run's template are a fault", async () => {
+  const run = async ({ before = {}, cells = [], values = [100.05, 109.05], words = "Planted words\nOther words" } = {}) => {
+    const app = quoteShown();
+    const rows = await app.rows();
+    const pressed = () => ({ selectOption: async () => {} });
+    Object.assign(app, { home: async () => {}, settings: async () => {}, pickPriceList: async () => {}, closeSettings: async () => {}, openQuote: async () => {}, excel: async () => {}, closeReady: async () => {},
+      page: { locator: pressed, waitForFunction: async () => {} }, workbook: async () => ({ cells, words, formulas: values.map((value) => ({ formula: "SUM(A1:A2)", value })) }) });
+    const labelled = { id: OWN.quote, rows, subtotal: 100.05, total: 109.05, ...before };
+    return CORE_STEPS.find(({ lines }) => lines.includes("XP-05")).run({ have: { label: "=1+1" }, need: (what) => (what === "labelled" ? labelled : NAME) }, app);
+  };
+  assert.deepEqual(await run(), { rows: 2, subtotal: 100.05, total: 109.05, label: "gone" });
+  await assert.rejects(run({ before: { rows: [] } }), /with another template the quote has other rows/);
+  await assert.rejects(run({ before: { subtotal: 100 } }), /with another template the quote has other totals/);
+  await assert.rejects(run({ before: { total: 109 } }), /with another template the quote has other totals/);
+  await assert.rejects(run({ cells: ["=1+1"] }), /the Excel still uses the run's template/);
+  await assert.rejects(run({ words: "Planted words" }), /a row is missing from the Excel/);
+  await assert.rejects(run({ values: [100.05] }), /totals are not formulas that give the app's totals/);
 });
 
 test("the OK runs out half way: nothing more is written, and clean-up still works", async () => {
