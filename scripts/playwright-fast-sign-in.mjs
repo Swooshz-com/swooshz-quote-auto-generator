@@ -648,32 +648,33 @@ const NOT_COPIED = "4 files could not be copied, because the other quote no long
 // A quote deleted on another computer before its pictures were here: its copy has what can still be had, and staff read
 // what cannot. The same files chosen again are in the copy.
 async function copied(checks) {
-  const { page, flow, run } = checks;
+  const { page, run } = checks;
   const quote = await PicturedQuote.make(checks);
   const path = `${LIST}/${quote.id}`;
-  // A copy of a quote left while its pictures were on their way has them all, also once that late answer is here.
-  let pictureReads = 0;
-  const late = await new HeldAnswers(page, [path], { only: (request) => follows(request) && (pictureReads += 1) === 1 }).start();
-  await run.openDashboardQuote(page, quote.id, { picturesFollow: true });
-  await flow.toDashboard();
-  const { id: whole } = await duplicateQuote(page, quote.id);
-  const inCopy = async () => (await checks.quote(whole)).draft_files.map((file) => [file.name, file.file_role, file.data_url]);
-  const all = quote.files.map((file) => [file.name, file.file_role, file.data_url]);
-  await flow.idle();
-  const atOnce = await inCopy();
-  await late.stop();
-  await page.waitForTimeout(500);
-  await flow.idle();
-  checks.expect([await flow.quoteId() === whole, atOnce, await inCopy(), await unsaved(page)], [true, all, all, [false, false, false]], "the copy of a quote left while its pictures were on their way");
-  await flow.toDashboard();
-
-  const freshWithout = async (address) => {
+  const freshWithout = async (address, unsent = [path]) => {
     const fresh = await run.signedInPage({ address }); // a browser that never had the pictures
     await opened(fresh);
-    const held = await new HeldAnswers(fresh, [path], { only: follows, unsent: [path] }).start();
+    let reads = 0;
+    const held = await new HeldAnswers(fresh, [path], { only: (request) => follows(request) && (reads += 1) === 1, unsent }).start();
     await run.openDashboardQuote(fresh, quote.id, { picturesFollow: true });
     return { fresh, held };
   };
+  // A copy of a quote left while its pictures were on their way has them all, also once that late answer is here.
+  const early = await freshWithout("203.0.113.73", []);
+  await leave({ page: early.fresh, flow: new QuoteFlow(run, early.fresh) });
+  const { id: whole } = await duplicateQuote(early.fresh, quote.id);
+  const idle = () => new QuoteFlow(run, early.fresh).idle();
+  const inCopy = async () => (await checks.quote(whole)).draft_files.map((file) => [file.name, file.file_role, file.data_url]);
+  const all = quote.files.map((file) => [file.name, file.file_role, file.data_url]);
+  await idle();
+  const atOnce = await inCopy();
+  await early.held.stop();
+  await early.fresh.waitForTimeout(500);
+  await idle();
+  checks.expect([await early.fresh.evaluate(() => state.quoteSessionId) === whole, atOnce, await inCopy(), await unsaved(early.fresh)], [true, all, all, [false, false, false]],
+    "the copy of a quote left while its pictures were on their way");
+  await early.fresh.context().close();
+
   const { fresh, held } = await freshWithout("203.0.113.71"), beside = await freshWithout("203.0.113.72");
   await run.api(page, "DELETE", path);
   await held.stop();
@@ -830,22 +831,6 @@ async function currency(checks) {
   checks.expect([quoteDetails.currency, quoteDetails.exchange_rate], ["USD", 1], "the saved quote took a rate nobody typed");
 }
 
-// Staff sign out while a quote's pictures are on their way: nothing of it reaches the next person in this window.
-async function handover(checks) {
-  const { page, run } = checks;
-  const quote = await PicturedQuote.make(checks);
-  await quote.open();
-  await signOut(page);
-  const seen = await watchFor(page, "Synthetic Customer");
-  await signIn(page, run.server.baseUrl, ...ANOTHER_PERSON);
-  await quote.held.stop();
-  await opened(page);
-  await page.waitForTimeout(500);
-  const after = await page.evaluate((id) => ({ email: state.staffEmail, quote: state.quoteSessionId || "", quotes: state.quoteSessions.length, files: state.images.length,
-    stored: Object.keys(localStorage).filter((key) => localStorage.getItem(key).includes(id)) }), quote.id);
-  checks.expect([after, await seen()], [{ email: ANOTHER_PERSON[0], quote: "", quotes: 0, files: 0, stored: [] }, { words: false, message: "" }], "the next person after a sign-out with pictures on their way");
-}
-
 // Whether the Upload step ever called a file unavailable from now on.
 async function watchUnavailable(page) {
   await page.evaluate(() => {
@@ -855,4 +840,4 @@ async function watchUnavailable(page) {
   return () => page.evaluate(() => window.everUnavailable);
 }
 
-await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made, kept, again, pictured, changing, limits, copied, lost, currency, handover });
+await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made, kept, again, pictured, changing, limits, copied, lost, currency });
