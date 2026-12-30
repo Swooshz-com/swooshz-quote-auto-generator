@@ -8,6 +8,7 @@ the draft: a line without its item gets no price after it (`tests/test_service_p
 import contextlib
 import copy
 import json
+import re
 import unittest
 from unittest import mock
 
@@ -58,7 +59,8 @@ def as_before_these_rules():
     for module in (s, quote_engine):
         patches.enter_context(mock.patch.object(module, "items_a_line_may_mean", lambda *_args: []))
     patches.enter_context(mock.patch.object(s.ItemsNamedByTheReply, "shown", staticmethod(shown)))
-    patches.enter_context(mock.patch.object(quote_engine, "names_this_longer_item_in_part", lambda *_args: False))
+    for allowance in ("names_this_longer_item_in_part", "names_this_item_and_a_longer_one"):
+        patches.enter_context(mock.patch.object(quote_engine, allowance, lambda *_args: False))
     patches.enter_context(mock.patch.object(quote_engine, "without_the_name_behind_a_relation", lambda _line, detail, *_args: detail))
     return patches
 
@@ -80,7 +82,7 @@ class ListedLinesTest(unittest.TestCase):
         fixture, reference_id = self.path.fixture, self.path.world.authority.pricing_reference_id
         reference = fixture.storage.pricing_reference_detail(reference_id, source="company")
         fixture.storage.save_pricing_reference({**reference, "items": [*reference["items"], *items]})
-        saved = fixture.storage.pricing_reference_detail(reference_id, source="company")
+        self.price_list = saved = fixture.storage.pricing_reference_detail(reference_id, source="company")
         snapshot = fixture.payload["quote_session"]["draft_state"]["quoteDetails"]["commercial_snapshot"]
         snapshot["pricing_basis"]["digest"] = saved["digest_sha256"]
 
@@ -119,14 +121,24 @@ class ListedLinesTest(unittest.TestCase):
         self.assertEqual(self.as_drafted(self.api_draft(lines)), expected)
         return staff
 
+    def page(self, draft, *steps, price_list=None):
+        """What the page holds and shows after each step: the draft taken over, then these."""
+        kept = {key: draft[key] for key in ("line_items", "quote_basis_sections", "pricing_analysis_seal")}
+        return reach.StaffLinesReachExcelTest.page(self, kept, *steps, price_list=price_list or self.price_list)
+
+    def buttons_of(self, draft, price_list=None):
+        """{line id: the words on its offers}."""
+        return {line_id: [words.removeprefix("Possible match: ") for words in offers]
+                for line_id, offers in self.page(draft, price_list=price_list)[0]["offers"].items()}
+
     def excel(self, drafted, picks=()):
         """The staff Excel's cells (words, size, amount) for the draft's own lines, in the price list's order, once staff pick these
         offered items ({line id: item id}) and tick every line. None where a line still needs its price from staff."""
         path, request, picks = self.path, self.request, dict(picks)
         draft = {key: drafted[key] for key in ("line_items", "quote_basis_sections", "pricing_analysis_seal")}
         lines = [line["id"] for section in draft["quote_basis_sections"] for line in section["lines"]]
-        steps = reach.StaffLinesReachExcelTest.page(
-            self, draft, *({"pick": {"id": line_id, "item": item}} for line_id, item in picks.items()),
+        steps = self.page(
+            draft, *({"pick": {"id": line_id, "item": item}} for line_id, item in picks.items()),
             *({"tag": {"id": line_id, "tag": "Include"}} for line_id in (*lines, *reach.STANDARD_ROWS)))
         self.buttons, self.picked, ticked = steps[0]["offers"], steps[len(picks)]["raw"], steps[-1]
         self.assertEqual(ticked["undecided"], [])
@@ -204,20 +216,41 @@ class ListedLinesTest(unittest.TestCase):
         self.assertEqual(self.excel(drafted, {"first": "plain"}), [("Carpet", "30 sqm", "300.0")])
         self.assertEqual(self.buttons["first"], ["Possible match: Carpet, 24.00 SGD per sqm", "Possible match: Carpet, 10.00 SGD per sqm"])
         [picked] = [line for section in self.picked["quote_basis_sections"] for line in section["lines"] if line["id"] == "first"]
-        self.assertEqual((picked["pricing_keyword"], picked["catalog_unit_price"]), ("plain", 10))
-        # Offers that nobody can mix up read as their names alone; those of one name and price say their section too.
+        self.assertEqual(picked["pricing_keyword"], "plain")
+        # Those that also cost the same say their section; a price that an older quote kept for an item no longer listed is not shown.
         [line] = [line for section in drafted["quote_basis_sections"] for line in section["lines"] if line["id"] == "first"]
         for offers, words in (
-                ([("m timber hoarding", "Walls", "m", 30), ("sqm timber hoarding", "Walls", "sqm", 50)], ["m timber hoarding", "sqm timber hoarding"]),
+                ([("m timber hoarding", "Walls", "m", 30), ("sqm timber hoarding", "Walls", "sqm", 50)],
+                 ["m timber hoarding, 30.00 SGD per m", "sqm timber hoarding, 50.00 SGD per sqm"]),
                 ([("Carpet", "Floors", "sqm", 1200), ("carpet", "Stairs", "sqm", 1200), ("Carpet", "Floors", "m", 7.5), ("Rug", "Floors", "nos", 9)],
-                 ["Carpet, 1,200.00 SGD per sqm, Floors", "carpet, 1,200.00 SGD per sqm, Stairs", "Carpet, 7.50 SGD per m", "Rug"]),
-                ([("Carpet", "Floors", "sqm", None), ("Carpet", "Floors", "m", None)], ["Carpet, sqm", "Carpet, m"])):
+                 ["Carpet, 1,200.00 SGD per sqm, Floors", "carpet, 1,200.00 SGD per sqm, Stairs", "Carpet, 7.50 SGD per m", "Rug, 9.00 SGD per nos"]),
+                ([("Carpet", "Floors", "sqm", None), ("Carpet", "Floors", "m", None), ("Rug", "", "", None)], ["Carpet, sqm", "Carpet, m", "Rug"])):
             with self.subTest(offers=words):
                 line["possible_pricing_matches"] = [
-                    {"pricing_keyword": f"item-{index}", "description": name, "section": section, "unit": unit, "catalog_unit_price": price}
-                    for index, (name, section, unit, price) in enumerate(offers)]
-                [shown] = reach.StaffLinesReachExcelTest.page(self, {key: drafted[key] for key in ("line_items", "quote_basis_sections", "pricing_analysis_seal")})
-                self.assertEqual(shown["offers"]["first"], [f"Possible match: {text}" for text in words])
+                    {"pricing_keyword": f"item-{index}", "description": name, "section": section, "unit": unit, "catalog_unit_price": 77}
+                    for index, (name, section, unit, _price) in enumerate(offers)]
+                items = [listed(f"item-{index}", name, unit, price, section=section) for index, (name, section, unit, price) in enumerate(offers) if price]
+                self.assertEqual(self.buttons_of(drafted, {**self.price_list, "items": items})["first"], words)
+
+    def test_every_offer_says_the_price_and_unit_the_line_gets(self):
+        # Row 75: one offer, offers of two names, one of the AI's own item and a longer one, and one that only the line's words brought up.
+        lines = {"work": ("Removal of synthetic carpet tile", "tile", 40, "sqm"), "screen": ("LED TV on stand", "tv", 2, "nos"),
+                 "wall": ("[ Partition wall ] - White, at entrance", "wall", 9, "sqm"), "unnamed": ("Carpet tile, synthetic, grey", "", 6, "sqm")}
+        offered = {"work": ["tile"], "screen": ["tv", "tv-stand"], "wall": ["wall", "z-white", "a-white"], "unnamed": ["tile"]}
+        for pick in (0, 1, -1):  # Every offer, over the three: the amount in the Excel is the price on its button times the quantity.
+            with self.subTest(pick=pick):
+                self.setUp()
+                self.list_items(TILE, *SCREENS, *PARTITIONS)
+                drafted = self.staff_draft(lines)
+                self.assertEqual({line_id: said[3] for line_id, said in self.as_drafted(drafted).items()}, offered)
+                printed = self.excel(drafted, {line_id: offers[pick % len(offers)] for line_id, offers in offered.items()})
+                prices = {line_id: re.fullmatch(r"Possible match: .+, ([\d.,]+) SGD per (\w+)", words[pick % len(words)]).groups() for line_id, words in self.buttons.items() if words}
+                self.assertEqual(sorted((f"{lines[line_id][2]} {unit}", float(price) * lines[line_id][2]) for line_id, (price, unit) in prices.items()),
+                                 sorted((size, float(amount)) for _name, size, amount in printed))
+        # The price list changed after the analysis: the buttons say what the items cost now, and nothing for one that is gone.
+        items = [{**item, "internal_cost": 8} if item["id"] == "tile" else item for item in self.price_list["items"] if item["id"] != "tv-stand"]
+        now = self.buttons_of(drafted, {**self.price_list, "items": items})
+        self.assertEqual((now["work"], now["screen"]), (["Synthetic carpet tile, 16.00 SGD per sqm"], ["LED TV, 200.00 SGD per nos", "LED TV on mobile floor stand, nos"]))
 
     def test_a_line_and_its_row_that_name_one_item_each_are_offered_both(self):
         plain, heavy = CARPETS
@@ -330,6 +363,26 @@ class ListedLinesTest(unittest.TestCase):
         self.assertEqual({line_id: said[0] for line_id, said in self.as_drafted(self.api_draft(lines)).items()}, dict.fromkeys(lines, ""))
         self.assertIn(("Synthetic carpet tile", "40 sqm", "560.0"), self.excel(drafted, {line_id: line[1] for line_id, line in lines.items()}))
 
+    def test_a_thing_that_any_word_of_relation_ties_to_an_item_waits_for_staff(self):
+        self.list_items(TILE, listed("board", "Distribution board", "nos", 180))
+        words = "beneath underneath within upon outside atop off after before during throughout beyond toward towards via alongside opposite".split()
+        lines = {word: (f"Cover plate {word} distribution board", "board", number, "nos") for number, word in enumerate(words, 2)}
+        right = {"right": ("Distribution board, off white, alongside stage", "board", 1, "nos"), "tile": ("Synthetic carpet tile within booth", "tile", 30, "sqm")}
+        drafted = self.staff_draft({**lines, **right})
+        self.assertEqual({line_id: (item, offers) for line_id, (item, _words, _unit, offers) in self.as_drafted(drafted).items()},
+                         {**dict.fromkeys(words, ("", ["board"])), "right": ("board", []), "tile": ("tile", [])})
+        self.assertIn(("Distribution board", "2 nos", "360.0"), self.excel(drafted, dict.fromkeys(words, "board")))
+
+    def test_sizes_and_words_of_relation_do_not_make_two_things_one(self):
+        # Row 78. A cover of 300mm shares nothing but a size with the truss, 8 x 9 is no "9 lights", and both shelves only stand over something.
+        self.list_items(listed("truss", "Truss 300mm", "m", 48), listed("raft", "Rigging raft", "nos", 60, object_families=["raft"]),
+                        listed("raft-9m", "Rigging raft 9m wide", "nos", 90, object_families=["sized_raft"]),
+                        listed("shelf", "Shelf", "nos", 30, object_families=["shelf"]), listed("shelf-over", "Shelf over counter", "nos", 50, object_families=["counter_shelf"]))
+        drafted = self.staff_draft({"cover": ("Cover 300mm for truss", "truss", 7, "m"), "raft": ("Rigging raft, 9 nos", "raft", 9, "nos"), "shelf": ("Shelf over sink", "shelf", 4, "nos")})
+        self.assertEqual({line_id: (item, offers) for line_id, (item, _words, _unit, offers) in self.as_drafted(drafted).items()},
+                         {"cover": ("", ["truss"]), "raft": ("raft", []), "shelf": ("shelf", [])})
+        self.assertEqual({(name, amount) for name, _size, amount in self.excel(drafted, {"cover": "truss"})}, {("Truss 300mm", "336.0"), ("Rigging raft", "540.0"), ("Shelf", "120.0")})
+
     def test_a_line_waits_where_only_its_row_leaves_the_item_open(self):
         lookup = s.pricing_catalog_runtime_lookup({"items": [TILE]})
         reply = s.ItemsNamedByTheReply({}, lookup, [{"id": "work", "text": "Synthetic carpet tile", "pricing_keyword": "tile"}],
@@ -366,6 +419,19 @@ class ListedLinesTest(unittest.TestCase):
         self.assertFalse([row for row in drafted["line_items"] if row.get("effective_unit_price")])
 
     # Row 64: one name, written in two ways
+
+    def test_names_that_differ_only_in_a_hyphen_or_brackets_are_both_offered(self):
+        self.list_items(listed("door", "Roll-up door", "nos", 90), listed("door-2", "Roll up door", "nos", 140),
+                        listed("peg", "Tent peg (steel)", "nos", 4), listed("peg-2", "Tent peg steel", "nos", 9),
+                        listed("cold", "Freezer -5 deg", "nos", 60), listed("warm", "Freezer 5 deg", "nos", 80))
+        drafted = self.assert_drafted(
+            {"door": ("Roll-up door, white", "door-2", 2, "nos"), "peg": ("Tent peg steel, long", "peg", 5, "nos"), "sign": ("Freezer -5 deg, white", "cold", 3, "nos")},
+            {"door": ("", "Roll-up door, white", "nos", ["door-2", "door"]), "peg": ("", "Tent peg steel, long", "nos", ["peg", "peg-2"]),
+             "sign": ("cold", "[ Freezer -5 deg ] - White", "nos", [])})
+        self.assertEqual([size_and_amount for _name, *size_and_amount in self.excel(drafted, {"door": "door", "peg": "peg-2"})],
+                         [["2 nos", "180.0"], ["5 nos", "45.0"], ["3 nos", "180.0"]])
+        self.assertEqual(self.buttons["door"] + self.buttons["peg"], [f"Possible match: {words}" for words in (
+            "Roll up door, 140.00 SGD per nos", "Roll-up door, 90.00 SGD per nos", "Tent peg (steel), 4.00 SGD per nos", "Tent peg steel, 9.00 SGD per nos")])
 
     def test_names_that_differ_only_in_capitals_a_stop_or_the_unit_in_front_are_both_offered(self):
         self.list_items(listed("gaz", "Gazebo", "nos", 10), listed("gaz-caps", "GAZEBO", "nos", 24),
@@ -420,6 +486,23 @@ class ListedLinesTest(unittest.TestCase):
         self.assertFalse([row for row in drafted["line_items"] if row.get("effective_unit_price")])
         self.assertEqual({line_id: said[0] for line_id, said in self.as_drafted(self.api_draft(lines)).items()}, dict.fromkeys(lines, ""))
         self.assertIn((name, "1 nos", "320.0"), self.excel(drafted, {line_id: line[1] for line_id, line in lines.items()}))
+
+    def test_the_shorter_item_and_the_ais_own_are_offered_beside_the_longer_one(self):
+        # Row 77: with the short labels an import gives the items, and with their whole names as labels.
+        table = "Buffet table with skirting and sneeze guard"
+        for labels in (["buffet_table"], ["buffet_set"]), (["buffet table"], [table.lower()]):
+            with self.subTest(labels=labels):
+                self.setUp()
+                self.list_items(*(SCREENS if labels[1] == ["buffet_set"] else SCREENS_BY_NAME),
+                                listed("table", "Buffet table", "nos", 45, object_families=labels[0]), listed("set", table, "nos", 88, object_families=labels[1]))
+                drafted = self.staff_draft({"screen": (f"[ {SCREENS[1]['description']} ] - LED TV w/o stand", "tv-stand", 2, "nos"),
+                                            "table": (f"[ {table} ] - Buffet table, skirting from venue", "set", 3, "nos"),
+                                            **({"own": ("Buffet table, skirting to follow", "table", 4, "nos")} if labels[1] == ["buffet_set"] else {})})
+                said = self.as_drafted(drafted)
+                self.assertEqual({line_id: (item, offers) for line_id, (item, _words, _unit, offers) in said.items()},
+                                 {"screen": ("", ["tv-stand", "tv"]), "table": ("", ["set", "table"]), **({"own": ("", ["table", "set"])} if "own" in said else {})})
+                self.assertEqual(sorted(self.excel(drafted, {"screen": "tv", **dict.fromkeys(said.keys() - {"screen"}, "table")})), sorted(
+                    [("LED TV", "2 nos", "400.0"), ("Buffet table", "3 nos", "135.0"), *([("Buffet table", "4 nos", "180.0")] if "own" in said else [])]))
 
     def test_a_longer_item_is_offered_where_the_shorter_name_holds_a_relation_word_itself(self):
         self.list_items(listed("plain", "Counter with storage", "nos", 300, object_families=["storage_counter"]),
@@ -611,6 +694,13 @@ class LeftOpenTest(unittest.TestCase):
                 ("[ Direct print on 5mm board ] - Direct print on 5mm foam", "on-board", True),
                 ("[ Bar stool with backrest ] - Bar stool, high backrest", "stool", True),
                 ("[ Round table ] - Cloth for round table", "round", True),
+                # The same line, for the shorter item.
+                ("[ Bar stool ] - Bar stool, high backrest", "plain-stool", True),
+                ("[ Bar stool ] - Bar stool with backrest - Bar stool w/o backrest", "plain-stool", True),
+                ("[ Bar stool ] - Bar stool, high backrest, and roll up banner", "plain-stool", False),
+                ("[ Bar stool ] - Bar stool, no backrest", "plain-stool", False),
+                ("[ Bar stool ] - Bar stool with lock", "plain-stool", False),
+                ("[ Bar stool ] - Bar with backrest", "plain-stool", False),
                 # It names one more listed item.
                 ("[ Direct print on 5mm board ] - Direct print on 5mm foam and roll up banner", "on-board", False),
                 # It says nothing that the longer name has more, or is about another thing.
@@ -626,6 +716,14 @@ class LeftOpenTest(unittest.TestCase):
                 if picked:
                     self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup[item_id], evidence)[:1], [item_id])
                 self.assertTrue(quote_engine.catalog_line_contradicts_item(words, lookup[item_id], catalog_items=evidence.for_a_search_by_words))
+
+    def test_the_longest_shorter_name_is_offered_and_none_for_work_on_the_longer_item(self):
+        lookup = s.pricing_catalog_runtime_lookup({"items": [listed("any-tv", "TV", "nos"), *SCREENS, *TABLES]})
+        evidence = quote_engine.CatalogEvidence(list(lookup.values()))
+        for words, item_id, offered in (("[ LED TV on mobile floor stand ] - LED TV w/o stand", "tv-stand", ["tv-stand", "tv"]),
+                                        ("[ Round table ] - Cloth for round table", "round", ["round"])):
+            with self.subTest(words):
+                self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup[item_id], evidence), offered)
 
     def test_what_else_a_line_may_mean_costs_the_same_on_a_larger_price_list(self):
         def cost(count, words):
