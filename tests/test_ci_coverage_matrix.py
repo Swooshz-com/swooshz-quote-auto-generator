@@ -17,7 +17,9 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import unittest
+import unittest.mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -114,9 +116,31 @@ HELPER_BUILD_STEP = """      - name: Build helper image
         run: docker build --build-context dist=.tmp/blender-dist -t sqag-blender-helper:ci blender_helper
 """
 HELPER_TEST_STEP = """      - name: Run helper service tests in the image's own Python
+        if: ${{ matrix.shard == 1 }}
         run: >-
           docker run --rm -v "$PWD:/repo:ro" -w /repo --entrypoint /usr/local/bin/sqag-python
           sqag-blender-helper:ci -m unittest tests.test_blender_helper_service
+"""
+# The Blender helper job runs its container tests in two legs, one after the other; which tests a leg runs is in the
+# test file itself (FIRST_LEG and load_tests in tests/test_blender_helper_container.py).
+HELPER_JOB = 'blender-helper'
+HELPER_HEADER = """  blender-helper:
+    name: "Blender helper (${{ matrix.shard }}/2)"
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      # One leg after the other: the job holds one runner at a time, as before the split, so no other check waits longer.
+      max-parallel: 1
+      matrix:
+        shard: [1, 2]
+    timeout-minutes: 45
+"""
+HELPER_CONTAINER_STEP = """      - name: Run Blender helper container tests
+        env:
+          SQAG_BLENDER_HELPER_IMAGE: sqag-blender-helper:ci
+          SQAG_BLENDER_HELPER_REQUIRED: "1"
+          SQAG_BLENDER_HELPER_LEG: ${{ matrix.shard }}
+        run: python -m unittest -v tests.test_blender_helper_container
 """
 DOCKER_STEPS = {'secret-scan': (SECRET_SCAN_STEP,), 'blender-helper': (HELPER_BUILD_STEP, HELPER_TEST_STEP)}
 # A quoted key needs no space after its colon ({"container":"node:22"}).
@@ -690,6 +714,46 @@ class CoverageMatrixTests(unittest.TestCase):
         for name, steps in DOCKER_STEPS.items():
             blocks = job_parts(self.job(name))[1].values()
             self.assertEqual([step for step in steps if step not in blocks], [], name)
+
+    def test_blender_helper_job_runs_in_two_legs_with_the_service_tests_in_the_first(self):
+        """Compared whole, so a leg, its number or a condition cannot change unnoticed. No leg may drop a failure."""
+        job = self.job(HELPER_JOB)
+        header, blocks = job_parts(job)
+        self.assertEqual(header, HELPER_HEADER)
+        self.assertEqual(blocks['Run Blender helper container tests'], HELPER_CONTAINER_STEP)
+        self.assertEqual(blocks["Run helper service tests in the image's own Python"], HELPER_TEST_STEP)
+        self.assertIsNone(FORBIDDEN.search(job))
+        self.assertEqual(re.findall(r'^        if: (.+)$', job, re.M), ['${{ matrix.shard == 1 }}', 'always()'])
+
+    def test_blender_helper_legs_hold_every_container_test_once(self):
+        sys.path.insert(0, str(ROOT))
+        self.addCleanup(sys.path.remove, str(ROOT))
+        from tests import test_blender_helper_container as container
+
+        def loaded(leg):
+            """What unittest loads for this leg, and what it could not load, which fails the run."""
+            environment = {key: value for key, value in os.environ.items() if key != container.LEG}
+            with unittest.mock.patch.dict(os.environ, environment | ({} if leg is None else {container.LEG: leg}), clear=True):
+                loader = unittest.TestLoader()
+                suite = loader.loadTestsFromName('tests.test_blender_helper_container')
+            return sorted(test.id().rpartition('.')[2] for test in container.tests_in(suite)), loader.errors
+
+        source = (ROOT / 'tests/test_blender_helper_container.py').read_text(encoding='utf-8')
+        written = sorted(re.findall(r'^    def (test_\w+)\(', source, re.M))
+        self.assertEqual(loaded(None), (written, []))
+        (first, errors), (second, more_errors) = loaded('1'), loaded('2')
+        self.assertEqual((sorted(first + second), errors + more_errors), (written, []))
+        self.assertEqual(set(first), container.FIRST_LEG)
+        self.assertTrue(second)
+        for leg in ('', '0', '3', '01', ' 1', '1/2', 'one'):
+            with self.subTest(unknown=leg):
+                names, errors = loaded(leg)
+                self.assertFalse(set(names) & set(written))
+                self.assertIn('must be 1 or 2', errors[0])
+        with self.subTest('a named test that is gone'), \
+                unittest.mock.patch.object(container, 'FIRST_LEG', container.FIRST_LEG | {'test_gone'}):
+            for leg in (None, '1', '2'):
+                self.assertIn('test_gone', loaded(leg)[1][0])
 
     def test_no_validate_app_job_or_step_keeps_running_when_cancelled(self):
         """A new push cancels the older run: no Validate app job or step may use always()."""

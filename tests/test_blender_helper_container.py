@@ -2,7 +2,8 @@
 
 Needs Docker and a built helper image named by SQAG_BLENDER_HELPER_IMAGE (CI job "Blender helper").
 Without it every test here is skipped with that reason, unless SQAG_BLENDER_HELPER_REQUIRED=1, which makes a
-missing image a failure (the CI job sets it). Test files are built by the image's own pinned Blender
+missing image a failure (the CI job sets it). The CI job runs the file in two legs: SQAG_BLENDER_HELPER_LEG=1 runs
+the tests in FIRST_LEG and 2 all others; without it every test runs. Test files are built by the image's own pinned Blender
 (tests/blender_helper/make_fixtures.py). The helper container runs as it would in service: internal-only
 network, read-only system disk, no capabilities, process, CPU and memory caps (HELPER_RUN_FLAGS, the reference
 for docs/blender-helper.md). Render time and memory of FULL_SIZE go to _logs/blender-helper/measurements.json.
@@ -28,6 +29,14 @@ from webapp.model_intake import IntakeRefused, read_design
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = os.environ.get("SQAG_BLENDER_HELPER_IMAGE", "")
 REQUIRED = os.environ.get("SQAG_BLENDER_HELPER_REQUIRED") == "1"
+LEG = "SQAG_BLENDER_HELPER_LEG"
+# The tests of leg 1: the slowest three and one more, a little over half of the time. A new test lands in leg 2.
+FIRST_LEG = frozenset((
+    "test_shapes_that_cannot_be_exported_are_noted",
+    "test_whatever_places_a_shape_the_glb_holds_it_once_where_it_is_drawn",
+    "test_each_format_converts_to_views_and_a_glb_m1_reads",
+    "test_what_the_files_own_render_shows_only_a_shadow_of_is_left_out",
+))
 FIXTURE_SCRIPTS = ROOT / "tests" / "blender_helper"
 MEASUREMENTS = ROOT / "_logs" / "blender-helper" / "measurements.json"
 HELPER_UID = "10001"
@@ -758,6 +767,48 @@ class BlenderHelperContainerTests(unittest.TestCase):
             facts = self.with_small_pictures("only_a_shadow_eevee.blend")["facts"]
             self.assertEqual(({item["name"] for item in facts["objects"]}, facts["notes"]), (left, ["parts_missing"]))
 
+    def test_what_another_engine_shows_though_it_is_hidden_from_the_camera_is_noted(self):
+        # The pictures here are made by Cycles, which hides both; the file's own render shows them.
+        for engine in ("eevee", "workbench"):
+            with self.subTest(engine):
+                facts = self.with_small_pictures(f"only_{engine}_shows.blend")["facts"]
+                self.assertEqual(({item["name"] for item in facts["objects"]}, facts["notes"]),
+                                 ({"comp__60__floor", "comp__66__wall"}, ["parts_missing"]))
+                self.assert_sizes(facts["size"], (6.0, 3.0, 2.55))
+
+    def test_what_a_render_cuts_out_as_a_hole_is_measured_and_noted(self):
+        answer, evidence = self.quick("holes.blend")
+        sizes = {item["name"]: item["size"] for item in answer["facts"]["objects"]}
+        with self.subTest("measured"):
+            self.assertEqual(set(sizes), {"comp__60__floor", "comp__66__wall", "comp__202__panel", "comp__203__card", "comp__204__tag"})
+            self.assert_sizes(sizes["comp__202__panel"], (1.0, 0.1, 1.0))
+            self.assert_sizes(sizes["comp__203__card"], (0.8, 0.1, 0.6))
+            self.assertEqual({f"comp__{part.index}__{part.type}" for part in evidence.parts}, set(sizes))
+        with self.subTest("noted"):
+            self.assertEqual(answer["facts"]["notes"], ["parts_missing"])
+        for view, share in self.colours(answer, "views-holes").items():
+            with self.subTest("pictures", view=view):
+                self.assertLess(share["magenta"], 0.0001)
+                self.assertGreater(share["green"], 0.0005)
+
+    def test_a_hole_that_only_the_pictures_show_is_measured_and_noted(self):
+        # The pictures here are made by Cycles, which cuts these out; the file's own render shows them.
+        left = {"comp__60__floor", "comp__66__wall", "comp__204__tag"}
+        for name, cut_out in (("holes_workbench", {"comp__202__panel": (1.0, 0.1, 1.0), "comp__203__card": (0.8, 0.1, 0.6)}),
+                              ("hole_eevee", {"comp__205__banner": (1.0, 0.1, 1.5)})):
+            answer = self.with_small_pictures(f"{name}.blend")
+            sizes = {item["name"]: item["size"] for item in answer["facts"]["objects"]}
+            with self.subTest("measured", file=name):
+                self.assertEqual(set(sizes), left | set(cut_out))
+                for part, size in cut_out.items():
+                    self.assert_sizes(sizes[part], size, part)
+            with self.subTest("noted", file=name):
+                self.assertEqual(answer["facts"]["notes"], ["parts_missing"])
+            for view, share in self.colours(answer, f"views-{name}").items():
+                with self.subTest("pictures", file=name, view=view):
+                    self.assertLess(share["magenta"], 0.0001)
+                    self.assertGreater(share["green"], 0.0005)
+
     def test_facts_over_the_cap_are_trimmed_not_refused(self):
         # big_facts.blend writes several MB of facts (non-ASCII text is escaped to 6 bytes a character).
         facts = self.with_small_pictures("big_facts.blend")["facts"]
@@ -788,6 +839,29 @@ class BlenderHelperContainerTests(unittest.TestCase):
     def test_image_runs_as_the_helper_user(self):
         config = json.loads(docker("image", "inspect", IMAGE, "--format", "{{json .Config}}").stdout)
         self.assertEqual(config["User"], f"{HELPER_UID}:{HELPER_UID}")
+
+
+def tests_in(suite):
+    """Every test of a suite, one by one."""
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from tests_in(item)
+        else:
+            yield item
+
+
+def load_tests(loader, suite, pattern):
+    """unittest asks this for the tests of this file: those of the leg in SQAG_BLENDER_HELPER_LEG, or all without it. An
+    error here fails the run."""
+    gone = sorted(name for name in FIRST_LEG if not hasattr(BlenderHelperContainerTests, name))
+    if gone:
+        raise ValueError(f"FIRST_LEG names tests that are not here: {gone}")
+    leg = os.environ.get(LEG)
+    if leg is None:
+        return suite
+    if leg not in ("1", "2"):
+        raise ValueError(f"{LEG} must be 1 or 2, not {leg!r}")
+    return unittest.TestSuite(test for test in tests_in(suite) if (test.id().rpartition(".")[2] in FIRST_LEG) == (leg == "1"))
 
 
 if __name__ == "__main__":
