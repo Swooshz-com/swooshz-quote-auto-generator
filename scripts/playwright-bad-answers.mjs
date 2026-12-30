@@ -106,7 +106,7 @@ async function confirmPricing() {
     const before = await basis(page);
     let answered = 0;
     await page.route(`**${path}`, (route) => { answered += 1; return answer(route); });
-    await run.confirm(page);
+    await run.confirm(page, { goOn: false });
     await free(page);
     const after = await basis(page);
     const message = await said(page) || await dialog(page);
@@ -115,7 +115,7 @@ async function confirmPricing() {
     let confirmsLater = true;
     // After a lost selection answer staff reopen the saved quote; any other Confirm is pressed again.
     if (path === NORMALIZE && !after.confirmed) {
-      await run.confirm(page);
+      await run.confirm(page, { goOn: false });
       await free(page);
       detail.later = await basis(page);
       confirmsLater = detail.later.confirmed && lines.every((line) => detail.later.output.includes(line.id));
@@ -145,18 +145,22 @@ async function confirmPricing() {
     await run.buildToBasis(page);
     await run.tag(page, "spotlight", "Exclude");
     await run.tickOpenLines(page);
-    await run.confirm(page);
+    await run.confirm(page, { goOn: false });
+    await page.locator("#customerDetailsPanel").waitFor({ state: "visible", timeout: 60000 });
     await free(page);
     const after = await basis(page);
-    check("confirmWithAnExcludedLine", after.confirmed && after.panel === "output" && after.output.includes("carpet") && !after.output.includes("spotlight"), after);
+    check("confirmWithAnExcludedLine", after.confirmed && after.panel === "customer" && after.output.includes("carpet") && !after.output.includes("spotlight"), after);
   }));
   // A row the server leaves out on purpose is named in `unquoted_line_ids`, and that answer is whole: Confirm goes on. The
   // server leaves out a row with no text, price or pricing keyword, so the spotlight row is sent without them and the
-  // server's own answer names it.
+  // server's own answer names it. It does so for a quote with its own company profile (a new one's rows are made from its
+  // Quote Basis lines), so this is the Confirm after Quote Company.
   await scenarioStep("confirmWithARowTheServerLeavesOut", () => withPage(async (page) => {
     await run.buildToBasis(page);
     await run.tickOpenLines(page);
+    await run.confirm(page);
     await idle(page);
+    await run.openPanel(page, "basis");
     const named = [];
     await page.route(`**${NORMALIZE}`, async (route) => {
       const body = route.request().postDataJSON();
@@ -167,10 +171,11 @@ async function confirmPricing() {
       named.push(...(data.unquoted_line_ids || []));
       return route.fulfill({ response: answer, json: data });
     });
-    await run.confirm(page);
+    await run.confirm(page, { goOn: false });
+    await page.locator("#customerDetailsPanel").waitFor({ state: "visible", timeout: 60000 });
     await free(page);
     const after = await basis(page);
-    check("confirmWithARowTheServerLeavesOut", named.includes("spotlight") && after.confirmed && after.panel === "output"
+    check("confirmWithARowTheServerLeavesOut", named.includes("spotlight") && after.confirmed && after.panel === "customer"
       && after.output.includes("carpet"), { named, after });
   }));
 }

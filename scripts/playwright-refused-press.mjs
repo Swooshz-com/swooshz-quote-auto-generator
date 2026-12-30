@@ -231,7 +231,7 @@ async function noReference(checks) {
   await page.locator("#sideNextButton").click({ force: true });
   await page.waitForTimeout(1500);
   const said = await checks.said();
-  checks.expect(said, "No pricing references found. Please contact an admin or import a pricing reference in Settings before generating a quote. Code: PRICING_REFERENCE_UNAVAILABLE.",
+  checks.expect(said, "AI analysis blocked. No pricing references found. Please contact an admin or import a pricing reference in Settings before generating a quote. Code: PRICING_REFERENCE_UNAVAILABLE.",
     "Next in Upload does not say that no pricing reference exists");
 }
 

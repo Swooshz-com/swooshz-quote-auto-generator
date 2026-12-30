@@ -189,7 +189,8 @@ try {
     if (signIns && signIns % 3 === 0) await run.restartServer();
     signIns += 1;
     await resetServerQuotes();
-    const page = await run.signedInPage();
+    // An address of its own, for the app's limit of saves a minute.
+    const page = await run.signedInPage({ address: `198.51.100.${10 + signIns}` });
     await idle(page);
     try { await body(page); } finally { await page.context().close(); }
   };
@@ -1158,6 +1159,9 @@ try {
       if (opened) await run.openDashboardQuote(page, quote);
       else {
         await run.buildToBasis(page, { knownDetails: "Synthetic quote" });
+        await run.tickOpenLines(page);
+        await run.confirm(page, { goOn: false });
+        await run.finishDetails(page, { toOutput: false });
         await idle(page);
         own = await page.evaluate(() => ({ id: state.quoteSessionId, files: state.images.map((image) => `${image.name}=unknown`) }));
       }

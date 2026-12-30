@@ -27751,7 +27751,7 @@ eval([
   "quoteCommercialReviewRequired",
   "resetQuoteCommercialFieldsToSelectedPricingReference",
   "renderSelectedPricingReferenceSummary",
-  "clearCustomerDetails", "uploadPricesDiffer", "resetImagesDraft",
+  "clearCustomerDetails", "uploadPricesCanGoBack", "uploadPricesDiffer", "resetImagesDraft",
 ].map(extractFunction).join("\n"));
 
 // Customer's own boxes only: the prices, the files and the lines are other steps' (#732).

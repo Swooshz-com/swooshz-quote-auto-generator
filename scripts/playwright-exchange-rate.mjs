@@ -343,8 +343,12 @@ const parts = {
     await dismiss(page);
     await run.openPanel(page, "images");
     await page.locator("#resetImagesButton").click();
+    const asked = await page.locator("#resetDraftConfirmDetail").textContent();
     await page.locator("#confirmResetDraftButton").click();
     await flow.idle();
+    // Its rows are still priced with the list as it was, so the card stays in SGD, and the save is not refused.
+    same([asked.includes("pricing reference's"), await page.evaluate(() => [collectQuoteCurrency(), collectQuoteExchangeRate(), state.outputRows.length > 0]), await said(page)],
+      [false, ["SGD", 1, true], ""], "Reset Draft took the quote to the currency of its changed list");
     await page.locator("#imageInput").setInputFiles({ name: "again.png", mimeType: "image/png", buffer: await run.png(page, 800, 600) });
     await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
     await currency(page, "USD");

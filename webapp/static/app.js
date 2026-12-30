@@ -9428,9 +9428,15 @@ function clearQuoteCompanyDetails() {
   renderPresetStatus("Quote-company defaults reset to the Default profile template.");
 }
 
+// Whether Reset Draft on Upload can put the prices card back: not without its pricing reference, nor with one that changed
+// since, as the quote's rows are still priced with the one before.
+function uploadPricesCanGoBack() {
+  return Boolean(currentPricingReference()) && !quoteCommercialReviewRequired();
+}
+
 // Whether the prices card shows other than its pricing reference's own currency and tax. The rate is 1 with that currency.
 function uploadPricesDiffer() {
-  if (!currentPricingReference()) return false;
+  if (!uploadPricesCanGoBack()) return false;
   const { label, rate } = collectTaxDetails(), own = selectedPricingReferenceTax();
   return quoteCurrencyControlValue() !== selectedPricingReferenceCurrency() || label !== own.label || rate !== own.rate;
 }
@@ -9451,7 +9457,6 @@ function resetImagesDraft() {
   renderMessages([], "", { source: "file" });
   setInputValue(elements.knownDetails, "");
   resetPendingPricingReferenceSelection();
-  // Without its pricing reference the quote keeps its currency and tax: there is nothing to put them back to.
   if (pricesDiffer) resetQuoteCommercialFieldsToSelectedPricingReference();
   if (pricesDiffer && (state.outputRows.length || state.downloadFile || state.pdfFile)) markOutputRowsDirty();
   else if (hadKnownDetails) invalidateGeneratedExportsForPresentationChange();
@@ -22109,7 +22114,8 @@ function handleQuoteDetailFieldChange(event = {}) {
 }
 
 async function saveQuoteSessionDraftStateAfterPanelMove(panelName = state.activeSidePanel) {
-  if (panelName === "images") return;
+  // A quote that is not saved yet is first saved by Upload's own button.
+  if (panelName === "images" && !state.quoteSessionDraftSaveStarted) return;
   // Staff changed step, so a quote too long to save says so again.
   quoteSaveConflict.tooLongSaid = "";
   markQuoteSessionDraftSaveStarted();
@@ -26726,9 +26732,8 @@ class ResetDraftConfirm {
     if (reset) this.open({ ...this.resetWords, detail: step === "images" ? this.uploadDetail() : "" }, button, { confirm: reset });
   }
 
-  // Without its pricing reference the quote keeps its currency and tax.
   uploadDetail() {
-    return `This clears the files and Known details${currentPricingReference() ? ", and sets currency, exchange rate and tax back to the pricing reference's" : ""}. `
+    return `This clears the files and Known details${uploadPricesCanGoBack() ? ", and sets currency, exchange rate and tax back to the pricing reference's" : ""}. `
       + "The later steps are kept, but amounts follow the currency, and they open again once you add files.";
   }
 
