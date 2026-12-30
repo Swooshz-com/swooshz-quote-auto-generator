@@ -16318,7 +16318,9 @@ function basisAnalysisReferenceIsCurrentForPass() {
   return basisPricingIndex ? basisPricingIndex.referenceIsCurrent : basisAnalysisReferenceIsCurrent();
 }
 
-function basisUnmatchedOffer(line, row, section) {
+// shown: only for what Quote Basis says of the line. A row already left to price later stays so at a size typed in Output, which
+// its line does not have (#209); a tick goes by the line's own size.
+function basisUnmatchedOffer(line, row, section, { shown = false } = {}) {
   if (!row || row.pricing_authority?.variant !== "none" || line.pricing_keyword
     || line.possible_pricing_matches?.length) return "";
   const quantity = numberOrNull(line.quantity);
@@ -16326,7 +16328,7 @@ function basisUnmatchedOffer(line, row, section) {
   if (!(quantity > 0) || !unit) return "";
   if (canonicalPricingAuthorityText(row.section) !== canonicalPricingAuthorityText(section.title)
     || !sameWordsButTheirSize(line.text, row.description, unit)
-    || quantity !== numberOrNull(row.quantity) || unit !== normalizeUnit(row.unit)) return "";
+    || (!(shown && outputPricingIsDeferred(row)) && (quantity !== numberOrNull(row.quantity) || unit !== normalizeUnit(row.unit)))) return "";
   // The receipt is for the pricing reference the quote was analysed with, also after an admin changed it: at Confirm the
   // server checks the line against it as it is then (#209). Another reference takes none.
   const analysed = analysisPricingReference(state.originalAnalysisSnapshot);
@@ -16444,7 +16446,7 @@ function basisPricingGroup(line, section) {
   const variant = typedPriceInOtherCurrency(row) ? "" : row?.pricing_authority?.variant;
   if (variant === "included" || (quantity > 0 && unit && (["catalog", "manual"].includes(variant)
     || (variant === "historical" && copiedCatalogueMatchHolds(line))))) return "Matched";
-  return basisUnmatchedOffer(line, row, section) ? "Unmatched" : "Review";
+  return basisUnmatchedOffer(line, row, section, { shown: true }) ? "Unmatched" : "Review";
 }
 
 // Quote Basis in the order staff see it: the groups, then each group's sections, then their lines. The card is drawn
@@ -16989,7 +16991,7 @@ function renderBasisLine(section, line, index) {
   const pillTitleAttribute = pillTitle ? ` title="${escapeHtml(pillTitle)}"` : "";
   const lineTitleAttribute = lineTitle ? ` title="${escapeHtml(lineTitle)}"` : "";
   const deferredPricing = tag === "Custom" && line.custom_confirmed && pricingRow?.deferred_pricing
-    && pricingRow.deferred_pricing === basisUnmatchedOffer(line, pricingRow, section);
+    && pricingRow.deferred_pricing === basisUnmatchedOffer(line, pricingRow, section, { shown: true });
   const rowClasses = [
     "basis-line-row",
     `basis-line-${tag.toLowerCase()}`,
@@ -25204,11 +25206,23 @@ class HeldOutput {
   basisRows(rows) {
     this.made = new Set(outputRowsToLineItems(includedBasisOutputRows(rows)).map(normalizeLineItem));
     return [...rows, ...this.made].map((row) => {
-      const typed = row.reincluded_catalog_selection || this.linesOut.has(HeldOutput.idOf(row)) ? null : this.typedIn(row);
-      const next = typed && this.basisRow(row, typed);
-      if (next) this.sent.set(next, row);
-      return next || row;
+      if (row.reincluded_catalog_selection || this.linesOut.has(HeldOutput.idOf(row))) return row;
+      const typed = this.typedIn(row);
+      const own = this.withoutPriceOfOtherItem(row, typed);
+      const next = (typed && this.basisRow(own, typed)) || own;
+      if (next !== row) this.sent.set(next, row);
+      return next;
     });
+  }
+
+  // A price typed for the row before staff picked an item for its line goes, so this Confirm asks for that item's price
+  // (#209). A row may also be without its line's item because the pricing reference lost it: that typed price stays.
+  withoutPriceOfOtherItem(row, typed) {
+    const item = this.now.get(HeldOutput.idOf(row))?.pricing_keyword;
+    if (!item || item === row.pricing_keyword || row.pricing_authority?.variant !== "manual") return row;
+    if (typed && !typed.changed.has("pricing_keyword") && typed.own.pricing_keyword !== item) return row;
+    const { pricing_authority, effective_unit_price, unit_price_override, pricing_basis_amount, approved_quote_amount, display_price, status, ...unpriced } = row;
+    return normalizeLineItem({ ...unpriced, pricing_authority: buildPricingAuthority("none", unpriced) });
   }
 
   basisRow(row, { own, confirmed, changed, line, fields }) {

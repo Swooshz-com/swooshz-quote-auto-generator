@@ -5,25 +5,32 @@
 // They stay through Re-Analyse too, also after Reset Draft. Analysis Findings names one that was given for staff's own words or
 // section, one that cannot stay, and one whose line is gone (#445 row 50). Words typed on a service row stay with its price, and
 // a list price chosen after the analysis stays at Reset Draft (rows 52 and 57).
-// Run one part: node scripts/playwright-typed-prices.mjs waiting|currency|copies|prices|analysis|chosen|long.
+// Quote Basis says what Output says of a line priced later at a size typed there (row 105), and an item picked for a line whose
+// price was typed brings its own price at the first Confirm (row 61).
+// Run one part: node scripts/playwright-typed-prices.mjs waiting|currency|copies|prices|analysis|chosen|picked|long.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
 import { SavedChanges } from "./lib/saved-changes.mjs";
 
-const part = ["waiting", "currency", "copies", "prices", "analysis", "chosen", "long"].find((name) => name === process.argv[2]);
-assert(part, "say which part to run: waiting, currency, copies, prices, analysis, chosen or long");
+const part = ["waiting", "currency", "copies", "prices", "analysis", "chosen", "picked", "long"].find((name) => name === process.argv[2]);
+assert(part, "say which part to run: waiting, currency, copies, prices, analysis, chosen, picked or long");
 const run = new SyntheticQuoteRun("typed-prices-" + part);
 const staff = new OutputStaff(run);
 const LATER = ["-", "Price to be discussed"], INCLUDED = ["Included", "Included"], ASKED = ["???", "???"];
 const NAMES = { carpet: "sqm synthetic carpet tile", vinyl: "sqm synthetic vinyl floor finish", door: "Hidden storage door",
   chair: "nos. synthetic cafe chair", counter: "Reception counter with timber top" };
+// Two lines the analysis found only possible items for, and the item staff pick for each.
+const POSSIBLE = [{ id: "lamp", section: "Synthetic Lighting And AV", text: "ceiling spotlight fitting", quantity: 3, unit: "nos" },
+  { id: "table", section: "Synthetic Rentals", text: "round bistro table", quantity: 2, unit: "nos" }];
+const PICKED = { lamp: "nos. synthetic spotlight 3 inch", table: "nos. synthetic round table" };
 const LINES = [
   { id: "carpet", section: "Synthetic Floors", text: NAMES.carpet, quantity: 10, unit: "sqm", keyword: "synthetic-floors-synthetic-carpet-tile" },
   { id: "vinyl", section: "Synthetic Floors", text: NAMES.vinyl, quantity: 10, unit: "sqm", keyword: "synthetic-floors-synthetic-vinyl-floor-finish" },
   { id: "door", section: "Bespoke Works", text: NAMES.door, quantity: 2, unit: "nos" },
   { id: "chair", section: "Synthetic Rentals", text: NAMES.chair, quantity: 4, unit: "nos", keyword: "synthetic-rentals-synthetic-cafe-chair" },
   { id: "counter", section: "Bespoke Works", text: NAMES.counter, quantity: 1, unit: "nos" },
+  ...(part === "picked" ? POSSIBLE : []),
 ].filter(({ id }) => part !== "waiting" || ["carpet", "door"].includes(id));
 // 200 lines: 120 at the reference's price, 40 staff type a price on and 40 to price later.
 const LONG = Array.from({ length: 200 }, (_, n) => (n < 120
@@ -332,7 +339,66 @@ const parts = {
     await checkExcel(flow, { amounts: { carpet: 144, vinyl: 104, door: 1000, chair: "Included", counter: LATER[1] }, totals: [2268, 204.12, 2472.12], currency: "SGD",
       services: [[services[0][0], 900], [services[1][0], 120]] }, "after Reset Draft and Re-Analyse in a copy");
   },
+
+  async picked() {
+    const page = await run.signedInPage(), flow = new QuoteFlow(run, page);
+    // Staff press the first item offered for the line. Its row then has that item's words.
+    const pick = async (id) => {
+      await run.openPanel(page, "basis");
+      await (await run.basisControl(page, id, "[data-basis-possible-match-index]")).click();
+      await flow.idle();
+      LINES.find((line) => line.id === id).text = PICKED[id];
+    };
+    const left = async (when) => same(await basisSays(page, "counter"), ["Unmatched", true], "Quote Basis does not say that the line is priced later " + when);
+    await run.buildToBasis(page);
+    await staff.toOutput(page);
+    for (const [line, field, value] of [["carpet", "unit_price_override", "15"], ["door", "unit_price_override", "500"], ["chair", "unit_price_override", "Included"],
+      ["lamp", "unit_price_override", "21"], ["table", "unit_price_override", "22"], ["counter", "quantity", "3"]]) await staff.typeInOutput(page, line, field, value, { saved: false });
+    await staff.idle(page);
+    const typed = { ...BEFORE, carpet: ["15.00", "150.00"], vinyl: ["10.40", "104.00"], lamp: ["21.00", "63.00"], table: ["22.00", "44.00"] };
+    await checkOutput(flow, typed, "as typed");
+    await left("at a quantity typed in Output");
+
+    // Only the line that staff picked an item for takes another price, at this Confirm.
+    await pick("lamp");
+    const picked = { ...typed, lamp: ["11.70", "35.10"] };
+    await confirmAgain(flow, picked, "after an item was picked for a line with a typed price");
+    await left("after Confirm");
+    await run.openPanel(page, "output");
+    await checkExcel(flow, { amounts: { carpet: 150, vinyl: 104, door: 1000, chair: "Included", counter: LATER[1], lamp: 35.1, table: 44 },
+      totals: [1333.1, 119.98, 1453.08], currency: "SGD" }, "after an item was picked");
+
+    await staff.typeInOutput(page, "counter", "unit", "sets");
+    await left("at a unit typed in Output");
+    await flow.refresh();
+    await left("after a refresh");
+    // The block's tick, pressed for other lines, leaves it for later too.
+    await flow.decideBlock("Unmatched", "Bespoke Works", "Include");
+    await confirmAgain(flow, picked, "at another unit");
+    await left("after Confirm at another unit");
+    // Another quantity from Re, then the line's tick.
+    await run.moveTo(page, "203.0.113.18");
+    await flow.revise("counter", "Make it 4", { text: NAMES.counter, tag: null, quantity: 4, unit: null });
+    await flow.decideLine("counter", "Include");
+    await confirmAgain(flow, picked, "after Re gave another quantity and staff ticked the line");
+    await left("after Re");
+
+    // The same when the quote's currency has changed since: Confirm says which other prices no longer count, and the next one prices the line.
+    const id = await flow.quoteId();
+    await flow.toDashboard();
+    await referenceChanged(flow, id, { currency: "EUR" });
+    await pick("table");
+    await confirmTells(flow, [["carpet", "SGD 15.00"], ["door", "SGD 500.00"]], "after an item was picked in another currency");
+    await confirmAgain(flow, { ...picked, carpet: ASKED, door: ASKED, table: ["15.00", "30.00"] }, "after an item was picked in another currency");
+  },
 };
+
+// The group a line stands in on Quote Basis, and whether it reads "Price to be discussed" there.
+async function basisSays(page, id) {
+  await run.openPanel(page, "basis");
+  return page.locator(`#basisReviewSurface li[data-basis-key="${id}"]`).evaluate((row) => (
+    [row.closest(".basis-review-grid").getAttribute("aria-label"), row.innerText.includes("Price to be discussed")]));
+}
 
 // Use reference price in the row's own price cell; the server answers it.
 async function pressUseReferencePrice(page, line) {
@@ -410,7 +476,7 @@ async function long() {
 try {
   await run.start(cannedDraft(part === "long" ? LONG : LINES), { storage: "sqlite" });
   await run.seedDatabase();
-  const seconds = part === "long" ? await long() : await parts[part](await finishedQuote());
+  const seconds = part === "long" ? await long() : await parts[part](part === "picked" ? null : await finishedQuote());
   run.finish({ part, ...(seconds ? { seconds } : {}) });
 } catch (error) {
   run.fail(error);

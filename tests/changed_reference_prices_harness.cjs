@@ -194,6 +194,63 @@ const cases = {
     await holds(told(VINYL, true), "with another item chosen for the other line");
   },
 
+  // An item staff picked for a line since its price was typed: Confirm sends the row without that price, so the item's own is
+  // asked for (#209 row 61). Every other typed price goes out as it is, and after a refused Confirm the picked line has its own again.
+  pickedItem() {
+    run(`
+      const inRest = (list) => list.map((one) => normalizeLineItem(one));
+      // What Confirm sends of the first row, and what is back after it is refused. since: what staff did after the last Confirm.
+      const sent = (own, since = () => {}, { held = true } = {}) => {
+        quoteOf([own, included]);
+        state.lineItems = inRest(state.lineItems);
+        if (held) HeldOutput.clearForBasisChange(); else Object.assign(state, { outputRows: [], originalOutputRows: [] });
+        since(line(0));
+        const confirm = new HeldOutput(state.heldOutput), rows = confirm.basisRows(state.lineItems);
+        const says = ([one]) => [one.pricing_authority.variant, one.pricing_authority.price ?? null];
+        return [says(rows), says(confirm.ownRows(rows)), rows[1].pricing_authority.variant];
+      };
+      const pick = (one) => { one.pricing_keyword = "vinyl"; one.text = "[ vinyl floor ] - " + one.text; };
+      const free = priced("door", "manual", { price: 500, priceCurrency: "SGD" });
+      const [ASKS, KEEPS] = [["none", null], ["manual", 500]];
+    `);
+    const cases = {
+      "with no item": ["sent(free)", "KEEPS"],
+      "after an item was picked": ["sent(free, pick)", "ASKS"],
+      "after an item was picked, with another quantity and words typed": [`sent(priced("door", "manual", { price: 500, priceCurrency: "SGD" }, { quantity: 7, description: "folding door" }), pick)`, "ASKS"],
+      "after an item was picked in the quote Re-Analyse left": ["sent(free, pick, { held: false })", "ASKS"],
+      "after an item was picked for an Included line": [`sent(priced("door", "included"), pick)`, `["included", 0]`],
+      "with its own item": [`sent(priced("vinyl", "manual", { price: 500, priceCurrency: "SGD" }, { pricing_keyword: "vinyl" }))`, "KEEPS"],
+      "after Re took its item off and staff picked it again": [`sent(priced("vinyl", "manual", { price: 500, priceCurrency: "SGD" }, { pricing_keyword: "vinyl" }), (one) => {
+        const { pricing_keyword, ...rest } = state.lineItems[0];
+        state.lineItems[0] = normalizeLineItem({ ...rest, pricing_authority: buildPricingAuthority("manual", rest, { price: 500, priceCurrency: "SGD" }) });
+        pick(one);
+      })`, "ASKS"],
+    };
+    for (const [when, [code, expected]] of Object.entries(cases)) {
+      const [first, back, other] = json(code);
+      assert.deepEqual(first, json(expected), "Confirm does not send the typed price as it should " + when);
+      assert.deepEqual(back, when.includes("Included") ? ["included", 0] : json("KEEPS"), "a refused Confirm does not give the line its price back " + when);
+      assert.equal(other, "included", "another line changed " + when);
+    }
+    // The pricing reference lost the item, so Confirm took it off the row and asked for a price. Nobody picked an item since staff
+    // typed one, so it stays.
+    run(`
+      const own = priced("vinyl", "manual", { price: 500, priceCurrency: "SGD" }, { pricing_keyword: "vinyl" });
+      take("SGD", "b"); state.pricingReferences = [{ ...state.pricingReferences[0], items: [] }];
+      const { pricing_keyword: lostItem } = copiedOutputRow(own, own), lost = priced("vinyl", "manual", { price: 500, priceCurrency: "SGD" });
+    `);
+    assert.equal(run("lostItem || ''"), "", "a row keeps an item its pricing reference no longer has");
+    assert.deepEqual(json(`sent(lost, (one) => { one.pricing_keyword = "vinyl"; })[0]`), ["none", null], "the check below would prove nothing");
+    assert.deepEqual(json(`(() => {
+      quoteOf([lost, included]);
+      line(0).pricing_keyword = "vinyl";
+      state.lineItems = inRest(state.lineItems);
+      HeldOutput.clearForBasisChange();
+      const [row] = new HeldOutput(state.heldOutput).basisRows(state.lineItems);
+      return [row.pricing_authority.variant, row.pricing_authority.price];
+    })()`), ["manual", 500], "a typed price is lost with an item the pricing reference no longer has");
+  },
+
   // The message is a small box: it names 20 rows, with long words cut short, and says how many more there are.
   async longQuote() {
     run(`

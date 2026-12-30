@@ -229,7 +229,7 @@ request is only what the page says. The page decides no more than whether to ask
 | Its receipt lost at such a size in an earlier release | Staff: one tick if the size was typed on Quote Basis, Reset Draft on Output if there | The analysis' own receipt | All below | The same, also after Confirm |
 | Other words or another section, never offered, or a receipt that is forged, of another quote, line, user or reference | Nobody | Nothing does | | The same |
 | Another item under the same line id, from a new analysis | Staff, by a tick of the new line; what was typed in the older Output is not about it | The new analysis' receipt | All below | The same |
-| A typed price that ended with its unit | Nobody until staff type a price or press Reset Draft on Output | The page does not ask | | The same, also after Confirm, a sort, a refresh, in a second window and in a copy |
+| A typed price that ended with its unit | Nobody until staff type a price, press Reset Draft on Output or, with the line's own unit back, tick it on Quote Basis | The page does not ask; after a tick, the analysis' own receipt | All below | The same, also after Confirm, a sort, a refresh, in a second window and in a copy |
 
 - **All below:** the pricing reference as it is now does not list the item, also in the unit just typed; the line is
   ticked, has no question open about its size and no item chosen; the row has a size and no price; line and row have the
@@ -240,8 +240,11 @@ request is only what the page says. The page decides no more than whether to ask
   size.
 - **No row stops asking by itself:** a row in Output that asks for a price is never put back to "Price to be discussed" by
   a Confirm. After a refresh nothing saved tells one that an earlier release made ask from one whose typed price ended with
-  its unit, so both go on asking. Only a new analysis that gives the line other words ends the question,
-  as staff then tick the new item.
+  its unit, so both go on asking. Staff end the question: by a tick on Quote Basis while the line stands there under
+  "Unmatched" - its own, or that of its section or block, pressed for other lines too - which leaves it for later, or by a
+  tick of the new item after a new analysis gave the line other words.
+- **Quote Basis says the same:** a line left for later stands there under "Unmatched" with "Price to be discussed", also at a
+  size typed in Output. That is display only: a tick goes by the line's own size, and the server decides at Confirm.
 - A saved quote is not rewritten: it changes when staff next confirm it.
 
 The external quotation API remains disabled. Staff access and persisted quote
