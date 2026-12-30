@@ -445,7 +445,8 @@ async function otherTabs() {
       detail: { quiet, asked, kept, saved } };
   });
 
-  // Row 39. Behind "Workspace unavailable" the page has not opened its own copy, and Logout is reached by the keyboard.
+  // Row 39. Behind "Workspace unavailable" the page has not opened its own copy, and no key acts on Logout (#443 row 25),
+  // but voice control and screen readers still press it.
   await testCase("thisTabsUnopenedCopyIsAsked", async (page) => {
     await page.locator("#newQuoteButton").click();
     await page.locator("#imageInput").setInputFiles({ name: "new-render.png", mimeType: "image/png", buffer: await run.png(page, 640, 480) });
@@ -453,8 +454,7 @@ async function otherTabs() {
     await page.route("**/api/profiles", json(503, { status: "failed", errors: ["Synthetic outage"] }));
     await page.reload();
     await page.waitForFunction(() => typeof elements !== "undefined" && elements.dashboardLoadingTitle.textContent === "Workspace unavailable", null, { timeout: 30000 });
-    await page.locator("#topbarLogoutLink").focus();
-    await page.keyboard.press("Enter");
+    await page.locator("#topbarLogoutLink").evaluate((link) => link.click());
     const asked = await page.waitForFunction(() => !elements.resetDraftConfirmModal.hidden, null, { timeout: 15000 })
       .then(() => page.evaluate(() => document.querySelector("#resetDraftConfirmText strong").textContent), () => "");
     if (!asked) return { ok: false, detail: { asked, url: page.url() } };

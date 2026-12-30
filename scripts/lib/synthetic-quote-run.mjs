@@ -1,6 +1,7 @@
 // Shared setup for browser checks that build a quote in the real UI against the owner-UAT mock harness
 // (tests/owner_uat_mock_harness.py): a deterministic AI reply, synthetic files, loopback only, no paid AI.
 import { signIn } from "../internal-password-browser-test.mjs";
+import { picturesHere } from "./basis-click-probe.mjs";
 import { SyntheticBrowserBoundary, freshBrowserRun } from "../synthetic-browser-boundary.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -347,6 +348,14 @@ export class SyntheticQuoteRun {
     return picture;
   }
 
+  // Next, until staff can type on the step it opens: the step shows a moment before the window over it closes, and no key
+  // reaches it until then.
+  async nextStep(page, panel) {
+    await page.locator("#sideNextButton").click();
+    await page.locator(panel).waitFor({ state: "visible" });
+    await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+  }
+
   // Dashboard to Quote Basis, as staff do it. startAnalysis false stops at the analysis confirmation, before it starts.
   // loadCompany false picks the company in the list without pressing Load, as staff may: the quote stays a new quote
   // (not one with its own commercial terms), which the server prices by rebuilding Output from Quote Basis.
@@ -359,16 +368,14 @@ export class SyntheticQuoteRun {
     await page.locator("#imageInput").setInputFiles([{ name: this.name + "-render.png", mimeType: "image/png", buffer: await this.png(page, 800, 600) }, ...references]);
     await page.locator("#fileList .file-item").nth(references.length).waitFor({ state: "visible" });
     if (knownDetails) await page.locator("#knownDetails").fill(knownDetails);
-    await page.locator("#sideNextButton").click();
-    await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
+    await this.nextStep(page, "#customerDetailsPanel");
     const customer = [["#clientNameEditor", details.customer || "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"], ["#clientTitleEditor", "Synthetic Lead"],
       ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", details.project || "Synthetic Project"], ["#showName", "Synthetic Show"],
       ["#projectNumberEditor", details.projectNumber || "SQ-" + Date.now().toString(36).toUpperCase()]];
     for (const [selector, value] of customer) await page.locator(selector).fill(value);
     await page.locator("#quoteDate").fill(details.date || new Date().toISOString().slice(0, 10));
     await atCustomer();
-    await page.locator("#sideNextButton").click();
-    await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
+    await this.nextStep(page, "#quoteCompanyPanel");
     const preset = this.companyPreset
       || await page.locator("#presetSelect option").evaluateAll((options, id) => options.map((option) => option.value).find((value) => value.startsWith("profile:" + id + ":")), profileId);
     await page.locator("#presetSelect").selectOption(preset);
@@ -446,7 +453,8 @@ export class SyntheticQuoteRun {
     await page.locator("#sideNextButton").click();
   }
 
-  async openDashboardQuote(page, sessionId) {
+  // Until the quote is whole; picturesFollow: as soon as staff can work on it, its pictures still on their way.
+  async openDashboardQuote(page, sessionId, { picturesFollow = false } = {}) {
     await leaveOpenQuote(page);
     const card = page.locator(`#dashboardSessionsList [data-quote-session-id="${sessionId}"]`);
     await card.waitFor({ state: "visible", timeout: 20000 });
@@ -454,6 +462,7 @@ export class SyntheticQuoteRun {
     await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="modify-session"]').click();
     await page.locator("#panel-analysis.is-active").waitFor({ state: "visible", timeout: 30000 });
     await page.waitForFunction(() => !state.isBooting && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
+    if (!picturesFollow) await picturesHere(page);
   }
 
   async openPanel(page, panel) {

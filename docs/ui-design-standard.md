@@ -74,7 +74,8 @@ Colour never carries meaning alone: a warning or error also has a word or icon.
 
 - One primary button per screen or dialog. Several equal text buttons in every row of a list is wrong: give each row one visible action (usually Edit or Open) and put the rest in a "More" menu or behind the selected row. The Quote Basis row icons (tick, X, edit) are the approved exception.
 - At 640 px wide and below, new buttons are at least 44 px tall, as the approved action groups and row icons are. The icon button, top-bar pills and Settings tabs stay smaller today.
-- Focus: the approved groups use a 2 px solid teal outline offset 2 px; new buttons do the same.
+- Focus: the approved groups use a 2 px solid teal outline offset 2 px; new buttons do the same. A Dashboard quote card draws it just inside the card (offset -2 px), as its list cuts off what is outside.
+- Windows: mark every window `aria-modal="true"`. While one is open no key acts on what it covers, and Tab goes round that window only (`WindowKeys` in `app.js` finds it by that mark). Escape acts on the window in front only: name what it does there where `windowKeys` is made, or the window stays open.
 - Disabled: opacity 0.55, with a reason nearby when it isn't obvious.
 
 ### Forms

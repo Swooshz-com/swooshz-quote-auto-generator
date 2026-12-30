@@ -41,10 +41,14 @@ const MADE_UP = [{ id: "test-carpet", section: "Flooring", text: CARPET, quantit
   { id: "test-no-size", section: "Furniture", text: "TEST literature stand", quantity: null, unit: "" },
   { id: "test-blank", section: "Electrical", text: LIGHT, quantity: null, unit: "", item: LIGHT, rows: 2 }];
 const SERVICE = "standard-project-management-fee";
-const RATE = 0.75;
+// The second quote's own currency, and its rate from the price list's.
+const [CURRENCY, RATE] = ["USD", 0.75];
+const TERMS = ["TEST half on order", "TEST a third before the build-up", "TEST the rest after the show"];
+// What Re is asked to put at the end of a line. No number, unit or item is in it, so nothing else of the line has to change.
+const RE_WORDS = "and site coordination";
 const COMPANY = { "#headerDetailsEditor": "TEST header", "#quoteCompanyNameEditor": "TEST company", "#acceptanceTextEditor": "TEST acceptance",
   "#companySignatoryEditor": "TEST signatory", "#companyTitleEditor": "TEST title", "#companyDateLabelEditor": "Date:", "#personLabelEditor": "Name:",
-  "#stampLabelEditor": "Company stamp", "#dateLabelEditor": "Date:", "#termsHeadingEditor": "TEST terms", "#paymentTermsEditor": "TEST payment terms" };
+  "#stampLabelEditor": "Company stamp", "#dateLabelEditor": "Date:", "#termsHeadingEditor": "TEST terms", "#paymentTermsEditor": TERMS.join("\n") };
 
 // Made by the admin's sign-in, used by both.
 const SHARED = ["priceList", "template", "tagged", "label"];
@@ -122,14 +126,16 @@ async function mustBeInTheTable(app, rows) {
   };
   const places = rows.flatMap((row, at) => (!table[at] || wrong(row, table[at]) ? [at + 1] : []));
   must(table.length === rows.length && !places.length, "Output's table does not show the quote's rows", { rows: rows.length, shown: table.length, wrong_at: places });
+  return table;
 }
 
-// Output on the screen, as the Excel or the PDF must have it: every row, and the two totals.
+// Output on the screen, as the Excel or the PDF must have it: every row, the amount beside each as it is written there, and
+// the two totals.
 async function onScreen(app) {
   const { subtotal, total, later } = await app.shownTotals();
   const rows = await app.rows();
-  await mustBeInTheTable(app, rows);
-  return { rows, subtotal: amount(subtotal), total: amount(total), later };
+  const amounts = (await mustBeInTheTable(app, rows)).map((row) => row.at(-1));
+  return { rows, amounts, subtotal: amount(subtotal), total: amount(total), later };
 }
 
 // How many rows a file leaves out, by the first letters of their words. Each place in it counts for one row, the longest
@@ -140,12 +146,101 @@ function rowsMissing(rows, words, letters = Infinity) {
   return wanted.filter((text) => { const at = left.indexOf(text); if (at >= 0) left = `${left.slice(0, at)}\n${left.slice(at + text.length)}`; return at < 0; }).length;
 }
 
+// Whether a cell of the Excel has a row's amount as Output shows it, or the words in its place, such as Included.
+const isAmount = (cell, shown) => (/\d/.test(shown) ? /^[\d.]+$/.test(cell) && Math.abs(Number(cell) - amount(shown)) < 0.006 : squash(cell) === squash(shown));
+
+// How many of the rows' amounts the Excel leaves out, wherever its template puts them. A cell counts for one row, and a
+// total's for none.
+function amountsMissing(amounts, places, formulas) {
+  const left = Object.values(places);
+  const take = (matches) => { const at = left.findIndex(matches); if (at >= 0) left.splice(at, 1); return at >= 0; };
+  for (const { value } of formulas) take((cell) => cell !== "" && Number(cell) === Number(value));
+  return amounts.filter((shown) => !take((cell) => isAmount(cell, shown))).length;
+}
+
+// For a template that is a copy of Standard: how many rows of Output do not stand in the Excel with their own quantity and
+// amount beside their words. The first line of the words, the number and the amount are cells of one row of the sheet.
+function rowsAstray(rows, amounts, places) {
+  const lines = new Map();
+  for (const [place, words] of Object.entries(places)) {
+    const line = place.replace(/\D/g, "");
+    lines.set(line, [...(lines.get(line) ?? []), words]);
+  }
+  const left = [...lines.values()];
+  return rows.filter(({ description, quantity }, at) => {
+    const text = squash(description);
+    const startsIt = (cell) => squash(cell).length >= Math.min(18, text.length) && text.startsWith(squash(cell));
+    const found = left.findIndex((cells) => cells.some(startsIt) && cells.some((cell) => parseFloat(cell) === quantity) && cells.some((cell) => isAmount(cell, amounts[at])));
+    if (found >= 0) left.splice(found, 1);
+    return found < 0;
+  }).length;
+}
+
+// The PDF's words have every row of Output, by the start of its words, and every amount and total as a whole amount: 234.50
+// is not in 1,234.50. Two rows of one amount need it twice.
+export function mustBeInThePdf(words, { rows, amounts, subtotal, total }) {
+  const missing = rowsMissing(rows, words, 18);
+  must(!missing, "a row is missing from the PDF", { rows: rows.length, missing });
+  const printed = words.match(/\d[\d,]*\.\d{2}(?!\d)/g) ?? [];
+  const lost = (sums) => sums.filter((sum) => {
+    const at = printed.indexOf(sum.toLocaleString("en-US", { minimumFractionDigits: 2 }));
+    if (at >= 0) printed.splice(at, 1);
+    return at < 0;
+  }).length;
+  must(!lost([subtotal, total]), "the PDF does not show the app's totals");
+  const gone = lost(amounts.filter((sum) => /\d/.test(sum)).map(amount));
+  must(!gone, "the PDF does not show each row's amount", { rows: rows.length, missing: gone });
+}
+
 // The subtotal is the sum of the rows, with nothing for one that is Included or priced later.
 async function mustAddUp(app) {
   const { rows, subtotal } = await onScreen(app);
   const sum = rows.reduce((all, row) => all + (row.mode === "Included" ? 0 : Math.round((row.shown ?? 0) * row.quantity * 100)), 0) / 100;
   must(Math.abs(sum - subtotal) < 0.011, "the subtotal is not the sum of the rows", { sum, subtotal });
   return subtotal;
+}
+
+// Output's header and the saved quote's totals: what the quote was given, the same on both, and right to the cent.
+async function mustHaveItsTotals(kit, app, id) {
+  const { rows, amounts, total } = await onScreen(app);
+  const subtotal = await mustAddUp(app);
+  const cents = (value) => Math.round(value * 100);
+  const sum = amounts.reduce((all, shown) => all + cents(amount(shown)), 0);
+  must(sum === cents(subtotal), "the amounts on Output do not add up to its subtotal", { amounts: sum / 100, subtotal });
+  const { commercials: saved, pricing_reference: used } = await app.server(id);
+  const list = (await priceLists(kit.admin)).find((reference) => reference.id === used.id && reference.source === used.source);
+  must(list, "the quote's price list is not one of the server's");
+  const [currency, rate] = kit.have.typed === id ? [CURRENCY, RATE] : [list.currency, 1];
+  const header = { "#outputStatusPill": "Ready", "#outputSourceLabel": list.label.replace(/\s+/g, " ").trim(), "#outputPricingReferenceCurrency": currency, "#outputPricingReferenceTax": taxWords(list.tax),
+    "#outputQuoteExchangeRate": String(rate), "#outputTotalLines": `${rows.length} approved line${rows.length === 1 ? "" : "s"}` };
+  const wrong = [];
+  for (const [part, words] of Object.entries(header)) if ((await app.text(part)) !== words) wrong.push(part);
+  must(!wrong.length, "Output's header does not say what the quote has", wrong);
+  const { subtotal: net, tax_amount: tax, grand_total: gross, tax_rate: share } = saved;
+  must(saved.currency === currency && saved.exchange_rate === rate && taxWords({ label: saved.tax_label, rate: share }) === taxWords(list.tax), "the quote is saved with another currency, rate or tax", [saved.currency, saved.exchange_rate, share]);
+  must(net !== null && Math.abs(tax * 100 - net * 100 * share) < 0.5 + 1e-6 && cents(net) + cents(tax) === cents(gross), "the saved tax is not its rate times the subtotal, or the total is not their sum", { net, tax, gross, share });
+  must(cents(net) === cents(subtotal) && cents(gross) === cents(total), "Output shows other totals than the saved quote", { saved: [net, gross], shown: [subtotal, total] });
+  return { currency, rate, rows: rows.length, subtotal: net, tax, total: gross };
+}
+
+// What a downloaded Excel holds, once it has every row of Output with its amount, and formulas that give Output's totals.
+// runsTemplate: it is laid out by the run's own copy of Standard, so each row's quantity and amount stand beside its words.
+// The workspace's own template may have no quantity, or a description so narrow that a row's words take more lines.
+async function readExcel(app, bytes, { runsTemplate }) {
+  const { cells, words, formulas, places } = await app.workbook(bytes);
+  const { rows, amounts, subtotal, total, later } = await onScreen(app);
+  const missing = rowsMissing(rows, words);
+  must(!missing, "a row is missing from the Excel", { rows: rows.length, missing });
+  if (runsTemplate) {
+    const astray = rowsAstray(rows, amounts, places);
+    must(!astray, "a row of the Excel does not have its own quantity and amount beside it", { rows: rows.length, astray });
+  } else {
+    const lost = amountsMissing(amounts, places, formulas);
+    must(!lost, "the Excel does not have each row's amount", { rows: rows.length, missing: lost });
+  }
+  const values = formulas.map(({ value }) => Number(value));
+  must([subtotal, total].every((shown) => values.some((value) => Math.abs(value - shown) < 0.006)), "the Excel's totals are not formulas that give the app's totals", { app: [subtotal, total], excel: values });
+  return { cells, words, formulas, rows, subtotal, total, later };
 }
 
 // A file made for the customer holds the words that look like formulas as words, and nothing internal.
@@ -320,8 +415,8 @@ const onQuantities = (seat) => [
   }),
 ];
 
-const onListPrices = (seat) => [
-  step(seat, "RU-08", "Prices on Output are the price list's", async (kit, app) => {
+const onListPrices = (seat, lines = "RU-08") => [
+  step(seat, lines, "Prices on Output are the price list's", async (kit, app) => {
     kit.need("output", "the run's quote at Output");
     kit.need("priceList", "the run's price list");
     const priced = (await app.rows()).map((row) => [row, PRICES.find(([, name]) => name === row.listed)]).filter(([row, price]) => price && row.shown !== null);
@@ -435,6 +530,14 @@ const onOutput = (seat) => [
   }),
 ];
 
+const onTotals = (seat, which) => step(seat, "OUT-01 OUT-09", `The header and the totals of a quote ${which === "typed" ? "in another currency than its price list's" : "in its price list's currency"}, on the screen and as saved`, async (kit, app) => {
+  const id = kit.need(which, "the run's quote at Output");
+  if ((await app.quoteId()) !== id) await app.openQuote(id);
+  await app.priceEveryRow();
+  const seen = await mustHaveItsTotals(kit, app, id);
+  return seen;
+}, { skips: { "OUT-01": "the pill's other words (Draft, Confirm Quote Basis, Needs pricing)" } });
+
 // which: "output", the sign-in's quote at Output, or "typed", the one in another currency with words that look like formulas.
 const onFiles = (seat, which, texts = []) => [
   step(seat, texts.length ? "XP-01 XP-03 RU-02 RU-03 RU-04" : "XP-01 XP-03", "Download the Excel: every row, the template's label as text, totals that are formulas", async (kit, app) => {
@@ -448,24 +551,20 @@ const onFiles = (seat, which, texts = []) => [
     must(boxes.includes("Regenerating Excel|Building the workbook from the current reviewed rows."), "the box of the Excel has other words", boxes);
     await page.locator("#excelGeneratingModal").waitFor({ state: "hidden" });
     await app.idle();
-    const { cells, words, formulas } = await app.workbook(bytes);
-    const { rows, subtotal, total, later } = await onScreen(app);
-    const missing = rowsMissing(rows, words);
-    must(!missing, "a row is missing from the Excel", { rows: rows.length, missing });
-    const values = formulas.map(({ value }) => Number(value));
-    must([subtotal, total].every((shown) => values.some((value) => Math.abs(value - shown) < 0.006)), "the Excel's totals are not formulas that give the app's totals", { app: [subtotal, total], excel: values });
+    const { cells, words, formulas, rows, subtotal, total, later } = await readExcel(app, bytes, { runsTemplate: Boolean(kit.have.tagged) });
+    must(kit.have.typed !== id || !squash(words).includes(squash(LIGHT)), "the line with an X is in the Excel");
     // Its formulas are sums of cells and a rate times a cell: no typed words among them.
     must(formulas.every(({ formula }) => /^=?(SUM\([A-Z\d:,]+\)|ROUND\([A-Z]+\d+\*[\d.]+,2\))$/.test(squash(formula))), "typed words became a formula", formulas.length);
     if (kit.have.tagged && kit.have.label) {
       must(cells.includes(kit.have.label), "the Excel does not use the price list's template");
-      kit.have.labelled = true;
+      kit.have.labelled = { id, rows, subtotal, total };
     }
     mustBeForCustomers(words, "Excel", texts);
     must(!OTHER_UNITS.test(await app.text("#outputSidePanel")), "Output does not say sqm for square metres");
     must((await app.server(id)).exports?.xlsx?.stale === false, "the Excel is not stored with the quote");
     kit.have.excel ??= id;
     return { rows: rows.length, prices_typed: typed, priced_later: later, bytes: bytes.length, seconds, formulas: formulas.length, ...(texts.length ? { formula_words_as_text: texts.length } : {}) };
-  }, { skips: { ...(texts.length ? { "RU-02": "the app's pages other than Output", "RU-04": "a line's text through Re" } : {}), "XP-03": "how the sheet looks (logo, bold, centred, how amounts are written), the order of its parts, the word Included, an X'd row" } }),
+  }, { skips: { ...(texts.length ? { "RU-02": "the app's pages other than Output", "RU-04": "a line's text through Re" } : {}), "XP-03": `how the sheet looks (logo, bold, centred, how amounts are written), the order of its parts${which === "typed" ? "" : ", an X'd row"}` } }),
   step(seat, texts.length ? "XP-02 XP-06 RU-02 RU-03 RU-04" : "XP-02 XP-06", "View the PDF in a new tab: every row, the expected fonts", async (kit, app) => {
     kit.need("excel", "the run's quote with its Excel");
     const { page } = app;
@@ -494,16 +593,12 @@ const onFiles = (seat, which, texts = []) => [
     const words = (await app.readFile("pdf", bytes)).lines.join(" ");
     // Without the words that look like formulas: one of them holds the template's label too.
     const printed = texts.reduce((left, text) => left.replaceAll(squash(text), "|"), squash(words));
-    const { rows, subtotal, total } = await onScreen(app);
-    const missing = rowsMissing(rows, words, 18);
-    must(!missing, "a row is missing from the PDF", { rows: rows.length, missing });
-    // Whole amounts only: 234.50 is not in 1,234.50.
-    const amounts = words.match(/\d[\d,]*\.\d{2}(?!\d)/g) ?? [];
-    must([subtotal, total].every((shown) => amounts.includes(shown.toLocaleString("en-US", { minimumFractionDigits: 2 }))), "the PDF does not show the app's totals");
+    const shown = await onScreen(app);
+    mustBeInThePdf(words, shown);
     if (kit.have.tagged && kit.have.label) must(printed.includes(kit.have.label), "the PDF does not use the price list's template");
     mustBeForCustomers(words, "PDF", texts);
-    return { pages, bytes: bytes.length, seconds, rows: rows.length };
-  }, { skips: { ...(texts.length ? { "RU-04": "a line's text through Re" } : {}), "XP-06": "a row's words after the first 18 letters, its quantity and price, a blank page, the signature's place" } }),
+    return { pages, bytes: bytes.length, seconds, rows: shown.rows.length };
+  }, { skips: { ...(texts.length ? { "RU-04": "a line's text through Re" } : {}), "XP-06": "a row's words after the first 18 letters, its quantity, that its amount stands beside it, a blank page, the signature's place" } }),
 ];
 
 const onFinishedQuote = (seat) => [
@@ -549,15 +644,22 @@ const onFinishedQuote = (seat) => [
     await app.openQuote(copy);
     mustBeSameRows(rows, await app.rows(), "the copy has other rows");
     must(!(await app.server(copy)).exports?.xlsx?.exists, "the copy has an Excel nobody made");
-    await app.excel();
+    const bytes = await app.excel();
     await app.closeReady();
     must((await app.server(id)).exports.xlsx.exists, "the first quote lost its Excel");
-    return { copies: kit.have.copies.length, rows: rows.length };
-  }, { skips: "a copy of a quote left at Quote Basis or re-analysed, a line X'd and ticked back before the copy, the notes that a copy shows, a line left to price later in a copy" }),
-  step(seat, "DB-09", "The Dashboard's file links: current, stale and none", async (kit, app) => {
+    // The quote in another currency has terms that look like a formula in place of these.
+    if (kit.have.typed === id) return { copies: kit.have.copies.length, rows: rows.length };
+    const { cells } = await app.workbook(bytes);
+    const terms = TERMS.filter((term) => cells.includes(term)).length;
+    must(terms === TERMS.length, "a payment term has no cell of its own in the copy's Excel", terms);
+    return { copies: kit.have.copies.length, rows: rows.length, payment_terms: terms };
+  }, { skips: "a copy of a quote left at Quote Basis or re-analysed, a line X'd and ticked back before the copy, the notes that a copy shows, a line left to price later in a copy, a copy's PDF" }),
+  step(seat, "DB-09 XP-08 RU-05", "The Dashboard's file links: current, stale and none", async (kit, app) => {
     const id = kit.need("excel", "the run's quote with its Excel");
     const [stale, none] = kit.need("copies", "two copies of the run's quote");
     await app.openQuote(stale);
+    const { xlsx, pdf } = (await app.server(stale)).exports;
+    must(xlsx?.exists && !pdf?.exists, "a quote has no Excel, or a PDF that nobody asked for");
     await app.typeCell((await app.rows())[0].id, "unit_price_override", "13.75");
     await app.home();
     const says = async (quote) => {
@@ -566,12 +668,13 @@ const onFinishedQuote = (seat) => [
     };
     const seen = { stale: await says(stale), none: await says(none), current: await says(id) };
     must(seen.current[0] === "XLSX ready" && /^XLSX (stale - )?needs regeneration$/.test(seen.stale[0]) && /unavailable|Missing|needs regeneration/.test(seen.none[0]), "a file link does not say what the file is", seen);
+    must([seen.stale, seen.none].every(([, link]) => link === "PDF unavailable") && seen.current[1] === "PDF ready", "the PDF's link does not say whether there is one", seen);
     const coming = app.page.waitForEvent("download");
     await app.page.locator("#dashboardSelectedSessionPanel a.dashboard-export-link").first().click();
     const { size } = await fs.stat(await (await coming).path());
     must(size === (await app.server(id)).exports.xlsx.size_bytes, "the link gives another file");
-    return { ...seen, bytes: size };
-  }, { skips: "a stale file that is still kept, the PDF's link" }),
+    return { ...seen, pdf_after_excel_alone: "none", bytes: size };
+  }, { skips: { "DB-09": "a stale file that is still kept, the link of a stale PDF" } }),
 ];
 
 // A quote in another currency than its price list's, with its company typed in, not loaded, and a Quote Basis made up with no
@@ -584,7 +687,7 @@ const onMadeUpBasis = (seat, meanwhile = []) => [
     if (seat === "admin") await startQuote(kit, app, `T-${kit.tag}-2`, list);
     else await app.openQuote(kit.need("draft", "the run's staff quote"));
     await app.panel("customer");
-    await page.locator("#quoteCurrency").selectOption("USD");
+    await page.locator("#quoteCurrency").selectOption(CURRENCY);
     await page.locator("#quoteExchangeRate").fill(String(RATE));
     await page.locator("#quoteExchangeRate").press("Tab");
     const typed = (panel) => Object.fromEntries(Object.entries({ ...COMPANY, ...FORMULAS }).filter(([box]) => (box in CUSTOMER) === (panel === "customer")));
@@ -635,7 +738,7 @@ const onMadeUpBasis = (seat, meanwhile = []) => [
     return { rows: rows.length, no_size: "1 nos" };
   }),
   ...onListPrices(seat),
-  step(seat, "OUT-05 OUT-07", "abc and -5 are refused as a price, Use reference price brings the list's back, and a row with no price holds the Excel and the PDF", async (kit, app) => {
+  step(seat, "OUT-05 OUT-07 RU-07", "abc and -5 are refused as a price, Use reference price brings the list's back, and a row with no price holds the Excel and the PDF", async (kit, app) => {
     kit.need("typed", "the run's quote in another currency");
     const { page } = app;
     const shown = async (id) => (await app.row(id)).shown;
@@ -689,7 +792,7 @@ const onMadeUpBasis = (seat, meanwhile = []) => [
       await app.panel("basis");
       mustBeSameRows(rows, await app.confirmBasis(), `another Confirm changed ${name}`);
     }
-    return { currency: "USD", rate: RATE, rows: rows.length, typed_prices_kept: Object.values(typed) };
+    return { currency: CURRENCY, rate: RATE, rows: rows.length, typed_prices_kept: Object.values(typed) };
   }),
 ];
 
@@ -832,14 +935,15 @@ export const CORE_STEPS = [
     kit.have.ready = true;
     return { analyses_started: 0 };
   }),
-  step("admin", "AN-03", "Analyse the drawn booth", async (kit, app) => {
+  step("admin", "AN-03 AN-06", "Analyse the drawn booth", async (kit, app) => {
     kit.need("ready", "a quote that is ready to analyse");
     await app.page.locator("#sideNextButton").click();
     await app.page.locator("#analysisConfirmModal.is-open").waitFor();
     const seen = await app.analyse();
     kit.have.quote = kit.have.draft;
+    must(seen.questions === 0, "the analysis stopped to ask", seen.questions);
     return seen;
-  }, { usd: AI_DRAFT_RESERVE_USD, skips: "Known details with a stated size, a part seen in several renders, that no AI spend shows" }),
+  }, { usd: AI_DRAFT_RESERVE_USD, skips: { "AN-03": "Known details with a stated size, a part seen in several renders, that no AI spend shows", "AN-06": "where the AI's doubts stand" } }),
   step("admin", "QB-09", "Confirm with an undecided line is refused", async (kit, app) => {
     kit.need("quote", "the run's analysed quote");
     if (!(await app.findLine("undecided"))) throw new NotRun("the analysis left no line to decide");
@@ -877,8 +981,9 @@ export const CORE_STEPS = [
     kit.have.output = id;
     return { rows: rows.length };
   }),
-  ...onListPrices("admin"),
+  ...onListPrices("admin", "RU-08 PR-08"),
   ...onOutput("admin"),
+  onTotals("admin", "output"),
   ...onFiles("admin", "output"),
   step("admin", "QT-07", "The template's =1+1 is on the quote's Excel, as text", async (kit) => {
     kit.need("labelled", "an Excel with the run's template");
@@ -912,8 +1017,32 @@ export const CORE_STEPS = [
     must(now && ["shown", "quantity", "unit"].every((field) => now[field] === before[field]), "the service row lost its typed price", now && { shown: now.shown, mode: now.mode });
     return { price: now.shown };
   }),
+  step("admin", "RE-03", "Re adds words to that service row's line: Apply and Confirm give its row the words, and it keeps the typed price", async (kit, app) => {
+    const before = kit.need("service", "a price typed on a service row before the Re-Analyse");
+    await app.panel("basis");
+    const { now, proposed, said } = await app.askRe(SERVICE, `Add "${RE_WORDS}" at the end of this line.`);
+    const hasWords = (text) => squash(text).toLowerCase().includes(squash(RE_WORDS));
+    // Anything but the words alone is a model's doing, which the app then does as told: no fault of the app.
+    const asAsked = proposed && hasWords(proposed.text) && ["tag", "quantity", "unit"].every((field) => proposed[field] === now[field]);
+    if (!asAsked) {
+      await app.leaveRe();
+      if (proposed) throw new NotRun("the AI proposed another change than the one asked for");
+      if (said.unusable) throw new NotRun("the AI's reply could not be used");
+      must(said.kind !== "error", "Re gave an error in place of the AI's reply", said.code);
+      throw new NotRun(said.kind === "clarification" ? "the AI asked a question back" : "the AI answered without a change");
+    }
+    await app.applyRe();
+    must(hasWords(await app.basisLine(SERVICE).innerText()), "the line does not have the words that Apply gave it");
+    const rows = await app.confirmBasis();
+    const at = rows.findIndex((row) => row.id === SERVICE);
+    must(at >= 0 && hasWords(rows[at].description) && hasWords((await app.output()).rows[at][1]), "the row does not have the words that Apply gave its line");
+    const { shown, quantity, unit, mode } = rows[at];
+    must(shown === before.shown && quantity === before.quantity && unit === before.unit, "the row lost its typed price or its size through Re", { shown, quantity, mode });
+    return { applied: 1, price: shown };
+  }, { usd: AI_DRAFT_RESERVE_USD }),
   ...onMadeUpBasis("admin"),
   ...onFiles("admin", "typed", Object.values(FORMULAS)),
+  onTotals("admin", "typed"),
   ...onMadeUpBasis("staff", [step("admin", "DB-02 DB-15", "Staff's quote at Quote Basis, for the admin: who made it, view only, and Next says why not", async (kit, app) => {
     const theirs = kit.as("staff").need("typed", "the run's staff quote");
     const { staff } = kit.seats;
@@ -949,6 +1078,7 @@ export const CORE_STEPS = [
     return { quotes_listed: cards.length, made_by: "the staff sign-in", note: "View only", controls_on: on, said: said[0], saves: 0 };
   }), ...onQuantities("staff")]),
   ...onOutput("staff"),
+  onTotals("staff", "typed"),
   ...onFiles("staff", "typed", Object.values(FORMULAS)),
   ...onFinishedQuote("staff"),
   step("admin", "DB-15", "Staff's finished quote, for the admin: its Excel and PDF open, and a missing one says why not", async (kit, app) => {
@@ -993,6 +1123,24 @@ export const CORE_STEPS = [
     must(answers.every((status) => [403, 404].includes(status)), "staff can read the admin's quote or file", answers);
     return { own_listed: listed.length, others_listed: 0, by_address: answers };
   }),
+  step("admin", "XP-05", "The price list back on Default: the same quote's Excel has the same rows and totals, and nothing of the run's template", async (kit, app) => {
+    const { page } = app;
+    const list = kit.need("priceList", "the run's price list");
+    const before = kit.need("labelled", "an Excel with the run's template");
+    await app.home();
+    await app.settings("manage");
+    await app.pickPriceList(list);
+    await page.locator("#pricingReferenceTemplateSelect:enabled").selectOption("default");
+    await page.waitForFunction((says) => document.querySelector("#pricingReferenceModal").innerText.includes(says), `Quotes priced with "${list}" now use the workspace default (`);
+    await app.closeSettings();
+    await app.openQuote(before.id);
+    const { cells, rows, subtotal, total } = await readExcel(app, await app.excel(), { runsTemplate: false });
+    await app.closeReady();
+    mustBeSameRows(before.rows, rows, "with another template the quote has other rows");
+    must(subtotal === before.subtotal && total === before.total, "with another template the quote has other totals");
+    must(!cells.includes(kit.have.label), "the Excel still uses the run's template");
+    return { rows: rows.length, subtotal, total, label: "gone" };
+  }, { skips: "how each Excel looks, that a row's quantity and amount stand beside its words with the workspace default, and which template that is" }),
 ];
 
 // After a release's extra steps (--steps), because these take the made-up items away.
@@ -1009,12 +1157,18 @@ export const DELETE_STEPS = [
     await app.page.waitForFunction((gone) => !state.quoteSessionDeleteBusy && !state.quoteSessions.some((quote) => quote.session_id === gone), id);
     must(!(await app.server(id)), "the quote is still on the server");
     return { deleted: 1, after_cancel: "still there" };
-  }, { skips: "the question's words, its files afterwards" })),
-  ...bothSeats((seat) => step(seat, "DB-13", "Select two quotes and delete them together", async (kit, app) => {
+  }, { skips: seat === "staff" ? "the question's words" : "the question's words, its files afterwards" })),
+  // The staff sign-in's finished quote is one of its two, so its Excel is asked for by address before and after. The admin's
+  // was analysed again and has no file that is still good.
+  ...bothSeats((seat) => step(seat, seat === "staff" ? "DB-13 DB-12" : "DB-13", "Select two quotes and delete them together", async (kit, app) => {
     const [, second] = kit.need("copies", "two copies of the run's quote");
     if (!second) throw new NotRun("it needs a second copy of the run's quote, which this run could not make");
     const ids = [second, kit.need("quote", "the run's analysed quote")];
     const { page } = app;
+    const excel = seat === "staff" && kit.have.excel === ids[1] ? new URL((await app.server(ids[1])).exports.xlsx.url, app.window.baseUrl).href : null;
+    const answers = async () => (await page.request.get(excel)).status();
+    const before = excel && await answers();
+    must(!excel || before === 200, "the quote's Excel does not open by its address", before);
     await app.home();
     await page.locator("#dashboardSelectModeButton").click();
     for (const id of ids) await app.card(id).locator("[data-dashboard-select]").check();
@@ -1024,8 +1178,10 @@ export const DELETE_STEPS = [
     await page.locator("#confirmQuoteSessionDeleteButton").click();
     await page.waitForFunction((gone) => !state.quoteSessionDeleteBusy && gone.every((id) => !state.quoteSessions.some((quote) => quote.session_id === id)), ids);
     for (const id of ids) must(!(await app.server(id)), "a quote is still on the server");
-    return { deleted: ids.length };
-  }, { skips: "Select all visible, the count's words, the x on a listed quote, a quote deleted in another tab" })),
+    const after = excel && await answers();
+    must(!excel || after === 404, "a deleted quote's Excel still opens by its address", after);
+    return { deleted: ids.length, ...(excel ? { excel_by_address: [before, after] } : {}) };
+  }, { skips: { "DB-13": "Select all visible, the count's words, the x on a listed quote, a quote deleted in another tab" } })),
   step("admin", "QT-08", "Delete the template: Cancel, then Delete", async (kit, app) => {
     const { page } = app;
     const name = kit.need("template", "the run's template");

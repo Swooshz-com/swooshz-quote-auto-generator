@@ -28,6 +28,16 @@ export class RunAi {
     return this.ledger.refusal(usd);
   }
 
+  // What the OK's ledger holds now. One that can no longer be read is told as that, and never holds up a clean-up.
+  summary() {
+    if (!this.ledger) return { cap_usd: 0, spent_usd: 0 };
+    try {
+      return this.ledger.summary();
+    } catch (error) {
+      return { within_cap: false, not_read: error.message };
+    }
+  }
+
   async priceListSave() { await this.#fixed("price list save", AI_PRICING_ENRICHMENT_USD); }
   async priceFileRead() { await this.#fixed("price file read", AI_DRAFT_RESERVE_USD); }
 

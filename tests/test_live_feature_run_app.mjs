@@ -13,10 +13,10 @@ import { ADMIN, assertNothingPrivate, CUSTOMER, outputOf, StaffsApp } from "./li
 import { drive } from "./live_run_driver.mjs";
 
 // What a run where nothing goes wrong proves of the checklist, by role: whole lines, and lines of which the run says what is left.
-const BOTH = "SI-01 SI-02 SI-03 SI-07 UP-02 CU-01 CU-07 QC-02 QB-06 QB-10 OUT-02 OUT-03 OUT-04 OUT-05 OUT-06 OUT-07 XP-01 XP-02 RO-03 DB-02 RU-03 RU-08";
-const BOTH_IN_PART = "QC-03 QB-09 XP-03 XP-06 RO-02 DB-09 DB-11 DB-12 DB-13 RU-02 RU-04";
+const BOTH = "SI-01 SI-02 SI-03 SI-07 UP-02 CU-01 CU-07 QC-02 QB-06 QB-10 OUT-02 OUT-03 OUT-04 OUT-05 OUT-06 OUT-07 OUT-09 XP-01 XP-02 XP-08 RO-03 DB-02 RU-03 RU-05 RU-07 RU-08";
+const BOTH_IN_PART = "QC-03 QB-09 OUT-01 XP-03 XP-06 RO-02 DB-09 DB-11 DB-12 DB-13 RU-02 RU-04";
 const PROVED = {
-  A: { PASS: `${BOTH} QT-07 AN-02 QB-02 DB-15 DB-01 DB-05 DB-06`, PART: `${BOTH_IN_PART} PR-03 PR-04 PR-09 PR-11 QT-02 QT-08 AN-03 AN-05` },
+  A: { PASS: `${BOTH} QT-07 AN-02 QB-02 DB-15 PR-08 RE-03 RE-02 DB-01 DB-05 DB-06`, PART: `${BOTH_IN_PART} PR-03 PR-04 PR-09 PR-11 QT-02 QT-08 AN-03 AN-05 AN-06 XP-05` },
   S: { PASS: BOTH, PART: `${BOTH_IN_PART} PR-02 QC-04` },
 };
 // This machine makes its PDF with Excel where CI and live use LibreOffice, whose fonts XP-06 expects.
@@ -54,10 +54,21 @@ test("a whole run: every core line passes, every line has a result, and staff's 
   const from = (file) => JSON.stringify(new URL(file, import.meta.url).href);
   fs.writeFileSync(steps, `import { CORE_STEPS } from ${from("../scripts/lib/live-run-steps.mjs")};
   import { saysOf } from ${from("live_run_app.mjs")};
+  import fs from "node:fs";
   export default ({ step }) => [step("admin", "DB-05", "Staff's quote on a Dashboard with a fault", (kit, app) => saysOf(CORE_STEPS.find(({ seat, lines }) => seat === "admin" && lines.includes("DB-02")), kit, app, {
     maker: () => { dashboardSessionCreatorText = () => ${JSON.stringify(ADMIN.email)}; },
     list: () => { document.querySelector("#dashboardSessionsList [data-quote-session-id]").remove(); },
-  })), step("admin", "DB-06", "A PDF that the server refuses ends its step at once", async (kit, app) => {
+  })), step("admin", "RE-02", "Re gives another answer than the one asked for: the step is not run, and Re is closed with the line as it was", async (kit, app) => {
+    const said = [];
+    for (const reply of [{ question: "TEST: which site?" }, { text: "Project management fee and site coordination", tag: null, quantity: null, unit: "lot" }]) {
+      fs.writeFileSync(${JSON.stringify(path.join(app.run.runRoot, "basis-chat-reply.json"))}, JSON.stringify(reply));
+      await app.openQuote(kit.have.quote);
+      const before = await app.rows();
+      await CORE_STEPS.find(({ lines }) => lines.includes("RE-03")).run(kit, app).then(() => said.push("nothing"), (error) => said.push(error.constructor.name + ": " + error.message));
+      said.push((await app.page.locator("#basisChatOverlay").isHidden()) && JSON.stringify(await app.rows()) === JSON.stringify(before));
+    }
+    return { said };
+  }), step("admin", "DB-06", "A PDF that the server refuses ends its step at once", async (kit, app) => {
     // The copy has no PDF yet.
     await app.openQuote(kit.have.copies[0]);
     await app.page.evaluate(() => {
@@ -75,6 +86,8 @@ test("a whole run: every core line passes, every line has a result, and staff's 
     throw new Error("planted.person@example.com ${ADMIN.password}\\n  - locator resolved to <p>${CUSTOMER}</p>");
   })];\n`);
   const settings = app.settings({ steps });
+  // What the made-up AI answers in Re.
+  fs.writeFileSync(path.join(app.run.runRoot, "basis-chat-reply.json"), JSON.stringify({ text: "Project management fee and site coordination", tag: null, quantity: null, unit: null }));
   const printed = [];
   const usedFiles = watchFiles(t);
   const code = await drive(settings, (line) => printed.push(line));
@@ -96,6 +109,7 @@ test("a whole run: every core line passes, every line has a result, and staff's 
     if (word === "PART") assert.ok(done.some((entry) => entry.not_covered), `${line} ${role} does not say what is left`);
   }
   assert.deepEqual([result.counts.pass + result.counts.part + result.counts.fail + result.counts.not_run, result.notices], [result.lines.length, []]);
+  assert.deepEqual(row("RE-02", "A").steps[0].saw, { said: ["NotRun: the AI asked a question back", true, "NotRun: the AI proposed another change than the one asked for", true] });
   assert.deepEqual(row("DB-06", "A").steps[0].saw, { said: "the app made no PDF", soon: true });
   assert.deepEqual(row("DB-05", "A").steps[0].saw, { maker: "the Dashboard does not say who made the quote", list: "an admin's Dashboard does not list every quote" });
   assert.deepEqual(result.waited_out, [], "the run went over the request limit by its own saves");

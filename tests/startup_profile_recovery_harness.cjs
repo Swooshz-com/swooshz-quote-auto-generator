@@ -20,13 +20,22 @@ function extract(name, text = source) {
 }
 
 assert.ok(boot.startsWith('async function boot() {'));
+// What the page's reader gives for a body cut short or not JSON.
+const jsonFromResponse = (response) => response.json().catch(() => ({ status: 'failed', response_parse_failed: true }));
+const startupReads = source.match(/\nclass StartupReads \{[^]*?\n\}\n/)[0];
 
-async function check(mode) {
+// kept: what the page restored that changes which question goes out early, or whether the early list still counts.
+async function check(mode, kept = {}) {
   const calls = [];
   let release;
   const pending = new Promise(resolve => { release = resolve; });
   const c = {
-    state: { isBooting: true, activeAppView: 'quote', activeJob: null },
+    state: { isBooting: true, activeAppView: kept.view || 'quote', activeJob: null, signInId: 'now' },
+    jsonFromResponse,
+    fetch: async (url) => { calls.push(['ask-early', url]); return { status: 200, json: async () => ({ browser_recovery_scope: 'current', early: url }) }; },
+    getJson: async (url) => { calls.push(['ask', url]); return { ok: true, status: 200, data: {} }; },
+    safeWorkspaceViewJson: () => (kept.view ? { activeAppView: kept.view } : null),
+    ownQuoteSaves: { unanswered: () => kept.unanswered || null },
     safeSessionJson: () => null,
     isPlainObject: value => value && typeof value === 'object' && !Array.isArray(value),
     QUOTE_SESSION_STATE_VERSION: 1,
@@ -49,24 +58,29 @@ async function check(mode) {
     initializeSession: async () => mode !== 'session-failed',
     // The What's new list loads once sign-in is ready (#198).
     whatsNewPanel: { load: async () => calls.push(['whats-new']) },
-    restoredWorkspaceViewState: () => null,
+    restoredWorkspaceViewState: () => (kept.view ? { activeAppView: kept.view, signInId: kept.newSignIn ? 'before' : 'now' } : null),
+    clearDashboardOperation() {}, saveWorkspaceViewState() {}, overlayKeptForSignIn: () => '',
+    keptQuoteIsSettled: () => kept.settled === true, keptQuoteIsOnDashboard: () => kept.onDashboard !== false,
+    returnToDashboard: async () => calls.push(['return-to-dashboard']),
     authenticationRecoveryMarkerPresent: () => false,
-    restoredDashboardOperation: () => null,
-    loadProfiles: async () => {
-      calls.push(['profiles']);
+    restoredDashboardOperation: () => kept.operation || null,
+    dashboardOperationLoadingOptions: () => ({}),
+    loadProfiles: async (read) => {
+      calls.push(['profiles', (await read('/api/profiles')).data.early || '']);
       if (mode === 'throw') throw new Error('synthetic prerequisite failure');
       if (mode === 'pending') return pending;
       return mode === 'ready';
     },
-    setInitialValues: async () => { calls.push(['restore']); return true; },
+    setInitialValues: async () => { calls.push(['restore']); c.state.activeJob = kept.job || null; return true; },
     dropSettledIdleCopies: async () => {}, refusedQuoteSave: { own: () => ({ unsent: null }) }, sayEntryNotKept() {}, halfTypedReMessage: { sayIfNotPutBack() {} },
     applyWorkspaceViewState() {}, showQuoteFlow: () => calls.push(['quote']),
     showDashboard: () => calls.push(['dashboard']), checkHealth() {},
     syncControlStates: () => calls.push(['persist']),
     finishAuthenticationRecovery: () => calls.push(['auth-finish']),
     resumeSavedJob: async () => calls.push(['resume-job']),
-    resumeDashboardOperation: async () => calls.push(['resume-dashboard']),
-    loadQuoteDashboard: async () => calls.push(['load-dashboard']),
+    // An action that could not go on leaves staff on the Dashboard.
+    resumeDashboardOperation: async () => { calls.push(['resume-dashboard']); return false; },
+    loadQuoteDashboard: async ({ read, preserveViewState }) => { calls.push(['load-view', preserveViewState], ['load-dashboard', read ? (await read('/api/quote-sessions')).data.early || '' : 'asked now']); },
     restoreRestorableOverlay: () => calls.push(['overlay']),
     withErrorCode: (text) => text,
     showOlderRecoveryCopyHoldNotice: () => calls.push(['older-copy-notice']),
@@ -76,7 +90,7 @@ async function check(mode) {
       noteSize() {} },
   };
   vm.createContext(c);
-  vm.runInContext(readiness + extract('workspaceViewIsFromEarlierSignIn') + extract('basisChatReplyWaits') + boot, c);
+  vm.runInContext(startupReads + readiness + extract('workspaceViewIsFromEarlierSignIn') + extract('basisChatReplyWaits') + boot, c);
   const result = c.boot();
   if (mode === 'pending') {
     await new Promise(setImmediate);
@@ -85,6 +99,7 @@ async function check(mode) {
     release(false);
   }
   await result;
+  if (Object.keys(kept).length) return calls;
   if (mode === 'ready') {
     assert.strictEqual(c.state.isBooting, false);
     for (const event of ['tab-id','whats-new','restore','reconcile','persist','resume-job','auth-finish','overlay','reference-tax-notice','older-copy-notice','held-notice']) {
@@ -109,6 +124,90 @@ async function check(mode) {
     }
   }
 }
+// The list asked for with the session (#429) counts on the Dashboard, unless a job or an unfinished action goes on or a save
+// of the page just left has no answer: each may change it after it was read. A refresh on a quote asks for no list.
+async function checkEarlyList() {
+  const early = '/api/quote-sessions';
+  const cases = [
+    [{ view: 'dashboard' }, [early], early],
+    [{ view: 'dashboard', job: { type: 'generate' } }, [early], 'asked now'],
+    [{ view: 'dashboard', operation: { type: 'duplicate' } }, [early], 'asked now'],
+    [{ view: 'dashboard', unanswered: { change: false } }, [early], 'asked now'],
+    [{ view: 'quote' }, [], undefined],
+  ];
+  for (const [kept, asked, used] of cases) {
+    const calls = await check('ready', kept);
+    assert.deepStrictEqual(calls.filter(x => x[0] === 'ask-early').map(x => x[1]), ['/api/profiles', ...asked], JSON.stringify(kept));
+    assert.deepStrictEqual(calls.filter(x => x[0] === 'profiles').map(x => x[1]), ['/api/profiles'], JSON.stringify(kept));
+    assert.strictEqual(calls.find(x => x[0] === 'load-dashboard')?.[1], used, JSON.stringify(kept));
+    const order = ['tab-id', 'ask-early', 'scope-check', 'profiles'].map(event => calls.findIndex(x => x[0] === event));
+    assert.deepStrictEqual([...order].sort((a, b) => a - b), order, 'an early answer was used before the other sign-ins were checked');
+  }
+  return cases.length;
+}
+
+// The kept quote is compared with the server's before anything shows, unless all of it is saved and the page goes to the
+// Dashboard, also from a quote left open before a new sign-in (#429).
+async function checkKeptQuote() {
+  const cases = [
+    [{ view: 'dashboard', settled: true }, ['load-view true']],
+    [{ view: 'dashboard' }, ['reconcile', 'load-view true']],
+    [{ view: 'quote', settled: true }, ['reconcile']],
+    [{ view: 'quote', settled: true, newSignIn: true }, ['load-view false']],
+    [{ view: 'quote', newSignIn: true }, ['reconcile', 'return-to-dashboard']],
+    [{ view: 'quote', settled: true, newSignIn: true, onDashboard: false }, ['reconcile']],
+  ];
+  for (const [kept, expected] of cases) {
+    const calls = await check('ready', kept);
+    assert.deepStrictEqual(calls.filter(x => ['reconcile', 'return-to-dashboard', 'load-view'].includes(x[0])).map(x => x.join(' ')), expected, JSON.stringify(kept));
+  }
+  // Each thing that waits, or may be missing on the server, keeps it from being settled.
+  const settled = (change = {}) => {
+    const c = vm.createContext({ state: { pricingDraftVersion: 'v1', basisChat: {}, activeJob: null }, validQuoteDraftVersion: (value) => value === 'v1',
+      recoveryCleanDraftVersion: () => 'v1', ownQuoteSaves: { unanswered: () => null }, quoteSaveConflict: { held: () => false }, entryNotKept: null,
+      halfTypedReMessage: { now: () => null }, basisChatReplyWaits: () => false, draftFileContents: { listIsOwed: () => false }, ...change });
+    return vm.runInContext(extract('keptQuoteIsSettled') + ';keptQuoteIsSettled()', c);
+  };
+  const waits = [{ state: { pricingDraftVersion: 'create' } }, { state: { pricingDraftVersion: false } }, { recoveryCleanDraftVersion: () => '' },
+    { ownQuoteSaves: { unanswered: () => ({ change: false }) } }, { quoteSaveConflict: { held: () => true } }, { entryNotKept: { text: '7' } },
+    { halfTypedReMessage: { now: () => ({ text: 'Re' }) } }, { basisChatReplyWaits: () => true }, { draftFileContents: { listIsOwed: () => true } }];
+  assert.strictEqual(settled(), true);
+  waits.forEach((change, index) => assert.strictEqual(settled(change), false, 'waiting work ' + index));
+  return cases.length + waits.length;
+}
+
+// An early answer counts once, only for the person signed in, only whole and only for a few seconds; else it is asked again.
+async function checkEarlyAnswers() {
+  const own = { status: 200, json: async () => ({ browser_recovery_scope: 'me', list: 1 }) };
+  const cases = [
+    ['own', own, 0, true], ['at the limit', own, 5000, true], ['too old', own, 5001, false], ['a clock set back', own, -1, false],
+    ['of another person', { status: 200, json: async () => ({ browser_recovery_scope: 'other' }) }, 0, false],
+    ['that names nobody', { status: 200, json: async () => ({}) }, 0, false],
+    ['nobody signed in', { status: 200, json: async () => ({ browser_recovery_scope: '' }) }, 0, false, ''],
+    ['refused', { status: 401, json: async () => ({ status: 'auth_required', browser_recovery_scope: 'me' }) }, 0, false],
+    ['cut short', { status: 200, json: async () => { throw new SyntaxError('cut'); } }, 0, false],
+    ['no data', { status: 200, json: async () => null }, 0, false],
+    ['lost', null, 0, false],
+  ];
+  for (const [name, response, age, counts, scope = 'me'] of cases) {
+    let now = 1000000;
+    const again = [];
+    const c = vm.createContext({ jsonFromResponse });
+    vm.runInContext(startupReads + ';this.StartupReads = StartupReads;', c);
+    const reads = new c.StartupReads({ now: () => now, scope: () => scope,
+      ask: async () => { if (!response) throw new TypeError('lost'); return response; },
+      askAgain: async (...asked) => { again.push(asked); return 'asked again'; } });
+    reads.start('/list');
+    await new Promise(setImmediate);
+    now += age;
+    const first = await reads.answer('/list', { log: false });
+    if (counts) assert.deepStrictEqual([first.ok, first.status, first.data.list, again.length], [true, 200, 1, 0], name);
+    else assert.deepStrictEqual([first, again], ['asked again', [['/list', { log: false }]]], name);
+    assert.strictEqual(await reads.answer('/list'), 'asked again', name + ': used twice');
+  }
+  return cases.length;
+}
+
 // Run the maintained driver's actual baseline prefix with the production save
 // owner and explicitly released acknowledgements, without browser timing.
 async function checkSaveCompletionBoundary() {
@@ -278,5 +377,7 @@ async function checkSaveCompletionBoundary() {
     assert.strictEqual(JSON.stringify({snapshot,references}),before);
   }
   const completionCases = await checkSaveCompletionBoundary();
-  process.stdout.write(JSON.stringify({status:'PASS', cases:5, referenceCases:cases.length, contentCases:contentCases.length, completionCases, baseCompletionRed:true, headCompletionGreen:true})+'\n');
+  const earlyCases = await checkEarlyList() + await checkEarlyAnswers();
+  const keptCases = await checkKeptQuote();
+  process.stdout.write(JSON.stringify({status:'PASS', cases:5, referenceCases:cases.length, contentCases:contentCases.length, completionCases, earlyCases, keptCases, baseCompletionRed:true, headCompletionGreen:true})+'\n');
 })().catch(e => { console.error(e); process.exitCode=1; });
