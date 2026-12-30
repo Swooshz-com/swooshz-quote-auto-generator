@@ -24,6 +24,7 @@ import { OkError, readOkLine, ReleaseFiles, ReleaseOk } from "../scripts/lib/liv
 import { AppPage } from "../scripts/lib/live-run-page.mjs";
 import { QuoteFlow } from "../scripts/lib/quote-flow-steps.mjs";
 import { CORE_STEPS, DELETE_STEPS, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
+import { StepView } from "../scripts/lib/live-run-view.mjs";
 import { syntheticPdf } from "../scripts/lib/synthetic-quote-run.mjs";
 import { isPass, liveFeatureRun, parseArgs, RUN_FILES, withoutPrivate } from "../scripts/live-feature-run.mjs";
 import { UsageError } from "../scripts/rehearsal-check.mjs";
@@ -321,11 +322,13 @@ test("a create answered by something in front of the app counts as lost, whateve
     assert.equal(seen.items.find("quote", FRESH).state, "made", `${status}: the app says it is this sign-in's`);
   }
   // A plain no from the app leaves nothing to look for, until the page asks again.
-  const run = await ready();
-  (await ask(run, "POST", "/api/quote-sessions", save)).answered(429, {});
-  assert.equal(run.items.find("quote", FRESH).saidNo, true);
-  (await ask(run, "POST", "/api/quote-sessions", save)).unanswered();
-  assert.equal(run.items.find("quote", FRESH).saidNo, false);
+  for (const [kind, id, route, data] of [["quote", FRESH, "/api/quote-sessions", save], ["price_list", "test-new-list", PRICES, list("test-new-list")]]) {
+    const run = await ready();
+    (await ask(run, "POST", route, data)).answered(429, {});
+    assert.equal(run.items.find(kind, id).saidNo, true);
+    (await ask(run, "POST", route, data)).unanswered();
+    assert.equal(run.items.find(kind, id).saidNo, false, kind);
+  }
 });
 
 test("a run that was stopped while a rule waited lets that write out no more", async () => {
@@ -499,6 +502,7 @@ test("R8: no OK for AI, no room, an unreported cost, no job id or High Quality w
   unreported.app.aiTotal = { status: "unavailable" };
   await refused(unreported, "POST", "/api/jobs", { ...job("basis_chat", OWN.quote), job_id: "job-" + "2".repeat(12) });
   assert.equal(unreported.ledger.closed, true);
+  assert.match(await unreported.ai.refusal(0.01), /was not reported/);
   await refused(await ready(), "POST", "/api/jobs", { ...job("draft", OWN.quote), job_id: undefined });
   for (const mode of ["high_quality", "xhigh", "High_Accuracy ", 1, null]) await refused(await ready(), "POST", "/api/jobs", job("draft", OWN.quote, { analysis_mode: mode }));
   await ask(await ready({ highQuality: true }), "POST", "/api/jobs", job("draft", OWN.quote, { analysis_mode: "high_quality" }));
@@ -510,6 +514,8 @@ test("R8: one OK has one ledger: what one run uses, the next run cannot use agai
   const open = (tag, capUsd = 0.6, record = "1") => OkLedger.open(file, { record, capUsd, tag });
   const first = open("first");
   first.settle(first.book("price list save", 0.1), 0.1, "fixed");
+  const over = OkLedger.open(path.join(work, "over-ok.jsonl"), { record: "1", capUsd: 0.3, tag: "x" });
+  assert.throws(() => over.settle(over.book("draft", 0.25), 0.31, "reported"), /over the US\$0\.3 cap/);
   // Booked, and then that run was killed: it stays counted.
   first.book("draft", 0.25);
   assert.equal(open("second").spentUsd, 0.35);
@@ -545,7 +551,9 @@ test("R8: a paid job the app lost is not free: it stays counted and closes the l
   const paid = { ...job("draft", OWN.quote) };
   for (const answer of [(ticket) => ticket.answered(202, {}), (ticket) => ticket.answered(502, null), (ticket) => ticket.unanswered()]) {
     const run = await ready();
-    answer(await ask(run, "POST", "/api/jobs", paid));
+    const ticket = await ask(run, "POST", "/api/jobs", paid);
+    assert.equal(ticket.wantsAnswer, true, "whoever sends it must tell its answer");
+    answer(ticket);
     // The app was restarted: it no longer knows the job.
     await refused(run, "POST", PRICES, list("test-new-list"));
     assert.deepEqual([run.ledger.spentUsd, run.ledger.closed], [0.25, true]);
@@ -900,6 +908,9 @@ test("clean-up is not done while something of the run's may still be there", asy
   assert.deepEqual([stuck.done, stuck.check.still_there.length], [false, 4]);
   assert.equal((await cleaning({ answers: [500, 500] })).done, false);
   assert.equal((await cleaning()).done, true);
+  // One the app refused to make: nothing to look for, nothing taken away.
+  const never = await cleaning({ before: (run) => answered(run, [400]) });
+  assert.deepEqual([never.done, never.removed, never.waits, never.check.not_seen], [true, ALL_OWN, [], []]);
 });
 
 test("a run that left something, saw a page fault or a 5xx, was stopped or has a failed line is not a pass", () => {
@@ -950,8 +961,9 @@ test("R11: an item that was there before and is gone is a failure only if this r
     Object.assign(entry, { id: REAL.quote, deleteSent: true });
     app.items.quote.delete(REAL.quote);
   } });
-  assert.deepEqual([own.check.missing_by_this_run, own.check.not_seen_any_more], [[{ kind: "quote", id: REAL.quote }], []]);
-  assert.equal((await cleaning({ before: ({ app }) => { app.defaultTemplate = REAL.template; } })).check.default_template_same, false);
+  assert.deepEqual([own.check.missing_by_this_run, own.check.not_seen_any_more, own.done], [[{ kind: "quote", id: REAL.quote }], [], false]);
+  const changed = await cleaning({ before: ({ app }) => { app.defaultTemplate = REAL.template; } });
+  assert.deepEqual([changed.check.default_template_same, changed.done], [false, false]);
 });
 
 test("R13: every step is for a line and role of the checklist, and a line without a step is never a pass", async () => {
@@ -1268,6 +1280,7 @@ class MadeUpSite {
     if (quote && method === "DELETE") return json({}, this.quotes.delete(quote) ? 200 : 404);
     if (url === "/static/app.js") return say(200, "text/javascript", "app");
     if (url === "/to-page") return say(302, "text/plain", "", { location: "/page?there" });
+    if (url === "/to-other") return say(302, "text/plain", "", { location: this.away + "/x" });
     if (url === "/to-away") return say(302, "text/plain", "", { location: "https://other.example.test/x" });
     if (url === "/api/log") return say(this.logStatus ?? 200, "text/plain", "", this.logStatus ? { location: `/api/quote-sessions/${REAL.quote}` } : {});
     if (url === "/pdf") return say(200, "application/pdf", syntheticPdf(2), { "content-disposition": "inline; filename=x.pdf" });
@@ -1458,6 +1471,9 @@ test("a page that does not open says for which case, and whether its tab ended, 
 
 test("R9: a step has no other way out: request object, its own routes, pop-ups, web sockets, service workers", async () => {
   const site = await MadeUpSite.start();
+  // A second site that does answer, so only the rule keeps a read from it.
+  const other = await MadeUpSite.start();
+  site.away = other.base;
   const real = `/api/quote-sessions/${REAL.quote}`;
   const tries = {
     "request.delete": (page) => page.request.delete(site.base + real),
@@ -1465,7 +1481,9 @@ test("R9: a step has no other way out: request object, its own routes, pop-ups, 
     "request.fetch": (page) => page.request.fetch(site.base + real, { method: "delete" }),
     "request.get with a method": (page) => page.request.get(site.base + real, { method: "DELETE" }),
     "request.fetch of a request": (page, seen) => page.request.fetch(seen),
-    "request to another site": (page) => page.request.get("https://other.example.test/"),
+    "request to another site": (page) => page.request.get(other.base + "/page"),
+    "the answer of a read": async (page) => (await page.request.get(site.base + "/page"))._request.delete(site.base + real),
+    "a part of the context that is not named": (page) => page.context().storageState(),
     "context.request": (page) => page.context().request.delete(site.base + real),
     "page.route": (page) => page.route("**/*", (route) => route.continue()),
     "context.unrouteAll": (page) => page.context().unrouteAll(),
@@ -1492,6 +1510,21 @@ test("R9: a step has no other way out: request object, its own routes, pop-ups, 
       const found = new Promise((resolve) => { context.once("page", function onPage() { resolve(this); }); });
       await context.newPage();
       await (await found).request.delete(site.base + real);
+    },
+    "what a listener is called with": async (page) => {
+      const context = page.context();
+      const found = new Promise((resolve) => { context.once("page", resolve); });
+      await context.newPage();
+      await (await found).request.delete(site.base + real);
+    },
+    "what a listener in a set of options is called with": async (page) => {
+      let found;
+      await Promise.all([page.waitForEvent("request", { predicate: (request) => Boolean(found = request) }), page.evaluate(() => { fetch("/static/app.js"); })]);
+      await found.frame().page().request.delete(site.base + real);
+    },
+    "what a binding is called with": async (page) => {
+      const found = new Promise((resolve) => { page.exposeBinding("tell", resolve).then(() => page.evaluate(() => { window.tell(); })); });
+      await (await found).page.request.delete(site.base + real);
     },
     "headers of its own": (page) => page.setExtraHTTPHeaders({ "X-HTTP-Method-Override": "DELETE" }),
     "a pop-up": async (page) => {
@@ -1533,13 +1566,21 @@ test("R9: a step has no other way out: request object, its own routes, pop-ups, 
     }
     assert.deepEqual(site.writes, []);
     assert.ok(site.quotes.has(REAL.quote));
-    // Reading with it still works.
+    assert.equal(run.guard.stopReason, "a step used the request object to write", "the first try stops the run");
+    // Reading with it still works, and a redirect is not followed.
     const page = await run.window.steps.context.newPage();
     assert.equal((await page.request.get(site.base + real)).status(), 200);
+    assert.equal((await page.request.get(site.base + "/to-other")).status(), 302);
+    assert.deepEqual(other.seen, []);
   } finally {
     await run.browser.close();
     await site.close();
+    await other.close();
   }
+});
+
+test("a step is never handed a function that something of Playwright's gives back", () => {
+  assert.equal(new StepView(new (class { pages() { return () => "sent"; } })(), async () => {}).context.pages(), undefined);
 });
 
 // Reads everything a step can reach from what it is handed, and calls what only hands out more.
