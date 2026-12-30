@@ -82,9 +82,9 @@ class ServicePriceGrants:
                 self._unmatch(line, row, entry["unit"])
                 continue
             fitting = [item for item in map(lookup.get, named) if item
-                       and not server.pricing_selection_compatibility_refusal(line, row, entry["unit"], item, evidence)
-                       and (same_list or not items_a_line_may_mean(line.get("text"), item, evidence))]
-            if len(fitting) == 1:
+                       and not server.pricing_selection_compatibility_refusal(line, row, entry["unit"], item, evidence)]
+            # Asked last: it may only refuse the one item left, never choose between two of one name.
+            if len(fitting) == 1 and (same_list or not items_a_line_may_mean(line.get("text"), fitting[0], evidence)):
                 [item] = fitting
                 for target in (line, row):
                     self._drop_item(target)

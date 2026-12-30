@@ -975,7 +975,7 @@ def without_the_name_behind_a_relation(line_text: Any, detail: str, item: dict[s
         return detail
     words, selected = evidence.read(comparable_catalog_description_key_without_leading_unit, detail).split(), evidence.row(item)
     longest, places, ids = evidence.longest_names(words, selected, at_start=False)
-    if selected.identity not in ids:
+    if ids != {selected.identity}:  # A name just as long may be the listed item that the line is about.
         return detail
     start = min(places)
     return " ".join(words[:start] + words[start + longest:])

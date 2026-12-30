@@ -616,6 +616,8 @@ class LeftOpenTest(unittest.TestCase):
                 # It says nothing that the longer name has more, or is about another thing.
                 ("[ Bar stool with backrest ] - Bar stool with lock", "stool", False),
                 ("[ Table ] - Cloth for round table", "table", False),
+                # It is another listed item, whose name is as long as this one's.
+                ("[ Round table ] - Bar stool for round table", "round", False),
                 # It denies some of the item, or its item's whole name once more is for nothing else.
                 ("[ Direct print on 5mm board ] - Direct print, no 5mm board", "on-board", False),
                 ("[ Round table ] - Round table by others", "round", False)):
