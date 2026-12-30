@@ -22791,8 +22791,8 @@ function dashboardRestoreError(message, code = "STATE_CONFLICT") {
   state.quoteSessionLoadError = "";
   const reason = withErrorCode(message || "This quote session does not have saved draft data to modify.", code);
   state.quoteSessionRestoreError = reason;
-  // As above: with no quote's panel open to say it, as after a refresh or a new sign-in, the popup does.
-  if (!state.dashboardActiveSessionId) renderMessages([reason], "error", { anyView: true });
+  // As above: where no quote's panel is there to say it, the popup does. A copy that was refused is open on its own steps.
+  if (state.activeAppView !== "dashboard" || !state.dashboardActiveSessionId) renderMessages([reason], "error", { anyView: true });
   renderQuoteDashboard();
 }
 

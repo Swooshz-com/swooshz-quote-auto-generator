@@ -516,13 +516,14 @@ async function refusedAgain(checks) {
     copies.length = 0;
   }
 
-  // An ordinary Duplicate Quote that is refused says why in the quote's panel, and nowhere else. Pressed again, the copy is whole.
+  // An ordinary Duplicate Quote that is refused says why in the quote's panel and in the popup: on a phone the panel is out of
+  // sight. Pressed again, the copy is whole.
   let saves = 0;
   const first = (route) => (isPost(route.request()) && (saves += 1) === 1 ? faults["the server failed"](route) : route.fallback());
   await page.route(SAVES, first);
   const refused = await duplicateQuote(page, source.id);
-  checks.expect([/ Code: INTERNAL_ERROR\.$/.test(refused.error), await page.locator("#dashboardSelectedSessionPanel").getByText(refused.error).count(), refused.said, await dialog(page)], [true, 1, "", ""],
-    `a refused Duplicate Quote does not say why once (${refused.said})`);
+  checks.expect([/ Code: INTERNAL_ERROR\.$/.test(refused.error), await page.locator("#dashboardSelectedSessionPanel").getByText(refused.error).count(), refused.said, await dialog(page)], [true, 1, refused.error, ""],
+    `a refused Duplicate Quote does not say why (${refused.said})`);
   await page.unroute(SAVES, first);
   await flow.refresh();
   await settled(checks);
