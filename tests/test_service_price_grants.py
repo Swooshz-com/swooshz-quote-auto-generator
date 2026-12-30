@@ -434,6 +434,32 @@ class ServicePriceGrantsTest(unittest.TestCase):
                 self.assertEqual(flow.printed()[0], {
                     "Synthetic raised platform": TO_BE_DISCUSSED, words: amount, "Curved reception counter": "200.0"})
 
+    def test_a_flagged_duplicate_is_priced_and_in_review_and_the_flag_gives_no_price(self):
+        # Owner INT-SQAG-202612130005 Q5: a likely duplicate is flagged, never merged or dropped, so its price and its share of
+        # the total stay. Every other rule still decides: a pair whose sizes the AI estimated gets no price.
+        for name, estimated, state, status, granted in (
+                ("stated sizes", False, "completed", "priced", {"view-a", "view-b"}), ("estimated sizes", True, "needs_input", "unresolved", set())):
+            draft = canned(*((line_id, "Curved reception counter", "counter-row", 1, "nos") for line_id in ("view-a", "view-b")))
+            for line in draft["quote_basis_sections"][1]["lines"]:
+                line["quantity_estimated"] = estimated
+            with self.subTest(case=name), self.analysed(draft) as world:
+                flow = object.__new__(Flow)
+                flow.test, flow.world, flow.charged = self, world, []
+                flow.save_reference(world.authority.pricing_reference_id, item(), COUNTER)
+                flow.rid = world.create(world.straight()).request_id
+                self.assertTrue(world.runner.run_once())
+                record = world.request(flow.rid)
+                self.assertIn(["view-a", "view-b"], [finding.get("line_ids") for finding in record.json("basis_json")["analysis_findings"]])
+                priced = record.json("priced_json")
+                money = api_projection.estimate_money(priced["outcome"], priced["line_items"], currency="SGD", tax=None)
+                lines = {row["source_basis_line_id"]: line for row, line in zip(priced["line_items"], money["lines"])}
+                self.assertEqual((record.state, set(flow.grants())), (state, granted), flow.error())
+                for line_id in ("view-a", "view-b"):
+                    self.assertEqual((lines[line_id]["bucket"], lines[line_id]["price_status"], lines[line_id]["price"]["amount"]),
+                                     ("review", status, "100.00" if granted else None))
+                if granted:
+                    self.assertEqual(flow.printed()[1], {"Total": 200.0, "GST 9%": 18.0, "Total including GST": 218.0})
+
     def test_items_with_one_name_give_the_price_of_the_one_staff_are_shown(self):
         # The price list holds the name twice. What tells the two apart is main's rule; the grant follows its answer.
         b2 = ("b2", "Workspace printed graphics", "workspace-row", 12, "sqm")

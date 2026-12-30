@@ -556,7 +556,8 @@ class ServiceUnsureLinesTest(unittest.TestCase):
 
     def test_a_flagged_line_keeps_its_price_and_the_total_stays_the_same(self):
         # Owner, INT-SQAG-202612130005 Q5: a duplicate is flagged, never merged or dropped. The price
-        # core's answer is given here; the step and projection are real.
+        # core's answer is given here, so that flagged and not flagged differ in nothing else; the step and projection are real.
+        # `tests/test_service_price_grants.py` prices a flagged pair by the real grant.
         draft = money_draft(drop=("p4", "p5"))
         record, _, _ = self.quote(canned_reply(PLATFORM))
         money = {}

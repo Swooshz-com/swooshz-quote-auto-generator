@@ -2088,7 +2088,7 @@ id, or whose unit stands only in its words), the size re-ask predicted
 or the booth-size rule set gets no price and the quote stops for a person, while
 staff keep that match; a line the AI excluded, or whose words say it is by others, is
 priced later; of items with one name the line gets the price of the one staff are
-shown; at an exchange rate the amount is the quantity times the printed unit price,
+shown; a likely duplicate is priced and in review, and the flag alone gives no price; at an exchange rate the amount is the quantity times the printed unit price,
 and a quote in another currency with no rate stops; the rows equal the staff normalize
 route's; pricing again after a price edit or a reference switch uses only the list
 it runs on; an item that list no longer has (the line back in its measured unit),
