@@ -94,6 +94,7 @@ Colour never carries meaning alone: a warning or error also has a word or icon.
 - **Settings**: a full-window overlay (`.modal-overlay.pricing-reference-settings-page`, 630 px panel) with eyebrow "Settings", a title and a close X. Sections switch with the segmented tabs (38 px, 14 px / 850, active tab white). New settings go in as another section of this window, not a new window.
 - **Dialogs** (`.modal-overlay`): panel up to 620 px, `--radius-lg`, header `18px 18px 14px`, actions in a footer, primary on the right.
 - **List rows**: white card rows like `.basis-review-item` (`--line` border, `--radius-md`, light hover).
+- **A quote on a phone** (640 px wide and below, and a phone held sideways): a tap opens the quote in the Dashboard's list, with its actions in its own card (`.dashboard-session-actions`, owner-approved): 44 px buttons, 8 px apart, two in the first row and three in the second, and the other figures behind one closed line, More details.
 - **Tables**: `.table-wrap` with `--line` border; scroll sideways inside the wrapper, never the page.
 
 ### Status and feedback

@@ -3278,23 +3278,8 @@ h3 {
     flex-wrap: wrap;
   }
 
-  .dashboard-selected-summary-grid,
-  .dashboard-content-grid:has(#dashboardSelectedSessionPanel:not([hidden])) .dashboard-selected-card:not(:has(.dashboard-selected-items)) .dashboard-selected-summary-grid,
-  .dashboard-export-action-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .dashboard-content-grid:has(#dashboardSelectedSessionPanel:not([hidden])) .dashboard-selected-card {
     padding: 16px;
-  }
-
-  .dashboard-content-grid:has(#dashboardSelectedSessionPanel:not([hidden])) .dashboard-selected-card:not(:has(.dashboard-selected-items)) .dashboard-selected-header h3 {
-    font-size: 22px;
-  }
-
-  .dashboard-content-grid:has(#dashboardSelectedSessionPanel:not([hidden])) .dashboard-selected-card:not(:has(.dashboard-selected-items)) .dashboard-selected-summary-grid div {
-    min-height: 64px;
-    padding: 12px 14px;
   }
 }
 
@@ -9690,7 +9675,8 @@ body.privacy-page {
 }
 
 /* Just inside the card (owner, INT-SQAG-202612250003): the list cuts off what is drawn outside it. */
-.dashboard-session-card:focus-visible {
+.dashboard-session-card:focus-visible,
+.dashboard-session-card:has(> .dashboard-session-main:focus-visible) {
   outline: 2px solid var(--green);
   outline-offset: -2px;
 }
@@ -10067,6 +10053,132 @@ button.qt-problem:hover { text-decoration: underline; }
 }
 
 /* ============================================================
+   DASHBOARD ON A PHONE: a quote opens in its card, its actions right below it (QuoteInList in app.js)
+   ============================================================ */
+.dashboard-session-main[role="button"]:focus-visible {
+  outline: none;
+}
+
+.dashboard-session-card:has(> .dashboard-session-actions),
+.dashboard-session-actions {
+  scroll-margin-block: 12px;
+}
+
+.dashboard-session-actions {
+  display: grid;
+  gap: 8px;
+  margin-inline: -16px;
+  padding: 12px 16px 0;
+  border-top: 1px solid var(--line-subtle);
+  cursor: default;
+}
+
+.dashboard-session-actions.is-opening {
+  animation: dashboard-actions-open var(--duration-base) var(--ease-out);
+}
+
+@keyframes dashboard-actions-open {
+  from { opacity: 0; transform: translateY(-6px); }
+}
+
+.dashboard-session-action-row {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 8px;
+}
+
+.dashboard-session-actions .dashboard-session-action-row > * {
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  font-size: 14px;
+  font-weight: 750;
+  line-height: 1.2;
+  text-align: center;
+  white-space: normal;
+}
+
+.dashboard-session-actions :is(.dashboard-duplicate-action, .dashboard-export-link:not(.is-stale)) {
+  border-color: var(--line-strong);
+  background: var(--paper);
+  box-shadow: none;
+  color: var(--ink);
+}
+
+.dashboard-session-actions .dashboard-delete-action {
+  background: var(--paper);
+}
+
+/* The name says Download, and a screen reader does: a third of a phone's width has no room for the word. */
+.dashboard-session-actions .dashboard-selected-action-kicker {
+  display: none;
+}
+
+.dashboard-session-actions .dashboard-selected-action-label {
+  font-size: 14px;
+  font-weight: 750;
+}
+
+.dashboard-session-actions :is(.dashboard-modify-action, .dashboard-export-link, .dashboard-session-more):focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+.dashboard-session-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.dashboard-session-more svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+  transition: transform var(--duration-base) var(--ease-out);
+}
+
+.dashboard-session-more[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.dashboard-session-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin: 0 0 4px;
+}
+
+.dashboard-session-details dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.dashboard-session-details dd {
+  margin: 1px 0 0;
+  color: var(--ink-secondary);
+  font-size: 14px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+/* ============================================================
    PHONES (640 px and below): what was cut off or out of sight
    ============================================================ */
 @media (max-width: 640px) {
@@ -10099,11 +10211,6 @@ button.qt-problem:hover { text-decoration: underline; }
   .workspace-pane-footer.is-output-step .workspace-download-button {
     grid-column: span 2;
     padding-inline: 8px;
-  }
-
-  /* The Dashboard's Selected session is as high as its figures; it lies in the page, which scrolls. */
-  .dashboard-content-grid:has(#dashboardSelectedSessionPanel:not([hidden])) .dashboard-selected-card:not(:has(.dashboard-selected-items)) {
-    max-height: none;
   }
 
   /* While a message lies over the page (BlockedStepMessage.uncover): room to bring the last box to the top, under its label. */
