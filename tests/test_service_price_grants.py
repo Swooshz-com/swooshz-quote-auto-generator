@@ -190,6 +190,7 @@ class ServicePriceGrantsTest(unittest.TestCase):
             draft["quote_basis_sections"][1]["lines"][1].update({"quantity_estimated": True, **changes})
             for key in dropped:
                 draft["quote_basis_sections"][1]["lines"][1].pop(key, None)
+                draft["line_items"][-1].pop(key, None)
             if "id" in dropped:  # A row would name a line the reply does not have.
                 draft["line_items"].pop()
             return draft
