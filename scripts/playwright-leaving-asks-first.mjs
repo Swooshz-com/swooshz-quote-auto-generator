@@ -137,8 +137,8 @@ const closeTab = async (page) => {
   const gone = page.waitForEvent("close", { timeout: 15000 });
   await page.close({ runBeforeUnload: true });
   await gone;
-  // The browser lets go of the closed tab's lock a moment after the close event; until then the tab counts as open.
-  await page.context().pages()[0]?.evaluate(async (tabId) => {
+  // The browser lets go of the closed tab's lock a moment after the close event; until then its other windows take it for open.
+  await page.context().pages().find((other) => other.url().startsWith(run.server.baseUrl))?.evaluate(async (tabId) => {
     const until = Date.now() + 15000;
     while (await openTabLock.isHeld(tabId)) {
       if (Date.now() > until) throw new Error("a closed tab still holds its lock after 15 s");
@@ -247,10 +247,13 @@ async function closedTabs() {
       return { browser, tab };
     };
     const first = await openBrowser();
-    await newQuoteWithWork(first.tab);
-    // A browser that shuts lets each page unload first; Playwright's own close does not.
-    await closeTab(first.tab);
-    await first.browser.close();
+    try {
+      await newQuoteWithWork(first.tab);
+      // A browser that shuts lets each page unload first; Playwright's own close does not.
+      await closeTab(first.tab);
+    } finally {
+      await first.browser.close();
+    }
     const again = await openBrowser();
     try {
       await sinceClosed(again.tab);
