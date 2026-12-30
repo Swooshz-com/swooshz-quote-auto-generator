@@ -31,7 +31,7 @@ function profiles(defaultIndex = 0) {
 }
 
 const CHECK_TYPED = "Check the quote's commercial details first.";
-const RATE_MISSING = "This step is blocked. Complete Upload details: Exchange rate above 0. Code: NEEDS_INPUT.";
+const RATE_MISSING = "AI analysis blocked. Complete Upload details: Exchange rate above 0. Code: NEEDS_INPUT.";
 
 let origin;  // Known once the server has its free port.
 
@@ -259,6 +259,7 @@ const cases = [
   }]),
   ["repeated-entry", 0, async (fixture) => {
     await fixture.overrides();
+    await fixture.type("#quoteExchangeRate", "0.6");
     await fixture.next();
     await fixture.summary(0);
     await fixture.assertOverrides();

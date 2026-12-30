@@ -1,8 +1,8 @@
 """Older saved quotes reopen where staff left them (#385), in the real UI with a synthetic AI reply.
 
 A quote saved before the Known details box existed has no known_details in its saved Customer step.
-Modify quote opens it at Output with its pricing rows; a real Customer change still reopens at Customer
-details. A browser recovery copy saved before copies carried their draft version is held from writing
+Modify quote opens it at Output with its pricing rows, also once staff type in that box, which is on Upload; a real
+Customer change still reopens at Customer details. A browser recovery copy saved before copies carried their draft version is held from writing
 and staff are told to reopen the quote. No live provider, live data or paid AI."""
 import json
 import os
@@ -27,12 +27,11 @@ class OlderQuoteReopenBrowserTest(unittest.TestCase):
         evidence = json.loads(result.stdout[result.stdout.index('{'):])
         self.assertEqual(evidence['status'], 'PASS')
         self.assertGreaterEqual(len(evidence['generatedRows']), 2)
-        for stage in ('currentShape', 'olderShape', 'clearedKnownDetails'):
+        for stage in ('currentShape', 'olderShape', 'typedKnownDetails', 'clearedKnownDetails'):
             self.assertEqual(evidence[stage]['panel'], 'output', stage)
         self.assertEqual(evidence['olderShape']['rows'], evidence['generatedRows'])
-        for stage in ('changedCustomer', 'typedKnownDetails'):
-            self.assertEqual(evidence[stage]['panel'], 'customer', stage)
-            self.assertEqual(evidence[stage]['rows'], [], stage)
+        self.assertEqual(evidence['changedCustomer']['panel'], 'customer')
+        self.assertEqual(evidence['changedCustomer']['rows'], [])
         # A recovery copy without a draft version is held from writing, keeps its rows on screen and
         # tells staff to reopen the quote, at reload and again on Download.
         held = evidence['olderRecoveryCopy']

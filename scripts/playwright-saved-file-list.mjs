@@ -528,8 +528,9 @@ try {
       out.after[name] = [left.length, summary.project_name, await serverFiles(page)];
       left.length = 0;
     }
+    // From before the file is added: opening Upload for it reads the quote too.
+    for (let round = 0; round < 3; round += 1) left.push(answers.cutOff, answers.errorPage, answers.fileWithoutContent, answers.anotherServicesNotFound);
     await addFile(page, "new-render", 41);
-    left.push(answers.cutOff, answers.errorPage, answers.fileWithoutContent, answers.anotherServicesNotFound, answers.cutOff, answers.errorPage);
     await stepTab(page, "customer");
     out.leaving = await pressBack(page);
     out.unanswered = [left.length, await serverFiles(page)];

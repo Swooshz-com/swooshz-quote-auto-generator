@@ -248,7 +248,7 @@ vm.runInNewContext('(async () => {' + source.slice(start, end) + '})()', scope)
 const assert = require('node:assert/strict'), vm = require('node:vm');
 const source = require('node:fs').readFileSync(0, 'utf8');
 const start = source.indexOf('    if (normalizeCount !==');
-const end = source.indexOf('\n  } finally', start);
+const end = source.indexOf('\n    }', start) + '\n    }'.length;
 assert(start >= 0 && end > start);
 for (const normalizeCount of [0, 1, 2, 3]) {
   const run = () => vm.runInNewContext(source.slice(start, end), {normalizeCount});

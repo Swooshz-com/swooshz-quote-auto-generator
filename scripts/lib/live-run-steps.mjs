@@ -746,8 +746,10 @@ const onMadeUpBasis = (seat, { meanwhile = [], profiles = [] } = {}) => [
     kit.have.confirmed = id;
     return { rows: rows.length, no_size: "1 nos", opens: "Customer" };
   }),
-  step(seat, "CU-07", "The Customer step of that quote, with words that look like formulas", (kit, app) => (
-    fillCustomer(kit, app, kit.need("confirmed", "the run's quote in another currency, confirmed"), `T-${kit.tag}-${seat}`, ofStep(FORMULAS, "customer")))),
+  step(seat, "CU-07", "The Customer step of that quote, with words that look like formulas", async (kit, app) => {
+    const seen = await fillCustomer(kit, app, kit.need("confirmed", "the run's quote in another currency, confirmed"), `T-${kit.tag}-${seat}`, ofStep(FORMULAS, "customer"));
+    return seen;
+  }),
   ...profiles,
   ...onQuoteCompany(seat),
   step(seat, "QC-02", "Load that profile, type terms and notes that look like formulas, and go on to Output", async (kit, app) => {

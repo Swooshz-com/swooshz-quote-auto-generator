@@ -434,7 +434,7 @@ async function runAllProfiles(t, storage) {
       const refused = await result("seed", aiFlags, "seed-refused", { code: 1 });
       front.state.refuseSaves = false;
       const { error } = refused.parsed.steps.find((entry) => entry.status === "fail");
-      assert.match(error, /#topbarBrandButton did not lead to #quoteDashboardPanel\.is-active \(refused\)\. Saves since the click: 1 sent, answers: 503\./);
+      assert.match(error, /#sideNextButton did not lead to #analysisConfirmModal:not\(\[hidden\]\) \(refused\)\. Saves since the click: 1 sent, answers: 503\./);
       assert.ok(Date.now() - started < 60000, "a refused save was waited for");
     }
     assert.ok(seed.parsed.seed.excel_only_session_id && /^[0-9a-f]{64}$/.test(seed.parsed.seed.excel_only_xlsx_sha256), "seed made no Excel-only quote");
