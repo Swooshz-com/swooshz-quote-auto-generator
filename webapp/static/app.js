@@ -16553,8 +16553,12 @@ function possibleMatchPrice(match) {
 function possibleMatchTexts(matches) {
   const priceText = ({ price, unit }) => (price === null ? unit : listPriceText(price, unit));
   const texts = matches.map((match) => [match.description, priceText(possibleMatchPrice(match))].filter(Boolean).join(", "));
-  // Names that differ only in capitals, stops, hyphens, brackets or a unit in front, sold by one unit, are one name to the server, and to a reader.
-  const read = (text, match) => [comparableCatalogueReferenceKey(text), ...(text.match(/[^\x00-\x7f]+/g) || []), match.unit].join(" ");
+  // Names that differ only in capitals, stops, hyphens (any dash is one), brackets or a unit in front, sold by one unit, are one name to the
+  // server (ItemsNamedByTheReply.shown), and to a reader. Another script and a minus sign tell two apart.
+  const read = (text, match) => {
+    const plain = text.replace(/[\u2010-\u2015\u2212]/g, "-");
+    return [comparableCatalogueReferenceKey(plain), ...(plain.match(/[^\x00-\x7f]+|(?<![\p{L}\p{N}_])-(?=\d)/gu) || []), match.unit].join(" ");
+  };
   return texts.map((text, index) => {
     const alike = texts.some((other, at) => at !== index && (other.toLowerCase() === text.toLowerCase()
       || read(other, matches[at]) === read(text, matches[index])));

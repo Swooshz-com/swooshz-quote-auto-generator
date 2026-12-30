@@ -47,6 +47,11 @@ PARTITIONS = tuple(listed(item_id, name, "sqm", price, object_families=["partiti
     ("a-white", "Partition wall, white, with window", 80), ("blue", "Partition wall, blue, with door", 75)))
 TABLES = (listed("table", "Table", "nos", 40), listed("round", "Round table", "nos", 55))
 GLASS, WOOD = "\u73bb\u7483", "\u6728\u677f"
+# Pairs of names, and whether they are one name: every dash a word processor writes is a hyphen, or a minus sign in front of a number.
+ALIKE = (*((f"{thing} {dash} blue", f"{thing} - blue", True) for thing, dash in zip(
+             ("Sofa", "Chair", "Stool", "Bench", "Shelf", "Plinth"), "\u2010\u2011\u2012\u2013\u2014\u2015")),
+         ("Pop\u2011up wall", "Pop up wall", True), ("Truss F34-300", "Truss F34 300", True), ("Panel 5\u201310", "Panel 5 10", True), ("Tent peg (steel)", "Tent peg steel", True),
+         ("Freezer -5 deg", "Freezer 5 deg", False), ("Chiller \u22125 deg", "Chiller 5 deg", False), ("Cooler \u22125 deg", "Cooler -5 deg", True))
 LIGHTS = (listed("arm", "LED arm light", "nos", 15), listed("counter", "Reception counter", "nos", 300, object_families=["counter"]))
 
 
@@ -248,9 +253,10 @@ class ListedLinesTest(unittest.TestCase):
                 self.assertEqual(sorted((f"{lines[line_id][2]} {unit}", float(price) * lines[line_id][2]) for line_id, (price, unit) in prices.items()),
                                  sorted((size, float(amount)) for _name, size, amount in printed))
         # The price list changed after the analysis: the buttons say what the items cost now, and nothing for one that is gone.
-        items = [{**item, "internal_cost": 8} if item["id"] == "tile" else item for item in self.price_list["items"] if item["id"] != "tv-stand"]
+        changed = {"tile": {"internal_cost": 8}, "tv": {"unit_hint": "lot"}}
+        items = [{**item, **changed.get(item["id"], {})} for item in self.price_list["items"] if item["id"] != "tv-stand"]
         now = self.buttons_of(drafted, {**self.price_list, "items": items})
-        self.assertEqual((now["work"], now["screen"]), (["Synthetic carpet tile, 16.00 SGD per sqm"], ["LED TV, 200.00 SGD per nos", "LED TV on mobile floor stand, nos"]))
+        self.assertEqual((now["work"], now["screen"]), (["Synthetic carpet tile, 16.00 SGD per sqm"], ["LED TV, 200.00 SGD per lot", "LED TV on mobile floor stand, nos"]))
         # The line holds the price of the button pressed, or none, whatever price an older quote kept on it.
         for line_id, item, price in (("work", "tile", 16), ("screen", "tv", 200), ("screen", "tv-stand", None)):
             with self.subTest(pressed=item):
@@ -342,6 +348,20 @@ class ListedLinesTest(unittest.TestCase):
 
     # Row 63: work on a listed item, or a thing beside it
 
+    def test_a_longer_item_that_a_word_of_relation_tells_apart_is_offered(self):
+        self.list_items(listed("labour", "Labour", "nos", 180, object_families=["labour"]), listed("late", "Labour after office hours", "nos", 270, object_families=["night_work"]),
+                        listed("clean", "Booth cleaning", "lot", 60, object_families=["booth_cleaning"]), listed("clean-show", "Booth cleaning during event", "lot", 90, object_families=["event_cleaning"]),
+                        listed("send", "Delivery", "lot", 100, object_families=["delivery"]), listed("send-early", "Delivery before 8am", "lot", 160, object_families=["early_delivery"]),
+                        listed("light", "Wall light", "nos", 40, object_families=["wall_light"]), listed("light-out", "Wall light for outside use", "nos", 95, object_families=["weatherproof_light"]),
+                        listed("spot", "Spotlight", "nos", 25, object_families=["spotlight"]), listed("spot-out", "Spotlight, outside", "nos", 65, object_families=["weatherproof_spot"]))
+        lines = {"late": ("Labour after midnight", "labour", 3, "nos"), "show": ("Booth cleaning during show days", "clean", 2, "lot"), "early": ("[ Delivery ] - Before opening", "send", 5, "lot"),
+                 "wall": ("Wall light, outside, by entrance", "light", 4, "nos"), "own": ("[ Spotlight, outside ] - Spotlight, outside, by entrance", "spot-out", 6, "nos")}
+        offers = {"late": ["labour", "late"], "show": ["clean", "clean-show"], "early": ["send", "send-early"], "wall": ["light", "light-out"], "own": ["spot-out", "spot"]}
+        for path in (self.staff_draft, self.api_draft):
+            with self.subTest(path.__name__):
+                self.assertEqual({line_id: (item, offered) for line_id, (item, _words, _unit, offered) in self.as_drafted(path(lines)).items()},
+                                 {line_id: ("", offered) for line_id, offered in offers.items()})
+
     def test_work_on_a_listed_item_or_a_thing_for_it_waits_for_staff(self):
         self.list_items(TILE)
         lines = {"work": ("Removal of synthetic carpet tile, night", "tile", 40, "sqm"),
@@ -373,9 +393,9 @@ class ListedLinesTest(unittest.TestCase):
 
     def test_a_thing_that_any_word_of_relation_ties_to_an_item_waits_for_staff(self):
         self.list_items(TILE, listed("board", "Distribution board", "nos", 180))
-        words = "beneath underneath within upon outside atop off after before during throughout beyond toward towards via alongside opposite".split()
+        words = "beneath underneath within upon outside atop after before during throughout beyond toward towards via alongside opposite".split()
         lines = {word: (f"Cover plate {word} distribution board", "board", number, "nos") for number, word in enumerate(words, 2)}
-        right = {"right": ("Distribution board, off white, alongside stage", "board", 1, "nos"), "tile": ("Synthetic carpet tile within booth", "tile", 30, "sqm")}
+        right = {"right": ("Distribution board, off white, alongside stage", "board", 1, "nos"), "tile": ("Peel off synthetic carpet tile within booth", "tile", 30, "sqm")}
         drafted = self.staff_draft({**lines, **right})
         self.assertEqual({line_id: (item, offers) for line_id, (item, _words, _unit, offers) in self.as_drafted(drafted).items()},
                          {**dict.fromkeys(words, ("", ["board"])), "right": ("board", []), "tile": ("tile", [])})
@@ -440,6 +460,18 @@ class ListedLinesTest(unittest.TestCase):
                          [["2 nos", "180.0"], ["5 nos", "45.0"], ["3 nos", "180.0"]])
         self.assertEqual(self.buttons["door"] + self.buttons["peg"], [f"Possible match: {words}" for words in (
             "Roll up door, 140.00 SGD per nos", "Roll-up door, 90.00 SGD per nos", "Tent peg (steel), 4.00 SGD per nos", "Tent peg steel, 9.00 SGD per nos")])
+
+    def test_the_server_and_the_page_read_the_same_names_as_one(self):
+        self.list_items(*(listed(f"{side}-{number}", name, "nos", price) for number, (*names, _alike) in enumerate(ALIKE) for side, name, price in zip("ab", names, (30, 40))))
+        drafted = self.staff_draft({f"line-{number}": (f"{name}, painted", f"a-{number}", 2, "nos") for number, (name, _other, _alike) in enumerate(ALIKE)})
+        self.assertEqual({line_id: offers for line_id, (_item, _words, _unit, offers) in self.as_drafted(drafted).items()},
+                         {f"line-{number}": [f"a-{number}", f"b-{number}"] if alike else [] for number, (*_names, alike) in enumerate(ALIKE)})
+        # On the page, two offers of one name at one price say their section. All of the pairs, on one line that waits for staff.
+        offers = [listed(f"{section}-{number}", name, "nos", 30, section=section) for number, (*names, _alike) in enumerate(ALIKE) for name, section in zip(names, ("Walls", "Stairs"))]
+        [line] = [line for section in drafted["quote_basis_sections"] for line in section["lines"] if line["id"] == "line-0"]
+        line["possible_pricing_matches"] = [{"pricing_keyword": item["id"], "description": item["description"], "section": item["section"], "unit": "nos"} for item in offers]
+        self.assertEqual(self.buttons_of(drafted, {**self.price_list, "items": offers})["line-0"], [
+            f"{name}, 30.00 SGD per nos{f', {section}' if alike else ''}" for *names, alike in ALIKE for name, section in zip(names, ("Walls", "Stairs"))])
 
     def test_names_that_differ_only_in_capitals_a_stop_or_the_unit_in_front_are_both_offered(self):
         self.list_items(listed("gaz", "Gazebo", "nos", 10), listed("gaz-caps", "GAZEBO", "nos", 24),
@@ -763,6 +795,8 @@ class LeftOpenTest(unittest.TestCase):
                 ("Door to store room", "store", []), ("White acrylic on counter", "cladding", []),
                 # A hyphenated word holds no relation word.
                 ("Built-in synthetic carpet tile", "tile", []),
+                # Nor is "off" one: it is part of what a thing is called.
+                ("Peel off carpet tile", "tile", []), ("Snap off table", "table", []), ("One off cladding to counter", "cladding", []),
                 # A quantity in front, the item itself in front, and an item that only a material names.
                 ("36 sqm of synthetic carpet tile", "tile", []), ("Carpet tile for table", "tile", []), ("Laminate finish to partition wall", "finish", []),
                 # What stands behind the relation word has to be the item.

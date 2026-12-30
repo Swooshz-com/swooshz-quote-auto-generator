@@ -171,10 +171,12 @@ SPATIAL_RELATIONS = r"in front of|next to|at|around|near|beside|behind"
 # These can also join two parts of one thing ("print on board"), so they only ever keep an item, never refuse one.
 PLACE_RELATIONS = rf"{SPATIAL_RELATIONS}|over|above|on"
 # The prepositions of English that say how what follows stands to what comes before: words of the language, never of a trade or a
-# thing. The rare ones that are not here ("amid", "despite") tie nothing.
+# thing. The rare ones that are not here ("amid", "despite") tie nothing, nor does "off", a part of what things are called ("one off").
+# The first are too common to tell two names apart; the others do ("Labour after office hours"), so a name keeps them.
+RELATIONS_NO_NAME_KEEPS = rf"{PLACE_RELATIONS}|of|for|to|from|with|without|in|into|inside|onto|under|below|between|along|across|against|by|per|through"
 RELATIONS = re.compile(
-    rf"\b(?:{PLACE_RELATIONS}|of|for|to|towards?|from|with|within|without|in|into|inside|outside|onto|upon|atop|off|under|underneath|below|beneath|between|along"
-    r"|alongside|opposite|across|against|beyond|by|per|via|through|throughout|before|during|after)\b", re.IGNORECASE)
+    rf"\b(?:{RELATIONS_NO_NAME_KEEPS}|towards?|within|outside|upon|atop|underneath|beneath|alongside|opposite|beyond|via|throughout|before|during|after)\b",
+    re.IGNORECASE)
 # What rules out or joins in a wording.
 NEGATION_OR_COORDINATION = re.compile(
     rf"\b(?:{DENIALS}|and|or|only)\b|\b[a-z]+n['\u2019]t\b",
@@ -905,8 +907,8 @@ def other_object_is_only_the_place(line_text: Any, item: dict[str, Any], evidenc
 
 
 def name_words(value: Any) -> frozenset[str]:
-    """The words of a wording that can tell two things apart: no unit, relation word or filler. A size keeps its unit ("3m")."""
-    text = RELATIONS.sub(" ", clean_customer_quote_line_text(value))
+    """The words of a wording that can tell two things apart: no unit, common relation word or filler. A size keeps its unit ("3m")."""
+    text = re.sub(rf"\b(?:{RELATIONS_NO_NAME_KEEPS})\b", " ", clean_customer_quote_line_text(value), flags=re.IGNORECASE)
     return frozenset(catalog_inference_tokens(text) | set(re.findall(r"(?<![\w.])\d+(?:\.\d+)?[a-z]*", text.casefold())))
 
 
