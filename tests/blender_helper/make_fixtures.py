@@ -8,7 +8,7 @@ big_facts.blend, copies.blend, copies_cm.blend, kept.blend, outlined.blend, inst
 nested_instancers.blend, undrawn.blend, two_on_corners.blend, in_order.blend, posed.blend, linked_shapes.blend, bent_texts.blend,
 collection_placed_whole.blend, kept_twice.blend, edited.blend, hidden_from_camera.blend, only_a_shadow.blend,
 only_a_shadow_eevee.blend, only_eevee_shows.blend, only_workbench_shows.blend, holes.blend, holes_workbench.blend,
-hole_eevee.blend, one placed_<what>.blend for each of PLACED and one missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by
+hole_eevee.blend, hole_material.blend, hole_material_of_nodes.blend, one placed_<what>.blend for each of PLACED and one missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by
 absolute path. hostile.blend carries three scripts that would write into CANARY if they ever ran: a registered text block, a Python driver and a Freestyle style module,
 plus a compositor File Output node aimed there. hungry.blend is a small file whose subdivided objects need
 several times the helper's 4 GiB memory cap once Blender evaluates them. visibility.blend is the booth plus
@@ -27,12 +27,13 @@ and once inside another placed collection, both collections with an offset of th
 made by Geometry Nodes and by particles, a metaball and a text. Each placed_<what>.blend holds one way to place things
 that Blender's exporter, left to itself, writes twice, not at all or elsewhere than a render draws it, or that is hard
 to write; two_on_corners.blend two things placed on the same corners; in_order.blend parts whose order and names count;
-posed.blend a part whose shape and colour are not those of its mesh; kept_twice.blend parts that look one way while
+posed.blend a part whose shape and colour are not those of its mesh, with Holdout nodes that its material does not use; kept_twice.blend parts that look one way while
 working in the file and another way when it renders; edited.blend two parts that were being edited when it was saved; hidden_from_camera.blend things that no camera sees.
 only_a_shadow.blend holds things set to Shadow Catcher and collections set to Indirect Only, and only_a_shadow_eevee.blend
 the same in a file that renders with EEVEE, which knows neither. only_eevee_shows.blend and only_workbench_shows.blend hold
 something hidden from the camera that the engine they render with shows all the same, holes.blend what a render cuts out;
-holes_workbench.blend and hole_eevee.blend what only the pictures cut out, which Cycles makes.
+holes_workbench.blend and hole_eevee.blend what only the pictures cut out, which Cycles makes; hole_material.blend and
+hole_material_of_nodes.blend what a Holdout in a material cuts out.
 Each missing_<what>.blend holds something without faces, which a .glb cannot hold, more copies than the app reads, shapes
 that Blender does not say what they belong to, a setting that a key frame changes back, or something that is another size
 in a picture than while measuring. outlined.blend holds texts, curves and a surface placed as copies, and lines without thickness.
@@ -290,6 +291,35 @@ def moving(mat, method):
         outwards.inputs[name].default_value = value
     mat.node_tree.links.new(outwards.outputs[0], mat.node_tree.get_output_node("ALL").inputs["Displacement"])
     mat.displacement_method = method
+    return mat
+
+
+def cut_out(name, grouped=False):
+    """A material that a render shows as a hole; its Holdout node can be in a node group."""
+    mat = bpy.data.materials.new(name)
+    nodes, tree = mat.node_tree.nodes, mat.node_tree
+    nodes.clear()
+    if grouped:
+        inside = bpy.data.node_groups.new(name, "ShaderNodeTree")
+        inside.interface.new_socket("Shader", in_out="OUTPUT", socket_type="NodeSocketShader")
+        inside.links.new(inside.nodes.new("ShaderNodeHoldout").outputs[0], inside.nodes.new("NodeGroupOutput").inputs[0])
+        hole = nodes.new("ShaderNodeGroup")
+        hole.node_tree = inside
+    else:
+        hole = nodes.new("ShaderNodeHoldout")
+    tree.links.new(hole.outputs[0], nodes.new("ShaderNodeOutputMaterial").inputs["Surface"])
+    return mat
+
+
+def with_unused_holdouts(mat):
+    """The material with two Holdout nodes that change nothing: one stands loose, one is added to its shader and muted."""
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    nodes.new("ShaderNodeHoldout")
+    muted, both = nodes.new("ShaderNodeHoldout"), nodes.new("ShaderNodeAddShader")
+    muted.mute = True
+    links.new(nodes.get("Principled BSDF").outputs[0], both.inputs[0])
+    links.new(muted.outputs[0], both.inputs[1])
+    links.new(both.outputs[0], mat.node_tree.get_output_node("ALL").inputs["Surface"])
     return mat
 
 
@@ -1056,7 +1086,8 @@ def in_order():
 
 
 def posed():
-    """A sail that a shape key makes twice as wide as its mesh, in a colour set on the object and not on the mesh."""
+    """A sail that a shape key makes twice as wide as its mesh, in a colour set on the object and not on the mesh. The colour
+    has Holdout nodes that it does not use."""
     scene = floor_and_wall()
     sail = box("comp__107__sail", (0.4, 0.4, 0.4), (0.0, 0.0, 0.5), 1.0)
     scene.collection.objects.link(sail)
@@ -1067,7 +1098,7 @@ def posed():
     wide.value = 1.0
     sail.data.materials.append(None)
     slot = sail.material_slots[0]
-    slot.link, slot.material = "OBJECT", moving(bpy.data.materials.new("sail_colour"), "BUMP")
+    slot.link, slot.material = "OBJECT", with_unused_holdouts(moving(bpy.data.materials.new("sail_colour"), "BUMP"))
     save("posed.blend")
 
 
@@ -1321,6 +1352,28 @@ def holes():
     save("hole_eevee.blend")
 
 
+def hole_materials():
+    """A panel with a Holdout material, in a file that renders with Cycles; and, in one that renders with EEVEE, a crate that
+    Geometry Nodes makes and gives such a material, with the Holdout in a node group: the object itself has none. A tag in
+    plain view is green."""
+    def panel():
+        made = box("comp__206__panel", (1.0, 0.1, 1.0), (0.0, -0.8, 1.0), 1.0)
+        made.data.materials.append(cut_out("cut_out"))
+        return made
+
+    def crate():
+        made = with_nodes(bpy.data.objects.new("comp__207__crate", bpy.data.meshes.new("crate")), node_tree(
+            lambda add, link: with_material(add, link, cube(add, 0.6), cut_out("cut_out_by_a_group", grouped=True))))
+        made.location = (0.0, -0.8, 1.0)
+        return made
+    for name, build, engine in (("hole_material", panel, "CYCLES"), ("hole_material_of_nodes", crate, "BLENDER_EEVEE")):
+        scene = floor_and_wall()
+        scene.collection.objects.link(build())
+        scene.collection.objects.link(glowing(box("comp__204__tag", (0.3, 0.3, 0.3), (2.0, -1.0, 0.5), 1.0), GREEN))
+        scene.render.engine = engine
+        save(f"{name}.blend")
+
+
 def placed_whole(scene, source, count):
     """The collection placed so many times as a whole by Geometry Nodes, 1 m apart."""
     def build(add, link):
@@ -1366,6 +1419,7 @@ hidden_from_camera()
 only_a_shadow()
 shown_by_another_engine()
 holes()
+hole_materials()
 one_each("placed", PLACED)
 one_each("missing", MISSING)
 print("SQAG_FIXTURES_DONE")

@@ -175,11 +175,17 @@ class OverallSizeTests(unittest.TestCase):
             intake.read_design(BLEND, converter=helper(Transport(body=answer(glb=b64(empty)))))
         self.assertEqual((caught.exception.code, caught.exception.cause), ("model_incomplete", "answer_size"))
 
-    def test_shapes_missing_from_the_glb_are_noted_in_plain_words(self):
+    def test_shapes_that_differ_between_pictures_parts_and_render_are_noted_in_plain_words(self):
         facts = dict(answer()["facts"], notes=["parts_missing"])
         evidence = intake.read_design(BLEND, converter=helper(Transport(body=answer(facts=facts))))
         self.assertTrue(evidence.sizes_trusted)
-        self.assertTrue(any("not in its measured parts" in note and ".glb export" in note for note in evidence.notes))
+        note, = (note for note in evidence.notes if ".glb export" in note)
+        # The code stands for each of these (docs/blender-helper.md): a shape that is in one of the three and not in another,
+        # one of another size, and a hole that one of them shows.
+        for words in ("may differ", "its pictures", "its measured parts", "the design's own render", "missing", "another size", "hole"):
+            with self.subTest(words):
+                self.assertIn(words, note)
+        self.assertLessEqual(len(note), 230)
 
 
 class RefusalMappingTests(unittest.TestCase):

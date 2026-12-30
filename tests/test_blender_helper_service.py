@@ -793,14 +793,36 @@ class FileObject:
 def painted(method="DISPLACEMENT", linked=True, output=True):
     """A material that moves the surface it is on, or one that lacks something for that."""
     end = types.SimpleNamespace(inputs={"Displacement": types.SimpleNamespace(is_linked=linked)})
-    material = PlainMaterial()
-    material.displacement_method, material.original = method, material
-    material.node_tree = types.SimpleNamespace(get_output_node=lambda target: end if output and target == "CYCLES" else None)
+    material = with_shader()
+    material.displacement_method = method
+    material.node_tree.get_output_node = lambda target: end if output and target == "CYCLES" else None
     return material
 
 
-class PlainMaterial:
-    """Unlike a SimpleNamespace, it can be in a set, as Blender's own can."""
+def with_shader(*nodes):
+    """A material with these nodes, which does not move the surface."""
+    material = InASet(displacement_method="BUMP", node_tree=InASet(nodes=nodes, get_output_node=lambda target: None))
+    material.original = material
+    return material
+
+
+def shader_node(kind, linked=True, mute=False, **more):
+    """A node of a material. Its second output is the one that is linked, or none is."""
+    outputs = [types.SimpleNamespace(is_linked=False), types.SimpleNamespace(is_linked=linked)]
+    return types.SimpleNamespace(bl_idname=kind, mute=mute, outputs=outputs, **more)
+
+
+def holdout(**changes):
+    return shader_node("ShaderNodeHoldout", **changes)
+
+
+def group_of(*nodes, **changes):
+    return shader_node("ShaderNodeGroup", node_tree=InASet(nodes=nodes), **changes)
+
+
+class InASet(types.SimpleNamespace):
+    """Unlike another SimpleNamespace, it can be in a set, as Blender's own things can."""
+    __hash__, __eq__ = object.__hash__, object.__eq__
 
 
 def worked_out(thing):
@@ -825,6 +847,21 @@ class Along:
 
     def __matmul__(self, corner):
         return (corner[0] + self.metres, corner[1], corner[2])
+
+
+class AskedAtMost(tuple):
+    """Nodes that fail the test when they are gone through more often than so many times, instead of hanging it."""
+
+    def __new__(cls, times, *nodes):
+        made = super().__new__(cls, nodes)
+        made.left = times
+        return made
+
+    def __iter__(self):
+        self.left -= 1
+        if self.left < 0:
+            raise AssertionError("the walk through the node groups does not end")
+        return super().__iter__()
 
 
 class DrawnTests(unittest.TestCase):
@@ -993,8 +1030,8 @@ class DrawnTests(unittest.TestCase):
                 wall = FileObject("wall")
                 wall.material_slots = [types.SimpleNamespace(material=None), types.SimpleNamespace(material=material)]
                 self.assertEqual(self.drawn((wall, 0), materials=[material]).missing, noted)
-        wall.material_slots, unused, plain = [types.SimpleNamespace(material=painted("BUMP"))], painted(), PlainMaterial()
-        plain.node_tree = None
+        wall.material_slots, unused = [types.SimpleNamespace(material=painted("BUMP"))], painted()
+        plain = InASet(node_tree=None)
         self.assertFalse(self.drawn((wall, 0), materials=[unused, plain]).missing)  # nothing drawn has it
 
     def test_what_no_camera_sees_is_out_with_what_it_places(self):
@@ -1081,6 +1118,54 @@ class DrawnTests(unittest.TestCase):
                     setattr(hole, setting, True)
                     drawn = self.drawn((hole, 1), engine=engine)
                     self.assertEqual((self.tree(drawn), drawn.box[1][0], drawn.missing), ([("hole", None)], 1.5, True))
+
+    def holdout_material_noted(self, material, engine="CYCLES"):
+        """Whether a wall and a placed copy with the material are each noted; either way they are measured as they are."""
+        noted = []
+        for with_it in ("wall", "part"):
+            floor, wall, copy, part = FileObject("floor"), FileObject("wall"), placed_collection("copy"), FileObject("part")
+            {"wall": wall, "part": part}[with_it].material_slots = [types.SimpleNamespace(material=material)]
+            drawn = self.drawn((floor, 0), (wall, 3), (copy, 0), (part, 5, copy, (0,)), materials=[material], engine=engine)
+            self.assertEqual(self.tree(drawn), [("copy", None), ("part", "copy"), ("floor", None), ("wall", None)])
+            self.assertEqual(drawn.box[1][0], 5.5)
+            noted.append(drawn.missing)
+        self.assertEqual(noted[0], noted[1])
+        return noted[0]
+
+    def test_a_holdout_material_is_noted_where_it_is_drawn_whatever_the_engine(self):
+        shade = shader_node("ShaderNodeBsdfPrincipled")
+        for name, nodes in (("direct", (shade, holdout())), ("in a group", (shade, group_of(shade, holdout()))),
+                            ("in a group in a group", (group_of(group_of(holdout())),)),
+                            ("beside a muted one", (holdout(mute=True), group_of(holdout(), mute=True), holdout()))):
+            for engine in ("CYCLES", "BLENDER_EEVEE", "BLENDER_WORKBENCH"):
+                with self.subTest(name, engine=engine):
+                    self.assertTrue(self.holdout_material_noted(with_shader(*nodes), engine))
+
+    def test_a_holdout_that_a_material_does_not_use_is_not_noted(self):
+        shade = shader_node("ShaderNodeBsdfPrincipled")
+        for name, nodes in (("none", (shade, group_of(shade))), ("muted", (shade, holdout(mute=True))),
+                            ("unlinked", (shade, holdout(linked=False))), ("in a muted group", (group_of(holdout(), mute=True),)),
+                            ("in an unlinked group", (group_of(holdout(), linked=False),)),
+                            ("muted in a group", (group_of(holdout(mute=True)),)),
+                            ("in a group whose nodes are not here", (shader_node("ShaderNodeGroup", node_tree=None),))):
+            with self.subTest(name):
+                self.assertFalse(self.holdout_material_noted(with_shader(*nodes)))
+
+    def test_a_holdout_material_that_nothing_drawn_has_is_not_noted(self):
+        floor, hidden, bare = FileObject("floor"), FileObject("hidden"), FileObject("bare")
+        material = with_shader(holdout())
+        for thing in (hidden, bare):
+            thing.material_slots = [types.SimpleNamespace(material=material)]
+        hidden.visible_camera, bare.loop_triangles = False, []
+        self.assertFalse(self.drawn((floor, 0), (hidden, 1), (bare, 2), materials=[material]).missing)
+
+    def test_the_walk_through_a_loop_of_node_groups_ends(self):
+        # Blender lets no one make such a file, but a damaged or hostile one can hold it.
+        for inside, noted in (((), False), ((holdout(),), True)):
+            with self.subTest(noted=noted):
+                first, second = group_of(), group_of()
+                first.node_tree.nodes, second.node_tree.nodes = AskedAtMost(9, second), AskedAtMost(9, first, *inside)
+                self.assertEqual(self.holdout_material_noted(with_shader(first)), noted)
 
     def test_a_thing_that_only_its_copies_tell_of_is_not_named_when_a_render_shows_only_its_shadow(self):
         for setting in ("is_shadow_catcher", "indirect_only"):
