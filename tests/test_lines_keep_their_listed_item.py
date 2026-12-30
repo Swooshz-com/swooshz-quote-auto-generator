@@ -216,7 +216,7 @@ class ListedLinesTest(unittest.TestCase):
         self.assertEqual(self.excel(drafted, {"first": "plain"}), [("Carpet", "30 sqm", "300.0")])
         self.assertEqual(self.buttons["first"], ["Possible match: Carpet, 24.00 SGD per sqm", "Possible match: Carpet, 10.00 SGD per sqm"])
         [picked] = [line for section in self.picked["quote_basis_sections"] for line in section["lines"] if line["id"] == "first"]
-        self.assertEqual(picked["pricing_keyword"], "plain")
+        self.assertEqual((picked["pricing_keyword"], picked["catalog_unit_price"]), ("plain", 10))
         # Those that also cost the same say their section; a price that an older quote kept for an item no longer listed is not shown.
         [line] = [line for section in drafted["quote_basis_sections"] for line in section["lines"] if line["id"] == "first"]
         for offers, words in (
@@ -251,12 +251,14 @@ class ListedLinesTest(unittest.TestCase):
         items = [{**item, "internal_cost": 8} if item["id"] == "tile" else item for item in self.price_list["items"] if item["id"] != "tv-stand"]
         now = self.buttons_of(drafted, {**self.price_list, "items": items})
         self.assertEqual((now["work"], now["screen"]), (["Synthetic carpet tile, 16.00 SGD per sqm"], ["LED TV, 200.00 SGD per nos", "LED TV on mobile floor stand, nos"]))
-        # A price that an older quote kept on the line is not the price of the item pressed.
-        [line] = [line for section in drafted["quote_basis_sections"] for line in section["lines"] if line["id"] == "work"]
-        line["catalog_unit_price"] = 77
-        picked = self.page(drafted, {"pick": {"id": "work", "item": "tile"}}, price_list={**self.price_list, "items": items})[-1]["raw"]
-        [line] = [line for section in picked["quote_basis_sections"] for line in section["lines"] if line["id"] == "work"]
-        self.assertEqual((line["pricing_keyword"], line.get("catalog_unit_price")), ("tile", None))
+        # The line holds the price of the button pressed, or none, whatever price an older quote kept on it.
+        for line_id, item, price in (("work", "tile", 16), ("screen", "tv", 200), ("screen", "tv-stand", None)):
+            with self.subTest(pressed=item):
+                [line] = [line for section in drafted["quote_basis_sections"] for line in section["lines"] if line["id"] == line_id]
+                line["catalog_unit_price"] = 77
+                picked = self.page(drafted, {"pick": {"id": line_id, "item": item}}, price_list={**self.price_list, "items": items})[-1]["raw"]
+                [line] = [line for section in picked["quote_basis_sections"] for line in section["lines"] if line["id"] == line_id]
+                self.assertEqual((line["pricing_keyword"], line.get("catalog_unit_price")), (item, price))
 
     def test_a_line_and_its_row_that_name_one_item_each_are_offered_both(self):
         plain, heavy = CARPETS
