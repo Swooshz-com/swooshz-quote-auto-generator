@@ -690,6 +690,9 @@ test("a second Pass A on the same copy walks no quote made there, so Pass B miss
   // Pass B on live takes every quote of the login, as before.
   assert.deepEqual(rehearsalCheck.cameFromLive({}, own), own);
 
+  // The same database under its other address (with or without the pooler) is the same copy.
+  await inputs({ host: "ep-quiet-copy-a1b2c3-pooler.example.test" });
+
   // No list, one of another copy or of older scripts, or one without a picked quote: nothing starts.
   const refused = (error) => error instanceof UsageError && /not a quote list of this copy/.test(error.message);
   await assert.rejects(inputs({ branch_name: "rehearsal-copy-def5678" }), refused);
@@ -702,6 +705,21 @@ test("a second Pass A on the same copy walks no quote made there, so Pass B miss
   await assert.rejects(inputs(), (error) => error instanceof UsageError && error.message.includes(`lacks 1 picked quote(s): ${id(1)}`));
   await fs.rm(list);
   await assert.rejects(inputs(), refused);
+});
+
+test("the click check also starts on an app from before quotes opened without their pictures", async (t) => {
+  const { picturesHere } = await import("../scripts/lib/basis-click-probe.mjs");
+  t.after(() => { delete globalThis.draftFileContents; });
+  const waits = async (contents) => {
+    globalThis.draftFileContents = contents;
+    let ready;
+    await picturesHere({ waitForFunction: async (settled) => { ready = settled(); } });
+    return !ready;
+  };
+  // There the pictures come with the quote, as in the release of 2 January 2027, so there is nothing to wait for.
+  assert.equal(await waits({}), false);
+  assert.equal(await waits({ picturesAreComing: () => true }), true);
+  assert.equal(await waits({ picturesAreComing: () => false }), false);
 });
 
 function fakeRoute(method, url) {

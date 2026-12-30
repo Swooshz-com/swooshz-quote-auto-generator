@@ -573,6 +573,12 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      Opening a quote loads its uploaded files, and on the fresh copy those
      are only in live's bucket until the copy runs, so the candidates come
      after the copy.
+   - **Use `main`'s scripts for all of it.** Run every `rehearsal-check.mjs`
+     command of 8.1, 8.2 and 8.4 from one checkout of `main`, with the full-path
+     `$out` and this release's approved `live-cases.json`, whatever the release
+     was cut from. A release cut from live's commit brings older scripts that do
+     not know `--live-quotes`: there Pass A stops at once. Keep that checkout as
+     it is until 8.5 is done, for Pass B needs the very scripts of Pass A.
    - **List the copy ids.** On a host that says rehearsal the walk signs in
      with the rehearsal names, so live's password never reaches the copy:
 
@@ -632,9 +638,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      quotes alone until it has run again: the first passing `pass-a.json` is
      the one Pass B needs. When one of the walked quotes was saved before any
      Pass A passed, this copy can give none: make a new copy.
-     Pass B (8.4) needs the same scripts as Pass A. Run both from one checkout
-     and keep it until 8.5 is done; when Pass B refuses Pass A's result as made
-     by other scripts, run Pass B from the checkout that made it.
+     When Pass B (8.4) refuses Pass A's result as made by other scripts, run
+     Pass B from the checkout that made it.
      `--live-quotes` is the first list. Without it, with the list of another
      copy or with one that lacks a picked quote, Pass A does not start:
 
@@ -706,11 +711,17 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      Both quotes are probed even
      when the first fails, and a failed step keeps all its facts in its
      `detail` (sizes, budgets, lock, samples, every failure in `failures`);
-     its `error` is cut. Pass A passes only if all three
-     checks pass, `pass-a-targets.json` lists the same ids as
-     `walk-targets.json`, in any order (the first walk only), and
-     `copy-app.js` has the same hash as `rehearsal-app.js`. Any failure holds promotion. Keep the copy up for
-     8.2.
+     its `error` is cut.
+     A click step with no `samples` and an error such as "is not a function" or
+     "is not defined" measured nothing: the check asked this app for code it does
+     not have. That says nothing about the app's speed and is no pass. Mend the
+     check on `main` and run Pass A again before anything writes to the copy.
+     Every other failed click step counts against the app, one that ran out of
+     time or found another lock too.
+     Pass A passes only if all three checks pass, `pass-a-targets.json` lists the
+     same ids as `walk-targets.json`, in any order (the first walk only), and
+     `copy-app.js` has the same hash as `rehearsal-app.js`. Any failure holds
+     promotion. Keep the copy up for 8.2.
 
    **8.2 UAT on the copy, before live: the agent first, then the owner.**
    The copy stays up on the candidate with the copy of live data and files.
@@ -844,7 +855,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
        what was made here, and `walk-targets.json` cannot tell them apart, as it
        lacks the quotes of other staff.
      - **Straight after that walk, compare this candidate with the first Pass
-       A**, on the copy, from the checkout that made it and in the same session
+       A**, on the copy, from the same checkout of `main` and in the same session
        (the rehearsal sign-in):
 
        ```powershell
@@ -917,7 +928,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      If both versions have the same `app.js`, use another file of
      `webapp/static` that differs, or look at the image live runs.
 
-   **8.4 Pass B: the live read-only walk.** Run the live read-only check with
+   **8.4 Pass B: the live read-only walk.** From the checkout of `main` that
+   made Pass A (8.1), run the live read-only check with
    the same manifest and the first passing Pass A's result, `pass-a.json`, also
    when a later candidate was walked on the copy (8.2 has the one exception). It
    reads the live sign-in from
@@ -972,8 +984,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    **8.5 Roll back unless Pass B fully passed.** Precondition, for 8.6 too: the
    owner's UAT pass covers the rollback (8.2, point 5). If it does not, run it
    without `--execute`: it only prints the plan, and the owner approves the
-   rollback first. From a clean checkout of `deployment/internal` (still
-   pinned to the candidate), run:
+   rollback first. `--deploy-checkout` is a clean checkout of
+   `deployment/internal`, still pinned to the candidate. That branch does not
+   have this script, so run it from the checkout of `main` that ran Pass B:
 
    ```powershell
    node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names COOLIFY_SWOOSHZ_API_URL,COOLIFY_SWOOSHZ_API_TOKEN -- python scripts\live_rollback.py --pass-b-result "$out\live-readonly.json" --live-url https://<live host> --switched-at $switchedAt --candidate-image <candidate image id> --candidate-source <candidate commit> --previous-image <current image id from step 1> --previous-source <its source commit> --deploy-checkout <deployment/internal checkout> --live-app-uuid <live app uuid> --record "$out\rollback.json" --execute

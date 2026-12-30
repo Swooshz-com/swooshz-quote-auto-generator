@@ -1247,9 +1247,10 @@ async function readJson(file) {
   }
 }
 
-// Which copy of live this is: its guarded database, or on a local test server its address.
+// Which copy of live this is: its guarded database, or on a local test server its address. One database has two hosts,
+// ep-<id> and ep-<id>-pooler: its endpoint id names both.
 export function copyIdentity({ dbGuardResult, baseUrl }) {
-  return sha256(dbGuardResult ? `${dbGuardResult.host} ${dbGuardResult.branch_name}` : baseUrl);
+  return sha256(dbGuardResult ? `${dbGuardResult.host.split(".")[0].replace(/-pooler$/, "")} ${dbGuardResult.branch_name}` : baseUrl);
 }
 
 // The quotes a walk may take besides the picked ones. On the copy of live only those that came from live: live never had
