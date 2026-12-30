@@ -13,6 +13,7 @@ class CopyOpensBrowserTest(BrowserParts, unittest.TestCase):
     test_a_copy_is_finished_or_says_what_it_lacks_after_a_refresh = part('refreshed')
     test_a_copy_meets_its_own_late_first_save_and_a_change_that_waits_for_confirm = part('overtaken')
     test_a_copy_is_finished_after_a_new_sign_in = part('signedOut')
+    test_a_copy_taken_up_again_and_refused_is_finished_or_says_why_once = part('refusedAgain')
     test_a_copy_stops_at_logout_after_15_minutes_and_for_another_person = part('notResumed')
     test_a_copy_kept_for_a_new_sign_in_never_covers_an_answer_that_waits = part('heldBack')
     test_a_new_quote_whose_last_save_fails_shows_its_prices_and_its_name = part('newQuote')

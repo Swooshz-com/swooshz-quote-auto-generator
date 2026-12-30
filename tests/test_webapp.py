@@ -25300,6 +25300,7 @@ async function modifyDashboardQuote() { throw new Error("Unexpected modify recov
 eval([
   extractFunction("normalizeDashboardOperation"),
   extractFunction("dashboardOperationLoadingOptions"),
+  `async ${extractFunction("copyIsOnServer")}`,
   `async ${extractFunction("resumeDashboardOperation")}`,
 ].join("\n"));
 

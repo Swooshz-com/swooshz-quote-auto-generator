@@ -161,18 +161,21 @@ async function opened(checks) {
   checks.expect(differences(basisFirst, basisModified), [], "the copy at Quote Basis was opened otherwise than Modify quote opens it");
 }
 
+// How a save fails.
+const refusal = (status) => (route) => route.fulfill({ status, contentType: "application/json", body: '{"status":"failed","errors":["Synthetic"]}' });
+const FAULTS = {
+  "the server failed": refusal(500),
+  "no connection": (route) => route.abort("connectionfailed"),
+  "too many requests": refusal(429),
+  // It reached the server, and only its answer was lost.
+  "an answer that was lost": async (route) => { await route.fetch(); await route.abort("connectionfailed"); },
+};
+
 // The copy's last save fails: the page shows its own copy with the prices, says so, and does not lose them.
 async function unsaved(checks) {
   const { page, flow } = checks;
   const source = await sourceQuote(checks);
-  const faults = {
-    "the server failed": (route) => route.fulfill({ status: 500, contentType: "application/json", body: '{"status":"failed","errors":["Synthetic"]}' }),
-    "no connection": (route) => route.abort("connectionfailed"),
-    "too many requests": (route) => route.fulfill({ status: 429, contentType: "application/json", body: '{"status":"failed","errors":["Synthetic"]}' }),
-    // It reached the server, and only its answer was lost.
-    "an answer that was lost": async (route) => { await route.fetch(); await route.abort("connectionfailed"); },
-  };
-  for (const [how, fault] of Object.entries(faults)) {
+  for (const [how, fault] of Object.entries(FAULTS)) {
     let saves = 0;
     const second = (route) => (route.request().method() === "POST" && (saves += 1) > 1 ? fault(route) : route.fallback());
     await page.route(SAVES, second);
@@ -445,28 +448,88 @@ async function signedOut(checks) {
   await settled(checks);
   await finishedOnce("a second time");
 
-  // The copy cannot be finished: its source is gone, or the server does not take it. The page says so, once.
-  const answer = (status, body) => (route) => (status === 404 || isPost(route.request()) ? route.fulfill({ status, contentType: "application/json", body }) : route.fallback());
-  const failures = {
-    "whose source is gone": ["dashboard", reads, answer(404, '{"error":"Not found","error_code":"NOT_FOUND"}')],
-    // It stays open on its own steps, not saved yet, as when nobody was signed out.
-    "the server does not take": ["quote", SAVES, answer(500, '{"status":"failed","errors":["Synthetic"]}')],
-  };
-  for (const [which, [view, path, fail]] of Object.entries(failures)) {
+  // Its source is gone meanwhile: the page says so, once.
+  const notFound = (route) => route.fulfill({ status: 404, contentType: "application/json", body: '{"error":"Not found","error_code":"NOT_FOUND"}' });
+  await endAt(page, SAVES, isPost, press);
+  copies.length = 0;
+  await page.route(reads, notFound);
+  await signIn(page, run.server.baseUrl);
+  await settled(checks);
+  const said = await checks.said();
+  checks.expect([await page.evaluate(() => state.activeAppView), await kept(page), / Code: NOT_FOUND\.$/.test(said)], ["dashboard", [], true], `a copy whose source is gone does not say so (${said})`);
+  await page.unroute(reads, notFound);
+  await checks.flow.refresh();
+  await settled(checks);
+  checks.expect([copies, await checks.said(), await page.evaluate(() => state.dashboardOperation)], [[], "", null], "a copy whose source is gone was taken up again");
+}
+
+// A copy is taken up again, after a new sign-in or a refresh, and its first save fails once. One the server has is finished.
+// Any other ends as a refused Duplicate Quote does: the reason stays on the Dashboard, once, and nothing of the copy is saved
+// later without its prices.
+async function refusedAgain(checks) {
+  const { page, run, flow } = checks;
+  const source = await sourceQuote(checks);
+  const count = () => page.evaluate(() => state.quoteSessions.length);
+  const quotes = await count();
+  const copies = copiesSavedBy(page);
+  const press = () => pressDuplicate(page, source.id);
+  const faults = { ...FAULTS, "an answer that was cut off": async (route) => { await route.fetch(); await route.fulfill({ status: 200, contentType: "application/json", body: '{"status":' }); } };
+  const ways = [...Object.keys(faults).map((how) => [how, "a new sign-in"]), ["the server failed", "a refresh"]];
+  for (const [how, after] of ways) {
+    let saves = 0;
+    const once = (route) => (isPost(route.request()) && (saves += 1) === 1 ? faults[how](route) : route.fallback());
+    if (after === "a refresh") {
+      const lost = await holdRequest(page, SAVES, isPost);
+      await press();
+      await lost.body;
+      await page.route(SAVES, once);
+      await page.reload({ waitUntil: "domcontentloaded" });
+    } else {
+      await endAt(page, SAVES, isPost, press);
+      await page.route(SAVES, once);
+      await signIn(page, run.server.baseUrl);
+    }
+    await settled(checks);
+    const at = `${how}, after ${after}`;
+    if (how.startsWith("an answer")) {
+      const [copy] = copies;
+      checks.expect([copies.length, (await onPage(page)).quote, await dialog(page), await checks.said()], [1, copy, "", NO_FILES], `${at}: the copy the server has does not open or has no note`);
+      await checkFinished(checks, copy, source.prices, at);
+      await page.unroute(SAVES, once);
+      await leave(checks);
+      checks.expect(await count(), quotes + 1, `${at}: the copy was not made once`);
+      await run.api(page, "DELETE", `/api/quote-sessions/${copy}`);
+      await flow.refresh();
+    } else {
+      const seen = async () => [await page.locator("#quoteDashboardPanel").isVisible(), await page.evaluate(() => [state.activeAppView, state.quoteSessionId || "", Boolean(quoteSessionDraftSaveTimer)]),
+        await kept(page), await dialog(page), / Code: [A-Z_]+\.$/.test(await checks.said())];
+      const expected = [true, ["dashboard", "", false], [], "", true];
+      checks.expect(await seen(), expected, `${at}: the page does not say why there is no copy (${await checks.said()})`);
+      await page.waitForTimeout(2000);
+      checks.expect([await seen(), saves], [expected, 1], `${at}: the page saved the copy later, or its message went`);
+      await page.unroute(SAVES, once);
+      await flow.refresh();
+      await settled(checks);
+      checks.expect([await count(), await checks.said()], [quotes, ""], `${at}: a refresh brought the copy back`);
+    }
+    await nextAddress(checks);
     copies.length = 0;
-    await endAt(page, SAVES, isPost, press);
-    const [copy] = copies.splice(0);
-    await page.route(path, fail);
-    await signIn(page, run.server.baseUrl);
-    await settled(checks);
-    const said = await checks.said();
-    checks.expect([await page.evaluate(() => state.activeAppView), await kept(page), / Code: [A-Z_]+\.$/.test(said)], [view, [], true], `a copy ${which} does not say so (${said})`);
-    await page.unroute(path, fail);
-    await checks.flow.refresh();
-    await settled(checks);
-    checks.expect([copies.filter((id) => id !== copy), await checks.said(), await page.evaluate(() => state.dashboardOperation)], [[], "", null], `a copy ${which} was taken up again`);
-    await leave(checks);
   }
+
+  // An ordinary Duplicate Quote that is refused says why in the quote's panel, and nowhere else. Pressed again, the copy is whole.
+  let saves = 0;
+  const first = (route) => (isPost(route.request()) && (saves += 1) === 1 ? faults["the server failed"](route) : route.fallback());
+  await page.route(SAVES, first);
+  const refused = await duplicateQuote(page, source.id);
+  checks.expect([/ Code: INTERNAL_ERROR\.$/.test(refused.error), await page.locator("#dashboardSelectedSessionPanel").getByText(refused.error).count(), refused.said, await dialog(page)], [true, 1, "", ""],
+    `a refused Duplicate Quote does not say why once (${refused.said})`);
+  await page.unroute(SAVES, first);
+  await flow.refresh();
+  await settled(checks);
+  await leave(checks);
+  const copy = await duplicateQuote(page, source.id);
+  checks.expect([copy.view, copy.step, copy.said], ["quote", "output", NO_FILES], "Duplicate Quote pressed again");
+  await checkFinished(checks, copy.id, source.prices, "Duplicate Quote pressed again");
 }
 
 // The sign-in ends while the copy is made, and the copy is not to go on: the page asks nothing for it and shows nothing of it.
@@ -640,4 +703,4 @@ async function newQuote(checks) {
   await checkFinished(checks, cut.quote, source.prices, "an answer that was cut off, after Reopen");
 }
 
-await new FinishedQuoteChecks("copy-opens").runPart({ opened, unsaved, refreshed, overtaken, signedOut, notResumed, heldBack, newQuote, beside });
+await new FinishedQuoteChecks("copy-opens").runPart({ opened, unsaved, refreshed, overtaken, signedOut, refusedAgain, notResumed, heldBack, newQuote, beside });

@@ -22791,8 +22791,8 @@ function dashboardRestoreError(message, code = "STATE_CONFLICT") {
   state.quoteSessionLoadError = "";
   const reason = withErrorCode(message || "This quote session does not have saved draft data to modify.", code);
   state.quoteSessionRestoreError = reason;
-  // As above: where no quote's panel is there to say it, the popup does. A copy that was refused is open on its own steps.
-  if (state.activeAppView !== "dashboard" || !state.dashboardActiveSessionId) renderMessages([reason], "error", { anyView: true });
+  // As above: with no quote's panel open to say it, as after a refresh or a new sign-in, the popup does.
+  if (!state.dashboardActiveSessionId) renderMessages([reason], "error", { anyView: true });
   renderQuoteDashboard();
 }
 
@@ -22856,6 +22856,12 @@ function finishDashboardOperation() {
   if (!state.isPageUnloading) clearDashboardOperation();
 }
 
+// Whether the copy was saved before, by a page that has gone since or by a save whose answer was lost.
+async function copyIsOnServer({ targetSessionId }) {
+  await loadQuoteDashboard({ showLoading: false });
+  return state.quoteSessions.some((session) => safeQuoteSessionId(session.session_id || "") === targetSessionId);
+}
+
 async function resumeDashboardOperation(operation = restoredDashboardOperation()) {
   const normalized = normalizeDashboardOperation(operation || {});
   if (!normalized || normalized.browserRecoveryScope !== currentBrowserRecoveryScope()) return false;
@@ -22863,9 +22869,7 @@ async function resumeDashboardOperation(operation = restoredDashboardOperation()
   setDashboardLoadingState(true, dashboardOperationLoadingOptions(normalized));
   showDashboard({ load: false });
   if (normalized.type === "duplicate") {
-    await loadQuoteDashboard({ showLoading: false });
-    const existingTarget = state.quoteSessions.find((session) => safeQuoteSessionId(session.session_id || "") === normalized.targetSessionId);
-    if (existingTarget) return openSavedCopy(normalized);
+    if (await copyIsOnServer(normalized)) return openSavedCopy(normalized);
     return duplicateDashboardQuote(normalized.sourceSessionId, { resume: true, targetSessionId: normalized.targetSessionId, operation: normalized });
   }
   return modifyDashboardQuote(normalized.sourceSessionId, { resume: true, operation: normalized });
@@ -23525,12 +23529,14 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     const copied = await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, operation.targetSessionId, operationIsCurrent);
     if (!copied) return false;
     if (copied.error !== undefined && !copied.notSaved) {
-      // Refused because the first save this page sent before it was loaded again got there first: the copy is on the server,
-      // and is finished as one that was there when the page came back.
-      if (isResume && operationIsCurrent() && quoteSaveConflict.held() && quoteHeldCode() === "BASIS_STALE") return openSavedCopy(operation);
+      // Not acknowledged, yet on the server: the first save this page sent before it was loaded again got there first, or the
+      // answer to this one was lost. It is finished as one that was there when the page came back.
+      if (isResume && operationIsCurrent() && await copyIsOnServer(operation) && operationIsCurrent()) return openSavedCopy(operation);
       if (!state.isPageUnloading) {
         // Not once the person has signed out or is asked to sign in again: the page is then no longer this copy's.
-        if (copied.neverSaved && operationIsCurrent()) dropRefusedCopy();
+        // A copy taken up again holds nothing of staff's: refused, it goes too, or the page would save it later without its
+        // prices and without a word. One this page cannot save any more stays, with its two ways out.
+        if ((copied.neverSaved || (isResume && !quoteSaveConflict.held())) && operationIsCurrent()) dropRefusedCopy();
         clearDashboardOperation();
         dashboardRestoreError(copied.error || "The duplicated quote could not be saved.", "INTERNAL_ERROR");
       }
