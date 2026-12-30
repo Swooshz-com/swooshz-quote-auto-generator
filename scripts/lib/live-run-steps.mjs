@@ -126,14 +126,16 @@ async function mustBeInTheTable(app, rows) {
   };
   const places = rows.flatMap((row, at) => (!table[at] || wrong(row, table[at]) ? [at + 1] : []));
   must(table.length === rows.length && !places.length, "Output's table does not show the quote's rows", { rows: rows.length, shown: table.length, wrong_at: places });
+  return table;
 }
 
-// Output on the screen, as the Excel or the PDF must have it: every row, and the two totals.
+// Output on the screen, as the Excel or the PDF must have it: every row, the amount beside each as it is written there, and
+// the two totals.
 async function onScreen(app) {
   const { subtotal, total, later } = await app.shownTotals();
   const rows = await app.rows();
-  await mustBeInTheTable(app, rows);
-  return { rows, subtotal: amount(subtotal), total: amount(total), later };
+  const amounts = (await mustBeInTheTable(app, rows)).map((row) => row.at(-1));
+  return { rows, amounts, subtotal: amount(subtotal), total: amount(total), later };
 }
 
 // How many rows a file leaves out, by the first letters of their words. Each place in it counts for one row, the longest
@@ -142,6 +144,41 @@ function rowsMissing(rows, words, letters = Infinity) {
   let left = squash(words);
   const wanted = rows.map((row) => squash(row.description).slice(0, letters)).sort((a, b) => b.length - a.length);
   return wanted.filter((text) => { const at = left.indexOf(text); if (at >= 0) left = `${left.slice(0, at)}\n${left.slice(at + text.length)}`; return at < 0; }).length;
+}
+
+// How many rows of Output do not stand in the Excel with their own quantity and amount beside their words: the first line of
+// the words, the number, and the amount or the words in its place, such as Included, are cells of one row of the sheet.
+function rowsAstray(rows, amounts, places) {
+  const lines = new Map();
+  for (const [place, words] of Object.entries(places)) {
+    const line = place.replace(/\D/g, "");
+    lines.set(line, [...(lines.get(line) ?? []), words]);
+  }
+  const left = [...lines.values()];
+  return rows.filter(({ description, quantity }, at) => {
+    const [text, sum] = [squash(description), amounts[at]];
+    const startsIt = (cell) => squash(cell).length >= Math.min(18, text.length) && text.startsWith(squash(cell));
+    const isAmount = (cell) => (/\d/.test(sum) ? /^[\d.]+$/.test(cell) && Math.abs(Number(cell) - amount(sum)) < 0.006 : squash(cell) === squash(sum));
+    const found = left.findIndex((cells) => cells.some(startsIt) && cells.some((cell) => parseFloat(cell) === quantity) && cells.some(isAmount));
+    if (found >= 0) left.splice(found, 1);
+    return found < 0;
+  }).length;
+}
+
+// The PDF's words have every row of Output, by the start of its words, and every amount and total as a whole amount: 234.50
+// is not in 1,234.50. Two rows of one amount need it twice.
+export function mustBeInThePdf(words, { rows, amounts, subtotal, total }) {
+  const missing = rowsMissing(rows, words, 18);
+  must(!missing, "a row is missing from the PDF", { rows: rows.length, missing });
+  const printed = words.match(/\d[\d,]*\.\d{2}(?!\d)/g) ?? [];
+  const lost = (sums) => sums.filter((sum) => {
+    const at = printed.indexOf(sum.toLocaleString("en-US", { minimumFractionDigits: 2 }));
+    if (at >= 0) printed.splice(at, 1);
+    return at < 0;
+  }).length;
+  must(!lost([subtotal, total]), "the PDF does not show the app's totals");
+  const gone = lost(amounts.filter((sum) => /\d/.test(sum)).map(amount));
+  must(!gone, "the PDF does not show each row's amount", { rows: rows.length, missing: gone });
 }
 
 // The subtotal is the sum of the rows, with nothing for one that is Included or priced later.
@@ -154,11 +191,11 @@ async function mustAddUp(app) {
 
 // Output's header and the saved quote's totals: what the quote was given, the same on both, and right to the cent.
 async function mustHaveItsTotals(kit, app, id) {
-  const { rows, total } = await onScreen(app);
+  const { rows, amounts, total } = await onScreen(app);
   const subtotal = await mustAddUp(app);
   const cents = (value) => Math.round(value * 100);
-  const amounts = (await app.output()).rows.reduce((sum, row) => sum + cents(amount(row.at(-1))), 0);
-  must(amounts === cents(subtotal), "the amounts on Output do not add up to its subtotal", { amounts: amounts / 100, subtotal });
+  const sum = amounts.reduce((all, shown) => all + cents(amount(shown)), 0);
+  must(sum === cents(subtotal), "the amounts on Output do not add up to its subtotal", { amounts: sum / 100, subtotal });
   const { commercials: saved, pricing_reference: used } = await app.server(id);
   const list = (await priceLists(kit.admin)).find((reference) => reference.id === used.id && reference.source === used.source);
   must(list, "the quote's price list is not one of the server's");
@@ -175,12 +212,15 @@ async function mustHaveItsTotals(kit, app, id) {
   return { currency, rate, rows: rows.length, subtotal: net, tax, total: gross };
 }
 
-// What a downloaded Excel holds, once it has every row of Output and formulas that give Output's totals.
+// What a downloaded Excel holds, once it has every row of Output, its quantity and amount beside it, and formulas that give
+// Output's totals.
 async function readExcel(app, bytes) {
-  const { cells, words, formulas } = await app.workbook(bytes);
-  const { rows, subtotal, total, later } = await onScreen(app);
+  const { cells, words, formulas, places } = await app.workbook(bytes);
+  const { rows, amounts, subtotal, total, later } = await onScreen(app);
   const missing = rowsMissing(rows, words);
   must(!missing, "a row is missing from the Excel", { rows: rows.length, missing });
+  const astray = rowsAstray(rows, amounts, places);
+  must(!astray, "a row of the Excel does not have its own quantity and amount beside it", { rows: rows.length, astray });
   const values = formulas.map(({ value }) => Number(value));
   must([subtotal, total].every((shown) => values.some((value) => Math.abs(value - shown) < 0.006)), "the Excel's totals are not formulas that give the app's totals", { app: [subtotal, total], excel: values });
   return { cells, words, formulas, rows, subtotal, total, later };
@@ -495,6 +535,7 @@ const onFiles = (seat, which, texts = []) => [
     await page.locator("#excelGeneratingModal").waitFor({ state: "hidden" });
     await app.idle();
     const { cells, words, formulas, rows, subtotal, total, later } = await readExcel(app, bytes);
+    must(kit.have.typed !== id || !squash(words).includes(squash(LIGHT)), "the line with an X is in the Excel");
     // Its formulas are sums of cells and a rate times a cell: no typed words among them.
     must(formulas.every(({ formula }) => /^=?(SUM\([A-Z\d:,]+\)|ROUND\([A-Z]+\d+\*[\d.]+,2\))$/.test(squash(formula))), "typed words became a formula", formulas.length);
     if (kit.have.tagged && kit.have.label) {
@@ -506,7 +547,7 @@ const onFiles = (seat, which, texts = []) => [
     must((await app.server(id)).exports?.xlsx?.stale === false, "the Excel is not stored with the quote");
     kit.have.excel ??= id;
     return { rows: rows.length, prices_typed: typed, priced_later: later, bytes: bytes.length, seconds, formulas: formulas.length, ...(texts.length ? { formula_words_as_text: texts.length } : {}) };
-  }, { skips: { ...(texts.length ? { "RU-02": "the app's pages other than Output", "RU-04": "a line's text through Re" } : {}), "XP-03": "how the sheet looks (logo, bold, centred, how amounts are written), the order of its parts, the word Included, an X'd row" } }),
+  }, { skips: { ...(texts.length ? { "RU-02": "the app's pages other than Output", "RU-04": "a line's text through Re" } : {}), "XP-03": `how the sheet looks (logo, bold, centred, how amounts are written), the order of its parts${which === "typed" ? "" : ", an X'd row"}` } }),
   step(seat, texts.length ? "XP-02 XP-06 RU-02 RU-03 RU-04" : "XP-02 XP-06", "View the PDF in a new tab: every row, the expected fonts", async (kit, app) => {
     kit.need("excel", "the run's quote with its Excel");
     const { page } = app;
@@ -535,16 +576,12 @@ const onFiles = (seat, which, texts = []) => [
     const words = (await app.readFile("pdf", bytes)).lines.join(" ");
     // Without the words that look like formulas: one of them holds the template's label too.
     const printed = texts.reduce((left, text) => left.replaceAll(squash(text), "|"), squash(words));
-    const { rows, subtotal, total } = await onScreen(app);
-    const missing = rowsMissing(rows, words, 18);
-    must(!missing, "a row is missing from the PDF", { rows: rows.length, missing });
-    // Whole amounts only: 234.50 is not in 1,234.50.
-    const amounts = words.match(/\d[\d,]*\.\d{2}(?!\d)/g) ?? [];
-    must([subtotal, total].every((shown) => amounts.includes(shown.toLocaleString("en-US", { minimumFractionDigits: 2 }))), "the PDF does not show the app's totals");
+    const shown = await onScreen(app);
+    mustBeInThePdf(words, shown);
     if (kit.have.tagged && kit.have.label) must(printed.includes(kit.have.label), "the PDF does not use the price list's template");
     mustBeForCustomers(words, "PDF", texts);
-    return { pages, bytes: bytes.length, seconds, rows: rows.length };
-  }, { skips: { ...(texts.length ? { "RU-04": "a line's text through Re" } : {}), "XP-06": "a row's words after the first 18 letters, its quantity and price, a blank page, the signature's place" } }),
+    return { pages, bytes: bytes.length, seconds, rows: shown.rows.length };
+  }, { skips: { ...(texts.length ? { "RU-04": "a line's text through Re" } : {}), "XP-06": "a row's words after the first 18 letters, its quantity, that its amount stands beside it, a blank page, the signature's place" } }),
 ];
 
 const onFinishedQuote = (seat) => [

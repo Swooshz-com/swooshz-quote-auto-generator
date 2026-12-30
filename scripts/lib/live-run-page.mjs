@@ -539,9 +539,10 @@ export class AppPage extends QuoteFlow {
     await this.idle();
   }
 
-  // What the Excel holds, whatever its template's layout: every cell on its own, their words by column, and every formula's value.
+  // What the Excel holds, whatever its template's layout: every cell on its own, their words by column, every formula's value,
+  // and what stands in each place, such as A16.
   async workbook(bytes) {
-    const { columns, formulas } = await this.readFile("xlsx", bytes, "xlsx-cells");
-    return { cells: Object.values(columns).flat(), words: Object.values(columns).map((cells) => cells.join(" ")).join("\n"), formulas };
+    const { columns, formulas, places } = await this.readFile("xlsx", bytes, "xlsx-cells");
+    return { places, cells: Object.values(columns).flat(), words: Object.values(columns).map((cells) => cells.join(" ")).join("\n"), formulas };
   }
 }

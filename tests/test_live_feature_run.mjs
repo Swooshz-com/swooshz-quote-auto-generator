@@ -23,7 +23,7 @@ import { OkLedger } from "../scripts/lib/live-run-ledger.mjs";
 import { OkError, readOkLine, ReleaseFiles, ReleaseOk } from "../scripts/lib/live-run-ok.mjs";
 import { AppPage } from "../scripts/lib/live-run-page.mjs";
 import { QuoteFlow } from "../scripts/lib/quote-flow-steps.mjs";
-import { CORE_STEPS, DELETE_STEPS, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
+import { CORE_STEPS, DELETE_STEPS, mustBeInThePdf, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
 import { StepView } from "../scripts/lib/live-run-view.mjs";
 import { syntheticPdf } from "../scripts/lib/synthetic-quote-run.mjs";
 import { isPass, liveFeatureRun, parseArgs, RUN_FILES, withoutPrivate } from "../scripts/live-feature-run.mjs";
@@ -1276,13 +1276,40 @@ test("Re: what a model's words decide is not run and leaves the line as it was, 
   }
 });
 
+// The sheet of quoteShown's quote: the second row's words go on in the line below.
+const SHEET = { A14: "1.0", C14: "Structure", A16: "1.1", B16: "3 nos", C16: "Planted words", E16: "100.05", A19: "2.1", B19: "1 lot", C19: "Other words", E19: "Included" };
+
+test("a row of the Excel whose quantity or amount is another row's, and a line with an X that is still there, are faults", async () => {
+  const run = async ({ places = {}, words = "", typed = OWN.quote } = {}) => {
+    const app = quoteShown();
+    const sheet = { ...SHEET, ...places };
+    Object.assign(app, { idle: async () => {}, boxesDuring: async () => ["made up", ["Regenerating Excel|Building the workbook from the current reviewed rows."]], text: async () => "", page: { locator: () => ({ waitFor: async () => {} }) },
+      server: async () => ({ exports: { xlsx: { stale: false } } }), workbook: async () => ({ places: sheet, cells: Object.values(sheet), words: `${Object.values(sheet).join(" ")} ${words}`, formulas: [100.05, 109.05].map((value) => ({ formula: "SUM(A1:A2)", value })) }) });
+    return CORE_STEPS.find(({ lines }) => lines.includes("XP-01")).run({ have: { typed }, need: () => OWN.quote }, app);
+  };
+  assert.equal((await run()).rows, 2);
+  const swapped = /a row of the Excel does not have its own quantity and amount beside it: \{"rows":2,"astray":(1|2)\}/;
+  for (const places of [{ E16: "Included", E19: "100.05" }, { B16: "1 lot", B19: "3 nos" }, { E16: "100.06" }, { E19: "0" }, { B16: "" }, { E16: "", E17: "100.05" }]) await assert.rejects(run({ places }), swapped, JSON.stringify(places));
+  await assert.rejects(run({ words: "TEST LED arm light" }), { message: "the line with an X is in the Excel" });
+  assert.equal((await run({ words: "TEST LED arm light", typed: FRESH })).rows, 2);
+});
+
+test("the PDF has each row's amount as a whole one, twice where two rows have the same", () => {
+  const shown = { rows: [{ description: "Planted words that go on" }, { description: "Other words" }, { description: "Third words" }], amounts: ["SGD 234.50", "SGD 234.50", "Included"], subtotal: 469, total: 511.21 };
+  const pdf = (sums, total = "511.21") => `Planted words that go on ${sums[0]} Other words ${sums[1]} Third words Included Total 469.00 GST 42.21 Grand ${total}`;
+  mustBeInThePdf(pdf(["234.50", "234.50"]), shown);
+  for (const sums of [["234.50", ""], ["234.50", "1,234.50"], ["234.50", "234.500"]]) assert.throws(() => mustBeInThePdf(pdf(sums), shown), { message: 'the PDF does not show each row\'s amount: {"rows":3,"missing":1}' }, sums.join());
+  assert.throws(() => mustBeInThePdf(pdf(["234.50", "234.50"], "1,511.21"), shown), /does not show the app's totals/);
+  assert.throws(() => mustBeInThePdf("234.50 234.50 469.00 511.21", shown), /a row is missing from the PDF/);
+});
+
 test("the same quote with another template: other rows, other totals or a word of the run's template are a fault", async () => {
   const run = async ({ before = {}, cells = [], values = [100.05, 109.05], words = "Planted words\nOther words" } = {}) => {
     const app = quoteShown();
     const rows = await app.rows();
     const pressed = () => ({ selectOption: async () => {} });
     Object.assign(app, { home: async () => {}, settings: async () => {}, pickPriceList: async () => {}, closeSettings: async () => {}, openQuote: async () => {}, excel: async () => {}, closeReady: async () => {},
-      page: { locator: pressed, waitForFunction: async () => {} }, workbook: async () => ({ cells, words, formulas: values.map((value) => ({ formula: "SUM(A1:A2)", value })) }) });
+      page: { locator: pressed, waitForFunction: async () => {} }, workbook: async () => ({ places: SHEET, cells, words, formulas: values.map((value) => ({ formula: "SUM(A1:A2)", value })) }) });
     const labelled = { id: OWN.quote, rows, subtotal: 100.05, total: 109.05, ...before };
     return CORE_STEPS.find(({ lines }) => lines.includes("XP-05")).run({ have: { label: "=1+1" }, need: (what) => (what === "labelled" ? labelled : NAME) }, app);
   };
