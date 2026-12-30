@@ -27,6 +27,7 @@ from tests.test_webapp import delete_opened_pricing_reference
 from webapp import api_projection
 from webapp import quote_service as qs
 from webapp import quote_steps
+from webapp import service_price_grants
 
 REVISIONS = {"basis_revision": 1, "confirmed_basis_revision": 1}
 TO_BE_DISCUSSED = "Price to be discussed"
@@ -326,8 +327,36 @@ class ServicePriceGrantsTest(unittest.TestCase):
             payload, seal, auth = self.price_job_input(flow)
             with mock.patch.object(s, "pricing_selection_compatibility_refusal", return_value=""):
                 self.assertEqual(flow.world.cores.grants.issue(payload, seal, auth)[1], {})
+                # A line that may mean something else than one of the two still does not get the price of the other.
+                with mock.patch.object(service_price_grants, "items_a_line_may_mean", side_effect=lambda _text, row, _list: row["id"] == "workspace-row-2"):
+                    self.assertEqual(flow.world.cores.grants.issue(payload, seal, auth)[1], {})
                 flow.switch(item())
                 self.assertEqual(set(flow.world.cores.grants.issue(*self.price_job_input(flow))[1]), {"b2", "b3"})
+
+    def test_a_changed_list_that_leaves_a_line_open_stops_it_for_a_person_and_prices_the_rest(self):
+        # The first list has one item each line can mean; the next one also has a shorter and a longer one, and no one is there to pick.
+        stand, wall = "LED TV on mobile floor stand", "Partition wall"
+        first = (item(320.0, id="stand", description=stand, unit_hint="nos", object_families=["mobile_tv_stand"]),
+                 item(30.0, id="wall", description=wall, object_families=["partition"]), COUNTER)
+        draft = canned(("b2", f"[ {stand} ] - LED TV w/o stand", "stand", 2, "nos"), ("b3", f"{wall}, white", "wall", 9, "sqm"),
+                       ("b4", COUNTER["description"], "counter-row", 2, "nos"))
+
+        def outcome(flow):
+            priced = flow.price()
+            result = flow.world.request(flow.rid).json("priced_json")["outcome"]
+            self.assertEqual(sorted(priced), ["b1", "b2", "b3", "b4"])
+            return ({row_id: row["unit_price_override"] for row_id, row in priced.items() if "unit_price_override" in row},
+                    [line["line_id"] for line in result["review"]], result["totals"]["known_subtotal"], result["totals"]["unresolved_line_count"])
+
+        with self.flow(draft, first) as flow:
+            self.assertEqual(outcome(flow), ({"b2": 320.0, "b3": 30.0, "b4": 100.0}, [], 1110.0, 0))
+            flow.switch(*first, item(200.0, id="tv", description="LED TV", unit_hint="nos", object_families=["led_tv"]),
+                        item(70.0, id="white", description=f"{wall}, white, with door", object_families=["partition"]))
+            self.assertEqual(outcome(flow), ({"b4": 100.0}, ["b2", "b3"], 200.0, 2))
+            self.assertEqual(set(flow.grants()), {"b4"})
+            flow.export()
+            self.assertEqual((flow.state(), flow.error(), flow.charged), ("needs_input", "NEEDS_INPUT", ["price", "price", "export"]))
+            self.assertEqual(flow.world.artifacts.files, {})
 
     @staticmethod
     def price_job_input(flow):

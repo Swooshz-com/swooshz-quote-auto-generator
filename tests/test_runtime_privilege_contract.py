@@ -2638,8 +2638,8 @@ order by object_kind, object_schema, object_name, object_type
                           migration_contract.QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID,
                           migration_contract.QUOTE_API_RECORD_GUARDS_MIGRATION_ID])
         url = safe_postgres_url("sqag_runtime", database)
-        # The app needs 019's generation admissions in database mode (owner decision INT-SQAG-202612140023 on #209:
-        # the next release applies 014 to 019 together), so below 019 quote storage refuses and health fails.
+        # The app needs 019's generation admissions in database mode (owner decision INT-SQAG-202612140023 on #209),
+        # so below 019 quote storage refuses and health fails.
         storage = webapp.DatabaseSqagStorage(url, "test-workspace", expected_session_role="sqag_runtime")
         with self.assertRaises(webapp.SqagStorageAccessError) as refused:
             storage.ensure_ready()
