@@ -10,6 +10,7 @@
 import { signIn } from "./internal-password-browser-test.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { picturesHere } from "./lib/basis-click-probe.mjs";
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("earlier-build-tab");
@@ -343,6 +344,7 @@ try {
     await adopting.waitForFunction((id) => state.quoteSessionId !== id && !state.quoteSessionRestoreBusy && !appIsBusy()
       && document.querySelector("#excelGeneratingModal")?.classList.contains("is-ready"), quote, { timeout: 60000 });
     const newQuote = await adopting.evaluate(() => state.quoteSessionId);
+    await picturesHere(adopting);
     out.open = await view(adopting);
     out.newQuoteFiles = await serverFiles(adopting, newQuote);
     out.sourceFiles = await serverFiles(adopting);

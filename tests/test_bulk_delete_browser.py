@@ -11,7 +11,7 @@ from tests.rendered_browser_support import owned_browser_evidence_directory
 from tests import test_webapp as fixtures
 
 GENERIC = "Failed. Please try again. Contact support if this keeps happening."
-CASES = ["retry", "held", "notMine", "otherTab", "lostReply", "listFails", "openQuote", "allSucceed", "sessionEnds",
+CASES = ["retry", "held", "notMine", "otherTab", "lostReply", "listFails", "openQuote", "allSucceed", "selectAll", "sessionEnds",
          "goneOnRetry", "phone"]
 
 

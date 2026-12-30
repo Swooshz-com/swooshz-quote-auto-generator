@@ -276,6 +276,62 @@ const cases = {
     assert(!shown.dialog && !shown.note && !here(shown, ids).length && !shown.selected.length, "a full success is not plain", shown);
     return {};
   },
+  // Select all visible (checklist DB-17): before anything is deleted staff see every ticked quote by its whole name, on a
+  // wide screen and a phone, with Delete selected in view under the list. The question says how many quotes go, all of
+  // them first, then the one left after a failure.
+  async selectAll() {
+    const { page, ids, sent, faults } = await visit("every", 12, (index) => `Synthetic customer with a long registered company name, branch ${index}`);
+    await page.locator("#dashboardPageSizeSelect").selectOption("0");
+    const asks = async (count) => {
+      await page.locator('[data-dashboard-panel-action="delete-selected"]').click();
+      const { dialog } = await screen(page);
+      assert(dialog === `Delete ${count} selected quote session${count === 1 ? "" : "s"}?`, "the question does not say how many quotes go", { dialog, count });
+    };
+    const panel = () => page.evaluate(() => {
+      const list = document.querySelector("#dashboardSelectedSessionPanel .dashboard-selected-items ul");
+      const remove = document.querySelector('[data-dashboard-panel-action="delete-selected"]').getBoundingClientRect();
+      const box = list.getBoundingClientRect();
+      return {
+        said: document.querySelector("#dashboardSelectedSessionPanel .dashboard-bulk-selection-summary").innerText.replace(/\s+/g, " ").trim(),
+        named: [...list.children].map((row) => [row.querySelector("[data-dashboard-remove-selected]").dataset.dashboardRemoveSelected, row.querySelector("strong").innerText]),
+        cut: [...list.querySelectorAll("strong, span")].filter((words) => words.scrollWidth > words.clientWidth).length,
+        ticked: dashboardSelectedSessionIds(), scrolls: list.scrollHeight > list.clientHeight, place: list.scrollTop,
+        apart: remove.top - box.bottom, height: box.height,
+      };
+    });
+    let shown;
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 375, height: 812 }]) {
+      await page.setViewportSize(viewport);
+      await page.locator("#dashboardSelectModeButton").click();
+      await page.locator("#dashboardSelectModeButton").click();
+      shown = await panel();
+      assert(ids.every((id) => shown.ticked.includes(id)), "Select all visible did not tick every quote", shown);
+      assert(same(shown.named.map(([id]) => id).sort(), [...shown.ticked].sort()), "the panel does not list every ticked quote", { ...shown, viewport });
+      assert(ids.every((id, index) => shown.named.some(([row, name]) => row === id && name.endsWith("branch " + (index + 1)))) && !shown.cut, "a long name is cut off", { ...shown, viewport });
+      assert(shown.said === `${shown.ticked.length} quote sessions selected`, "the panel does not say how many are ticked", shown);
+      // The list scrolls in its own box: the button under it never moves off the panel, however many are ticked.
+      assert(shown.scrolls && shown.apart >= 0 && shown.apart < 40 && shown.height < viewport.height, "Delete selected does not stand right under the list", { ...shown, viewport });
+      await asks(shown.ticked.length);
+      await page.locator("#cancelQuoteSessionDeleteButton").click();
+      await page.locator('[data-dashboard-panel-action="clear-selection"]').last().click();
+    }
+    assert(!sent.length, "asking deleted a quote", sent);
+    // Taking a quote off a long list leaves staff where they were in it.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await select(page, ids);
+    const takeOff = page.locator(`[data-dashboard-remove-selected="${ids[8]}"]`);
+    await takeOff.scrollIntoViewIfNeeded();
+    const { place } = await panel();
+    await takeOff.click();
+    shown = await panel();
+    assert(place > 0 && shown.place === place && shown.named.length === 11 && !shown.ticked.includes(ids[8]), "the list jumped when a quote was taken off", { ...shown, was: place });
+    faults.set(ids[2], fail500);
+    await asks(11);
+    await confirm(page);
+    const left = await screen(page);
+    assert(left.dialog === "Delete 1 selected quote session?" && same(here(left, ids), [ids[2], ids[8]].sort()), "the question after a failure does not say how many are left", left);
+    return { named: 12 };
+  },
   // The session ends part way: staff sign in again, and the open quote that was deleted does not come back.
   async sessionEnds() {
     const { page, ids, faults } = await visit("ended", 2);
