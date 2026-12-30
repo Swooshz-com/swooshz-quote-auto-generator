@@ -688,6 +688,9 @@ async function createQuoteDraft(run, images) {
   await page.locator("#imageInput").setInputFiles({ name: "rehearsal-booth-render.png", mimeType: "image/png", buffer: images.render });
   await page.locator("#fileList .file-item").filter({ hasText: "rehearsal-booth-render.png" }).waitFor({ state: "visible", timeout: 15000 });
   await page.locator("#profileSelect").selectOption({ label: PACK_LABEL });
+  // Start Analysis saves the new quote and then asks; Cancel starts nothing, so no AI is called.
+  await pressAndSave(run, "#sideNextButton", "#analysisConfirmModal:not([hidden])");
+  await page.locator("#analysisConfirmCancelButton").click();
   await pressAndSave(run, "#topbarBrandButton", "#quoteDashboardPanel.is-active");
   // The page opens the dashboard only once the whole quote is saved: any save of this quote counts, and the server says what it holds.
   const saved = await waitUntil(() => [...run.trace.saves].reverse().find((item) => item.sequence > start && item.status === 200

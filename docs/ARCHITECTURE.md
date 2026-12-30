@@ -122,7 +122,7 @@ answers Confirm itself with its own copy of the rule (`unresolvedConfirmLines` i
 `webapp/static/app.js`); `tests/test_basis_confirmation.py` runs the same quotes through both.
 A quote kept as plain text, without sections, is cut into lines where the page cuts it
 (`basis_text_lines`, the page's `splitLines`). A confirmed quote with an undecided line opens
-at Quote Basis, not at Output (`openingQuoteSessionSidePanel`); opening it saves nothing.
+at Quote Basis, not at Output (`openingQuoteSidePanel`); opening it saves nothing.
 
 ## Quote outcome
 

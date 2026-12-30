@@ -89,7 +89,7 @@ Colour never carries meaning alone: a warning or error also has a word or icon.
 ### Containers
 
 - **Working pane** (`.side-workspace`): eyebrow, title, one-line help text, actions top right; one scroll area; footer actions at the bottom.
-- **Step bar** (`.command-rail`): Upload, Customer, Quote Company, Quote Basis, Output. New steps need owner approval.
+- **Step bar** (`.command-rail`): Upload, Quote Basis, Customer, Quote Company, Output. New steps need owner approval.
 - **Quote template editor** (Settings > Quote Templates, `#qtStage`): its page area scrolls up-down and sideways inside the Settings body, with its scroll bars always in view. The owner approved this exception to "nothing scrolls inside something else that scrolls" (INT-SQAG-202612130006, Q2). It covers this page area only.
 - **Settings**: a full-window overlay (`.modal-overlay.pricing-reference-settings-page`, 630 px panel) with eyebrow "Settings", a title and a close X. Sections switch with the segmented tabs (38 px, 14 px / 850, active tab white). New settings go in as another section of this window, not a new window.
 - **Dialogs** (`.modal-overlay`): panel up to 620 px, `--radius-lg`, header `18px 18px 14px`, actions in a footer, primary on the right.
