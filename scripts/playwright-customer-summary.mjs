@@ -253,6 +253,12 @@ class CustomerFixture {
     assert.equal(await this.page.locator("#quoteTaxRate").inputValue(), "7");
   }
 
+  // Until no save waits or runs. A page that closes with one sends it as it goes, and an installed Chrome then sends it past
+  // this context's answers to the file server, which knows no such request (#390 row 47).
+  async saved() {
+    await this.page?.waitForFunction(() => !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise);
+  }
+
   async close() {
     if (this.context) await this.context.close();
   }
@@ -432,10 +438,12 @@ try {
     try {
       await fixture.open();
       await run(fixture);
+      await fixture.saved();
       assert.deepEqual(fixture.errors, [], "Browser/API diagnostics must be clean.");
       result.passed.push(name);
     } catch (error) {
       result.failed.push({ name, error: error.message });
+      await fixture.saved().catch(() => {}); // What went wrong is noted already.
     } finally {
       await fixture.close();
     }

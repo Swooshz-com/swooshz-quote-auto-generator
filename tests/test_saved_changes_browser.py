@@ -1,15 +1,13 @@
 """A change on a saved quote reaches the server by itself, in the real UI (#209 row 30). Synthetic data, no paid AI."""
 import unittest
 
-from tests.test_duplicate_quote_browser import run_part
+from tests.browser_parts_support import BrowserParts, part
 
 
-def part(name):
-    return lambda self: run_part(self, name, 'playwright-saved-changes.mjs')
-
-
-class SavedChangesBrowserTest(unittest.TestCase):
+class SavedChangesBrowserTest(BrowserParts, unittest.TestCase):
     """One change, nothing else pressed, the tab closed, a new tab, Modify: the change is there."""
+    script = 'playwright-saved-changes.mjs'
+
     test_ticks_and_crosses_on_quote_basis = part('ticks')
     test_sizes_a_possible_match_re_and_reset_draft_on_quote_basis = part('edits')
     test_output_and_lines_ticked_back_in = part('outputs')

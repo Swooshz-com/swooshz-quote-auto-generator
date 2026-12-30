@@ -262,8 +262,8 @@ try {
   result.tickedBack = { applied: waiting(applied) };
   const wanted = Object.fromEntries(TICKED_BACK.map((id) => [id, ["Exclude", true]]));
   assert(JSON.stringify(result.tickedBack.applied) === JSON.stringify(wanted), "a revised line ticked back in was saved as included", result.tickedBack);
-  // Seventeen Re edits in a minute reach the app's per-minute save limit (30), which staff never do: let it pass.
-  await page.waitForTimeout(61000);
+  // Seventeen Re edits in a minute reach the app's per-minute save limit (30), which staff never do: go on as a new client.
+  await run.moveTo(page, "198.51.100.41");
   await toDashboard(page);
   await run.openDashboardQuote(page, sessionId);
   await run.openPanel(page, "basis");
@@ -326,7 +326,7 @@ try {
   assert(!(await page.evaluate(() => state.outputErrors)).length, "Output still asks for a price");
 
   // The prices, reopen and Confirm since then reach the same limit again.
-  await page.waitForTimeout(61000);
+  await run.moveTo(page, "198.51.100.42");
   const download = page.waitForEvent("download", { timeout: 90000 });
   await page.locator("#sideDownloadButton").click();
   const workbook = path.join(run.runRoot, "revised.xlsx");
