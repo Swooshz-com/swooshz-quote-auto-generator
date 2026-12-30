@@ -6,12 +6,20 @@ the decision, the refusals before any effect and the order of the effects.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import http.client
+import io
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.parse
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -29,6 +37,7 @@ COMPOSE = (
     f'    image: "{CANDIDATE}"\n'
     "    pull_policy: never\n"
 )
+APP_UUID = "abc123def456"
 LIVE_URL = "https://quote-internal.example.test"
 SWITCHED_AT = "2026-11-21T03:00:00Z"
 WALK_FACTS = {"walked_origin_sha256": hashlib.sha256(LIVE_URL.encode("utf-8")).hexdigest(),
@@ -47,6 +56,9 @@ class FakeGit:
     def clean(self) -> bool:
         return self._clean
 
+    def changed_page_files(self, candidate: str, previous: str) -> dict[str, tuple[str, str]]:
+        return {"app.js": (candidate, previous)}
+
     def commit_all(self, message: str) -> str:
         self.calls.append(("commit", message))
         return "f" * 40
@@ -60,10 +72,19 @@ class FakeGit:
 class FakeCoolify:
     def __init__(self, calls: list, name: str = "quote-internal", statuses=("in_progress", "finished")) -> None:
         self.calls, self.name, self.statuses = calls, name, list(statuses)
+        self.held = "d" * 40
 
     def app_name(self, uuid: str) -> str:
         self.calls.append(("app_name", uuid))
         return self.name
+
+    def held_commit(self, uuid: str) -> str:
+        self.calls.append(("held_commit", uuid))
+        return self.held
+
+    def hold_commit(self, uuid: str, commit: str) -> None:
+        self.calls.append(("hold_commit", uuid, commit))
+        self.held = commit
 
     def deploy(self, uuid: str) -> str:
         self.calls.append(("deploy", uuid))
@@ -72,6 +93,15 @@ class FakeCoolify:
     def deployment_status(self, deployment: str) -> str:
         self.calls.append(("status", deployment))
         return self.statuses.pop(0) if self.statuses else "in_progress"
+
+
+class FakeLive:
+    def __init__(self, calls: list, serves: str) -> None:
+        self.calls, self.serves = calls, serves
+
+    def page_file(self, name: str) -> str:
+        self.calls.append(("live", name))
+        return self.serves
 
 
 class LiveRollbackTests(unittest.TestCase):
@@ -104,12 +134,13 @@ class LiveRollbackTests(unittest.TestCase):
         git = git or FakeGit(self.calls)
         coolify = coolify or FakeCoolify(self.calls)
         return rollback.run(argv + list(extra), {}, git_factory=lambda _: git, coolify_factory=lambda _: coolify,
+                            live_factory=lambda _: FakeLive(self.calls, PREVIOUS_SRC),
                             sleep=lambda _: None, clock=iter(range(0, 10**6, 5)).__next__)
 
     def test_a_full_passing_walk_keeps_the_candidate_and_does_nothing(self) -> None:
         self.walk()
         code, record = self.go("--execute")
-        self.assertEqual((code, record["decision"], record["status"]), (0, "keep", "not_needed"))
+        self.assertEqual((code, record["decision"], record["status"], record["not_done"]), (0, "keep", "not_needed", []))
         self.assertEqual(self.calls, [])
         self.assertEqual(self.compose.read_text(encoding="utf-8"), COMPOSE)
 
@@ -154,10 +185,11 @@ class LiveRollbackTests(unittest.TestCase):
         self.walk(result="fail")
         code, record = self.go("--execute")
         self.assertEqual((code, record["status"]), (10, "rolled_back"), record)
-        self.assertEqual([call[0] for call in self.calls], ["app_name", "commit", "push", "deploy", "status", "status"])
+        self.assertEqual([call[0] for call in self.calls], ["app_name", "held_commit", "commit", "push", "hold_commit", "held_commit", "deploy", "status", "status", "live"])
         text = self.compose.read_text(encoding="utf-8")
         self.assertEqual(text, COMPOSE.replace(CANDIDATE_SRC, PREVIOUS_SRC).replace(CANDIDATE, PREVIOUS))
-        self.assertIn(PREVIOUS_SRC[:7], self.calls[1][1])
+        self.assertIn(PREVIOUS_SRC[:7], self.calls[2][1])
+        self.assertEqual(self.calls[4][2], "f" * 40)
         saved = json.loads(self.record.read_text(encoding="utf-8"))
         self.assertEqual(saved["status"], "rolled_back")
         self.assertNotIn("http", self.record.read_text(encoding="utf-8"))
@@ -180,6 +212,14 @@ class LiveRollbackTests(unittest.TestCase):
                 self.assertEqual((code, record["status"]), (2, "refused"), label)
                 self.assertEqual([c for c in self.calls if c[0] != "app_name"], [], label)
                 self.assertEqual(self.compose.read_text(encoding="utf-8"), COMPOSE, label)
+
+    def test_nothing_begins_without_a_place_for_the_record(self) -> None:
+        self.walk(result="fail")
+        self.record = self.base / "no-such-folder" / "rollback.json"
+        with self.assertRaises(FileNotFoundError):
+            self.go("--execute")
+        self.assertEqual([call[0] for call in self.calls], ["app_name", "held_commit"])
+        self.assertEqual(self.compose.read_text(encoding="utf-8"), COMPOSE)
 
     def test_a_checkout_not_pinned_to_the_candidate_is_refused(self) -> None:
         self.walk(result="fail")
@@ -212,6 +252,274 @@ class LiveRollbackTests(unittest.TestCase):
             rollback.Coolify({"COOLIFY_SWOOSHZ_API_URL": "http://coolify.example.test", "COOLIFY_SWOOSHZ_API_TOKEN": "x"})
         client = rollback.Coolify({"COOLIFY_SWOOSHZ_API_URL": "https://coolify.example.test/", "COOLIFY_SWOOSHZ_API_TOKEN": "x"})
         self.assertEqual(client.base, "https://coolify.example.test/api/v1")
+
+
+def git(where: Path, *args: str) -> str:
+    done = subprocess.run(["git", "-C", str(where), *args], capture_output=True, text=True, encoding="utf-8", check=True, timeout=60)
+    return done.stdout.strip()
+
+
+class MadeUpHosts:
+    """Coolify and live as one: a deploy builds the commit that Coolify holds, and live then serves the version pinned there.
+
+    It stands in for the network only, below the script's own Coolify and live clients, so `running` is the truth a
+    claim of "rolled back" is held against.
+    """
+
+    COOLIFY = "https://coolify.example.test"
+    TOKEN = "made-up-token"
+
+    def __init__(self, origin: Path, versions: dict[str, dict[str, bytes]], fixed: object) -> None:
+        self.origin, self.versions, self.fixed = origin, versions, fixed
+        self.running = CANDIDATE
+        self.calls: list[tuple] = []
+        self.patch_status = 200
+        self.ignores_the_move = False  # answers 200 and keeps its commit
+        self.keeps_running = False  # the deploy finishes and live stays as it was
+        self.live_answer = None  # what live does instead of serving its files
+        self.on_deploy = lambda: None
+
+    def build_opener(self, *handlers) -> "MadeUpHosts":
+        assert rollback._NoRedirect in handlers, "a redirect must never be followed"
+        return self
+
+    def open(self, request, timeout: float):
+        url = urllib.parse.urlsplit(request.full_url)
+        if f"{url.scheme}://{url.netloc}" == LIVE_URL:
+            return self.live(url.path)
+        assert f"{url.scheme}://{url.netloc}" == self.COOLIFY and request.get_header("Authorization") == f"Bearer {self.TOKEN}"
+        body = json.loads(request.data) if request.data else None
+        self.calls.append((request.get_method(), url.path.removeprefix("/api/v1") + (f"?{url.query}" if url.query else ""), body))
+        return self.answer(self.coolify(*self.calls[-1]))
+
+    @staticmethod
+    def answer(body: object):
+        return contextlib.closing(io.BytesIO(body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")))
+
+    @staticmethod
+    def refusal(status: int) -> urllib.error.HTTPError:
+        return urllib.error.HTTPError("https://secret-address.example.test", status, "a private reason", {}, io.BytesIO(b"a private body"))
+
+    def coolify(self, method: str, path: str, body: object) -> object:
+        if (method, path) == ("GET", f"/applications/{APP_UUID}"):
+            return {"name": "quote-internal", **({} if self.fixed is None else {"git_commit_sha": self.fixed})}
+        if (method, path) == ("PATCH", f"/applications/{APP_UUID}"):
+            if self.patch_status != 200:
+                raise self.refusal(self.patch_status)
+            if not self.ignores_the_move:
+                self.fixed = body["git_commit_sha"]
+            return {"uuid": APP_UUID}
+        if (method, path) == ("POST", f"/deploy?uuid={APP_UUID}"):
+            self.on_deploy()
+            commit = git(self.origin, "rev-parse", "deployment/internal") if self.fixed == "HEAD" else self.fixed
+            pinned = git(self.origin, "show", f"{commit}:deploy/internal/compose.yaml")
+            if not self.keeps_running:
+                self.running = next(image for image in self.versions if image in pinned)
+            return {"deployments": [{"deployment_uuid": "dep123"}]}
+        if (method, path) == ("GET", "/deployments/dep123"):
+            return {"status": "finished"}
+        raise AssertionError(f"unexpected Coolify call {method} {path}")
+
+    def live(self, path: str):
+        if self.live_answer is not None:
+            answer = self.live_answer()
+            if isinstance(answer, BaseException):
+                raise answer
+            return self.answer(answer)
+        name = path.removeprefix("/static/")
+        assert name != path, "only what live serves without a sign-in"
+        if name not in self.versions[self.running]:
+            raise self.refusal(404)
+        return self.answer(self.versions[self.running][name])
+
+
+class RolledBackMeansLiveIsBackTests(unittest.TestCase):
+    """The whole script with real git and its real clients; only the network is made up."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.made = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.made.cleanup)
+        base = Path(cls.made.name)
+        work = base / "work"
+        (work / "webapp" / "static").mkdir(parents=True)
+        git(work, "init", "-q", "--template=", "-b", "main")
+        for key, value in {"user.name": "Test", "user.email": "test@example.test", "core.autocrlf": "false",
+                           "commit.gpgsign": "false", "core.hooksPath": "no-hooks"}.items():
+            git(work, "config", key, value)
+        cls.commits, static = {}, work / "webapp" / "static"
+        # The third version has the candidate's page files: only the server differs.
+        cls.pages = {"previous": {"app.js": b"old();\n", "gone.js": b"old only\n", "same.css": b"same\n"},
+                     "candidate": {"app.js": b"new();\n", "added.js": b"new only\n", "same.css": b"same\n"}}
+        cls.pages["same pages"] = cls.pages["candidate"]
+        for label, files in cls.pages.items():
+            shutil.rmtree(static)
+            static.mkdir()
+            for name, body in files.items():
+                (static / name).write_bytes(body)
+            (work / "webapp" / "server.py").write_text(label, encoding="utf-8")
+            git(work, "add", "-A")
+            git(work, "commit", "-q", "-m", label)
+            cls.commits[label] = git(work, "rev-parse", "HEAD")
+        git(work, "checkout", "-q", "--orphan", "deployment/internal")
+        git(work, "rm", "-rfq", ".")
+        (work / "deploy" / "internal").mkdir(parents=True)
+        (work / "deploy" / "internal" / "compose.yaml").write_bytes(COMPOSE.replace(CANDIDATE_SRC, cls.commits["candidate"]).encode("utf-8"))
+        git(work, "add", "-A")
+        git(work, "commit", "-q", "-m", "Pin the candidate")
+        cls.candidate_pin = git(work, "rev-parse", "HEAD")
+        git(base, "clone", "-q", "--template=", "--bare", "work", "origin.git")
+        git(work, "remote", "add", "origin", "../origin.git")
+
+    def setUp(self) -> None:
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("work", "origin.git"):
+            shutil.copytree(Path(self.made.name) / name, self.base / name)
+        self.checkout, self.origin, self.record = self.base / "work", self.base / "origin.git", self.base / "rollback.json"
+        self.hosts = MadeUpHosts(self.origin, {CANDIDATE: self.pages["candidate"], PREVIOUS: self.pages["previous"]}, self.candidate_pin)
+
+    def go(self, *extra: str, previous: str = "previous") -> tuple[int, dict]:
+        argv = ["--pass-b-result", str(self.base / "no-result.json"), "--deploy-checkout", str(self.checkout), "--record", str(self.record),
+                "--candidate-image", CANDIDATE, "--candidate-source", self.commits["candidate"], "--previous-image", PREVIOUS,
+                "--previous-source", self.commits.get(previous, previous), "--live-app-uuid", APP_UUID, "--live-url", LIVE_URL,
+                "--switched-at", SWITCHED_AT, *extra]
+        env = {"COOLIFY_SWOOSHZ_API_URL": self.hosts.COOLIFY, "COOLIFY_SWOOSHZ_API_TOKEN": self.hosts.TOKEN}
+        with mock.patch.object(rollback.urllib.request, "build_opener", self.hosts.build_opener):
+            code, record = rollback.run(argv, env, sleep=lambda _: None, clock=iter(range(0, 10**6, 5)).__next__)
+        if code == 10 or record["status"] == "rolled_back":
+            self.assertEqual(self.hosts.running, PREVIOUS, "the script says rolled back, but live runs the new version")
+        text = self.record.read_text(encoding="utf-8")
+        self.assertEqual(json.loads(text), record)
+        for private in ("http", "example.test", self.hosts.TOKEN, "a private", APP_UUID, "old();", "new();"):
+            self.assertNotIn(private, text)
+        return code, record
+
+    def asked(self) -> list[str]:
+        return [method for method, _path, _body in self.hosts.calls if method != "GET"]
+
+    def tip(self) -> str:
+        return git(self.origin, "rev-parse", "deployment/internal")
+
+    @staticmethod
+    def effects(record: dict) -> list[str]:
+        return [step["name"] for step in record["steps"] if step["name"] in rollback.EFFECTS]
+
+    def assert_stopped(self, outcome: tuple[int, dict], done: list[str], under_way: str, not_done: list[str], error: str) -> None:
+        code, record = outcome
+        self.assertEqual((code, record["status"]), (1, "failed"))
+        self.assertEqual(self.effects(record), done)
+        self.assertEqual((record["under_way"], record["not_done"]), (under_way, not_done))
+        self.assertIn(error, record["error"])
+        self.assertIn("by hand", record["next"])
+
+    def test_the_commit_coolify_holds_is_moved_to_the_rollback_before_the_deploy(self) -> None:
+        code, record = self.go("--execute")
+        self.assertEqual((code, record["status"], self.hosts.running), (10, "rolled_back", PREVIOUS), record)
+        self.assertNotEqual(self.tip(), self.candidate_pin)
+        app = f"/applications/{APP_UUID}"
+        self.assertEqual([call for call in self.hosts.calls if call[1] == app][-2:],
+                         [("PATCH", app, {"git_commit_sha": self.tip()}), ("GET", app, None)])
+        self.assertEqual(self.asked(), ["PATCH", "POST"])
+        self.assertEqual((record["under_way"], record["not_done"]), (None, []))
+        self.assertNotIn("next", record)
+        moved = next(step for step in record["steps"] if step["name"] == "Coolify's fixed commit moved")
+        self.assertEqual((moved["was"], moved["now"]), (self.candidate_pin[:7], self.tip()[:7]))
+
+    def test_without_a_fixed_commit_coolify_takes_the_branch_and_nothing_is_moved(self) -> None:
+        self.hosts.fixed = "HEAD"
+        code, record = self.go("--execute")
+        self.assertEqual((code, record["status"], self.hosts.running), (10, "rolled_back", PREVIOUS), record)
+        self.assertEqual((self.asked(), self.hosts.fixed), (["POST"], "HEAD"))
+        self.assertIn(("Coolify's fixed commit moved", "not needed"), [(step["name"], step["status"]) for step in record["steps"]])
+
+    def test_no_deploy_when_coolify_refuses_the_move(self) -> None:
+        later = ["deploy started", "deploy finished", "live answers with the previous version"]
+        self.hosts.patch_status = 422
+        self.assert_stopped(self.go("--execute"), ["pin commit", "pin pushed"], "Coolify's fixed commit moved", later, "PATCH returned HTTP 422")
+        self.assertEqual((self.asked(), self.hosts.running), (["PATCH"], CANDIDATE))
+
+    def test_no_deploy_when_coolify_says_yes_but_keeps_its_commit(self) -> None:
+        self.hosts.ignores_the_move = True
+        self.assert_stopped(self.go("--execute"), ["pin commit", "pin pushed"], "Coolify's fixed commit moved",
+                            ["deploy started", "deploy finished", "live answers with the previous version"], "still holds another commit")
+        self.assertEqual(self.asked(), ["PATCH"])
+
+    def test_a_finished_deploy_is_no_rollback_until_live_answers_with_the_previous_version(self) -> None:
+        self.hosts.keeps_running = True
+        done = ["pin commit", "pin pushed", "Coolify's fixed commit moved", "deploy started", "deploy finished"]
+        self.assert_stopped(self.go("--execute"), done, "live answers with the previous version", [], "live still answers with the new version")
+
+    def test_live_that_is_down_or_shows_another_page_is_no_rollback(self) -> None:
+        for label, answer, error in (("down", lambda: urllib.error.URLError("no route"), "live does not answer"),
+                                     ("another page", lambda: b"<html>Under maintenance</html>", "neither version")):
+            with self.subTest(label):
+                self.setUp()
+                self.hosts.live_answer = answer
+                code, record = self.go("--execute")
+                self.assertEqual((code, record["status"], record["under_way"]), (1, "failed", "live answers with the previous version"))
+                self.assertIn(error, record["error"])
+
+    def test_only_a_whole_page_file_counts_as_an_answer_of_live(self) -> None:
+        def ask() -> str | None:
+            with mock.patch.object(rollback.urllib.request, "build_opener", self.hosts.build_opener):
+                return rollback.LiveApp(LIVE_URL).page_file("app.js")
+
+        self.assertEqual(ask(), git(self.origin, "rev-parse", f"{self.commits['candidate']}:webapp/static/app.js"))
+        for answer in (self.hosts.refusal(502), self.hosts.refusal(302), self.hosts.refusal(404), TimeoutError(),
+                       http.client.IncompleteRead(b"new")):
+            with self.subTest(repr(answer)):
+                self.hosts.live_answer = lambda answer=answer: answer
+                self.assertIsNone(ask())
+
+    def test_live_may_need_a_moment_after_the_deploy(self) -> None:
+        answers = [urllib.error.URLError("starting"), self.hosts.refusal(503), b"new();\n"]
+
+        def starting():
+            answer = answers.pop(0)
+            if not answers:
+                self.hosts.live_answer = None
+            return answer
+
+        self.hosts.live_answer = starting
+        self.assertEqual(self.go("--execute")[0], 10)
+
+    def test_versions_with_the_same_page_files_are_never_claimed(self) -> None:
+        self.hosts.versions[PREVIOUS] = self.pages["same pages"]
+        code, record = self.go(previous="same pages")
+        self.assertEqual((code, record["status"]), (3, "planned"))
+        self.assertIn(("live's answer can tell the two versions apart", "no"), [(step["name"], step["status"]) for step in record["steps"]])
+        code, record = self.go("--execute", previous="same pages")
+        self.assertEqual((code, record["status"], self.hosts.running), (1, "failed", PREVIOUS))
+        self.assertIn("same page files", record["error"])
+
+    def test_refused_before_any_effect_when_the_outcome_could_not_be_known(self) -> None:
+        for label, fixed, previous, error in (("Coolify names no commit", None, "previous", "which commit"),
+                                              ("an empty commit", "", "previous", "which commit"),
+                                              ("a version git does not have", self.candidate_pin, "3" * 40, "fetch")):
+            with self.subTest(label):
+                self.hosts.fixed = fixed
+                code, record = self.go("--execute", previous=previous)
+                self.assertEqual((code, record["status"], record["under_way"]), (2, "refused", None))
+                self.assertIn(error, record["error"])
+                self.assertEqual(record["not_done"], list(rollback.EFFECTS))
+                self.assertIn("Nothing was changed", record["next"])
+                self.assertEqual((self.asked(), self.tip(), git(self.checkout, "status", "--porcelain")), ([], self.candidate_pin, ""))
+
+    def test_a_stop_by_hand_or_a_dead_script_still_leaves_what_was_done(self) -> None:
+        on_disk = []
+
+        def interrupted() -> None:
+            on_disk.append(json.loads(self.record.read_text(encoding="utf-8")))
+            raise KeyboardInterrupt
+
+        self.hosts.on_deploy = interrupted
+        outcome = self.go("--execute")
+        done = ["pin commit", "pin pushed", "Coolify's fixed commit moved"]
+        later = ["deploy finished", "live answers with the previous version"]
+        self.assert_stopped(outcome, done, "deploy started", later, "stopped by hand")
+        # What a script that is killed at this moment leaves behind.
+        self.assertEqual((on_disk[0]["status"], on_disk[0]["under_way"], on_disk[0]["not_done"]), ("running", "deploy started", later))
+        self.assertEqual(self.effects(on_disk[0]), done)
 
 
 if __name__ == "__main__":

@@ -148,16 +148,18 @@ forward-only, and there is no down script. The service explicitly invokes
 requires the upload and result proofs and migration 021's record guard; app
 startup with the API switched off keeps supporting the earlier prefixes. A failed apply rolls back its transaction and ledger row
 together. After commit, an application rollback keeps the additive tables and
-the ledger row. Live 018 waits for its own named owner approval and checksum.
+the ledger row.
 
-Live is at 013. The next release applies 014 through 021 on live together,
-before its deploy, with `SQAG_QUOTE_API_SERVICE_ENABLED` still off (owner
+Live is at 021. 014 through 021 were applied on live together on 29 December
+2026, before the deploy of release b0bbdb2, with `SQAG_QUOTE_API_SERVICE_ENABLED` still off (owner
 decision INT-SQAG-202612140023 on the shared quote state task, for 014 through 019): the app requires 019 in database mode,
-and the ledger applies only an exact ordered prefix, so 014 through 018 no
-longer wait for the Quotation API go-live slice. 020 and 021 join the batch because
-the release's POST check (`migration_state_not_final`) and the live retention
-check (`pending_migrations`) both refuse while any migration is pending; each
-needs its own named approval and checksum like the others. Follow the release runbook's
+and the ledger applies only an exact ordered prefix, so 014 through 018 did not
+wait for the Quotation API go-live slice.
+
+A later migration is applied on live with the next release, before its deploy: the release's
+POST check (`migration_state_not_final`) and the live retention check
+(`pending_migrations`) both refuse while any migration is pending. Each
+needs its own named approval and checksum. Follow the release runbook's
 rehearsal, live-data copy and acceptance order. Get the owner's approval for
 the named migration target and each checksum at release time. Run PRE, apply
 the approved ordered suffix, then verify POST and runtime readiness before
@@ -181,8 +183,8 @@ runtime privilege contract. Drain in-flight generation jobs before switching
 app versions, because an old app does not record admissions and cannot be
 fenced by them. Below 019 the app's health check fails, quote storage
 refuses every request in database mode and, in deploy mode, the app refuses to
-start, so apply 014 through 019 before
-deploying it (the next release applies 014 through 021, as said above).
+start, so a database needs 014 through 019 before
+the app is deployed on it (live has them, as said above).
 Application rollback can retain the additive table and its ledger entry.
 
 Migration 020 is grants only: no table, column, function or row changes, and
@@ -192,9 +194,7 @@ send records, read the ids, states and deadlines of requests and jobs (never
 their content), and blank the client's file name of a deleted upload. The app
 does not need it; the clean-up command refuses to start without it. Like every
 migration, its live apply waits for the owner's approval of the named target
-and checksum at release time. It cannot stay pending past a release: the
-release's POST and live retention checks refuse while anything is pending, so
-the next release applies it with 014 through 019 and 021 (above).
+and checksum at release time. Live has it since 29 December 2026 (above).
 
 Migration 021 does two things. It drops `active_jobs` from
 `sqag_quote_api_tenants`, with its check and its column grants: a counter from
