@@ -1,5 +1,5 @@
-// Signing out in one window while another window of the same browser is open (#209 rows 35 to 38, 42, 43 and 68). The other
-// window goes to the Signed out page by itself, keeps what was changed there for the same person's next sign-in, a new
+// Signing out in one window while another window of the same browser is open (#209 rows 35 to 38, 42, 43, 68, 82, 83 and 89 to
+// 92). The other window goes to the Signed out page by itself, keeps what was changed there for the same person's next sign-in, a new
 // picture and a running analysis included, and drops all of it, from the screen too, once another person signs in, whose own
 // work it leaves alone. A window that misses the sign-out reaches the sign-in form at its next request. Logout itself always
 // ends or says why not.
@@ -9,7 +9,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { signIn } from "./internal-password-browser-test.mjs";
-import { AnalysisCases, basisArrived, json, outcome, reply, settled } from "./lib/analysis-cases.mjs";
+import { AnalysisCases, basisArrived, json, outcome, proxyPage, reply, settled } from "./lib/analysis-cases.mjs";
 import { LogoutPage } from "./lib/logout-page.mjs";
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
@@ -48,6 +48,11 @@ const hearsNothing = (page, ...what) => page.evaluate((names) => names.forEach((
 const missesTheSignOut = (page) => hearsNothing(page, "onSignOut");
 // The server's answer to a save, as if it were down: what is typed stays unsaved.
 const savesFail = (page) => page.route(SAVES, onlyPosts(json(503, { status: "failed", errors: ["Synthetic outage"] })));
+const halfTypeName = async (page) => {
+  await run.openPanel(page, "quote_company");
+  await page.locator("#savePresetButton").click();
+  await page.locator("#profileNameInput").fill("Synthetic booth prof");
+};
 const halfTypeReMessage = async (page, words) => {
   await run.openPanel(page, "basis");
   await page.locator("#basisReviewSurface [data-revise-section]").first().click();
@@ -59,10 +64,17 @@ const refusesStorage = (page, ...names) => page.evaluate((all) => all.forEach((n
   get() { throw new Error("Synthetic: the browser refuses its storage"); } })), names);
 const popup = (page) => page.waitForFunction(() => document.querySelector("#stepMessagePopup")?.hidden === false, null, { timeout: 20000 })
   .then(() => page.evaluate(() => document.querySelector("#stepMessagePopup").innerText.replace(/\s+/g, " ").trim()), () => "");
-// Types a customer the server refuses to save, and closes the page's word on that.
-const typeUnsaved = async (page, name) => {
+// The window's next questions who is signed in get these answers in place of the server's. Returns when each one was asked.
+const cutOff = (route) => route.abort("connectionreset");
+const nextSessionAnswers = async (page, ...answers) => {
+  const asked = [];
+  await page.route("**/api/session", (route) => { asked.push(Date.now()); return (answers.shift() || ((each) => each.fallback()))(route); });
+  return asked;
+};
+// Types a customer, or what this box holds, which the server refuses to save, and closes the page's word on that.
+const typeUnsaved = async (page, words, box = "#clientNameEditor") => {
   await savesFail(page);
-  await typeCustomer(page, name);
+  await page.locator(box).fill(words);
   await page.waitForFunction(() => !elements.excelGeneratingModal.hidden, null, { timeout: 30000 });
   await page.locator("#excelGeneratingCloseButton").click();
 };
@@ -179,9 +191,7 @@ async function everyWindow() {
 
   await testCase("aWindowWithAHalfTypedProfileNameStaysOpen", async (page) => {
     const { other } = await twoWindows(page);
-    await run.openPanel(page, "quote_company");
-    await page.locator("#savePresetButton").click();
-    await page.locator("#profileNameInput").fill("Synthetic booth prof");
+    await halfTypeName(page);
     await signOutIn(other);
     const stays = await leftAlone(page, "#profileNameInput");
     const marked = () => page.evaluate(() => state.signedOutElsewhere);
@@ -355,6 +365,64 @@ async function everyWindow() {
     const saved = await savedCustomer(id);
     return { ok: waitsLonger && said.includes("Sign in is required. Keep this page open") && ends === "Signed out page" && saved === CHANGED, detail: { waitsLonger, said, ends, saved } };
   });
+
+  // Row 82. The question who is signed in gets no answer of the app's: it is asked again, each time after a longer wait, a
+  // tenth of the real one here.
+  await testCase("aWindowAsksAgainUntilItHasAnAnswer", async (page) => {
+    const { other } = await twoWindows(page);
+    const waits = await page.evaluate(() => {
+      if (typeof SignInElsewhere === "undefined") return [];
+      const real = SignInElsewhere.ASK_AGAIN_MS;
+      SignInElsewhere.ASK_AGAIN_MS = real.map((ms) => ms / 10);
+      return real;
+    });
+    const asked = await nextSessionAnswers(page, cutOff, proxyPage(502), proxyPage(200), cutOff, cutOff);
+    await signOutIn(other);
+    const ends = await reachesSignIn(page);
+    const gaps = asked.slice(1).map((at, index) => at - asked[index]);
+    const grows = waits.join() === "3000,6000,12000,30000" && [...waits, waits.at(-1)].every((ms, index) => gaps[index] >= ms / 10);
+    return { ok: ends === "Signed out page" && asked.length === 6 && grows, detail: { ends, waits, gaps } };
+  });
+
+  // Row 91. A file of a new quote that no server holds is still being read at the sign-out: the window stays and asks
+  // nothing until it is read, then leaves by itself.
+  await testCase("aNewQuoteLeavesOnceItsFileIsRead", async (page) => {
+    const other = await LogoutPage.otherWindow(run, page);
+    await page.locator("#newQuoteButton").click();
+    await page.locator("#imageIntake").waitFor({ state: "visible" });
+    await page.evaluate(() => {
+      const { readAsDataURL } = FileReader.prototype;
+      const { arrayBuffer } = Blob.prototype;
+      const gate = new Promise((resolve) => { window.finishReading = resolve; });
+      FileReader.prototype.readAsDataURL = function (...args) { gate.then(() => readAsDataURL.apply(this, args)); };
+      Blob.prototype.arrayBuffer = async function () { await gate; return arrayBuffer.call(this); };
+    });
+    await page.locator("#imageInput").setInputFiles({ name: "new.png", mimeType: "image/png", buffer: await run.png(page, 320, 200) });
+    await page.waitForFunction(() => state.browserRecoveryFileOperations > 0, null, { timeout: 15000 });
+    const asked = await nextSessionAnswers(page);
+    await signOutIn(other);
+    await page.waitForTimeout(4000);
+    const reading = { path: new URL(page.url()).pathname, asked: asked.length };
+    await page.evaluate(() => window.finishReading());
+    const ends = await reachesSignIn(page);
+    return { ok: reading.path === "/" && !reading.asked && ends === "Signed out page", detail: { reading, ends } };
+  }, { expectedStarts: 0 });
+
+  // Row 83. Only the app's own answer to Logout signs out: a good answer of a proxy or a Wi-Fi page is a failed Logout.
+  await testCase("aForeignAnswerToLogoutDoesNotSignOut", async (page) => {
+    const logout = new LogoutPage(page);
+    const seen = [];
+    for (const answer of [proxyPage(200), (route) => route.fulfill({ status: 204 })]) {
+      await page.route("**/logout", answer);
+      await page.locator("#topbarLogoutLink").click();
+      seen.push({ said: await popup(page), path: new URL(page.url()).pathname });
+      await page.unroute("**/logout");
+      if (seen.at(-1).path !== "/") return { ok: false, detail: { seen } };
+      await page.locator("#stepMessagePopupClose").click();
+    }
+    const pressed = await logout.press();
+    return { ok: seen.every(({ said, path }) => said.includes("You are still signed in. Please try Logout again.") && path === "/") && pressed.signedOut, detail: { seen, pressed } };
+  }, { expectedStarts: 0 });
 }
 
 // The same person signs in again in the other window: a window that stayed open goes on where it was.
@@ -425,9 +493,9 @@ async function goesOnAgain() {
     await page.locator("#sideNextButton").click();
     await page.waitForFunction(() => state.activeSidePanel === "output" && state.outputRows.length && !appIsBusy(), null, { timeout: 60000 });
     await settled(page);
-    await run.openPanel(page, "quote_company");
-    await page.locator("#savePresetButton").click();
-    await page.locator("#profileNameInput").fill("Synthetic booth prof");
+    // Heard of, the sign-out would take the window away once the name is put away below.
+    await missesTheSignOut(page);
+    await halfTypeName(page);
     await signOutIn(other);
     await page.locator("#confirmProfileNameButton").click();
     await refusedOnce(page);
@@ -497,6 +565,174 @@ async function goesOnAgain() {
     const sent = Object.entries(answers).filter(([name]) => /^DELETE|preview$/.test(name)).map(([, used]) => used);
     return { ok: sent.length === 2 && sent.every((used, index) => used.length === 2 && used[1] === tokens[index]), detail: { sent: sent.map((used) => used.length) } };
   }, { expectedStarts: 0 });
+
+  // A window with a change the server lacks and a profile name half typed, which keeps it here, refused after a sign-out in
+  // the other one. sent gets what the window sends to be stored from here on.
+  const refusedWithAChange = async (page) => {
+    const { id, other } = await twoWindows(page);
+    await run.openPanel(page, "quote_company");
+    await typeUnsaved(page, CHANGED, "#paymentTermsEditor");
+    await halfTypeName(page);
+    const logout = new LogoutPage(other);
+    await signOutIn(other, logout);
+    await page.locator("#confirmProfileNameButton").click();
+    await refusedOnce(page);
+    await page.locator("#stepMessagePopupClose").click();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    const sent = [];
+    page.on("request", (request) => { if (request.method() !== "GET" && !request.url().endsWith("/api/log")) sent.push(`${request.method()} ${new URL(request.url()).pathname}`); });
+    return { id, other, logout, sent };
+  };
+  const changeIsSaved = async (id) => JSON.stringify((await run.record(id)).draft_state).includes(CHANGED);
+  // The window's question who is signed in is answered by the server at once and reaches the window only when released.
+  const holdSession = async (page) => {
+    await page.evaluate(() => { Logout.SESSION_LIMIT_MS = 60000; });
+    let release;
+    let arrived;
+    const released = new Promise((resolve) => { release = resolve; });
+    const answered = new Promise((resolve) => { arrived = resolve; });
+    await page.route("**/api/session", async (route) => {
+      const response = await route.fetch();
+      arrived();
+      await released;
+      await route.fulfill({ response }).catch(() => {});
+    }, { times: 1 });
+    return { answered, release };
+  };
+
+  // Row 90. The question under the new sign-in is cut off, then answered by a proxy: the window goes on all the same.
+  await testCase("aWindowGoesOnAfterAFailedQuestion", async (page) => {
+    const { id, other } = await refusedWithAChange(page);
+    const asked = await nextSessionAnswers(page, cutOff, proxyPage(502));
+    await signInAt(other);
+    const on = await goesOn(page);
+    await settled(page);
+    const saved = await changeIsSaved(id);
+    return { ok: on && asked.length === 3 && saved, detail: { on, asked: asked.length, saved } };
+  });
+
+  // Row 90. The answer for the first person comes late, once somebody else has signed in and this window is leaving.
+  await testCase("nothingGoesOutOnceSomebodyElseSignedIn", async (page) => {
+    const { id, other, logout, sent } = await refusedWithAChange(page);
+    // The browser's files take their time to clear, so the window is still there when the answer comes.
+    await page.evaluate(() => { window.clearAllSessionFiles = () => new Promise(() => {}); });
+    const { answered, release } = await holdSession(page);
+    await signInAt(other);
+    await answered;
+    await signOutIn(other, logout);
+    await signInAt(other, ...ANOTHER_PERSON);
+    release();
+    const left = await leavesByItself(page, id);
+    const saved = await changeIsSaved(id);
+    return { ok: left && !sent.length && !saved, detail: { left, sent, saved } };
+  });
+
+  // Row 90. The same with the same person signed out once more: the window stays while the name is half typed, leaves by
+  // itself once that is put away, and its change waits for the next sign-in.
+  await testCase("nothingGoesOutOnceSignedOutAgain", async (page) => {
+    const { id, other, logout, sent } = await refusedWithAChange(page);
+    const { answered, release } = await holdSession(page);
+    await signInAt(other);
+    await answered;
+    await signOutIn(other, logout);
+    release();
+    await page.waitForTimeout(3000);
+    const stays = new URL(page.url()).pathname === "/";
+    if (stays && await said(page)) await page.locator("#stepMessagePopupClose").click();
+    if (stays) await page.locator("#cancelProfileNameButton").click();
+    const ends = await reachesSignIn(page);
+    const before = sent.length;
+    await signInAt(page);
+    await settled(page);
+    const saved = await changeIsSaved(id);
+    return { ok: stays && ends === "Signed out page" && !before && saved, detail: { stays, ends, before, sent, saved } };
+  });
+
+  // Row 89. The AI is at work when the window is signed out, and the window cannot leave, as the browser has no room for its
+  // copy. Once it goes on it says that the answer still waits, and one press reads it without asking the AI again.
+  const refusedWhileTheAiWorks = async (page, other) => {
+    await page.evaluate(() => {
+      const { setItem } = Storage.prototype;
+      Storage.prototype.setItem = function (key, value) {
+        if (key.startsWith(QUOTE_SESSION_STORAGE_KEY)) throw new DOMException("Synthetic: no room", "QuotaExceededError");
+        return setItem.call(this, key, value);
+      };
+    });
+    await signOutIn(other);
+    await refusedOnce(page);
+    await page.waitForFunction(() => !appIsBusy(), null, { timeout: 20000 });
+    const refused = await said(page);
+    await signInAt(other);
+    const on = await goesOn(page);
+    return { ok: on && refused.includes("Sign in is required. Keep this page open"), refused, on, waits: (await popup(page)).replace(/\s+/g, " ") };
+  };
+  await testCase("aWaitingAnalysisIsSaidAndReadOnce", async (page, starts) => {
+    const { release, other } = await analysisAndWindow(page);
+    const seen = await refusedWhileTheAiWorks(page, other);
+    release();
+    await page.locator("#analyseAgainButton").click({ timeout: 5000 });
+    await page.waitForFunction(() => state.lineItems.length && !state.isAnalysisRunning, null, { timeout: 60000 }).catch(() => {});
+    await settled(page);
+    const after = await outcome(page);
+    return { ok: seen.ok && /^The analysis result could not be read\. .+Press Re-Analyse to check it again\..+ Code: RESULT_NOT_READY\.$/.test(seen.waits) && basisArrived(after) && !after.confirmOpen,
+      detail: { seen, after, starts: starts.length } };
+  });
+  await testCase("aWaitingReReplyIsSaidAndReadOnce", async (page) => {
+    const { other } = await twoWindows(page);
+    await halfTypeReMessage(page, "should be red");
+    await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ text: "sqm synthetic carpet tile - red", tag: null, quantity: null, unit: null }));
+    const release = await cases.holdStatus(page);
+    await page.locator("#basisChatSendButton").click();
+    await page.waitForFunction(() => state.activeJob?.type === "basis_chat" && state.activeJob.phase === "running", null, { timeout: 30000 });
+    await page.locator("#basisChatCloseButton").click();
+    const seen = await refusedWhileTheAiWorks(page, other);
+    release();
+    if (await said(page)) await page.locator("#stepMessagePopupClose").click();
+    await page.locator("#basisReviewSurface [data-revise-section]").first().click();
+    const read = await page.waitForFunction(() => !elements.basisChatProposalActions.hidden && !elements.basisChatApplyButton.disabled, null, { timeout: 60000 }).then(() => true, () => false);
+    return { ok: seen.ok && /^The AI reply about ".+" could not be read\. .+Press Re on that line to check it again\..+ Code: RESULT_NOT_READY\.$/.test(seen.waits) && read, detail: { seen, read } };
+    // The quote's analysis and the one Re message, whose AI is not counted here.
+  }, { expectedStarts: 2, expectedCalls: 1 });
+
+  // Row 92. Each refused try says that a sign-in is needed, also once staff have closed the last one's word.
+  await testCase("theSignInMessageComesBackAtEachTry", async (page) => {
+    const { other } = await twoWindows(page);
+    await halfTypeName(page);
+    await signOutIn(other);
+    const seen = [];
+    for (let tries = 0; tries < 2; tries += 1) {
+      await page.locator("#confirmProfileNameButton").click();
+      await page.evaluate(() => { void getJson("/api/quote-sessions"); });
+      await refusedOnce(page);
+      seen.push(await popup(page));
+      if (seen.at(-1)) await page.locator("#stepMessagePopupClose").click();
+      seen.push(await said(page));
+    }
+    return { ok: seen.length === 4 && [0, 2].every((at) => seen[at].includes("Sign in is required. Keep this page open")) && !seen[1] && !seen[3], detail: { seen } };
+  });
+
+  // Row 92. The same person signs in while the refused window still waits for a slow sign-out in a third window: it says
+  // nothing of a sign-in once it has gone on.
+  await testCase("aSignInDuringTheWaitTakesTheMessageBack", async (page) => {
+    const { other } = await twoWindows(page);
+    const slow = await page.context().newPage();
+    await slow.goto(run.server.baseUrl + "/signed-out");
+    const lock = await page.evaluate(() => Logout.LOCK);
+    await halfTypeName(page);
+    await slow.evaluate((name) => new Promise((held) => {
+      navigator.locks.request(name, { mode: "shared" }, () => { held(); return new Promise((resolve) => { window.finishSignOut = resolve; }); });
+    }), lock);
+    await signOutIn(other);
+    await page.locator("#confirmProfileNameButton").click();
+    await page.waitForFunction(() => state.authenticationRecoveryRequested && Boolean(authenticationRecoveryPromise), null, { timeout: 15000 });
+    await signInAt(other);
+    await page.waitForTimeout(1000);
+    await slow.evaluate(() => window.finishSignOut());
+    const on = await goesOn(page);
+    await page.waitForTimeout(1500);
+    const after = await said(page);
+    return { ok: on && !after, detail: { on, after } };
+  });
 }
 
 // Most of these windows miss the sign-out, which their next request then finds out.
