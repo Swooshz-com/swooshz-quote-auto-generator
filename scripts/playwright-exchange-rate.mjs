@@ -107,6 +107,16 @@ const confirmAsks = async (flow, when, press) => {
   await page.waitForFunction(() => !appIsBusy() && (state.activeSidePanel === "output" || stepMessagePopup.isOpen()), null, { timeout: 60000 });
   same([await page.evaluate(() => state.activeSidePanel), await said(page)], ["basis", AT_CONFIRM], "Confirm does not ask about a rate of 1 " + when);
 };
+// Keys on Confirm: one held down, which the browser repeats, and one pressed twice.
+const keyHeld = (key) => async (button) => {
+  await button.focus();
+  for (let repeat = 0; repeat < 45; repeat += 1) {
+    await button.page().keyboard.down(key);
+    await new Promise((resolve) => setTimeout(resolve, 33));
+  }
+  await button.page().keyboard.up(key);
+};
+const keyTwice = (key) => async (button) => { for (let press = 0; press < 2; press += 1) await button.press(key); };
 // The browser, not the page, notes when each of these comes: a hand does not wait for a slow page between two presses.
 const doubleClickOfAHand = async (button, browser) => {
   const { x, y, width, height } = await button.boundingBox(), sent = [];
@@ -263,7 +273,13 @@ const parts = {
     await openSaying(flow, id, ASKED, "as the version before saved it");
     await flow.refresh();
     same(await said(page), ASKED, "a refresh does not say it again");
-    await confirmAsks(flow, "on the quote", doubleClick);
+    // Neither a double click nor a key held down or pressed twice answers it. A refresh forgets that it was asked.
+    for (const [when, press] of [["on the quote", doubleClick], ["with Enter held down", keyHeld("Enter")], ["with Space held down", keyHeld(" ")],
+      ["at Enter pressed twice", keyTwice("Enter")], ["at Space pressed twice", keyTwice(" ")]]) {
+      await confirmAsks(flow, when, press);
+      same(await page.evaluate(() => state.rateOfOneMeant), [], "a rate of 1 was taken as meant " + when);
+      await flow.refresh();
+    }
     await run.openPanel(page, "customer");
     await rate(page, "0.75");
     await fromCustomerToOutput(flow);
@@ -280,7 +296,10 @@ const parts = {
     await flow.idle();
     same((await savedQuote(page, copy)).draft_state.rateOfOneMeant, undefined, "a double click on a slow page said that 1 is right");
     await page.waitForFunction(() => performance.now() - state.rateOfOneAskedAt > 1000, null, { timeout: 30000 });
-    await staff.toOutput(page);
+    // By keyboard only.
+    await page.locator("#sideNextButton").press("Enter");
+    await page.waitForFunction(() => state.activeSidePanel === "output" && !appIsBusy(), null, { timeout: 60000 });
+    await flow.idle();
     await check(flow, "USD", [100, 80], [180, 16.2, 196.2], "after staff said that 1 is right", [WALL, PAINTED]);
     await staff.toDashboard(page);
     await openSaying(flow, copy, "", "once staff said that 1 is right");

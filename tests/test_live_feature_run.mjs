@@ -23,7 +23,8 @@ import { OkLedger } from "../scripts/lib/live-run-ledger.mjs";
 import { OkError, readOkLine, ReleaseFiles, ReleaseOk } from "../scripts/lib/live-run-ok.mjs";
 import { AppPage } from "../scripts/lib/live-run-page.mjs";
 import { QuoteFlow } from "../scripts/lib/quote-flow-steps.mjs";
-import { CORE_STEPS, DELETE_STEPS, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
+import { CORE_STEPS, DELETE_STEPS, mustBeInThePdf, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
+import { StepView } from "../scripts/lib/live-run-view.mjs";
 import { syntheticPdf } from "../scripts/lib/synthetic-quote-run.mjs";
 import { isPass, liveFeatureRun, parseArgs, RUN_FILES, withoutPrivate } from "../scripts/live-feature-run.mjs";
 import { UsageError } from "../scripts/rehearsal-check.mjs";
@@ -276,6 +277,27 @@ test("R4: what is already there is never the run's, so it can never be deleted",
   }
 });
 
+test("an item the app refused to make is not the run's to delete", async () => {
+  for (const status of [400, 413, 422, 429]) {
+    const run = await ready();
+    (await ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" })).answered(status, {});
+    run.app.items.quote.set(FRESH, {});
+    await refused(run, "DELETE", `/api/quote-sessions/${FRESH}`);
+  }
+});
+
+test("a quote the app called someone else's, or did not make, gets no change of lines and no Excel", async () => {
+  for (const [status, state] of [[409, "not_ours"], [400, "planned"], [500, "planned"]]) {
+    for (const [route, data] of [["/api/quote-sessions/line-decisions", { session_id: FRESH, lines: [] }], ["/api/jobs", job("generate", FRESH)]]) {
+      const run = await ready();
+      (await ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" })).answered(status, {});
+      run.app.items.quote.set(FRESH, { viewOnly: true });
+      await refused(run, "POST", route, data);
+      assert.deepEqual([run.items.find("quote", FRESH).state, run.guard.refused.at(-1).reason], [state, "a quote that is not the run's"], `${status} ${route}`);
+    }
+  }
+});
+
 test("R4: the server answering with an item that was there before stops the run and lists nothing", async () => {
   const run = await ready();
   (await ask(run, "POST", PROFILES, { operation: "create", id: "p", label: `${NAME} x` })).answered(200, { status: "saved", profile: { id: REAL.profile } });
@@ -321,11 +343,13 @@ test("a create answered by something in front of the app counts as lost, whateve
     assert.equal(seen.items.find("quote", FRESH).state, "made", `${status}: the app says it is this sign-in's`);
   }
   // A plain no from the app leaves nothing to look for, until the page asks again.
-  const run = await ready();
-  (await ask(run, "POST", "/api/quote-sessions", save)).answered(429, {});
-  assert.equal(run.items.find("quote", FRESH).saidNo, true);
-  (await ask(run, "POST", "/api/quote-sessions", save)).unanswered();
-  assert.equal(run.items.find("quote", FRESH).saidNo, false);
+  for (const [kind, id, route, data] of [["quote", FRESH, "/api/quote-sessions", save], ["price_list", "test-new-list", PRICES, list("test-new-list")]]) {
+    const run = await ready();
+    (await ask(run, "POST", route, data)).answered(429, {});
+    assert.equal(run.items.find(kind, id).saidNo, true);
+    (await ask(run, "POST", route, data)).unanswered();
+    assert.equal(run.items.find(kind, id).saidNo, false, kind);
+  }
 });
 
 test("a run that was stopped while a rule waited lets that write out no more", async () => {
@@ -499,6 +523,7 @@ test("R8: no OK for AI, no room, an unreported cost, no job id or High Quality w
   unreported.app.aiTotal = { status: "unavailable" };
   await refused(unreported, "POST", "/api/jobs", { ...job("basis_chat", OWN.quote), job_id: "job-" + "2".repeat(12) });
   assert.equal(unreported.ledger.closed, true);
+  assert.match(await unreported.ai.refusal(0.01), /was not reported/);
   await refused(await ready(), "POST", "/api/jobs", { ...job("draft", OWN.quote), job_id: undefined });
   for (const mode of ["high_quality", "xhigh", "High_Accuracy ", 1, null]) await refused(await ready(), "POST", "/api/jobs", job("draft", OWN.quote, { analysis_mode: mode }));
   await ask(await ready({ highQuality: true }), "POST", "/api/jobs", job("draft", OWN.quote, { analysis_mode: "high_quality" }));
@@ -510,6 +535,8 @@ test("R8: one OK has one ledger: what one run uses, the next run cannot use agai
   const open = (tag, capUsd = 0.6, record = "1") => OkLedger.open(file, { record, capUsd, tag });
   const first = open("first");
   first.settle(first.book("price list save", 0.1), 0.1, "fixed");
+  const over = OkLedger.open(path.join(work, "over-ok.jsonl"), { record: "1", capUsd: 0.3, tag: "x" });
+  assert.throws(() => over.settle(over.book("draft", 0.25), 0.31, "reported"), /over the US\$0\.3 cap/);
   // Booked, and then that run was killed: it stays counted.
   first.book("draft", 0.25);
   assert.equal(open("second").spentUsd, 0.35);
@@ -545,7 +572,9 @@ test("R8: a paid job the app lost is not free: it stays counted and closes the l
   const paid = { ...job("draft", OWN.quote) };
   for (const answer of [(ticket) => ticket.answered(202, {}), (ticket) => ticket.answered(502, null), (ticket) => ticket.unanswered()]) {
     const run = await ready();
-    answer(await ask(run, "POST", "/api/jobs", paid));
+    const ticket = await ask(run, "POST", "/api/jobs", paid);
+    assert.equal(ticket.wantsAnswer, true, "whoever sends it must tell its answer");
+    answer(ticket);
     // The app was restarted: it no longer knows the job.
     await refused(run, "POST", PRICES, list("test-new-list"));
     assert.deepEqual([run.ledger.spentUsd, run.ledger.closed], [0.25, true]);
@@ -900,13 +929,16 @@ test("clean-up is not done while something of the run's may still be there", asy
   assert.deepEqual([stuck.done, stuck.check.still_there.length], [false, 4]);
   assert.equal((await cleaning({ answers: [500, 500] })).done, false);
   assert.equal((await cleaning()).done, true);
+  // One the app refused to make: nothing to look for, nothing taken away.
+  const never = await cleaning({ before: (run) => answered(run, [400]) });
+  assert.deepEqual([never.done, never.removed, never.waits, never.check.not_seen], [true, ALL_OWN, [], []]);
 });
 
 test("a run that left something, saw a page fault or a 5xx, was stopped or has a failed line is not a pass", () => {
   const good = { stopped: null, errors: [], clean_up: { ok: true }, counts: { pass: 1, fail: 0, not_run: 5 } };
   assert.equal(isPass(good), true);
   assert.equal(isPass({ ...good, notices: [], waited_out: ["Quote not saved"] }), true, "the box of a first try before the wait of the request limit");
-  for (const bad of [{ stopped: "x" }, { notices: ["Quote not saved"] }, { errors: ["the server answered 502"] }, { clean_up: { ok: false } }, { clean_up: undefined }, { counts: { ...good.counts, fail: 1 } }]) assert.equal(isPass({ ...good, ...bad }), false, JSON.stringify(bad));
+  for (const bad of [{ stopped: "x" }, { notices: ["Quote not saved"] }, { errors: ["the server answered 502"] }, { clean_up: { ok: false } }, { clean_up: undefined }, { counts: { ...good.counts, fail: 1 } }, { ai: { within_cap: false, not_read: "x" } }]) assert.equal(isPass({ ...good, ...bad }), false, JSON.stringify(bad));
 });
 
 test("a price list's delete names the version it was read at, and none on a server that gives none", async () => {
@@ -915,12 +947,34 @@ test("a price list's delete names the version it was read at, and none on a serv
     const { pathname, search } = new URL(url);
     const body = pathname === PRICES ? { pricing_references: [{ id: OWN.price_list, label: NAME, source: "company" }] } : detail;
     assert.equal(pathname === PRICES ? search : `${pathname}${search}`, pathname === PRICES ? "" : `${PRICES}/${OWN.price_list}?source=company`);
-    return { status: () => (body ? 200 : 404), json: async () => body };
+    return { status: () => (body ? 200 : 404), json: async () => body ?? { error: "Not found" } };
   });
   const removed = async (detail) => (await answering(detail).item("price_list", OWN.price_list))?.remove;
   assert.equal(await removed({ pricing_reference: {}, save_revision: revision }), `${PRICES}/${OWN.price_list}?source=company&save_revision=${encodeURIComponent(revision)}`);
   assert.equal(await removed({ pricing_reference: {} }), `${PRICES}/${OWN.price_list}?source=company`);
   assert.equal(await answering(null).item("price_list", OWN.price_list), null);
+});
+
+test("a 404 is the app's own only when it says so in the app's form: a gateway's leaves the item on the list, and clean deletes it", async () => {
+  // The app says {"error":"Not found"} to a read and {"status":"not_found"} to a delete; what stands in front of it says so in
+  // plain text, or in JSON of its own.
+  const answering = (body) => new SeatReader(BASE, async () => ({ status: () => 404, json: async () => { if (body === null) throw new SyntaxError("not JSON"); return body; } }));
+  for (const own of [{ error: "Not found" }, { status: "not_found" }]) {
+    assert.deepEqual([await answering(own).item("quote", OWN.quote), await answering(own).jobStatus("job-x")], [null, "missing"], JSON.stringify(own));
+  }
+  for (const other of [null, {}, [], "Not found", { message: "no route" }, { status: 404 }, { error: { code: 404 } }]) {
+    await assert.rejects(answering(other).item("quote", OWN.quote), /answered 404/, JSON.stringify(other));
+    await assert.rejects(answering(other).jobStatus("job-x"), /answered 404/, JSON.stringify(other));
+  }
+  // The same for the answer to the delete itself: the third and the fourth of the run's items are asked twice.
+  const away = await cleaning({ answers: [200, 200, 200, 404, 404] });
+  assert.deepEqual([away.done, away.left.map(({ id }) => id), away.items.left().map(({ id }) => id)], [false, [OWN.quote], [OWN.quote]]);
+  away.items.close();
+  const items = RunItems.open(away.file);
+  away.guard.items = items;
+  const again = new CleanUp({ guard: away.guard, items, windows: away.windows, wait: async () => {} });
+  await again.run();
+  assert.deepEqual([again.removed, away.app.items.quote.has(OWN.quote)], [[{ kind: "quote", id: OWN.quote }], false]);
 });
 
 test("clean-up waits out the request limit once, and says what is left when a delete keeps failing", async () => {
@@ -950,8 +1004,9 @@ test("R11: an item that was there before and is gone is a failure only if this r
     Object.assign(entry, { id: REAL.quote, deleteSent: true });
     app.items.quote.delete(REAL.quote);
   } });
-  assert.deepEqual([own.check.missing_by_this_run, own.check.not_seen_any_more], [[{ kind: "quote", id: REAL.quote }], []]);
-  assert.equal((await cleaning({ before: ({ app }) => { app.defaultTemplate = REAL.template; } })).check.default_template_same, false);
+  assert.deepEqual([own.check.missing_by_this_run, own.check.not_seen_any_more, own.done], [[{ kind: "quote", id: REAL.quote }], [], false]);
+  const changed = await cleaning({ before: ({ app }) => { app.defaultTemplate = REAL.template; } });
+  assert.deepEqual([changed.check.default_template_same, changed.done], [false, false]);
 });
 
 test("R13: every step is for a line and role of the checklist, and a line without a step is never a pass", async () => {
@@ -1028,12 +1083,18 @@ test("a Duplicate refused by the request limit is tried again against the quote 
     quoteId: async () => app.shown,
     server: async (id) => ({ exports: { xlsx: { exists: id === OWN.quote } } }),
     excel: async () => {},
+    workbook: async () => ({ cells: app.cells }),
     closeReady: async () => {},
   };
+  const terms = ["TEST half on order", "TEST a third before the build-up", "TEST the rest after the show"];
+  app.cells = ["1.00", terms[0], "2.00", terms[1], "3.00", terms[2]];
   const kit = { have: {}, need: () => OWN.quote };
   const duplicate = CORE_STEPS.find(({ lines }) => lines.includes("DB-11"));
   await assert.rejects(duplicate.run(kit, app), /was not made/);
-  assert.deepEqual(await duplicate.run(kit, app), { copies: 2, rows: 1 });
+  assert.deepEqual(await duplicate.run(kit, app), { copies: 2, rows: 1, payment_terms: 3 });
+  // Payment terms that ran together into one, as they did before 28 December 2026, are one cell.
+  app.cells = ["1.00", terms.join(" ")];
+  await assert.rejects(duplicate.run(kit, app), { message: "a payment term has no cell of its own in the copy's Excel: 0" });
 });
 
 test("a copy with other rows fails in words that say where, holds no word of the quote, and leaves both copies for the steps after it", async () => {
@@ -1125,6 +1186,195 @@ test("Output's total is read whatever its card is called, and a total that leave
   for (const [name, amounts] of [["Total", [later]], ["Total excl. 1 line", ["SGD 10.00"]], ["Total excl. 2 lines", ["SGD 10.00", later]]]) {
     await assert.rejects(read(name, amounts), (error) => error.message.includes("Output does not show the quote's totals") && error.message.includes(name) && error.message.includes("GST 9%") && !error.message.includes("Planted"), name);
   }
+});
+
+// A quote on the page, on Output and on the server, for the steps that compare them: 3 nos at 33.35 and one Included line, GST 9%.
+const LISTS = [{ id: "test-live-list", source: "company", label: NAME, currency: "SGD", tax: { label: "GST", rate: 0.09 } }];
+function quoteShown({ header = {}, saved = {}, shown = {} } = {}) {
+  const rows = [{ id: "a", section: "Structure", description: "Planted words", quantity: 3, unit: "nos", mode: "", shown: 33.35 }, { id: "b", section: "Services", description: "Other words", quantity: 1, unit: "lot", mode: "Included", shown: 0 }];
+  const words = { "#outputStatusPill": "Ready", "#outputSourceLabel": NAME, "#outputPricingReferenceCurrency": "SGD", "#outputPricingReferenceTax": "GST 9%", "#outputQuoteExchangeRate": "1", "#outputTotalLines": "2 approved lines", ...header };
+  const app = { window: { baseUrl: BASE }, page: { request: { get: async () => ({ json: async () => ({ pricing_references: LISTS }) }) } },
+    quoteId: async () => OWN.quote, priceEveryRow: async () => 0, rows: async () => rows, text: async (part) => words[part],
+    output: async () => ({ rows: [["Structure", "Planted words", "3 nos", "33.35", "100.05"], ["Services", "Other words", "1 lot", "Included", "Included"]] }),
+    shownTotals: async () => ({ subtotal: "SGD 100.05", total: "SGD 109.05", later: 0, ...shown }),
+    server: async () => ({ pricing_reference: LISTS[0], commercials: { currency: "SGD", exchange_rate: 1, tax_label: "GST", tax_rate: 0.09, subtotal: 100.05, tax_amount: 9, grand_total: 109.05, ...saved } }) };
+  return app;
+}
+
+test("Output's header and totals are held against the saved quote, each part of them and to the cent", async () => {
+  const run = (faults, have = {}) => { const app = quoteShown(faults); return CORE_STEPS.find(({ lines }) => lines.includes("OUT-09")).run({ have, admin: app, need: () => OWN.quote }, app); };
+  assert.deepEqual(await run(), { currency: "SGD", rate: 1, rows: 2, subtotal: 100.05, tax: 9, total: 109.05 });
+  const inUsd = { header: { "#outputPricingReferenceCurrency": "USD", "#outputQuoteExchangeRate": "0.75" }, saved: { currency: "USD", exchange_rate: 0.75 } };
+  assert.equal((await run(inUsd, { typed: OWN.quote })).currency, "USD");
+  await assert.rejects(run({}, { typed: OWN.quote }), /header does not say what the quote has: \["#outputPricingReferenceCurrency","#outputQuoteExchangeRate"\]/);
+  for (const [part, words] of [["#outputStatusPill", "Needs pricing"], ["#outputSourceLabel", "Planted list"], ["#outputPricingReferenceCurrency", "USD"], ["#outputPricingReferenceTax", "GST 8%"], ["#outputQuoteExchangeRate", "0.75"], ["#outputTotalLines", "3 approved lines"]]) {
+    await assert.rejects(run({ header: { [part]: words } }), { message: `Output's header does not say what the quote has: ["${part}"]` });
+  }
+  for (const saved of [{ currency: "USD" }, { exchange_rate: 0.75 }, { tax_rate: 0.08 }, { tax_label: "VAT" }]) await assert.rejects(run({ saved }), /saved with another currency, rate or tax/, JSON.stringify(saved));
+  for (const saved of [{ tax_amount: 9.01, grand_total: 109.06 }, { grand_total: 109.06 }, { tax_amount: null }, { subtotal: null }]) await assert.rejects(run({ saved }), /the saved tax is not its rate times the subtotal, or the total is not their sum/, JSON.stringify(saved));
+  await assert.rejects(run({ saved: { subtotal: 100.04, grand_total: 109.04 } }), /Output shows other totals than the saved quote/);
+  await assert.rejects(run({ shown: { total: "SGD 109.06" } }), /Output shows other totals than the saved quote/);
+  await assert.rejects(run({ shown: { subtotal: "SGD 101.05" } }), /the subtotal is not the sum of the rows/);
+  await assert.rejects(run({ shown: { subtotal: "SGD 100.06" } }), /the amounts on Output do not add up to its subtotal/);
+});
+
+test("an analysis that leaves one question is a fault, and no pass of the line that wants none", async () => {
+  const analysed = (questions) => {
+    const kit = { have: { draft: OWN.quote }, need: () => true };
+    const app = { page: { locator: () => ({ click: async () => {}, waitFor: async () => {} }) }, analyse: async () => ({ lines: 4, undecided: 4, questions }) };
+    return CORE_STEPS.find(({ lines }) => lines.includes("AN-06")).run(kit, app);
+  };
+  assert.equal((await analysed(0)).questions, 0);
+  await assert.rejects(analysed(1), { message: "the analysis stopped to ask: 1" });
+});
+
+test("a PDF that nobody asked for, or a link that does not say whether there is one, is a fault", async (t) => {
+  const file = path.join(work, "linked.xlsx");
+  fs.writeFileSync(file, "made up");
+  t.after(() => fs.rmSync(file));
+  const titles = { [OWN.quote]: ["XLSX ready", "PDF ready"], stale: ["XLSX needs regeneration", "PDF unavailable"], none: ["XLSX unavailable", "PDF unavailable"] };
+  const run = ({ links = {}, pdf = { exists: false }, xlsx = {} } = {}) => {
+    let picked;
+    const said = { ...titles, ...links };
+    const app = { openQuote: async () => {}, rows: async () => [{ id: "a" }], typeCell: async () => {}, home: async () => {}, card: (id) => ({ click: async () => { picked = id; } }),
+      server: async () => ({ exports: { xlsx: { exists: true, size_bytes: 7, ...xlsx }, pdf } }),
+      page: { waitForEvent: async () => ({ path: async () => file }), locator: () => ({ evaluateAll: async () => said[picked], first: () => ({ click: async () => {} }) }) } };
+    return CORE_STEPS.find(({ lines }) => lines.includes("XP-08")).run({ need: (what) => (what === "copies" ? ["stale", "none"] : OWN.quote) }, app);
+  };
+  assert.equal((await run()).pdf_after_excel_alone, "none");
+  await assert.rejects(run({ pdf: { exists: true } }), { message: "a quote has no Excel, or a PDF that nobody asked for" });
+  await assert.rejects(run({ xlsx: { exists: false } }), { message: "a quote has no Excel, or a PDF that nobody asked for" });
+  for (const [quote, link] of [["stale", "PDF needs regeneration"], ["none", "PDF ready"], [OWN.quote, "PDF unavailable"]]) {
+    await assert.rejects(run({ links: { [quote]: [titles[quote][0], link] } }), /the PDF's link does not say whether there is one/, quote);
+  }
+});
+
+test("a deleted quote whose Excel still opens by its address is a fault, and so is one that never did", async () => {
+  const run = async (before, after) => {
+    const gone = new Set();
+    const asked = [];
+    const app = { window: { baseUrl: BASE }, home: async () => {}, card: () => ({ locator: () => ({ check: async () => {} }) }), action: () => ({ click: async () => {} }),
+      server: async (id) => (gone.has(id) ? null : { exports: { xlsx: { url: `/files/${id}.xlsx` } } }),
+      page: { waitForFunction: async (_, ids) => ids.forEach((id) => gone.add(id)), request: { get: async (url) => { asked.push(url); return { status: () => (gone.size ? after : before) }; } },
+        locator: () => ({ click: async () => {}, evaluateAll: async () => ["copy 2", OWN.quote] }) } };
+    const have = { excel: OWN.quote };
+    const saw = await DELETE_STEPS.find(({ seat, lines }) => seat === "staff" && lines.includes("DB-13")).run({ have, need: (what) => (what === "copies" ? ["copy 1", "copy 2"] : OWN.quote) }, app);
+    return [saw, asked];
+  };
+  assert.deepEqual(await run(200, 404), [{ deleted: 2, excel_by_address: [200, 404] }, Array(2).fill(`${BASE}/files/${OWN.quote}.xlsx`)]);
+  await assert.rejects(run(200, 200), { message: "a deleted quote's Excel still opens by its address: 200" });
+  await assert.rejects(run(404, 404), { message: "the quote's Excel does not open by its address: 404" });
+});
+
+test("Re: what a model's words decide is not run and leaves the line as it was, and only the app's own faults fail", async () => {
+  const now = { text: "Project management fee", tag: "Include", quantity: "1", unit: "lot" };
+  const good = { ...now, text: "Project management fee and site coordination" };
+  const priced = { id: "standard-project-management-fee", section: "Services", description: good.text, quantity: 1, unit: "lot", mode: "Custom", shown: 250 };
+  const run = async ({ proposed = null, said = null, line = good.text, row = {}, output = good.text }) => {
+    const did = [];
+    const app = { panel: async () => {}, askRe: async (_, message) => { did.push(message); return { now, proposed, said }; }, leaveRe: async () => { did.push("left"); }, applyRe: async () => { did.push("applied"); },
+      basisLine: () => ({ innerText: async () => line }), confirmBasis: async () => (row ? [{ ...priced, ...row }] : []), output: async () => ({ rows: [["Services", output, "1 lot", "250.00", "250.00"]] }) };
+    const end = await CORE_STEPS.find(({ lines }) => lines.includes("RE-03")).run({ need: () => priced }, app).catch((error) => `${error.constructor.name}: ${error.message}`);
+    assert.equal(did.shift(), 'Add "and site coordination" at the end of this line.');
+    return [end, did];
+  };
+  assert.deepEqual(await run({ proposed: good }), [{ applied: 1, price: 250 }, ["applied"]]);
+  const another = "NotRun: the AI proposed another change than the one asked for";
+  for (const [reply, end] of [
+    [{ proposed: now }, another], [{ proposed: { ...good, unit: "nos" } }, another], [{ proposed: { ...good, quantity: "2" } }, another], [{ proposed: { ...good, tag: "Exclude" } }, another],
+    [{ said: { kind: "clarification", code: "", unusable: false } }, "NotRun: the AI asked a question back"], [{ said: { kind: "answer", code: "", unusable: false } }, "NotRun: the AI answered without a change"],
+    [{ said: { kind: "error", code: "ANALYSIS_FAILED", unusable: true } }, "NotRun: the AI's reply could not be used"],
+    [{ said: { kind: "error", code: "ANALYSIS_FAILED", unusable: false } }, 'Error: Re gave an error in place of the AI\'s reply: "ANALYSIS_FAILED"'],
+  ]) assert.deepEqual(await run(reply), [end, ["left"]], JSON.stringify(reply));
+  const lost = "Error: the row does not have the words that Apply gave its line";
+  for (const [fault, end] of [[{ line: now.text }, "Error: the line does not have the words that Apply gave it"], [{ row: { description: now.text } }, lost], [{ output: now.text }, lost], [{ row: null }, lost],
+    [{ row: { shown: null } }, 'Error: the row lost its typed price or its size through Re: {"shown":null,"quantity":1,"mode":"Custom"}'], [{ row: { quantity: 2 } }, 'Error: the row lost its typed price or its size through Re: {"shown":250,"quantity":2,"mode":"Custom"}']]) {
+    assert.deepEqual(await run({ proposed: good, ...fault }), [end, ["applied"]], JSON.stringify(fault));
+  }
+});
+
+// The sheet of quoteShown's quote: the second row's words go on in the line below.
+const SHEET = { A14: "1.0", C14: "Structure", A16: "1.1", B16: "3 nos", C16: "Planted words", E16: "100.05", A19: "2.1", B19: "1 lot", C19: "Other words", E19: "Included", E22: "100.05", E24: "109.05" };
+
+test("a row of the Excel whose quantity or amount is another row's, and a line with an X that is still there, are faults", async () => {
+  const run = async ({ places = {}, words = "", typed = OWN.quote, tagged = true } = {}) => {
+    const app = quoteShown();
+    const sheet = { ...SHEET, ...places };
+    Object.assign(app, { idle: async () => {}, boxesDuring: async () => ["made up", ["Regenerating Excel|Building the workbook from the current reviewed rows."]], text: async () => "", page: { locator: () => ({ waitFor: async () => {} }) },
+      server: async () => ({ exports: { xlsx: { stale: false } } }), workbook: async () => ({ places: sheet, cells: Object.values(sheet), words: `${Object.values(sheet).join(" ")} ${words}`, formulas: [100.05, 109.05].map((value) => ({ formula: "SUM(A1:A2)", value })) }) });
+    return CORE_STEPS.find(({ lines }) => lines.includes("XP-01")).run({ have: { typed, tagged }, need: () => OWN.quote }, app);
+  };
+  assert.equal((await run()).rows, 2);
+  const swapped = /a row of the Excel does not have its own quantity and amount beside it: \{"rows":2,"astray":(1|2)\}/;
+  for (const places of [{ E16: "Included", E19: "100.05" }, { B16: "1 lot", B19: "3 nos" }, { E16: "100.06" }, { E19: "0" }, { B16: "" }, { E16: "", E17: "100.05" }]) await assert.rejects(run({ places }), swapped, JSON.stringify(places));
+  await assert.rejects(run({ words: "TEST LED arm light" }), { message: "the line with an X is in the Excel" });
+  assert.equal((await run({ words: "TEST LED arm light", typed: FRESH })).rows, 2);
+  // A run that could not make its own template has the workspace's, which may have no quantity.
+  assert.equal((await run({ places: { B16: "", B19: "" }, tagged: false })).rows, 2);
+});
+
+test("the PDF has each row's amount as a whole one, twice where two rows have the same", () => {
+  const shown = { rows: [{ description: "Planted words that go on" }, { description: "Other words" }, { description: "Third words" }], amounts: ["SGD 234.50", "SGD 234.50", "Included"], subtotal: 469, total: 511.21 };
+  const pdf = (sums, total = "511.21") => `Planted words that go on ${sums[0]} Other words ${sums[1]} Third words Included Total 469.00 GST 42.21 Grand ${total}`;
+  mustBeInThePdf(pdf(["234.50", "234.50"]), shown);
+  for (const sums of [["234.50", ""], ["234.50", "1,234.50"], ["234.50", "234.500"]]) assert.throws(() => mustBeInThePdf(pdf(sums), shown), { message: 'the PDF does not show each row\'s amount: {"rows":3,"missing":1}' }, sums.join());
+  assert.throws(() => mustBeInThePdf(pdf(["234.50", "234.50"], "1,511.21"), shown), /does not show the app's totals/);
+  assert.throws(() => mustBeInThePdf("234.50 234.50 469.00 511.21", shown), /a row is missing from the PDF/);
+});
+
+test("the same quote with another template: other rows, other totals or a word of the run's template are a fault", async () => {
+  const run = async ({ before = {}, cells = [], values = [100.05, 109.05], words = "Planted words\nOther words" } = {}) => {
+    const app = quoteShown();
+    const rows = await app.rows();
+    const pressed = () => ({ selectOption: async () => {} });
+    Object.assign(app, { home: async () => {}, settings: async () => {}, pickPriceList: async () => {}, closeSettings: async () => {}, openQuote: async () => {}, excel: async () => {}, closeReady: async () => {},
+      page: { locator: pressed, waitForFunction: async () => {} }, workbook: async () => ({ places: SHEET, cells, words, formulas: values.map((value) => ({ formula: "SUM(A1:A2)", value })) }) });
+    const labelled = { id: OWN.quote, rows, subtotal: 100.05, total: 109.05, ...before };
+    return CORE_STEPS.find(({ lines }) => lines.includes("XP-05")).run({ have: { label: "=1+1" }, need: (what) => (what === "labelled" ? labelled : NAME) }, app);
+  };
+  assert.deepEqual(await run(), { rows: 2, subtotal: 100.05, total: 109.05, label: "gone" });
+  await assert.rejects(run({ before: { rows: [] } }), /with another template the quote has other rows/);
+  await assert.rejects(run({ before: { subtotal: 100 } }), /with another template the quote has other totals/);
+  await assert.rejects(run({ before: { total: 109 } }), /with another template the quote has other totals/);
+  await assert.rejects(run({ cells: ["=1+1"] }), /the Excel still uses the run's template/);
+  await assert.rejects(run({ words: "Planted words" }), /a row is missing from the Excel/);
+  await assert.rejects(run({ values: [100.05] }), /totals are not formulas that give the app's totals/);
+});
+
+// As the app fills in a default template that is no copy of Standard: one without a quantity column, and one whose
+// description is so narrow that the service row goes on in the line below.
+const OTHER_LAYOUTS = {
+  "no quantity column": { A14: "1.0", C14: "Structure", A16: "1.1", C16: "Planted words", E16: "100.05", A18: "2.0", C18: "Services", A20: "2.1", C20: "Lump sum for project management", E20: "250.0", A22: "2.2", C22: "Other words", E22: "Included" },
+  "a narrow description": { A14: "1.0", C14: "Structure", A16: "1.1", B16: "3", C16: "Planted words", D16: "nos", E16: "100.05", A18: "2.0", C18: "Services", A20: "2.1", B20: "1", C20: "Lump sum for project", D20: "nos", E20: "250.0", C21: "management", A23: "2.2", B23: "1", C23: "Other words", D23: "lot", E23: "Included" },
+};
+const LAYOUT_TOTALS = { D26: "Total", E26: "350.05", D27: "GST 9%", E27: "31.5", D28: "Grand total", E28: "381.55" };
+
+test("the workspace's default template may lay the table out in any valid way; a row or an amount that is not there is still a fault", async () => {
+  const run = async (sheet, { amounts = ["100.05", "250.00", "Included"], subtotal = 350.05, total = 381.55 } = {}) => {
+    const app = quoteShown({ shown: { subtotal: `SGD ${subtotal}`, total: `SGD ${total}` } });
+    const [first, last] = await app.rows();
+    const rows = [first, { id: "standard-project-management-fee", section: "Services", description: "Lump sum for project management", quantity: 1, unit: "nos", mode: "", shown: 250 }, last];
+    const places = Object.fromEntries(Object.entries({ ...sheet, ...LAYOUT_TOTALS, E26: String(subtotal), E28: String(total) }).filter(([, words]) => words));
+    const columns = {};
+    for (const [place, words] of Object.entries(places)) (columns[place[0]] ??= []).push(words);
+    const formulas = [subtotal, 31.5, total].map((value) => ({ formula: "SUM(E16:E25)", value }));
+    Object.assign(app, { rows: async () => rows, output: async () => ({ rows: [["Structure", "Planted words", "3 nos", "33.35", amounts[0]], ["Services", rows[1].description, "1 nos", "250.00", amounts[1]], ["Services", "Other words", "1 lot", "Included", amounts[2]]] }),
+      home: async () => {}, settings: async () => {}, pickPriceList: async () => {}, closeSettings: async () => {}, openQuote: async () => {}, excel: async () => {}, closeReady: async () => {},
+      page: { locator: () => ({ selectOption: async () => {} }), waitForFunction: async () => {} }, readFile: async () => ({ columns, formulas, places }), workbook: AppPage.prototype.workbook });
+    const labelled = { id: OWN.quote, rows, subtotal, total };
+    return CORE_STEPS.find(({ lines }) => lines.includes("XP-05")).run({ have: { label: "=1+1", tagged: true }, need: (what) => (what === "labelled" ? labelled : NAME) }, app);
+  };
+  for (const [name, sheet] of Object.entries(OTHER_LAYOUTS)) {
+    assert.equal((await run(sheet)).rows, 3, name);
+    const [service, included] = sheet.E22 ? ["E20", "E22"] : ["E20", "E23"];
+    for (const fault of [{ E16: "" }, { E16: "100.06" }, { [service]: "" }, { [service]: "2500.0" }, { [included]: "" }]) {
+      await assert.rejects(run({ ...sheet, ...fault }), { message: 'the Excel does not have each row\'s amount: {"rows":3,"missing":1}' }, `${name} ${JSON.stringify(fault)}`);
+    }
+    // The total of the sheet is no row's amount.
+    await assert.rejects(run({ ...sheet, E16: "" }, { subtotal: 100.05 }), /does not have each row's amount/, name);
+    await assert.rejects(run({ ...sheet, C16: "Planted" }), /a row is missing from the Excel/, name);
+  }
+  await assert.rejects(run({ ...OTHER_LAYOUTS["a narrow description"], C21: "" }), /a row is missing from the Excel/);
 });
 
 test("the OK runs out half way: nothing more is written, and clean-up still works", async () => {
@@ -1264,10 +1514,11 @@ class MadeUpSite {
       if (this.hold) await this.hold;
       return json({ quote_session: { session_id: id } });
     }
-    if (quote && method === "GET") return this.quotes.has(quote) ? json({ quote_session: { view_only: this.quotes.get(quote), ai_spend: { total: { status: "none" } } } }) : json({}, 404);
+    if (quote && method === "GET") return this.quotes.has(quote) ? json({ quote_session: { view_only: this.quotes.get(quote), ai_spend: { total: { status: "none" } } } }) : json({ error: "Not found" }, 404);
     if (quote && method === "DELETE") return json({}, this.quotes.delete(quote) ? 200 : 404);
     if (url === "/static/app.js") return say(200, "text/javascript", "app");
     if (url === "/to-page") return say(302, "text/plain", "", { location: "/page?there" });
+    if (url === "/to-other") return say(302, "text/plain", "", { location: this.away + "/x" });
     if (url === "/to-away") return say(302, "text/plain", "", { location: "https://other.example.test/x" });
     if (url === "/api/log") return say(this.logStatus ?? 200, "text/plain", "", this.logStatus ? { location: `/api/quote-sessions/${REAL.quote}` } : {});
     if (url === "/pdf") return say(200, "application/pdf", syntheticPdf(2), { "content-disposition": "inline; filename=x.pdf" });
@@ -1458,6 +1709,9 @@ test("a page that does not open says for which case, and whether its tab ended, 
 
 test("R9: a step has no other way out: request object, its own routes, pop-ups, web sockets, service workers", async () => {
   const site = await MadeUpSite.start();
+  // A second site that does answer, so only the rule keeps a read from it.
+  const other = await MadeUpSite.start();
+  site.away = other.base;
   const real = `/api/quote-sessions/${REAL.quote}`;
   const tries = {
     "request.delete": (page) => page.request.delete(site.base + real),
@@ -1465,7 +1719,9 @@ test("R9: a step has no other way out: request object, its own routes, pop-ups, 
     "request.fetch": (page) => page.request.fetch(site.base + real, { method: "delete" }),
     "request.get with a method": (page) => page.request.get(site.base + real, { method: "DELETE" }),
     "request.fetch of a request": (page, seen) => page.request.fetch(seen),
-    "request to another site": (page) => page.request.get("https://other.example.test/"),
+    "request to another site": (page) => page.request.get(other.base + "/page"),
+    "the answer of a read": async (page) => (await page.request.get(site.base + "/page"))._request.delete(site.base + real),
+    "a part of the context that is not named": (page) => page.context().storageState(),
     "context.request": (page) => page.context().request.delete(site.base + real),
     "page.route": (page) => page.route("**/*", (route) => route.continue()),
     "context.unrouteAll": (page) => page.context().unrouteAll(),
@@ -1487,11 +1743,31 @@ test("R9: a step has no other way out: request object, its own routes, pop-ups, 
     },
     "taking the guard's listeners off": (page) => page.context().removeAllListeners("page"),
     "the guard's listeners": (page) => page.context().listeners("page")[0](page),
+    "a list with a map of its own": async (page) => {
+      let found;
+      await page.evaluate(() => 1, Object.assign([1], { map: (take) => { found = take(page); return []; } }));
+      await found.request.delete(site.base + real);
+    },
     "what a listener is called on": async (page) => {
       const context = page.context();
       const found = new Promise((resolve) => { context.once("page", function onPage() { resolve(this); }); });
       await context.newPage();
       await (await found).request.delete(site.base + real);
+    },
+    "what a listener is called with": async (page) => {
+      const context = page.context();
+      const found = new Promise((resolve) => { context.once("page", resolve); });
+      await context.newPage();
+      await (await found).request.delete(site.base + real);
+    },
+    "what a listener in a set of options is called with": async (page) => {
+      let found;
+      await Promise.all([page.waitForEvent("request", { predicate: (request) => Boolean(found = request) }), page.evaluate(() => { fetch("/static/app.js"); })]);
+      await found.frame().page().request.delete(site.base + real);
+    },
+    "what a binding is called with": async (page) => {
+      const found = new Promise((resolve) => { page.exposeBinding("tell", resolve).then(() => page.evaluate(() => { window.tell(); })); });
+      await (await found).page.request.delete(site.base + real);
     },
     "headers of its own": (page) => page.setExtraHTTPHeaders({ "X-HTTP-Method-Override": "DELETE" }),
     "a pop-up": async (page) => {
@@ -1533,13 +1809,22 @@ test("R9: a step has no other way out: request object, its own routes, pop-ups, 
     }
     assert.deepEqual(site.writes, []);
     assert.ok(site.quotes.has(REAL.quote));
-    // Reading with it still works.
+    assert.equal(run.guard.stopReason, "a step used the request object to write", "the first try stops the run");
+    // Reading with it still works, and a redirect is not followed.
     const page = await run.window.steps.context.newPage();
     assert.equal((await page.request.get(site.base + real)).status(), 200);
+    assert.equal((await page.request.get(site.base + "/to-other")).status(), 302);
+    assert.equal((await page.request.get(site.base + real, { url: other.base + "/page" })).url(), site.base + real, "the address that was checked is the one that is read");
+    assert.deepEqual(other.seen, []);
   } finally {
     await run.browser.close();
     await site.close();
+    await other.close();
   }
+});
+
+test("a step is never handed a function that something of Playwright's gives back", () => {
+  assert.equal(new StepView(new (class { pages() { return () => "sent"; } })(), async () => {}).context.pages(), undefined);
 });
 
 // Reads everything a step can reach from what it is handed, and calls what only hands out more.

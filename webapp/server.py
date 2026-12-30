@@ -602,6 +602,7 @@ PLATFORM_FINALIZATION_ENDPOINT = "/api/auth/platform/finalize"
 TELEMETRY_FEED_ENDPOINT = "/api/platform/telemetry/feed"
 PLATFORM_APP_KEY = "sqag"
 PLATFORM_LAUNCH_TOKEN_HEADER = "X-App-Launch-Token"
+PICTURES_HEADER = "X-SQAG-Pictures"  # "later": the page opens a quote without its pictures' contents and asks for them behind it (#429).
 PLATFORM_FINALIZATION_HANDLE_HEADER = "X-SQAG-Finalization-Handle"
 PLATFORM_SERVICE_AUTHORIZATION_HEADER = "X-SQAG-Service-Authorization"
 PLATFORM_VALIDATION_GRANT_HEADER = "X-SQAG-Validation-Grant"
@@ -687,6 +688,10 @@ RATE_LIMIT_LAST_PRUNE_AT = 0.0
 RATE_LIMIT_LOCK = threading.Lock()
 class ThreadingHTTPServer(_ThreadingHTTPServer):
     """Own authentication state, and the composed Quotation API if any, for exactly this running HTTP instance."""
+    # Connections that may wait to be taken: each question is one of its own, and a page that opens asks many at once. With the
+    # standard 5, a few people opening the app together were refused, or waited a second to try again.
+    request_queue_size = 128
+
     def __init__(self, *args, internal_auth=None, quote_api_admission=None, whats_new=None, quote_api=None,
                  **kwargs):
         self.quote_api = quote_api  # QuoteApiAssembly; None while the Quotation API switch is off.
@@ -13168,8 +13173,13 @@ class LocalSqagStorage:
     def list_quote_sessions(self) -> list[dict[str, Any]]:
         return list_quote_sessions()
 
-    def get_quote_session(self, session_id: str, *, include_draft_state: bool = False) -> dict[str, Any] | None:
-        return get_quote_session(session_id, include_draft_state=include_draft_state)
+    def get_quote_session(
+        self, session_id: str, *, include_draft_state: bool = False, pictures_later: bool = False,
+    ) -> dict[str, Any] | None:
+        session = get_quote_session(session_id, include_draft_state=include_draft_state)
+        if session and pictures_later and include_draft_state:
+            session["draft_files"] = [picture_without_contents(record) or record for record in session["draft_files"]]
+        return session
 
     def quote_session_file_checksums(self, session_id: str) -> frozenset[str]:
         return draft_file_checksums(read_quote_session_draft_files(session_id))
@@ -18624,16 +18634,23 @@ class DatabaseSqagStorage:
                 sessions.append(session)
         return sorted(sessions, key=lambda item: (iso_timestamp_sort_value(item.get("updated_at")), clean_text(item.get("session_id")).casefold()), reverse=True)
 
-    def get_quote_session(self, session_id: str, *, include_draft_state: bool = False) -> dict[str, Any] | None:
+    def get_quote_session(
+        self, session_id: str, *, include_draft_state: bool = False, pictures_later: bool = False,
+    ) -> dict[str, Any] | None:
         reads = self.one_answer_reads()
         metadata, draft_files = reads._read_quote_session_metadata(session_id)
         if not metadata:
             return None
-        if include_draft_state and configured_artifact_storage_mode() == "object":
-            draft_files = self._hydrate_object_draft_files(
-                safe_quote_session_id(session_id, ""),
-                draft_files,
-            )
+        if include_draft_state:
+            # Whole files are read from object storage; one still in the record there needs recovery and is refused as before.
+            in_objects = configured_artifact_storage_mode() == "object"
+            later = pictures_later and not (in_objects and any(clean_text(record.get("data_url")) for record in draft_files))
+            pictures = [picture_without_contents(record) if later else None for record in draft_files]
+            whole = [record for record, picture in zip(draft_files, pictures) if picture is None]
+            if in_objects:
+                whole = self._hydrate_object_draft_files(safe_quote_session_id(session_id, ""), whole)
+            sent = iter(whole)
+            draft_files = [picture or next(sent) for picture in pictures]
         session = reads._public_quote_session(metadata, include_draft_state=include_draft_state, draft_files=draft_files)
         if session:
             if not self._quote_session_editable_by_current_user(metadata):
@@ -21921,6 +21938,13 @@ class StoredPicture:
 def stored_picture(entry: dict[str, Any]) -> StoredPicture | None:
     facts = entry.get("_stored_picture")
     return facts if isinstance(facts, StoredPicture) else None
+
+
+def picture_without_contents(record: dict[str, Any]) -> dict[str, Any] | None:
+    """A saved reference file as a page may show it before its contents; None for any other file, which is sent whole."""
+    if record.get("file_role") != "reference":
+        return None
+    return {key: value for key, value in record.items() if key not in {"data_url", "artifact_kind", "sha256"}}
 
 
 class SavedReferenceFiles:
@@ -27203,6 +27227,18 @@ def pricing_analysis_source_units(raw_rows: Any) -> dict[str, str]:
     return {row_id: values[0] for row_id, values in units.items() if len(values) == 1}
 
 
+def service_price_marks(draft: Any) -> dict[str, dict[str, str]]:
+    """{line id: why a quote service never prices the line}, for its row in the analysis seal: a size that was predicted, not
+    read from the design, or a line the AI excluded. An AI draft and its normalised result both carry them."""
+    marks: dict[str, dict[str, str]] = {}
+    for key, mark in ((PREDICTED_SIZE_LINE_IDS_KEY, {"size": "predicted"}), (EXCLUDED_LINE_IDS_KEY, {"tag": "Exclude"})):
+        ids = draft.get(key) if isinstance(draft, dict) else None
+        for line_id in ids if isinstance(ids, list) else []:
+            if isinstance(line_id, str) and (line_id := safe_resource_id(line_id, "")):
+                marks.setdefault(line_id, {}).update(mark)
+    return marks
+
+
 def count_refused_lines_in_measured_units(
     sections: list[dict[str, Any]], line_items: list[dict[str, Any]], source_units: Mapping[str, str],
 ) -> None:
@@ -27226,11 +27262,16 @@ def issue_pricing_analysis_seal(
     auth_session: dict[str, Any] | None = None,
     *,
     source_units: dict[str, str],
+    service_marks: Mapping[str, dict[str, str]] | None = None,
 ) -> dict[str, Any] | None:
     """Seal this analysis result: which rows it produced, in which unit, and which it matched.
 
     A match is sealed only when the provider's own unit and the priced row's unit both count
     the same thing as the catalogue unit; a re-unit from pieces to sets or area is never sealed.
+    A row whose line's size was predicted, not read from the design (the AI's own estimate, the size
+    re-ask or the booth-size rule), is marked `"size": "predicted"`, and one the AI excluded on an API
+    quote `"tag": "Exclude"` (`service_price_marks`). A quote service never prices either
+    (`webapp/service_price_grants.py`); a staff quote keeps such a size, and staff decide such a line.
     """
     key = pricing_analysis_seal_key()
     scope = pricing_ledger_scope_for_auth_session(auth_session)
@@ -27255,7 +27296,8 @@ def issue_pricing_analysis_seal(
             continue
         unit = canonical_pricing_authority_unit(normalize_pricing_unit(item.get("unit")))
         source_unit = source_units.get(row_id, "")
-        entry: dict[str, Any] = {"id": row_id, "unit": source_unit, "quantity": pricing_ledger_quantity(item.get("quantity"))}
+        entry: dict[str, Any] = {"id": row_id, "unit": source_unit, "quantity": pricing_ledger_quantity(item.get("quantity")),
+                                 **(service_marks or {}).get(row_id, {})}
         claim = item.get("pricing_authority") if isinstance(item.get("pricing_authority"), dict) else {}
         catalog_unit = canonical_pricing_authority_unit(claim.get("catalog_unit"))
         if (
@@ -27712,6 +27754,10 @@ def pricing_ledger_view_for_payload(
     storage: Any = None,
 ) -> PricingLedgerView:
     """The server's current grants for the quote a request names, plus a fresh unsaved analysis seal."""
+    held = payload.get("_service_price_grants")
+    if isinstance(held, PricingLedgerView):
+        # A quote-service job: the grants its price job issued. Request JSON can never hold this type.
+        return held
     session = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else {}
     session_id = safe_quote_session_id(session.get("session_id"), "")
     metadata: dict[str, Any] = {}
@@ -31163,7 +31209,10 @@ def normalize_ai_draft(
             row["source_basis_line_id"]: [pricing_ledger_quantity(row.get("quantity")), canonical_pricing_authority_unit(row.get("unit"))]
             for row in measured_rows if isinstance(row, dict) and row.get("source_basis_line_id")
         }
-        seal = issue_pricing_analysis_seal(payload, line_items, auth_session=auth_session, source_units=source_units)
+        for key in (PREDICTED_SIZE_LINE_IDS_KEY, EXCLUDED_LINE_IDS_KEY):
+            result[key] = parsed.get(key) or []
+        seal = issue_pricing_analysis_seal(payload, line_items, auth_session=auth_session, source_units=source_units,
+                                           service_marks=service_price_marks(result))
         if seal is not None:
             result["pricing_analysis_seal"] = seal
         snapshot = pricing_reference_snapshot_for_payload(payload)
@@ -31940,6 +31989,12 @@ PREDICTED_QUANTITY_AI_CONFIDENCE = 60
 # Owner answer Q4 (INT-SQAG-202612130012): a billable row with no size defaults to 1 nos.
 PREDICTED_QUANTITY_FALLBACK_UNIT = "nos"
 PREDICTED_QUANTITY_MAX = 100000
+# The ids of the lines whose size was predicted, not read from the design: the AI's own estimate, the re-ask
+# or the rule. The analysis seal marks their rows (owner INT-SQAG-202612180002 and -0003).
+PREDICTED_SIZE_LINE_IDS_KEY = "_predicted_size_line_ids"
+# The ids of the lines the AI excluded on an API quote, marked too: every line is read as one to confirm, and there no one
+# decides it (owner INT-SQAG-202612240011). Only `complete_predicted_quantities` and the steps it runs set these two.
+EXCLUDED_LINE_IDS_KEY = "_excluded_line_ids"
 PREDICTED_QUANTITY_UNITS = {"sqm", "m", "m run", "m length", "nos", "lot", "sets"}
 LENGTH_OR_AREA_CATALOG_UNITS = {"m", "m length", "m run", "sqm"}
 # A section named for floors: one of the saved pricing reference, or the heading an AI draft puts a line under
@@ -32029,10 +32084,16 @@ def set_raw_draft_line_quantity(parsed, section, line, quantity, unit, catalog, 
     # Owner (18 Nov 2026): the Quote Basis shows "Est." beside a size the server predicted, while the line
     # still holds that size; a typed or Re change to the quantity drops the tag on its own.
     line["quantity_estimate"] = {"quantity": quantity, "unit": unit}
+    record_predicted_size(parsed, line)
     keys = [key for key in ("confidence_pct", "confidence") if key in line] or ["confidence_pct"]
     for key in keys:
         current = normalize_confidence_percent(line.get(key))
         line[key] = min(current, confidence_cap) if current is not None else confidence_cap
+
+
+def record_predicted_size(parsed: dict[str, Any], line: dict[str, Any]) -> None:
+    """Note that this line's size was predicted, for the analysis seal (`service_price_marks`)."""
+    parsed.setdefault(PREDICTED_SIZE_LINE_IDS_KEY, []).append(basis_line_id_of(line))
 
 
 def predicted_sizes_finding(finding_id: str, intro: str, labels: list[str]) -> dict[str, str]:
@@ -32163,16 +32224,19 @@ def ask_staff_about_excluded_lines(parsed: dict[str, Any], payload: Any) -> None
                 line["tag"] = "Confirm"
 
 
-def mark_ai_estimated_quantities(parsed: dict[str, Any]) -> None:
-    """Turn the AI's quantity_estimated flag into the server's Est. mark; the AI cannot set the mark itself."""
+def mark_ai_estimated_quantities(parsed: dict[str, Any]) -> list[dict[str, Any]]:
+    """Turn the AI's quantity_estimated flag into the server's Est. mark; the AI cannot set the mark itself. Returned: every
+    line it flagged, also one without the mark, whose unit stands only in its words."""
     linked = raw_draft_line_items_by_basis_line(parsed)
     for section in parsed.get("quote_basis_sections") if isinstance(parsed.get("quote_basis_sections"), list) else []:
         for line in section.get("lines") if isinstance(section, dict) and isinstance(section.get("lines"), list) else []:
             if isinstance(line, dict):
                 line.pop("quantity_estimate", None)
+    flagged = []
     for _section, line in raw_draft_physical_lines(parsed):
         if line.pop("quantity_estimated", None) is not True:
             continue
+        flagged.append(line)
         sizes = [(line.get("quantity"), line.get("unit")),
                  *((item.get("quantity"), item.get("unit")) for item in linked.get(clean_text(line.get("id")), []))]
         for quantity, unit in sizes:
@@ -32180,6 +32244,7 @@ def mark_ai_estimated_quantities(parsed: dict[str, Any]) -> None:
             if number is not None and number > 0 and clean_text(unit):
                 line["quantity_estimate"] = {"quantity": quantity, "unit": unit}
                 break
+    return flagged
 
 
 def analysis_has_no_staff(payload: Any) -> bool:
@@ -32283,13 +32348,18 @@ def complete_predicted_quantities(parsed, payload, auth_session, quantity_repair
     separate_booth_profile_lines(parsed, payload)
     separate_note_lines(parsed)
     ask_staff_about_excluded_lines(parsed, payload)
-    mark_ai_estimated_quantities(parsed)
+    estimated = mark_ai_estimated_quantities(parsed)
     asked = ask_staff_about_two_sizes(parsed, payload)
     if precheck is not None:
         precheck(parsed)
         with_an_id_on_every_line(parsed)  # Each missing size is asked for, and written, by its line's id.
     # Always set, so an AI reply cannot bring its own. Read once every line has its id.
     parsed["_asked_sizes"] = {basis_line_id_of(line): gave for line, gave in asked}
+    parsed[PREDICTED_SIZE_LINE_IDS_KEY] = []
+    for line in estimated:
+        record_predicted_size(parsed, line)
+    parsed[EXCLUDED_LINE_IDS_KEY] = [basis_line_id_of(line) for line in basis_lines_of(parsed)
+                                     if normalize_basis_tag(line.get("tag")) == "Exclude"]
     catalog = raw_draft_catalog_entries(payload, auth_session)
     missing = raw_draft_lines_missing_quantity(parsed, catalog)
     outcome = {"missing_lines": len(missing), "ai_repair": "not_needed" if not missing else "not_attempted"}
@@ -32967,6 +33037,7 @@ def finalized_remote_draft_result(
     seal = issue_pricing_analysis_seal(
         payload, line_items, auth_session=auth_session,
         source_units=provider_units if isinstance(provider_units, dict) else {},
+        service_marks=service_price_marks(ai_basis),
     ) if has_payload_context and source.strip().lower() != "local" else None
     diagnostic_details = ai_draft_diagnostic_details(source, adjusted_basis, adjusted_sections, final_line_items)
     if isinstance(diagnostic_metadata, dict):
@@ -41167,7 +41238,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 write_local_log("quote_publication_projection_failed", unexpected_error_log_details(error_reference, exc))
                 self.send_json(failed_result_payload(error_reference), status=500)
                 return
-            self.send_json({"quote_sessions": sessions})
+            self.send_json({"quote_sessions": sessions, "browser_recovery_scope": browser_recovery_scope(auth_session)})
             return
         quote_session_download_match = re.fullmatch(r"/api/quote-sessions/([A-Za-z0-9_-]+)/download/([A-Za-z0-9_-]+)", path)
         if quote_session_download_match:
@@ -41207,7 +41278,10 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 # Asked before the quote is read, so a save said to have arrived is in the quote sent back.
                 told = PAGE_SAVES.answer(normalized_quote_session_metadata(
                     read_pricing_ledger_record(storage, quote_session_detail_match.group(1))[0]), page_saves) if page_saves else {}
-                session = storage.get_quote_session(quote_session_detail_match.group(1), include_draft_state=True)
+                session = storage.get_quote_session(
+                    quote_session_detail_match.group(1), include_draft_state=True,
+                    pictures_later=self.headers.get(PICTURES_HEADER) == "later",
+                )
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
@@ -41311,6 +41385,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 "default_pricing_reference_id": workspace_pricing_reference_id(workspace),
                 "company_id": workspace["company"]["id"],
                 "workspace": workspace,
+                # Whose answer this is: the page asks for it before it knows who is signed in (app.js StartupReads).
+                "browser_recovery_scope": browser_recovery_scope(self.current_auth_session()),
             })
             return
         if path == "/api/settings":

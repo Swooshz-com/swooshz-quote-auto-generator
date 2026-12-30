@@ -269,6 +269,7 @@ async function resumedPdfStatusCases() {
     const current = scenario === 'current_pdf';
     if (scenario === 'workbook_unavailable') state.activeJob.viewPdf = true;
     const data = { status: scenario === 'pricing_review' ? 'needs_confirmation' : 'completed',
+      quote_template: { id: 'standard', note: 'Synthetic template note.' },
       files: scenario === 'no_files' ? [] : [xlsx, ...(['current_pdf', 'download_without_view'].includes(scenario) ? [pdf] : [])],
       quote_session: { session_id: 'quote-synthetic', exports: { xlsx: { url: xlsx.url }, pdf: { url: current ? pdf.url : null, view_url: current ? '/api/quote-sessions/quote-synthetic/view/pdf' : null } } } };
     data.quote_session.draft_version = committedVersion;
@@ -318,6 +319,9 @@ async function resumedPdfStatusCases() {
     } else if (['missing_pdf', 'download_without_view', 'stale_no_entry', 'workbook_unavailable'].includes(scenario)) {
       assert(calls.messages.at(-1).messages[0].endsWith('Download Excel is still available.'));
     }
+    // A file that was made says the note about its quote template, beside any other note it has.
+    if (['current_pdf', 'excel', 'postcommit_warning'].includes(scenario)) assert.deepEqual([[...calls.messages.at(-1).messages], calls.messages.at(-1).tone],
+      [[...(scenario === 'postcommit_warning' ? [data.post_commit_projection.message] : []), 'Synthetic template note.'], 'warn'], scenario);
     if (scenario === 'workbook_unavailable') assert(calls.messages.at(-1).messages[0].startsWith('Workbook PDF export was unavailable'));
     if (['missing_pdf', 'download_without_view', 'stale_no_entry', 'workbook_unavailable', 'no_files'].includes(scenario)) assert(!calls.statuses.some(item => item.label === 'PDF ready'));
     rows.push({ scenario, expected_status: expected, actual_status: final.label, actual_tone: final.tone,
@@ -694,11 +698,12 @@ async function lifecycleCases() {
     state.lineItems = [];
     state.pdfFile = null;
     state.pdfFileRevision = -1;
-    let release, releaseSave, saveStarted = false, generationReturned;
+    let release, releaseSave, saveStarted = false, generationReturned, said;
     const gate = new Promise(resolve => { release = resolve; });
     const saveGate = new Promise(resolve => { releaseSave = resolve; });
     const result = {
       status: "completed",
+      quote_template: { id: "standard", note: "Synthetic template note." },
       files: [{ name: "quotation.pdf", url: "/api/jobs/synthetic/files/quotation.pdf" }],
       quote_session: { session_id: "quote-test", exports: {
         pdf: { view_url: "/api/quote-sessions/quote-test/view/pdf?current" },
@@ -710,7 +715,7 @@ async function lifecycleCases() {
       outputRowsToLineItems: () => state.outputRows,
       missingDetailFields: () => [], normalizeActiveJob: value => value,
       newClientJobId: () => "job-synthetic", setWorkflowStage() {},
-      setResultStatus() {}, renderMessages() {}, clearPricingReviewMessages() {},
+      setResultStatus() {}, renderMessages: (messages, tone) => { said = [messages, tone]; }, clearPricingReviewMessages() {},
       ensureQuoteSession: async () => "quote-test",
       buildPayload: options => { assert.equal(options.viewPdf, true); return { line_items: state.outputRows }; },
       startJob: async type => { assert.equal(type, "generate_pdf"); return { ok: true, data: { job_id: "job-synthetic" } }; },
@@ -742,6 +747,7 @@ async function lifecycleCases() {
     await new Promise(setImmediate);
     await pending;
     assert(saveStarted, "Completed job reaches the final save");
+    assert.deepEqual([[...said[0]], said[1]], [["Synthetic template note."], "warn"], "The PDF's template note is said with the file");
     assert.equal(state.pdfFile.url, result.quote_session.exports.pdf.view_url);
     assert.equal(c.pdfFileIsFresh(), true);
     assert.equal(generationReturned, true);
@@ -777,6 +783,10 @@ async function lifecycleCases() {
     c.handleGeneratedExportReadyAction();
     assert.equal(openedUrls.length, 2);
     assert(elements.excelGeneratingModal.hidden);
+    // A file made while the session view could not be refreshed says both.
+    result.post_commit_projection = { code: "post_commit_projection_failed", retryable: true, message: "Synthetic refresh warning." };
+    await realGenerate({ viewPdf: true });
+    assert.deepEqual([[...said[0]], said[1]], [["Synthetic refresh warning.", "Synthetic template note."], "warn"], "The template note is said beside the refresh warning");
     calls.length = 0;
     elements.sideViewPdfButton.getAttribute = () => "true";
     c.pricesWaitForConfirm = () => false; // tests/test_output_button_reasons.py

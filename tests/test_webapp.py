@@ -15709,9 +15709,9 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn('this.notice("Loading updates", WhatsNewPanel.typingDots())', owner)
         self.assertNotIn("whats-new-error", css + js + html)
         self.assertNotIn("whats-new-loading", css + js + html)
-        # Escape closes the panel before anything else, unless a dialog opened over it, which closes first.
-        escape = js.split('if (handleDashboardDeleteKey(event)) return;\n    if (event.key === "Escape") {', 1)[1]
-        self.assertTrue(escape.lstrip().startswith("if (!WhatsNewPanel.dialogOpen() && whatsNewPanel.close({ focusButton: true })) {"))
+        # Escape closes the panel before anything else, unless a window opened over it, which closes first.
+        escape = js.split('if (event.key !== "Escape" || windowKeys.escape(event)) return;', 1)[1]
+        self.assertTrue(escape.lstrip().startswith("if (whatsNewPanel.close({ focusButton: true })) {"))
         self.assertIn("void whatsNewPanel.load();", js)
         self.assertIn(".whats-new-anchor[data-unseen=\"false\"] .whats-new-dot", css)
         # The tight-row rules hold only from 1261 px and only while the bell shows, so the narrower top bar, and the
@@ -19021,7 +19021,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn("dashboard-status-control", html)
         self.assertIn('id="quoteSessionDeleteModal"', html)
         self.assertIn("Delete quote session?", html)
-        self.assertIn("Delete selected quote sessions?", js)
+        self.assertIn('`Delete ${sessionIds.length} selected quote session${sessionIds.length === 1 ? "" : "s"}?`', js)
         self.assertIn(
             "This removes the local dashboard record and any saved local exports for this quote session. This cannot be undone.",
             js,
@@ -20907,6 +20907,8 @@ eval([
   "sidePanelBlockReason",
   "canStartAnalysis",
 ].map(extractFunction).join("\n"));
+let picturesAreComing = false;
+const draftFileContents = { picturesAreComing: () => picturesAreComing };
 
 const restoredDetails = quoteDetailsWithFallbackDefaults(
   {
@@ -20937,6 +20939,9 @@ assert.strictEqual(
 );
 assert.strictEqual(hasReferenceFilesForNavigation(), true);
 assert.strictEqual(hasReferenceFilesForAnalysis(), false);
+picturesAreComing = true; // the server holds them, and an analysis takes them by their key (#429)
+assert.strictEqual(startAnalysisBlockReason(), "");
+picturesAreComing = false;
 state.images = [{ name: "render.jpg", type: "image/jpeg", size: 12, data_url: "data:image/jpeg;base64,ZmFrZQ==" }];
 assert.strictEqual(startAnalysisBlockReason(), "");
 elements.companyDateLabel.value = "";
@@ -22264,9 +22269,10 @@ const state = {
   dashboardSelectedSessionIds: [],
   dashboardActiveSessionId: "quote-active123",
 };
-const elements = {
-  quoteSessionDeleteModal: { hidden: true },
-};
+let front = null; // the open window that lies over the others
+const windowKeys = { front: () => front };
+const whatsNewPanel = { isOpen: () => false };
+function profileActionsMenuIsOpen() { return false; }
 let deleteRequest = null;
 function requestQuoteSessionDelete(ids, options) {
   deleteRequest = { ids, options };
@@ -22275,6 +22281,7 @@ function requestQuoteSessionDelete(ids, options) {
 eval([
   extractFunction("safeQuoteSessionId"),
   extractFunction("dashboardSelectedSessionIds"),
+  extractFunction("dashboardIsInFront"),
   extractFunction("handleDashboardDeleteKey"),
 ].join("\n"));
 
@@ -22315,6 +22322,11 @@ assert.deepStrictEqual(deleteRequest, {
   ids: ["quote-one", "quote-two"],
   options: { bulk: true },
 });
+
+deleteRequest = null;
+front = {};
+assert.strictEqual(handleDashboardDeleteKey(event), false);
+assert.strictEqual(deleteRequest, null);
 """
         completed = subprocess.run(
             [node, "-e", script],
@@ -22359,18 +22371,9 @@ const state = {
   dashboardActiveSessionId: "quote-active123",
   quoteSessionRestoreBusy: false,
 };
-const elements = {
-  pricingReferenceTableOverlay: { hidden: true },
-  basisChatOverlay: { hidden: true },
-  profileLoadModal: { hidden: true },
-  profileOverwriteModal: { hidden: true },
-  profileNameModal: { hidden: true },
-  outputDeleteModal: { hidden: true },
-  quoteSessionDeleteModal: { hidden: true },
-  profileDeleteModal: { hidden: true },
-  pricingReferenceModal: { hidden: true },
-  analysisConfirmModal: { hidden: true },
-};
+let front = null; // the open window that lies over the others
+const windowKeys = { front: () => front };
+const whatsNewPanel = { isOpen: () => false };
 let modifiedSessionId = "";
 function profileActionsMenuIsOpen() { return false; }
 function modifyDashboardQuote(sessionId) { modifiedSessionId = sessionId; }
@@ -22380,6 +22383,7 @@ eval([
   extractFunction("dashboardSelectedSessionIds"),
   extractFunction("dashboardSessionById"),
   extractFunction("dashboardSessionCanModify"),
+  extractFunction("dashboardIsInFront"),
   extractFunction("handleDashboardEnterKey"),
 ].join("\n"));
 
@@ -22409,6 +22413,10 @@ const inputEvent = {
   preventDefault() { throw new Error("input Enter should not be intercepted"); },
 };
 assert.strictEqual(handleDashboardEnterKey(inputEvent), false);
+
+front = {};
+assert.strictEqual(handleDashboardEnterKey(event), false);
+assert.strictEqual(modifiedSessionId, "");
 """
         completed = subprocess.run(
             [node, "-e", script],
@@ -22645,8 +22653,10 @@ const state = {
   quoteSessionRestoreError: "",
 };
 const scrollCalls = [];
+let front = null; // the open window that lies over the others
+const windowKeys = { front: () => front };
+const whatsNewPanel = { isOpen: () => false };
 const elements = {
-  quoteSessionDeleteModal: { hidden: true },
   dashboardSessionsList: {
     contains(node) {
       return Boolean(node && node.inList);
@@ -22692,6 +22702,7 @@ eval([
   extractFunction("onPhoneScreen"),
   extractFunction("handleDashboardSessionAction"),
   extractFunction("handleDashboardOutsideSelectionClick"),
+  extractFunction("dashboardIsInFront"),
   extractFunction("handleDashboardListArrowKey"),
 ].join("\n"));
 const FINGER_REACH_PX = Number(source.match(/^const FINGER_REACH_PX = (\d+);$/m)[1]);
@@ -22947,6 +22958,12 @@ handleDashboardOutsideSelectionClick({ target: outsideTarget });
 assert.strictEqual(state.dashboardSelectionMode, false);
 assert.deepStrictEqual(state.dashboardSelectedSessionIds, []);
 assert.strictEqual(state.dashboardActiveSessionId, "");
+
+front = {};
+event = keyEvent("ArrowDown");
+assert.strictEqual(handleDashboardListArrowKey(event), false);
+assert.strictEqual(state.dashboardActiveSessionId, "");
+front = null;
 
 state.dashboardActiveSessionId = "";
 state.activeAppView = "quote";
@@ -46300,10 +46317,11 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
     def test_static_escape_closes_pricing_reference_modal_without_settings_hub(self):
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
-        escape_handler = js.split('document.addEventListener("keydown"', 1)[1].split("elements.topbarBrandButton", 1)[0]
+        # What Escape does in each window; tests/test_screen_standards_browser.py presses it in all of them.
+        closers = js.split("const windowKeys = new WindowKeys({", 1)[1].split("\n});\n", 1)[0]
 
-        self.assertIn("elements.pricingReferenceModal && !elements.pricingReferenceModal.hidden", escape_handler)
-        self.assertNotIn("settingsModal", escape_handler)
+        self.assertIn("closePricingReferenceModal();", closers.split("  pricingReferenceModal: ", 1)[1])
+        self.assertNotIn("settingsModal", closers)
 
     def test_static_repeated_clarification_blockers_keep_clarification_ui(self):
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")

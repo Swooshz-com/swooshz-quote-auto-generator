@@ -62,7 +62,7 @@ export class StepView {
     if (typeof value === "function") return this.#listener(value);
     if (value === null || typeof value !== "object") return value;
     if (this.#real.has(value)) return this.#real.get(value);
-    if (Array.isArray(value)) return value.map((item) => this.#take(item));
+    if (Array.isArray(value)) return Array.from(value, (item) => this.#take(item));
     return !isData(value) && isPlain(value) ? Object.fromEntries(Object.entries(value).map(([name, item]) => [name, this.#take(item)])) : value;
   }
 

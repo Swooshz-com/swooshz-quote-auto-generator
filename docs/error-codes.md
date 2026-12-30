@@ -140,7 +140,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Upload | Wrong file type, too many, too large, too many pages | Message only, small text in the step | UNSUPPORTED_MEDIA, UPLOAD_LIMIT_EXCEEDED |
 | Upload | Some of the chosen files were left out | Message only, small text in the step | UNSUPPORTED_MEDIA, UPLOAD_LIMIT_EXCEEDED |
 | Upload | A file could not be checked | Message only, small text in the step | FILE_UNREADABLE |
-| Start Analysis | No booth renders, or files with no booth in them; also a picture asked for by name that is not saved on the quote (`stored_files_missing`; the page does not ask by name yet) | Message only | DESIGN_REQUIRED |
+| Start Analysis | No booth renders, or files with no booth in them; also a picture asked for by name that is not saved on the quote (`stored_files_missing`) | Message only | DESIGN_REQUIRED |
 | Start Analysis, any save of a large quote | A picture or PDF could not be read; the message names it and asks for another format, or for a PDF without a password | Message only (a PDF got the general words) | FILE_UNREADABLE |
 | Start Analysis, Re-Analyse | No company profile is chosen, or the chosen one was deleted: said before the start window opens | Message only (said after Start was pressed) | NEEDS_INPUT |
 | Quote Basis | Confirm when no analysis has given the quote a basis | Message only (asked for decisions on rows that are not there) | NEEDS_INPUT |
@@ -165,7 +165,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Quote Basis | Confirm when staff deleted every row in Output and touched no line since: nothing is sent, and the page says how to bring a row back | Unmapped (every deleted row came back) | NEEDS_INPUT |
 | Revise basis line | Re pressed on another line while a message's reply is not read yet | Unmapped (the first message was dropped without a word) | RESULT_NOT_READY |
 | Output | Use reference price refused | Message only | NEEDS_INPUT, BASIS_STALE, PRICING_REFERENCE_UNAVAILABLE |
-| Output | Excel or PDF refused: a picture asked for by name is not saved on the quote (`stored_files_missing`; the page does not ask by name yet) | Unmapped (the file was made, and an empty picture noted) | DESIGN_REQUIRED |
+| Output | Excel or PDF refused: a picture asked for by name is not saved on the quote (`stored_files_missing`) | Unmapped (the file was made, and an empty picture noted) | DESIGN_REQUIRED |
 | Output | Enter, Download Excel, View PDF, Back or Back to Dashboard while a price that cannot be taken is open | Unmapped (only the box said why, on hover) | NEEDS_INPUT |
 | Output | Excel or PDF not saved: the quote was deleted while its file was made (`quote_gone`) | Unmapped (it named a newer Excel) | NOT_FOUND |
 | Output | Excel or PDF refused: company profile deleted | Message only | PROFILE_UNAVAILABLE |
@@ -178,6 +178,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Any step | Duplicate Quote made the copy, but its last save, the one with its prices, failed: the copy opens from the page with all of its work, and the "Quote not saved" dialog says what the saved copy may lack | Message only (said on the Dashboard, without a way to the copy) | By cause: CONNECTION_LOST, RATE_LIMITED and the rest of the list |
 | Any step | A save went through without the files or logo staff changed, because the quote's saved files could not be read | Unmapped (nothing was said until Dashboard or Logout, and then only that the quote could not be saved) | By cause: CONNECTION_LOST, INTERNAL_ERROR and the rest of the list |
 | Upload, Customer, Quote Company | Next not saved over a slow, lost connection while an autosave waits | Unmapped ("Preparing Output" closed and nothing was said) | CONNECTION_LOST |
+| Any step | Save as a new quote made, without the files that its deleted quote no longer has | Unmapped (nothing was said) | NOT_FOUND |
 | Any step | Quote changed elsewhere ("Quote not saved"), or its Save as a new quote not done | Message only | BASIS_STALE, STATE_CONFLICT; PRICING_REFERENCE_UNAVAILABLE when the pricing references could not be read |
 | Any step | A quote opened again after a refresh was deleted, or this person can no longer open it, and the tab holds changes: the "Quote not saved" dialog, with Save as a new quote, and Back to Dashboard asks before it leaves. Without changes the Dashboard opens | Unmapped (nothing was said until the next save, and then a wrong reason) | NOT_FOUND |
 | Any step | Something typed in Output or as a quantity was not a usable amount when the page was refreshed, closed or left: said once when the page or the quote is opened again, with what was typed | Unmapped (it was gone without a word) | NEEDS_INPUT |
