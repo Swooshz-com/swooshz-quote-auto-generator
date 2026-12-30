@@ -301,7 +301,7 @@ class LiveRollbackTests(unittest.TestCase):
         self.assertIn("beginning with 'pin pushed'", said["next"])
         self.assertEqual(self.record.read_text(encoding="utf-8"), text)
 
-    def test_a_record_of_a_run_that_began_nothing_or_ended_rolled_back_is_written_over_as_before(self) -> None:
+    def test_a_record_of_a_run_that_began_nothing_is_written_over_as_before(self) -> None:
         self.walk(result="fail")
         self.assertEqual(self.go()[0], 3)
         self.assertEqual(self.go("--execute", git=FakeGit(self.calls, clean=False))[0], 2)
@@ -310,11 +310,64 @@ class LiveRollbackTests(unittest.TestCase):
         code, record = self.go("--execute", coolify=unreachable)
         self.assertEqual((code, record["under_way"], record["not_done"]), (1, None, list(rollback.EFFECTS)))
         self.assertIn("This run changed nothing", record["next"])
-        self.assertEqual(self.go("--execute")[0], 10)
-        self.compose.write_text(COMPOSE, encoding="utf-8")
-        self.assertEqual(self.go("--execute")[0], 10)
         self.walk()
         self.assertEqual(self.go("--execute")[0], 0)
+        self.walk(result="fail")
+        self.assertEqual(self.go("--execute")[0], 10)
+
+    def test_the_record_of_a_finished_rollback_is_kept_and_the_message_says_what_it_holds(self) -> None:
+        self.walk(result="fail")
+        self.assertEqual(self.go("--execute")[0], 10)
+        kept = self.record.read_bytes()
+        self.calls.clear()
+        for passed, extra in ((False, ("--execute",)), (False, ()), (True, ("--execute",))):
+            with self.subTest(passed=passed, extra=extra):
+                self.walk(result="pass" if passed else "fail")
+                code, said = self.go(*extra)
+                self.assertEqual((code, said["status"], self.calls), (2, "refused", []))
+                self.assertIn(f"a finished rollback, from {CANDIDATE} to {PREVIOUS}", said["error"])
+                self.assertIn("another --record file", said["next"])
+                self.assertNotIn("by hand", said["next"])
+                self.assertEqual(self.record.read_bytes(), kept)
+        # A later rollback, of another release, has a record of its own.
+        self.walk(result="fail")
+        self.compose.write_text(COMPOSE, encoding="utf-8")
+        finished, self.record = self.record, self.base / "later-rollback.json"
+        self.assertEqual(self.go("--execute")[0], 10)
+        self.assertEqual(finished.read_bytes(), kept)
+
+    def test_a_finished_record_that_names_no_two_images_is_not_this_scripts_own(self) -> None:
+        own = {"schema": "sqag-live-rollback/v1", "status": "rolled_back", "steps": [], "under_way": None, "not_done": [],
+               "candidate_image": CANDIDATE, "previous_image": PREVIOUS}
+        for change in ({"candidate_image": "a private text"}, {"previous_image": PREVIOUS + "\n"}, {"previous_image": None}):
+            with self.subTest(change):
+                self.record.write_text(json.dumps({**own, **change}), encoding="utf-8")
+                code, said = self.go("--execute")
+                self.assertEqual((code, self.calls), (2, []))
+                self.assertIn("not a record this script can read", said["error"])
+                self.assertNotIn("private", json.dumps(said))
+
+    def test_a_record_another_start_left_since_the_first_look_stops_the_run_before_its_first_change(self) -> None:
+        self.walk(result="fail")
+        other = {"schema": "sqag-live-rollback/v1", "candidate_image": CANDIDATE, "previous_image": PREVIOUS, "steps": [],
+                 "status": "running", "under_way": "pin commit", "not_done": list(rollback.EFFECTS[1:])}
+        for label, record, says in (("begun", other, "may still be working"),
+                                    ("finished", {**other, "status": "rolled_back", "under_way": None, "not_done": []}, "a finished rollback")):
+            with self.subTest(label):
+                self.calls.clear()
+                self.record.unlink(missing_ok=True)
+                text, coolify = json.dumps(record), FakeCoolify(self.calls)
+
+                def held_commit(uuid: str) -> str:  # this run's last question before its first change
+                    self.record.write_text(text, encoding="utf-8")
+                    return "d" * 40
+
+                coolify.held_commit = held_commit
+                code, said = self.go("--execute", coolify=coolify)
+                self.assertEqual((code, said["status"], [call[0] for call in self.calls]), (2, "refused", ["app_name"]))
+                self.assertIn(says, said["error"] + said["next"])
+                self.assertEqual(self.record.read_text(encoding="utf-8"), text)
+                self.assertEqual(self.compose.read_text(encoding="utf-8"), COMPOSE)
 
     def test_a_failed_push_stops_before_deploy_and_a_failed_deploy_is_urgent(self) -> None:
         self.walk(result="fail")
@@ -562,6 +615,32 @@ class RolledBackMeansLiveIsBackTests(unittest.TestCase):
         self.assertEqual((code, record["status"], self.hosts.running), (10, "rolled_back", PREVIOUS), record)
         self.assertEqual((self.asked(), self.hosts.fixed), (["POST"], "HEAD"))
         self.assertIn(("Coolify's fixed commit moved", "not needed"), [(step["name"], step["status"]) for step in record["steps"]])
+
+    def test_a_stop_at_the_very_first_step_counts_as_begun(self) -> None:
+        lock = self.checkout / ".git" / "index.lock"
+        lock.touch()  # another git at work there: the pin is written, and git takes no commit
+        self.assert_stopped(self.go("--execute"), [], "pin commit", list(rollback.EFFECTS[1:]), "git add failed")
+        self.assertEqual((self.asked(), self.tip(), self.hosts.running), ([], self.candidate_pin, CANDIDATE))
+        self.assertIn(PREVIOUS, (self.checkout / rollback.COMPOSE).read_text(encoding="utf-8"), "the checkout was changed")
+
+    def test_of_two_starts_at_one_moment_the_one_that_changed_nothing_leaves_the_others_record(self) -> None:
+        """The second start looks at the file first; then the other one runs and stops, and only then does it go on."""
+        self.hosts.patch_status = 422
+        look, others = rollback.Git.branch, []
+
+        def branch(of) -> str:
+            if not others:
+                others.append(None)
+                others[0] = (*self.run_script("--execute"), self.record.read_bytes())
+            return look(of)
+
+        with mock.patch.object(rollback.Git, "branch", branch):
+            code, said = self.run_script("--execute")
+        first_code, first, kept = others[0]
+        self.assertEqual((first_code, first["under_way"]), (1, "Coolify's fixed commit moved"))
+        self.assertEqual((code, said["status"], said["next"]), (2, "refused", first["next"]))
+        self.assertEqual(self.record.read_bytes(), kept)
+        self.assertEqual(self.asked(), ["PATCH"])
 
     def test_no_deploy_when_coolify_refuses_the_move(self) -> None:
         later = ["deploy started", "deploy finished", "live answers with the previous version"]

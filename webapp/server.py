@@ -1314,7 +1314,6 @@ def ai_failure_metadata(
     diagnostics: dict[str, Any] = {}
     for item in reversed(chain):
         diagnostics.update(safe_ai_output_diagnostics(getattr(item, "diagnostics", {})))
-        diagnostics.update(provider_error_diagnostics(getattr(item, "_sqag_provider_error_diagnostics", {})))
 
     if http_status is None:
         http_status = diagnostics.get("http_status")
