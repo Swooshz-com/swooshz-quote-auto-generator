@@ -41118,7 +41118,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             })
             return
         if path == "/api/whats-new":
-            self.handle_whats_new()
+            self.handle_whats_new(parsed.query)
             return
         if path == "/api/support/feedback":
             try:
@@ -42764,12 +42764,15 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         )
         return True
 
-    def handle_whats_new(self) -> None:
-        """Staff release notes, newest first; reached only after the sign-in guard, opens no database."""
+    def handle_whats_new(self, raw_query: str) -> None:
+        """Staff release notes: the newest update and one line for each, or with `date` that one update in full.
+        Reached only after the sign-in guard, opens no database."""
         if self.block_client_rate_limit("/api/whats-new", TOO_MANY_REQUESTS_MESSAGE):
             return
         try:
-            payload = self.server.whats_new.public_payload()
+            asked = parse_qs(raw_query, keep_blank_values=True).get("date")
+            payload = (self.server.whats_new.public_update(asked[-1]) if asked
+                       else self.server.whats_new.public_payload())
         except Exception as exc:
             # Never a partial list: one generic answer whose reference matches the server log line.
             error_reference = new_error_reference()
@@ -42778,6 +42781,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 details["reason"] = str(exc)  # names the entry and rule only, never its text
             write_local_log("whats_new_failed", details)
             self.send_json(failed_result_payload(error_reference), status=500)
+            return
+        if payload is None:
+            self.send_json({"error": "Not found"}, status=404)
             return
         self.send_json(payload)
 
