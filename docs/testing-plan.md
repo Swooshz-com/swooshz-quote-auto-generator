@@ -257,7 +257,7 @@ branch-protection setting is changed by this contract.
 | Staff access, CSRF and protected routes | `tests.test_internal_password_auth`; `tests.test_internal_password_auth_webapp`; internal-auth browser suite | Discovery and direct synthetic browser command; no real credentials or identity-provider calls. |
 | AI request routing, privacy and errors | `tests.test_openrouter_gateway`; `tests.test_gateway_operation_lifecycle`; ai-stress browser suite | Discovery and mocked browser transport; request shape does not establish live provider eligibility. |
 | Installed source/image/asset identity | Operator comparison against the accepted candidate | Not established by event-head CI. Installation checks require their own read-only evidence; no deployment is performed here. |
-| Coverage selection and omissions | `tests.test_ci_coverage_matrix`; `tests.test_ci_test_shard` | Discovery rejects command drift, a changed `Validate app` job or workflow header (against the pinned copy), failure suppression, a broken Python test matrix, a required check that a failed job can skip into a pass, undocumented package browser scripts and unexplained scope-based skips. The shard tests prove the leg split covers every tracked file once and that the exactly-once check fails each blocked case. It does not execute browser journeys or enforce GitHub required checks. |
+| Coverage selection and omissions | `tests.test_ci_coverage_matrix`; `tests.test_ci_test_shard` | Discovery rejects command drift, a changed `Validate app` job or workflow header (against the pinned copy), failure suppression in any CI job, a job no required check waits for, a condition that could skip part of a job, a dependency audit that is not its whole declared step, a broken Python test matrix, a required check that a failed job can skip into a pass, undocumented package browser scripts and unexplained scope-based skips. The shard tests prove the leg split covers every tracked file once and that the exactly-once check fails each blocked case. It does not execute browser journeys or enforce GitHub required checks. |
 | Runner apt sources | `tests.test_ci_apt_sources` | Discovery runs `scripts/ci_drop_apt_source.py` on synthetic apt folders laid out as on the `ubuntu-24.04` runner (one-line and deb822 files, commented and disabled entries with apt's own `Enabled:` words, lookalike hosts; mixed files, the main list and a file holding a line or stanza the script cannot read refused with nothing deleted) and fails when a `.yml` or `.yaml` workflow job runs apt-get, `apt`, `add-apt-repository` (or `apt-add-repository`), `scripts/ci_apt_packages.py` or a Playwright system-dependency, Chrome or Edge install without the exact drop step before it. Everything that asks a package server also needs a time limit directly around it, and each job restores the saved packages first. The LibreOffice and Playwright install steps' own commands run on stand-in `apt-get`, `sudo` and `npx` programs: a server that answers, hangs, fails, ignores the stop signal or sends a damaged file; packages saved this week, last week, too long ago, for another runner image or package list, damaged, missing or incomplete; nothing saved after older packages were used; a failed install (POSIX only, so CI). It does not run the real apt and cannot see inside a `uses:` action; the real runner run with that source answering 403 is recorded on the CI task. |
 
 ### Declared CI test commands
@@ -267,7 +267,9 @@ These are the exact test steps of the `Validate app` jobs, by job id.
 and five browser smokes; `validate-flows`: the end-to-end quote flow in three legs,
 the first with the alpha smoke and the Quote Templates test; `validate-python`: the Python tests in fourteen
 legs; `validate-rehearsal`: the rehearsal check in two legs) and the final `validate` job,
-which keeps the `Validate app` name, fails unless all four succeeded and proves the
+which keeps the `Validate app` name, fails unless all four and the four small jobs
+beside them (Nixpacks contract, Quotation API spec, Blender helper, release UAT
+checklist) succeeded, and proves the
 legs ran every discovered Python test exactly once (see CI layout and time
 budgets below). `prerequisites` means
 `${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}`, and
@@ -275,10 +277,12 @@ budgets below). `prerequisites` means
 split runs once; `none` means no step-level condition or scope override. No `Validate app` work job or
 step may use `always()`: GitHub never cancels a running job or step whose
 condition stays true, so a new push could not cancel the older run's work. The
-only `always()` is the job condition of the two waiting checks, `validate` and
+only jobs with `always()` as their condition are the two waiting checks, `validate` and
 `quote-basis-click-budget`, which only wait: GitHub counts a skipped job as
 passed, and `!cancelled()` would skip them in a run cancelled before they start,
-so they must run and fail there. Both wait with
+so they must run and fail there. The only step with it is the Blender helper's
+last one, which writes a leg's measurements to the summary, also when the leg failed.
+Both waiting checks wait with
 `node repo/scripts/run-tests.cjs --verify-jobs <job id>` right after checkout,
 and each set in that script equals its job's `needs`. Command,
 condition and scope changes require review of this table, including any intentional narrowing. Extra shell
