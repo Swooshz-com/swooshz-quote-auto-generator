@@ -90,9 +90,10 @@ messages current by hand.
   - An old Excel kept beside newer prices, another currency at rate 1 and a
     typed price on Waste disposal: the second quote has one rate and one priced
     service row, to keep the run short.
-  - The rest: the page decides them, for DB-10 and TG-01 together with the
-    server, and CI tests both. Live serves the page file that CI tested. DB-04,
-    DB-05, DB-07 and the buttons of PR-07 have no browser test in CI either.
+  - The rest: the page decides them, some together with the server (such as
+    DB-10, ER-08, ER-10, ER-12 and TG-01), and CI tests both. Live serves the
+    page file that CI tested. DB-04, DB-05, DB-07, ER-10, ER-12 and the buttons
+    of PR-07 have no browser test in CI either.
 - **Order:** top to bottom. Earlier sections make the quotes, profiles and
   references that later sections use.
 - **Role:** `A` admin, `S` staff (the operator role), `B` both. A `B` line runs
