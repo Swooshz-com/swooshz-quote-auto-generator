@@ -678,8 +678,8 @@ async function confirmAtOnce() {
     if (lostAnswer) await page.route("**/api/quote-sessions", async (route) => { await route.fetch(); await route.abort(); }, { times: 1 });
     await run.tag(page, line, "Exclude");
     assert(await page.evaluate(() => Boolean(quoteSessionDraftSaveTimer)), "the X was not waiting when Confirm was pressed");
-    await run.confirm(page);
-    await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
+    await run.confirm(page, { goOn: false });
+    await page.locator("#customerDetailsPanel").waitFor({ state: "visible", timeout: 60000 });
     await page.waitForTimeout(4000);
     return savesIn(sent).map(({ route }) => route);
   };

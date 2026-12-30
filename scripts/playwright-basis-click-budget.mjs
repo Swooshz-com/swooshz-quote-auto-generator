@@ -77,7 +77,8 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
       return { count: records.length, dataUrlChars: records.reduce((total, record) => total + record.data_url.length, 0),
         onServer: draftFileContents.listIsConfirmed(state.quoteSessionId, records) };
     });
-    assert(files.count >= 5 && files.dataUrlChars >= 16_000_000 && files.onServer, "the fixture lacks real-sized saved reference files", files);
+    // The logo comes on Quote Company, after Quote Basis.
+    assert(files.count >= 4 && files.dataUrlChars >= 16_000_000 && files.onServer, "the fixture lacks real-sized saved reference files", files);
     const shape = await page.evaluate(() => {
       const groups = {};
       for (const grid of document.querySelectorAll("#basisReviewSurface .basis-review-grid")) groups[grid.getAttribute("aria-label")] = grid.querySelectorAll("li[data-basis-key]").length;

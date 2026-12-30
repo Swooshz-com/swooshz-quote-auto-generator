@@ -544,6 +544,8 @@ async function verifyMobileBasisLegendAndOutputCards(page) {
 
 
   const quoteRestoreEvidence = await page.evaluate(async (expected) => {
+    // Output opens again only with Customer saved.
+    state.customerStepCheckpoint = customerStepCheckpointForCurrent();
     const snapshot = buildSessionSnapshot();
     if (!snapshot.quoteSessionId || !customerStepCheckpointIsCurrent()) {
       throw new Error("Manual description restore fixture needs its saved Customer checkpoint.");
@@ -569,8 +571,6 @@ async function verifyMobileBasisLegendAndOutputCards(page) {
 
 
   await page.evaluate(() => {
-    // Output opens again only with Customer saved.
-    state.customerStepCheckpoint = customerStepCheckpointForCurrent();
     saveSessionState();
   });
   await page.reload({ waitUntil: "domcontentloaded" });
@@ -680,12 +680,12 @@ async function prepareRefreshRecoveryQuote(page) {
       data_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nWQAAAAASUVORK5CYII=",
     };
     renderHeaderLogoPreview();
-    state.images = [{
+    state.images = [await ensureContentFingerprint({
       name: "refresh-recovery-render.png",
       type: "image/png",
       size: 68,
       data_url: state.headerLogo.data_url,
-    }];
+    })];
     transitionGenerationContext("", "");
     ensureClientQuoteSessionId();
     state.quoteSessionDraftSaveStarted = true;
@@ -724,6 +724,7 @@ async function prepareRefreshRecoveryQuote(page) {
       }],
     }];
     state.quoteBasis = quoteBasisFromSections(state.quoteBasisSections);
+    captureOriginalAnalysisSnapshot({ source: "synthetic-refresh-recovery" });
     setWorkflowStage("basis_review");
     showQuoteFlow();
     setSidePanel("basis", { force: true });
@@ -847,6 +848,9 @@ async function verifyConfirmBasisSurvivesImmediateRefresh(page) {
     if (normalizeCount !== 2) {
       throw new Error("Confirm Basis refresh should resume exactly once; requests observed: " + normalizeCount + ".");
     }
+    await acknowledgeTerminalCustomer(page);
+    await page.locator("#sideNextButton", { hasText: "Next: Output" }).click();
+    await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 15000 });
   } finally {
     if (typeof releaseFirstRequest === "function") releaseFirstRequest();
     if (typeof releaseSecondRequest === "function") releaseSecondRequest();
@@ -1679,17 +1683,12 @@ async function verifyPricingReferenceSelectionCommitsOnCustomerNext(page) {
     throw new Error("Reference basis cards did not preview the pending pricing reference: " + JSON.stringify(previewBasis));
   }
 
-  await page.locator('button[data-side-panel="basis"]').click();
-  await page.locator("#quoteBasisPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
-  await page.locator("#sideBackButton").click();
-  await page.locator("#imageIntake.is-active").waitFor({ state: "visible", timeout: 15000 });
-  const keptAfterLeaving = {
-    value: await page.locator("#profileSelect").inputValue(),
-    currency: await page.locator("#imageIntake [data-reference-basis-currency]").innerText(),
-    tax: await page.locator("#imageIntake [data-reference-basis-tax]").innerText(),
-  };
-  if (keptAfterLeaving.value !== pendingValue || keptAfterLeaving.currency !== "USD" || keptAfterLeaving.tax !== "VAT 20%") {
-    throw new Error("Leaving Upload without Next lost the pricing reference staff picked: " + JSON.stringify(keptAfterLeaving));
+  // The picked reference waits for Next: until then no later step opens.
+  const waitsForNext = await page.evaluate(() => SIDE_PANEL_SEQUENCE.slice(1).map((step) => [
+    step, document.querySelector(`button[data-side-panel="${step}"]`).disabled, sidePanelBlockReason(step),
+  ]));
+  if (!waitsForNext.every(([step, locked]) => locked) || !waitsForNext[0][2].includes("to use the pricing reference you picked")) {
+    throw new Error("A step after Upload opens before the picked pricing reference is used: " + JSON.stringify(waitsForNext));
   }
 
   await page.reload({ waitUntil: "domcontentloaded" });
@@ -4990,6 +4989,7 @@ async function main() {
         amount: 100,
       })];
       state.originalOutputRows = state.outputRows.map((row) => ({ ...row }));
+      captureOriginalAnalysisSnapshot({ source: "synthetic-refresh-regression" });
       state.basisConfirmed = true;
       setWorkflowStage("completed");
       syncControlStates();
@@ -5174,6 +5174,7 @@ async function main() {
     }
     await page.keyboard.press("Escape");
     await page.locator("#pricingReferenceModal").waitFor({ state: "hidden" });
+    await page.locator('.rail-button[data-side-panel="customer"]:not([disabled])').click();
     await page.locator("#quoteDate").waitFor({ state: "visible" });
     const dateBoldButton = page.locator('[data-date-format-command="bold"]');
     await page.locator("#quoteDate").focus();
