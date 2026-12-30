@@ -79,8 +79,8 @@ const PROFILE_TERMS = {
   rich_text: { paymentTerms: TERMS.join("\n"), standardNotes: NOTES.join("\n"), acceptanceText: "We accept this quotation\nand its terms." },
 };
 const result = {};
-const COPIED_WITHOUT_FILES = "Quote copied. The copy has the same Output but no Excel or PDF yet: open it and press Download Excel or View PDF to make them.";
-const COPIED_NOT_READY = "Quote copied, but the copy is not ready for Excel or PDF yet: open it, do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
+const COPIED_WITHOUT_FILES = "Quote copied. The copy has the same Output but no Excel or PDF yet: on the Output step, press Download Excel or View PDF to make them.";
+const COPIED_NOT_READY = "Quote copied, but the copy is not ready for Excel or PDF yet: do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
 
 const { copyNotices, decideAll, downloadExcel, duplicate, idle, priceOpenRows, quoteOnScreen, toDashboard, toOutput, typeInOutput } = new OutputStaff(run);
 const savedFiles = async (sessionId) => {
@@ -163,8 +163,8 @@ const cases = {
     const sourceFiles = await savedFiles(sourceId);
     assert(sourceFiles.xlsx, "the source has no saved Excel", sourceFiles);
 
-    // Duplicate: the copy's saved state is its source's, and staff are told it has no Excel or PDF yet. Then open the
-    // copy: Output, same quote, priced, no files of its own.
+    // Duplicate: the copy's saved state is its source's, and staff are told it has no Excel or PDF yet. Then Modify quote
+    // on the copy: Output, same quote, priced, no files of its own. playwright-copy-opens.mjs reads it as it opens by itself.
     const copyId = await duplicate(page, sourceId);
     assert(copyNotices.at(-1) === COPIED_WITHOUT_FILES, "staff were not told the copy has no Excel or PDF yet", copyNotices.at(-1));
     // The source is read once the Dashboard has saved it; the copy never changes it.

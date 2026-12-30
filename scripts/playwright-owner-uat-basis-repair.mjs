@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 for (const key of Object.keys(process.env)) {
   if (/(API_KEY|TOKEN|SECRET|CREDENTIAL)/i.test(key)) process.env[key] = "";
@@ -841,10 +842,8 @@ try {
       const selectionsBefore = result.selectionStatuses.length;
       await page.locator('[data-quote-session-id="' + sessionId + '"]').first().click();
       await page.locator('[data-dashboard-panel-action="duplicate-session"]').click();
-      await page.waitForFunction((id) => !appIsBusy() && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, sessionId);
-      const targetId = await page.evaluate(() => state.dashboardActiveSessionId);
-      await page.locator('[data-dashboard-panel-action="modify-session"]').click();
-      await page.waitForFunction((id) => !appIsBusy() && state.activeAppView === "quote" && state.quoteSessionId === id, targetId);
+      await page.waitForFunction((id) => !appIsBusy() && state.activeAppView === "quote" && state.quoteSessionId !== id, sessionId);
+      const targetId = await page.evaluate(() => state.quoteSessionId);
       assert(await page.evaluate(() => state.activeSidePanel) === "output", "the duplicated quote did not open at Output");
       const before = await page.evaluate(() => ({ rows: state.outputRows, reset: state.originalOutputRows, fx: collectQuoteExchangeRate() }));
       const targetPath = path.join(dirs.data, "quote-sessions", targetId, "quote-session.json");
@@ -967,8 +966,8 @@ try {
       const after = await page.evaluate(() => ({ rows: state.outputRows, reset: state.originalOutputRows, fx: collectQuoteExchangeRate() }));
       assert(after.rows.length === 2 && JSON.stringify(after.rows.map((row) => row.source_basis_line_id)) === JSON.stringify(before.rows.map((row) => row.source_basis_line_id)),
         "Output selection/reopen rebuilt the basis or reordered the subset");
-      assert(JSON.stringify(after.reset) === JSON.stringify(before.reset) && after.fx === before.fx
-        && JSON.stringify(after.rows.find((row) => row.source_basis_line_id === "u1-graphic")) === JSON.stringify(before.rows.find((row) => row.source_basis_line_id === "u1-graphic")),
+      const manual = (rows) => rows.find((row) => row.source_basis_line_id === "u1-graphic");
+      assert(isDeepStrictEqual(after.reset, before.reset) && after.fx === before.fx && isDeepStrictEqual(manual(after.rows), manual(before.rows)),
         "Output selection changed reset rows, manual pricing or FX");
       const copiedDownload = page.waitForEvent("download", { timeout: 90000 });
       await page.locator("#sideDownloadButton").click();
@@ -988,10 +987,8 @@ try {
       await page.waitForFunction(() => !appIsBusy() && state.activeAppView === "dashboard");
       await page.locator('[data-quote-session-id="' + sessionId + '"]').first().click();
       await page.locator('[data-dashboard-panel-action="duplicate-session"]').click();
-      await page.waitForFunction((id) => !appIsBusy() && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, sessionId);
-      const duplicateId = await page.evaluate(() => state.dashboardActiveSessionId);
-      await page.locator('[data-dashboard-panel-action="modify-session"]').click();
-      await page.waitForFunction((id) => !appIsBusy() && state.activeAppView === "quote" && state.quoteSessionId === id, duplicateId);
+      await page.waitForFunction((id) => !appIsBusy() && state.activeAppView === "quote" && state.quoteSessionId !== id, sessionId);
+      const duplicateId = await page.evaluate(() => state.quoteSessionId);
       await page.locator('button[data-side-panel="customer"]').click();
       const replacementOption = await page.locator("#profileSelect option").evaluateAll((options, id) => options.map((option) => option.value).find((value) => value.endsWith("::" + id)), fixtureId + "-replacement");
       assert(replacementOption, "replacement reference is absent");
