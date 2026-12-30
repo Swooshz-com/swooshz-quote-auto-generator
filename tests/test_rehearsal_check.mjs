@@ -140,6 +140,9 @@ test("live-readonly API contexts refuse every write before it is sent", async ()
 // With failReadbacks set it answers each quote readback as a fresh copy of live
 // did before its files were copied (#390 run 2, hold 3), without reaching the app.
 // With addedCode set it serves app.js with that code at its end.
+// The app limits sign-ins by client, and a walk on a fast computer makes more of them in a minute than one client may. So the
+// proxy names the client of each sign-in, as live's own gateway does, and another one after every sign-in that succeeded.
+// Every other request keeps one client, so that the limits a walk checks stay in force.
 // Every browser copy of the quote is serialised twice (#390 hold 8).
 const SECOND_COPY_FAULT = `
 ;(() => { const real = saveSessionState; saveSessionState = function (...values) { real.apply(this, values); JSON.stringify(buildSessionSnapshot()); }; })();
@@ -157,10 +160,12 @@ const AUTOSAVE_WHILE_TYPING = `
 });
 `;
 const QUOTE_READBACK = /^\/api\/quote-sessions\/quote-[0-9a-f]{24}$/;
+// The app gives one client this many sign-in forms a minute, and takes as many sign-ins.
+const SIGN_INS_A_MINUTE = 10;
 async function loggingProxy(upstream) {
   const target = new URL(upstream);
   const log = [];
-  const state = { failReadbacks: false, addedCode: "" };
+  const state = { failReadbacks: false, addedCode: "", signedIn: 0 };
   const proxy = http.createServer((request, response) => {
     const route = request.url.split("?")[0];
     log.push(`${request.method} ${route}`);
@@ -170,8 +175,9 @@ async function loggingProxy(upstream) {
       return;
     }
     const faulty = state.addedCode && route.endsWith("/app.js");
-    const headers = faulty ? { ...request.headers, "accept-encoding": "identity", "if-none-match": "" } : request.headers;
+    const headers = { ...request.headers, ...(faulty ? { "accept-encoding": "identity", "if-none-match": "" } : {}), ...(route === "/login" ? { "x-forwarded-for": `198.51.100.${state.signedIn + 1}` } : {}) };
     const forward = http.request({ host: target.hostname, port: target.port, method: request.method, path: request.url, headers }, (reply) => {
+      if (request.method === "POST" && route === "/login" && reply.statusCode < 400) state.signedIn += 1;
       if (!faulty) {
         response.writeHead(reply.statusCode, reply.headers);
         reply.pipe(response);
@@ -209,26 +215,43 @@ function postgresLeftovers() {
   return { databases: dbs.split(" ").filter(Boolean), roles: roles.split(" ").filter(Boolean) };
 }
 
-// Row counts of every app table in the harness's database (the one test
-// database the run created), so a walk can prove it wrote nothing, telemetry
-// included.
-function tableRowCounts() {
+// Python code run on the harness's database (the one test database the run created), as `c`; what it prints is the answer.
+function inHarnessDatabase(lines, ...args) {
   const code = [
-    "import os, json, psycopg",
+    "import os, sys, json, psycopg",
     "base = 'postgresql://%s@%s:%s/' % (os.environ['SQAG_TEST_POSTGRES_USER'], os.environ['SQAG_TEST_POSTGRES_HOST'], os.environ['SQAG_TEST_POSTGRES_PORT'])",
     "with psycopg.connect(base + 'postgres') as c:",
     "    dbs = [r[0] for r in c.execute(\"select datname from pg_catalog.pg_database where datname like 'sqag_ci_database_mode_%'\")]",
     "assert len(dbs) == 1, dbs",
-    "counts = {}",
     "with psycopg.connect(base + dbs[0]) as c:",
-    "    tables = [r[0] for r in c.execute(\"select tablename from pg_catalog.pg_tables where schemaname = 'public' and tablename like 'sqag_%' order by tablename\")]",
-    "    for t in tables:",
-    "        counts[t] = c.execute('select count(*) from public.\"%s\"' % t).fetchone()[0]",
-    "print(json.dumps(counts))",
+    ...lines.map((line) => "    " + line),
   ].join("\n");
-  const probe = spawnSync(python, ["-c", code], { cwd: root, encoding: "utf8" });
-  assert.equal(probe.status, 0, `PostgreSQL row count failed: ${probe.stderr}`);
+  const probe = spawnSync(python, ["-c", code, ...args], { cwd: root, encoding: "utf8" });
+  assert.equal(probe.status, 0, `PostgreSQL probe failed: ${probe.stderr}`);
   return JSON.parse(probe.stdout.trim());
+}
+
+// Row counts of every app table, so a walk can prove it wrote nothing, telemetry
+// included.
+function tableRowCounts() {
+  return inHarnessDatabase([
+    "tables = [r[0] for r in c.execute(\"select tablename from pg_catalog.pg_tables where schemaname = 'public' and tablename like 'sqag_%' order by tablename\")]",
+    "print(json.dumps({t: c.execute('select count(*) from public.\"%s\"' % t).fetchone()[0] for t in tables}))",
+  ]);
+}
+
+// A release that can no longer read one stored quote: its row is still there, its record cut short.
+function makeQuoteUnreadable(sessionId) {
+  const rows = inHarnessDatabase(["print(c.execute('update public.sqag_quote_sessions set metadata_json = left(metadata_json, -40) where session_id = %s', (sys.argv[1],)).rowcount)"], sessionId);
+  assert.equal(rows, 1, "the quote's row was not found");
+}
+
+// What scripts/live_rollback.py makes of a Pass B result of the host it walked: whether it keeps the new version.
+function rollbackKeeps({ file, parsed }) {
+  const code = "import sys, json; from pathlib import Path; from scripts.live_rollback import utc_time, walk_passed; print(json.dumps(walk_passed(Path(sys.argv[1]), sys.argv[2], utc_time('2026-01-01T00:00:00Z', 'the switch'))))";
+  const decided = spawnSync(python, ["-c", code, file, parsed.walked_origin_sha256], { cwd: root, encoding: "utf8" });
+  assert.equal(decided.status, 0, decided.stderr);
+  return JSON.parse(decided.stdout)[0];
 }
 
 // Serves the harness's rows as a copy service would (its own session secret) or as itself.
@@ -265,6 +288,29 @@ async function changeShowNameWithoutNext(origin, sessionId) {
     await page.locator("#showName").fill(value);
     await saved;
     await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+  } finally {
+    await browser.close();
+  }
+}
+
+// Staff at work on live between the copy and Pass B: an admin saves the pricing reference again, which withdraws the files
+// made with it, and somebody deletes a quote.
+async function staffWorkSinceTheCopy(origin, referenceId, deletedQuote) {
+  const { chromium } = await import("playwright");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await signIn(page, origin);
+    const answers = await page.evaluate(async ([reference, quote]) => {
+      const session = await (await fetch("/api/session")).json();
+      const send = (method, url, body) => fetch(url, { method, headers: { "content-type": "application/json", [session.csrf_header]: session.csrf_token }, body: body && JSON.stringify(body) });
+      const route = "/api/settings/pricing-references";
+      const { pricing_reference: saved, save_revision } = await (await fetch(`${route}/${reference}`)).json();
+      const again = await send("POST", route, { id: saved.id, source: saved.source, label: saved.label, tax: saved.tax, currency: saved.currency,
+        items: saved.items.map(({ sale_unit_price, ...item }) => ({ ...item, internal_cost: 99 })), update_existing: true, editing_reference_id: saved.id, save_revision });
+      return [again.status, (await send("DELETE", `/api/quote-sessions/${quote}`)).status];
+    }, [referenceId, deletedQuote]);
+    assert.deepEqual(answers, [200, 200], "the staff changes were not saved");
   } finally {
     await browser.close();
   }
@@ -323,7 +369,7 @@ async function runAllProfiles(t, storage) {
       assert.equal(parsed.result, code === 0 ? "pass" : "fail");
       const scan = spawnSync(python, [path.join(root, "scripts", "scan_sensitive_fixtures.py"), "--root", root, "--path", file, "--fail-on-review"], { cwd: root, encoding: "utf8" });
       assert.equal(scan.status, 0, `${profile} result has sensitive-fixture findings: ${scan.stdout}`);
-      return { parsed, file };
+      return { parsed, file, last: outcome.stdout.trim().split("\n").at(-1) };
     };
     const step = (parsed, name) => parsed.steps.find((entry) => entry.name === name);
     // live-readonly runs first, on an empty app, so any write it made would land.
@@ -480,6 +526,10 @@ async function runAllProfiles(t, storage) {
     // Pass B also showed all quotes on the dashboard, and the proxy check above saw no write from it.
     assert.ok(passB.parsed.dashboard_all_sessions > 0, "Pass B never showed all quotes on the dashboard");
     for (const n of [1, 2]) assert.equal(step(passB.parsed, `quote ${n} reopens read-only`).detail.pass_a, "same files");
+    // The draft has no file on either side, so it is named and never counted as compared.
+    const oneNotCompared = { compared: 2, compared_by_record: [], not_compared: [{ id: seed.parsed.seed.draft_session_id, reason: "no file on either side" }] };
+    assert.deepEqual(step(passB.parsed, "files compared with Pass A").detail, oneNotCompared);
+    assert.deepEqual(JSON.parse(passB.last), { profile: "live-readonly", result: "pass", steps: passB.parsed.steps.length, ...oneNotCompared });
     if (countsBeforeB) assert.deepEqual(tableRowCounts(), countsBeforeB, "Pass B wrote rows to the database (telemetry included)");
     const asset = path.join(dirs.results, "app.js");
     const verify = await result("verify", ["--seed-file", seed.file, "--no-ai", "--asset-out", asset]);
@@ -534,6 +584,36 @@ async function runAllProfiles(t, storage) {
     assert.deepEqual(doubled.detail.failures.map((line) => line.replace(/: .*$/, "")), changing.map((sample) => `${sample.group}:${sample.action} serialised too much data`), JSON.stringify(doubled.detail));
     assert.ok(doubled.detail.failures.every((line) => /"serialised":[0-9]+,"allowed":[0-9]+/.test(line)), JSON.stringify(doubled.detail.failures));
     assert.ok(Number.isInteger(doubled.detail.stubbed_saves), JSON.stringify(doubled.detail));
+    // Pass B again after staff worked on live: a quote with withdrawn files, one saved since and one deleted. It names all
+    // three and goes on to the end, but a run that misses a picked quote is no pass.
+    const pick = async (...picked) => fs.writeFile(manifestFile, JSON.stringify({ ...JSON.parse(await fs.readFile(manifestFile, "utf8")), cases: picked.map((id) => ({ id, reasons: ["generated"] })) }));
+    const passBOf = async (expected, name, facts, { code = 0 } = {}) => {
+      front.log.length = 0;
+      const outcome = await result("live-readonly", ["--manifest", manifestFile, "--expect-files", expected.file], name, { code });
+      assert.deepEqual(front.log.filter((line) => !/^(GET|HEAD) /.test(line)), ["POST /login"], `${name} sent a write to the server`);
+      assert.deepEqual(outcome.parsed.steps.filter((entry) => entry.status !== "pass").map((entry) => entry.name), code ? ["files compared with Pass A"] : []);
+      assert.deepEqual(step(outcome.parsed, "files compared with Pass A").detail, facts);
+      assert.deepEqual(JSON.parse(outcome.last), { profile: "live-readonly", result: code ? "fail" : "pass", steps: outcome.parsed.steps.length, ...facts });
+      assert.equal(rollbackKeeps(outcome), code === 0, `${name}: live_rollback.py decided otherwise`);
+    };
+    await staffWorkSinceTheCopy(harness.origin, seed.parsed.seed.pricing_reference_id, seed.parsed.seed.draft_session_id);
+    await pick(...manifestIds);
+    await passBOf(passA, "pass-b-later", {
+      compared: 1,
+      compared_by_record: [manifestIds[0]],
+      not_compared: [{ id: manifestIds[1], reason: "changed since" }, { id: manifestIds[2], reason: "no longer on live" }],
+    }, { code: 1 });
+    // A copy taken when every picked quote's files were withdrawn already, as on live on 28 Dec 2026: healthy, by their records.
+    const both = manifestIds.slice(0, 2);
+    await pick(...both);
+    const withdrawnA = await result("live-readonly", ["--manifest", manifestFile, "--download-files"], "pass-a-withdrawn");
+    await passBOf(withdrawnA, "pass-b-withdrawn", { compared: 2, compared_by_record: both, not_compared: [] });
+    // One of them is still stored, but the app cannot read it: it answers as for a deleted quote, and that is never a pass.
+    // With file storage, which live does not use, one such record already stops the quote list.
+    if (storage === "database") {
+      makeQuoteUnreadable(both[1]);
+      await passBOf(withdrawnA, "pass-b-lost", { compared: 1, compared_by_record: [both[0]], not_compared: [{ id: both[1], reason: "no longer on live" }] }, { code: 1 });
+    }
     const exit = await harness.stop();
     stopped = true;
     assert.equal(exit.code, storage === "database" ? 0 : null, `harness did not stop cleanly: ${harness.stderr()}`);
@@ -544,6 +624,35 @@ async function runAllProfiles(t, storage) {
     await fs.rm(base, { recursive: true, force: true });
   }
 }
+
+// In the leg of the file walk only: once is enough.
+if (chosen.includes("file")) test("a walk signs in more often than the app's limit in one minute, and a sign-in page without its form says so at once", { timeout: 120000 }, async () => {
+  const { chromium } = await import("playwright");
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), "sqag-rehearsal-sign-in-"));
+  const dirs = Object.fromEntries(["data", "output", "tmp", "logs", "pricing"].map((name) => [name, path.join(base, name)]));
+  await Promise.all(Object.values(dirs).map((dir) => fs.mkdir(dir, { recursive: true })));
+  const harness = await startHarness(dirs, "file");
+  const front = await loggingProxy(harness.origin);
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const started = Date.now();
+    for (let n = 1; n <= SIGN_INS_A_MINUTE + 2; n += 1) await signIn(page, front.origin).catch((error) => assert.fail(`sign-in ${n}: ${error.message}`));
+    assert.ok(Date.now() - started < 60000, "too slow to show anything about one minute");
+    // Forms asked for with no sign-in done still count for one client: the app's limit is there, as it is on live.
+    for (let form = 1; form <= SIGN_INS_A_MINUTE; form += 1) assert.equal((await fetch(`${front.origin}/login`)).status, 200);
+    await assert.rejects(signIn(page, front.origin), { message: 'The sign-in page has no form: it answered HTTP 429, "Could not sign in".' });
+    // The proxy's own empty answer when the app does not answer it.
+    await harness.stop();
+    await assert.rejects(signIn(page, front.origin), { message: 'The sign-in page has no form: it answered HTTP 502, "no heading".' });
+  } finally {
+    await browser.close();
+    front.proxy.close();
+    await harness.stop();
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});
 
 // A CI leg runs some of the walks (scripts/lib/rehearsal-legs.mjs), and each has its time there.
 const known = [];

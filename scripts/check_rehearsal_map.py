@@ -243,6 +243,8 @@ def check_resources(data: dict[str, Any]) -> list[str]:
         if lifetime == "per_run":
             if "rehearsal" not in name.lower():
                 errors.append(f"per-run resource {rid} must have 'rehearsal' in its name")
+            if resource.get("kind") == "credential_store_entry":
+                errors.append(f"per-run resource {rid} cannot be a credential store entry: only the owner can save a value in the credential store")
         elif lifetime == "kept":
             if resource.get("kind") not in KEPT_KINDS:
                 errors.append(f"resource {rid} is kept but only {sorted(KEPT_KINDS)} may outlive a run")
