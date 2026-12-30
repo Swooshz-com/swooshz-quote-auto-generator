@@ -511,12 +511,9 @@ try {
     check(said.test(notOpened), `a quote that could not be ${label} does not say so`, notOpened);
     await dash.unroute(`**/api/quote-sessions/${savedQuoteId}`, noDraft);
     await dash.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="${action}"]`).click();
-    if (action === "modify-session") {
-      // Opened, then back on the Dashboard with the same quote selected.
-      await dash.waitForFunction(() => state.activeAppView === "quote" && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
-      await dash.locator("#backToDashboardButton").click();
-    }
-    // A copy stays on the Dashboard, selected.
+    // Either opens a quote, the copy or the quote itself; then back on the Dashboard.
+    await dash.waitForFunction(() => state.activeAppView === "quote" && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
+    await dash.locator("#backToDashboardButton").click();
     await dash.waitForFunction(() => state.activeAppView === "dashboard" && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
     const after = { message: await restoreMessage(), selected: await dash.evaluate(() => state.dashboardActiveSessionId) };
     check(!after.message, `the old "could not open" message stayed after the quote was ${label} again`, after);

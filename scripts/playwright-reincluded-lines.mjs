@@ -1,7 +1,7 @@
 // A line X'd before Confirm and ticked back in on a completed quote: the quote keeps saving, the tick and
 // what staff typed after it survive Dashboard, leaving, tab close and another browser, nothing unconfirmed
 // is exported, and Confirm alone restores the catalogue price or says why it cannot.
-import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { SyntheticQuoteRun, assert, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
 import fs from "node:fs/promises";
 
 const run = new SyntheticQuoteRun("reincluded-lines");
@@ -92,10 +92,7 @@ try {
   result.exportHeld = "PASS";
 
   // A duplicate carries no saved price to restore, so its line is an ordinary ticked one there: Confirm prices it afresh.
-  await page.locator(`#dashboardSessionsList [data-quote-session-id="${sessionId}"]`).click();
-  await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
-  await page.waitForFunction((id) => !appIsBusy() && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, sessionId, { timeout: 30000 });
-  const copy = (await run.record(await page.evaluate(() => state.dashboardActiveSessionId))).draft_state;
+  const copy = (await run.record((await duplicateQuote(page, sessionId)).id)).draft_state;
   assert(copy.quoteBasisSections.flatMap((section) => section.lines).find((line) => line.id === "re-graphic").tag === "Include"
     && copy.lineItems.filter((row) => row.source_basis_line_id === "re-graphic").every((row) => row.pricing_authority?.variant !== "catalog" && !row.reincluded_catalog_selection)
     && copy.lineItems.some((row) => row.source_basis_line_id === "re-graphic"), "the duplicate does not hold the line waiting for Confirm as ticked and not priced");

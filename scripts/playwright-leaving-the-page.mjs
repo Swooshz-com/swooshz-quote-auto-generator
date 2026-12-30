@@ -3,7 +3,7 @@
 // still found. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import fs from "node:fs/promises";
 import path from "node:path";
-import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { SyntheticQuoteRun, assert, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
 import { SavedChanges } from "./lib/saved-changes.mjs";
 import { LogoutPage } from "./lib/logout-page.mjs";
 import { signIn } from "./internal-password-browser-test.mjs";
@@ -1169,12 +1169,10 @@ async function typingOn() {
   await untag(closing, "edge");
   await closeTab(closing);
   await changes.toDashboard(page);
-  await page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).first().click();
-  await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
-  await page.waitForFunction((id) => state.dashboardActiveSessionId !== id && !state.quoteSessionRestoreBusy && !appIsBusy(), quoteId, { timeout: 60000 });
-  check((await notice()).startsWith("Some changes to the quote you copied are not saved, so the copy does not have them."), "Duplicate with a closed tab's change", await notice());
+  const { id: copyId, said } = await duplicateQuote(page, quoteId);
+  check(said.startsWith("Some changes to the quote you copied are not saved, so the copy does not have them."), "Duplicate with a closed tab's change", said);
 
-  const copyId = await page.evaluate(() => state.dashboardActiveSessionId);
+  await changes.toDashboard(page);
   await changes.modify(page, copyId, "customer");
   await someoneElse(copyId, "carpet");
   const title = page.locator("#projectTitleEditor");
