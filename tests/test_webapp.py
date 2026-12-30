@@ -20935,7 +20935,7 @@ assert.strictEqual(sidePanelBlockReason("customer"), "");
 assert.strictEqual(sidePanelBlockReason("quote_company"), "");
 assert.strictEqual(
   startAnalysisBlockReason(),
-  "Reference files from this saved quote are unavailable in this browser. Upload the reference images again before starting analysis."
+  "Reference files from this quote are unavailable in this browser. Upload the reference images again before starting analysis."
 );
 assert.strictEqual(hasReferenceFilesForNavigation(), true);
 assert.strictEqual(hasReferenceFilesForAnalysis(), false);

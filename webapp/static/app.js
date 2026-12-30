@@ -2068,7 +2068,7 @@ const AI_ANALYSIS_BLOCKED_TITLE = "AI analysis blocked.";
 const STEP_BLOCKED_TITLE = "This step is blocked.";
 const ADD_FILES_FOR_STEP_REASON = "Add reference files before opening this step.";
 const ADD_FILES_FOR_ANALYSIS_REASON = "Add at least one reference file before starting analysis.";
-const REFERENCE_FILES_GONE_REASON = "Reference files from this saved quote are unavailable in this browser. Upload the reference images again before starting analysis.";
+const REFERENCE_FILES_GONE_REASON = "Reference files from this quote are unavailable in this browser. Upload the reference images again before starting analysis.";
 const NO_COMPANY_PROFILE_REASON = "Choose a company profile under Current Profile before starting analysis.";
 // The server knows no such analysis, and this page never heard that it had started: the sign-in ended first or the start
 // never got there, or, rarely, the server started again since and forgot it.

@@ -22,7 +22,7 @@ const FINISH_THERE = "Finish or save it in that tab first.";
 const LEFT = "This new quote was left in another tab.";
 const EMPTY_NEXT = `${LEFT} To start an empty one, press Dashboard, then New Quote.`;
 const ANOTHER_NEXT = `${LEFT} Another new quote left the same way opens at the next New Quote.`;
-const PICTURE_GONE = "Reference files from this saved quote are unavailable in this browser. Upload the reference images again before starting analysis.";
+const PICTURE_GONE = "Reference files from this quote are unavailable in this browser. Upload the reference images again before starting analysis.";
 const DASHBOARD = "#backToDashboardButton";
 const APP_NAME = "#topbarBrandButton";
 
