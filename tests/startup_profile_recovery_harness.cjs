@@ -27,6 +27,8 @@ const startupReads = source.match(/\nclass StartupReads \{[^]*?\n\}\n/)[0];
 // kept: what the page restored that changes which question goes out early, or whether the early list still counts.
 async function check(mode, kept = {}) {
   const calls = [];
+  // The tab's record of a running action, which the page's own copyKeptForSignIn reads.
+  let action = kept.operation ? JSON.stringify(kept.operation) : null;
   let release;
   const pending = new Promise(resolve => { release = resolve; });
   const c = {
@@ -59,12 +61,12 @@ async function check(mode, kept = {}) {
     // The What's new list loads once sign-in is ready (#198).
     whatsNewPanel: { load: async () => calls.push(['whats-new']) },
     restoredWorkspaceViewState: () => (kept.view ? { activeAppView: kept.view, signInId: kept.newSignIn ? 'before' : 'now' } : null),
-    clearDashboardOperation() {}, saveWorkspaceViewState() {}, overlayKeptForSignIn: () => '',
+    clearDashboardOperation() { action = null; }, saveWorkspaceViewState() {}, overlayKeptForSignIn: () => '',
     keptQuoteIsSettled: () => kept.settled === true, keptQuoteIsOnDashboard: () => kept.onDashboard !== false,
     returnToDashboard: async () => calls.push(['return-to-dashboard']),
     authenticationRecoveryMarkerPresent: () => false,
-    restoredDashboardOperation: () => kept.operation || null,
-    copyKeptForSignIn: () => (kept.operation?.type === 'duplicate' ? 'kept' : null),
+    restoredDashboardOperation: () => JSON.parse(action),
+    DASHBOARD_OPERATION_STORAGE_KEY: 'operation', tabRecordKey: (key) => key, window: { localStorage: { getItem: () => action } },
     dashboardOperationLoadingOptions: () => ({}),
     loadProfiles: async (read) => {
       calls.push(['profiles', (await read('/api/profiles')).data.early || '']);
@@ -91,7 +93,7 @@ async function check(mode, kept = {}) {
       noteSize() {} },
   };
   vm.createContext(c);
-  vm.runInContext(startupReads + readiness + extract('workspaceViewIsFromEarlierSignIn') + extract('basisChatReplyWaits') + boot, c);
+  vm.runInContext(startupReads + readiness + extract('workspaceViewIsFromEarlierSignIn') + extract('basisChatReplyWaits') + extract('copyKeptForSignIn') + boot, c);
   const result = c.boot();
   if (mode === 'pending') {
     await new Promise(setImmediate);
@@ -133,6 +135,9 @@ async function checkEarlyList() {
     [{ view: 'dashboard' }, [early], early],
     [{ view: 'dashboard', job: { type: 'generate' } }, [early], 'asked now'],
     [{ view: 'dashboard', operation: { type: 'duplicate' } }, [early], 'asked now'],
+    // After a new sign-in a copy goes on, and a quote that was being opened does not (#445).
+    [{ view: 'dashboard', newSignIn: true, operation: { type: 'duplicate' } }, [early], 'asked now'],
+    [{ view: 'dashboard', newSignIn: true, operation: { type: 'modify' } }, [early], early],
     [{ view: 'dashboard', unanswered: { change: false } }, [early], 'asked now'],
     [{ view: 'quote' }, [], undefined],
   ];
