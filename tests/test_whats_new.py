@@ -29,15 +29,35 @@ ROOT = Path(__file__).resolve().parents[1]
 TODAY = dt.date(2026, 12, 13)
 MARKER = "Zebracake"  # appears in every bad value; a refusal must never repeat it
 # Python's json parser raises a plain ValueError (not JSONDecodeError) for an integer past its digit limit.
-HUGE_NUMBER_FILE = b'{"schema": "sqag-whats-new/v1", "entries": [' + b"7" * 5000 + b"]}"
+HUGE_NUMBER_FILE = b'{"schema": "sqag-whats-new/v2", "entries": [' + b"7" * 5000 + b"]}"
 
 
 def document(*entries, schema=whats_new.SCHEMA):
     return {"schema": schema, "entries": list(entries)}
 
 
-def entry(date="2026-12-10", title="Faster quote list", points=("Saved quotes open faster.",)):
-    return {"date": date, "title": title, "points": list(points)}
+def change(text="Saved quotes open faster.", **more):
+    return {"text": text, **more}
+
+
+def place(*changes, place="everywhere"):
+    return {"place": place, "changes": list(changes or [change()])}
+
+
+def entry(date="2026-12-10", *places):
+    return {"date": date, "places": list(places or [place()])}
+
+
+def with_text(value):
+    """An entry whose only change has this text."""
+    return entry("2026-12-10", place(change(value)))
+
+
+def shown(date, *places):
+    """What the app answers for one update: (id, name, [(text, note, before), ...]) for each place."""
+    return {"date": date, "places": [
+        {"id": id, "name": name, "changes": [{"text": text, "note": note, "before": before} for text, note, before in changes]}
+        for id, name, changes in places]}
 
 
 def encoded(value) -> bytes:
@@ -55,14 +75,32 @@ class ReaderRulesTest(unittest.TestCase):
         self.assertNotIn(MARKER, message)
         return message
 
-    def test_good_file_reads_newest_first_with_only_date_title_points(self):
+    def test_an_update_keeps_its_places_changes_notes_and_what_it_was_before(self):
         entries = parse_whats_new(encoded(document(
-            entry("2026-12-13", f"Newest {MARKER}", ["One.", "Two – “quoted” & <b>kept</b> as text."]),
-            entry("2026-11-26", "Older", ["Three."]),
+            entry("2026-12-13", place(change(f"Newest {MARKER}", note="Two – “quoted” & <b>kept</b> as text.", before="Three."),
+                                      change("No more to say."), place="start"),
+                  place(change("Only what it was.", before="Four."), place="settings")),
+            entry("2026-11-26"),
         )), TODAY)
         self.assertEqual([item.date for item in entries], ["2026-12-13", "2026-11-26"])
-        self.assertEqual(entries[0].public(), {"date": "2026-12-13", "title": f"Newest {MARKER}",
-                                               "points": ["One.", "Two – “quoted” & <b>kept</b> as text."]})
+        self.assertEqual(entries[0].public(), shown(
+            "2026-12-13",
+            ("start", "Check these first", [(f"Newest {MARKER}", "Two – “quoted” & <b>kept</b> as text.", "Three."),
+                                            ("No more to say.", "", "")]),
+            ("settings", "Settings", [("Only what it was.", "", "Four.")])))
+        self.assertEqual(entries[0].line(), {"date": "2026-12-13", "changes": 3})
+
+    def test_an_update_holds_every_change_whatever_their_number(self):
+        # The owner wants every change in the note (INT-SQAG-202612290012); six a date was too few for a version of 60.
+        many = [place(*[change(f"Change {number}.") for number in range(40)], place=name) for name in whats_new.PLACES]
+        entries = parse_whats_new(encoded(document(entry("2026-12-13", *many))), TODAY)
+        self.assertEqual(entries[0].line()["changes"], 40 * len(whats_new.PLACES))
+
+    def test_the_file_holds_years_of_updates(self):
+        full = json.loads(whats_new.DEFAULT_PATH.read_bytes())["entries"][0]["places"]
+        days = [(TODAY - dt.timedelta(days=14 * number)).isoformat() for number in range(4 * 26)]
+        raw = json.dumps(document(*[{"date": day, "places": full} for day in days]), indent=2).encode()
+        self.assertEqual(len(parse_whats_new(whats_new.within_size(raw), TODAY)), 4 * 26)
 
     def test_A6_empty_entries_are_fine(self):
         self.assertEqual(parse_whats_new(encoded(document()), TODAY), ())
@@ -76,19 +114,34 @@ class ReaderRulesTest(unittest.TestCase):
             "impossible date": (document(entry("2026-02-30")), "Entry 1: the date must be a real date"),
             "short date": (document(entry("2026-1-5")), "Entry 1: the date must be a real date"),
             "number date": (document(entry(20261210)), "Entry 1: the date must be a real date"),
-            "blank title": (document(entry(title="   ")), "Entry 1: the title is blank."),
-            "padded title": (document(entry(title=f" {MARKER}")), "Entry 1: the title has extra spaces."),
-            "long title": (document(entry(title=MARKER + "x" * 80)), "Entry 1: the title is longer than 80 characters."),
-            "no points": (document(entry(points=[])), 'Entry 1: "points" must be a list of 1 to 6 items.'),
-            "seven points": (document(entry(points=[f"{MARKER} {n}." for n in range(7)])), "list of 1 to 6 items"),
-            "points as text": (document({**entry(), "points": MARKER}), "list of 1 to 6 items"),
-            "long point": (document(entry(points=["ok", MARKER + "y" * 240])), "Entry 1: point 2 is longer than 240"),
-            "blank point": (document(entry(), entry("2026-12-01", points=["ok", ""])), "Entry 2: point 2 is blank."),
-            "number title": (document(entry(title=5)), "Entry 1: the title must be text."),
-            "bool point": (document(entry(points=[True])), "Entry 1: point 1 must be text."),
-            "null point": (document(entry(points=[None])), "Entry 1: point 1 must be text."),
-            "unknown entry key": (document({**entry(), "link": MARKER}), 'Entry 1: it must have exactly "date", "title" and "points".'),
-            "missing entry key": (document({"date": "2026-12-10", "title": MARKER}), "Entry 1: it must have exactly"),
+            "no places": (document({"date": "2026-12-10", "places": []}), 'Entry 1: "places" must be a list of at least one place.'),
+            "places as text": (document({"date": "2026-12-10", "places": MARKER}), "a list of at least one place."),
+            "place not object": (document(entry("2026-12-10", MARKER)), 'Entry 1: place 1: it must have exactly "place" and "changes".'),
+            "unknown place": (document(entry("2026-12-10", place(place=MARKER))), "Entry 1: place 1: the place must be one of: start, everywhere,"),
+            "place not text": (document(entry("2026-12-10", place(place=[MARKER]))), "Entry 1: place 1: the place must be one of"),
+            "unknown place key": (document(entry("2026-12-10", {**place(), "name": MARKER})), "Entry 1: place 1: it must have exactly"),
+            "place twice": (document(entry("2026-12-10", place(), place())), "Entry 1: place 2 is out of order or repeated."),
+            "places out of order": (document(entry("2026-12-10", place(), place(place="start"))),
+                                    "Entry 1: place 2 is out of order or repeated. The order is: start, everywhere, dashboard,"),
+            "no changes": (document(entry("2026-12-10", {"place": "start", "changes": []})), 'place 1: "changes" must be a list of at least one change.'),
+            "changes as text": (document(entry("2026-12-10", {"place": "start", "changes": MARKER})), "a list of at least one change."),
+            "change not object": (document(entry("2026-12-10", place(MARKER))), 'Entry 1: place 1, change 1: it must have "text"'),
+            "no text": (document(entry("2026-12-10", place({"note": MARKER}))), 'place 1, change 1: it must have "text"'),
+            "unknown change key": (document(entry("2026-12-10", place(change(link=MARKER)))), 'change 1: it must have "text", and may have'),
+            "blank text": (document(entry(), entry("2026-12-01", place(change(), change("")))), "Entry 2: place 1, change 2: the text is blank."),
+            "padded text": (document(with_text(f" {MARKER}")), "Entry 1: place 1, change 1: the text has extra spaces."),
+            "long text": (document(with_text(MARKER + "x" * 80)), "change 1: the text is longer than 80 characters."),
+            "number text": (document(with_text(5)), "change 1: the text must be text."),
+            "bool text": (document(with_text(True)), "change 1: the text must be text."),
+            "long note": (document(entry("2026-12-10", place(change(note=MARKER + "y" * 240)))), "change 1: the note is longer than 240"),
+            "blank note": (document(entry("2026-12-10", place(change(note="")))), "change 1: the note is blank."),
+            "null note": (document(entry("2026-12-10", place(change(note=None)))), "change 1: the note must be text."),
+            "long before": (document(entry("2026-12-10", place(change(before=MARKER + "y" * 240)))), 'change 1: "before" is longer than 240'),
+            "blank before": (document(entry("2026-12-10", place(change(before=" ")))), 'change 1: "before" is blank.'),
+            "unknown entry key": (document({**entry(), "title": MARKER}), 'Entry 1: it must have exactly "date" and "places".'),
+            "missing entry key": (document({"date": "2026-12-10"}), "Entry 1: it must have exactly"),
+            "the former format": ({"schema": "sqag-whats-new/v1", "entries": [{"date": "2026-12-10", "title": MARKER, "points": [MARKER]}]},
+                                  'The schema must be "sqag-whats-new/v2".'),
             "entry not object": (document(MARKER), "Entry 1: it must have exactly"),
             "unknown top key": ({**document(), "extra": MARKER}, 'exactly "schema" and "entries"'),
             "wrong schema": (document(schema=MARKER), "The schema must be"),
@@ -106,7 +159,7 @@ class ReaderRulesTest(unittest.TestCase):
                 entries = parse_whats_new(encoded(document(entry(day), entry("2026-12-10"))), TODAY)
                 self.assertEqual([item.date for item in entries], [day, "2026-12-10"])
 
-    def test_A4_internal_content_is_refused_in_titles_and_points(self):
+    def test_A4_internal_content_is_refused_in_every_text(self):
         cases = {
             "short hash": (f"{MARKER} 6edbdc4", "a commit hash"),
             "full hash": (f"{MARKER} " + "28b7755" + "0" * 33, "a commit hash"),
@@ -131,10 +184,10 @@ class ReaderRulesTest(unittest.TestCase):
             "storage": (f"{MARKER} files in R2", "an internal name"),
         }
         for name, (text, label) in cases.items():
-            for where, value, place in (("title", entry(title=text[:80]), "Entry 1: the title"),
-                                        ("point", entry(points=["Fine.", text]), "Entry 1: point 2")):
+            for where, value in (("the text", change(text)), ("the note", change(note=text)), ('"before"', change(before=text))):
                 with self.subTest(name, where=where):
-                    message = self.refused(encoded(document(value)), f"{place} contains {label}.")
+                    message = self.refused(encoded(document(entry("2026-12-10", place(change("Fine."), value)))),
+                                           f"Entry 1: place 1, change 2: {where} contains {label}.")
                     self.assertNotIn(text.split(" ", 1)[1], message)
 
     def test_product_wording_is_not_refused(self):
@@ -145,7 +198,8 @@ class ReaderRulesTest(unittest.TestCase):
             "Excel files keep the company logo inside its box (A4 page).",
             "Prices like S$1,250.00 and 12.5 sqm are unchanged.",
         ]
-        self.assertEqual(len(parse_whats_new(encoded(document(entry(points=fine))), TODAY)[0].points), 5)
+        entries = parse_whats_new(encoded(document(entry("2026-12-10", place(*map(change, fine))))), TODAY)
+        self.assertEqual([item.text for item in entries[0].places[0].changes], fine)
 
     def test_hostile_characters_and_shapes(self):
         hidden = {
@@ -158,17 +212,17 @@ class ReaderRulesTest(unittest.TestCase):
         for name, char in hidden.items():
             with self.subTest(name):
                 # The hidden character splits a refused word, so a reader that drops it would let the word through.
-                self.refused(encoded(document(entry(points=[f"{MARKER} Clau{char}de"]))),
-                             "Entry 1: point 1 has a character outside plain text.")
+                self.refused(encoded(document(with_text(f"{MARKER} Clau{char}de"))),
+                             "Entry 1: place 1, change 1: the text has a character outside plain text.")
         raw_cases = {
             "byte order mark before the file": (b"\xef\xbb\xbf" + encoded(document()), "not valid JSON"),
             "not utf-8": (b'{"schema": "\xff"}', "not UTF-8"),
             "trailing text": (encoded(document()) + MARKER.encode(), "not valid JSON (line 1)"),
-            "duplicate key": (b'{"schema": "sqag-whats-new/v1", "entries": [], "entries": []}', "repeats a field name"),
-            "duplicate entry key": (('{"schema": "sqag-whats-new/v1", "entries": [{"date": "2026-12-10", "title": "A",'
-                                     ' "title": "' + MARKER + '", "points": ["B"]}]}').encode(), "repeats a field name"),
-            "nan": (b'{"schema": "sqag-whats-new/v1", "entries": [NaN]}', "NaN or Infinity"),
-            "deep nesting": (b'{"schema": "sqag-whats-new/v1", "entries": ' + b"[" * 50000 + b"]" * 50000 + b"}",
+            "duplicate key": (b'{"schema": "sqag-whats-new/v2", "entries": [], "entries": []}', "repeats a field name"),
+            "duplicate entry key": (('{"schema": "sqag-whats-new/v2", "entries": [{"date": "2026-12-10", "places": [],'
+                                     ' "places": ["' + MARKER + '"]}]}').encode(), "repeats a field name"),
+            "nan": (b'{"schema": "sqag-whats-new/v2", "entries": [NaN]}', "NaN or Infinity"),
+            "deep nesting": (b'{"schema": "sqag-whats-new/v2", "entries": ' + b"[" * 50000 + b"]" * 50000 + b"}",
                              "too deeply"),
             "number past the digit limit": (HUGE_NUMBER_FILE, "The file is not valid JSON."),
         }
@@ -179,15 +233,15 @@ class ReaderRulesTest(unittest.TestCase):
     def test_size_and_entry_limits(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "whats_new.json"
-            path.write_bytes(encoded(document(entry(points=[MARKER]))) + b" " * whats_new.MAX_FILE_BYTES)
+            path.write_bytes(encoded(document(with_text(MARKER))) + b" " * whats_new.MAX_FILE_BYTES)
             with self.assertRaises(WhatsNewError) as caught:
                 WhatsNewSource(path, today=lambda: TODAY).entries()
-            self.assertIn("larger than 64 KB", str(caught.exception))
+            self.assertIn("larger than 2 MB", str(caught.exception))
             with self.assertRaises(WhatsNewError) as caught:
                 WhatsNewSource(Path(folder) / "missing.json", today=lambda: TODAY).entries()
             self.assertEqual(str(caught.exception), "The release notes file is missing.")
         start = dt.date(2025, 1, 1)
-        many = [{"date": (start - dt.timedelta(days=n)).isoformat(), "title": "T", "points": ["P"]}
+        many = [entry((start - dt.timedelta(days=n)).isoformat())
                 for n in range(whats_new.MAX_ENTRIES + 1)]
         self.refused(encoded(document(*many)), "more than 500 entries")
 
@@ -219,10 +273,10 @@ class CheckerTest(unittest.TestCase):
     def test_bad_file_fails_naming_the_place_only(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "notes.json"
-            path.write_bytes(encoded(document(entry(points=["Fine.", f"{MARKER} via OpenRouter"]))))
+            path.write_bytes(encoded(document(entry("2026-12-10", place(change("Fine."), change(f"{MARKER} via OpenRouter"))))))
             result = self.run_checker("--file", str(path))
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout.strip(), "Release notes refused: Entry 1: point 2 contains an internal name.")
+        self.assertEqual(result.stdout.strip(), "Release notes refused: Entry 1: place 1, change 2: the text contains an internal name.")
         self.assertNotIn(MARKER, result.stdout + result.stderr)
 
     def test_number_past_the_digit_limit_gives_one_refusal_line(self):
@@ -344,22 +398,61 @@ class ReleaseEntryTest(unittest.TestCase):
 
     def test_a_live_commit_without_an_entry_leaves_only_the_day_rule(self):
         for name, live in (
-            ("no entries yet", {"entries": []}),
-            ("no notes file", {"files": {"app.txt": b"live\n"}}),
+            ("no entries yet", lambda: self.commit("2026-12-01T18:00:00+00:00", entries=[])),
+            ("never had the notes file", lambda: self.release_without_the_panel("2026-12-01T18:00:00+00:00")),
         ):
             with self.subTest(name):
-                if "files" in live:
-                    self.git("rm", "-q", "webapp/whats_new.json")
-                self.pin(self.commit("2026-12-01T18:00:00+00:00", **live))
+                self.pin(live())
                 for day, code in (("2026-12-02", 1), ("2026-12-03", 0)):
                     candidate = self.commit("2026-12-05T00:00:00+00:00", entries=[entry(day)])
                     self.assertEqual(self.check(candidate)[0], code)
 
+    def test_a_live_commit_that_lost_its_notes_file_is_refused(self):
+        # The entry is dated ahead, so the day alone would pass a candidate that carries only what staff already read.
+        read = [entry("2026-12-04"), entry("2026-11-20")]
+        had = self.commit("2026-12-01T18:00:00+00:00", entries=read, files={"app.txt": b"live\n"})
+        candidate = self.commit("2026-12-05T00:00:00+00:00", files={"app.txt": b"next\n"})
+        self.pin(had)
+        self.assertEqual(self.check(candidate)[0], 1)
+        self.git("checkout", "-q", "-b", "live", had)
+        self.git("rm", "-q", "webapp/whats_new.json")
+        deleted = self.commit("2026-12-02T00:00:00+00:00")
+        self.release_without_the_panel("2026-11-01T00:00:00+00:00")
+        self.git("merge", "-q", "--allow-unrelated-histories", "-s", "ours", "-m", "synthetic", had, date="2026-12-02T00:00:00+00:00")
+        dropped = self.git("rev-parse", "HEAD")
+        for name, live in (("deleted", deleted), ("dropped in a merge", dropped)):
+            with self.subTest(name):
+                self.pin(live)
+                self.assertEqual(self.check(candidate), (
+                    1, "Release notes refused: the commit live runs no longer has webapp/whats_new.json, but its history "
+                       "does, so staff may already have read this candidate's newest entry. Compare it by hand with the "
+                       "last notes in that history, and ask the owner before building."))
+
     def test_lives_notes_that_cannot_be_read_are_named_as_lives(self):
-        self.pin(self.commit("2026-12-01T18:00:00+00:00", entries=[entry("2026-12-02", title=f"{MARKER} via OpenRouter")]))
         candidate = self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-04")])
-        self.assertEqual(self.check(candidate), (
-            1, "Release notes refused: in the notes of the commit live runs: Entry 1: the title contains an internal name."))
+        for name, raw, reason in (
+            ("not JSON", MARKER.encode(), "The file is not valid JSON (line 1)."),
+            ("no list of entries", encoded({"entries": MARKER}), '"entries" must be a list.'),
+            ("an entry without a date", encoded(document(entry("2026-12-02"), {"title": MARKER})),
+             "Entry 2: the date must be a real date written YYYY-MM-DD."),
+        ):
+            with self.subTest(name):
+                self.pin(self.commit("2026-12-01T18:00:00+00:00", files={"webapp/whats_new.json": raw}))
+                self.assertEqual(self.check(candidate), (1, f"Release notes refused: in the notes of the commit live runs: {reason}"))
+
+    def test_lives_notes_may_be_in_the_format_of_an_earlier_release(self):
+        # Live runs the release before the format changed until the first release that has it is out.
+        former = {"schema": "sqag-whats-new/v1", "entries": [
+            {"date": "2026-12-04", "title": "Faster quote list", "points": ["Saved quotes open faster."]},
+            {"date": "2026-11-20", "title": "Clearer prices", "points": ["Square-metre prices show sqm."]}]}
+        self.pin(self.commit("2026-12-01T18:00:00+00:00", files={"webapp/whats_new.json": encoded(former)}))
+        for day, answer in (
+            ("2026-12-04", (1, "Release notes refused: the newest entry (2026-12-04) is not newer than the newest one live already "
+                               "has (2026-12-04). Add one to webapp/whats_new.json before building.")),
+            ("2026-12-05", (0, "Release notes OK: 1 entry, the newest (2026-12-05) after the release live runs (2026-12-02).")),
+        ):
+            with self.subTest(day):
+                self.assertEqual(self.check(self.commit("2026-12-06T00:00:00+00:00", entries=[entry(day)])), answer)
 
     def test_the_named_commit_is_read_not_the_checkout(self):
         without = self.commit("2026-12-05T00:00:00+00:00")
@@ -367,8 +460,8 @@ class ReleaseEntryTest(unittest.TestCase):
         self.assertEqual(self.check(without)[0], 1)
 
     def test_a_bad_entry_in_the_candidate_is_refused(self):
-        bad = self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-04", title=f"{MARKER} via OpenRouter")])
-        self.assertEqual(self.check(bad), (1, "Release notes refused: Entry 1: the title contains an internal name."))
+        bad = self.commit("2026-12-05T00:00:00+00:00", entries=[with_text(f"{MARKER} via OpenRouter")])
+        self.assertEqual(self.check(bad), (1, "Release notes refused: Entry 1: place 1, change 1: the text contains an internal name."))
 
     def test_what_cannot_be_read_is_refused_never_passed(self):
         good = self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-04")])
@@ -618,8 +711,9 @@ class WhatsNewRouteTest(unittest.TestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.notes = self.folder / "whats_new.json"
         self.notes.write_bytes(encoded(document(
-            entry("2026-12-10", "Faster quote list", ["Saved quotes open faster.", "The list keeps its order."]),
-            entry("2026-11-26", "Clearer prices", ["Square-metre prices show sqm."]),
+            entry("2026-12-10", place(change(note="Most of all with many quotes."), change("The list keeps its order."), place="dashboard"),
+                  place(change("Totals line up.", before="They did not."), place="output")),
+            entry("2026-11-26", place(change("Square-metre prices show sqm."))),
         )))
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
@@ -643,27 +737,58 @@ class WhatsNewRouteTest(unittest.TestCase):
         self.assertEqual(status, 302)
         return {"Cookie": webapp.SESSION_COOKIE_NAME + "=" + self.cookie(headers, webapp.SESSION_COOKIE_NAME)}
 
-    def get_notes(self, headers=None):
-        status, response_headers, body = self.http("GET", "/api/whats-new", headers)
+    def get_notes(self, headers=None, query=""):
+        status, response_headers, body = self.http("GET", "/api/whats-new" + query, headers)
         return status, response_headers, json.loads(body)
 
-    def test_A1_signed_in_reads_entries_newest_first_with_only_their_fields(self):
+    LATEST = shown("2026-12-10",
+                   ("dashboard", "Dashboard", [("Saved quotes open faster.", "Most of all with many quotes.", ""),
+                                               ("The list keeps its order.", "", "")]),
+                   ("output", "Output", [("Totals line up.", "", "They did not.")]))
+    OLDER = shown("2026-11-26", ("everywhere", "Everywhere", [("Square-metre prices show sqm.", "", "")]))
+
+    def test_A1_signed_in_reads_the_newest_update_and_one_line_for_every_update(self):
         status, headers, body = self.get_notes(self.signed_in())
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"].split(";")[0], "application/json")
-        self.assertEqual(body, {"entries": [
-            {"date": "2026-12-10", "title": "Faster quote list", "points": ["Saved quotes open faster.", "The list keeps its order."]},
-            {"date": "2026-11-26", "title": "Clearer prices", "points": ["Square-metre prices show sqm."]},
-        ]})
+        # The first answer stays small: an older update is only its date and number of changes.
+        self.assertEqual(body, {"latest": self.LATEST, "updates": [
+            {"date": "2026-12-10", "changes": 3}, {"date": "2026-11-26", "changes": 1}]})
+
+    def test_one_update_is_read_by_its_date(self):
+        cookie = self.signed_in()
+        for date, update in (("2026-11-26", self.OLDER), ("2026-12-10", self.LATEST)):
+            with self.subTest(date):
+                self.assertEqual(self.get_notes(cookie, f"?date={date}")[::2], (200, {"update": update}))
+
+    def test_a_date_without_an_update_is_not_found(self):
+        cookie = self.signed_in()
+        for query in ("?date=2026-11-27", "?date=", "?date=..%2Fwhats_new.json", f"?date={MARKER}"):
+            with self.subTest(query):
+                self.assertEqual(self.get_notes(cookie, query)[::2], (404, {"error": "Not found", "error_code": "NOT_FOUND"}))
+
+    def test_a_changed_file_is_read_again_and_an_unchanged_one_is_checked_once(self):
+        cookie = self.signed_in()
+        with mock.patch.object(whats_new, "parse_whats_new", wraps=parse_whats_new) as check:
+            first = self.get_notes(cookie)[2]
+            self.assertEqual(self.get_notes(cookie)[2], first)
+            self.get_notes(cookie, "?date=2026-11-26")
+            self.assertEqual(check.call_count, 1)
+            self.notes.write_bytes(encoded(document(entry("2026-12-11"))))
+            self.assertEqual(self.get_notes(cookie)[2]["updates"], [{"date": "2026-12-11", "changes": 1}])
+            # A broken file is refused each time, never answered from what was read before it.
+            self.notes.write_bytes(b"{")
+            self.assertEqual([self.get_notes(cookie)[0] for _ in range(2)], [500, 500])
 
     def test_an_entry_dated_ahead_is_shown_before_its_day(self):
-        ahead = entry((TODAY + dt.timedelta(days=2)).isoformat(), "Next release", ["Quotes open faster."])
-        self.notes.write_bytes(encoded(document(ahead)))
-        self.assertEqual(self.get_notes(self.signed_in())[::2], (200, {"entries": [ahead]}))
+        ahead = (TODAY + dt.timedelta(days=2)).isoformat()
+        self.notes.write_bytes(encoded(document(entry(ahead))))
+        status, _, body = self.get_notes(self.signed_in())
+        self.assertEqual((status, body["latest"]["date"], body["updates"]), (200, ahead, [{"date": ahead, "changes": 1}]))
 
     def test_A6_empty_file_answers_an_empty_list(self):
         self.notes.write_bytes(encoded(document()))
-        self.assertEqual(self.get_notes(self.signed_in())[::2], (200, {"entries": []}))
+        self.assertEqual(self.get_notes(self.signed_in())[::2], (200, {"latest": None, "updates": []}))
 
     def test_A2_signed_out_gets_the_same_refusal_as_other_api_routes_in_each_auth_mode(self):
         # name: (settings, status). Signed out answers 401; a deploy with no sign-in setup refuses every host first.
@@ -684,17 +809,19 @@ class WhatsNewRouteTest(unittest.TestCase):
             with self.subTest(name), mock.patch.dict(os.environ, env, clear=True):
                 webapp.RATE_LIMIT_BUCKETS.clear()
                 status, _, body = self.http("GET", "/api/whats-new", host)
+                older = self.http("GET", "/api/whats-new?date=2026-11-26", host)
                 other_status, _, other_body = self.http("GET", "/api/profiles", host)
                 self.assertEqual(status, expected)
                 self.assertEqual((status, json.loads(body)), (other_status, json.loads(other_body)))
-                self.assertNotIn(b"Faster quote list", body)
+                self.assertEqual((older[0], json.loads(older[2])), (status, json.loads(body)))
+                self.assertNotIn(b"Saved quotes open faster", body)
 
     def test_A7_broken_file_answers_a_generic_error_whose_reference_is_in_the_server_log(self):
         cookie = self.signed_in()
         broken = {
-            "rule broken": (encoded(document(entry(points=[f"{MARKER} via OpenRouter"]))),
-                            "Entry 1: point 1 contains an internal name."),
-            "not json": (b'{"schema": "sqag-whats-new/v1", "entries": [' + MARKER.encode(), "The file is not valid JSON (line 1)."),
+            "rule broken": (encoded(document(with_text(f"{MARKER} via OpenRouter"))),
+                            "Entry 1: place 1, change 1: the text contains an internal name."),
+            "not json": (b'{"schema": "sqag-whats-new/v2", "entries": [' + MARKER.encode(), "The file is not valid JSON (line 1)."),
         }
         for name, (raw, reason) in broken.items():
             with self.subTest(name):
@@ -703,7 +830,7 @@ class WhatsNewRouteTest(unittest.TestCase):
                 status, _, body = self.get_notes(cookie)
                 self.assertEqual(status, 500)
                 self.assertEqual(body["status"], "failed")
-                self.assertNotIn("entries", body)
+                self.assertNotIn("latest", body)
                 self.assertNotIn(MARKER, json.dumps(body))
                 reference = body["error_reference"]
                 self.assertRegex(reference, r"^ERR-[0-9A-F]{8}$")

@@ -35,6 +35,7 @@ const ANALYSIS_MODE_STANDARD = "standard";
 const EMPTY_BASIS = {};
 // These quotes have no Output rows, so none is held.
 const HeldOutput = { besideOutput: (held) => held };
+const rowsAtQuoteRate = (rows) => rows;
 const PRICING_REFERENCE_SOURCES = new Set(["company", "local", "bundled"]);
 const controls = [];
 let state = {};
@@ -178,6 +179,12 @@ function confirmBasis() {throw new Error("Basis confirmation not part of these c
 const blockedStepMessage = {say() {}, refresh() {}, forget() {}};
 function showBlockedAction() {}
 function showBlockedBasisAction() {}
+// The rate and a custom currency are covered by tests/test_own_currency_rate.py.
+function syncQuoteExchangeRateField() {}
+const PICKED_REFERENCE_GONE_SOURCE = "picked_reference_gone";
+function exchangeRatesByKey() {return {};}
+function exchangeRateIsMissing() {return false;}
+function unusedCurrencyReason() {return "";}
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; these controls keep the plain dialog.
 const quoteSaveConflict = {held() {return false;}, report() {return false;}, offerChoices() {return false;}, noteSize() {}};
 // A refused save (#209 row 30) is covered by the rendered saved-changes test.
@@ -218,8 +225,10 @@ const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "ste
   "customerNextBlockReason",
   "checkpointGatedSidePanel", "advanceCustomerStep", "sidePanelBlockReason", "setSidePanel",
   "activeSidePanelIndex", "nextStepBlockReason", "updateSidePanelNav", "appIsBusy", "appBusyTitle", "quoteOutputProgressForNavigation",
-  "commitActiveOutputEditor", "readPricingReferencesBeforeChoice", "goToNextSidePanel", "goToPreviousSidePanel", "furthestQuoteSessionSidePanel", "restoredQuoteSessionSidePanel"];
+  "commitActiveOutputEditor", "readPricingReferencesBeforeChoice", "goToNextSidePanel", "goToPreviousSidePanel", "furthestQuoteSessionSidePanel", "openingQuoteSessionSidePanel", "undecidedLines", "restoredQuoteSessionSidePanel"];
 const WAITING_STAGES = ["analyzing", "generating"];
+// No quote here holds a line; the rule for undecided lines runs in quote_truth_harness.cjs (opens).
+const normalizeQuoteBasisSections = () => [];
 let recoveryAcknowledgedDraft = {sessionId: "", version: "", fingerprint: ""};
 eval(functions.map(extract).join("\n"));
 function fresh() {
@@ -448,12 +457,20 @@ function control(name, action) {action(); controls.push(name);}
     assert.strictEqual(setSidePanel("quote_company"), false, "pending uncommitted intent is not the checkpoint");
   });
   goToPreviousSidePanel();
-  control("backward move discards only uncommitted selection", () => {
-    assert.strictEqual(state.pricingReferenceSelectionIntent, null);
-    assert.strictEqual(elements.profileSelect.value, "company::reference-a");
+  control("backward move keeps the picked reference and changes nothing else", () => {
+    assert.strictEqual(state.activeSidePanel, "images");
+    assert.strictEqual(state.pricingReferenceSelectionIntent?.id, "reference-b");
+    assert.strictEqual(shownPricingReferenceValue(), "company::reference-b");
+    assert.strictEqual(state.pricingReferenceId, "reference-a");
     assert.deepStrictEqual(state.customerStepCheckpoint, previous); assert.strictEqual(state.outputRows.length, 1);
   });
-  setSidePanel("customer"); selectB(); await goToNextSidePanel(); await confirmQuoteDependencyChange();
+  await goToNextSidePanel();
+  control("the picked reference is still picked when staff come back", () => {
+    assert.strictEqual(state.activeSidePanel, "customer"); assert.strictEqual(state.outputRows.length, 1);
+    assert.strictEqual(elements.quoteDependencyConfirmModal.hidden, true, "only Next on Customer takes it");
+    assert.strictEqual(state.pricingReferenceSelectionIntent?.id, "reference-b"); assert.strictEqual(state.pricingReferenceId, "reference-a");
+  });
+  await goToNextSidePanel(); await confirmQuoteDependencyChange();
   control("accept commits saves invalidates stale exports without analysis", () => {
     assert.strictEqual(state.activeSidePanel, "quote_company"); assert.strictEqual(state.pricingReferenceId, "reference-b");
     assert.strictEqual(state.lineItems.length, 0); assert.strictEqual(state.outputRows.length, 0);

@@ -21,7 +21,7 @@ OTHER = LEAD + "saved quote commercial state requires review before generation."
 REVIEW_CODE = " Code: PRICING_REFERENCE_UNAVAILABLE."
 
 REVIEW_PAGE = r"""
-const REVIEW_CONSTANTS = ["ERROR_CODES", "GENERIC_FAILURE_MESSAGE",
+const REVIEW_CONSTANTS = ["PICKED_REFERENCE_GONE_SOURCE", "ERROR_CODES", "GENERIC_FAILURE_MESSAGE",
   "QUOTE_COMMERCIAL_REVIEW_SCHEMA", "QUOTE_COMMERCIAL_REVIEW_VERSION", "QUOTE_COMMERCIAL_REVIEW_STATUS", "QUOTE_COMMERCIAL_REVIEW_MESSAGE",
   "QUOTE_COMMERCIAL_REVIEW_LEAD", "QUOTE_COMMERCIAL_REVIEW_REASONS", "QUOTE_SAVE_CONFLICT_MESSAGE", "UNRESOLVED_BASIS_LINES_MESSAGE",
   "PRICING_REFERENCE_SOURCES", "PRICING_REFERENCE_ID_RE", "AI_ANALYSIS_BLOCKED_TITLE", "ADD_FILES_FOR_STEP_REASON", "ADD_FILES_FOR_ANALYSIS_REASON",
@@ -135,7 +135,7 @@ console.log(JSON.stringify(input.map(([reason, count]) => {
     pricingReferenceId: "synthetic-reference", pricingReferenceSource: "company" };
   const stubs = { state, renderMessages: (messages) => { if (messages.length) out.popup = messages[0]; }, setResultStatus() {}, clearAiFailureBanner() {},
     isPlainObject: (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value), safeQuoteSessionErrorReference: () => "",
-    quoteSaveConflict: {}, requireQuoteDraftReopen() {}, appIsBusy: () => false, syncPricingReferenceChoices() {} };
+    quoteSaveConflict: {}, requireQuoteDraftReopen() {}, appIsBusy: () => false, syncPricingReferenceChoices() {}, stepMessagePopup: { source: "" } };
   const page = load(REVIEW_CONSTANTS, [...REVIEW_FUNCTIONS, "renderQuoteCommercialReviewState", "heldBecause", "generationFailureMessages", "blockedAnalysisReason",
     "showAiBlockedBanner", "stepNotSaved", "quoteSessionSaveFailureCode", "quoteSessionDraftSynchronizationFailureMessage"], stubs,
     "{ quoteCommercialReviewText, blockedStepCode, renderQuoteCommercialReviewState, generationFailureMessages, blockedAnalysisReason, showAiBlockedBanner, stepNotSaved, quoteSessionDraftSynchronizationFailureMessage }");
@@ -178,7 +178,7 @@ console.log(JSON.stringify(input.map((reason) => load(REVIEW_CONSTANTS, REVIEW_F
 console.log(JSON.stringify(input.map(([count, reason, picked]) => load([...REVIEW_CONSTANTS, "CHOOSE_PRICING_REFERENCE_MESSAGE"],
   [...REVIEW_FUNCTIONS, ...CHOICE_FUNCTIONS, "customerNextBlockReason"], { state: { quoteCommercialReview: reason ? review(reason) : null, pricingReferences: references(count),
     pricingReferenceSelectionIntent: picked ? { id: picked, source: "company" } : null }, isPlainObject: (value) => Boolean(value) && typeof value === "object",
-    hasReferenceFilesForNavigation: () => true, pendingPricingReference: () => null, currentPricingReference: () => null, customerDetailsBlockReason: () => "" },
+    hasReferenceFilesForNavigation: () => true, pendingPricingReference: () => null, currentPricingReference: () => null, customerDetailsBlockReason: () => "", unusedCurrencyReason: () => "" },
   "customerNextBlockReason")())));
 """, [case[:3] for case in cases])
         self.assertEqual(said, [words for *_, words in cases])
@@ -200,7 +200,7 @@ console.log(JSON.stringify(input.map(([reason, count, viewOnly, picked]) => {
   const page = load([...REVIEW_CONSTANTS, "CHOOSE_PRICING_REFERENCE_OPTION"],
     [...REVIEW_FUNCTIONS, ...CHOICE_FUNCTIONS, "currentPricingReference", "shownPricingReferenceValue", "renderPricingReferenceChoices", "syncPricingReferenceChoices", "renderQuoteCommercialReviewState"],
     { state, elements: { profileSelect }, isPlainObject: (value) => Boolean(value) && typeof value === "object", sortedPricingReferencesForDisplay: (list) => list,
-      escapeHtml: String, renderMessages() {}, setResultStatus() {} }, "{ renderPricingReferenceChoices, renderQuoteCommercialReviewState }");
+      escapeHtml: String, renderMessages() {}, setResultStatus() {}, stepMessagePopup: { source: "" } }, "{ renderPricingReferenceChoices, renderQuoteCommercialReviewState }");
   page.renderPricingReferenceChoices();
   // The review starts by the server's refusal, with the list already drawn.
   if (reason) { state.quoteCommercialReview = review(reason); page.renderQuoteCommercialReviewState(); }
@@ -351,7 +351,7 @@ console.log(JSON.stringify(input.map((code) => page.genericFailureMessage({ erro
   const shown = [];
   const state = { images: [], pricingReferences: references(2), quoteCommercialReview: null };
   const stubs = { state, isPlainObject: (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value),
-    quoteSaveConflict: {}, requireQuoteDraftReopen() {}, setImageUploadStatus() {}, clearPendingProfilePack() {}, updatePresetButtons() {}, syncControlStates() {},
+    quoteSaveConflict: {}, requireQuoteDraftReopen() {}, sayUploadResult() {}, clearPendingProfilePack() {}, updatePresetButtons() {}, syncControlStates() {},
     elements: { importPresetFile: { files: [{ name: "profile.json" }], value: "x" } }, fileToText: async () => "{ broken", renderPresetStatus() {},
     normalizeImportedCompanyProfile: (data) => data, renderMessages: (messages) => shown.push(...messages) };
   const page = load([...REVIEW_CONSTANTS, "NO_QUOTE_BASIS_MESSAGE", "MAX_REFERENCE_IMAGES", "MAX_REFERENCE_IMAGE_MIB", "MAX_REFERENCE_PDF_MIB",

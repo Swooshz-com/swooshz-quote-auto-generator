@@ -359,9 +359,9 @@ class StaffLinesReachExcelTest(unittest.TestCase):
             self.assertIn(f"Graphics: {text}", step["undecided"])
 
     def test_two_listed_items_with_one_name_cost_a_line_no_word(self):
-        # Row 52: the AI named the one sold by the metre for sqm, and the line read only "warm".
+        # Row 52: the AI named one of two that are both counted otherwise, and the line read only "warm".
         self.list_items(("light-m", "Graphics", "LED light sheet", "m"), ("light-sqm", "Graphics", "LED light sheet", "sqm"))
-        lines = {"warm": ("[ LED light sheet ] - warm", 6, "sqm"), "count": ("[ LED light sheet ] - 7 nos", 7, "nos")}
+        lines = {"warm": ("[ LED light sheet ] - warm", 6, "lot"), "count": ("[ LED light sheet ] - 7 nos", 7, "nos")}
         words = {"warm": "LED light sheet - warm", "count": "LED light sheet"}
         items = dict.fromkeys(lines, "light-m")
         _, _, rows, _ = self.quote(lines, items=items)

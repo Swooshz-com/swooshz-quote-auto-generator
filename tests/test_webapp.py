@@ -55,6 +55,7 @@ import build_pricing_catalog as pricing_catalog
 import verify_internal_uat_deploy_template as deploy_template
 from webapp import quote_engine
 from webapp import server as webapp
+from webapp import whats_new
 from webapp import forensics as forensic_module
 from tests.local_answer_times import SLOW_ANSWERS
 from tests.test_openai_draft_request_contract import synthetic_image, synthetic_pdf
@@ -3597,6 +3598,10 @@ class WebappServerTest(unittest.TestCase):
     def test_owned_quote_currency_source_fx_and_included_controls(self):
         cases = (
             ("catalog", False, 14.4, 43.2, 86.4, 2),
+            # 14.40 x 1.37 = 19.728, shown as 19.73, and 1.01 x 1.37 = 1.3837, shown as 1.38: three of each (#334).
+            ("catalog", False, 14.4, 43.2, 59.19, 1.37),
+            ("manual", False, 1.01, 3.03, 4.14, 1.37),
+            # Saved when the whole line was converted: 43.20 x 1.37 = 59.184 and 3.03 x 1.37 = 4.1511. They stay.
             ("catalog", False, 14.4, 43.2, 59.18, 1.37),
             ("manual", False, 1.01, 3.03, 4.15, 1.37),
             ("included", False, 0, 0, 0, 2),
@@ -3615,6 +3620,13 @@ class WebappServerTest(unittest.TestCase):
                     self.assertEqual(row["pricing_authority"]["variant"], variant)
                     self.assertEqual(row["approved_quote_amount"], approved)
                     self.assertEqual(webapp.quote_session_commercials(payload, payload["quote_session"])["subtotal"], approved)
+
+    def test_owned_quote_currency_an_amount_no_rule_gave_is_refused(self):
+        for approved in (59.17, 59.2):
+            with self.subTest(approved=approved):
+                payload = self.owned_quote_currency_pricing_payload(variant="catalog", tagged=False, override=False, price=14.4,
+                                                                    basis=43.2, approved=approved, exchange_rate=1.37)
+                self.assertEqual(webapp.quote_commercial_state_errors(payload), [webapp.QUOTE_COMMERCIAL_REVIEW_MESSAGE])
 
     def test_owned_quote_keeps_a_line_saved_before_half_cents_rounded_up(self):
         # Two numbers that make an exact half cent, the amount the old sum saved, and the amount saved since (#390).
@@ -4407,7 +4419,7 @@ const elements = {
   richTextEditors: [{ dataset: { richTextSource: "headerDetails" }, innerHTML: "<div><strong>Saved header</strong></div>" }],
 };
 const state = {
-  leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {}, rateOfOneMeant: [],
   quoteCommercialLifecycle: "RECOVERED",
   quoteCommercialTouched: { quoteCurrency: false, quoteExchangeRate: false, quoteTaxLabel: false, quoteTaxRate: false },
   quoteCommercialSnapshot: {
@@ -4487,7 +4499,7 @@ function applyPricingAuthorityProjection(row = {}, authority = null) {
   const quantity = numberOrNull(row.quantity);
   if (quantity !== null && quantity > 0) {
     row.pricing_basis_amount = roundCommercialCents(quantity * price);
-    row.approved_quote_amount = quoteAmountValue(row.pricing_basis_amount);
+    row.approved_quote_amount = outputRowQuoteAmount(row, { unitPrice: price });
   }
   return row;
 }
@@ -4495,8 +4507,11 @@ function renderHeaderLogoPreview() {}
 function renderPresetStatus() {}
 function syncQuoteCommercialContextPills() {}
 
+// No pricing reference is picked here; that is in tests/test_own_currency_rate.py.
+function pendingPricingReferenceSelectionChanged() { return false; }
+function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage",
   "hasOwnValue", "hasMeaningfulQuoteDetailValue", "normalizeTaxLabel", "normalizeTaxRate", "taxRatePercentText", "commercialTaxRateOrNull",
   "normalizeCurrencyLabel", "isStandardCurrencyCode", "normalizedCustomCurrencyInput", "customCurrencyInputIsValid",
   "setQuoteCurrencyControls", "syncQuoteCurrencyCustomInput", "quoteCurrencyControlValue", "emptyQuoteCommercialTouched",
@@ -4508,7 +4523,7 @@ eval([
   "quoteCommercialReviewRequired",
   "collectRichTextDetails", "collectQuoteDetails", "setInputValue", "collectTaxDetails", "collectQuoteCurrency",
   "collectQuoteExchangeRate", "syncQuoteExchangeRateField", "quoteCommercialTaxText", "quoteExchangeRateText",
-  "quoteFxMultiplier", "outputRowFxMultiplier", "quoteAmountValue", "roundCommercialCents", "formatAmount", "pricingAuthorityNumber", "unitPriceEditKind", "numberOrNull", "orderNumber",
+  "quoteFxMultiplier", "outputRowFxMultiplier", "convertedLineAmount", "outputRowQuoteAmount", "quoteUnitPriceValue", "roundCommercialCents", "formatAmount", "pricingAuthorityNumber", "unitPriceEditKind", "numberOrNull", "orderNumber",
   "quoteCommercialStateIsOwned", "effectiveOutputUnitPrice", "synchronizeOwnedOutputRowPrice", "recalculateOutputRow", "normalizeOutputRow", "outputPriceAuthority", "outputPriceDenomination", "outputCellDisplayValue",
   "outputPricingIsDeferred", "includedRowIsRefused", "rowNeedsManualInput", "matchSummaryStats", "outputRowsToLineItems", "pricingSelectionReviewMessage", "outputRowsValid", "dashboardCommercialsFromState",
   "applyQuoteDetails", "applyPricingReferenceCommercialDefaults", "sortOutputRows", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
@@ -15680,11 +15695,15 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         owner = js.split("class WhatsNewPanel {", 1)[1].split("\nconst whatsNewPanel = new WhatsNewPanel(", 1)[0]
         for markup in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "escapeHtml"):
             self.assertNotIn(markup, owner)
-        self.assertIn(".textContent = entry.title;", owner)
+        self.assertIn("label.textContent = text;", owner)
+        self.assertIn("line.textContent = note;", owner)
+        # Every place the notes can name has its icon, in the same order.
+        icons = owner.split("static PLACE_ICONS = {", 1)[1].split("};", 1)[0]
+        self.assertEqual(re.findall(r"^    (\w+): \[", icons, re.MULTILINE), list(whats_new.PLACES))
         self.assertIn('"/api/whats-new"', owner)
         self.assertIn('static SEEN_STORAGE_KEY = "swooshz_whats_new_seen_v1";', owner)
         # "Updates could not be loaded" (owner, 13 Dec) and "Loading updates" (16 Dec) use exactly the "No updates yet" box.
-        self.assertEqual(owner.count('box.className = "whats-new-empty";'), 1)
+        self.assertEqual(owner.count('"whats-new-empty"'), 1)
         self.assertIn('this.notice("Updates could not be loaded.",', owner)
         self.assertIn('this.notice("No updates yet",', owner)
         self.assertIn('this.notice("Loading updates", WhatsNewPanel.typingDots())', owner)
@@ -19863,6 +19882,7 @@ const firstImage = {
   session_file_key: "first-key",
 };
 const state = {
+  activeSidePanel: "customer",
   images: [firstImage],
   blockingClarificationQuestions: [],
   originalAnalysisSnapshot: null,
@@ -19902,6 +19922,10 @@ assert.deepStrictEqual(quoteDependencyChangesForNext(), []);
 elements.profileSelect.value = "local::reference-b";
 state.pricingReferenceSelectionIntent = { id: "reference-b", source: "local" };
 assert.deepStrictEqual(quoteDependencyChangesForNext(), ["pricing_reference"]);
+// A pick stays while staff look at Upload, and only Next on Customer takes it (#443).
+state.activeSidePanel = "images";
+assert.deepStrictEqual(quoteDependencyChangesForNext(), []);
+state.activeSidePanel = "customer";
 
 elements.profileSelect.value = "bundled::reference-a";
 state.pricingReferenceSelectionIntent = null;
@@ -20017,7 +20041,7 @@ eval([
   "ensureContentFingerprint",
   "referenceFileType",
   "readChosenFile",
-  "filesToImageEntries",
+  "referenceFileEntry",
   "referenceFileDependencyKey",
   "referenceFilesDependencySignature",
   "referenceFileSignatureIsStrong",
@@ -20051,7 +20075,7 @@ eval([
   assert.strictEqual(normalizedContentFingerprint(fingerprintA.toUpperCase()), fingerprintA);
   assert.strictEqual(normalizedContentFingerprint("not-a-digest"), "");
 
-  const ingested = await filesToImageEntries([{
+  const ingested = await referenceFileEntry({
     name: "render.png",
     type: "image/png",
     size: Buffer.from(payloadA, "base64").length,
@@ -20060,9 +20084,8 @@ eval([
       const bytes = Buffer.from(payloadA, "base64");
       return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     },
-  }]);
-  assert.strictEqual(ingested.length, 1);
-  assert.strictEqual(ingested[0].content_fingerprint, fingerprintA);
+  });
+  assert.strictEqual(ingested.content_fingerprint, fingerprintA);
 
   const baseImage = {
     name: "render.png",
@@ -20295,6 +20318,11 @@ function normalizeTaxRate(value, fallback) { return Number.isFinite(Number(value
 function normalizeCurrencyLabel(value) { return String(value || "SGD").trim().toUpperCase(); }
 function taxRatePercentText(value) { return String(Number(value) * 100).replace(/\.0+$/, ""); }
 function updateSidePanelNav() { navUpdates += 1; }
+// The rate that goes with a picked reference, and the message of a deleted one, are in tests/test_own_currency_rate.py.
+function syncQuoteExchangeRateField() {}
+const PICKED_REFERENCE_GONE_SOURCE = "";
+function renderMessages() {}
+function isPlainObject(value) { return Boolean(value) && typeof value === "object"; }
 
 eval([
   "pricingReferenceSelectValue",
@@ -20312,6 +20340,7 @@ eval([
   "renderPendingPricingReferenceBasis",
   "quoteCommercialReviewRequired",
   "pricingReferenceChoiceIsOwed", "pickedPricingReference", "shownPricingReferenceValue",
+  "pendingPricingReferenceSelection",
   "resetPendingPricingReferenceSelection",
   "handleProfileSelectionChange",
 ].map(extractFunction).join("\n"));
@@ -20845,7 +20874,7 @@ const elements = {
 let checkpointVerified = true;
 function customerStepCheckpointIsCurrent() { return checkpointVerified; }
 // A usable rate; the refusal of one that is not is covered by scripts/playwright-reset-draft-confirm.mjs.
-function collectQuoteExchangeRate() { return 1; }
+function exchangeRateIsMissing() { return false; }
 for (const name of ["ADD_FILES_FOR_STEP_REASON", "ADD_FILES_FOR_ANALYSIS_REASON"]) {
   globalThis[name] = source.match(new RegExp(`const ${name} = "(.*)";`))[1];
 }
@@ -21393,14 +21422,14 @@ assert.strictEqual(
         self.assertIn("formatOutputTotalValue", js)
         self.assertIn("quoteFxMultiplier", js)
         self.assertIn("outputRowFxMultiplier", js)
-        self.assertIn("quoteAmountValue", js)
+        self.assertIn("convertedLineAmount", js)
         self.assertIn("+ ???", js)
         self.assertNotIn('? "???"', summary_body)
         self.assertIn('data-output-edit-field="${field}"', js)
         self.assertIn('renderOutputPriceCells(row, index)', table_body)
         self.assertIn("catalog_unit_price", js)
         self.assertIn("effectiveOutputUnitPrice", js)
-        self.assertIn("quoteAmountValue(row.amount, outputRowFxMultiplier(row), row.approved_quote_amount)", js)
+        self.assertIn("outputRowQuoteAmount(row, { basisAmount: row.amount, unitPrice: price })", js)
         self.assertIn("outputPriceAuthority(row)", js)
         self.assertIn("Unit price must be a number or Included.", js)
         self.assertNotIn('renderOutputEditCell(row, index, "price_mode")', table_body)
@@ -21483,7 +21512,9 @@ function collectQuoteExchangeRate() {
 }
 eval(extractFunction("quoteFxMultiplier"));
 eval(extractFunction("outputRowFxMultiplier"));
-eval(extractFunction("quoteAmountValue"));
+eval(extractFunction("convertedLineAmount"));
+eval(extractFunction("outputRowQuoteAmount"));
+eval(extractFunction("quoteUnitPriceValue"));
 eval(extractFunction("formatSubtotalValue"));
 let taxLabel = "GST";
 let taxRate = 0.09;
@@ -21640,8 +21671,11 @@ assert.strictEqual(rowNeedsManualInput(manualDisplayZeroRow), false);
         self.assertLess(panel_index, job_index)
         self.assertLess(sync_index, job_index)
         self.assertIn("const analysisRequestedAt = new Date().toISOString()", draft_body)
-        self.assertIn("started.data.created_at || analysisRequestedAt", draft_body)
-        self.assertIn('state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", startedAt, generationRunId: startedRunId }', draft_body)
+        # The clock runs from the press, also after the server took the job; tests.test_upload_reads_browser walks it.
+        self.assertIn("showAiRunningBanner(ANALYSIS_SENDING_MESSAGE, analysisRequestedAt)", draft_body)
+        self.assertIn("showAiRunningBanner(runningMessage, analysisRequestedAt)", draft_body)
+        self.assertNotIn("started.data.created_at", draft_body)
+        self.assertIn('state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", generationRunId: startedRunId }', draft_body)
         self.assertIn("const hasFeedback = Boolean(state.pendingFeedback.trim())", draft_body)
         self.assertIn("includeDraftContext: hasFeedback", draft_body)
         self.assertIn("const includeDraftContext = options.includeDraftContext !== false", js)
@@ -22655,10 +22689,15 @@ eval([
   extractFunction("scrollDashboardSessionIntoView"),
   extractFunction("setDashboardSelection"),
   extractFunction("handleDashboardSelectModeButton"),
+  extractFunction("onPhoneScreen"),
   extractFunction("handleDashboardSessionAction"),
   extractFunction("handleDashboardOutsideSelectionClick"),
   extractFunction("handleDashboardListArrowKey"),
 ].join("\n"));
+const FINGER_REACH_PX = Number(source.match(/^const FINGER_REACH_PX = (\d+);$/m)[1]);
+const jumpAt = source.indexOf("class PageJump {");
+const PageJump = eval("(" + source.slice(jumpAt, source.indexOf("\n}\n", jumpAt) + 2) + ")");
+const dashboardPanelJump = new PageJump();
 
 const originalDateNow = Date.now;
 Date.now = () => Date.parse("2026-06-24T12:00:00Z");
@@ -22799,6 +22838,45 @@ handleDashboardSessionAction({ target: activeCard });
 assert.strictEqual(state.dashboardSelectionMode, false);
 assert.deepStrictEqual(state.dashboardSelectedSessionIds, []);
 assert.strictEqual(state.dashboardActiveSessionId, "");
+// On a phone every tap on a quote chooses it and goes to its panel, until ticking is started another way.
+const panelMoves = [];
+let panelTop = 900;
+elements.dashboardSidePanel = {
+  scrollIntoView(options) { panelMoves.push(options); panelTop = 0; },
+  getBoundingClientRect: () => ({ top: panelTop }),
+};
+globalThis.matchMedia = (query) => ({ matches: query === "(max-width: 640px)" });
+for (let tap = 0; tap < 2; tap += 1) handleDashboardSessionAction({ target: activeCard });
+assert.deepStrictEqual(panelMoves, [{ block: "start" }, { block: "start" }]);
+// The second tap of a double tap meets the panel's buttons: it is told by its own time, also on a page that is slow to it.
+const wentAt = dashboardPanelJump.wentAt;
+assert.ok(wentAt > 0);
+for (const [press, second] of [[{ detail: 1, timeStamp: wentAt - 40 }, true], [{ detail: 2, timeStamp: wentAt + 250 }, true],
+  [{ detail: 1, timeStamp: wentAt + 900 }, false], [{ detail: 0, timeStamp: wentAt + 1 }, false]]) {
+  const calls = [];
+  dashboardPanelJump.guard(() => calls.push("pressed"))({ ...press, preventDefault: () => calls.push("stopped") });
+  assert.deepStrictEqual(calls, [second ? "stopped" : "pressed"], JSON.stringify(press));
+}
+// The panel was in its place already: nothing came under the finger, so every press counts.
+const inPlace = new PageJump();
+inPlace.go(elements.dashboardSidePanel, "start");
+assert.strictEqual(inPlace.isSecondTap({ detail: 1, timeStamp: performance.now() }), false);
+// It came without a scroll: a press counts at once, unless what came lies in a finger's reach of the press that asked for it.
+for (const [asked, second] of [[{ clientX: 60, clientY: 70 }, true], [{ clientX: 60, clientY: 140 }, false], [{ clientX: 300, clientY: 70 }, false]]) {
+  const came = new PageJump();
+  came.askedBy(asked);
+  came.go({ scrollIntoView() {}, getBoundingClientRect: () => ({ left: 0, right: 100, top: 80, bottom: 110 }) }, "nearest");
+  assert.strictEqual(came.isSecondTap({ detail: 1, timeStamp: performance.now() }), second, JSON.stringify(asked));
+  assert.strictEqual(came.isSecondTap({ detail: 0, timeStamp: performance.now() }), false);
+}
+panelMoves.pop();
+assert.strictEqual(state.dashboardSelectionMode, false);
+assert.strictEqual(state.dashboardActiveSessionId, "quote-first");
+handleDashboardSelectModeButton();
+handleDashboardSessionAction({ target: activeCard });
+assert.strictEqual(panelMoves.length, 2);
+assert.deepStrictEqual(state.dashboardSelectedSessionIds, []);
+delete globalThis.matchMedia;
 state.dashboardSelectionMode = true;
 state.dashboardSelectedSessionIds = ["quote-first"];
 state.dashboardActiveSessionId = "quote-first";
@@ -23994,7 +24072,7 @@ eval([
   "applyPricingReferenceCommercialDefaults",
   "renderSelectedPricingReferenceSummary",
   "quoteCommercialSnapshotPricingBasis",
-  "renderProfileOptions", "renderPricingReferenceChoices",
+  "renderProfileOptions", "dropPickedReferenceThatIsGone", "renderPricingReferenceChoices",
   "pricingReferenceChoiceIsOwed", "pickedPricingReference", "shownPricingReferenceValue",
   "nextStepBlockReason",
   "updateSidePanelNav",
@@ -25151,8 +25229,11 @@ function extractFunction(name) {
 const SIDE_PANEL_SEQUENCE = ["images", "customer", "quote_company", "basis", "output"];
 let checkpointValid = true;
 function customerStepCheckpointIsCurrent() { return checkpointValid; }
+// These quotes have no line at all; the rule for undecided lines runs in tests/quote_truth_harness.cjs (opens).
+const normalizeQuoteBasisSections = () => [];
 eval([
   "furthestQuoteSessionSidePanel",
+  "openingQuoteSessionSidePanel", "undecidedLines",
   "restoredQuoteSessionSidePanel",
   "checkpointGatedSidePanel",
 ].map(extractFunction).join("\n"));
@@ -25194,10 +25275,9 @@ function currentBrowserRecoveryScope() { return "test-scope"; }
 function setDashboardLoadingState(isLoading, options = {}) { state.loading = isLoading; state.loadingTitle = options.title || ""; }
 function showDashboard() { state.dashboardShown = true; }
 async function loadQuoteDashboard() {}
-function renderQuoteDashboard() { state.rendered = true; }
-function scrollDashboardSessionIntoView(sessionId) { state.scrolledSessionId = sessionId; }
-function clearDashboardOperation() { state.dashboardOperation = null; state.cleared = true; }
 let duplicateOptions = null;
+let openedCopy = null;
+async function openSavedCopy(operation) { openedCopy = operation; return true; }
 async function duplicateDashboardQuote(sourceSessionId, options) { duplicateOptions = { sourceSessionId, ...options }; return true; }
 async function modifyDashboardQuote() { throw new Error("Unexpected modify recovery"); }
 eval([
@@ -25216,12 +25296,11 @@ eval([
   };
   state.quoteSessions = [{ session_id: "quote-target123" }];
   assert.strictEqual(await resumeDashboardOperation(operation), true);
+  // A copy that reached the server is opened, and finished if it was not (tests/test_copy_opens_browser.py): never made twice.
   assert.strictEqual(duplicateOptions, null);
-  assert.strictEqual(state.dashboardActiveSessionId, "quote-target123");
-  assert.strictEqual(state.loading, false);
+  assert.deepStrictEqual([openedCopy.sourceSessionId, openedCopy.targetSessionId], ["quote-source123", "quote-target123"]);
 
   state.quoteSessions = [];
-  state.cleared = false;
   assert.strictEqual(await resumeDashboardOperation(operation), true);
   assert.strictEqual(duplicateOptions.sourceSessionId, "quote-source123");
   assert.strictEqual(duplicateOptions.targetSessionId, "quote-target123");
@@ -25380,6 +25459,7 @@ function quoteBasisPersistenceProjection() {
   return { quote_basis: state.quoteBasis, quote_basis_sections: state.quoteBasisSections };
 }
 function saveWorkspaceViewState() {}
+function rowsAtQuoteRate(rows) { return rows; }
 const BASIS_CHAT_FROZEN_RECORDS = new WeakMap(); const quoteSaveConflict = { noteSize() {} }; const WAITING_STAGES = ["analyzing", "generating"];
 
 eval([
@@ -25399,7 +25479,7 @@ eval([
   "isPlainObject", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions",
   "currentReinclusionRows",
   "withoutReincludedSelection",
-  "quoteWorkflowStage", "buildSessionSnapshot",
+  "quoteWorkflowStage", "exchangeRatesByKey", "buildSessionSnapshot",
   "detachedBasisChatAuthorityValue",
   "basisChatBrowserSnapshot",
   "activeJobBrowserSnapshot",
@@ -26147,6 +26227,7 @@ assert.strictEqual(sanitizeRichTextHtml("<blink>Plain <em>x</em></blink>"), "Pla
 
         script = r"""
 function applyPricingAuthorityProjection(row){return row;}
+function quoteFxMultiplier(){return 1;}
 function currentPricingReference(){return state.pricingReferences[0];}
 const fs = require("fs");
 const assert = require("assert");
@@ -26271,7 +26352,7 @@ eval([
   "pricingAuthorityNumber",
   "unitPriceEditKind",
   "effectiveOutputUnitPrice",
-  "roundCommercialCents",
+  "roundCommercialCents", "convertedLineAmount",
   "synchronizeOwnedOutputRowPrice",
   "recalculateOutputRow",
   "normalizeLineItem",
@@ -26815,7 +26896,7 @@ eval([
   "formatAmount",
   "quoteFxMultiplier", "outputRowFxMultiplier",
   "roundCommercialCents",
-  "quoteAmountValue",
+  "convertedLineAmount", "outputRowQuoteAmount", "quoteUnitPriceValue",
   "recalculateOutputRow",
   "outputPriceAuthority", "outputPriceDenomination", "outputCellDisplayValue",
   "outputPricingIsDeferred",
@@ -27046,7 +27127,7 @@ eval([
   "pdfFileIsFresh",
   "pricedFromOldReference", "pricesWaitForConfirm", "downloadButtonBlockReason", "pdfRowsValid",
   "updateDownloadButton",
-  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "outputPriceAuthority", "outputPriceDenomination", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "releaseDeletedReinclusionPrice",
+  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "unusedCurrencyReason", "outputPriceAuthority", "outputPriceDenomination", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "releaseDeletedReinclusionPrice",
   "hideOutputDeleteModal",
   "confirmOutputRowDelete", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
@@ -27208,7 +27289,7 @@ const elements = {
   quoteExchangeRate: {},
 };
 const state = {
-  leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {}, rateOfOneMeant: [],
   lineItems: [],
   outputRows: [{ description: "Generated row", amount: 100 }],
   outputRevision: 0,
@@ -27221,6 +27302,7 @@ let saved = false;
 let setDownloadFilesCalls = 0;
 function setDownloadFiles() { setDownloadFilesCalls += 1; }
 function syncQuoteExchangeRateField() {}
+function settleQuoteRate() {}
 function invalidateGeneratedExportsForPresentationChange() {}
 function updateOutputHeader() {}
 function updateDownloadButton() {}
@@ -27228,8 +27310,11 @@ function syncControlStates() {}
 function quoteSessionDraftStateCanSave() { return false; }
 function queueQuoteSessionDraftStateSave() { saved = true; }
 
+// No pricing reference is picked here; that is in tests/test_own_currency_rate.py.
+function pendingPricingReferenceSelectionChanged() { return false; }
+function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "revisionNumber",
   "markOutputRowsDirty",
   "emptyQuoteCommercialTouched",
@@ -27319,7 +27404,7 @@ const elements = {
   selectedPricingReferenceTax: { textContent: "" },
 };
 const state = {
-  leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {}, rateOfOneMeant: [],
   lineItems: [],
   pricingReferenceId: "sgd-ref",
   pricingReferenceSource: "bundled",
@@ -27336,6 +27421,7 @@ function currentPricingReference() {
   return state.pricingReferences.find((reference) => reference.id === state.pricingReferenceId && reference.source === state.pricingReferenceSource) || null;
 }
 function syncPricingReferenceContextPills() {}
+function settleQuoteRate() {}
 function updatePricingReferenceDeleteButton() {}
 function updateOutputHeader() {}
 function syncControlStates() {}
@@ -27351,8 +27437,11 @@ function syncRichTextSources() {}
 function normalizeBoothDimensions(project = {}) { return project; }
 function linesValue(value) { return Array.isArray(value) ? value.join("\n") : String(value || ""); }
 
+// No pricing reference is picked here; that is in tests/test_own_currency_rate.py.
+function pendingPricingReferenceSelectionChanged() { return false; }
+function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27401,11 +27490,12 @@ assert.strictEqual(elements.quoteTaxLabel.value, "GST");
 assert.strictEqual(elements.quoteTaxRate.value, "9");
 
 elements.quoteCurrency.value = "AUD";
+handleQuoteDetailFieldChange({ target: elements.quoteCurrency });
+assert.strictEqual(elements.quoteExchangeRate.value, "");
 elements.quoteExchangeRate.value = "2";
 elements.quoteTaxLabel.value = "VAT";
 elements.quoteTaxRate.value = "8";
 [
-  elements.quoteCurrency,
   elements.quoteExchangeRate,
   elements.quoteTaxLabel,
   elements.quoteTaxRate,
@@ -27536,7 +27626,7 @@ const elements = {
   selectedPricingReferenceTax: { textContent: "" },
 };
 const state = {
-  leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {}, rateOfOneMeant: [],
   pricingReferenceId: "koncept-eq",
   pricingReferenceSource: "local",
   pricingReferences: [
@@ -27572,8 +27662,11 @@ function todayDateInputValue() { return "2026-07-02"; }
 function applyQuoteDateFormatFromHtml() {}
 function setInputValue(element, value = "") { if (element) element.value = String(value || ""); }
 
+// No pricing reference is picked here; that is in tests/test_own_currency_rate.py.
+function pendingPricingReferenceSelectionChanged() { return false; }
+function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27708,7 +27801,7 @@ const elements = {
   sideWorkspace: { setAttribute() {} },
 };
 const state = {
-  leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {}, rateOfOneMeant: [],
   activeSidePanel: "images",
   profileId: "",
   defaultPricingReferenceId: "",
@@ -27753,8 +27846,10 @@ function updateOutputHeader() {}
 function updatePricingReferenceDeleteButton() {}
 function setInputValue(element, value = "") { if (element) element.value = String(value || ""); }
 
+// No pricing reference is picked here; that is in tests/test_own_currency_rate.py.
+function pendingPricingReferenceSelectionChanged() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27960,7 +28055,7 @@ const elements = {
   dateLabel: { value: "" },
 };
 const state = {
-  leftExchangeRates: {},
+  exchangeRateBoxKey: null, leftExchangeRates: {}, rateOfOneMeant: [],
   lineItems: [],
   pricingReferenceId: "sgd-ref",
   pricingReferenceSource: "bundled",
@@ -27989,6 +28084,7 @@ function currentPricingReference() {
   return state.pricingReferences.find((reference) => reference.id === state.pricingReferenceId && reference.source === state.pricingReferenceSource) || null;
 }
 function syncPricingReferenceContextPills() {}
+function settleQuoteRate() {}
 function updatePricingReferenceDeleteButton() {}
 function updateOutputHeader() {}
 function syncControlStates() {}
@@ -28005,8 +28101,12 @@ function normalizeBoothDimensions(project = {}) { return project; }
 function linesValue(value) { return Array.isArray(value) ? value.join("\n") : String(value || ""); }
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
 
+// No pricing reference is picked here; that is in tests/test_own_currency_rate.py.
+function pendingPricingReferenceSelectionChanged() { return false; }
+function pricingReferenceChoiceIsOwed() { return false; }
+function updateSidePanelNav() {}
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -28060,11 +28160,12 @@ assert.strictEqual(elements.quoteTaxLabel.value, "GST");
 assert.strictEqual(elements.quoteTaxRate.value, "9");
 
 elements.quoteCurrency.value = "AUD";
+handleQuoteDetailFieldChange({ target: elements.quoteCurrency });
+assert.strictEqual(elements.quoteExchangeRate.value, "");
 elements.quoteExchangeRate.value = "2";
 elements.quoteTaxLabel.value = "VAT";
 elements.quoteTaxRate.value = "8";
 [
-  elements.quoteCurrency,
   elements.quoteExchangeRate,
   elements.quoteTaxLabel,
   elements.quoteTaxRate,
@@ -28145,6 +28246,8 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
+const SavedLineAmounts = eval("(" + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0] + ")");
+function quoteFxMultiplier() { return 1; }
 
 function extractFunction(name, isAsync = false) {
   const marker = `${isAsync ? "async " : ""}function ${name}(`;
@@ -28320,6 +28423,7 @@ eval(extractFunction("unchangedDraftLedgerMatches"));
 eval(extractFunction("isPlainObject"));
 eval(extractFunction("normalizeStandardServiceDecisions"));
 for (const name of ["recordSavedExclusions", "pendingReinclusionTagged", "restorePendingReinclusions"]) eval(extractFunction(name));
+eval(extractFunction("renderQuoteStepContents"));
 eval(extractFunction("applyQuoteSessionSnapshot", true));
 
 const savedBasis = { currency: "SGD", source: "local", id: "saved-reference", digest: savedDigest };
@@ -28407,10 +28511,14 @@ assert.deepStrictEqual(normalizeQuoteCommercialReview(durableReview), durableRev
 
         script = r"""
 function commitActiveOutputEditor(){return "unchanged";}
+// The rate in the box is in tests/test_own_currency_rate.py.
+function syncQuoteExchangeRateField() {}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
+const SavedLineAmounts = eval("(" + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0] + ")");
+function quoteFxMultiplier() { return 1; }
 
 function extractFunction(name) {
   const marker = `function ${name}(`;
@@ -28631,13 +28739,14 @@ eval([
   "quoteCommercialRestorationReviewReason",
   "setQuoteCommercialReview",
   "syncSelectedPricingReference",
-  "renderProfileOptions", "renderPricingReferenceChoices", "pricingReferenceFromSelectionValue",
+  "renderProfileOptions", "dropPickedReferenceThatIsGone", "renderPricingReferenceChoices", "pricingReferenceFromSelectionValue",
   "pricingReferenceChoiceIsOwed", "pickedPricingReference", "shownPricingReferenceValue",
   "quoteSessionSnapshotForRestoration",
   "validQuoteDraftVersion",
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches",
   "isPlainObject", "normalizeStandardServiceDecisions",
   "recordSavedExclusions", "pendingReinclusionTagged", "restorePendingReinclusions",
+  "renderQuoteStepContents",
   "applyQuoteSessionSnapshot",
   "applyPendingPricingReferenceSelection",
 ].map((name) => extractFunction(name)).join("\n"));
@@ -28735,6 +28844,8 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
+const SavedLineAmounts = eval("(" + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0] + ")");
+function quoteFxMultiplier() { return 1; }
 
 function extractFunction(name) {
   const marker = `function ${name}(`;
@@ -28904,6 +29015,7 @@ eval([
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches",
   "isPlainObject", "normalizeStandardServiceDecisions",
   "recordSavedExclusions", "pendingReinclusionTagged", "restorePendingReinclusions",
+  "renderQuoteStepContents",
   "applyQuoteSessionSnapshot",
   "mergeDashboardDraftSummaryDetails",
 ].map((name) => extractFunction(name)).join("\n"));
@@ -29215,6 +29327,11 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
+const SavedLineAmounts = eval("(" + source.match(/^class SavedLineAmounts \{[^]*?^\}/m)[0] + ")");
+// These quotes have no exchange rate.
+const quoteFxMultiplier = () => 1;
+const numberOrNull = eval("(" + source.match(/^function numberOrNull\([^]*?^\}/m)[0] + ")");
+const rowsAtQuoteRate = rows => rows;
 const scenario = JSON.parse(process.argv[1]);
 function extractFunction(name) {
   let start = source.indexOf(`function ${name}(`);
@@ -29235,7 +29352,7 @@ const constantNames = ["CSRF_HEADER_NAME", "ERROR_CODES", "GENERIC_FAILURE_MESSA
   "SERVER_JOB_TYPES", "FINAL_JOB_STATUSES", "ACTIVE_JOB_STARTING_MAX_AGE_MS", "ACTIVE_JOB_CLOCK_SKEW_MS",
   "ACTIVE_JOB_RUNNING_DRAFT_MAX_AGE_MS", "ACTIVE_JOB_RUNNING_BASIS_CHAT_MAX_AGE_MS",
   "ACTIVE_JOB_RUNNING_CONFIRM_BASIS_MAX_AGE_MS", "ACTIVE_JOB_RUNNING_GENERATION_MAX_AGE_MS"];
-if (scenario.path === "duplicate") constantNames.push("CURRENCY_KEPT_SOURCE", "QUOTE_SESSION_FILE_STORE_NAME",
+if (scenario.path === "duplicate") constantNames.push("CURRENCY_KEPT_SOURCE", "PICKED_REFERENCE_GONE_SOURCE", "QUOTE_SESSION_FILE_STORE_NAME",
   "QUOTE_COMMERCIAL_SNAPSHOT_SCHEMA", "QUOTE_COMMERCIAL_SNAPSHOT_VERSION", "QUOTE_COMMERCIAL_LIFECYCLES",
   "QUOTE_COMMERCIAL_SNAPSHOT_ORIGINS", "QUOTE_COMMERCIAL_PRESENCE_VALUES",
   "QUOTE_COMMERCIAL_SNAPSHOT_PRESENCE_KEYS", "PRICING_REFERENCE_DIGEST_RE", "PRICING_REFERENCE_SETTINGS_MODE_MANAGE",
@@ -29424,6 +29541,7 @@ const normalizeAnalysisMode = value => value || "standard";
 let imageUploadStatus = "";
 const setImageUploadStatus = message => { imageUploadStatus = message; };
 const analysisRunningMessage = () => "Synthetic analysis";
+const ANALYSIS_SENDING_MESSAGE = "Synthetic sending";
 const currentGenerator = () => ({ imageNoun: "image" });
 const missingDetailFields = () => [];
 const newClientJobId = () => "job-synthetic-stable";
@@ -29552,7 +29670,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startJobOnce", "showQuoteBeforeAnalysis", "handleDraftBasis", "handleGenerate", "giveExcelAlreadyMade", "downloadFileIsFresh", "lineItemsSayTheSame", "recoveryDraftValueFingerprint", "saveFinishedRun", "outputRowsAreTheLines", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow", "copiedQuoteBasis", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "forgetConfirmedCopiedMatches",
   "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "customerStepTextsAsSaved", "priceDuplicatedOutput",
-  "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "withTypedPricesInOtherCurrency", "typedPriceInOtherCurrency", "typedPriceCurrency", "copiedOutputRow", "copiedRowHasCataloguePrice", "includedBasisLines", "dropRefusedCopy",
+  "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "withTypedPricesInOtherCurrency", "typedPriceInOtherCurrency", "typedPriceCurrency", "copiedOutputRow", "copiedRowHasCataloguePrice", "includedBasisLines", "dropRefusedCopy", "draftHasOutput", "whileCopying", "openCopyOnPage",
   "sameLineItemSourceIdentities", "sameLineItemSourceOrder", "copiedRowsMissingMessage", "adoptGenerationOutputRows", "authenticationRecoveryNavigating"];
 if (scenario.realRefresh || scenario.kind === "excel" || scenario.kind === "dashboard-failure") required.push("getJson", "applySessionData", "renderAuthState");
 if (scenario.refreshBoundary) required.push("markPageUnloading");
@@ -29571,6 +29689,7 @@ for (const name of ["heldBecause", "quoteSessionSaveFailureFrom", "safeQuoteSess
   if (source.includes(`function ${name}(`)) required.push(name);
 }
 // These adapters supply only synthetic projection inputs and DOM/file effects.
+const resetPendingPricingReferenceSelection = () => {};
 const recoveryStore = new Map();
 window.localStorage = {
   setItem: (key, value) => { recoveryStore.set(key, value); snapshots.push({ ...JSON.parse(value), review: JSON.parse(value).quoteCommercialReview, files: scenario.path === "duplicate" ? [...persistedFiles.values()] : syntheticSessionFileRecordsFromDraft() }); },
@@ -29622,10 +29741,10 @@ const basisChatBrowserSnapshot = () => null;
 // Retain production validation and null handling rather than an identity adapter.
 required.push("normalizeActiveJob", "activeJobMaxAgeMs");
 if (scenario.originalBoundary) required.push("clearActiveJob", "activeJobBrowserSnapshot");
-if (scenario.originalBoundary || scenario.path === "duplicate") required.push("saveSessionState", "quoteWorkflowStage", "buildSessionSnapshot");
+if (scenario.originalBoundary || scenario.path === "duplicate") required.push("saveSessionState", "quoteWorkflowStage", "exchangeRatesByKey", "buildSessionSnapshot");
 if (scenario.path === "duplicate") required.push(
   "quoteSessionSnapshotForRestoration",
-  "applyQuoteSessionSnapshot", "forgetQuoteErrors", "activeJobBrowserSnapshot", "mergeDashboardDraftImagesWithAvailablePayloads",
+  "applyQuoteSessionSnapshot", "renderQuoteStepContents", "forgetQuoteErrors", "activeJobBrowserSnapshot", "mergeDashboardDraftImagesWithAvailablePayloads",
   "dashboardDraftPayloadIsReferenceFile", "dashboardDraftLogoSessionFileKey",
   "dashboardDraftImagePayloadMatches", "dashboardDraftImageFileFieldsMatch", "quoteCommercialSnapshotRawValues", "normalizeQuoteCommercialSnapshot",
   "quoteCommercialSnapshotPricingBasis", "quoteCommercialStrictDataEqual", "quoteCommercialRestorationReviewReason",
@@ -32143,7 +32262,7 @@ assert.ok(!standardHtml.includes(">High Quality<"));
         self.assertIn('basis: "Confirm Quotation Basis"', js)
         self.assertIn("basisConfirmBlockReason", js)
         self.assertIn("Resolve all review lines before confirming quotation basis.", js)
-        self.assertIn('confirmBasis();', js)
+        self.assertIn('confirmBasis({ press: options });', js)
         next_body = js.split("async function goToNextSidePanel", 1)[1].split("function handleQuoteBasisClick", 1)[0]
         blocked_basis_body = js.split("function showBlockedBasisAction", 1)[1].split("function basisTagLabel", 1)[0]
         self.assertIn('if (step === "basis" && !state.quoteViewOnly) showBlockedBasisAction(reasonNow);', next_body)
@@ -32297,7 +32416,7 @@ eval([
   "basisOrderValue",
   "quoteBasisOutputEntries",
   "basisOutputLineCount",
-  "unresolvedConfirmLines",
+  "unresolvedConfirmLines", "undecidedLines",
   "quoteOutputProgressForNavigation",
   "hasOpenClarificationQuestion", "askedQuantityReason", "basisQuantityIsAsked", "basisConfirmBlockReason",
   "outputComparableText",
@@ -32328,6 +32447,7 @@ eval([
             "basisLinePillLabel",
             "basisQuantityText",
             "basisQuantityDisplayLabel",
+            "basisQuantityClass",
             "basisConfidenceLabel",
             "basisTotalLineCount",
             "basisTotalLineLabel",
@@ -32338,6 +32458,8 @@ eval([
             "basisPillTitle",
             "catalogBackedBasisDisplayParts",
             "basisLineTextHtml",
+            "listPriceText",
+            "possibleMatchTexts",
             "basisPossibleMatchesHtml",
             "comparableCatalogueReferenceKey",
             "basisCatalogueQuantityItem",
@@ -33177,6 +33299,7 @@ function setDownloadFiles(files = []) { state.downloadFiles = files; }
 function updateQuoteBasisCard(source) { state.updatedSource = source; }
 function setSidePanel(panelName, options = {}) { state.sidePanel = panelName; state.sidePanelOptions = options; }
 function resetBasisChatProposal() { state.basisChat.proposal = null; }
+const basisAnswerJump = { go() {} };
 function invalidateBasisChatAuthority() { state.activeJob = null; state.basisChat.proposal = null; state.basisChat.authorityOwner = null; state.basisChat.busyOwnerId = null; state.basisChat.completionNotice = null; }
 function closeBasisChatOverlay() { state.overlayClosed = true; }
 function syncControlStates() { state.synced = true; }
@@ -33826,7 +33949,7 @@ eval([
   "formatAmount",
   "quoteFxMultiplier", "outputRowFxMultiplier",
   "roundCommercialCents",
-  "quoteAmountValue",
+  "convertedLineAmount", "outputRowQuoteAmount", "quoteUnitPriceValue",
   "synchronizeOwnedOutputRowPrice",
   "recalculateOutputRow",
   "normalizeOutputRow",
@@ -34046,7 +34169,7 @@ eval([
   "formatAmount",
   "quoteFxMultiplier", "outputRowFxMultiplier",
   "roundCommercialCents",
-  "quoteAmountValue",
+  "convertedLineAmount", "outputRowQuoteAmount", "quoteUnitPriceValue",
   "synchronizeOwnedOutputRowPrice",
   "recalculateOutputRow",
   "normalizeOutputRow",
@@ -44055,7 +44178,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 fresh.update({"quote_currency": "USD", "quote_exchange_rate": 0.7391})
                 [converted] = webapp.normalize_line_items_for_quote_basis_review(fresh)
                 self.assertEqual(converted["pricing_basis_amount"], 28.80)
-                self.assertEqual(converted["approved_quote_amount"], 21.29)  # 28.80 x 0.7391 = 21.28608
+                self.assertEqual(converted["approved_quote_amount"], 21.28)  # 14.40 x 0.7391 = 10.64304, so 2 x 10.64
                 repeated = {**fresh, "line_items": [converted]}
                 self.assertEqual(webapp.normalize_line_items_for_quote_basis_review(repeated), [converted])
 
@@ -44344,7 +44467,9 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             ("excluded", "Counter-height stool", {"tag": "Exclude"}, "ineligible"),
             ("custom", "Counter-height stool", {"custom_pricing": True}, "ineligible"),
             ("different-keyword", "Counter-height stool", {"keyword": "synthetic-counter-unit"}, "ineligible"),
-            ("ambiguous-reference", "Counter-height stool", {"ambiguous": True}, "contradiction"),
+            # Two items share the name: the one staff pick is the one (#446 row 62).
+            ("shared-name", "Counter-height stool", {"ambiguous": True}, ""),
+            ("shared-name-conflict", "Counter unit", {"ambiguous": True}, "contradiction"),
             ("conflicting-colour", "Black stool", {"colour": True}, "contradiction"),
         ]
         for label, description, options, expected in cases:
@@ -48197,7 +48322,7 @@ function normalizeUnit(value = "") {
 }
 function normalizeCurrencyLabel(value = "") { return String(value || "").trim().toUpperCase(); }
 function numberOrNull(value) { const number = Number(value); return Number.isFinite(number) ? number : null; }
-function quoteAmountValue(value) { return roundCommercialCents(value); }
+function outputRowQuoteAmount(row, { basisAmount }) { return roundCommercialCents(basisAmount); }
 function quoteFxMultiplier() { return 1; }
 function collectQuoteCurrency() { return "SGD"; }
 const PricingReferenceMemory = eval("(" + /\nclass PricingReferenceMemory [\s\S]*?\n}\n/.exec(source)[0].trim() + ")");
