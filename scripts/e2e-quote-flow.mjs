@@ -1016,7 +1016,7 @@ const scenarios = {
   // with nothing changed and in a duplicate. A line staff change takes the rule, and so do all lines once the rate changes,
   // also where the earlier way gives the changed line the amount it had.
   "converted-amounts": {
-    seconds: 85, // 75 before the copy whose rate changed (#445)
+    seconds: 95, // 53 in CI run 52714731323, before the copy in another currency (#445)
     draft: cannedDraft([carpet(5), partition(8.7), chair(21)]),
     async steps(flow) {
       // At 0.7391537: 14.40 is 10.64, 40.25 is 29.75 and 6.00 is 4.43. Their lines are 72.00, 350.18 and 126.00 or 132.00 in SGD.
@@ -1077,36 +1077,34 @@ const scenarios = {
 
       // In a duplicate too. 6 x 10.64 = 63.84, and back at 5 it is 53.20; the lines beside it stay.
       // Also when the page is loaded again before the copy has its prices.
-      const prices = "**/api/quote-sessions/pricing-selections";
-      const asked = new Promise((resolve) => { flow.page.route(prices, resolve, { times: 1 }); });
-      await flow.page.locator(`#dashboardSessionsList [data-quote-session-id="${id}"]`).click();
-      await flow.page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
-      await asked;
-      await flow.refresh();
-      await flow.idle();
-      assert(await flow.quoteId() !== id, "the copy did not open after the refresh");
+      assert(await flow.duplicateRefreshed(id) !== id, "the copy did not open after the refresh");
       await flow.checkOutput(saved);
       await flow.toDashboard();
-      // Its rate changed in another tab before that: 5 x 10.64 = 53.20, 8.7 x 29.75 = 258.825 and 22 x 4.44 = 97.68, as below,
-      // and not the amounts of the rate before.
-      const heldAgain = new Promise((resolve) => { flow.page.route(prices, (route) => resolve(route.request().postDataJSON()), { times: 1 }); });
-      await flow.page.locator(`#dashboardSessionsList [data-quote-session-id="${id}"]`).click();
-      await flow.page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
-      const { quote_session: { session_id: otherRateId } } = await heldAgain;
-      const tab = new QuoteFlow(flow.run, await flow.page.context().newPage());
-      await tab.page.goto(flow.run.server.baseUrl + "/", { waitUntil: "domcontentloaded" });
-      await tab.loaded();
-      await flow.run.openDashboardQuote(tab.page, otherRateId);
-      await flow.run.openPanel(tab.page, "customer");
-      await tab.page.locator("#quoteExchangeRate").fill("0.7392");
-      await tab.page.locator("#quoteExchangeRate").press("Tab");
-      await tab.toDashboard();
-      await tab.page.close();
-      await flow.refresh();
-      await flow.idle();
-      same(await flow.quoteId(), otherRateId, "the copy whose rate was changed did not open after the refresh");
-      await flow.checkQuote(quote(["53.20", "258.83", "97.68"], ["409.71", "36.87", "446.58"], { prices: ["10.64", "29.75", "4.44"] }), ["xlsx"]);
-      await flow.toDashboard();
+      // Changed in another tab before that, it has the amounts of what it was changed to, as below: at another rate 22 x 4.44 =
+      // 97.68, and in another currency at the same rate 22 x 4.43 = 97.46.
+      const inAnotherTab = {
+        rate: ["USD", "0.7392", quote(["53.20", "258.83", "97.68"], ["409.71", "36.87", "446.58"], { prices: ["10.64", "29.75", "4.44"] })],
+        currency: ["EUR", "0.7391537", { ...quote(["53.20", "258.83", "97.46"], ["409.49", "36.85", "446.34"]), currency: "EUR" }],
+      };
+      for (const [what, [currency, rate, expected]] of Object.entries(inAnotherTab)) {
+        let changedId = "";
+        const openId = await flow.duplicateRefreshed(id, async (copyId) => {
+          changedId = copyId;
+          const tab = new QuoteFlow(flow.run, await flow.page.context().newPage());
+          await tab.page.goto(flow.run.server.baseUrl + "/", { waitUntil: "domcontentloaded" });
+          await tab.loaded();
+          await flow.run.openDashboardQuote(tab.page, copyId);
+          await flow.run.openPanel(tab.page, "customer");
+          await tab.page.locator("#quoteCurrency").selectOption(currency);
+          await tab.page.locator("#quoteExchangeRate").fill(rate);
+          await tab.page.locator("#quoteExchangeRate").press("Tab");
+          await tab.toDashboard();
+          await tab.page.close();
+        });
+        same(openId, changedId, `the copy whose ${what} was changed did not open after the refresh`);
+        await flow.checkQuote(expected, ["xlsx"]);
+        await flow.toDashboard();
+      }
       const copyId = await flow.duplicate(id);
       await flow.checkOutput(saved);
       await flow.toDashboard();

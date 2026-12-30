@@ -22856,12 +22856,6 @@ function finishDashboardOperation() {
   if (!state.isPageUnloading) clearDashboardOperation();
 }
 
-// Whether the copy was saved before, by a page that has gone since or by a save whose answer was lost.
-async function copyIsOnServer({ targetSessionId }) {
-  await loadQuoteDashboard({ showLoading: false });
-  return state.quoteSessions.some((session) => safeQuoteSessionId(session.session_id || "") === targetSessionId);
-}
-
 async function resumeDashboardOperation(operation = restoredDashboardOperation()) {
   const normalized = normalizeDashboardOperation(operation || {});
   if (!normalized || normalized.browserRecoveryScope !== currentBrowserRecoveryScope()) return false;
@@ -22869,7 +22863,9 @@ async function resumeDashboardOperation(operation = restoredDashboardOperation()
   setDashboardLoadingState(true, dashboardOperationLoadingOptions(normalized));
   showDashboard({ load: false });
   if (normalized.type === "duplicate") {
-    if (await copyIsOnServer(normalized)) return openSavedCopy(normalized);
+    await loadQuoteDashboard({ showLoading: false });
+    const existingTarget = state.quoteSessions.find((session) => safeQuoteSessionId(session.session_id || "") === normalized.targetSessionId);
+    if (existingTarget) return openSavedCopy(normalized);
     return duplicateDashboardQuote(normalized.sourceSessionId, { resume: true, targetSessionId: normalized.targetSessionId, operation: normalized });
   }
   return modifyDashboardQuote(normalized.sourceSessionId, { resume: true, operation: normalized });
@@ -23434,11 +23430,11 @@ function copyWaitsForPrices(sourceRows, rows) {
 }
 
 // Whether the copy still has the currency and rate its source was saved with. One changed since, as in another tab, ends the
-// source's amounts. In the currency of its prices a quote is at 1, whatever rate it was saved with.
+// source's amounts.
 function copyHasRateOf(source) {
   const { currency, exchange_rate: rate = 1 } = source.quoteDetails || {};
   return normalizeCurrencyLabel(currency || selectedPricingReferenceCurrency()) === collectQuoteCurrency()
-    && (quoteIsInReferenceCurrency() || quoteFxMultiplier(rate) === quoteFxMultiplier());
+    && quoteFxMultiplier(rate) === quoteFxMultiplier();
 }
 
 // The page was loaded again after the first save of a copy: the copy is on the server, maybe without its catalogue prices.
@@ -23529,14 +23525,12 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     const copied = await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, operation.targetSessionId, operationIsCurrent);
     if (!copied) return false;
     if (copied.error !== undefined && !copied.notSaved) {
-      // Not acknowledged, yet on the server: the first save this page sent before it was loaded again got there first, or the
-      // answer to this one was lost. It is finished as one that was there when the page came back.
-      if (isResume && operationIsCurrent() && await copyIsOnServer(operation) && operationIsCurrent()) return openSavedCopy(operation);
+      // Refused because the first save this page sent before it was loaded again got there first: the copy is on the server,
+      // and is finished as one that was there when the page came back.
+      if (isResume && operationIsCurrent() && quoteSaveConflict.held() && quoteHeldCode() === "BASIS_STALE") return openSavedCopy(operation);
       if (!state.isPageUnloading) {
         // Not once the person has signed out or is asked to sign in again: the page is then no longer this copy's.
-        // A copy taken up again holds nothing of staff's: refused, it goes too, or the page would save it later without its
-        // prices and without a word. One this page cannot save any more stays, with its two ways out.
-        if ((copied.neverSaved || (isResume && !quoteSaveConflict.held())) && operationIsCurrent()) dropRefusedCopy();
+        if (copied.neverSaved && operationIsCurrent()) dropRefusedCopy();
         clearDashboardOperation();
         dashboardRestoreError(copied.error || "The duplicated quote could not be saved.", "INTERNAL_ERROR");
       }
@@ -28789,7 +28783,8 @@ async function boot() {
     // A draft too early to be listed on the Dashboard stays open instead,
     // because leaving would discard it. So does a quote this page cannot save:
     // it says so below, so its work is never dropped by Modify later (#209).
-    if (newSignIn && !resumesAnalysis && !quoteSaveConflict.held() && keptQuoteIsOnDashboard()) {
+    // And so does a copy that was refused just now: leaving would close what says why (#445).
+    if (newSignIn && !goesOn && !resumesAnalysis && !quoteSaveConflict.held() && keptQuoteIsOnDashboard()) {
       await returnToDashboard();
     }
   } else {

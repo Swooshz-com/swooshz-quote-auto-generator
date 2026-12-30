@@ -453,6 +453,18 @@ export class QuoteFlow {
     return id;
   }
 
+  // Duplicate Quote, and the page is loaded again before the copy has its prices, after `beforeRefresh`; returns the id of the
+  // quote that is open then.
+  async duplicateRefreshed(quoteId, beforeRefresh = async () => {}) {
+    const asked = new Promise((resolve) => { this.page.route("**/api/quote-sessions/pricing-selections", (route) => resolve(route.request().postDataJSON()), { times: 1 }); });
+    await this.page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).click();
+    await this.page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
+    await beforeRefresh((await asked).quote_session.session_id);
+    await this.refresh();
+    await this.idle();
+    return this.quoteId();
+  }
+
   // Duplicate Quote refused: staff are told, and the Dashboard lists no new quote, also after a refresh.
   async duplicateRefused(quoteId, why, { beforeRefresh = async () => {} } = {}) {
     await this.listHere();
