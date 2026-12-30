@@ -51,7 +51,8 @@ create, test, delete, with no new decisions per run.
   Pass A also runs the Quote Basis click probe on the largest of those quotes.
   Between the two, the agent and then the owner test the candidate on the copy
   (UAT), and live waits for the owner's UAT pass. If Pass B fails,
-  `scripts/live_rollback.py` pins and deploys the previous image. After Pass B
+  `scripts/live_rollback.py` puts the previous image back and asks live which
+  version it runs. After Pass B
   the agent runs the same feature checklist on live with made-up items, and
   live is rolled back if it fails (step 8.6). Paid AI on a
   run is capped at US$1 (`scripts/lib/ai-budget.mjs`) and never starts without
@@ -848,9 +849,25 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      configuration without them. An earlier image ignores them, so a rollback
      can leave them set.
    - Commit the one-line image pin and its source comment on the
-     `deployment/internal` branch and deploy in Coolify. Record the UTC time
-     the deployment finished as `$switchedAt` (for example
-     `2026-11-21T03:00:00Z`).
+     `deployment/internal` branch, and push it.
+   - Coolify holds live at one fixed commit and builds that one, whatever the
+     branch says. In Coolify, app `quote-internal`, **Git Source**: when the
+     commit there is a fixed one (not `HEAD`), set it to the full id of the
+     commit just pushed, save, and read it back. Without this, Coolify builds
+     the previous version again and the deployment still says finished.
+   - Deploy in Coolify. Record the UTC time the deployment finished as
+     `$switchedAt` (for example `2026-11-21T03:00:00Z`).
+   - Ask live. These two must print the same id, and it must not be the
+     previous version's (the second line with the previous commit). Until they
+     do, live has not switched: read the commit in Coolify again, before 8.4.
+
+     ```powershell
+     curl.exe -sf "https://<live host>/static/app.js?asked=$(Get-Random)" -o "$out\live-app-new.js"; git hash-object --no-filters "$out\live-app-new.js"
+     git rev-parse <candidate commit>:webapp/static/app.js
+     ```
+
+     If both versions have the same `app.js`, use another file of
+     `webapp/static` that differs, or look at the image live runs.
 
    **8.4 Pass B: the live read-only walk.** Run the live read-only check with
    the same manifest and Pass A's result. It reads the live sign-in from
@@ -914,12 +931,39 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
    It keeps the candidate only for a passing Pass B result that walked live's
    host (compared by hash), started after `$switchedAt`, downloaded nothing
-   and compared the files with Pass A. Exit 0 keeps the candidate. Exit 10
-   means it pinned the previous image, pushed the pin and Coolify finished
-   deploying it: run Pass B again on the previous image and record the
-   release as failed. Exit 2 refused before any effect and exit 1 failed
-   part way: live may still run the candidate, so pin the previous image by
-   hand and deploy at once. When `files compared with Pass A` is the only step
+   and compared the files with Pass A. Otherwise it goes back in this order: it
+   pins the previous image and pushes the pin, moves the commit Coolify holds
+   for live to that new commit and reads it back (Coolify builds the commit it
+   holds, whatever the branch says; with none held it takes the branch's
+   newest and nothing is moved), deploys, and then asks live. Its exits:
+   - **0** keeps the candidate.
+   - **10** means that live itself answers with the previous version: the page
+     files under `/static/` that differ between the two versions are the previous
+     version's. It does not show the image id or the settings. Run Pass B again
+     on the previous image and record the release as failed.
+   - **2** refused: this run changed nothing, and it did not ask live, which
+     may already run either version. When an earlier run left a record, go on
+     from that one, and ask live (the last step of a rollback by hand, below).
+     Else correct what it names and run it again, or go back by hand.
+   - **1** stopped part way, or live did not show the previous version: live may
+     still run the candidate.
+     - Do not run it again. Go back by hand at once, from the record's `next`.
+       Only when `next` says that the run changed nothing (Coolify did not
+       answer at the start) may it be run again.
+     - The record says what was done (`steps`), what may or may not have happened
+       (`under_way`) and what was not done (`not_done`).
+     - The same command again is refused (2) and gives the same next step. The
+       script never writes over the record of a run that began and did not end
+       as rolled back, nor over a file it cannot read as its own.
+     - Once live has answered with the previous version, the run is settled. Keep
+       its record with the release's evidence and give a later rollback a new
+       `--record` file. That is safe: every run checks the checkout's pin before
+       it changes anything, and asks live at its end.
+     - When the two versions have the same page files, it always ends as 1,
+       because live's answer cannot tell them apart (the plan without
+       `--execute` says it beforehand): look at the image live runs.
+
+   When `files compared with Pass A` is the only step
    of Pass B that failed, a person decides before the rollback is run:
    - `no longer on live`: ask staff who deleted the quote. Somebody did: in
      order. Nobody did, or you cannot find out: the release lost it.
@@ -931,28 +975,49 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
    All in order: record who said what and what was compared, and keep the
    candidate without the rollback command, which rolls back every failed result.
-   Anything else: run it. A failed identity check also means pinning the
-   previous image and deploying again.
+   Anything else: run it. A failed identity check also means going back, by
+   hand as below.
    - **What staff see after a rollback** (seen on 25 Dec 2026 on the version
      before): a quote analysed on the newer version and not yet confirmed opens,
      but Duplicate says "Failed. Please try again." and makes no copy; confirm
      it first. Nothing is lost. A download that answers 404 just after the file
      was made works when it is pressed again.
-   - **A rollback by hand** puts back both lines `scripts/live_rollback.py`
-     changes, in one commit on `deployment/internal`: the image pin and its
-     `# Application image source:` line, set to the previous version's commit.
-     Step 1 of the next release reads which version live runs from that
-     source line, so a pin put back alone makes the next release compare
-     itself with a version live no longer runs.
+   - **A rollback by hand** goes the same way as the script, in this order:
+     1. The settings that must go back first (**Retired names on rollback**,
+        above). The script does not set them either.
+     2. Both lines `scripts/live_rollback.py` changes, in one commit on
+        `deployment/internal`, pushed: the image pin and its
+        `# Application image source:` line, set to the previous version's commit.
+        Step 1 of the next release reads which version live runs from that
+        source line, so a pin put back alone makes the next release compare
+        itself with a version live no longer runs.
+     3. In Coolify, app `quote-internal`, **Git Source**: when the commit there
+        is a fixed one (not `HEAD`), set it to the full id of the commit from
+        2, save, and read it back. Without this, Coolify builds the candidate
+        again and the deployment still says finished.
+     4. **Redeploy**, and wait until the deployment has finished.
+     5. Ask live. These two must print the same id, and it must not be the
+        candidate's (the second line with the candidate's commit):
+
+        ```powershell
+        curl.exe -sf "https://<live host>/static/app.js?asked=$(Get-Random)" -o "$out\live-app-back.js"; git hash-object --no-filters "$out\live-app-back.js"
+        git rev-parse <previous commit>:webapp/static/app.js
+        ```
+
+        Until they do, live is not back: read the commit in Coolify again
+        (step 3), then go on from there. If both versions have the same
+        `app.js`, use another file of `webapp/static` that differs, or look at
+        the image live runs.
    - Keep the previous version's branch or tag on GitHub until the owner's
      own test on live has passed (8.6): until then live may go back to it,
      and step 1 reads its commit.
    - When a live migration is applied, move `LIVE_MIGRATION_HEAD` in
      `tests/disposable_database_mode.py` and the expected head in
      `tests/test_disposable_database_mode.py` in the next change, so CI keeps
-     recording live's schema. The app's database mode runs on
-     `APP_MIGRATION_HEAD` there: the oldest head the app's quote storage works on, which the
-     release applies on live before its deploy.
+     recording live's schema. The app's database mode in CI runs on live's head,
+     or on `APP_MIGRATION_HEAD` there while that is newer: the oldest head the
+     app's quote storage works on, which the release applies on live before its
+     deploy.
 
    **8.6 The same feature run on live, then the owner's turn.** A release is
    done only when the feature run that passed on the copy has also passed on
@@ -1026,8 +1091,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      re-analysed quote).
    - **Any other failure rolls live back.** Delete the run's items first, the
      pricing reference before the rest, because staff can pick it; if the app
-     cannot, do it right after the rollback. Pin the previous image by hand
-     and deploy, as 8.5 says for a failed identity check. Run Pass B again on
+     cannot, do it right after the rollback. Go back by hand, as 8.5 says.
+     Run Pass B again on
      the previous image, record the release as failed and send the fix to the
      builder. A fault in the run's own script is not an app failure: correct
      it through a reviewed and merged change and repeat the run, which has not
