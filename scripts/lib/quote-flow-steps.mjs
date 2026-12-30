@@ -449,6 +449,7 @@ export class QuoteFlow {
 
   // Duplicate Quote refused: staff are told, and the Dashboard lists no new quote, also after a refresh.
   async duplicateRefused(quoteId, why, { beforeRefresh = async () => {} } = {}) {
+    await this.listHere();
     const before = await this.page.locator("#dashboardTotalSessions").innerText();
     await this.page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).click();
     await this.page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
@@ -456,6 +457,7 @@ export class QuoteFlow {
     await beforeRefresh();
     await this.page.reload();
     await this.page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy() && state.activeAppView === "dashboard", null, { timeout: 60000 });
+    await this.listHere();
     same(await this.page.locator("#dashboardTotalSessions").innerText(), before, "a refused duplicate left a quote behind");
   }
 
@@ -500,8 +502,14 @@ export class QuoteFlow {
     await this.page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
   }
 
+  // The Dashboard shows its list, or that it could not be read. Until then its counts are a dash (#429).
+  async listHere() {
+    await this.page.waitForFunction(() => !state.quoteSessionsLoading && !appIsBusy(), null, { timeout: 60000 });
+  }
+
   // The Dashboard's three counts: quotes, generated, with a file.
   async checkCounts(expected, message) {
+    await this.listHere();
     same(await this.page.evaluate(() => ["#dashboardTotalSessions", "#dashboardGeneratedSessions", "#dashboardExportedSessions"]
       .map((selector) => Number(document.querySelector(selector).innerText))), expected, message);
   }

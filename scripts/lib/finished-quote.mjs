@@ -20,7 +20,7 @@ with sqlite3.connect(sys.argv[2]) as database:
             database.execute(f"insert or replace into {table} ({', '.join(row)}) values ({', '.join('?' * len(row))})", values)
 database.close()
 print(json.dumps(kept["quotes"]))`;
-const DRAFT = cannedDraft([
+export const DRAFT = cannedDraft([
   { id: "vinyl", section: "Synthetic Floors", text: "sqm synthetic vinyl floor finish", quantity: 8, unit: "sqm", keyword: "synthetic-floors-synthetic-vinyl-floor-finish" },
   { id: "carpet", section: "Synthetic Floors", text: "sqm synthetic carpet tile", quantity: 36, unit: "sqm", keyword: "synthetic-floors-synthetic-carpet-tile" },
   { id: "chair", section: "Synthetic Rentals", text: "nos. synthetic cafe chair", quantity: 4, unit: "nos", keyword: "synthetic-rentals-synthetic-cafe-chair" },
@@ -78,8 +78,9 @@ export class FinishedQuoteChecks {
     return id;
   }
 
-  async priced(details = DETAILS) {
-    await this.run.buildToBasis(this.page, { details });
+  // references: files beside the render.
+  async priced(details = DETAILS, references = []) {
+    await this.run.buildToBasis(this.page, { details, references });
     await this.run.tickOpenLines(this.page);
     await this.flow.confirmPricing();
     await this.flow.typePrice("sqm synthetic vinyl floor finish", "11");

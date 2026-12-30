@@ -3540,7 +3540,7 @@ async function verifyConcurrentInitialDraftSaveUsesSingleSession(page) {
     const countText = document.querySelector("#dashboardSessionCount")?.textContent || "";
     const emptyState = document.querySelector("#dashboardEmptyState");
     const sessionList = document.querySelector("#dashboardSessionsList");
-    return !/Loading sessions/i.test(countText)
+    return !/Loading quote sessions/i.test(countText)
       && ((emptyState && !emptyState.hidden) || (sessionList && !sessionList.hidden));
   }, null, { timeout: 15000 });
   const emptyNewQuoteButton = page.locator("#dashboardEmptyNewQuoteButton:not([disabled])");
@@ -3585,7 +3585,7 @@ async function verifyConcurrentInitialDraftSaveUsesSingleSession(page) {
     const countText = document.querySelector("#dashboardSessionCount")?.textContent || "";
     const emptyState = document.querySelector("#dashboardEmptyState");
     const sessionList = document.querySelector("#dashboardSessionsList");
-    return !/Loading sessions/i.test(countText)
+    return !/Loading quote sessions/i.test(countText)
       && ((emptyState && !emptyState.hidden) || (sessionList && !sessionList.hidden));
   }, null, { timeout: 15000 });
 }
@@ -3597,7 +3597,7 @@ async function verifyInitialDraftSaveReservesSessionIdBeforeNetwork(page) {
     const countText = document.querySelector("#dashboardSessionCount")?.textContent || "";
     const emptyState = document.querySelector("#dashboardEmptyState");
     const sessionList = document.querySelector("#dashboardSessionsList");
-    return !/Loading sessions/i.test(countText)
+    return !/Loading quote sessions/i.test(countText)
       && ((emptyState && !emptyState.hidden) || (sessionList && !sessionList.hidden));
   }, null, { timeout: 15000 });
   const emptyNewQuoteButton = page.locator("#dashboardEmptyNewQuoteButton:not([disabled])");
@@ -3657,7 +3657,7 @@ async function verifyInitialDraftSaveReservesSessionIdBeforeNetwork(page) {
     const countText = document.querySelector("#dashboardSessionCount")?.textContent || "";
     const emptyState = document.querySelector("#dashboardEmptyState");
     const sessionList = document.querySelector("#dashboardSessionsList");
-    return !/Loading sessions/i.test(countText)
+    return !/Loading quote sessions/i.test(countText)
       && ((emptyState && !emptyState.hidden) || (sessionList && !sessionList.hidden));
   }, null, { timeout: 15000 });
 }
@@ -3669,7 +3669,7 @@ async function verifyDashboardNewQuoteDoesNotSaveHiddenDraft(page) {
     const countText = document.querySelector("#dashboardSessionCount")?.textContent || "";
     const emptyState = document.querySelector("#dashboardEmptyState");
     const sessionList = document.querySelector("#dashboardSessionsList");
-    return !/Loading sessions/i.test(countText)
+    return !/Loading quote sessions/i.test(countText)
       && ((emptyState && !emptyState.hidden) || (sessionList && !sessionList.hidden));
   }, null, { timeout: 15000 });
   const emptyNewQuoteButton = page.locator("#dashboardEmptyNewQuoteButton:not([disabled])");
@@ -3723,7 +3723,7 @@ async function verifyDashboardNewQuoteDoesNotSaveHiddenDraft(page) {
     const countText = document.querySelector("#dashboardSessionCount")?.textContent || "";
     const emptyState = document.querySelector("#dashboardEmptyState");
     const sessionList = document.querySelector("#dashboardSessionsList");
-    return !/Loading sessions/i.test(countText)
+    return !/Loading quote sessions/i.test(countText)
       && ((emptyState && !emptyState.hidden) || (sessionList && !sessionList.hidden));
   }, null, { timeout: 15000 });
 }
@@ -3735,7 +3735,7 @@ async function verifyDashboardClearsStaleSessionsBeforeRefresh(page) {
     const countText = document.querySelector("#dashboardSessionCount")?.textContent || "";
     const emptyState = document.querySelector("#dashboardEmptyState");
     const sessionList = document.querySelector("#dashboardSessionsList");
-    return !/Loading sessions/i.test(countText)
+    return !/Loading quote sessions/i.test(countText)
       && ((emptyState && !emptyState.hidden) || (sessionList && !sessionList.hidden));
   }, null, { timeout: 15000 });
   const staleCount = await page.evaluate(() => {
@@ -4945,7 +4945,7 @@ async function main() {
       const countText = document.querySelector("#dashboardSessionCount")?.textContent || "";
       const emptyState = document.querySelector("#dashboardEmptyState");
       const sessionList = document.querySelector("#dashboardSessionsList");
-      return !/Loading sessions/i.test(countText)
+      return !/Loading quote sessions/i.test(countText)
         && ((emptyState && !emptyState.hidden) || (sessionList && !sessionList.hidden));
     }, null, { timeout: 15000 });
     const dashboardShot = await screenshot(page, "dashboard.png");

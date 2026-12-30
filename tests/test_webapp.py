@@ -20907,6 +20907,8 @@ eval([
   "sidePanelBlockReason",
   "canStartAnalysis",
 ].map(extractFunction).join("\n"));
+let picturesAreComing = false;
+const draftFileContents = { picturesAreComing: () => picturesAreComing };
 
 const restoredDetails = quoteDetailsWithFallbackDefaults(
   {
@@ -20937,6 +20939,9 @@ assert.strictEqual(
 );
 assert.strictEqual(hasReferenceFilesForNavigation(), true);
 assert.strictEqual(hasReferenceFilesForAnalysis(), false);
+picturesAreComing = true; // the server holds them, and an analysis takes them by their key (#429)
+assert.strictEqual(startAnalysisBlockReason(), "");
+picturesAreComing = false;
 state.images = [{ name: "render.jpg", type: "image/jpeg", size: 12, data_url: "data:image/jpeg;base64,ZmFrZQ==" }];
 assert.strictEqual(startAnalysisBlockReason(), "");
 elements.companyDateLabel.value = "";

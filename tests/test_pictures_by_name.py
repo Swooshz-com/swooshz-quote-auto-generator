@@ -172,6 +172,41 @@ class PicturesByNameTest(unittest.TestCase):
         with mock.patch.object(s, "configured_artifact_storage_mode", return_value="database"), self.assertRaises(s.SqagStorageAccessError):
             s.payload_with_saved_pictures(self.quote.request(images=[self.named("render-1")]), "draft", self.fixture.auth)
 
+    def open_quote(self, headers=None, status=200):
+        got, answer = self.quote.ask("GET", f"{SAVE}/{self.quote.session}", headers=headers)
+        self.assertEqual(got, status, answer)
+        return answer.get("quote_session")
+
+    def test_a_quote_opens_without_its_pictures_contents_only_when_the_page_asks_so(self):
+        """The page asks for the contents behind the open quote: the first answer reads the logo alone from storage."""
+        later = {"X-SQAG-Pictures": "later"}
+        whole = self.open_quote()
+        self.assertEqual([bool(file.get("data_url")) for file in whole["draft_files"]], [True, True, True])
+        for headers in ({"X-SQAG-Pictures": "now"}, {"X-SQAG-Pictures": ""}):
+            self.assertEqual(self.open_quote(headers)["draft_files"], whole["draft_files"])
+        self.reads.reset_mock()
+        first = self.open_quote(later)
+        self.assertEqual(self.reads.call_count, 1, "only the logo is read")
+        # The same quote and the same files in the same order; a picture lacks its contents and no storage fact is told.
+        self.assertEqual(first["draft_files"], [{key: value for key, value in file.items() if key != "data_url" or file["file_role"] != "reference"}
+                                                for file in whole["draft_files"]])
+        self.assertEqual({key: value for key, value in first.items() if key != "draft_files"},
+                         {key: value for key, value in whole.items() if key != "draft_files"})
+        self.lose_the_files()
+        self.open_quote(later, status=503)  # the logo is gone too
+        self.open_quote(status=503)
+
+    def test_files_kept_in_the_database_or_on_disk_follow_the_same_rule(self):
+        records = [self.file("render-1", artifact_kind="kind", sha256="0" * 64), self.file("old", file_role=""), self.file("logo-1", file_role="quote_company_logo")]
+        self.assertEqual([s.picture_without_contents(record) for record in records],
+                         [{key: value for key, value in self.file("render-1").items() if key != "data_url"}, None, None])
+        public = {"session_id": "quote-local", "draft_files": records}
+        with mock.patch.object(s, "get_quote_session", side_effect=lambda *args, **kwargs: copy.deepcopy(public)):
+            local = s.LocalSqagStorage()
+            self.assertEqual(local.get_quote_session("quote-local", include_draft_state=True), public)
+            self.assertEqual(["data_url" in file for file in local.get_quote_session("quote-local", include_draft_state=True, pictures_later=True)["draft_files"]],
+                             [False, True, True])
+
     def test_an_excel_notes_the_same_picture_as_with_its_contents_and_reads_no_file(self):
         noted, reads = {}, {}
         for how, images in (("sent", [self.file("render-1"), self.file("render-2")]), ("named", [self.named("render-1"), self.named("render-2")]),

@@ -1,6 +1,7 @@
 // Shared setup for browser checks that build a quote in the real UI against the owner-UAT mock harness
 // (tests/owner_uat_mock_harness.py): a deterministic AI reply, synthetic files, loopback only, no paid AI.
 import { signIn } from "../internal-password-browser-test.mjs";
+import { picturesHere } from "./basis-click-probe.mjs";
 import { SyntheticBrowserBoundary, freshBrowserRun } from "../synthetic-browser-boundary.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -452,7 +453,8 @@ export class SyntheticQuoteRun {
     await page.locator("#sideNextButton").click();
   }
 
-  async openDashboardQuote(page, sessionId) {
+  // Until the quote is whole; picturesFollow: as soon as staff can work on it, its pictures still on their way.
+  async openDashboardQuote(page, sessionId, { picturesFollow = false } = {}) {
     await leaveOpenQuote(page);
     const card = page.locator(`#dashboardSessionsList [data-quote-session-id="${sessionId}"]`);
     await card.waitFor({ state: "visible", timeout: 20000 });
@@ -460,6 +462,7 @@ export class SyntheticQuoteRun {
     await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="modify-session"]').click();
     await page.locator("#panel-analysis.is-active").waitFor({ state: "visible", timeout: 30000 });
     await page.waitForFunction(() => !state.isBooting && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
+    if (!picturesFollow) await picturesHere(page);
   }
 
   async openPanel(page, panel) {
