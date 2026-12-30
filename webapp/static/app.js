@@ -22336,6 +22336,7 @@ async function loadQuoteDashboard(options = {}) {
       quoteInList.turnToOpenQuote();
     }
     renderQuoteDashboard();
+    quoteInList.showOnArrival();
     return listRead;
   } finally {
     if (state.quoteSessionDashboardLoadId === loadId && showLoading) setDashboardLoadingState(false);
@@ -24281,6 +24282,7 @@ class QuoteInList {
     this.said = "";
     this.place = null;
     this.lastPress = null;
+    this.untouched = true;
     this.measure();
   }
 
@@ -24298,6 +24300,7 @@ class QuoteInList {
       if (before !== this.onPhone) renderQuoteDashboard();
       this.show();
     });
+    for (const touch of ["pointerdown", "wheel", "keydown"]) window.addEventListener(touch, () => { this.untouched = false; }, { capture: true, passive: true });
   }
 
   card(sessionId) {
@@ -24389,6 +24392,16 @@ class QuoteInList {
     const room = Math.min(window.innerHeight, elements.quoteDashboardPanel.clientHeight);
     const calm = Boolean(globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
     (card.offsetHeight < room ? card : card.querySelector(".dashboard-session-actions")).scrollIntoView({ block: "nearest", behavior: calm ? "instant" : behavior });
+  }
+
+  // After a refresh the browser puts the page back while the list is still empty, so the open quote is out of sight. The page
+  // goes to it with the first list, and once more where the browser puts the page back only after that, with the last picture.
+  // Then, or once staff have touched the page, where it stands is theirs.
+  showOnArrival() {
+    if (!this.untouched) return;
+    this.show();
+    if (document.readyState === "complete") this.untouched = false;
+    else window.addEventListener("load", () => setTimeout(() => this.showOnArrival()), { once: true });
   }
 
   open(sessionId) {

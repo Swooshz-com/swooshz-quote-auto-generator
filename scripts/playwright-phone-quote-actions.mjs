@@ -366,7 +366,7 @@ const cases = {
     assert(same(shown.open, [id]) && shown.focus === `${id} Modify quote`, "the list was read again and the quote or the keyboard's place is lost", shown);
     assert(await phone.card(id).getByRole("button", { name: "More details" }).getAttribute("aria-expanded") === "true", "More details closed by itself");
     await phone.reload();
-    assert(same((await phone.shown()).open, [id]), "a refresh closed the quote", await phone.shown());
+    await phone.isOpen(id, "a refresh");
     const search = page.locator("#dashboardSearchInput");
     await search.fill("Synthetic Customer 1");
     shown = await phone.shown();
@@ -387,9 +387,60 @@ const cases = {
     assert(await page.locator("#quoteSessionDeleteModal").isHidden(), "Delete asks about a quote that is not on the screen");
     await phone.tap(quotes[5]);
     await phone.reload();
-    assert(same((await phone.shown()).open, [quotes[5]]), "a refresh closed a quote on the second page", await phone.shown());
+    await phone.isOpen(quotes[5], "a refresh on the second page");
     await page.locator("#dashboardPageSizeSelect").selectOption("20");
     assert(same((await phone.shown()).open, [quotes[5]]), "more quotes on the page closed the quote");
+  },
+  // The page goes to the open quote once, for the first list after a refresh, and only while staff leave the page alone.
+  async leavesThePageToStaff(phone) {
+    const id = quotes[4];
+    const { page } = phone;
+    const out = async (why) => {
+      const shown = await phone.shown();
+      assert(same(shown.open, [id]) && !shown.reached.length, `${why}: the quote is closed, or the page went to it`, shown);
+      return shown.y;
+    };
+    await phone.tap(id);
+    await phone.reload();
+    await phone.isOpen(id, "a refresh, low in the list");
+    // A slow picture: the browser puts the page back only when it has all of it, which may be after the list.
+    await page.evaluate(() => { for (const scroller of [window, document.querySelector(".quote-dashboard-panel")]) scroller.scrollTo(0, innerHeight); });
+    let finish;
+    const slow = new Promise((resolve) => { finish = resolve; });
+    await page.route((url) => url.pathname.endsWith(".svg") || url.pathname.endsWith(".png"), async (route) => { await slow; return route.fallback(); });
+    await page.reload({ waitUntil: "commit" });
+    await phone.ready();
+    assert(await page.evaluate(() => document.readyState) !== "complete", "no picture of the page was slow");
+    await phone.isOpen(id, "the list before the last picture");
+    finish();
+    await page.waitForLoadState("load");
+    await phone.still();
+    await phone.isOpen(id, "the last picture after the list");
+    // A list that is read again later.
+    await page.evaluate(() => { for (const scroller of [window, document.querySelector(".quote-dashboard-panel")]) scroller.scrollTo(0, 0); });
+    await page.evaluate(() => loadQuoteDashboard({ preserveViewState: true }));
+    await phone.ready();
+    assert(await out("the list was read again") === 0, "the list read again moved the page");
+    // A finger on the page before the first list is there.
+    let arrive;
+    const held = new Promise((resolve) => { arrive = resolve; });
+    await page.route((url) => url.pathname === "/api/quote-sessions", async (route) => { await held; return route.fallback(); });
+    await page.reload();
+    await page.waitForFunction(() => typeof state !== "undefined" && state.quoteSessionsLoading, null, { timeout: 30000 });
+    await page.touchscreen.tap(phone.viewport.width / 2, 8);
+    arrive();
+    await phone.ready();
+    await out("staff touched the page first");
+    // The phone's own keyboard makes the window lower: the search box stays where staff tapped it.
+    const search = page.locator("#dashboardSearchInput");
+    const top = () => search.evaluate((box) => Math.round(box.getBoundingClientRect().top));
+    await search.scrollIntoViewIfNeeded();
+    await phone.tapControl(search);
+    const before = await top();
+    await page.setViewportSize({ width: phone.viewport.width, height: Math.round(phone.viewport.height * 0.6) });
+    await phone.still();
+    assert(Math.abs(await top() - before) <= 1, "the phone's keyboard moved the search box away", { before, after: await top() });
+    await out("the phone's keyboard came up");
   },
   // Held sideways the quote opens in its place too; it stays open, in view, as the phone is turned.
   async turned(phone) {
@@ -400,6 +451,8 @@ const cases = {
     await phone.still();
     await phone.isOpen(quotes[1], "turned with a quote open");
     const picture = await phone.picture("turned");
+    await phone.reload();
+    await phone.isOpen(quotes[1], "turned, then refreshed");
     await phone.tap(quotes[1]);
     await phone.isClosed("a second tap, held sideways");
     await phone.tap(quotes[2]);
