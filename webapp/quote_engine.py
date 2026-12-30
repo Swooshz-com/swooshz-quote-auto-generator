@@ -574,9 +574,10 @@ class CatalogEvidence:
         self._wording: dict[tuple[Callable[[Any], Any], str], Any] = {}
         self._details: dict[tuple[frozenset[str], frozenset[str]], DetailFamilyEvidence] = {}
         self._scripts_meant: dict[tuple[str, str], str | None] = {}
-        self._names_said: dict[str, list[tuple[frozenset[str], set[frozenset[str]]]]] = {}
+        self._names_said: dict[str, set[frozenset[str]]] = {}
         self.rows_were_named = True
 
+    @cached_property
     def for_a_search_by_words(self) -> CatalogEvidence:
         """The same catalogue, for judging a row that only a search by a line's words brings up: neither the AI's reply nor staff
         named it. Such a row is judged without the two allowances of #446 rows 63 and 65, because one that can be picked takes
@@ -667,13 +668,12 @@ class CatalogEvidence:
         found = set.intersection(*(self._names_by_word.get(word, set()) for word in every))
         return found & set().union(*(self._names_by_word.get(word, set()) for word in some)) if found else set()
 
-    def names_said_in(self, text: str) -> list[tuple[frozenset[str], set[frozenset[str]]]]:
-        """The listed names a text says every word of, each as its words and its row's object families. Looked up once per text."""
+    def names_said_in(self, text: str) -> set[frozenset[str]]:
+        """The words of each listed name that a text says every word of. Looked up once per text."""
         if text not in self._names_said:
             said = self.read(name_words, text)
             near = set().union(*(self._names_by_word.get(word, set()) for word in said))
-            names = {(self.read(name_words, value), identity) for identity, value in near}
-            self._names_said[text] = [(words, self._families_by_id.get(identity, set())) for words, identity in names if words <= said]
+            self._names_said[text] = {words for words in (self.read(name_words, value) for _identity, value in near) if words <= said}
         return self._names_said[text]
 
     @cached_property
@@ -910,10 +910,19 @@ def without_sizes(words: Iterable[str]) -> frozenset[str]:
     return frozenset(word for word in words if not re.search(r"\d", word))
 
 
+def without_a_quantity_in_front(value: Any) -> str:
+    """A wording without the size it starts with, in a unit the app reads ("4 pcs of", "6 m run of"). Any other word there may be
+    work or a part ("1 removal of", "4 legs of"), so it stays."""
+    text = clean_customer_quote_line_text(value)
+    size = re.match(r"\W*\d[\d.,]*\s*(\S.*?)\s+of\b", text, re.IGNORECASE)
+    counted = size and without_leading_unit(f"{normalize_pricing_unit(size[1])} of".lower()) == "of"
+    return text[size.end():] if counted else text
+
+
 def is_about(value: Any) -> list[frozenset[str]]:
-    """What a wording is about and, after it, what that stands in relation to, each as its words: "Skirting for carpet tile" is
-    about skirting. A quantity in front ("36 sqm of") is about nothing. A hyphenated word ("built-in") holds no relation."""
-    text = re.sub(r"(?<=\w)-(?=\w)", "", clean_customer_quote_line_text(value))
+    """What a wording is about and, after it, each thing named behind a relation word, each as its words: "Skirting for carpet tile"
+    is about skirting. A quantity or a relation word in front is about nothing. A hyphenated word ("clip-on") holds no relation."""
+    text = re.sub(r"(?<=\w)-(?=\w)", "", without_a_quantity_in_front(value))
     parts = [without_sizes(name_words(part)) for part in RELATIONS.split(text)]
     while parts and not parts[0]:
         parts.pop(0)
@@ -924,17 +933,19 @@ def subject_of(value: Any, evidence: CatalogEvidence) -> frozenset[str]:
     return next(iter(evidence.read(is_about, value)), frozenset())
 
 
+def item_words(item: dict[str, Any], evidence: CatalogEvidence) -> frozenset[str]:
+    return frozenset().union(*(evidence.read(name_words, name) for name in catalog_reference_values(item)))
+
+
 def line_is_about_something_else(line_text: Any, item: dict[str, Any], evidence: CatalogEvidence) -> bool:
-    """Whether a line names this item only right behind a relation word, for a thing whose words it does not share: "Removal of
-    carpet tile" for "Carpet tile" (#446 row 63). A colour, material or shape in common does not make two things one."""
+    """Whether a line names this item only behind a relation word, for a thing whose words it does not share: "Labour for removal of
+    carpet tile" for "Carpet tile" (#446 row 63). A colour, material or shape is no thing and makes no two things one, but it is
+    what an item is that nothing else names, such as "Laminate finish"."""
     bracketed = evidence.read(bracketed_catalog_reference_parts, line_text)
     parts = evidence.read(is_about, bracketed[1] if bracketed else line_text)
-    attributes = frozenset().union(*CATALOG_DISTINGUISHING_ATTRIBUTE_GROUPS)
-    own = evidence.row(item).inference_tokens - attributes
-    if len(parts) < 2 or not parts[0] - attributes or parts[0] & own or not parts[1] & own:
-        return False
-    # An item that only a material names, such as "Laminate finish", is what a line that starts with that material is about.
-    return not any(subject and subject <= parts[0] for subject in (subject_of(name, evidence) for name in catalog_reference_values(item)))
+    words, attributes = item_words(item, evidence), frozenset().union(*CATALOG_DISTINGUISHING_ATTRIBUTE_GROUPS)
+    own = words - attributes or words
+    return bool(parts) and bool(parts[0] - attributes) and not parts[0] & own and any(part & own for part in parts[1:])
 
 
 def says_some_of(more: frozenset[str], said: frozenset[str]) -> bool:
@@ -945,60 +956,50 @@ def says_some_of(more: frozenset[str], said: frozenset[str]) -> bool:
 
 
 def longer_items_named_in_part(line_text: Any, item: dict[str, Any], evidence: CatalogEvidence) -> list[str]:
-    """The ids of the other rows a line may mean, in the price list's order: their name says all that this one's does of the thing
-    itself, and more, and the line says some of that more: "LED TV on stand" beside "LED TV" and "LED TV on mobile floor stand"
+    """The ids of the other rows a line may mean, in the price list's order: their name is about the same thing as this one's, says
+    all of it and more, and the line says some of that more: "LED TV on stand" beside "LED TV" and "LED TV on mobile floor stand"
     (#446 row 65). Of many longer names only those the line says most of: "white, with door" is no "blue, with door"."""
-    own = frozenset().union(*(evidence.read(name_words, name) for name in catalog_reference_values(item)))
-    said = evidence.read(name_words, line_text)
+    own, said = item_words(item, evidence), evidence.read(name_words, line_text)
+    subjects = {subject_of(name, evidence) for name in catalog_reference_values(item)}
     said_of = {(identity, name): len(evidence.read(name_words, name) & said) for identity, name in evidence.names_with(own, said - own)
-               if identity != evidence.row(item).identity and without_sizes(own) <= subject_of(name, evidence)
+               if any(subject <= subject_of(name, evidence) for subject in subjects)
                and says_some_of(evidence.read(name_words, name) - own, said)}
     most = max(said_of.values(), default=0)
     return evidence.in_list_order(identity for (identity, _name), count in said_of.items() if count == most)
 
 
 def without_the_name_behind_a_relation(line_text: Any, detail: str, item: dict[str, Any], evidence: CatalogEvidence) -> str:
-    """A bracketed line's detail without this item's name, where it says it once more right behind a relation word ("Supply of
-    <name>"): that is this row's name too, so staff can pick the row. Only for a line that a new reply leaves open, so a line that
-    is no longer refused here never gets a price by itself (#446 row 63)."""
-    if not evidence.rows_were_named or evidence.read(catalog_spatial_context_parts, detail):
+    """A bracketed line's detail without this item's name, where the line is about something else that it names the item for
+    ("Supply of <name>"): that is this row's name too, so staff can pick the row (#446 row 63)."""
+    if not evidence.rows_were_named or not line_is_about_something_else(line_text, item, evidence):
         return detail
-    words = evidence.read(comparable_catalog_description_key_without_leading_unit, detail).split()
-    selected = evidence.row(item)
+    words, selected = evidence.read(comparable_catalog_description_key_without_leading_unit, detail).split(), evidence.row(item)
     longest, places, ids = evidence.longest_names(words, selected, at_start=False)
-    if ids != {selected.identity} or len(places) != 1:
+    if selected.identity not in ids:
         return detail
-    [start] = places
-    if not start or not RELATIONS.fullmatch(words[start - 1]) or not line_is_about_something_else(line_text, item, evidence):
-        return detail
+    start = min(places)
     return " ".join(words[:start] + words[start + longest:])
 
 
 def names_this_longer_item_in_part(detail: Any, item: dict[str, Any], evidence: CatalogEvidence) -> bool:
-    """Whether a detail says part of this item's name, and the only other object it names, once, is a listed item whose whole name
-    is part of what this one's says it is: "LED TV on stand" for "LED TV on mobile floor stand" beside "LED TV" (#446 row 65). It
-    has to say more of this name than that shorter one. "Counter-height stool with Counter unit" is not that: "Counter unit" is
-    no part of the stool's name. Nor is a denial ("Not a round meeting table"), nor the whole name once more ("Round table by others")."""
+    """Whether a detail says part of this item's name, and more of it than the shorter listed names it says: "LED TV on stand" for
+    "LED TV on mobile floor stand" beside "LED TV" (#446 row 65). A line that names any other listed item is not that ("Counter-height
+    stool with Counter unit"), nor is a denial."""
     if re.search(rf"\b(?:{DENIALS})\b|\b[a-z]+n['\u2019]t\b", clean_text(detail), re.IGNORECASE) or line_has_exclusion_scope(detail):
         return False
-    selected, words = evidence.row(item), evidence.read(catalog_family_token_sequence, detail)
-    others = evidence.detail_evidence(frozenset(words), frozenset(words)).named - evidence.own_families(selected)
-    listed = evidence.names_said_in(clean_text(detail)) if others else []
-    if not listed or selected.identity in evidence.longest_names(
-            evidence.read(comparable_catalog_description_key_without_leading_unit, detail).split(), selected, at_start=False)[2]:
-        return False
-    said, about = evidence.read(name_words, detail), subject_of(detail, evidence)
+    said, listed = evidence.read(name_words, detail), evidence.names_said_in(clean_text(detail))
 
-    def said_in_part(value: str) -> bool:
-        name, sequence = evidence.read(name_words, value), evidence.read(catalog_family_token_sequence, value)
-        both = about & subject_of(value, evidence)
-        shorter = [(part, families) for part, families in listed if part < name and part <= both]
-        return (bool(shorter) and all(part <= name for part, _families in listed)  # It names no other listed item.
-                and all(says_some_of(name - part, said) for part, _families in shorter)
-                and all(any(family in families for _part, families in shorter) for family in others)
-                and all(words.count(word) <= sequence.count(word) for family in others for word in family))
+    def said_in_part(name: frozenset[str]) -> bool:
+        shorter = [part for part in listed if part < name]
+        return bool(shorter) and all(part <= name for part in listed) and all(says_some_of(name - part, said) for part in shorter)
 
-    return any(map(said_in_part, catalog_reference_values(item)))
+    return any(said_in_part(evidence.read(name_words, value)) for value in catalog_reference_values(item))
+
+
+def only_an_allowance_keeps(line_text: Any, item: dict[str, Any], evidence: CatalogEvidence) -> bool:
+    """Whether the words rule this row out but for an allowance (`rows_were_named`), which lets staff pick it and never decides."""
+    return (catalog_line_contradicts_item(line_text, item, catalog_items=evidence.for_a_search_by_words)
+            and not catalog_line_contradicts_item(line_text, item, catalog_items=evidence))
 
 
 def items_a_line_may_mean(line_text: Any, item: dict[str, Any], catalog_items: list[dict[str, Any]] | CatalogEvidence) -> list[str]:
@@ -1009,7 +1010,7 @@ def items_a_line_may_mean(line_text: Any, item: dict[str, Any], catalog_items: l
     others = set(longer_items_named_in_part(line_text, item, evidence))
     if not catalog_family_evidence_tokens(line_text, item, evidence)[1]:  # The line does not say this row's name itself.
         others |= evidence.rows_named_in_another_script(item, line_text)
-    if others or line_is_about_something_else(line_text, item, evidence):
+    if others or line_is_about_something_else(line_text, item, evidence) or only_an_allowance_keeps(line_text, item, evidence):
         return [evidence.row(item).identity, *evidence.in_list_order(others)]
     return []
 
@@ -1050,8 +1051,7 @@ def catalog_line_contradicts_item(
         selected_reference_established=selected_reference,
         detail_text=detail_text,
     ) and not other_object_is_only_the_place(line_text, item, evidence) and not (
-        evidence.rows_were_named and evidence.read(bracketed_catalog_reference_parts, line_text)
-        and names_this_longer_item_in_part(detail_text, item, evidence)
+        evidence.rows_were_named and names_this_longer_item_in_part(detail_text, item, evidence)
     ):
         return True
     if selected_reference or not line_tokens or not item_tokens:

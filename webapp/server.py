@@ -25706,7 +25706,7 @@ def quote_basis_sections_with_catalog_exact_lines(
         if row_id:
             source_rows.setdefault(row_id, []).append(row)
 
-    found_by_words = catalog_evidence.for_a_search_by_words()
+    found_by_words = catalog_evidence.for_a_search_by_words
 
     def possible_match_compatibility(line: dict[str, Any], item: dict[str, Any], evidence: CatalogEvidence) -> str:
         ids = {safe_resource_id(line.get(key), "") for key in ("id", "source_line_item_id")} - {""}
