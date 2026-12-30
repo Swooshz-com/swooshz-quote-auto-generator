@@ -34,7 +34,10 @@ done but never claimed (exit 1).
 
 The record holds ids, statuses and timings only, and is written at every step:
 `steps` is what was done, `under_way` the effect the script stopped in (it may
-or may not have happened), `not_done` the effects after it.
+or may not have happened), `not_done` the effects after it. A record of a run
+that began and did not end as rolled back is never written over: the same
+command again is refused before it reads or changes anything else, and gives
+that run's next step. So is any file that is not a record of this script.
 
 Exit codes: 0 walk passed, nothing done; 10 rolled back; 3 rollback needed but
 not executed (no --execute); 2 refused before any effect; 1 rollback failed or
@@ -83,6 +86,8 @@ PIN_COMMIT, PIN_PUSHED, COMMIT_MOVED = "pin commit", "pin pushed", "Coolify's fi
 DEPLOY_STARTED, DEPLOY_FINISHED = "deploy started", "deploy finished"
 LIVE_IS_BACK = "live answers with the previous version"
 EFFECTS = (PIN_COMMIT, PIN_PUSHED, COMMIT_MOVED, DEPLOY_STARTED, DEPLOY_FINISHED, LIVE_IS_BACK)
+SCHEMA = "sqag-live-rollback/v1"
+STATUSES = ("running", "not_needed", "planned", "refused", "failed", "rolled_back")
 BY_HAND = "docs/internal-uat-coolify-deploy.md, step 8.5, 'A rollback by hand'"
 
 
@@ -265,7 +270,7 @@ class LiveRollback:
         self.sleep = sleep
         self.clock = clock
         self.record: dict[str, Any] = {
-            "schema": "sqag-live-rollback/v1", "candidate_image": args.candidate_image,
+            "schema": SCHEMA, "candidate_image": args.candidate_image,
             "previous_image": args.previous_image, "status": "running", "steps": [],
             "under_way": None, "not_done": list(EFFECTS),
         }
@@ -412,6 +417,48 @@ class LiveRollback:
         return 10
 
 
+def began(record: Mapping[str, Any]) -> bool:
+    return record["under_way"] is not None or any(step["name"] in EFFECTS for step in record["steps"])
+
+
+def next_step(record: Mapping[str, Any]) -> str:
+    """What a person does after a run that did not end as rolled back. It says only what that run knows about live."""
+    if not began(record):
+        return ("This run changed nothing and did not ask live, which may run either version. When an earlier run left a record, "
+                f"go on from that one. Else correct this and run it again, or go back by hand: {BY_HAND}.")
+    begin = record["under_way"] or next(iter(record["not_done"]), None)
+    where = f"{BY_HAND}, beginning with '{begin}'" if begin else BY_HAND
+    return f"Live may still run the new version. Do not run this again. Go back by hand at once: {where}."
+
+
+def is_own_record(record: Any) -> bool:
+    if not isinstance(record, dict) or record.get("schema") != SCHEMA or record.get("status") not in STATUSES:
+        return False
+    steps, not_done = record.get("steps"), record.get("not_done")
+    return (isinstance(steps, list) and all(isinstance(step, dict) and isinstance(step.get("name"), str) for step in steps)
+            and isinstance(not_done, list) and all(effect in EFFECTS for effect in not_done)
+            and "under_way" in record and record["under_way"] in (None, *EFFECTS))
+
+
+def refusal_to_write_over(path: Path) -> dict[str, Any] | None:
+    """What to say instead of running when this run would destroy what an earlier one left at `path`, or None."""
+    try:
+        earlier = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError):
+        earlier = None
+    if not is_own_record(earlier):
+        return {"error": "the --record file is not a record this script can read, so it was left as it is",
+                "next": "It may be all that an earlier run left: read it, and ask live which version it runs "
+                        f"({BY_HAND}, the last step). Then give another --record file, or go on by hand."}
+    if earlier["status"] == "rolled_back" or not began(earlier):
+        return None
+    look_first = "That run may still be working: first make sure that it has ended. " if earlier["status"] == "running" else ""
+    return {"error": "an earlier run began this rollback and did not end as rolled back; its record was left as it is",
+            "under_way": earlier["under_way"], "not_done": earlier["not_done"], "next": look_first + next_step(earlier)}
+
+
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Roll live back to the previous image when Pass B fails.")
     parser.add_argument("--pass-b-result", type=Path, required=True)
@@ -430,19 +477,19 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def run(argv: list[str] | None, env: dict[str, str], git_factory=Git, coolify_factory=Coolify, **timing: Any) -> tuple[int, dict[str, Any]]:
     args = parse_args(argv)
+    refusal = refusal_to_write_over(args.record)
+    if refusal:
+        return 2, {"status": "refused", **refusal}
     rollback = LiveRollback(args, git_factory(args.deploy_checkout), lambda: coolify_factory(env), **timing)
     try:
         code = rollback.run()
     except Refusal as exc:
-        rollback.record.update(status="refused", error=str(exc),
-                               next=f"Nothing was changed. Correct this and run it again, or go back by hand: {BY_HAND}.")
+        rollback.record.update(status="refused", error=str(exc), next=next_step(rollback.record))
         code = 2
     except (Exception, KeyboardInterrupt) as exc:  # names only: messages may carry URLs or paths
         error = f"{type(exc).__name__}: {exc}" if isinstance(exc, RuntimeError) else type(exc).__name__
-        under_way = rollback.record["under_way"]
-        begin = f", beginning with '{under_way}'" if under_way else ""
         rollback.record.update(status="failed", error="stopped by hand" if isinstance(exc, KeyboardInterrupt) else error,
-                               next=f"Live may still run the new version. Go back by hand at once: {BY_HAND}{begin}.")
+                               next=next_step(rollback.record))
         code = 1
     rollback.save()
     return code, rollback.record

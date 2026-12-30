@@ -47,8 +47,8 @@ PASSING_STEPS = ["sign in", "quote list loads", "quote list matches the dashboar
 
 
 class FakeGit:
-    def __init__(self, calls: list, branch: str = "deployment/internal", clean: bool = True, fail: str = "") -> None:
-        self.calls, self._branch, self._clean, self.fail = calls, branch, clean, fail
+    def __init__(self, calls: list, branch: str = "deployment/internal", clean: bool = True, fail: str = "", pages=("app.js",)) -> None:
+        self.calls, self._branch, self._clean, self.fail, self.pages = calls, branch, clean, fail, pages
 
     def branch(self) -> str:
         return self._branch
@@ -57,7 +57,7 @@ class FakeGit:
         return self._clean
 
     def changed_page_files(self, candidate: str, previous: str) -> dict[str, tuple[str, str]]:
-        return {"app.js": (candidate, previous)}
+        return {name: (candidate, previous) for name in self.pages}
 
     def commit_all(self, message: str) -> str:
         self.calls.append(("commit", message))
@@ -96,12 +96,12 @@ class FakeCoolify:
 
 
 class FakeLive:
-    def __init__(self, calls: list, serves: str) -> None:
-        self.calls, self.serves = calls, serves
+    def __init__(self, calls: list, new: tuple[str, ...] = ()) -> None:
+        self.calls, self.new = calls, new
 
     def page_file(self, name: str) -> str:
         self.calls.append(("live", name))
-        return self.serves
+        return CANDIDATE_SRC if name in self.new else PREVIOUS_SRC
 
 
 class LiveRollbackTests(unittest.TestCase):
@@ -124,7 +124,7 @@ class LiveRollbackTests(unittest.TestCase):
                 "steps": [{"name": name, "status": "fail" if name == failed else "pass"} for name in steps], **WALK_FACTS, **extra}
         self.result.write_text(json.dumps(body), encoding="utf-8")
 
-    def go(self, *extra: str, git=None, coolify=None, **overrides: str) -> tuple[int, dict]:
+    def go(self, *extra: str, git=None, coolify=None, live=None, **overrides: str) -> tuple[int, dict]:
         values = {"--candidate-image": CANDIDATE, "--candidate-source": CANDIDATE_SRC, "--previous-image": PREVIOUS,
                   "--previous-source": PREVIOUS_SRC, "--live-app-uuid": "abc123def456",
                   "--live-url": LIVE_URL, "--switched-at": SWITCHED_AT, **overrides}
@@ -134,7 +134,7 @@ class LiveRollbackTests(unittest.TestCase):
         git = git or FakeGit(self.calls)
         coolify = coolify or FakeCoolify(self.calls)
         return rollback.run(argv + list(extra), {}, git_factory=lambda _: git, coolify_factory=lambda _: coolify,
-                            live_factory=lambda _: FakeLive(self.calls, PREVIOUS_SRC),
+                            live_factory=lambda _: live or FakeLive(self.calls),
                             sleep=lambda _: None, clock=iter(range(0, 10**6, 5)).__next__)
 
     def test_a_full_passing_walk_keeps_the_candidate_and_does_nothing(self) -> None:
@@ -229,6 +229,93 @@ class LiveRollbackTests(unittest.TestCase):
         self.assertIn("not pinned to the candidate", record["error"])
         self.assertEqual(self.calls, [])
 
+    def test_one_page_file_of_the_previous_version_is_not_enough(self) -> None:
+        self.walk(result="fail")
+        pages = ("app.js", "styles.css")
+        self.assertEqual(self.go("--execute", git=FakeGit(self.calls, pages=pages))[0], 10)
+        for new in pages:
+            with self.subTest(still_new=new):
+                self.compose.write_text(COMPOSE, encoding="utf-8")
+                self.record.unlink()
+                code, record = self.go("--execute", git=FakeGit(self.calls, pages=pages), live=FakeLive(self.calls, new=(new,)))
+                self.assertEqual((code, record["status"]), (1, "failed"))
+                self.assertIn("neither version", record["error"])
+
+    def test_a_record_that_cannot_be_written_for_a_moment_does_not_stop_the_rollback(self) -> None:
+        self.walk(result="fail")
+        write, writes = rollback.LiveRollback.save, []
+
+        def locked_for_a_moment(run) -> None:
+            writes.append(run.record["under_way"])
+            if run.record["under_way"] in ("pin pushed", "deploy started"):
+                raise PermissionError("the record is open in another program")
+            write(run)
+
+        with mock.patch.object(rollback.LiveRollback, "save", locked_for_a_moment):
+            code, record = self.go("--execute")
+        self.assertEqual((code, record["status"]), (10, "rolled_back"))
+        self.assertTrue({"pin pushed", "deploy started"} <= set(writes))
+        self.assertEqual(json.loads(self.record.read_text(encoding="utf-8")), record)
+
+    def test_only_the_type_of_an_unexpected_error_is_kept(self) -> None:
+        self.walk(result="fail")
+        coolify = FakeCoolify(self.calls)
+        coolify.deploy = mock.Mock(side_effect=ValueError("a private text at https://coolify.example.test"))
+        code, record = self.go("--execute", coolify=coolify)
+        self.assertEqual((code, record["error"]), (1, "ValueError"))
+        self.assertNotIn("private", self.record.read_text(encoding="utf-8"))
+
+    def test_a_file_that_is_no_record_of_this_script_is_never_written_over(self) -> None:
+        self.walk(result="fail")
+        own = {"schema": "sqag-live-rollback/v1", "status": "failed", "steps": [], "under_way": None, "not_done": []}
+        for label, text in {
+            "empty, as after a cut-off write": "", "broken": "{", "a list": "[]", "another schema": json.dumps({**own, "schema": "other/v1"}),
+            "no schema": "{}", "a status it never writes": json.dumps({**own, "status": "done"}),
+            "steps it cannot read": json.dumps({**own, "steps": ["pin pushed"]}), "no steps": json.dumps({**own, "steps": None}),
+            "an effect it does not know": json.dumps({**own, "under_way": "something else"}),
+            "an effect left that it does not know": json.dumps({**own, "not_done": ["something else"]}),
+            "nothing on what is left": json.dumps({**own, "not_done": None}),
+            "from before under_way": json.dumps({key: value for key, value in own.items() if key != "under_way"}),
+        }.items():
+            for extra in ((), ("--execute",)):
+                with self.subTest(label, extra=extra):
+                    self.record.write_text(text, encoding="utf-8")
+                    code, said = self.go(*extra)
+                    self.assertEqual((code, said["status"], self.calls), (2, "refused", []))
+                    self.assertIn("not a record this script can read", said["error"])
+                    self.assertIn("ask live", said["next"])
+                    self.assertEqual(self.record.read_text(encoding="utf-8"), text)
+        self.record.write_bytes(b"\xff\xfe not text")
+        self.assertEqual(self.go("--execute")[0], 2)
+        self.record.unlink()
+        self.record.mkdir()
+        self.assertEqual((self.go("--execute")[0], self.calls), (2, []))
+
+    def test_a_stop_between_two_steps_is_kept_too_and_names_the_next_one(self) -> None:
+        self.walk(result="fail")
+        text = json.dumps({"schema": "sqag-live-rollback/v1", "status": "failed", "under_way": None,
+                           "steps": [{"name": "pin commit", "status": "pass"}], "not_done": list(rollback.EFFECTS[1:])})
+        self.record.write_text(text, encoding="utf-8")
+        code, said = self.go("--execute")
+        self.assertEqual((code, said["status"], self.calls), (2, "refused", []))
+        self.assertIn("beginning with 'pin pushed'", said["next"])
+        self.assertEqual(self.record.read_text(encoding="utf-8"), text)
+
+    def test_a_record_of_a_run_that_began_nothing_or_ended_rolled_back_is_written_over_as_before(self) -> None:
+        self.walk(result="fail")
+        self.assertEqual(self.go()[0], 3)
+        self.assertEqual(self.go("--execute", git=FakeGit(self.calls, clean=False))[0], 2)
+        unreachable = FakeCoolify(self.calls)
+        unreachable.app_name = mock.Mock(side_effect=rollback.CoolifyHttpError("GET", 503))
+        code, record = self.go("--execute", coolify=unreachable)
+        self.assertEqual((code, record["under_way"], record["not_done"]), (1, None, list(rollback.EFFECTS)))
+        self.assertIn("This run changed nothing", record["next"])
+        self.assertEqual(self.go("--execute")[0], 10)
+        self.compose.write_text(COMPOSE, encoding="utf-8")
+        self.assertEqual(self.go("--execute")[0], 10)
+        self.walk()
+        self.assertEqual(self.go("--execute")[0], 0)
+
     def test_a_failed_push_stops_before_deploy_and_a_failed_deploy_is_urgent(self) -> None:
         self.walk(result="fail")
         code, record = self.go("--execute", git=FakeGit(self.calls, fail="push"))
@@ -236,6 +323,7 @@ class LiveRollbackTests(unittest.TestCase):
         self.assertNotIn("deploy", [call[0] for call in self.calls])
         self.compose.write_text(COMPOSE, encoding="utf-8")
         self.calls.clear()
+        self.record.unlink()
         code, record = self.go("--execute", coolify=FakeCoolify(self.calls, statuses=("in_progress", "failed")))
         self.assertEqual((code, record["status"]), (1, "failed"))
         self.assertIn("ended: failed", record["error"])
@@ -247,6 +335,7 @@ class LiveRollbackTests(unittest.TestCase):
             with self.subTest(status):
                 self.calls.clear()
                 self.compose.write_text(COMPOSE, encoding="utf-8")
+                self.record.unlink(missing_ok=True)
                 code, record = self.go("--execute", coolify=FakeCoolify(self.calls, statuses=("queued", "in_progress", status)))
                 self.assertEqual((code, record["status"]), (1, "failed"))
                 self.assertEqual([call[0] for call in self.calls].count("status"), 3, "no more waiting after an end")
@@ -296,6 +385,7 @@ class MadeUpHosts:
         self.ignores_the_move = False  # answers 200 and keeps its commit
         self.keeps_running = False  # the deploy finishes and live stays as it was
         self.live_answer = None  # what live does instead of serving its files
+        self.live_requests: list = []
         self.on_deploy = lambda: None
 
     def build_opener(self, *handlers) -> "MadeUpHosts":
@@ -305,6 +395,7 @@ class MadeUpHosts:
     def open(self, request, timeout: float):
         url = urllib.parse.urlsplit(request.full_url)
         if f"{url.scheme}://{url.netloc}" == LIVE_URL:
+            self.live_requests.append(request)
             return self.live(url.path)
         assert f"{url.scheme}://{url.netloc}" == self.COOLIFY and request.get_header("Authorization") == f"Bearer {self.TOKEN}"
         body = json.loads(request.data) if request.data else None
@@ -378,6 +469,8 @@ class RolledBackMeansLiveIsBackTests(unittest.TestCase):
                 (static / name).write_bytes(body)
             (work / "webapp" / "server.py").write_text(label, encoding="utf-8")
             git(work, "add", "-A")
+            if label == "same pages":  # another mode is no difference in what live serves
+                git(work, "update-index", "--chmod=+x", "webapp/static/app.js")
             git(work, "commit", "-q", "-m", label)
             cls.commits[label] = git(work, "rev-parse", "HEAD")
         git(work, "checkout", "-q", "--orphan", "deployment/internal")
@@ -397,14 +490,17 @@ class RolledBackMeansLiveIsBackTests(unittest.TestCase):
         self.checkout, self.origin, self.record = self.base / "work", self.base / "origin.git", self.base / "rollback.json"
         self.hosts = MadeUpHosts(self.origin, {CANDIDATE: self.pages["candidate"], PREVIOUS: self.pages["previous"]}, self.candidate_pin)
 
-    def go(self, *extra: str, previous: str = "previous") -> tuple[int, dict]:
+    def run_script(self, *extra: str, previous: str = "previous") -> tuple[int, dict]:
         argv = ["--pass-b-result", str(self.base / "no-result.json"), "--deploy-checkout", str(self.checkout), "--record", str(self.record),
                 "--candidate-image", CANDIDATE, "--candidate-source", self.commits["candidate"], "--previous-image", PREVIOUS,
                 "--previous-source", self.commits.get(previous, previous), "--live-app-uuid", APP_UUID, "--live-url", LIVE_URL,
                 "--switched-at", SWITCHED_AT, *extra]
         env = {"COOLIFY_SWOOSHZ_API_URL": self.hosts.COOLIFY, "COOLIFY_SWOOSHZ_API_TOKEN": self.hosts.TOKEN}
         with mock.patch.object(rollback.urllib.request, "build_opener", self.hosts.build_opener):
-            code, record = rollback.run(argv, env, sleep=lambda _: None, clock=iter(range(0, 10**6, 5)).__next__)
+            return rollback.run(argv, env, sleep=lambda _: None, clock=iter(range(0, 10**6, 5)).__next__)
+
+    def go(self, *extra: str, previous: str = "previous") -> tuple[int, dict]:
+        code, record = self.run_script(*extra, previous=previous)
         if code == 10 or record["status"] == "rolled_back":
             self.assertEqual(self.hosts.running, PREVIOUS, "the script says rolled back, but live runs the new version")
         text = self.record.read_text(encoding="utf-8")
@@ -429,7 +525,23 @@ class RolledBackMeansLiveIsBackTests(unittest.TestCase):
         self.assertEqual(self.effects(record), done)
         self.assertEqual((record["under_way"], record["not_done"]), (under_way, not_done))
         self.assertIn(error, record["error"])
-        self.assertIn("by hand", record["next"])
+        self.assertIn(f"Do not run this again. Go back by hand at once: {rollback.BY_HAND}, beginning with '{under_way}'.", record["next"])
+        self.assert_a_second_run_keeps(record)
+
+    def assert_a_second_run_keeps(self, record: dict) -> None:
+        """The same command again, with and without --execute: nothing asked, nothing written, the first run's next step."""
+        kept, hosts, tip = self.record.read_bytes(), self.hosts, self.tip()
+        for extra in ((), ("--execute",)):
+            with mock.patch.object(hosts, "open", side_effect=AssertionError("nothing may be asked")):
+                code, said = self.run_script(*extra)
+            self.assertEqual((code, said["status"]), (2, "refused"))
+            self.assertIn("an earlier run began this rollback and did not end as rolled back", said["error"])
+            begin = record["under_way"]
+            self.assertIn(f"Go back by hand at once: {rollback.BY_HAND}, beginning with '{begin}'.", said["next"])
+            self.assertNotIn("changed nothing", said["next"])
+            self.assertEqual("may still be working" in said["next"], record["status"] == "running")
+            self.assertEqual((said["under_way"], said["not_done"]), (begin, record["not_done"]))
+            self.assertEqual((self.record.read_bytes(), self.tip()), (kept, tip))
 
     def test_the_commit_coolify_holds_is_moved_to_the_rollback_before_the_deploy(self) -> None:
         code, record = self.go("--execute")
@@ -478,6 +590,26 @@ class RolledBackMeansLiveIsBackTests(unittest.TestCase):
                 self.assertEqual((code, record["status"], record["under_way"]), (1, "failed", "live answers with the previous version"))
                 self.assertIn(error, record["error"])
 
+    def test_live_is_asked_past_any_cache(self) -> None:
+        with (mock.patch.object(rollback.urllib.request, "build_opener", self.hosts.build_opener),
+              mock.patch.object(rollback.time, "time_ns", side_effect=[1, 2])):
+            for _ in range(2):
+                rollback.LiveApp(LIVE_URL).page_file("app.js")
+        first, second = self.hosts.live_requests
+        self.assertNotEqual(first.full_url, second.full_url, "a cache answers the same address from its copy")
+        self.assertEqual([request.get_header("Cache-control") for request in (first, second)], ["no-cache"] * 2)
+
+    def test_the_record_of_a_killed_run_is_kept(self) -> None:
+        def killed() -> None:
+            raise SystemExit  # not caught: what is on the disk is what a killed script leaves
+
+        self.hosts.on_deploy = killed
+        with self.assertRaises(SystemExit):
+            self.run_script("--execute")
+        record = json.loads(self.record.read_text(encoding="utf-8"))
+        self.assertEqual((record["status"], record["under_way"]), ("running", "deploy started"))
+        self.assert_a_second_run_keeps(record)
+
     def test_only_a_whole_page_file_counts_as_an_answer_of_live(self) -> None:
         def ask() -> str | None:
             with mock.patch.object(rollback.urllib.request, "build_opener", self.hosts.build_opener):
@@ -521,7 +653,7 @@ class RolledBackMeansLiveIsBackTests(unittest.TestCase):
                 self.assertEqual((code, record["status"], record["under_way"]), (2, "refused", None))
                 self.assertIn(error, record["error"])
                 self.assertEqual(record["not_done"], list(rollback.EFFECTS))
-                self.assertIn("Nothing was changed", record["next"])
+                self.assertIn("This run changed nothing and did not ask live", record["next"])
                 self.assertEqual((self.asked(), self.tip(), git(self.checkout, "status", "--porcelain")), ([], self.candidate_pin, ""))
 
     def test_a_stop_by_hand_or_a_dead_script_still_leaves_what_was_done(self) -> None:

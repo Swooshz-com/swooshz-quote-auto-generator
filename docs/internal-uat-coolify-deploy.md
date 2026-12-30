@@ -941,15 +941,27 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      files under `/static/` that differ between the two versions are the previous
      version's. It does not show the image id or the settings. Run Pass B again
      on the previous image and record the release as failed.
-   - **2** refused before any effect: live still runs the candidate. Correct
-     what it names and run it again, or go back by hand.
+   - **2** refused: this run changed nothing, and it did not ask live, which
+     may already run either version. When an earlier run left a record, go on
+     from that one, and ask live (the last step of a rollback by hand, below).
+     Else correct what it names and run it again, or go back by hand.
    - **1** stopped part way, or live did not show the previous version: live may
-     still run the candidate, so go back by hand at once. The record says what
-     was done (`steps`), what may or may not have happened (`under_way`) and
-     what was not done (`not_done`): begin there. When the two versions have the
-     same page files, it always ends so, because live's answer cannot tell them
-     apart (the plan without `--execute` says it beforehand): look at the image
-     live runs.
+     still run the candidate.
+     - Do not run it again. Go back by hand at once, from the record's `next`.
+       Only when `next` says that the run changed nothing (Coolify did not
+       answer at the start) may it be run again.
+     - The record says what was done (`steps`), what may or may not have happened
+       (`under_way`) and what was not done (`not_done`).
+     - The same command again is refused (2) and gives the same next step. The
+       script never writes over the record of a run that began and did not end
+       as rolled back, nor over a file it cannot read as its own.
+     - Once live has answered with the previous version, the run is settled. Keep
+       its record with the release's evidence and give a later rollback a new
+       `--record` file. That is safe: every run checks the checkout's pin before
+       it changes anything, and asks live at its end.
+     - When the two versions have the same page files, it always ends as 1,
+       because live's answer cannot tell them apart (the plan without
+       `--execute` says it beforehand): look at the image live runs.
 
    When `files compared with Pass A` is the only step
    of Pass B that failed, a person decides before the rollback is run:
@@ -992,8 +1004,10 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
         git rev-parse <previous commit>:webapp/static/app.js
         ```
 
-        If both versions have the same `app.js`, use another file of
-        `webapp/static` that differs, or look at the image live runs.
+        Until they do, live is not back: read the commit in Coolify again
+        (step 3), then go on from there. If both versions have the same
+        `app.js`, use another file of `webapp/static` that differs, or look at
+        the image live runs.
    - Keep the previous version's branch or tag on GitHub until the owner's
      own test on live has passed (8.6): until then live may go back to it,
      and step 1 reads its commit.
