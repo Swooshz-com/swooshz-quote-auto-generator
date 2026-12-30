@@ -144,7 +144,8 @@ class ReleaseNotes:
         return parse_whats_new(within_size(raw), singapore_today())
 
     def live_newest_date(self, commit: str) -> str:
-        """The date of the newest note staff can already read; "" only where live's history never held the file."""
+        """The date of the newest note staff can already read. "" where there is none: live's history never held the
+        file, or the file is there with an empty list."""
         what, advice = "the notes of the commit live runs", f"Run: git fetch origin {commit}"
         if not self._git(what, advice, "ls-tree", "--full-tree", "--name-only", commit, "--", NOTES):
             if self.ever_had_notes("the commit live runs", commit):

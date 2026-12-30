@@ -304,8 +304,8 @@ class ServicePriceGrantsTest(unittest.TestCase):
                 "Workspace printed graphics - With a fabric finish": TO_BE_DISCUSSED, "Curved reception counter": "200.0"})
 
     def test_a_list_with_the_lines_name_twice_or_a_contradicting_item_grants_nothing(self):
-        # G2 PR 602 L1: the new list must hold exactly one item with the line's name, and the line's own
-        # words must not name another item in it, as a staff selection checks. b2 keeps its plain match.
+        # G2 PR 602 L1: the new list must hold the line's item at one price, and the line's own words
+        # must not name another item in it, as a staff selection checks. b2 keeps its plain match.
         draft = canned(("b2", "Workspace printed graphics", "workspace-row", 12, "sqm"),
                        ("b3", "Workspace printed graphics with a fabric finish", "workspace-row", 5, "sqm"))
         fabric = item(15.0, id="fabric-row", section="Finishes", description="Fabric finish")
@@ -514,6 +514,121 @@ class ServicePriceGrantsTest(unittest.TestCase):
                                  {"b2": granted} if granted else {})
                 self.assertEqual(rows["b2"].get("unit_price_override"), 20.0 if granted else None)
 
+    def exported(self, items, edited, line=("b2", "Workspace printed graphics", "workspace-row", 12, "sqm")):
+        """How a quote drafted on the first list ends when the price job runs on the edited one: its state, the line's item and
+        price, and its amount in the stored workbook, None without one. A counter stays priced beside it, so that only this line
+        can stop the quote: one with no priced line at all is never exported."""
+        with self.flow(canned(line, ("b4", "Curved reception counter", "counter-row", 2, "nos")), (*items, COUNTER)) as flow:
+            flow.save_reference(flow.world.authority.pricing_reference_id, *edited, COUNTER)
+            row, grants = flow.price()["b2"], flow.grants()
+            self.assertIn("b4", grants)
+            flow.export()
+            amounts = flow.printed()[0] if flow.world.artifacts.files else {}
+            printed = {name.lower(): amount for name, amount in amounts.items()}.get(line[1].lower())
+            return flow.state(), grants["b2"]["grant"]["catalog_item_id"] if "b2" in grants else None, row.get("unit_price_override"), printed
+
+    def test_an_edited_list_never_gives_a_line_the_price_of_its_items_namesake(self):
+        # #334 row 68: the list holds one name twice and the line's own item is gone from it, or sold in another unit. The line
+        # took the namesake: 12 sqm at 23.00 were printed as 276.00 and the quote completed.
+        backlit, plain = item(remarks=["Backlit"]), item(23.0, id="workspace-row-2")
+        walls = item(23.0, id="workspace-row-2", section="Walls")
+        trim = item(8.0, description="Aluminium edge trim", unit_hint="m run")
+        by_metre = {**trim, "id": "by-metre", "unit_hint": "m", "sale_unit_price": 11.0, "internal_cost": 5.5}
+        graphics, edging = ("b2", "Workspace printed graphics", "workspace-row", 12, "sqm"), ("b2", "Aluminium edge trim", "workspace-row", 12, "m")
+        later, stopped = ("completed", None, None, TO_BE_DISCUSSED), ("needs_input", None, None, None)
+        for name, items, edited, line, outcome in (
+                ("deleted", (backlit, plain), (plain,), graphics, later),
+                ("renamed", (backlit, plain), ({**backlit, "description": "Workspace printed graphics backlit"}, plain), graphics, later),
+                ("told apart by section, deleted", (item(), walls), (walls,), graphics, later),
+                ("its own remarks edited", (backlit,), (item(remarks=["Backlit, dimmable"]),), graphics, later),
+                ("now per nos", (backlit, plain), ({**backlit, "unit_hint": "nos"}, plain), graphics, stopped),
+                ("m run beside m, deleted", (trim, by_metre), (by_metre,), edging, stopped)):
+            with self.subTest(item=name):
+                self.assertEqual(self.exported(items, edited, line), outcome)
+
+    def test_an_edit_of_another_item_leaves_the_price_of_a_line_whose_name_is_held_twice(self):
+        # #334 row 69: any edit of such a list left the line without a price, and the quote stopped.
+        backlit, plain = item(remarks=["Backlit"]), item(23.0, id="workspace-row-2")
+        twin, longer = item(id="workspace-row-2"), item(31.0, id="longer-row", description="Workspace printed graphics on fabric frame")
+        wall, dearer = (item(price, id="wall-row", section="Walls", description="Painted timber wall") for price in (45.0, 48.0))
+        for name, items, edited, granted, price, amount in (
+                ("another item's price", (backlit, plain, wall), (backlit, plain, dearer), "workspace-row", 20.0, "240.0"),
+                ("the namesake's price", (backlit, plain), (backlit, item(29.0, id="workspace-row-2")), "workspace-row", 20.0, "240.0"),
+                ("the two change places", (backlit, plain), (plain, backlit), "workspace-row", 20.0, "240.0"),
+                ("the two change ids", (backlit, plain), ({**plain, "id": "workspace-row"}, {**backlit, "id": "workspace-row-2"}),
+                 "workspace-row-2", 20.0, "240.0"),
+                ("a namesake with other remarks is added", (backlit,), (backlit, item(23.0, id="workspace-row-2", remarks=["Frontlit"])),
+                 "workspace-row", 20.0, "240.0"),
+                ("its own price", (backlit, plain), (item(26.0, remarks=["Backlit"]), plain), "workspace-row", 26.0, "312.0"),
+                ("the capitals of its unit", (backlit, plain), ({**backlit, "unit_hint": "SQM"}, plain), "workspace-row", 20.0, "240.0"),
+                ("two alike at one price", (twin, item(), wall), (twin, item(), dearer), "workspace-row", 20.0, "240.0"),
+                ("two alike at one price, its own id gone", (item(),), (twin, item(id="workspace-row-3")),
+                 "workspace-row-2", 20.0, "240.0"),
+                ("beside a longer name", (backlit, plain, longer, wall), (backlit, plain, longer, dearer), "workspace-row", 20.0, "240.0")):
+            with self.subTest(edited=name):
+                self.assertEqual(self.exported(items, edited), ("completed", granted, price, amount))
+
+    def test_an_item_that_differs_in_any_word_is_another_item(self):
+        # #334 rows 68, 69: the draft's looser reading, by which staff are asked, was taken for proof that two items are the same.
+        # It keeps two remarks, each cut at 180 characters, and drops a leading "No": the first two printed 276.00.
+        own, hired = ["Supplier A", "Hire"], item(23.0, id="workspace-row-2", remarks=["Supplier A", "Hire", "Frontlit"])
+        backlit, long = item(remarks=[*own, "Backlit"]), "Printed on stretch fabric " * 8
+        entry, no_entry = (item(id=row_id, description=name, unit_hint="nos")
+                           for row_id, name in (("workspace-row", "Entry sign"), ("workspace-row-2", "No entry sign")))
+        graphics, sign = ("b2", "Workspace printed graphics", "workspace-row", 12, "sqm"), ("b2", "Entry sign", "workspace-row", 3, "nos")
+        later, kept = ("completed", None, None, TO_BE_DISCUSSED), ("completed", "workspace-row", 20.0, "240.0")
+        for name, items, edited, line, outcome in (
+                ("its remarks edited, a third remark on the other", (item(remarks=own),), (item(remarks=["Supplier B", "Hire"]), hired),
+                 graphics, later),
+                ("its section edited, a third remark on the other", (item(remarks=own),), (item(remarks=own, section="Walls"), hired),
+                 graphics, later),
+                ("deleted, another third remark", (backlit,), (hired,), graphics, later),
+                ("kept, another third remark added", (backlit,), (backlit, hired), graphics, kept),
+                ("deleted, a leading No", (entry, no_entry), (no_entry,), sign, later),
+                ("deleted, a remark that differs after 180 characters", (item(remarks=[long + "backlit"]),),
+                 (item(23.0, id="workspace-row-2", remarks=[long + "frontlit"]),), graphics, later),
+                ("only capitals and spaces edited", (backlit,),
+                 (item(section="GRAPHICS", description="Workspace  Printed graphics", remarks=["SUPPLIER A", "Hire", "backlit"]),), graphics, kept)):
+            with self.subTest(edited=name):
+                self.assertEqual(self.exported(items, edited, line), outcome)
+
+    def test_a_seal_made_before_it_told_its_item_from_a_namesake(self):
+        # Such a seal prices as before on its own list. On another one nothing says which item it was: no price, and a person decides.
+        issue = s.issue_pricing_analysis_seal
+
+        def older(payload, line_items, auth_session=None, **details):
+            seal = issue(payload, line_items, auth_session=auth_session, **details)
+            body = {key: value for key, value in seal.items() if key != "mac"}
+            body["rows"] = [{key: value for key, value in row.items() if row["id"] != "b2" or key != "catalog_item_wording"} for row in body["rows"]]
+            return {**body, "mac": s.pricing_analysis_seal_mac(
+                s.pricing_analysis_seal_key(), s.pricing_ledger_scope_for_auth_session(auth_session), body)}
+
+        with mock.patch.object(s, "issue_pricing_analysis_seal", side_effect=older):
+            self.assertEqual(self.exported((item(),), (item(),)), ("completed", "workspace-row", 20.0, "240.0"))
+            self.assertEqual(self.exported((item(), item(45.0, id="wall-row", description="Painted timber wall")), (item(),)), ("needs_input", None, None, None))
+
+    def test_the_seal_tells_its_item_from_a_namesake_without_its_remarks_and_staff_get_the_same_grants(self):
+        with self.flow(items=(item(remarks=["Backlit"]), item(23.0, id="workspace-row-2"))) as flow:
+            record = flow.world.request(flow.rid)
+            basis, scope = record.json("basis_json"), s.pricing_ledger_scope_for_auth_session(flow.world.fixture.auth)
+            seal = basis["pricing_analysis_seal"]
+            [sealed] = [row for row in seal["rows"] if row["id"] == "b2"]
+            self.assertRegex(sealed["catalog_item_wording"], r"\A[0-9a-f]{16}\Z")
+            self.assertNotIn("backlit", json.dumps(seal).casefold())  # Remarks are internal, and the seal goes to the page.
+            body = {key: value for key, value in copy.deepcopy(seal).items() if key != "mac"}
+            for row in body["rows"]:
+                row.pop("catalog_item_wording", None)
+            older = {**body, "mac": s.pricing_analysis_seal_mac(s.pricing_analysis_seal_key(), scope, body)}
+            answers = []
+            for each in (seal, older):
+                verified = s.verified_pricing_analysis_seal(each, scope=scope, session_id="")
+                status, answer = self.normalize(flow.world, {
+                    **flow.world.steps._payload(record), **quote_steps.confirmed_basis(basis),
+                    "session_id": quote_steps.deferral_session_id(record), "pricing_analysis_seal": each})
+                answers.append((s.pricing_ledger_seal_grants(verified, s.empty_pricing_ledger("new")), status, json.loads(answer)["line_items"]))
+            self.assertEqual(answers[0], answers[1])
+            self.assertEqual((answers[0][0]["b2"]["grant"]["catalog_item_id"], answers[0][1]), ("workspace-row", 200))
+
     def test_another_list_gives_a_name_in_another_script_only_its_own_price(self):
         # The two names differ only in the words of the other script, which the English name alone does not say.
         plain, woven = "Carpet \u5e73\u7eb9", "Carpet \u7f16\u7ec7"
@@ -602,8 +717,8 @@ class ServicePriceGrantsTest(unittest.TestCase):
             for name, other in (("changed", changed), ("another workspace's", foreign), ("missing", None)):
                 with self.subTest(seal=name):
                     self.assertEqual(grants.issue(payload, other, auth), (payload, {}))
-            # A line moved to another real item since the analysis: the seal names the item it matched. Where the
-            # list was edited too, the item is looked up by name, and only the seal says it was another.
+            # A line moved to another real item since the analysis: the seal names the item it matched, on the
+            # list of the analysis and on an edited one.
             flow.save_reference(flow.world.authority.pricing_reference_id, item(), {**wall, "sale_unit_price": 998.0, "internal_cost": 499.0})
             for name, moved in (("the analysis's list", copy.deepcopy(payload)), ("an edited list", self.price_job_input(flow)[0])):
                 with self.subTest(moved_on=name):

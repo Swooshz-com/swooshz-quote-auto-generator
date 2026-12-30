@@ -15,7 +15,7 @@ const needed = [
   "bracketedCatalogReferenceParts", "isInformationalDimensionText", "basisLineIsInformationalDimension",
   "indexedBasisEntries", "originalBasisLineForPricing", "outputIsOlder", "basisPricingRow", "basisAnalysisReferenceIsCurrentForPass",
   "formatQuantityNumber", "leadingNumber", "leadingQuantityPrefix", "normalizeQuantityPrefixUnit", "normalizedLineTextQuantityParts", "quantityUnitAliases", "sameWordsButTheirSize", "startsWithQuantityUnit", "stripLeadingQuantityCountFromLineText",
-  "basisUnmatchedOffer", "copiedCatalogueMatchHolds", "basisPricingGroup", "pricingReferenceLineText", "outputCatalogDescription",
+  "basisUnmatchedOffer", "basisRowSizeIsForLater", "outputPricingIsDeferred", "copiedCatalogueMatchHolds", "basisPricingGroup", "pricingReferenceLineText", "outputCatalogDescription",
 ];
 const missing = needed.filter((name) => !functions.has(name));
 if (missing.length) throw new Error(`app.js no longer defines: ${missing.join(", ")}`);

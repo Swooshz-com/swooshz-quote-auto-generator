@@ -229,7 +229,7 @@ request is only what the page says. The page decides no more than whether to ask
 | Its receipt lost at such a size in an earlier release | Staff: one tick if the size was typed on Quote Basis, Reset Draft on Output if there | The analysis' own receipt | All below | The same, also after Confirm |
 | Other words or another section, never offered, or a receipt that is forged, of another quote, line, user or reference | Nobody | Nothing does | | The same |
 | Another item under the same line id, from a new analysis | Staff, by a tick of the new line; what was typed in the older Output is not about it | The new analysis' receipt | All below | The same |
-| A typed price that ended with its unit | Nobody until staff type a price or press Reset Draft on Output | The page does not ask | | The same, also after Confirm, a sort, a refresh, in a second window and in a copy |
+| A typed price that ended with its unit | Nobody until staff type a price, press Reset Draft on Output or, where the line stands under "Unmatched" on Quote Basis with its own unit back, tick it there | The page does not ask; after a tick, the analysis' own receipt | All below | The same, also after Confirm, a sort, a refresh, in a second window and in a copy |
 
 - **All below:** the pricing reference as it is now does not list the item, also in the unit just typed; the line is
   ticked, has no question open about its size and no item chosen; the row has a size and no price; line and row have the
@@ -240,8 +240,13 @@ request is only what the page says. The page decides no more than whether to ask
   size.
 - **No row stops asking by itself:** a row in Output that asks for a price is never put back to "Price to be discussed" by
   a Confirm. After a refresh nothing saved tells one that an earlier release made ask from one whose typed price ended with
-  its unit, so both go on asking. Only a new analysis that gives the line other words ends the question,
-  as staff then tick the new item.
+  its unit, so both go on asking. Staff end the question: by a tick on Quote Basis while the line stands there under
+  "Unmatched" - its own, or that of its section or block, pressed for other lines too - which leaves it for later, or by a
+  tick of the new item after a new analysis gave the line other words.
+- **Quote Basis says the same:** a line left for later stands there under "Unmatched" with "Price to be discussed", also at a
+  size typed in Output. One reading (`basisUnmatchedOffer`) decides the block, the label and what an X or tick of the line,
+  its section or its block does, so an X and then a tick puts back every line it took out. After an X the Output set aside
+  still says that its row was left for later at that size. The server decides at Confirm.
 - A saved quote is not rewritten: it changes when staff next confirm it.
 
 The external quotation API remains disabled. Staff access and persisted quote
@@ -331,16 +336,22 @@ and project from the create call. No v1 HTTP operation reaches the service yet.
 A service request has no quote session, where staff quotes keep their catalogue
 price grants, so each price job issues its own (`webapp/service_price_grants.py`):
 it reads what the analysis matched from the draft's seal, takes that very item on
-the price list of the analysis and the one item of its name on any other, and keeps
-the grants with the rows it priced. The export holds exactly those grants. A line
-whose item that list no longer has is priced later, and so is one that is not ours
-to supply: the AI excluded it (the seal marks its row) or its words say so (owner
+the price list of the analysis, and keeps the grants with the rows it priced. On any
+other list it takes the item with the same section, name and remarks, sold in the same
+unit. The seal knows them by a short digest of every word (`catalog_item_wording_digest`;
+only capitals and runs of spaces are read alike); items alike in all of that are one
+offer at one price, and at two prices the line gets none. The export holds exactly
+those grants. A line whose item that list no longer has is priced later, also where
+only the item's section, name or remarks were edited after the draft, and so is one
+that is not ours to supply: the AI excluded it (the seal marks its row) or its words say so (owner
 INT-SQAG-202612240011). A predicted size (the AI's own estimate, the size
 re-ask or the booth-size rule; the seal marks its row) is unknown, so its line gets
 no grant (owner INT-SQAG-202612180002 and -0003). The export stops for a person (`NEEDS_INPUT`) for a
-line with such a size, whose unit does not fit, or whose stored price or grant was
-changed, and for a matched line of a quote in another
-currency than its price list when no exchange rate is named. Staff
+line with such a size, whose unit does not fit, whose item is now sold in another unit
+(also "m" for "m run") or gone while one of the same wording is listed in another unit,
+or whose stored price or grant was changed, for a matched line on an edited list
+whose draft was sealed before the seal held that digest, and for a matched line of a
+quote in another currency than its price list when no exchange rate is named. Staff
 jobs stay on the in-memory `JOBS` dict until the staff screens move onto the
 API.
 
