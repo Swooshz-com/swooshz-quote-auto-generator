@@ -3540,7 +3540,7 @@ async function verifyConcurrentInitialDraftSaveUsesSingleSession(page) {
     const countText = document.querySelector("#dashboardSessionCount")?.textContent || "";
     const emptyState = document.querySelector("#dashboardEmptyState");
     const sessionList = document.querySelector("#dashboardSessionsList");
-    return !/Loading sessions/i.test(countText)
+    return !/Loading quote sessions/i.test(countText)
       && ((emptyState && !emptyState.hidden) || (sessionList && !sessionList.hidden));
   }, null, { timeout: 15000 });
   const emptyNewQuoteButton = page.locator("#dashboardEmptyNewQuoteButton:not([disabled])");
@@ -3585,7 +3585,7 @@ async function verifyConcurrentInitialDraftSaveUsesSingleSession(page) {
     const countText = document.querySelector("#dashboardSessionCount")?.textContent || "";
     const emptyState = document.querySelector("#dashboardEmptyState");
     const sessionList = document.querySelector("#dashboardSessionsList");
-    return !/Loading sessions/i.test(countText)
+    return !/Loading quote sessions/i.test(countText)
       && ((emptyState && !emptyState.hidden) || (sessionList && !sessionList.hidden));
   }, null, { timeout: 15000 });
 }
@@ -3597,7 +3597,7 @@ async function verifyInitialDraftSaveReservesSessionIdBeforeNetwork(page) {
     const countText = document.querySelector("#dashboardSessionCount")?.textContent || "";
     const emptyState = document.querySelector("#dashboardEmptyState");
     const sessionList = document.querySelector("#dashboardSessionsList");
-    return !/Loading sessions/i.test(countText)
+    return !/Loading quote sessions/i.test(countText)
       && ((emptyState && !emptyState.hidden) || (sessionList && !sessionList.hidden));
   }, null, { timeout: 15000 });
   const emptyNewQuoteButton = page.locator("#dashboardEmptyNewQuoteButton:not([disabled])");
@@ -3657,7 +3657,7 @@ async function verifyInitialDraftSaveReservesSessionIdBeforeNetwork(page) {
     const countText = document.querySelector("#dashboardSessionCount")?.textContent || "";
     const emptyState = document.querySelector("#dashboardEmptyState");
     const sessionList = document.querySelector("#dashboardSessionsList");
-    return !/Loading sessions/i.test(countText)
+    return !/Loading quote sessions/i.test(countText)
       && ((emptyState && !emptyState.hidden) || (sessionList && !sessionList.hidden));
   }, null, { timeout: 15000 });
 }
@@ -3669,7 +3669,7 @@ async function verifyDashboardNewQuoteDoesNotSaveHiddenDraft(page) {
     const countText = document.querySelector("#dashboardSessionCount")?.textContent || "";
     const emptyState = document.querySelector("#dashboardEmptyState");
     const sessionList = document.querySelector("#dashboardSessionsList");
-    return !/Loading sessions/i.test(countText)
+    return !/Loading quote sessions/i.test(countText)
       && ((emptyState && !emptyState.hidden) || (sessionList && !sessionList.hidden));
   }, null, { timeout: 15000 });
   const emptyNewQuoteButton = page.locator("#dashboardEmptyNewQuoteButton:not([disabled])");
@@ -3723,7 +3723,7 @@ async function verifyDashboardNewQuoteDoesNotSaveHiddenDraft(page) {
     const countText = document.querySelector("#dashboardSessionCount")?.textContent || "";
     const emptyState = document.querySelector("#dashboardEmptyState");
     const sessionList = document.querySelector("#dashboardSessionsList");
-    return !/Loading sessions/i.test(countText)
+    return !/Loading quote sessions/i.test(countText)
       && ((emptyState && !emptyState.hidden) || (sessionList && !sessionList.hidden));
   }, null, { timeout: 15000 });
 }
@@ -3735,7 +3735,7 @@ async function verifyDashboardClearsStaleSessionsBeforeRefresh(page) {
     const countText = document.querySelector("#dashboardSessionCount")?.textContent || "";
     const emptyState = document.querySelector("#dashboardEmptyState");
     const sessionList = document.querySelector("#dashboardSessionsList");
-    return !/Loading sessions/i.test(countText)
+    return !/Loading quote sessions/i.test(countText)
       && ((emptyState && !emptyState.hidden) || (sessionList && !sessionList.hidden));
   }, null, { timeout: 15000 });
   const staleCount = await page.evaluate(() => {
@@ -4945,7 +4945,7 @@ async function main() {
       const countText = document.querySelector("#dashboardSessionCount")?.textContent || "";
       const emptyState = document.querySelector("#dashboardEmptyState");
       const sessionList = document.querySelector("#dashboardSessionsList");
-      return !/Loading sessions/i.test(countText)
+      return !/Loading quote sessions/i.test(countText)
         && ((emptyState && !emptyState.hidden) || (sessionList && !sessionList.hidden));
     }, null, { timeout: 15000 });
     const dashboardShot = await screenshot(page, "dashboard.png");
@@ -5678,7 +5678,7 @@ async function main() {
     await page.locator("#quoteSessionDeleteModal").waitFor({ state: "visible", timeout: 15000 });
     await expectQuoteSessionDeleteButtonFocused(page);
     const keyboardDeleteTitle = await page.locator("#quoteSessionDeleteTitle").innerText();
-    if (keyboardDeleteTitle !== "Delete selected quote sessions?") {
+    if (keyboardDeleteTitle !== `Delete ${visibleBulkRows} selected quote sessions?`) {
       throw new Error(`Unexpected keyboard bulk delete confirmation title: ${keyboardDeleteTitle}`);
     }
     await page.locator("#cancelQuoteSessionDeleteButton").click();
@@ -5688,7 +5688,7 @@ async function main() {
     await expectQuoteSessionDeleteButtonFocused(page);
     const dashboardDeleteModalShot = await screenshot(page, "dashboard-delete-modal.png");
     const bulkDeleteTitle = await page.locator("#quoteSessionDeleteTitle").innerText();
-    if (bulkDeleteTitle !== "Delete selected quote sessions?") {
+    if (bulkDeleteTitle !== `Delete ${visibleBulkRows} selected quote sessions?`) {
       throw new Error(`Unexpected bulk delete confirmation title: ${bulkDeleteTitle}`);
     }
     const bulkDeleteCopy = await page.locator("#quoteSessionDeleteText").innerText();
@@ -5702,6 +5702,8 @@ async function main() {
     await expectQuoteSessionDeleteButtonFocused(page);
     await page.locator("#confirmQuoteSessionDeleteButton").click();
     await page.waitForFunction(() => document.querySelectorAll(".dashboard-session-card").length === 0, null, { timeout: 15000 });
+    // Playwright empties a box with the Delete key, and no key reaches the page behind the loading window (#443 row 25).
+    await page.locator("#dashboardLoadingModal").waitFor({ state: "hidden", timeout: 15000 });
     await page.locator("#dashboardSearchInput").fill("");
     await currentDashboardCard.waitFor({ state: "visible", timeout: 15000 });
     await currentDashboardCard.click();

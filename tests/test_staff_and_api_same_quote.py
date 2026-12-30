@@ -1,14 +1,13 @@
 """One large picture, one Known details text and one AI reply, quoted by staff over the app's own routes and by an API
 caller through the real quote steps (#390 row 2): the AI is asked the same, and the same lines reach the staff Excel and the
-API quote.
+API quote's, at the same price (#334).
 
 What is compared is made by the app's own code. Stand-ins: the network call to the AI, the sign-in and permission checks (staff
 have a made-up session, and the API's caller is always let in), the check of the address a request is sent to (off), the
 database (a SQLite file, not PostgreSQL), the object storage, the API's stores of pictures and files, and the API's job
 registry, which takes every job; the test starts each job itself. The API quote starts from a stored picture, not
-from an upload, and is handed its customer details. All data is made up. Not compared, because today they differ: prices and totals (an API
-quote takes no price from the pricing reference, so it ends with no Excel), and the page's own Project management and Waste
-disposal rows (an API quote has none).
+from an upload, and is handed its customer details. All data is made up. Not compared, because they differ: the page's own
+Project management and Waste disposal rows (an API quote has none), and so the totals.
 """
 import base64
 import copy
@@ -47,9 +46,9 @@ def large_picture():
 
 
 def lines_of(rows):
-    """What both quotes say of each line: its id, section, words, quantity, unit and whether its price comes later."""
-    return [(row["source_basis_line_id"], row["section"], row["description"], row["quantity"], row["unit"], bool(row.get("deferred_pricing")))
-            for row in rows]
+    """What both quotes say of each line: its id, section, words, quantity, unit, price and whether its price comes later."""
+    return [(row["source_basis_line_id"], row["section"], row["description"], row["quantity"], row["unit"], row.get("unit_price_override"),
+             bool(row.get("deferred_pricing"))) for row in rows]
 
 
 class StaffAndApiSameQuoteTest(unittest.TestCase):
@@ -127,12 +126,13 @@ class StaffAndApiSameQuoteTest(unittest.TestCase):
 
     def api_rows(self):
         """The same input as one straight-through API quote."""
+        self.workbook = None
         quote = self.world.create(self.world.straight(), design=self.picture, notes=KNOWN_DETAILS)
         self.assertTrue(self.world.runner.run_once())
         return self.world.request(quote.request_id).json("priced_json")["line_items"]
 
     def printed(self):
-        """The lines of the staff Excel: words, size and amount."""
+        """The lines of the Excel made last: words, size and amount."""
         cells = {ref: text for ref, (text, _) in workbook_cells(self.workbook).items()}
         numbered = [ref[1:] for ref, text in cells.items() if ref[0] == "A" and cells.get("E" + ref[1:]) and text != "Pos."]
         return [tuple(cells.get(column + number) for column in "CBE") for number in numbered]
@@ -150,10 +150,11 @@ class StaffAndApiSameQuoteTest(unittest.TestCase):
         self.assertLessEqual(len(base64.b64decode(sent.split(",", 1)[1])), s.MAX_AI_IMAGE_BYTES)
         self.assertIn(f'"staff_confirmed_facts": {json.dumps(KNOWN_DETAILS)}', "".join(part.get("text", "") for part in parts))
 
-        self.assertEqual([(row[0], *row[3:]) for row in staff], [(line_id, quantity, unit, item is None)
+        self.assertEqual([(row[0], *row[3:]) for row in staff], [(line_id, quantity, unit, None if item is None else 20.0, item is None)
                                                                  for line_id, (_, item, quantity, unit, _) in LINES.items()])
         self.assertEqual(api, staff)
         self.assertEqual(printed, [excel for *_, excel in LINES.values()])
+        self.assertEqual(self.printed(), printed)  # The API quote's own Excel.
         # What the workbook generator read of each line, for the staff Excel and for the API quote.
         [made, made_for_api] = self.made
         self.assertEqual(made_for_api, made)

@@ -140,6 +140,8 @@ test("live-readonly API contexts refuse every write before it is sent", async ()
 // With failReadbacks set it answers each quote readback as a fresh copy of live
 // did before its files were copied (#390 run 2, hold 3), without reaching the app.
 // With addedCode set it serves app.js with that code at its end.
+// holdSaves: how long the answer of the next quote save from each step waits, as on a slow server ({ step: ms }). The page
+// also saves by itself, so a save is picked by the step it holds, not by its number. refuseSaves: every quote save gets 503.
 // The app limits sign-ins by client, and a walk on a fast computer makes more of them in a minute than one client may. So the
 // proxy names the client of each sign-in, as live's own gateway does, and another one after every sign-in that succeeded.
 // Every other request keeps one client, so that the limits a walk checks stay in force.
@@ -165,7 +167,7 @@ const SIGN_INS_A_MINUTE = 10;
 async function loggingProxy(upstream) {
   const target = new URL(upstream);
   const log = [];
-  const state = { failReadbacks: false, addedCode: "", signedIn: 0 };
+  const state = { failReadbacks: false, addedCode: "", signedIn: 0, holdSaves: {}, refuseSaves: false };
   const proxy = http.createServer((request, response) => {
     const route = request.url.split("?")[0];
     log.push(`${request.method} ${route}`);
@@ -174,13 +176,32 @@ async function loggingProxy(upstream) {
       response.end(JSON.stringify({ status: "error", errors: ["object_artifact_storage_unavailable"] }));
       return;
     }
+    const isSave = request.method === "POST" && route === "/api/quote-sessions";
+    if (isSave && state.refuseSaves) {
+      request.resume();
+      response.writeHead(503, { "content-type": "application/json" });
+      response.end(JSON.stringify({ status: "error", errors: ["unavailable"] }));
+      return;
+    }
+    const sent = [];
+    if (isSave) request.on("data", (part) => { sent.push(part); });
+    // How long the answer to this request waits: read once the whole request has come in.
+    const held = () => {
+      if (!isSave || !Object.keys(state.holdSaves).length) return 0;
+      const from = JSON.parse(Buffer.concat(sent).toString("utf8")).draft_state?.activeSidePanel;
+      const ms = state.holdSaves[from] ?? 0;
+      delete state.holdSaves[from];
+      return ms;
+    };
     const faulty = state.addedCode && route.endsWith("/app.js");
     const headers = { ...request.headers, ...(faulty ? { "accept-encoding": "identity", "if-none-match": "" } : {}), ...(route === "/login" ? { "x-forwarded-for": `198.51.100.${state.signedIn + 1}` } : {}) };
     const forward = http.request({ host: target.hostname, port: target.port, method: request.method, path: request.url, headers }, (reply) => {
       if (request.method === "POST" && route === "/login" && reply.statusCode < 400) state.signedIn += 1;
       if (!faulty) {
-        response.writeHead(reply.statusCode, reply.headers);
-        reply.pipe(response);
+        setTimeout(() => {
+          response.writeHead(reply.statusCode, reply.headers);
+          reply.pipe(response);
+        }, held());
         return;
       }
       const parts = [];
@@ -377,9 +398,14 @@ async function runAllProfiles(t, storage) {
     assert.deepEqual(live.parsed.write_requests, [{ method: "POST", path: "/login" }]);
     assert.deepEqual(front.log.filter((line) => !/^(GET|HEAD) /.test(line)), ["POST /login"], "live-readonly sent a write to the server");
     front.log.length = 0;
-    if (storage === "file") front.state.addedCode = AUTOSAVE_WHILE_TYPING;
+    if (storage === "file") {
+      front.state.addedCode = AUTOSAVE_WHILE_TYPING;
+      // The saves behind the first quote's two Next presses, as slow as on CI's run 50603363045 (20 Dec 2026).
+      front.state.holdSaves = { customer: 33000, quote_company: 17000 };
+    }
     const seed = await result("seed", aiFlags);
     front.state.addedCode = "";
+    assert.deepEqual(front.state.holdSaves, {}, "a save behind Next was not held back");
     assert.ok(front.log.some((line) => line === "POST /api/settings/pricing-references"), "seed did not save the pricing reference");
     // The new pricing reference's AI enrichment is counted against the run's US$1 cap.
     assert.deepEqual(seed.parsed.ai_budget, { cap_usd: 1, spent_usd: 0.1, within_cap: true, entries: [{ label: "pricing reference enrichment", usd: 0.1, source: "fixed amount, cost not reported per quote" }] });
@@ -401,6 +427,14 @@ async function runAllProfiles(t, storage) {
     } else {
       assert.equal(seed.parsed.seed.company_profile_id, null);
       assert.equal(step(seed.parsed, "company profile").status, "skipped");
+      // A save the app refuses ends the step at once, and the step says so: it does not wait as for a slow answer.
+      front.state.refuseSaves = true;
+      const started = Date.now();
+      const refused = await result("seed", aiFlags, "seed-refused", { code: 1 });
+      front.state.refuseSaves = false;
+      const { error } = refused.parsed.steps.find((entry) => entry.status === "fail");
+      assert.match(error, /#sideNextButton did not lead to #customerDetailsPanel\.is-active \(refused\)\. Saves since the click: 1 sent, answers: 503\./);
+      assert.ok(Date.now() - started < 60000, "a refused save was waited for");
     }
     assert.ok(seed.parsed.seed.excel_only_session_id && /^[0-9a-f]{64}$/.test(seed.parsed.seed.excel_only_xlsx_sha256), "seed made no Excel-only quote");
     // The live-data walk (Pass A and Pass B) on the seeded quotes, read-only on every channel.

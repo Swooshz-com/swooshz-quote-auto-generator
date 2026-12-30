@@ -1948,21 +1948,17 @@ h3 {
 }
 
 .dashboard-selected-items strong {
-  overflow: hidden;
   color: var(--ink);
   font-size: 13px;
   font-weight: 820;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .dashboard-selected-items li span {
-  overflow: hidden;
   color: var(--muted);
   font-size: 11px;
   font-weight: 760;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .dashboard-selected-items li small {
@@ -1979,13 +1975,6 @@ h3 {
 .dashboard-selected-items li > span {
   color: var(--green-dark);
   text-transform: uppercase;
-}
-
-.dashboard-selected-items p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
 }
 
 .dashboard-selected-setup {
@@ -2871,8 +2860,7 @@ h3 {
 }
 
 .dashboard-selected-summary-grid dd,
-.dashboard-selected-details dd,
-.dashboard-selected-items p {
+.dashboard-selected-details dd {
   font-size: 14px;
 }
 
@@ -6612,6 +6600,15 @@ td input {
   white-space: nowrap;
 }
 
+/* "Price to be discussed" is words, not an amount: it takes a second line instead of running under Del (owner,
+   INT-SQAG-202612270017). Narrower, each row is a card with the amount on a line of its own. */
+@media (min-width: 881px) {
+  .amount-cell.is-deferred {
+    padding-inline: 4px;
+    white-space: normal;
+  }
+}
+
 /* ============================================================
    BASIS MINI CHAT OVERLAY
    ============================================================ */
@@ -9669,9 +9666,19 @@ body.privacy-page {
 .company-preset-profile-card .company-preset-action-panel > button:focus-visible,
 .company-preset-profile-card .company-preset-more > .company-preset-more-button:focus-visible,
 .excel-generating-actions:has([data-export-action="pdf"]) > button:focus-visible,
-.excel-generating-actions:has(> #saveAsNewQuoteButton:not([hidden])) > button:focus-visible {
+.excel-generating-actions:has(> #saveAsNewQuoteButton:not([hidden])) > button:focus-visible,
+.basis-quantity-edit:focus-visible,
+.basis-line-possible-match:focus-visible,
+.dashboard-duplicate-action:focus-visible,
+.dashboard-delete-action:focus-visible {
   outline: 2px solid var(--green);
   outline-offset: 2px;
+}
+
+/* Just inside the card (owner, INT-SQAG-202612250003): the list cuts off what is drawn outside it. */
+.dashboard-session-card:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: -2px;
 }
 
 @media (max-width: 640px) {

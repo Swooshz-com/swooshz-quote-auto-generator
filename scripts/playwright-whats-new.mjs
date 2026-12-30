@@ -399,8 +399,8 @@ try {
       panel: whatsNewPanel.isOpen(), focus: document.activeElement?.id || "",
     }));
     const covering = [
-      // Delete with a quote selected on the Dashboard: the real way in by keyboard.
-      { dialog: "quoteSessionDeleteModal", show: () => page.keyboard.press("Delete") },
+      // The delete question. The Delete key does not open it from here, as the panel covers the Dashboard (#443 row 25).
+      { dialog: "quoteSessionDeleteModal", show: () => page.evaluate(() => requestQuoteSessionDelete("quote-whats-new-escape")) },
       // A save refused while the panel is open.
       { dialog: "excelGeneratingModal", show: () => page.evaluate(() => showQuoteNotSavedModal("Synthetic message")) },
       // An export still running: its dialog has no way out until it finishes.
