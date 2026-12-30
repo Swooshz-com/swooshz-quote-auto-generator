@@ -103,6 +103,22 @@ class TypedSizeStaysLaterTest(unittest.TestCase):
         total = self.backend.call("GET", f"/api/quote-sessions/quote-typed-size-{self.made}")[1]["quote_session"]["commercials"]
         self.assertEqual(total["subtotal"], 770.4, total)
 
+    def test_x_and_tick_on_a_block_keep_every_line_of_it(self):
+        # Staff typed another size for two of the lines in Output. The block's X and tick, pressed one after the other, are an undo.
+        typed = (["output", ["canopy", "quantity", "8"]], ["output", ["crew", "unit", "cartons"]])
+        out, back, groups, confirm = ["block", ["Unmatched", "Exclude"]], ["block", ["Unmatched", "Include"]], ["groups", None], ["confirm", None]
+        opened = (["save", None], ["open", "{quote}"])
+        for name, *between in (("at once",), ("opened again between them", *opened), ("confirmed between them", confirm), ("confirmed and opened between them", confirm, *opened)):
+            with self.subTest(name):
+                shown = self.quote(*CONFIRMED, *typed, groups, out, groups, *between, back, groups, confirm, ["request", None])
+                for now in (shown[-7 - len(between)], shown[-5 - len(between)], shown[-3]):
+                    self.assertEqual({line: now[line] for line in LINES}, dict.fromkeys(LINES, "Unmatched"))
+                self.assert_later(shown, canopy="8 nos", crew="3 cartons", stools="6 nos", vase="4 sets")
+        with self.subTest("the tick alone"):  # The lines are ticked already, so Output stays as it is.
+            shown = self.quote(*CONFIRMED, *typed, back, groups, ["sort", "category_name"], ["request", None])
+            self.assertEqual({line: shown[-3][line] for line in LINES}, dict.fromkeys(LINES, "Unmatched"))
+            self.assert_later(shown, canopy="8 nos", crew="3 cartons", stools="6 nos", vase="4 sets")
+
     def test_a_size_typed_in_both_places_reaches_the_excel(self):
         shown = self.quote(*ANSWERS, ["type", ["canopy", "6"]], ["tick", None], ["confirm", None], ["output", ["canopy", "quantity", "8"]], ["output", ["crew", "unit", "cartons"]],
                            ["output", ["stools", "quantity", "9"]], ["confirm", None], ["request", None])
