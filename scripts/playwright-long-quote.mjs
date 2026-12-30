@@ -223,7 +223,7 @@ async function ticked() {
   await tickPart(page, "a");
   await readDialog(page, "after the ticks");
   same(await savedLines(page), fits, "refused ticks were saved");
-  await run.openPanel(page, "customer");
+  await run.openPanel(page, "images");
   await readDialog(page, "at a change of step");
   await run.openPanel(page, "basis");
   await readDialog(page, "back at Quote Basis");

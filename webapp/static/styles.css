@@ -4647,7 +4647,7 @@ h3 {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 10px;
+  gap: 8px 4px; /* the badge and its note share one line of the 320 px card */
 }
 
 .company-preset-copy {

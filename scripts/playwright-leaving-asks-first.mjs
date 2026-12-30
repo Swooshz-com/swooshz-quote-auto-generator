@@ -15,7 +15,7 @@ const { result, failed } = cases;
 const testCase = cases.testCase.bind(cases);
 const DETAILS = "Made-up booth, 6 m x 6 m, one counter";
 const LAST_CHANGES = "Your last changes to this quote are not saved and will be lost.";
-const NEW_QUOTE = "A new quote is first saved on the Customer step.";
+const NEW_QUOTE = "A new quote is first saved when you press Start Analysis on Upload.";
 const RE_MESSAGE = "Your Re message is not sent and will be lost.";
 const OTHER_TAB = "Work in another tab is not saved and may be lost.";
 const FINISH_THERE = "Finish or save it in that tab first.";
@@ -61,6 +61,12 @@ const leaveAnyway = async (page) => {
   if (await question(page)) await page.locator("#confirmResetDraftButton").click();
   await onDashboard(page);
 };
+// Start Analysis saves the quote before it asks; Cancel leaves staff on Upload.
+const savedOnUpload = async (page) => {
+  await page.locator("#sideNextButton").click();
+  await page.locator("#analysisConfirmCancelButton").click();
+  await settled(page);
+};
 const popup = (page) => page.evaluate(() => (stepMessagePopup.isOpen() ? document.querySelector("#stepMessagePopupMessages").innerText.replace(/\s+/g, " ").trim() : ""));
 
 async function leavingNewQuotes() {
@@ -89,20 +95,16 @@ async function leavingNewQuotes() {
     return { ok: asks(asked, LAST_CHANGES, NEW_QUOTE) && (await work(page)).details === DETAILS, detail: { asked } };
   }, { expectedStarts: 0 });
 
-  // Saved on Customer, then its only picture taken out: Dashboard deletes such a quote, so any typed box of Customer is asked about.
-  for (const [name, box, typed] of [["aTypedCustomerWithoutPicturesIsAskedAbout", "#clientNameEditor", "Synthetic Customer Pte Ltd"],
-    ["aTypedTitleWithoutPicturesIsAskedAbout", "#projectTitleEditor", "Synthetic Launch Booth"], ["nothingTypedWithoutPicturesJustLeaves", "", ""]]) {
+  // Saved by Start Analysis, then its only picture taken out: Dashboard deletes such a quote, so typed Known details are asked about.
+  for (const [name, box, typed] of [["typedDetailsWithoutPicturesAreAskedAbout", "#knownDetails", DETAILS], ["nothingTypedWithoutPicturesJustLeaves", "", ""]]) {
     await testCase(name, async (page) => {
       await newQuote(page);
       await upload(page);
       await filesShown(page, 1);
-      await page.locator("#sideNextButton").click();
-      await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
       if (box) await page.locator(box).fill(typed);
-      await settled(page);
+      await savedOnUpload(page);
       const id = await page.evaluate(() => state.quoteSessionId);
       const listed = () => page.evaluate((quote) => state.quoteSessions.some((entry) => entry.session_id === quote), id);
-      await run.openPanel(page, "images");
       await page.locator("#fileList [data-remove-image]").first().click();
       await settled(page);
       const asked = await leaveBy(page, DASHBOARD);
@@ -203,16 +205,14 @@ async function closedTabs() {
     const keptAfter25Hours = await reopenAfter(await leftInAClosedTab(page), 25);
     const opened = await opensLeftQuote(page);
     if (!holds(opened)) return { ok: false, detail: { keptAfter25Hours, opened } };
-    // The line belongs to Upload: it goes as staff go on.
-    await page.locator("#sideNextButton").click();
-    await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
-    const onCustomer = await popup(page);
-    await settled(page);
+    // The line belongs to a quote saved nowhere: it goes as staff go on.
+    await savedOnUpload(page);
+    const onceSaved = await popup(page);
     await leaveBy(page, DASHBOARD);
     const keptAfter31Days = await reopenAfter(await leftInAClosedTab(page), 31 * 24);
     const after = await opensLeftQuote(page);
-    return { ok: keptAfter25Hours && opened.said === EMPTY_NEXT && !onCustomer && !keptAfter31Days && isEmpty(after) && !after.said,
-      detail: { keptAfter25Hours, opened, onCustomer, keptAfter31Days, after } };
+    return { ok: keptAfter25Hours && opened.said === EMPTY_NEXT && !onceSaved && !keptAfter31Days && isEmpty(after) && !after.said,
+      detail: { keptAfter25Hours, opened, onceSaved, keptAfter31Days, after } };
   }, { expectedStarts: 0 });
 
   // The whole browser shut with the quote in its tab, and opened again on the same profile.
@@ -338,26 +338,22 @@ async function openTabs() {
 
   // Modify quote beside a sleeping window is as beside any open one: the quote as it was saved, and the window keeps its change.
   await testCase("modifyQuoteLeavesASleepingWindowsChange", async (page) => {
-    const name = "#clientNameEditor";
     const first = await LogoutPage.otherWindow(run, page);
-    await newQuoteWithWork(first);
-    await first.locator("#sideNextButton").click();
-    await first.locator("#customerDetailsPanel").waitFor({ state: "visible" });
-    await first.locator(name).fill("Synthetic Saved Name");
-    await settled(first);
+    await newQuoteWithWork(first, "Synthetic saved details");
+    await savedOnUpload(first);
     await first.waitForFunction(() => !recoveryRecordIsUnsaved(safeSessionJson()), null, { timeout: 15000 });
     const id = await first.evaluate(() => state.quoteSessionId);
     await first.route("**/api/quote-sessions*", (route) => (route.request().method() === "POST" ? route.abort() : route.continue()));
-    await first.locator(name).fill("Synthetic Changed Name");
+    await first.locator("#knownDetails").fill("Synthetic changed details");
     await first.waitForFunction(() => recoveryRecordIsUnsaved(safeSessionJson()), null, { timeout: 15000 });
     const wake = await putToSleep(first);
     await page.reload();
     await LogoutPage.booted(page);
     await run.openDashboardQuote(page, id);
-    const opened = await page.evaluate(() => state.quoteDetails?.client?.name || elements.clientNameEditor?.innerText || document.querySelector("#clientNameEditor").innerText);
+    const opened = await page.locator("#knownDetails").inputValue();
     await wake();
-    const kept = (await first.locator(name).innerText()).trim();
-    return { ok: opened.trim() === "Synthetic Saved Name" && kept === "Synthetic Changed Name", detail: { opened, kept, copies: await first.evaluate(() => Boolean(safeSessionJson())) } };
+    const kept = await first.locator("#knownDetails").inputValue();
+    return { ok: opened === "Synthetic saved details" && kept === "Synthetic changed details", detail: { opened, kept, copies: await first.evaluate(() => Boolean(safeSessionJson())) } };
   }, { expectedStarts: 0 });
 
   // The sign-in ended and the window waits on the sign-in page; the same person signs in again in the other one.

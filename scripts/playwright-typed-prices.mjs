@@ -90,7 +90,7 @@ async function referenceChangedInOpenQuote(flow, id, change, atNext = null, rate
   await run.openDashboardQuote(flow.page, id);
   await flow.idle();
   await flow.changeReference(change);
-  await run.openPanel(flow.page, "customer");
+  await run.openPanel(flow.page, "images");
   await flow.page.locator("#sideNextButton").click({ force: true }); // greyed once a save was refused, it still says why
   await flow.chooseReferenceAgain({ rate });
   if (!atNext) return;
@@ -102,8 +102,8 @@ async function referenceChangedInOpenQuote(flow, id, change, atNext = null, rate
 async function confirmTells(flow, prices, when) {
   await run.openPanel(flow.page, "basis");
   await staff.decideAll(flow.page);
-  await run.confirm(flow.page);
-  await flow.page.waitForFunction(() => !appIsBusy() && (state.activeSidePanel === "output" || !document.querySelector("#stepMessagePopup").hidden), null, { timeout: 60000 });
+  await run.confirm(flow.page, { goOn: false });
+  await flow.page.waitForFunction(() => !appIsBusy() && (state.activeSidePanel !== "basis" || !document.querySelector("#stepMessagePopup").hidden), null, { timeout: 60000 });
   await staff.idle(flow.page);
   const seen = await flow.page.evaluate(() => ({ step: state.activeSidePanel, said: document.querySelector("#stepMessagePopupMessages").innerText.replace(/\s+/g, " ").trim() }));
   assert(seen.step === "basis" && prices.every(([line, price]) => seen.said.includes(NAMES[line]) && seen.said.includes(price)),
@@ -132,7 +132,7 @@ const parts = {
 
     // Staff give the quote a currency of its own and type the price in that one: every price is theirs, so with another
     // change of the reference the quote goes on from Next, once its rate is typed, and keeps its amounts. No Confirm is needed.
-    await run.openPanel(flow.page, "customer");
+    await run.openPanel(flow.page, "images");
     await flow.page.locator("#quoteCurrency").selectOption("GBP");
     await flow.page.locator("#quoteExchangeRate").fill("0.75");
     await flow.page.locator("#quoteExchangeRate").press("Tab");

@@ -29,6 +29,16 @@ export async function verifyOwnerUatChecks(page, sessionId, outputDir) {
     state.basisConfirmed=true;updateQuoteBasisCard('edited');refreshOutputRowsFromLineItems();setWorkflowStage('completed');setSidePanel('output',{force:true});
     return {catalogPrice:catalog.sale_unit_price,catalogId:catalog.id};
   });
+  // From Customer, where Confirm lands, through Quote Company.
+  const toOutput=async()=>{
+    for(const [panel,next] of [['#customerDetailsPanel','Next: Quote Company'],['#quoteCompanyPanel','Next: Output']]){
+      await page.locator(panel+'.is-active').waitFor({timeout:30000});
+      await page.waitForFunction(()=>!state.isPreparingOutput&&!appIsBusy());
+      await page.locator('#sideNextButton',{hasText:next}).click();
+    }
+    await page.locator('#outputSidePanel.is-active').waitFor({timeout:30000});
+    await page.waitForFunction(()=>!appIsBusy());
+  };
   await page.locator('#outputSidePanel.is-active').waitFor();
   await page.locator('#quoteBasisButton').click();
   await page.locator('[data-basis-possible-match-index="0"]').click();
@@ -37,24 +47,21 @@ export async function verifyOwnerUatChecks(page, sessionId, outputDir) {
   const normalizationResponse=await normalizationPromise;
   await fs.mkdir(outputDir,{recursive:true});
   await fs.writeFile(path.join(outputDir,'owner-uat-c17-normalization.json'),JSON.stringify({request:normalizationResponse.request().postDataJSON(),response:await normalizationResponse.json()},null,2));
-  await page.locator('#outputSidePanel.is-active').waitFor({timeout:30000});
-  await page.waitForFunction(()=>!state.isPreparingOutput);
+  await toOutput();
   const selected=await page.evaluate(()=>state.lineItems.find(r=>r.source_basis_line_id==='c17-selected'));
   assert.equal(selected?.pricing_authority?.variant,'catalog',JSON.stringify(await page.evaluate(()=>({lineItems:state.lineItems,outputRows:state.outputRows,basis:state.quoteBasisSections,commercial:state.quoteCommercialLifecycle}))));
   assert.equal(selected.pricing_authority.catalog_item_id,fixture.catalogId);
   assert.equal(selected.pricing_authority.price,fixture.catalogPrice);
   assert.notEqual(selected.pricing_authority.price,999999);
 
-  await page.locator('#customerDetailsButton').click();
+  await page.locator('button[data-side-panel="images"]').click();
   await page.locator('#quoteCurrency').selectOption('AUD');
   await page.locator('#quoteExchangeRate').fill('3');
   await page.locator('#quoteExchangeRate').press('Tab');
-  await page.locator('#sideNextButton',{hasText:'Next: Quote Company'}).click();
-  await page.locator('#quoteCompanyPanel.is-active').waitFor();
   await page.locator('#sideNextButton',{hasText:'Next: Quote Basis'}).click();
+  await page.locator('#quoteBasisPanel.is-active').waitFor();
   await page.locator('#sideNextButton',{hasText:'Confirm Quotation Basis'}).click();
-  await page.locator('#outputSidePanel.is-active').waitFor({timeout:30000});
-  await page.waitForFunction(()=>!state.isPreparingOutput);
+  await toOutput();
   const index=await page.evaluate(()=>state.outputRows.findIndex(r=>r.source_basis_line_id==='c17-selected'));
   const cell=page.locator('[data-output-edit-field="unit_price_override"][data-output-row="'+index+'"]');
   const editor=page.locator('[data-output-editor-field="unit_price_override"]');

@@ -74,8 +74,9 @@ async function check(code) {
 
     def test_all_protected_upload_and_checkpoint_calls_are_retained(self):
         source = (ROOT/'scripts/playwright-alpha-smoke.mjs').read_text(encoding='utf-8')
-        expected = ['requireCustomerCheckpoint(beforeSeed, customerCheckpoint);',
-                    'requireOriginalUploadBytes(beforeSeed, originalUploads);',
+        expected = ['requireOriginalUploadBytes(beforeSeed, originalUploads.slice(0, 1));',
+                    'requireCustomerCheckpoint(detailsReadback, customerCheckpoint);',
+                    'requireOriginalUploadBytes(detailsReadback, originalUploads);',
                     'requireOriginalUploadBytes(durableAfterEdit, originalUploads);',
                     'requireOriginalUploadBytes(xlsxReadback, originalUploads);',
                     'requireOriginalUploadBytes(postGenerationState, originalUploads);']

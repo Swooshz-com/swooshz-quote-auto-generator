@@ -135,7 +135,7 @@ async function confirmPricing() {
   // A line X'd and ticked back in goes through the selection request, whose answer carries every row too.
   await confirmCase("selectionFewerRows", "/api/quote-sessions/pricing-selections", fewerRows, async (page) => {
     await run.tag(page, "spotlight", "Exclude");
-    await run.openPanel(page, "quote_company");
+    await run.openPanel(page, "images");
     await idle(page);
     await run.openPanel(page, "basis");
     await run.tag(page, "spotlight", "Include");
@@ -181,23 +181,16 @@ async function backFromAnUnfinishedQuote() {
     await page.locator("#newQuoteButton").click();
     await page.locator("#imageInput").setInputFiles([{ name: "render.png", mimeType: "image/png", buffer: await run.png(page, 400, 300) }]);
     await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+    await page.locator("#knownDetails").fill("Unfinished synthetic project");
     await page.locator("#sideNextButton").click();
-    await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
-    const customer = [["#clientNameEditor", "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"],
-      ["#clientTitleEditor", "Synthetic Lead"], ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", "Unfinished synthetic project"],
-      ["#showName", "Synthetic Show"], ["#projectNumberEditor", "SQ-" + Date.now().toString(36).toUpperCase()]];
-    for (const [selector, value] of customer) await page.locator(selector).fill(value);
-    await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
-    await page.locator("#sideNextButton").click();
-    await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
+    await page.locator("#analysisConfirmCancelButton").click();
     await idle(page);
-    await run.openPanel(page, "images");
     await page.locator("#fileList .file-item button").first().click();
     await page.waitForFunction(() => !state.images.length, null, { timeout: 15000 });
     await idle(page);
   };
   const leaving = (page) => page.evaluate(() => ({ view: state.activeAppView, quote: state.quoteSessionId || "",
-    title: String(elements.projectTitle?.value || "").trim(), stored: Object.keys(localStorage).some((key) => key.startsWith("swooshz_quote_session_v2:")) }));
+    title: String(elements.knownDetails?.value || "").trim(), stored: Object.keys(localStorage).some((key) => key.startsWith("swooshz_quote_session_v2:")) }));
   const onServer = async (page, id) => (await page.request.get(`${run.server.baseUrl}/api/quote-sessions/${id}`)).status() === 200;
   const PATTERN = "**/api/quote-sessions/*";
   // What the dialog says and the reference the page logged for the answer it could not read.
@@ -663,9 +656,10 @@ async function settingsSaves() {
 
   const profiles = async () => {
     const PROFILE = "Synthetic new profile";
-    await templatesRun.buildToBasis(page, { startAnalysis: false });
-    await page.locator("#analysisConfirmCancelButton").click();
-    await templatesRun.openPanel(page, "quote_company");
+    await templatesRun.buildToBasis(page);
+    await templatesRun.tickOpenLines(page);
+    await templatesRun.confirm(page, { goOn: false });
+    await templatesRun.finishDetails(page, { toOutput: false });
     await eachAnswer("profileSave", {
       start: async () => { if (!await page.locator("#profileNameModal").isVisible()) await askSave(PROFILE); },
       method: "POST", pattern: "**/api/settings/profiles", extra: { noProfile: json(200, { status: "saved" }), profileWithoutId: json(200, { status: "saved", profile: { label: PROFILE } }) },

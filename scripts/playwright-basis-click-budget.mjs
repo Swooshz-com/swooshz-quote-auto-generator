@@ -233,7 +233,7 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     const blocked = await page.evaluate(() => basisConfirmBlockReason());
     assert(!blocked, "the quote cannot be confirmed", blocked);
     await page.locator("#sideNextButton").click();
-    await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
+    await goOnToOutput(page);
     await finishPendingQuoteSaves(page, sessionId);
     assert(await page.evaluate(async (id) => await ensureQuoteSession({ quoteGenerated: true, synchronizeDraft: true }) === id, sessionId), "the confirmed quote was not saved");
     await openQuoteBasis();

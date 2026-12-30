@@ -139,10 +139,11 @@ const listsSentBy = (page) => {
 
 try {
   await run.start(scenario);
-  // Two quotes, each with two reference files and a logo, as staff save them.
+  // Two finished quotes, so every step opens, each with two reference files and a logo, as staff save them.
   const builder = await run.signedInPage();
   const built = async (prefix, seed) => {
     await run.buildToBasis(builder, { knownDetails: "Synthetic quote" });
+    await run.confirm(builder);
     await idle(builder);
     const quote = await builder.evaluate(() => ({ id: state.quoteSessionId, file: state.images[0].name }));
     await removeFile(builder, quote.file);
@@ -1293,6 +1294,7 @@ try {
   await scenarioStep("confirmDoesNotCountAnOwedFileAsSaved", () => inBrowser(async (page) => {
     await run.buildToBasis(page, { knownDetails: "Synthetic quote" });
     await run.tickOpenLines(page);
+    await run.confirm(page);
     await idle(page);
     const own = await page.evaluate(() => ({ id: state.quoteSessionId, file: state.images[0].name }));
     await toDashboard(page);
@@ -1300,6 +1302,7 @@ try {
     const out = result.confirmed = { opened: await view(page) };
     await setLogo(page, "new-logo", 99);
     await stepTab(page, "basis");
+    for (const tag of ["Exclude", "Include"]) { await run.tag(page, line.id, tag); await idle(page); }
     await run.confirm(page);
     await page.waitForFunction(() => state.basisConfirmed && state.activeSidePanel === "output", null, { timeout: 60000 });
     await idle(page);
@@ -1624,11 +1627,12 @@ try {
       && same(out.atTheEnd, ["files"]) && same(out.server, original), out);
   }));
 
-  // A quote of the case's own, analysed with the file it has and so ready for Confirm, whose files are then not read. The
+  // A quote of the case's own, finished with the file it has and confirmed again after a tick, whose files are then not read. The
   // limits are shortened here.
   const ownQuoteReadyToConfirm = async (page) => {
     await run.buildToBasis(page, { knownDetails: "Synthetic quote" });
     await run.tickOpenLines(page);
+    await run.confirm(page);
     await idle(page);
     const own = await page.evaluate(() => ({ id: state.quoteSessionId, file: state.images[0].name }));
     await toDashboard(page);
@@ -1645,6 +1649,7 @@ try {
     await ownQuoteReadyToConfirm(page);
     await setLogo(page, "new-logo", 99);
     await openTab(page, "basis");
+    for (const tag of ["Exclude", "Include"]) { await run.tag(page, line.id, tag); await idle(page); }
     await run.confirm(page);
     await page.waitForFunction(() => state.basisConfirmed && state.activeSidePanel === "output", null, { timeout: 60000 });
     await idle(page);
@@ -1788,7 +1793,7 @@ try {
         await new Promise((resolve) => { answer = resolve; });
         return answered ? route.fulfill(answered) : route.abort();
       });
-      await run.confirm(page);
+      await run.confirm(page, { goOn: false });
       const asked = Date.now();
       while (!answer && Date.now() - asked < 30000) await page.waitForTimeout(50);
       if (!answer) throw new Error("Confirm did not ask for the prices");

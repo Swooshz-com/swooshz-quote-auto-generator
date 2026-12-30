@@ -31,7 +31,7 @@ function profiles(defaultIndex = 0) {
 }
 
 const CHECK_TYPED = "Check the quote's commercial details first.";
-const RATE_MISSING = "This step is blocked. Complete Customer details: Exchange rate above 0. Code: NEEDS_INPUT.";
+const RATE_MISSING = "This step is blocked. Complete Upload details: Exchange rate above 0. Code: NEEDS_INPUT.";
 
 let origin;  // Known once the server has its free port.
 
@@ -99,8 +99,6 @@ class CustomerFixture {
     await this.page.locator("#dashboardEmptyNewQuoteButton").click();
     await this.page.locator("#imageInput").setInputFiles({ name: "synthetic-render.png", mimeType: "image/png", buffer: png });
     await this.page.locator("#fileList .file-item").waitFor({ state: "visible" });
-    await this.page.locator("#sideNextButton").click();
-    await this.page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible" });
     // No key reaches the step until its own window closes.
     await this.page.waitForFunction(() => Boolean(state.quoteCommercialSnapshot?.pricing_basis?.digest) && !appIsBusy());
   }
@@ -157,9 +155,9 @@ class CustomerFixture {
 
   async summary(referenceIndex, { label, pending = false } = {}) {
     const reference = references[referenceIndex];
-    const panel = this.page.locator("#customerDetailsPanel");
+    const panel = this.page.locator("#imageIntake");
     await panel.waitFor({ state: "visible" });
-    assert(await panel.isVisible(), "Customer panel must actually be visible.");
+    assert(await panel.isVisible(), "Upload must actually be visible.");
     // selectedOptions alone can pass while the source badge/chips remain stale.
     const select = panel.locator("#profileSelect");
     assert(await select.isVisible(), "Selected reference label must be visible.");
@@ -184,31 +182,25 @@ class CustomerFixture {
     await this.page.locator("#quoteTaxRate").press("Tab");
   }
 
-  async fillCustomer() {
-    for (const [selector, text] of [["#clientNameEditor", "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"],
-      ["#clientTitleEditor", "Synthetic Lead"], ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", "Synthetic Project"],
-      ["#showName", "Synthetic Show"], ["#projectNumberEditor", "SQ-SUMMARY"]]) await this.page.locator(selector).fill(text);
-  }
-
+  // Start Analysis takes what is picked and saves the quote, then asks before it starts.
   async next() {
     await this.page.locator("#sideNextButton").click();
-    await this.page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company");
+    await this.page.locator("#analysisConfirmCancelButton").click();
+    await this.page.waitForFunction(() => !appIsBusy() && elements.analysisConfirmModal.hidden);
   }
 
   async applySelection(referenceIndex) {
-    await this.fillCustomer();
     await this.page.locator("#profileSelect").selectOption(`${references[referenceIndex].source}::${references[referenceIndex].id}`);
     await this.next();
   }
 
   // The picked reference has its prices in another currency: Next waits for the rate from that one to the quote's.
   async applySelectionAndRate(referenceIndex, rate) {
-    await this.fillCustomer();
     await this.page.locator("#profileSelect").selectOption(`${references[referenceIndex].source}::${references[referenceIndex].id}`);
     assert.equal(await this.page.locator("#quoteExchangeRate").inputValue(), "");
     await this.page.locator("#sideNextButton").click({ force: true }); // greyed, it still says why
     assert.equal(await this.page.locator("#stepMessagePopupMessages").innerText(), RATE_MISSING);
-    assert.equal(await this.page.evaluate(() => state.activeSidePanel), "customer");
+    assert.equal(await this.page.locator("#analysisConfirmModal").isVisible(), false);
     await this.type("#quoteExchangeRate", rate);
     await this.next();
   }
@@ -225,10 +217,10 @@ class CustomerFixture {
     });
   }
 
-  async reopenCustomer() {
+  async reopen() {
     await this.page.reload();
     await this.page.waitForFunction(() => state.isBooting === false);
-    await this.page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible" });
+    await this.page.locator("#imageIntake.is-active").waitFor({ state: "visible" });
   }
 
   async type(selector, value) {
@@ -267,9 +259,7 @@ const cases = [
   }]),
   ["repeated-entry", 0, async (fixture) => {
     await fixture.overrides();
-    await fixture.page.locator("#sideBackButton").click();
-    await fixture.page.locator("#imageIntake.is-active").waitFor({ state: "visible" });
-    await fixture.page.locator("#sideNextButton").click();
+    await fixture.next();
     await fixture.summary(0);
     await fixture.assertOverrides();
   }],
@@ -297,7 +287,7 @@ const cases = [
     await fixture.overrides();
     const before = await fixture.page.evaluate(() => JSON.stringify(state.quoteCommercialSnapshot));
     await fixture.page.locator("#profileSelect").selectOption("company::synthetic-workspace");
-    assert.equal(await fixture.page.evaluate(() => initializeFreshPricingReferenceForCustomer()), false);
+    assert.equal(await fixture.page.evaluate(() => initializeFreshPricingReference()), false);
     await fixture.summary(1, { pending: true });
     await fixture.assertOverrides();
     assert.equal(await fixture.page.evaluate(() => state.pricingReferenceId), references[0].id);
@@ -354,11 +344,9 @@ const cases = [
   }],
   // A draft saved before its reference's tax changed, opened again: its tax is the reference's once staff go on with it.
   ["reopened-draft-new-tax", 1, async (fixture) => {
-    await fixture.fillCustomer();
     await fixture.next();
-    await fixture.page.locator("#sideBackButton").click();
     fixture.profileData.pricing_references[1].tax = { label: "VAT", rate: 0.115 };
-    await fixture.reopenCustomer();
+    await fixture.reopen();
     await fixture.next();
     await fixture.assertCommercials({ ...references[1], tax: { label: "VAT", rate: 0.115 } });
     await fixture.assertAsks(false);
@@ -366,24 +354,20 @@ const cases = [
   // The same with a tax staff typed: it stays, and they are asked to check it, once, and not while it was just typed.
   ["reopened-draft-typed-tax", 1, async (fixture) => {
     const typed = { ...references[1], tax: { label: references[1].tax.label, rate: 0.07 } };
-    await fixture.fillCustomer();
     await fixture.type("#quoteTaxRate", "7");
     await fixture.next();
     await fixture.assertAsks(false);
-    await fixture.page.locator("#sideBackButton").click();
     fixture.profileData.pricing_references[1].tax = { label: "VAT", rate: 0.115 };
-    await fixture.reopenCustomer();
+    await fixture.reopen();
     // An error still on screen is not replaced by the question, which then comes with the next Next.
     await fixture.page.evaluate(() => renderMessages(["Synthetic error"], "error", { source: "export" }));
     await fixture.next();
     assert.match(await fixture.page.locator("#stepMessagePopupMessages").innerText(), /^Synthetic error/);
     await fixture.page.locator("#stepMessagePopupClose").click();
-    await fixture.page.locator("#sideBackButton").click();
     await fixture.next();
     await fixture.assertCommercials(typed);
     await fixture.assertAsks(true);
     await fixture.page.locator("#stepMessagePopupClose").click();
-    await fixture.page.locator("#sideBackButton").click();
     await fixture.next();
     await fixture.assertCommercials(typed);
     await fixture.assertAsks(false);
@@ -406,13 +390,13 @@ const cases = [
   ["stale-visible-negative-controls", 0, async (fixture) => {
     // Correct state/dropdown values must not conceal stale or hidden summary text.
     for (const selector of [".pricing-reference-source-badge", "[data-reference-basis-currency]", "[data-reference-basis-tax]"]) {
-      const element = fixture.page.locator(`#customerDetailsPanel ${selector}`);
+      const element = fixture.page.locator(`#imageIntake ${selector}`);
       const original = await element.textContent();
       await element.evaluate((node) => { node.textContent = "Synthetic stale value"; });
       await assert.rejects(() => fixture.summary(0), { code: "ERR_ASSERTION" });
       await element.evaluate((node, value) => { node.textContent = value; }, original);
     }
-    const badge = fixture.page.locator("#customerDetailsPanel .pricing-reference-source-badge");
+    const badge = fixture.page.locator("#imageIntake .pricing-reference-source-badge");
     await badge.evaluate((node) => { node.hidden = true; });
     await assert.rejects(() => fixture.summary(0), { code: "ERR_ASSERTION" });
     await badge.evaluate((node) => { node.hidden = false; });

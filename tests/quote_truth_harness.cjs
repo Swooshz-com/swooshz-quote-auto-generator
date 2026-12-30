@@ -209,8 +209,9 @@ const cases = {
 
   // A quote opens at Quote Basis while a line waits for staff, whatever Output or files it has (INT-SQAG-202612170006).
   opens() {
-    const stubs = { state: { quoteBasis: { surfaces: "Confirm: the quote on the page, not the one that opens" }, quoteBasisSections: [] },
-      checkpointGatedSidePanel: (panel) => panel, sidePanelBlockReason: () => "", normalizeQuoteBasisTitle: (title) => title };
+    const empty = { quoteBasis: {}, quoteBasisSections: [], lineItems: [], analysisFindings: [], basisConfirmed: false };
+    const stubs = { state: {},
+      sidePanelBlockReason: () => "", normalizeQuoteBasisTitle: (title) => title };
     const app = page(withCallees(["restoredQuoteSessionSidePanel"], stubs), stubs, ["SIDE_PANEL_SEQUENCE", "BASIS_FIELDS"]);
     const wall = { id: "wall", tag: "Include", text: "Synthetic wall", quantity: 2, unit: "nos" };
     const saved = (line, extra = {}) => ({ activeSidePanel: "output", workflowStage: "completed", basisConfirmed: true,
@@ -237,6 +238,7 @@ const cases = {
       ["changed since its Confirm", saved(lamp, { basisConfirmed: false }), "basis"],
     ]) {
       const before = JSON.stringify(quote);
+      Object.assign(stubs.state, empty, quote);
       assert.strictEqual(app.restoredQuoteSessionSidePanel(quote, { restoreFurthestPanel: true }), step, name);
       assert.strictEqual(app.restoredQuoteSessionSidePanel(quote, { restoreFurthestPanel: true, viewOnly: true }), step, name + ", view only");
       // After a refresh that finds a newer save: the step staff were on, no further than where the quote opens.

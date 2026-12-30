@@ -204,7 +204,7 @@ const saveLineChange = async (page, lineId, tag) => {
   const before = await page.evaluate(() => state.pricingDraftVersion);
   if (await page.evaluate(() => state.activeSidePanel) !== "basis") await run.openPanel(page, "basis");
   await run.tag(page, lineId, tag);
-  await run.openPanel(page, "quote_company");
+  await run.openPanel(page, "images");
   await idle(page);
   const after = await page.evaluate(() => state.pricingDraftVersion);
   if (!after || after === before) throw new Error(`the other computer's ${lineId} change was not saved`);
@@ -504,6 +504,8 @@ const saveLineChange = async (page, lineId, tag) => {
     const out = result.formattedBox = {};
     try {
       await run.buildToBasis(tab, { knownDetails: "Formatted box quote" });
+      await run.tickOpenLines(tab);
+      await run.confirm(tab);
       await idle(tab);
       const quote = (await view(tab)).quote;
       const savedWith = (test) => tab.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/quote-sessions"

@@ -16,7 +16,7 @@ CHOOSE_FIRST = OWN + " For another currency, choose the currency first, then typ
 SAVED_WITH = OWN + " It was saved with 1.35."
 FILES = " The files made before (Excel) may still have the prices at 1.35"
 AT_1 = "This quote is in USD at an exchange rate of 1: SGD 100 is charged as USD 100."
-STEPS = " If that is wrong, type the rate on the Customer step, press Next, then press Confirm Quotation Basis on the Quote Basis step and make the Excel again."
+STEPS = " If that is wrong, type the rate on the Upload step, press Next, then press Confirm Quotation Basis on the Quote Basis step and make the Excel again."
 ASKED = AT_1 + STEPS
 AT_CONFIRM = f"Check the exchange rate. {ASKED} If 1 is right, press Confirm Quotation Basis again. Code: NEEDS_INPUT."
 OLD = {"currency": "USD", "rate": 1, "prices": "ref-sgd"}  # as the page put 1 in the box, with no record of a typed rate
@@ -295,7 +295,7 @@ class OwnCurrencyRateOnThePageTest(unittest.TestCase):
         """A finished quote went to THB at 1 in the background, with a picked reference's box empty or full: nobody typed that 1.
         Without a rate the server refuses the save, so the saved quote stays as it was, and staff read what to do."""
         rate_first = "Quote could not be saved. Enter an exchange rate above 0 on the Upload step. Code: NEEDS_INPUT."
-        next_first = ("Quote could not be saved. The exchange rate on the Customer step is for the pricing reference picked there. Press Next there to use that one, "
+        next_first = ("Quote could not be saved. The exchange rate on the Upload step is for the pricing reference picked there. Press Start Analysis there to use that one, "
                       "or choose this quote's own pricing reference again and enter its rate. Code: NEEDS_INPUT.")
         walk = [["currency", "THB"], ["notSaved", None], ["pick", "ref-aud"], ["notSaved", None], ["rate", "22"], ["notSaved", None], ["pick", "ref-sgd"], ["notSaved", None], ["pick", "ref-aud"], ["take", None]]
         for life, seen in self.walks({life: {"life": life, "currency": "SGD", "walk": walk} for life in LIVES}).items():

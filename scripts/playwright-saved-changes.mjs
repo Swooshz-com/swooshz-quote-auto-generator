@@ -88,7 +88,7 @@ async function ticks() {
   await basis("tick on a price-later line", (p) => run.tag(p, "later", "Custom"), lines("later"));
   // Its X is saved by the step tab first, so that the tick is the only change.
   await run.tag(page, "chair", "Exclude");
-  await run.openPanel(page, "customer");
+  await run.openPanel(page, "images");
   await reopenHere(page, "basis");
   await basis("tick that brings back a priced line", (p) => run.tag(p, "chair", "Include"), lines("chair"));
 }
@@ -117,7 +117,7 @@ async function edits() {
     { text: "Lit wall sign with company name", tag: "Include" }), lines("sign"));
   await basis("Re applied with Exclude", (p) => changes.revise(p, "table", "Exclude this", { text: "nos. synthetic round table", tag: "Exclude" }), lines("table"));
   await changes.typeSize(page, "podium", "8");
-  await run.openPanel(page, "customer");
+  await run.openPanel(page, "images");
   await reopenHere(page, "basis");
   await basis("Reset Draft on Quote Basis", (p) => changes.resetDraft(p, "resetQuoteBasisButton"), lines());
 }
@@ -160,6 +160,7 @@ const addFile = (name) => async (page) => {
 // Upload, Customer and Quote Company.
 async function details() {
   let page = await opened([priced("carpet", FLOORS, "sqm synthetic carpet tile", 36, "sqm")], { storage: "sqlite" });
+  await toOutput(page);
   const quoteId = await reopenHere(page, "images");
   const on = (panel, name, change, read) => changes.keeps(page, name, { quoteId, panel, change, read }).then((next) => { page = next; });
   await on("images", "a file added", addFile("second.png"), files);
@@ -204,9 +205,10 @@ const importProfile = async (page, text) => {
   await page.waitForFunction(() => !state.profileSaveBusy && elements.profileNameModal.hidden, null, { timeout: 20000 });
 };
 
-// Reset Draft on Customer and Upload clears the analysis with it, and an emptied quote is a change too.
+// Reset Draft on Customer and Upload clears that step only, and an emptied quote is a change too.
 async function resets() {
   let page = await opened([priced("carpet", FLOORS, "sqm synthetic carpet tile", 36, "sqm")]);
+  await toOutput(page);
   const quoteId = await reopenHere(page, "customer");
   const on = (panel, name, change, read) => changes.keeps(page, name, { quoteId, panel, change, read }).then((next) => { page = next; });
   const whole = (page) => page.evaluate(() => [elements.clientName.value, elements.showName.value, state.images.length, state.quoteBasisSections.length]);
@@ -313,7 +315,7 @@ async function refusals() {
   await page.waitForTimeout(4000);
   assert((await dialog(page)).startsWith("Quote not saved: The connection was interrupted, so this page cannot tell whether your last change was saved."), "a lost connection is not said", await dialog(page));
   await close();
-  await run.openPanel(page, "quote_company");
+  await run.openPanel(page, "images");
   await changes.idle(page);
   same(await savedTags(quoteId, "line-05"), { "line-05": "Include" }, "the next step did not save the tick");
   await run.openPanel(page, "basis");
@@ -331,6 +333,7 @@ async function refusals() {
 // closed. With no other box it leaves the keyboard where staff type (row 69). Every fault is listed, so one run names them all.
 async function boxes() {
   const page = await opened(priceList.slice(0, 1));
+  await toOutput(page);
   await reopenHere(page, "quote_company");
   const wrong = [];
   const check = (actual, expected, what) => { if (JSON.stringify(actual) !== JSON.stringify(expected)) wrong.push({ what, actual, expected }); };
@@ -553,7 +556,7 @@ async function quiet() {
   await admin.evaluate(() => keepQuoteChange());
   await nothing(admin, adminSent, "a quote opened only to read was saved");
   await changes.toDashboard(admin);
-  // A new quote is not saved before its Customer step.
+  // A new quote is not saved before Start Analysis is pressed on Upload.
   await admin.locator("#newQuoteButton").click();
   await addFile("first.png")(admin);
   await admin.locator("[data-remove-image]").last().click();

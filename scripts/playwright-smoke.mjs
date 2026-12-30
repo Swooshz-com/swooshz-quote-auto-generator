@@ -397,16 +397,18 @@ async function verifyMobileHeaderOrder(page) {
   }
 }
 
+// Start Analysis saves the quote and asks first: Cancel stays on Upload, with the quote saved and no analysis.
+async function saveUploadStep(page) {
+  await page.locator("#sideNextButton", { hasText: "Start Analysis" }).click();
+  await page.locator("#analysisConfirmCancelButton").click();
+  await page.locator("#analysisConfirmModal").waitFor({ state: "hidden", timeout: 15000 });
+}
+
 async function verifyMobileBasisLegendAndOutputCards(page) {
 
-    // Reload recovery honours the saved Customer checkpoint. Establish it through
-    // the normal save action before injecting the component's Output rows.
+    // The quote is saved through the normal action before injecting the component's Output rows.
     await seedQuoteDraftFromTestFixture(page);
-    await page.locator("#sideNextButton", { hasText: "Next: Customer" }).click();
-    await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
-    await page.locator("#sideNextButton", { hasText: "Next: Quote Company" }).click();
-    await page.locator("#quoteCompanyPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
-    await page.waitForFunction(() => customerStepCheckpointIsCurrent(), null, { timeout: 15000 });
+    await saveUploadStep(page);
 
   await page.setViewportSize({ width: 520, height: 720 });
   await page.evaluate(() => {
@@ -566,7 +568,11 @@ async function verifyMobileBasisLegendAndOutputCards(page) {
   }
 
 
-  await page.evaluate(() => saveSessionState());
+  await page.evaluate(() => {
+    // Output opens again only with Customer saved.
+    state.customerStepCheckpoint = customerStepCheckpointForCurrent();
+    saveSessionState();
+  });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 15000 });
   await page.locator("#pricingMatchesBody tr").first().waitFor({ state: "visible", timeout: 15000 });
@@ -815,7 +821,7 @@ async function verifyConfirmBasisSurvivesImmediateRefresh(page) {
 
 
     try {
-      await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+      await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
     } catch (error) {
       const diagnostic = await page.evaluate(() => {
         const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
@@ -830,12 +836,12 @@ async function verifyConfirmBasisSurvivesImmediateRefresh(page) {
           blockedText: document.querySelector("#blockedActionText")?.textContent || "",
         };
       });
-      throw new Error((error?.message || "Output did not open.") + " Diagnostic: " + JSON.stringify(diagnostic));
+      throw new Error((error?.message || "Customer did not open.") + " Diagnostic: " + JSON.stringify(diagnostic));
     }
     await page.waitForFunction(() => {
       const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
       return state.basisConfirmed === true
-        && state.activeSidePanel === "output"
+        && state.activeSidePanel === "customer"
         && !saved.activeJob;
     }, null, { timeout: 15000 });
     if (normalizeCount !== 2) {
@@ -1258,7 +1264,6 @@ async function acknowledgeTerminalCustomer(page) {
   await page.locator("#customerDetailsPanel.is-active").waitFor({state:"visible",timeout:15000});
   if (!(await page.locator("#showName").inputValue()).trim()) await page.locator("#showName").fill("Synthetic Terminal Contract Show");
   await page.locator("#sideNextButton",{hasText:"Next: Quote Company"}).click();
-  if (await page.locator("#quoteDependencyConfirmModal").isVisible()) await page.locator("#confirmQuoteDependencyChangeButton").click();
   await page.locator("#quoteCompanyPanel.is-active").waitFor({state:"visible",timeout:15000});
   await page.waitForFunction(()=>customerStepCheckpointIsCurrent(),null,{timeout:15000});
 }
@@ -1273,7 +1278,23 @@ async function prepareTerminalQuote(page) {
     name: "live-terminal-render.png", type: "image/png", data_url: g3SyntheticPngDataUrl(),
   } });
   await page.locator("#fileList .file-item").waitFor({state:"visible",timeout:15000});
-  await page.locator("#sideNextButton",{hasText:"Next: Customer"}).click();
+  await saveUploadStep(page);
+  await page.evaluate(() => {
+    const item=normalizeLineItem({section:"Custom",description:"Synthetic terminal item",source_basis_line_id:"terminal-row",quantity:1,unit:"nos",price_mode:"Priced",unit_price_override:50});
+    state.lineItems=[synchronizeOwnedOutputRowPrice(item,50,{force:true})];
+    state.quoteBasisSections=[{id:"terminal",title:"Custom",lines:[{id:"terminal-row",tag:"Custom",text:item.description,quantity:item.quantity,unit:item.unit,include:true,custom_pricing:true,custom_confirmed:true}]}];
+    state.quoteBasis=quoteBasisFromSections(state.quoteBasisSections);
+    state.basisConfirmed=false;
+    state.outputRows=[];state.originalOutputRows=[];state.outputErrors=[];
+    captureOriginalAnalysisSnapshot({source:"live-terminal-component-fixture"});
+    setWorkflowStage("basis_review");syncControlStates();
+  });
+  await page.locator('button[data-side-panel="basis"]:not([disabled])').click();
+  await page.locator("#quoteBasisPanel.is-active").waitFor({state:"visible",timeout:15000});
+}
+
+// From Customer, where Confirm lands, to Output.
+async function finishTerminalDetails(page) {
   await page.locator("#customerDetailsPanel.is-active").waitFor({state:"visible",timeout:15000});
   for (const [id,value] of [
     ["clientNameEditor","Refresh Recovery Client"],["clientAttentionEditor","Test Contact"],
@@ -1293,20 +1314,7 @@ async function prepareTerminalQuote(page) {
     buffer:Buffer.from(g3SyntheticPngDataUrl().split(",")[1],"base64"),
   });
   await page.waitForFunction(()=>Boolean(state.headerLogo?.data_url),null,{timeout:15000});
-  await acknowledgeTerminalCustomer(page);
-  await page.evaluate(() => {
-    if (!customerStepCheckpointIsCurrent()) throw new Error("Fresh component lacks actual acknowledged Customer readiness.");
-    const item=normalizeLineItem({section:"Custom",description:"Synthetic terminal item",source_basis_line_id:"terminal-row",quantity:1,unit:"nos",price_mode:"Priced",unit_price_override:50});
-    state.lineItems=[synchronizeOwnedOutputRowPrice(item,50,{force:true})];
-    state.quoteBasisSections=[{id:"terminal",title:"Custom",lines:[{id:"terminal-row",tag:"Custom",text:item.description,quantity:item.quantity,unit:item.unit,include:true,custom_pricing:true,custom_confirmed:true}]}];
-    state.quoteBasis=quoteBasisFromSections(state.quoteBasisSections);
-    state.basisConfirmed=false;
-    state.outputRows=[];state.originalOutputRows=[];state.outputErrors=[];
-    captureOriginalAnalysisSnapshot({source:"live-terminal-component-fixture"});
-    setWorkflowStage("basis_review");syncControlStates();
-  });
-  await page.locator('button[data-side-panel="basis"]:not([disabled])').click();
-  await page.locator("#quoteBasisPanel.is-active").waitFor({state:"visible",timeout:15000});
+  await page.locator("#sideNextButton",{hasText:"Next: Output"}).click();
 }
 
 async function verifyFreshGenerationTerminalStates(page, statuses, expectedInterruptedPollUrls = new Set()) {
@@ -1320,7 +1328,8 @@ async function verifyFreshGenerationTerminalStates(page, statuses, expectedInter
         blockReason: basisConfirmBlockReason(), status: elements.resultStatus.textContent,
         checkpoint: customerStepCheckpointIsCurrent() };
     });
-    if (readiness.panel !== "output") throw new Error("Live terminal fixture did not reach Output: " + JSON.stringify(readiness));
+    if (readiness.panel !== "customer") throw new Error("Live terminal fixture was not confirmed: " + JSON.stringify(readiness));
+    await finishTerminalDetails(page);
     await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 15000 });
     const sessionId = await currentQuoteSessionId(page);
     if (!sessionId) throw new Error("Live terminal check needs an owned saved quote.");
@@ -1627,7 +1636,7 @@ async function verifyPricingReferenceSelectionCommitsOnCustomerNext(page) {
     state.originalOutputRows = snapshotOutputRows(state.outputRows);
     state.basisConfirmed = true;
     setWorkflowStage("completed");
-    setSidePanel("customer", { force: true });
+    setSidePanel("images", { force: true });
     saveSessionState();
     await saveQuoteSessionDraftState({ quoteGenerated: true });
     state.pricingReferences.push({
@@ -1660,31 +1669,31 @@ async function verifyPricingReferenceSelectionCommitsOnCustomerNext(page) {
     outputCount: state.outputRows.length,
   }));
   if (pendingState.pricingReferenceId !== applied.pricingReferenceId || pendingState.basisCount !== applied.basisCount || pendingState.outputCount !== applied.outputCount) {
-    throw new Error("Changing the pricing-reference dropdown applied or cleared quote state before Customer Next.");
+    throw new Error("Changing the pricing-reference dropdown applied or cleared quote state before Upload Next.");
   }
   const previewBasis = {
-    currency: await page.locator("#customerDetailsPanel [data-reference-basis-currency]").innerText(),
-    tax: await page.locator("#customerDetailsPanel [data-reference-basis-tax]").innerText(),
+    currency: await page.locator("#imageIntake [data-reference-basis-currency]").innerText(),
+    tax: await page.locator("#imageIntake [data-reference-basis-tax]").innerText(),
   };
   if (previewBasis.currency !== "USD" || previewBasis.tax !== "VAT 20%") {
     throw new Error("Reference basis cards did not preview the pending pricing reference: " + JSON.stringify(previewBasis));
   }
 
+  await page.locator('button[data-side-panel="basis"]').click();
+  await page.locator("#quoteBasisPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
   await page.locator("#sideBackButton").click();
   await page.locator("#imageIntake.is-active").waitFor({ state: "visible", timeout: 15000 });
-  await page.locator('button[data-side-panel="customer"]').click();
-  await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
   const keptAfterLeaving = {
     value: await page.locator("#profileSelect").inputValue(),
-    currency: await page.locator("#customerDetailsPanel [data-reference-basis-currency]").innerText(),
-    tax: await page.locator("#customerDetailsPanel [data-reference-basis-tax]").innerText(),
+    currency: await page.locator("#imageIntake [data-reference-basis-currency]").innerText(),
+    tax: await page.locator("#imageIntake [data-reference-basis-tax]").innerText(),
   };
   if (keptAfterLeaving.value !== pendingValue || keptAfterLeaving.currency !== "USD" || keptAfterLeaving.tax !== "VAT 20%") {
-    throw new Error("Leaving Customer without Next lost the pricing reference staff picked: " + JSON.stringify(keptAfterLeaving));
+    throw new Error("Leaving Upload without Next lost the pricing reference staff picked: " + JSON.stringify(keptAfterLeaving));
   }
 
   await page.reload({ waitUntil: "domcontentloaded" });
-  await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+  await page.locator("#imageIntake.is-active").waitFor({ state: "visible", timeout: 15000 });
   const restored = await page.evaluate(() => ({
     pricingReferenceId: state.pricingReferenceId,
     selectedValue: elements.profileSelect.value,
@@ -1695,13 +1704,11 @@ async function verifyPricingReferenceSelectionCommitsOnCustomerNext(page) {
     throw new Error("Refresh persisted the pending pricing reference or lost retained quote state: " + JSON.stringify(restored));
   }
 
-  await page.locator("#sideNextButton", { hasText: "Next: Quote Company" }).click();
-  await page.locator("#quoteCompanyPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+  await page.locator("#sideNextButton", { hasText: "Next: Quote Basis" }).click();
+  await page.locator("#quoteBasisPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
   if (await page.locator("#quoteDependencyConfirmModal").isVisible()) {
     throw new Error("Unchanged pricing reference opened the destructive dependency warning.");
   }
-  await page.locator("#sideNextButton", { hasText: "Next: Quote Basis" }).click();
-  await page.locator("#quoteBasisPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
   const retainedAfterNoChange = await page.evaluate(() => ({
     basisCount: state.quoteBasisSections.length,
     outputCount: state.outputRows.length,
@@ -1712,7 +1719,7 @@ async function verifyPricingReferenceSelectionCommitsOnCustomerNext(page) {
   }
 
   await page.evaluate(() => {
-    setSidePanel("customer", { force: true });
+    setSidePanel("images", { force: true });
     const current = currentPricingReference();
     state.pricingReferences.push({
       ...current,
@@ -1725,7 +1732,7 @@ async function verifyPricingReferenceSelectionCommitsOnCustomerNext(page) {
     renderProfileOptions();
   });
   await page.locator("#profileSelect").selectOption(pendingValue);
-  await page.locator("#sideNextButton", { hasText: "Next: Quote Company" }).click();
+  await page.locator("#sideNextButton", { hasText: "Next: Quote Basis" }).click();
   await page.locator("#quoteDependencyConfirmModal").waitFor({ state: "visible", timeout: 15000 });
   const warningText = await page.locator("#quoteDependencyConfirmText").innerText();
   if (!warningText.includes("clear the current Quote Basis and Output")) {
@@ -1739,7 +1746,7 @@ async function verifyPricingReferenceSelectionCommitsOnCustomerNext(page) {
     basisCount: state.quoteBasisSections.length,
     outputCount: state.outputRows.length,
   }));
-  if (cancelled.panel !== "customer" || cancelled.pricingReferenceId !== applied.pricingReferenceId || !cancelled.basisCount || !cancelled.outputCount) {
+  if (cancelled.panel !== "images" || cancelled.pricingReferenceId !== applied.pricingReferenceId || !cancelled.basisCount || !cancelled.outputCount) {
     throw new Error("Cancelling the dependency warning changed quote state: " + JSON.stringify(cancelled));
   }
   // #443 CU-02: cancelling puts the saved reference back in the select, so pick the new one again.
@@ -1749,27 +1756,31 @@ async function verifyPricingReferenceSelectionCommitsOnCustomerNext(page) {
   }
   await page.locator("#profileSelect").selectOption(pendingValue);
 
-  await page.locator("#sideNextButton", { hasText: "Next: Quote Company" }).click();
+  await page.locator("#sideNextButton", { hasText: "Next: Quote Basis" }).click();
   await page.locator("#quoteDependencyConfirmModal").waitFor({ state: "visible", timeout: 15000 });
   await page.locator("#confirmQuoteDependencyChangeButton").click();
-  await page.locator("#quoteCompanyPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+  // With the old results gone the quote goes on to its analysis, which asks first.
+  await page.locator("#analysisConfirmModal").waitFor({ state: "visible", timeout: 15000 });
   const committed = await page.evaluate(() => ({
     pricingReferenceId: state.pricingReferenceId,
     source: state.pricingReferenceSource,
     basisCount: state.quoteBasisSections.length,
     outputCount: state.outputRows.length,
-    analysisConfirmVisible: !elements.analysisConfirmModal.hidden,
+    analysing: state.isAnalysisRunning,
     dashboardSession: state.quoteSessions.find((session) => session.session_id === state.quoteSessionId) || null,
   }));
   if (committed.pricingReferenceId !== "pending-refresh-reference" || committed.source !== "local" || committed.basisCount !== 0 || committed.outputCount !== 0) {
     throw new Error("Confirmed pricing-reference change did not invalidate old generated state: " + JSON.stringify(committed));
   }
-  if (committed.analysisConfirmVisible) {
-    throw new Error("Confirmed pricing-reference invalidation unexpectedly opened Start Analysis.");
+  if (committed.analysing) {
+    throw new Error("Confirmed pricing-reference change started an analysis nobody pressed Start for.");
   }
   if (committed.dashboardSession?.status?.quote_generated) {
     throw new Error("Dashboard latest state still reported a generated quote after dependency invalidation.");
   }
+
+  await page.locator("#analysisConfirmCancelButton").click();
+  await page.locator("#analysisConfirmModal").waitFor({ state: "hidden", timeout: 15000 });
 
   let releaseSave;
   let saveStarted = false;
@@ -2117,10 +2128,6 @@ async function verifyRun030DraftBoundary(page, dataRoot = quoteDataRoot, evidenc
   };
   page.on("response", onJobResponse);
   try {
-    await page.locator("#sideNextButton", { hasText: "Next: Customer" }).click();
-    await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
-    await page.locator("#sideNextButton", { hasText: "Next: Quote Company" }).click();
-    await page.locator("#quoteCompanyPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
     await page.evaluate(({ dataUrl, size }) => {
       [
         [elements.headerDetails, "Synthetic G3 Quotation Co"],
@@ -2343,8 +2350,7 @@ async function verifyServerPricingReferenceReviewDurability(page) {
     if (await emptyNewQuoteButton.isVisible()) await emptyNewQuoteButton.click();
     else await page.locator("#newQuoteButton:not([disabled])").click();
     await seedQuoteDraftFromTestFixture(page);
-    await page.locator("#sideNextButton", { hasText: "Next: Customer" }).click();
-    await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    await saveUploadStep(page);
     await page.waitForFunction(() => Boolean(state.quoteSessionId && state.quoteCommercialSnapshot?.pricing_basis?.digest), null, { timeout: 15000 });
 
     const established = await page.evaluate(async () => {
@@ -2514,8 +2520,8 @@ async function verifyServerPricingReferenceReviewDurability(page) {
       throw new Error(`Generation should remain review-locked after catalogue restoration: ${JSON.stringify(blockedGeneration)}.`);
     }
 
-    await page.locator('button[data-side-panel="customer"]:not([disabled])').click();
-    await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    await page.locator('button[data-side-panel="images"]:not([disabled])').click();
+    await page.locator("#imageIntake.is-active").waitFor({ state: "visible", timeout: 15000 });
     await page.locator("#profileSelect").click();
     const afterPointerOpen = await page.evaluate(() => ({
       review: state.quoteCommercialReview,
@@ -2547,8 +2553,8 @@ async function verifyServerPricingReferenceReviewDurability(page) {
     ) {
       throw new Error(`Ordinary keyboard reselection did not establish explicit intent: ${JSON.stringify(afterKeyboardReselection)}.`);
     }
-    await page.locator("#sideNextButton", { hasText: "Next: Quote Company" }).click();
-    await page.locator("#quoteCompanyPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    await page.locator("#sideNextButton", { hasText: "Next: Quote Basis" }).click();
+    await page.locator("#quoteBasisPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
     const recovered = await page.evaluate(async () => {
       const normalized = await refreshLineItemsFromServer();
       return {
@@ -2566,7 +2572,7 @@ async function verifyServerPricingReferenceReviewDurability(page) {
       || recovered.lifecycle !== "RECOVERED"
       || recovered.snapshot?.pricing_basis?.digest !== expectedDigest
     ) {
-      throw new Error(`Committed Customer reselection did not recover the quote: ${JSON.stringify(recovered)}.`);
+      throw new Error(`Committed Upload reselection did not recover the quote: ${JSON.stringify(recovered)}.`);
     }
   } finally {
     sessionId = sessionId || await page.evaluate(() => state.quoteSessionId).catch(() => "");
@@ -2578,7 +2584,7 @@ async function verifyServerPricingReferenceReviewDurability(page) {
   }
 }
 
-async function verifyFreshPricingAuthorityInitializesBeforeCustomer(page, screenshotPath = "") {
+async function verifyFreshPricingAuthorityInitializesOnUpload(page, screenshotPath = "") {
   let sessionId = "";
   try {
     await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
@@ -2602,28 +2608,15 @@ async function verifyFreshPricingAuthorityInitializesBeforeCustomer(page, screen
         return false;
       }
     }, null, { timeout: 15000 });
-    const beforeCustomer = await page.evaluate(() => {
-      const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "null");
-      return {
-        stateSnapshot: state.quoteCommercialSnapshot,
-        persistedSnapshot: saved?.quoteDetails?.commercial_snapshot || null,
-        lifecycle: state.quoteCommercialLifecycle,
-        sessionId: state.quoteSessionId,
-      };
-    });
-    if (beforeCustomer.stateSnapshot || beforeCustomer.persistedSnapshot || beforeCustomer.sessionId) {
-      throw new Error(`Fresh authority was serialized before Customer initialization: ${JSON.stringify(beforeCustomer)}.`);
-    }
-
-    await page.locator("#sideNextButton", { hasText: "Next: Customer" }).click();
-    await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
     await page.waitForFunction(() => Boolean(
       state.pricingReferenceId
       && state.pricingReferenceSource
       && state.quoteCommercialSnapshot?.pricing_basis?.id
       && state.quoteCommercialSnapshot?.pricing_basis?.digest
     ), null, { timeout: 15000 });
-    const afterCustomer = await page.evaluate(() => {
+    if (await page.evaluate(() => state.quoteSessionId)) throw new Error("A fresh quote was saved before Start Analysis.");
+    await saveUploadStep(page);
+    const afterUpload = await page.evaluate(() => {
       const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "null");
       return {
         lifecycle: state.quoteCommercialLifecycle,
@@ -2642,31 +2635,31 @@ async function verifyFreshPricingAuthorityInitializesBeforeCustomer(page, screen
     });
     const expectedValue = "local::synthetic-exhibition-fixture-pricing";
     if (
-      afterCustomer.lifecycle !== "NEW_UNINITIALISED"
-      || afterCustomer.review
-      || afterCustomer.pricingReferenceId !== "synthetic-exhibition-fixture-pricing"
-      || afterCustomer.pricingReferenceSource !== "local"
-      || afterCustomer.selectedValue !== expectedValue
-      || !afterCustomer.selectedLabel.includes("Synthetic Exhibition Fixture Pricing")
-      || afterCustomer.sourceBadge !== "Local catalog"
-      || !afterCustomer.referenceCurrencies.length
-      || afterCustomer.referenceCurrencies.some(value => value !== "SGD")
-      || !afterCustomer.referenceTaxes.length
-      || afterCustomer.referenceTaxes.some(value => value !== "GST 9%")
-      || afterCustomer.snapshot?.pricing_basis?.id !== "synthetic-exhibition-fixture-pricing"
-      || afterCustomer.snapshot?.pricing_basis?.source !== "local"
-      || afterCustomer.snapshot?.pricing_basis?.currency !== "SGD"
-      || afterCustomer.snapshot?.pricing_basis?.digest !== "sha256:2685fa5d3f208d9df578a3dbed4fc2d14fb44c0d2f5d87b9e991a1409719a9b7"
-      || afterCustomer.persistedSnapshot?.pricing_basis?.id !== "synthetic-exhibition-fixture-pricing"
-      || afterCustomer.persistedSnapshot?.pricing_basis?.digest !== afterCustomer.snapshot?.pricing_basis?.digest
+      afterUpload.lifecycle !== "NEW_UNINITIALISED"
+      || afterUpload.review
+      || afterUpload.pricingReferenceId !== "synthetic-exhibition-fixture-pricing"
+      || afterUpload.pricingReferenceSource !== "local"
+      || afterUpload.selectedValue !== expectedValue
+      || !afterUpload.selectedLabel.includes("Synthetic Exhibition Fixture Pricing")
+      || afterUpload.sourceBadge !== "Local catalog"
+      || !afterUpload.referenceCurrencies.length
+      || afterUpload.referenceCurrencies.some(value => value !== "SGD")
+      || !afterUpload.referenceTaxes.length
+      || afterUpload.referenceTaxes.some(value => value !== "GST 9%")
+      || afterUpload.snapshot?.pricing_basis?.id !== "synthetic-exhibition-fixture-pricing"
+      || afterUpload.snapshot?.pricing_basis?.source !== "local"
+      || afterUpload.snapshot?.pricing_basis?.currency !== "SGD"
+      || afterUpload.snapshot?.pricing_basis?.digest !== "sha256:2685fa5d3f208d9df578a3dbed4fc2d14fb44c0d2f5d87b9e991a1409719a9b7"
+      || afterUpload.persistedSnapshot?.pricing_basis?.id !== "synthetic-exhibition-fixture-pricing"
+      || afterUpload.persistedSnapshot?.pricing_basis?.digest !== afterUpload.snapshot?.pricing_basis?.digest
     ) {
-      throw new Error(`Fresh authority did not initialize and persist the configured reference at Customer: ${JSON.stringify(afterCustomer)}.`);
+      throw new Error(`Fresh authority did not initialize and persist the configured reference on Upload: ${JSON.stringify(afterUpload)}.`);
     }
     if (screenshotPath) {
       await page.locator("#excelGeneratingModal").waitFor({ state: "hidden", timeout: 15000 });
       await page.screenshot({ path: screenshotPath });
     }
-    sessionId = afterCustomer.sessionId;
+    sessionId = afterUpload.sessionId;
   } finally {
     await page.evaluate(async () => {
       clearQuoteSessionDraftSaveTimer();
@@ -3621,7 +3614,7 @@ async function verifyInitialDraftSaveReservesSessionIdBeforeNetwork(page) {
   } finally {
     await page.unroute(savePattern, interruptFirstSave);
   }
-  if (!reservation?.quoteSessionId || reservation.pricingDraftVersion !== "create" || reservation.activeSidePanel !== "customer") {
+  if (!reservation?.quoteSessionId || reservation.pricingDraftVersion !== "create" || reservation.activeSidePanel !== "images") {
     throw new Error("The interrupted first save did not reserve an identity in browser recovery.");
   }
   const quoteUrl = baseUrl + "/api/quote-sessions/" + reservation.quoteSessionId;
@@ -3633,13 +3626,12 @@ async function verifyInitialDraftSaveReservesSessionIdBeforeNetwork(page) {
   const retriedSave = page.waitForResponse((response) => response.request().method() === "POST"
     && new URL(response.url()).pathname === "/api/quote-sessions", { timeout: 30000 });
   await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy());
-  await page.locator("#sideNextButton").click();
   const retried = await retriedSave;
   const request = retried.request().postDataJSON();
   if (!retried.ok() || request.session_id !== reservation.quoteSessionId || request.expected_draft_version !== "") {
     throw new Error("Legacy recovery did not create the same reserved quote.");
   }
-  await page.waitForFunction(() => validQuoteDraftVersion(state.pricingDraftVersion) && state.activeSidePanel === "customer",
+  await page.waitForFunction(() => validQuoteDraftVersion(state.pricingDraftVersion) && state.activeSidePanel === "images",
     null, { timeout: 15000 });
   const recovered = (await (await page.request.get(quoteUrl)).json()).quote_session;
   if (!recovered.draft_files.some((file) => file.name === TEST_REFERENCE_FILE_NAME)) {
@@ -3692,7 +3684,7 @@ async function verifyDashboardNewQuoteDoesNotSaveHiddenDraft(page) {
   await page.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
   await page.locator("#newQuoteButton:not([disabled])").click();
   await seedQuoteDraftFromTestFixture(page);
-  await page.locator("#sideNextButton", { hasText: "Next: Customer" }).click();
+  await saveUploadStep(page);
   await page.waitForFunction(() => {
     try {
       const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
@@ -4790,7 +4782,7 @@ async function runG3PricingScope() {
       }
       if (args.includes("--pricing-startup")) {
         await installMockProfiles(page);
-        await verifyFreshPricingAuthorityInitializesBeforeCustomer(page, path.join(runRoot, "pricing-startup.png"));
+        await verifyFreshPricingAuthorityInitializesOnUpload(page, path.join(runRoot, "pricing-startup.png"));
         if (consoleProblems.length || networkProblems.length) {
           throw new Error(`Pricing startup diagnostics were not clean: ${JSON.stringify({ consoleProblems, networkProblems })}`);
         }
@@ -4902,7 +4894,7 @@ async function main() {
     });
     await installMockProfiles(page);
     await verifyRecoveredTemplateOwnerFailsClosed(page);
-    await verifyFreshPricingAuthorityInitializesBeforeCustomer(page);
+    await verifyFreshPricingAuthorityInitializesOnUpload(page);
     await verifyRun639PricingAuthorityRestorationAndPresentation(page);
     await verifyServerPricingReferenceReviewDurability(page);
     if (args.includes("--recovery-only")) {
@@ -4971,24 +4963,14 @@ async function main() {
     await expectTopbarPrimaryAction(page, "dashboard");
 
     await seedQuoteDraftFromTestFixture(page);
-    const preCustomerQuoteSessionId = await currentQuoteSessionId(page);
-    if (preCustomerQuoteSessionId) {
-      throw new Error(`Expected dashboard draft saving to wait until Next: Customer, found ${preCustomerQuoteSessionId}.`);
+    const unsavedQuoteSessionId = await currentQuoteSessionId(page);
+    if (unsavedQuoteSessionId) {
+      throw new Error(`Expected dashboard draft saving to wait until Start Analysis, found ${unsavedQuoteSessionId}.`);
     }
     await page.setViewportSize({ width: 520, height: 720 });
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await page.waitForFunction(() => window.scrollY > 40, null, { timeout: 15000 });
-    await page.locator("#sideNextButton", { hasText: "Next: Customer" }).click();
-    await page.locator("#customerDetailsPanel").waitFor({ state: "visible", timeout: 15000 });
-    await page.waitForTimeout(50);
-    const postNextScrollY = await page.evaluate(() => window.scrollY);
-    if (postNextScrollY > 2) {
-      throw new Error(`Next: Customer should reset the page scroll to the top, found scrollY=${postNextScrollY}.`);
-    }
-    await page.setViewportSize({ width: 1365, height: 768 });
-    if (!(await page.locator("#showName").inputValue()).trim()) {
-      await page.locator("#showName").fill("Synthetic Expo");
-    }
+    await saveUploadStep(page);
     await page.waitForFunction(() => {
       try {
         const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
@@ -4997,6 +4979,34 @@ async function main() {
         return false;
       }
     }, null, { timeout: 15000 });
+    // An analysis that is confirmed: Customer opens at the top of the page.
+    await page.evaluate(() => {
+      state.outputRows = [normalizeOutputRow({
+        section: "Refresh regression",
+        description: "Completed quote row",
+        quantity: 1,
+        unit: "lot",
+        unit_price: 100,
+        amount: 100,
+      })];
+      state.originalOutputRows = state.outputRows.map((row) => ({ ...row }));
+      state.basisConfirmed = true;
+      setWorkflowStage("completed");
+      syncControlStates();
+    });
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await page.waitForFunction(() => window.scrollY > 40, null, { timeout: 15000 });
+    await page.evaluate(() => setSidePanel("customer"));
+    await page.locator("#customerDetailsPanel").waitFor({ state: "visible", timeout: 15000 });
+    await page.waitForTimeout(50);
+    const customerScrollY = await page.evaluate(() => window.scrollY);
+    if (customerScrollY > 2) {
+      throw new Error(`Opening Customer should reset the page scroll to the top, found scrollY=${customerScrollY}.`);
+    }
+    await page.setViewportSize({ width: 1365, height: 768 });
+    if (!(await page.locator("#showName").inputValue()).trim()) {
+      await page.locator("#showName").fill("Synthetic Expo");
+    }
     await page.locator("#sideNextButton",{hasText:"Next: Quote Company"}).click();
     await page.locator("#quoteCompanyPanel").waitFor({state:"visible"});
 
@@ -5017,17 +5027,6 @@ async function main() {
       throw new Error(`Expected refresh to restore the last quote menu, found ${JSON.stringify(refreshedActiveRailTexts)}.`);
     }
     await page.evaluate(() => {
-      state.outputRows = [normalizeOutputRow({
-        section: "Refresh regression",
-        description: "Completed quote row",
-        quantity: 1,
-        unit: "lot",
-        unit_price: 100,
-        amount: 100,
-      })];
-      state.originalOutputRows = state.outputRows.map((row) => ({ ...row }));
-      state.basisConfirmed = true;
-      setWorkflowStage("completed");
       setSidePanel("customer", { force: true });
       saveSessionState();
     });
@@ -5113,10 +5112,9 @@ async function main() {
     if (!presetSelectBox || presetSelectBox.width < 200) {
       throw new Error("Company preset dropdown is unexpectedly narrow.");
     }
-    await page.locator('.rail-button[data-side-panel="customer"]:not([disabled])').waitFor({ timeout: 15000 });
-    await page.locator('.rail-button[data-side-panel="customer"]').click();
+    await page.locator('.rail-button[data-side-panel="images"]').click();
     await page.mouse.move(4, 4);
-    await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
+    await page.locator("#imageIntake.is-active").waitFor({ state: "visible" });
     await page.locator(".workspace-pane-scroll").evaluate((element) => {
       element.scrollTop = 0;
     });
@@ -5161,7 +5159,7 @@ async function main() {
     if (presetSelectBox.width > profileSelectBox.width) {
       throw new Error(`Company preset dropdown width ${presetSelectBox.width} should stay no wider than pricing reference dropdown width ${profileSelectBox.width}.`);
     }
-    const customerPricingShot = await screenshot(page, "customer-pricing.png");
+    const uploadPricingShot = await screenshot(page, "upload-pricing.png");
     await page.locator("#settingsButton").click();
     await page.locator("#pricingReferenceModal").waitFor({ state: "visible" });
     await page.locator("#pricingReferenceModal").getByRole("heading", { name: "Settings", exact: true }).waitFor();
@@ -5733,7 +5731,7 @@ async function main() {
       screenshots: [
         dashboardShot,
         homeShot,
-        customerPricingShot,
+        uploadPricingShot,
         customerShot,
         dashboardSingleSelectedShot,
         dashboardSelectedShot,

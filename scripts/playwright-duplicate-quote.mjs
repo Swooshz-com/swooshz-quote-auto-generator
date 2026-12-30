@@ -424,9 +424,10 @@ const cases = {
   // and confirmed again.
   // Its job title is typed on two lines: a copy that finds other Customer details stays without its catalogue prices.
   async otherCurrency(page) {
-    await run.buildToBasis(page, { loadCompany: false, atCustomer: async () => {
+    await run.buildToBasis(page, { loadCompany: false, atUpload: async () => {
       await page.locator("#quoteCurrency").selectOption("USD");
       await page.locator("#quoteExchangeRate").fill("0.75");
+    }, atCustomer: async () => {
       await page.locator("#projectTitleEditor").fill("Synthetic hall");
       await page.locator("#projectTitleEditor").press("End");
       await page.keyboard.press("Enter");

@@ -434,9 +434,9 @@ async function lost() {
     await says("the first dialog");
     await closeDialog(page);
     const version = await saved();
-    await run.openPanel(page, "customer");
+    await run.openPanel(page, "images");
     await page.locator("#sideNextButton").click();
-    await says("Next on Customer");
+    await says("Next on Upload");
     await page.route(DETAIL, (route) => (route.request().method() === "GET" ? route.abort("connectionreset") : route.continue()));
     await page.locator("#reopenQuoteButton").click();
     await says("a Reopen that fails");

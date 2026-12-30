@@ -9474,6 +9474,8 @@ async function startNewQuote() {
   resetCurrentQuoteDraftState();
   showQuoteFlow();
   syncControlStates();
+  // Upload shows the prices at once: in a browser left open they may have changed since. Nothing waits for it.
+  void loadProfiles().catch(() => false);
 }
 
 // The new quote on this page came from another tab (openClosedTabCopy), which staff did not ask for by name. An empty one is
@@ -22220,7 +22222,7 @@ function workLostByLeaving() {
     return newQuoteHasWork(state.images, elements.knownDetails?.value) ? { loss: Logout.NOT_SAVED, detail: Logout.NEW_QUOTE_NOT_SAVED } : null;
   }
   const { client, project, project_number: projectNumber } = collectQuoteDetails();
-  return [...Object.values(client), ...Object.values(project), projectNumber].some((typed) => String(typed || "").trim())
+  return [...Object.values(client), ...Object.values(project), projectNumber, elements.knownDetails?.value].some((typed) => String(typed || "").trim())
     ? { loss: "This quote has no reference files and will be deleted.", detail: "To keep it, press Cancel, then add a file on Upload." }
     : null;
 }
@@ -23342,6 +23344,9 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   await takeChangedPricingReference();
   if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
   const typedTaxStays = !quoteCommercialReviewRequired() && takePricingReferenceTax();
+  // The pricing reference changed since the source took its prices: staff bring in the new ones by Confirm, never unasked.
+  const pricedWith = quoteCommercialSnapshotPricingBasis(source.quoteDetails?.commercial_snapshot || null);
+  if (pricedWith && !samePricingReferenceBasis(pricedWith, quoteCommercialSnapshotPricingBasis())) state.basisConfirmed = false;
   restampCopiedCustomerStepCheckpoint();
   // A source with Output rows: the copy's rows are its Output's, sent in their order, then those of the Quote Basis lines
   // Output does not show (X'd, or ticked in and waiting for Confirm). A source without (a re-analysed quote awaiting its
@@ -23404,7 +23409,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   const saveFailure = {};
   const session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure });
   if (!session) return { error: state.quoteSessionLoadError, neverSaved: saveFailure.failure?.quote_too_long === true };
-  const made = sourceHasOutput && source.basisConfirmed === true
+  const made = sourceHasOutput && source.basisConfirmed === true && state.basisConfirmed
     ? await priceDuplicatedOutput(session, isCurrent, targetSessionId, source.outputRows, copiedRows) : { session };
   return made && { ...made, typedTaxStays };
 }

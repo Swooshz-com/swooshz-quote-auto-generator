@@ -100,6 +100,8 @@ try {
   // One quote saved in this build's way gives the copy and files the earlier build would hold for it.
   const builder = await run.signedInPage();
   await run.buildToBasis(builder, { knownDetails: "Synthetic quote" });
+  await run.tickOpenLines(builder);
+  await run.confirm(builder); // a finished quote: every step opens, and it has a logo
   await settled(builder);
   const saved = await builder.evaluate(async () => {
     saveSessionState();

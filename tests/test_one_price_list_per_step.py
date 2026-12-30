@@ -371,15 +371,17 @@ class ListChangedWhileAJobIsCheckedTest(OneListCases, unittest.TestCase):
             for kind in ("generate", "generate_pdf", "basis_chat"):
                 with self.subTest(name, kind=kind), self.quote() as quote:
                     quote.keep(quote.call("POST", SELECT, quote.pick(4))["quote_session"])
-                    section, handed, missing, worker = quote.draft["quoteBasisSections"][0], [], s.quote_detail_missing_fields, s.run_job_worker
+                    section, handed, checks, check, worker = quote.draft["quoteBasisSections"][0], [], [], s.pricing_reference_authority_error, s.run_job_worker
                     body = {"type": kind, "job_id": f"job-changed-{kind}", "payload": quote.request(
                         company={**quote.draft["quoteDetails"].get("company", {}), "logo_data_url": synthetic_image()},
                         basis_chat={"question": "Make it larger", "field": section["id"], "line_index": 0, "line": section["lines"][0]["text"]})}
 
-                    def after_the_change(*args, **named):
-                        change(quote)
-                        return missing(*args, **named)
-                    with mock.patch.object(s, "quote_detail_missing_fields", after_the_change), mock.patch.object(
+                    def changed_before_the_second(*args, **named):
+                        checks.append(kind)
+                        if len(checks) == 2:
+                            change(quote)
+                        return check(*args, **named)
+                    with mock.patch.object(s, "pricing_reference_authority_error", changed_before_the_second), mock.patch.object(
                             s, "run_job_worker", lambda *args: handed.append(args)), mock.patch.object(
                             s, "claim_quote_spend", wraps=s.claim_quote_spend) as claims:
                         if kind == "basis_chat":

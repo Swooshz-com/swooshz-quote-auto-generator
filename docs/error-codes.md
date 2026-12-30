@@ -142,9 +142,8 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Upload | A file could not be checked | Message only, small text in the step | FILE_UNREADABLE |
 | Start Analysis | No booth renders, or files with no booth in them; also a picture asked for by name that is not saved on the quote (`stored_files_missing`) | Message only | DESIGN_REQUIRED |
 | Start Analysis, any save of a large quote | A picture or PDF could not be read; the message names it and asks for another format, or for a PDF without a password | Message only (a PDF got the general words) | FILE_UNREADABLE |
-| Start Analysis, Re-Analyse | No company profile is chosen, or the chosen one was deleted: said before the start window opens | Message only (said after Start was pressed) | NEEDS_INPUT |
 | Quote Basis | Confirm when no analysis has given the quote a basis | Message only (asked for decisions on rows that are not there) | NEEDS_INPUT |
-| Start Analysis | Customer or Quote Company details missing | Message only | NEEDS_INPUT |
+| Upload | Start Analysis or Next pressed with something missing: a pricing reference, a currency or an exchange rate | Message only | NEEDS_INPUT |
 | Start Analysis | AI failed, unusable answer, reading limit, or its activity record would be refused | Message only | ANALYSIS_FAILED, UPLOAD_LIMIT_EXCEEDED, CAPACITY_UNAVAILABLE |
 | Start Analysis | The analysis's status could not be read, so it is kept and may still be running | Message only | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
 | Quote Basis | Confirm refused, by the page or the server: lines to decide, a question without an answer, a quantity or details missing, no lines, a price choice that could not be saved, changed price, refused old price, typed prices in another currency | Message only | NEEDS_INPUT, BASIS_STALE |
@@ -272,8 +271,8 @@ state beside a message that has its code, or a text whose code is added where it
 | `Quote could not be saved. ...` | 1 | Its code is added where it is shown |
 | `Quote could not be saved. Check the quote details and try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved. Check your permission to save quotes and try again.` | 1 | Its code is added where it is shown |
-| `Quote could not be saved. Enter an exchange rate above 0 on the Customer step.` | 1 | Its code is added where it is shown |
-| `Quote could not be saved. The exchange rate on the Customer step is for the pricing reference picked there. Press Next there to use that one, or choose this quote's own pricing reference again and enter its rate.` | 1 | Its code is added where it is shown |
+| `Quote could not be saved. Enter an exchange rate above 0 on the Upload step.` | 1 | Its code is added where it is shown |
+| `Quote could not be saved. The exchange rate on the Upload step is for the pricing reference picked there. Press ... there to use that one, or choose this quote's own pricing reference again and enter its rate.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved. Please sign in again and try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved. Please try again before generating the quote.` | 1 | Its code is added where it is shown |
 | `Quote templates are not available on this server.` | 1 | Information; nothing failed |

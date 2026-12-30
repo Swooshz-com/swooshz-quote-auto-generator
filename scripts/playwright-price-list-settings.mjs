@@ -268,7 +268,7 @@ try {
     const items = (await stored(id)).items;
     await run.setScenario(draft(...["Arm light", "Desk lamp"].map((name) => [name, items.find((item) => item.description.startsWith(name)).id])));
     await closeSettings();
-    await run.buildToBasis(page, { atCustomer: async () => {
+    await run.buildToBasis(page, { atUpload: async () => {
       await page.locator("#profileSelect").selectOption({ label: "Synthetic AI Sheet" });
       await page.waitForFunction(() => !appIsBusy());
     } });
