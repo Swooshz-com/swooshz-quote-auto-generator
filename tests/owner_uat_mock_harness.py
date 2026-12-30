@@ -29,6 +29,13 @@ def main() -> int:
     # --storage sqlite keeps quotes with their owners in a database; --storage database is live's own modes on the
     # disposable PostgreSQL service (tests/disposable_database_mode.py); the default is files.
     storage, sys.argv[1:] = parse_storage(sys.argv[1:])
+    # --canonical-catalogue <file> rewrites a synthetic catalogue as the app keeps one, before anything is served from it.
+    if '--canonical-catalogue' in sys.argv:
+        index = sys.argv.index('--canonical-catalogue')
+        catalogue = Path(sys.argv[index + 1])
+        del sys.argv[index:index + 2]
+        catalogue.write_text(json.dumps(webapp.pricing_reference_catalog_payload(
+            json.loads(catalogue.read_text(encoding='utf-8'))), indent=2), encoding='utf-8')
     postgres = None
     if storage == 'database':
         from tests.disposable_database_mode import bootstrap_settings

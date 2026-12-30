@@ -137,6 +137,14 @@ const closeTab = async (page) => {
   const gone = page.waitForEvent("close", { timeout: 15000 });
   await page.close({ runBeforeUnload: true });
   await gone;
+  // The browser lets go of the closed tab's lock a moment after the close event; until then the tab counts as open.
+  await page.context().pages()[0]?.evaluate(async (tabId) => {
+    const until = Date.now() + 15000;
+    while (await openTabLock.isHeld(tabId)) {
+      if (Date.now() > until) throw new Error("a closed tab still holds its lock after 15 s");
+      await new Promise((resolve) => { setTimeout(resolve, 5); });
+    }
+  }, id);
   return id;
 };
 // A tab closed with a new quote still on Upload.
