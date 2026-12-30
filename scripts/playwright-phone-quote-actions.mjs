@@ -429,14 +429,17 @@ const cases = {
     let held;
     await page.route((url) => url.pathname === "/api/quote-sessions", async (route) => { await held; return route.fallback(); });
     for (const [touch, by] of Object.entries({
-      finger: () => page.touchscreen.tap(phone.viewport.width / 2, 8),
+      pointerdown: () => page.touchscreen.tap(phone.viewport.width / 2, 8),
       wheel: () => page.mouse.wheel(0, 40),
-      key: () => page.keyboard.press("PageDown"),
+      keydown: () => page.keyboard.press("PageDown"),
     })) {
       held = new Promise((resolve) => { arrive = resolve; });
       await page.reload();
       await page.waitForFunction(() => typeof state !== "undefined" && state.quoteSessionsLoading, null, { timeout: 30000 });
+      // The list waits until the page has heard it: a wheel gets there only after the call that turns it is back.
+      await page.evaluate((name) => { window.touched = false; window.addEventListener(name, () => { window.touched = true; }, { capture: true, once: true }); }, touch);
       await by();
+      await page.waitForFunction(() => window.touched, null, { timeout: 10000 });
       arrive();
       await phone.ready();
       await out(`${touch}: staff touched the page first`);
