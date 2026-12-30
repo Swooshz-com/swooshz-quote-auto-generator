@@ -16547,8 +16547,11 @@ function listPriceText(price, unit) {
 // The words of each offer: the item's name and, only while two of them read alike, its list price and then its section.
 function possibleMatchTexts(matches) {
   const details = [(match) => (numberOrNull(match.catalog_unit_price) === null ? match.unit : listPriceText(match.catalog_unit_price, match.unit)), (match) => match.section];
+  // Names that differ only in capitals, stops or a unit in front, sold by one unit, are one name to the server, and to a reader.
+  const read = (text, match) => [comparableCatalogueReferenceKey(text), ...(text.match(/[^\x00-\x7f]+/g) || []), match.unit].join(" ");
   return details.reduce((texts, detailOf) => texts.map((text, index) => {
-    const alike = texts.some((other, at) => at !== index && other.toLowerCase() === text.toLowerCase());
+    const alike = texts.some((other, at) => at !== index && (other.toLowerCase() === text.toLowerCase()
+      || read(other, matches[at]) === read(text, matches[index])));
     return [text, alike ? detailOf(matches[index]) : ""].filter(Boolean).join(", ");
   }), matches.map((match) => match.description));
 }
