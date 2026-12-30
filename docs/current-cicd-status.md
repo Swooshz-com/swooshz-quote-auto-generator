@@ -200,9 +200,13 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   (no `__init__.py`); `tests.test_api_catalogue`, which it does run, fails if this
   job stops running any of them. Not a required check; it is checked green on the
   exact head before every merge like the other jobs.
-- `Blender helper` (added 2 Dec 2026 for the 3D-file helper, `docs/blender-helper.md`): on
+- `Blender helper (1/2)` and `Blender helper (2/2)` (job `blender-helper`, added 2 Dec 2026 for the
+  3D-file helper, `docs/blender-helper.md`; two legs since 30 Dec 2026, as one took up to 548 s of the
+  600 s it should stay within and new Blender tests were due): on
   `ubuntu-24.04`, waits for no other job, 45-minute timeout, no secrets.
-  Restores `.tmp/blender-dist` from the Actions cache (key: the hash of
+  The legs run one after the other (`max-parallel: 1`), also when the first fails, so the job
+  holds one runner at a time as it did before the split. Each leg
+  restores `.tmp/blender-dist` from the Actions cache (key: the hash of
   `blender_helper/dist.lock`), then `python scripts/fetch_blender_helper_dist.py`
   downloads anything missing and checks every pinned file by SHA-256 (a stale or
   altered cache fails or is replaced). When download.blender.org refuses the
@@ -211,16 +215,18 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   exist, or every address refusing still fails the job. Builds `blender_helper/Dockerfile` with that
   folder as its `dist` build context; the build checks the hashes again. Runs
   `tests.test_blender_helper_service` in the image's own Python (the Python the
-  service runs on; `Validate app` runs the same tests on 3.12), then
+  service runs on; `Validate app` runs the same tests on 3.12) in leg 1 only, then its share of
   `tests.test_blender_helper_container` with `SQAG_BLENDER_HELPER_REQUIRED=1`, so a
-  missing image fails instead of skipping. The container tests start Docker
+  missing image fails instead of skipping. `SQAG_BLENDER_HELPER_LEG` gives the share: leg 1 runs the
+  tests named in `FIRST_LEG` in that file, leg 2 all others. `tests/test_ci_coverage_matrix.py` pins the
+  job's header and both test steps and proves that every container test is in exactly one leg. The container tests start Docker
   containers and an internal network on the runner only, and need outbound internet
   for one positive-control network probe. Render time and memory of `booth.blend`,
-  the one file whose full-size pictures are checked, are written to the job
-  summary; every other format is the same booth with small pictures, read,
+  the one file whose full-size pictures are checked, are written to the
+  summary of leg 1; every other format is the same booth with small pictures, read,
   measured, exported and pictured by the same script. `hostile.blend`, whose
-  scripts must never run, is also converted exactly as in service. Not a required check; checked green on the exact head
-  before every merge like the other jobs.
+  scripts must never run, is also converted exactly as in service. Neither leg is a required check; both are
+  checked green on the exact head before every merge like the other jobs.
 - `Nixpacks Python-only contract`: runs `python scripts/validate_nixpacks_python_contract.py`
   and `python -m unittest tests.test_nixpacks_python_contract`. It requires
   the locked Python-only provider/archive/start contract and exact
@@ -836,7 +842,7 @@ default-branch rulesets and in `.github/toolkit-programme.json`'s
 
 Last run 2026-12-14 on the waiting-check change (`ci-checkup.cjs --base main`, with `.github/ci-checkup.json`: 20-minute job budget, 10-minute unsharded test job limit, 20 concurrent jobs): 0 GAP, 1 CHECK. What stays open:
 
-- CHECK `speed.slots`: one CI run starts 29 jobs (18 until the seventh Python leg on 19 Dec 2026, 19 until the second quote flow leg on 23 Dec 2026, 20 until the tenth Python leg and 23 until the second rehearsal check leg, both on 24 Dec 2026, 24 until the eleventh Python leg on 25 Dec 2026, 25 until the twelfth Python leg and the third quote flow leg on 26 Dec 2026, 27 until the thirteenth Python leg on 28 Dec 2026, 28 until the fourteenth Python leg on 30 Dec 2026), over the 20-job limit, but never all at once: 6 start first, 22 are ready together once the secret scan and the dependency audit pass (one of them is the Blender helper, still going from the first 6), and the two waiting checks take a runner only at the end. The same push starts up to 7 more: `personal-data`, `personal-data-push`, `plain-text`, the programme sweep gate and 3 code scanning jobs, most of them over before the 22 start. The limit is 20 jobs at once. Of 24 green runs with 27 jobs read on 28 Dec 2026, the three with the least else running had 19 of CI's own jobs going at most, and their last legs started 274 to 284 s after the first: code scanning of the same push and the programme refresh hold a runner each while they run, and then a leg waits until another job ends, the first of them a quote flow leg after about 280 s. In 17 green runs with 28 jobs of 28 and 29 Dec 2026 (UTC), with no other CI run beside them, the last leg started 258 to 330 s after the first (middle 298). With 29 jobs one more leg waits like that (not measured on its own yet), and there is no room for another leg; past 20 a leg waits for a free runner. Two full runs side by side share the 20 runners, and then the last leg started 267 to 997 s after the first (middle 551, 22 runs of the same days, one of them with 29 jobs); the concurrency group cancels an older run of the same pull request before the new one starts.
+- CHECK `speed.slots`: one CI run starts 30 jobs (18 until the seventh Python leg on 19 Dec 2026, 19 until the second quote flow leg on 23 Dec 2026, 20 until the tenth Python leg and 23 until the second rehearsal check leg, both on 24 Dec 2026, 24 until the eleventh Python leg on 25 Dec 2026, 25 until the twelfth Python leg and the third quote flow leg on 26 Dec 2026, 27 until the thirteenth Python leg on 28 Dec 2026, 28 until the fourteenth Python leg and the second Blender helper leg, both on 30 Dec 2026), over the 20-job limit, but never all at once: 6 start first, 22 are ready together once the secret scan and the dependency audit pass (one of them is the first Blender helper leg, still going from the first 6; the second starts only when the first has ended, so there are never 23), and the two waiting checks take a runner only at the end. The same push starts up to 7 more: `personal-data`, `personal-data-push`, `plain-text`, the programme sweep gate and 3 code scanning jobs, most of them over before the 22 start. The limit is 20 jobs at once. Of 24 green runs with 27 jobs read on 28 Dec 2026, the three with the least else running had 19 of CI's own jobs going at most, and their last legs started 274 to 284 s after the first: code scanning of the same push and the programme refresh hold a runner each while they run, and then a leg waits until another job ends, the first of them a quote flow leg after about 280 s. In 17 green runs with 28 jobs of 28 and 29 Dec 2026 (UTC), with no other CI run beside them, the last leg started 258 to 330 s after the first (middle 298). The fourteenth Python leg makes one more leg wait like that (not measured on its own yet), the second Blender helper leg none, as it only follows the first, and there is no room for another leg; past 20 a leg waits for a free runner. Two full runs side by side share the 20 runners, and then the last leg started 267 to 997 s after the first (middle 551, 22 runs of the same days, one of them with 29 jobs); the concurrency group cancels an older run of the same pull request before the new one starts.
 
 The findings the 2026-12-13 run still showed (GAP `speed.shards` from `main`'s old single-job runs, CHECK `speed.concurrency` on the Toolkit-managed `plain-text.yml` and `personal-data-guard.yml`, CHECK `hygiene.masked` on `toolkit-programme-sweep.yml`, CHECK `scripts.untested` on three manual operator browser scripts) no longer appear.
 

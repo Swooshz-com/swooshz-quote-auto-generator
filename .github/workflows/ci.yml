@@ -99,8 +99,14 @@ jobs:
         run: python -m unittest tests.api_spec.test_api_spec_generation tests.api_spec.test_api_compat
 
   blender-helper:
-    name: Blender helper
+    name: "Blender helper (${{ matrix.shard }}/2)"
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      # One leg after the other: the job holds one runner at a time, as before the split, so no other check waits longer.
+      max-parallel: 1
+      matrix:
+        shard: [1, 2]
     timeout-minutes: 45
     steps:
       - name: Check out repository
@@ -126,6 +132,7 @@ jobs:
         run: docker build --build-context dist=.tmp/blender-dist -t sqag-blender-helper:ci blender_helper
 
       - name: Run helper service tests in the image's own Python
+        if: ${{ matrix.shard == 1 }}
         run: >-
           docker run --rm -v "$PWD:/repo:ro" -w /repo --entrypoint /usr/local/bin/sqag-python
           sqag-blender-helper:ci -m unittest tests.test_blender_helper_service
@@ -134,6 +141,7 @@ jobs:
         env:
           SQAG_BLENDER_HELPER_IMAGE: sqag-blender-helper:ci
           SQAG_BLENDER_HELPER_REQUIRED: "1"
+          SQAG_BLENDER_HELPER_LEG: ${{ matrix.shard }}
         run: python -m unittest -v tests.test_blender_helper_container
 
       - name: Publish render time and memory per format
