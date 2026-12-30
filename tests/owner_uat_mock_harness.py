@@ -165,8 +165,12 @@ def serve(storage: str) -> int:
                 time.sleep(0.05)
         return made
     webapp.subprocess = types.SimpleNamespace(**{**vars(webapp.subprocess), 'run': held_run})
+    # A refused Confirm looks for the words at fault until it has them, so a slow computer finds them too. While this file is
+    # beside the scenario its time is up at once.
+    words_time_is_up = scenario_path.parent / 'words-time-is-up'
     class OwnerUatHandler(HarnessHandler):
         def do_POST(self):
+            webapp.CLASHING_WORDS_MAX_SECONDS = -1 if words_time_is_up.exists() else 600
             webapp.MAX_DRAFT_PDF_PAGES = sys.maxsize if before_page_limit.exists() else page_limit
             vars(webapp).update(amounts)
             for flag, earlier in earlier_amounts.items():
