@@ -27209,7 +27209,8 @@ class ItemsNamedByTheReply:
     @staticmethod
     def shown(item: dict[str, Any]) -> list[Any]:
         """What a person wrote of an item, as the AI is shown it."""
-        return [catalog_item_unit_hint(item), *catalog_item_wording(item)]
+        section, name, remarks = catalog_item_wording(item)
+        return [section, catalog_item_unit_hint(item), name, remarks]
 
     def disagreement(self, each: list[list[Any]]) -> list[str]:
         """The items of one name, sold at two prices or in two units, that a line and its rows name between them."""
