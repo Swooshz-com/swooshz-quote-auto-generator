@@ -719,8 +719,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      - **An app too old for the check:** the step has no `samples` and an error
        such as "is not a function" or "is not defined", so it measured nothing.
        Measure those clicks with the candidate's own scripts: Pass A with
-       `--click-budget` from the candidate's checkout, its result in a file of its
-       own. That click check must pass.
+       `--click-budget` from the candidate's checkout, without `--live-quotes`,
+       which its scripts do not know, its result in a file of its own. That click
+       check must pass.
 
      The result still says `fail`, which Pass B refuses. So when every failed step
      is one of these two, keep that result under another name and run the same
