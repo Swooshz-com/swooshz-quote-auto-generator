@@ -27151,6 +27151,22 @@ def provider_measured_rows(raw_rows: list[Any], raw_sections: list[dict[str, Any
         for line_id, line in lines.items() if line_id not in with_row)]
 
 
+def catalog_item_wording(item: dict[str, Any]) -> list[Any]:
+    """The section, name and remarks a person wrote of an item, as the AI is shown them. Search words that staff never see do not
+    tell two apart, nor do capitals, stops and commas in its name, or the unit in front of it; a sign can ("<3m", ">3m").
+    A change of this reading ends the match of every API draft made before it on a price list edited since: such lines are
+    priced later (`catalog_item_wording_digest`)."""
+    remarks = [remark[:MAX_PROMPT_CATALOG_DESCRIPTION_CHARS] for remark in item["remarks"][:MAX_PROMPT_CATALOG_ALIASES]]
+    name = re.sub(r"[\s.,;:'\"]+", " ", clean_text(item["pricing_reference_description"]).casefold()).strip()
+    return [item["section"], without_leading_unit(name), remarks]
+
+
+def catalog_item_wording_digest(item: dict[str, Any]) -> str:
+    """A short digest of `catalog_item_wording`, by which an analysis seal knows its item again on an edited price list
+    (`webapp/service_price_grants.py`). A digest, not the words: remarks are internal and the seal goes to the page."""
+    return hashlib.sha256(json.dumps(catalog_item_wording(item)).encode("utf-8")).hexdigest()[:16]
+
+
 class ItemsNamedByTheReply:
     """Which listed item each line and row of an AI reply is, before anything is priced (#446).
 
@@ -27192,11 +27208,8 @@ class ItemsNamedByTheReply:
 
     @staticmethod
     def shown(item: dict[str, Any]) -> list[Any]:
-        """What a person wrote of an item, as the AI is shown it. Search words that staff never see do not tell two apart, nor do
-        capitals, stops and commas in its name, or the unit in front of it; a sign can ("<3m", ">3m")."""
-        remarks = [remark[:MAX_PROMPT_CATALOG_DESCRIPTION_CHARS] for remark in item["remarks"][:MAX_PROMPT_CATALOG_ALIASES]]
-        name = re.sub(r"[\s.,;:'\"]+", " ", clean_text(item["pricing_reference_description"]).casefold()).strip()
-        return [item["section"], catalog_item_unit_hint(item), without_leading_unit(name), remarks]
+        """What a person wrote of an item, as the AI is shown it."""
+        return [catalog_item_unit_hint(item), *catalog_item_wording(item)]
 
     def disagreement(self, each: list[list[Any]]) -> list[str]:
         """The items of one name, sold at two prices or in two units, that a line and its rows name between them."""
@@ -27297,6 +27310,7 @@ def issue_pricing_analysis_seal(
     re-ask or the booth-size rule), is marked `"size": "predicted"`, and one the AI excluded on an API
     quote `"tag": "Exclude"` (`service_price_marks`). A quote service never prices either
     (`webapp/service_price_grants.py`); a staff quote keeps such a size, and staff decide such a line.
+    A matched row also carries the digest of its item's wording, which only a quote service reads.
     """
     key = pricing_analysis_seal_key()
     scope = pricing_ledger_scope_for_auth_session(auth_session)
@@ -27309,6 +27323,7 @@ def issue_pricing_analysis_seal(
     if not source or not reference_id or not PRICING_REFERENCE_DIGEST_RE.fullmatch(digest):
         return None
     session = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else {}
+    catalog_lookup = pricing_catalog_runtime_lookup_for_payload(payload, profile_id_from_payload(payload), auth_session=auth_session)
     counts: dict[str, int] = {}
     for item in line_items:
         row_id = safe_resource_id(item.get("source_basis_line_id"), "") if isinstance(item, dict) else ""
@@ -27335,6 +27350,8 @@ def issue_pricing_analysis_seal(
             and pricing_units_share_quantity_basis(unit, catalog_unit)
         ):
             entry.update(catalog_item_id=clean_text(claim["catalog_item_id"]), catalog_unit=catalog_unit)
+            if matched := catalog_lookup.get(entry["catalog_item_id"]):
+                entry["catalog_item_wording"] = catalog_item_wording_digest(matched)
         rows.append(entry)
     body = {
         "schema": PRICING_ANALYSIS_SEAL_SCHEMA,

@@ -2101,8 +2101,13 @@ priced later; of items with one name the line gets the price of the one staff ar
 shown; a likely duplicate is priced and in review, and the flag alone gives no price; at an exchange rate the amount is the quantity times the printed unit price,
 and a quote in another currency with no rate stops; the rows equal the staff normalize
 route's; pricing again after a price edit or a reference switch uses only the list
-it runs on; an item that list no longer has (the line back in its measured unit),
-a list holding the line's name twice, an item with the name in another script's other
+it runs on; on an edited list a line gets the price of its own item or none, through to
+the stored workbook: its item deleted, renamed or with other remarks beside a namesake is
+priced later, and one sold in another unit stops the quote, while an edit of another item,
+a change of places or ids, an added namesake or the item's own new price leaves the line
+priced; a seal made before it held the item's digest prices on its own list only, and staff
+get the same grants from both; an item that list no longer has (the line back in its measured unit),
+a list holding the line's item twice at two prices, an item with the name in another script's other
 words, an item the line's words contradict, a line refused its item and counted in the
 AI's unit, a line not included, another client's item id, an invented id and a price
 the AI wrote give no price; a line that only resembles an item is priced later; a changed
