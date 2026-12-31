@@ -58,10 +58,12 @@ messages current by hand.
 - **With:** `scripts/live-feature-run.mjs` (runbook steps 8.2 and 8.6), which
   has steps for the core lines, makes its own items and takes them away again.
   Its `lines.md` has one row per line, role and width. `NOT RUN` means that the
-  run did not do that row; it works at the desktop width only. `PART` means that
-  it saw only a part. Look for "not covered:" beside it: it names the rest. On
-  the copy of live the agent does both by hand. On live nobody does: the runbook
-  (step 8.6) says what is recorded.
+  run did not do that row (it works at the desktop width only), or that live's
+  own settings may decide it, such as a full list of quote templates or the
+  workspace's own template: the reason says which, and what was checked. `PART`
+  means that it saw only a part. Look for "not covered:" beside it: it names the
+  rest. On the copy of live the agent does both by hand. On live nobody does: the
+  runbook (step 8.6) says what is recorded.
   The run reads the tables below, so a line it has a step for cannot be
   renumbered or lose that role unnoticed.
 - **Not in the run, and who does them:**

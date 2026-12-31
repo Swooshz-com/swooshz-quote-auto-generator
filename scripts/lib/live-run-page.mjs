@@ -1,4 +1,5 @@
 // One signed-in person's page in a live feature run, with the small actions staff do on it.
+import { answerOf } from "./live-run-answer.mjs";
 import { QuoteFlow } from "./quote-flow-steps.mjs";
 
 export const ANALYSIS_MS = 20 * 60 * 1000;
@@ -64,10 +65,7 @@ export class AppPage extends QuoteFlow {
 
   // The quote as the server has it, or null once it is gone.
   async server(id) {
-    const response = await this.page.request.get(`${this.window.baseUrl}/api/quote-sessions/${id}`);
-    if (response.status() === 404) return null;
-    must(response.status() === 200, "the quote cannot be read from the server", response.status());
-    return (await response.json()).quote_session;
+    return (await answerOf(await this.page.request.get(`${this.window.baseUrl}/api/quote-sessions/${id}`), "quote_session"))?.quote_session ?? null;
   }
 
   // Signed out, the app's address answers with a page that leads to the form. Returns what that page says.
@@ -132,16 +130,17 @@ export class AppPage extends QuoteFlow {
     this.notices.push({ title, limited: /there were too many requests\./.test(await this.text("#excelGeneratingMessage")) });
   }
 
-  // The end of a step: waits for a save still on its way, then says whether a box such as "Quote not saved" is open, and
-  // writes it down, so that it is this step's and not the next one's. A page outside the app has neither.
-  async boxAtTheEnd() {
+  // The end of a step: waits for a save still on its way, then fails when a box such as "Quote not saved" is open, as what
+  // the step saw is then on this page only. The box is written down, so that it is this step's and not the next one's. A page
+  // outside the app has neither.
+  async mustEndWithNoBox() {
     const { page } = this;
-    if (page.isClosed()) return false;
+    if (page.isClosed()) return;
     await page.waitForFunction(() => typeof appIsBusy !== "function" || document.querySelector("#excelGeneratingModal.is-ready")
       || (!appIsBusy() && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise));
     const before = this.notices.length;
     await this.noteBox();
-    return this.notices.length > before;
+    must(this.notices.length === before, "a box of the app is open at its end", this.notices.at(-1)?.title);
   }
 
   // After the wait for the request limit, before a step is tried again: the box of a save that the limit refused in the

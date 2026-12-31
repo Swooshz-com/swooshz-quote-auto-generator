@@ -239,7 +239,8 @@ test("the OK's AI ledger can no longer be read: the run stops, says so, and stil
   assert.deepEqual([result.clean_up.ok, result.clean_up.left, result.ai], [true, [], { within_cap: false, not_read: "the AI ledger of this OK cannot be read" }]);
 });
 
-test("the AI ledger breaks after the last paid step: all is taken away, the run is no pass, and clean says so too", { timeout: 200000 }, async () => {
+test("the AI ledger breaks after the last paid step, on a full list of templates: all is taken away, the run is no pass, and clean says so too", { timeout: 200000 }, async (t) => {
+  t.after(await app.fillTemplates());
   const before = await app.everything();
   // Less than any paid step may cost, so none runs and the run is short. The OK still has its ledger.
   const settings = app.settings({ cap: 0.2, env: ADMIN_ENV });
@@ -250,9 +251,11 @@ test("the AI ledger breaks after the last paid step: all is taken away, the run 
     // The first step after the last one that asks the ledger.
     if (/^PART +DB-12 .*\(admin/.test(line)) { fs.appendFileSync(path.join(settings.work, "ledgers", "ok-12345.jsonl"), "junk\n"); made += 1; }
   });
-  assert.equal(made, 1);
+  assert.equal(made, 1, printed.join("\n"));
   assert.deepEqual(await app.everything(), before, "something of the run is left");
-  const { out, result } = outputOf(settings);
+  const { out, result, row } = outputOf(settings);
+  // Nobody can save one more template there. That is no fault of the app, and none of the lines that need one.
+  assert.deepEqual(row("QT-02", "A").steps, [{ step: "Copy the Standard template; a name is needed", result: "NOT RUN", reason: "the workspace's list of quote templates is full (10 saved, 10 allowed), so Make a copy is off" }]);
   assert.deepEqual([code, result.result, result.stopped, result.counts.fail, result.clean_up.ok, result.ai.not_read], [1, "fail", null, 0, true, "the AI ledger of this OK cannot be read"], printed.join("\n"));
   assert.ok(printed.includes("Paid AI: the AI ledger of this OK cannot be read. No more paid AI may run under this OK."), "the run does not say why it is no pass");
   // Clean only says whether something is left. It names the ledger beside that.
