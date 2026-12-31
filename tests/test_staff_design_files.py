@@ -656,6 +656,14 @@ class StaffDesignJobsTest(QuoteWithDesign):
         self.assertEqual((done.count("lock"), done[-1]), (1, "lock"))
         self.assertGreaterEqual(done.count("decode"), 3)
 
+    def test_a_re_that_only_names_its_files_starts_with_them_as_they_came(self):
+        """The page's own form of a Re: name and type, no key and no contents. Nothing of the 3D file waits with the job."""
+        design = {"name": "Booth design.blend", "type": FILES["blend"][2]}
+        for images in ([{"name": "render-1.png", "type": "image/png"}, design], [{"name": "Booth.pdf", "type": "application/pdf"}, design]):
+            with self.subTest(first=images[0]["name"]):
+                status, answer, payload = self.start("basis_chat", images)
+                self.assertEqual((status, payload and payload["images"]), (202, images), answer)
+
     def test_the_direct_analysis_goes_by_the_record_too(self):
         status, answer = self.quote.ask("POST", DRAFT, self.body([picture(), named("blend", name="render.png", type="image/png", held=None)]))
         self.assertEqual((status, self.claims.call_count), (400, 0))

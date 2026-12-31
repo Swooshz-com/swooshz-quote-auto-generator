@@ -767,12 +767,16 @@ async function main() {
     const pdfPopupResponses = [];
     const observedPdfPopups = [];
     page.on("popup", (popup) => observedPdfPopups.push(popup));
+    // View PDF asks at the PDF's address whether it is still right (#429); that brings no file and opens nothing.
+    const pdfQuestions = [];
+    const opensPdf = (address) => new URL(address).pathname.endsWith("/view/pdf") && !new URL(address).searchParams.has("ask");
     // The first navigation can precede popup listeners; observe it at context level.
     page.context().on("request", (request) => {
-      if (new URL(request.url()).pathname.endsWith("/view/pdf")) pdfPopupRequests.push(request.url());
+      if (opensPdf(request.url())) pdfPopupRequests.push(request.url());
+      else if (new URL(request.url()).pathname.endsWith("/view/pdf")) pdfQuestions.push(request.url());
     });
     page.context().on("response", (response) => {
-      if (!new URL(response.url()).pathname.endsWith("/view/pdf")) return;
+      if (!opensPdf(response.url())) return;
       pdfPopupResponses.push({
         url: response.url(),
         status: response.status(),
@@ -867,6 +871,7 @@ async function main() {
     assert((await page.locator("#excelGeneratingActionButton").innerText()).trim() === "Open PDF", "Saved PDF action is missing.");
     assert(await page.locator("#excelGeneratingSpinner").isHidden(), "Saved PDF must not show generation loading.");
     assert(page.context().pages().length === pagesBeforeReuse && observedPdfPopups.length === popupsBeforeReuse && pdfPopupRequests.length === requestsBeforeReuse, "Saved PDF opened before its ready action.");
+    assert(pdfQuestions.length === 1 && pdfQuestions[0] === currentPdfViewUrl + "&ask=as-made-now", "The server was not asked once whether the saved PDF is still right.", pdfQuestions);
     assert(trace.jobStarts.length === reuseJobCount, "Saved PDF ready screen regenerated the quote.");
     const reusePopupPromise = page.waitForEvent("popup", { timeout: 30000 });
     const reuseResponsePromise = page.context().waitForEvent("response", {

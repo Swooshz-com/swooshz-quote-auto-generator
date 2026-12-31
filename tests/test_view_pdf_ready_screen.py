@@ -20,9 +20,11 @@ class ViewPdfReadyScreenTest(unittest.TestCase):
         self.assertNotIn("window.open", self.pdf_handler)
         self.assertNotIn("viewCurrentPdfFile(", self.pdf_handler)
 
-    def test_saved_pdf_reuses_ready_screen(self):
-        reuse = "if (pdfFileIsFresh(state.pdfFile)) return showGeneratedExportReadyModal(true);"
-        self.assertIn(reuse, self.pdf_handler)
+    def test_saved_pdf_reuses_ready_screen_once_the_server_says_it_is_as_made_now(self):
+        ask = "pdfFileIsFresh(state.pdfFile) ? await askForFileAsMadeNow({ viewPdf: true }) : {};"
+        reuse = "if (asMadeNow) pdfReady = showGeneratedExportReadyModal(true);"
+        self.assertIn(ask, self.pdf_handler)
+        self.assertLess(self.pdf_handler.index(ask), self.pdf_handler.index(reuse))
         self.assertLess(self.pdf_handler.index(reuse), self.pdf_handler.index("await handleGenerate"))
 
     def test_generation_precedes_ready_and_cleanup_is_conditional(self):

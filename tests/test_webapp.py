@@ -21160,7 +21160,7 @@ assert.strictEqual(hasSubmittedQuoteBasis(), false);
         self.assertIn("await handleGenerate();", download_handler)
         self.assertIn("downloadCurrentExcelFile();", download_handler)
         self.assertIn("hideExcelGeneratingModal();", download_handler)
-        self.assertIn("if (pdfFileIsFresh(state.pdfFile)) return showGeneratedExportReadyModal(true);", pdf_handler)
+        self.assertIn("if (asMadeNow) pdfReady = showGeneratedExportReadyModal(true);", pdf_handler)
         self.assertIn("await handleGenerate({ viewPdf: true });", pdf_handler)
         self.assertIn("if (generated) pdfReady = showGeneratedExportReadyModal(true);", pdf_handler)
         self.assertLess(pdf_handler.index("await handleGenerate({ viewPdf: true });"), pdf_handler.index("if (generated) pdfReady = showGeneratedExportReadyModal(true);"))
@@ -29723,7 +29723,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "draftApartFromPricingReview", "onlyPricingReviewChangedDraft", "acknowledgePricingReviewInDraft",
   "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "quoteSessionDraftStateCanSave",
   "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "quoteHasRows", "takeChangedPricingReference", "openBoxHoldsSave", "saveQuoteSessionDraftState", "ensureQuoteSession",
-  "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startJobOnce", "showQuoteBeforeAnalysis", "handleDraftBasis", "handleGenerate", "giveExcelAlreadyMade", "downloadFileIsFresh", "lineItemsSayTheSame", "recoveryDraftValueFingerprint", "saveFinishedRun", "outputRowsAreTheLines", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
+  "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startJobOnce", "showQuoteBeforeAnalysis", "handleDraftBasis", "handleGenerate", "giveExcelAlreadyMade", "askForFileAsMadeNow", "quoteIsAsAcknowledged", "downloadFileIsFresh", "lineItemsSayTheSame", "recoveryDraftValueFingerprint", "saveFinishedRun", "outputRowsAreTheLines", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "samePricingReferenceBasis", "finishDashboardOperation", "copiedQuotePricingRow", "copiedQuoteBasis", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "forgetConfirmedCopiedMatches",
   "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "customerStepTextsAsSaved", "priceDuplicatedOutput",
   "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "withTypedPricesInOtherCurrency", "typedPriceInOtherCurrency", "typedPriceCurrency", "copiedOutputRow", "copiedRowHasCataloguePrice", "includedBasisLines", "dropRefusedCopy", "draftHasOutput", "whileCopying", "showCopyOnPage", "openCopyOnPage",
@@ -33182,6 +33182,7 @@ const helperNames = [
   "basisQuantityDisplayLabel",
   "basisChatLineContext",
   "basisChatPayload",
+  "referenceFileType",
   "errorReferenceFrom",
   "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage",
   "genericFailureMessage",
@@ -33219,11 +33220,14 @@ const state = {
     unit: "sqm",
     quantityLabel: "36 sqm",
   },
+  images: [{ name: "render.png", type: "image/png", size: 9, session_file_key: "synthetic-key", data_url: "data:image/png;base64,AAAA" }],
 };
+const MAX_REFERENCE_IMAGES = 12;
 function buildPayload() {
-  return { quote_basis_sections: [] };
+  return { quote_basis_sections: [], images: state.images };
 }
 const payload = basisChatPayload("make it 200mm");
+assert.deepStrictEqual(payload.images, [{ name: "render.png", type: "image/png" }], "a Re sends no picture's contents (#429)");
 assert.strictEqual(payload.basis_chat.quantity, 36);
 assert.strictEqual(payload.basis_chat.unit, "sqm");
 assert.strictEqual(payload.basis_chat.quantity_label, "36 sqm");

@@ -117,8 +117,8 @@ file is sent to the server once. Every answer lists it without its contents and 
 (`design_without_contents`), and a save names it by its key: `HeldDesignFiles` looks the key up in
 the quote, or in the quote it is a copy of when this person may open that one, checks the stored
 bytes against their recorded checksum and saves them again. A key that names no such file refuses
-the whole save. An Excel, a PDF and a Re take only its size and checksum. The page does not take 3D
-files yet.
+the whole save. An Excel and a PDF take only its size and checksum. A Re needs nothing of it: its
+page names each file by name and type alone. The page does not take 3D files yet.
 
 A file a request names by its key is what the quote recorded, not what the page calls it
 (`payload_with_saved_pictures`): a PDF saved without a type is read as the PDF it is. The analysis job

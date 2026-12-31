@@ -124,6 +124,7 @@ class PicturesByNameTest(unittest.TestCase):
         self.enterContext(mock.patch.dict(s.os.environ, {"OPENROUTER_API_KEY": "synthetic-key", **existing.SYNTHETIC_DRAFT_CONFIG}))
         model, asked = existing.SYNTHETIC_DRAFT_CONFIG["OPENROUTER_BASIS_LINE_MODEL"], {}
         for how, images in (("sent", [self.file("render-1")]), ("saved", [self.named("render-1")]), ("not on the quote", [self.named("render-9")]),
+                            ("name and type only", [{"name": "render-1.png", "type": "image/png"}]),
                             ("lost", [self.named("render-1")])):
             with self.subTest(how):
                 if how == "lost":
