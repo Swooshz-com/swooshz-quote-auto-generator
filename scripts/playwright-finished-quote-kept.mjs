@@ -44,8 +44,8 @@ async function release(checks) {
       await checks.page.locator(button).click();
       await checks.saidSomething(/pricing reference changed/, `${button} does not say why`);
       await checks.flow.toDashboard();
-      await checks.flow.changeReference({ items }); // its Excel is offered again once the pricing reference is as it was
-      await kept(`${button}, refused, on a quote finished with ${name},`);
+      await kept(`${button}, refused, on a quote finished with ${name},`); // its files stay as issued (#167 row 12)
+      await checks.flow.changeReference({ items }); // for the next quote, which has to open without a review
     }
     await checks.flow.openBrowser();
   }

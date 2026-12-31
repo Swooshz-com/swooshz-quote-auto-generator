@@ -430,8 +430,8 @@ const scenarios = {
 
       const laterCopyId = await flow.duplicate(sourceId);
       await flow.toDashboard();
-      // The finished quotes still count as generated. Their files are not offered while the reference differs.
-      await flow.checkCounts([4, 3, 1], "the copy made after the change, or its source, is counted wrongly");
+      // The finished quotes still count as generated, and keep the files they were issued with (#167 row 12).
+      await flow.checkCounts([4, 3, 3], "the copy made after the change, or its source, is counted wrongly");
       await flow.run.openDashboardQuote(flow.page, laterCopyId);
       const copied = await flow.page.evaluate(() => state.outputRows.map((row) => [row.description, row.effective_unit_price ?? ""]));
       assert(JSON.stringify(copied) === JSON.stringify(before.rows.map(([, words]) => [words, words.startsWith("Reception") ? 450 : ""])),
@@ -443,7 +443,7 @@ const scenarios = {
 
       await flow.changeReference({ currency: "USD" });
       await flow.duplicateRefused(sourceId, "the pricing reference now uses another currency than this quote.");
-      await flow.checkCounts([4, 4, 0], "a refused duplicate changed the Dashboard's counts");
+      await flow.checkCounts([4, 4, 4], "a refused duplicate changed the Dashboard's counts");
     },
   },
 

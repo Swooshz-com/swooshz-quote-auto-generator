@@ -7,7 +7,7 @@ import { AI_DRAFT_RESERVE_USD, AI_PRICING_ENRICHMENT_USD } from "./ai-budget.mjs
 import { pdfFontNames, unexpectedPdfFonts, validatePdf } from "./artifact-checks.mjs";
 import { showDrawnBooth } from "./drawn-booth.mjs";
 import { must, mustBeSameRows, SAVE_MS } from "./live-run-page.mjs";
-import { syntheticPdf } from "./synthetic-quote-run.mjs";
+import { asIssued, syntheticPdf } from "./synthetic-quote-run.mjs";
 
 // What a failure may say of a Quote Basis line: its quantity can hold words.
 const decisionOf = ({ tag, undecided }) => ({ tag, undecided });
@@ -667,8 +667,8 @@ const onFinishedQuote = (seat) => [
       return app.page.locator("#dashboardSelectedSessionPanel :is(.dashboard-export-link, .dashboard-export-missing)").evaluateAll((links) => links.map((link) => link.title));
     };
     const seen = { stale: await says(stale), none: await says(none), current: await says(id) };
-    must(seen.current[0] === "XLSX ready" && /^XLSX (stale - )?needs regeneration$/.test(seen.stale[0]) && /unavailable|Missing|needs regeneration/.test(seen.none[0]), "a file link does not say what the file is", seen);
-    must([seen.stale, seen.none].every(([, link]) => link === "PDF unavailable") && seen.current[1] === "PDF ready", "the PDF's link does not say whether there is one", seen);
+    must(seen.current[0] === asIssued("XLSX") && /^XLSX (stale - )?needs regeneration$/.test(seen.stale[0]) && /unavailable|Missing|needs regeneration/.test(seen.none[0]), "a file link does not say what the file is", seen);
+    must([seen.stale, seen.none].every(([, link]) => link === "PDF unavailable") && seen.current[1] === asIssued("PDF"), "the PDF's link does not say whether there is one", seen);
     const coming = app.page.waitForEvent("download");
     await app.page.locator("#dashboardSelectedSessionPanel a.dashboard-export-link").first().click();
     const { size } = await fs.stat(await (await coming).path());

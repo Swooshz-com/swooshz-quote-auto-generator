@@ -28,7 +28,7 @@ class ExcelAlreadyMadeTest(unittest.TestCase):
 
     @contextmanager
     def finished_quote(self, mode):
-        with self.subTest(mode=mode), self.quote.case(mode):
+        with self.subTest(mode=mode), self.quote.own_pricing_reference(mode):
             _job, result, content = self.quote.publish()
             yield self.quote.links(result)[0], content["xlsx"]
 
@@ -92,6 +92,49 @@ class ExcelAlreadyMadeTest(unittest.TestCase):
                     with mock.patch.object(s, current, new=changed):
                         self.assertEqual(self.ask(link), (204, b""), part)
                 self.assertEqual(self.ask(link), (200, content), "as it was again")
+
+    def test_a_pricing_reference_changed_or_deleted_in_settings_makes_it_anew_and_the_issued_file_stays(self):
+        for mode in ("local", "database", "object"):
+            with self.finished_quote(mode) as (link, content):
+                self.quote.change_an_item()
+                self.assert_made_anew(link, content, "an item changed")
+                self.quote.delete_reference()
+                self.assert_made_anew(link, content, "the pricing reference deleted")
+
+    def test_the_issued_file_stays_when_the_tax_or_the_quote_template_changes(self):
+        with self.finished_quote("local") as (link, content):
+            self.quote.change_reference(lambda reference: reference.update(tax={"label": "VAT", "rate": 0.2}))
+            self.assertEqual(self.quote.request(link)[:2], (200, content), "another tax")
+        for mode in ("database", "object"):
+            with self.finished_quote(mode) as (link, content):
+                storage, reference_id = self.quote.storage, self.quote.payload["pricing_reference_id"]
+                self.quote.change_reference(lambda reference: reference.update(tax={"label": "VAT", "rate": 0.2}))
+                self.assertEqual(storage.pricing_reference_detail(reference_id)["tax"], {"label": "VAT", "rate": 0.2})
+                self.assertEqual(self.quote.request(link)[:2], (200, content), "another tax")
+                store = s.QuoteTemplateStore(storage)
+                look = {**copy.deepcopy(s.quote_template.load_standard_quote_template()), "name": "Synthetic look"}
+                template = store.create(look)
+                storage.set_pricing_reference_quote_template(reference_id, template["id"])
+                self.assert_made_anew(link, content, "another template")
+                store.delete(template["id"], template["save_number"])
+                self.assertEqual(self.quote.request(link)[:2], (200, content), "that template deleted")
+
+    def test_a_save_after_settings_changed_keeps_the_files_unless_staff_changed_the_quote(self):
+        """A save takes no file away for what Settings holds now: neither the pricing reference nor the company profile."""
+        for mode in ("local", "database", "object"):
+            with self.finished_quote(mode) as (link, content):
+                changes = [("an item changed", self.quote.change_an_item), ("the pricing reference deleted", self.quote.delete_reference)]
+                if mode != "local":
+                    changes.insert(0, ("the company profile saved again", self.quote.save_profile_again))
+                for why, change in changes:
+                    change()
+                    self.save_as_finished()
+                    self.assertEqual(self.quote.request(link)[:2], (200, content), why)
+                    self.assertFalse(self.quote.metadata()["exports"]["xlsx"]["stale"], why)
+                [row] = self.quote.payload["quote_session"]["draft_state"]["outputRows"]
+                self.save_as_finished(outputRows=[{**row, "unit_price_override": 12}], outputRevision=1)
+                self.assertTrue(self.quote.metadata()["exports"]["xlsx"]["stale"], "a changed price")
+                self.assertEqual(self.quote.request(link)[0], 404, "a changed price")
 
     def test_what_cannot_be_read_gives_no_file(self):
         unread = mock.Mock(side_effect=s.SqagStorageAccessError("Synthetic storage failure."))

@@ -400,8 +400,8 @@ Results that can hold a customer's words are also dropped after 30 minutes
 unused, by the server's own loop also when no request comes, and with their quote
 when this process deletes it; what another request still had in hand of a quote
 is then not kept either. A quote deleted by another process, such as the
-retention script, leaves by the 30 minutes. Digests and the short
-profile values of a run stay until the size limit. Files are delivered (download and
+retention script, leaves by the 30 minutes. The short profile
+values of a run stay until the size limit. Files are delivered (download and
 view) by the plain storage, with fresh reads.
 
 What each read protects, and what does it now:
@@ -409,11 +409,11 @@ What each read protects, and what does it now:
 | Rule | What proves it |
 | --- | --- |
 | Who may see a quote, open it or change it | Decided for every quote in every request, from its owner and progress. Never kept. |
-| A quote, version, evidence or price list text is the stored one | The database works out its SHA-256 in this request. Another fingerprint means the text is read and judged again. A quote with no creation date is never kept, because its answer uses the time of now. |
+| A quote, version or evidence text is the stored one | The database works out its SHA-256 in this request. Another fingerprint means the text is read and judged again. A quote with no creation date is never kept, because its answer uses the time of now. |
 | A quote's own proof matches its text | Judged once when its text is read, for the workspace and quote it is stored under; one changed letter judges it again. |
 | The version is published, active and of this quote; the run is completed, active and of this job | These columns are read in this request for every quote. |
-| An evidence text is the recorded one | The database's fingerprint of the text now is compared with the recorded one in this request. A mismatch proves nothing, and the profile and pricing reference of now decide, as the owner would see them. |
-| The pricing reference and profile are those of the proof | The reference's digest comes from the text of now. Without a saved profile, the live profile's text and layout file are read once per answer, and each quote is judged with its own owner's rights. |
+| An evidence text is the recorded one | The database's fingerprint of the text now is compared with the recorded one in this request. A mismatch proves nothing, and the profile that the quote and its proof name decides. |
+| A finished quote's files are the ones it was issued with | `quote_session_issued_publication_proof` (`webapp/server.py`) for the list, an opened quote, a job's answer, a download, View PDF and a save: the quote's own proof, for the pricing reference (id and source) and the company profile that the quote still names. The profile is the one the run saved, or, for a run that saved none, the one the quote and its proof both name. What the pricing reference or the profile holds now is never read, so changing or deleting either in Settings takes no file away. Whether a run now would make the same file is another question, asked only by Download Excel on Output (`quote_files_are_as_made_now`). |
 | Every PDF shown in the list is whole | Read and checked (size and SHA-256) in every list before its link shows, at most eight at once and together at most 16 MB by their recorded sizes; a larger file is held alone. That it was checked is never kept. |
 | A version text is damaged | A `publication` that is not an object is refused as the storage refuses it: the list and that quote do not open. A text that is no object at all proves nothing, and that quote alone has no link. |
 | A file is still the quote's after its bytes came | A version's file never changes. For a file in the older place, one more question after the files; a changed record answers that quote again with its own check. |

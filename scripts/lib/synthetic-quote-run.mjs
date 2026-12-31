@@ -47,6 +47,9 @@ export function syntheticPdf(pages) {
     + `trailer\n<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${body.length}\n%%EOF\n`, "latin1");
 }
 
+// What hovering the Dashboard's link of a current file says.
+export const asIssued = (label) => `${label} ready, as issued. Later changes in Settings do not change this file.`;
+
 // The Dashboard, from a quote that is open, as a copy is once it is made.
 export async function leaveOpenQuote(page) {
   if (!await page.locator("#backToDashboardButton").isVisible()) return;

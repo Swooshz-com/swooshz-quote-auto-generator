@@ -239,27 +239,29 @@ class RouteBudget:
     # The numbers in the notes below are from before the list, a quote and each proof were read once (#429). Those
     # counts had one catalogue read of each schema check in them on SQLite, left out since, and an end for every read:
     # the list of 3 exported quotes was 49 statements and 39 ends, a reopened quote 18 and 16, a save 17 and 13.
+    # Since #167 row 12 no finished file is checked against the price list or the company profile of now. That took one
+    # statement off every list, reopened quote, download and job poll, and four statements, a second connection and an
+    # object read (the profile's layout file) off every save.
     EXPECTED = {
         "list signed out": (401, 0, 0, 0, 0, 0),
         "profiles": (200, 1, 2, 2, 1, 0),
         # The same work for 2 exported quotes and for 3. One quote's text is new in each of them; a list with nothing
         # new asks one question less (tests.test_stored_quote_reads has every size and a restart).
-        "list, 2 exported and 1 draft": (200, 1, 2, 7, 0, 2),
-        "list, 3 exported and 1 draft": (200, 1, 2, 7, 0, 3),
-        "reopen exported quote": (200, 1, 2, 7, 0, 1),
-        "download xlsx": (200, 1, 3, 14, 1, 1),
-        "download pdf": (200, 1, 3, 14, 1, 1),
-        "view pdf": (200, 1, 3, 14, 1, 1),
+        "list, 2 exported and 1 draft": (200, 1, 2, 6, 0, 2),
+        "list, 3 exported and 1 draft": (200, 1, 2, 6, 0, 3),
+        "reopen exported quote": (200, 1, 2, 6, 0, 1),
+        "download xlsx": (200, 1, 3, 13, 1, 1),
+        "download pdf": (200, 1, 3, 13, 1, 1),
+        "view pdf": (200, 1, 3, 13, 1, 1),
         "download with a wrong publication binding": (404, 1, 2, 1, 0, 0),
-        "save draft": (200, 2, 3, 16, 2, 1),
+        "save draft": (200, 1, 3, 12, 2, 0),
         "confirm on a stale draft version": (409, 1, 2, 2, 0, 0),
         # The price list is read once for a whole step (#429): once for a price check (20 statements before), and for a
         # start once before its run record and once after (33 before).
         "normalize line items": (200, 1, 2, 2, 0, 0),
         "start Excel and PDF job": (202, 1, 3, 29, 2, 1),
-        # Once for its checks, once under the quote's lock, the copy that decides, and once as the save looks whether a finished
-        # file may stay linked (36 before).
-        "pick a price": (200, 2, 2, 11, 1, 1),
+        # Once for its checks and once under the quote's lock, the copy that decides (36 before).
+        "pick a price": (200, 1, 2, 7, 1, 0),
         # 114 statements, was 113: since #435 the worker reads the pricing ledger record of any named
         # quote before a file is built, so a quote the user may not edit is refused first.
         # 116 statements and 60 ends, was 114 and 58 before #167 S7a: every quote uses a template, so the
@@ -274,14 +276,14 @@ class RouteBudget:
         # the request's rows are kept once it has passed every check, not with the run's first record.
         # 95 statements, was 118: the checks, the rows and the catalogue file come from one reading of the price list (#429).
         "job worker, both stages": (None, 3, 5, 95, 8, 4),
-        "job poll": (200, 1, 2, 6, 0, 1),
+        "job poll": (200, 1, 2, 5, 0, 1),
         # A tick or X (#429) sends a few hundred bytes, not the whole quote; the server reads the saved draft under the
         # version check and saves it as "save draft" does, with the same database work.
-        "save tick or X lines": (200, 2, 3, 16, 2, 1),
-        "list that fails after reading": (500, 1, 2, 7, 0, 4),
-        # An admin changed the pricing reference of 3 exported quotes: still finished quotes, whose files are not offered
-        # (#209). Each is checked against its reference once and one of its files' records is read once, less than to offer them.
-        "list, 3 exported and 2 drafts, reference changed": (200, 1, 2, 8, 0, 0),
+        "save tick or X lines": (200, 1, 3, 12, 2, 0),
+        "list that fails after reading": (500, 1, 2, 6, 0, 4),
+        # An admin changed the pricing reference of 3 exported quotes: their files stay as issued (#167 row 12), and the list
+        # costs what it cost before the change.
+        "list, 3 exported and 2 drafts, reference changed": (200, 1, 2, 6, 0, 3),
         # The staff release notes come from a repository file (#198): no database or object read.
         "what's new": (200, 0, 0, 0, 0, 0),
     }
@@ -483,8 +485,8 @@ class RouteBudget:
                 listed.extend(json.loads(body)["quote_sessions"])
                 return status
             self.measure(meter, "list, 3 exported and 2 drafts, reference changed", list_again)
-            self.assertEqual(sorted((quote["status"]["quote_generated"], quote["exports"]["xlsx"]["url"]) for quote in listed),
-                             [(False, None)] * 2 + [(True, None)] * 3)
+            self.assertEqual(sorted((quote["status"]["quote_generated"], bool(quote["exports"]["xlsx"]["url"])) for quote in listed),
+                             [(False, False)] * 2 + [(True, True)] * 3)
 
         for name, expected in self.EXPECTED.items():
             with self.subTest(route=name):

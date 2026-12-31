@@ -315,8 +315,8 @@ async function changeShowNameWithoutNext(origin, sessionId) {
   }
 }
 
-// Staff at work on live between the copy and Pass B: an admin saves the pricing reference again, which withdraws the files
-// made with it, and somebody deletes a quote.
+// Staff at work on live between the copy and Pass B: an admin saves the pricing reference again, which takes no file away
+// from the quotes finished with it (#167 row 12), and somebody deletes a quote.
 async function staffWorkSinceTheCopy(origin, referenceId, deletedQuote) {
   const { chromium } = await import("playwright");
   const browser = await chromium.launch({ headless: true });
@@ -622,8 +622,8 @@ async function runAllProfiles(t, storage) {
     assert.deepEqual(doubled.detail.failures.map((line) => line.replace(/: .*$/, "")), changing.map((sample) => `${sample.group}:${sample.action} serialised too much data`), JSON.stringify(doubled.detail));
     assert.ok(doubled.detail.failures.every((line) => /"serialised":[0-9]+,"allowed":[0-9]+/.test(line)), JSON.stringify(doubled.detail.failures));
     assert.ok(Number.isInteger(doubled.detail.stubbed_saves), JSON.stringify(doubled.detail));
-    // Pass B again after staff worked on live: a quote with withdrawn files, one saved since and one deleted. It names all
-    // three and goes on to the end, but a run that misses a picked quote is no pass.
+    // Pass B again after staff worked on live: a quote whose pricing reference changed, one saved since and one deleted. The
+    // first has the same files, the others are named. It goes on to the end, but a run that misses a picked quote is no pass.
     const pick = async (...picked) => fs.writeFile(manifestFile, JSON.stringify({ ...JSON.parse(await fs.readFile(manifestFile, "utf8")), newest_own_quotes: 0, cases: picked.map((id) => ({ id, reasons: ["generated"] })) }));
     const passBOf = async (expected, name, facts, { code = 0 } = {}) => {
       front.log.length = 0;
@@ -638,11 +638,12 @@ async function runAllProfiles(t, storage) {
     await pick(...manifestIds);
     await passBOf(passA, "pass-b-later", {
       compared: 1,
-      compared_by_record: [manifestIds[0]],
+      compared_by_record: [],
       not_compared: [{ id: manifestIds[1], reason: "changed since" }, { id: manifestIds[2], reason: "no longer on live" }],
     }, { code: 1 });
     // A copy taken when every picked quote's files were withdrawn already, as on live on 28 Dec 2026: healthy, by their records.
     const both = manifestIds.slice(0, 2);
+    await changeShowNameWithoutNext(front.origin, both[0]); // the other one was edited so above
     await pick(...both);
     await fs.writeFile(listFile, JSON.stringify(targetsDocument(ids.quote_ids, [], copyIdentity({ baseUrl: front.origin }), new Date().toISOString())));
     // It also takes the newest quote, but never the one that verify made here after the copy's first list.

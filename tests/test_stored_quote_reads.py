@@ -61,7 +61,7 @@ class SavedQuotes:
 
     def add(self, count: int, *, saved_profile: bool = True, owner: str = "") -> list[str]:
         """More finished quotes, each with its own records, evidence and stored files. Without a saved profile they are
-        as quotes made before runs kept one: the profile of now has to prove them."""
+        as quotes made before runs kept one: the profile that the quote and its proof name decides."""
         made = []
         with self.storage.connection() as connection:
             for _ in range(count):
@@ -187,18 +187,16 @@ class StoredQuoteCases:
 class ListCounts(StoredQuoteCases):
     """A list's work does not grow with its quotes, apart from the PDFs, which are all read and checked."""
 
-    # questions with nothing new stored: quotes, versions, runs, evidence, files, price lists
-    AGAIN = 6
-    # Also the older place's records once more, after the files arrived. These quotes have no saved profile, so theirs is
-    # read as it is now: its row, and its layout file's record before and after the file.
-    AGAIN_WITH_OLDER_PLACE = 10
-    AGAIN_WITH_LIVE_PROFILE = 9
+    # questions with nothing new stored: quotes, versions, runs, evidence, files. Never the price lists or the company
+    # profiles: what those hold now decides nothing about a file already issued (#167 row 12).
+    AGAIN = 5
+    AGAIN_WITH_OLDER_PLACE = 6  # also the older place's records once more, after the files arrived
     SIZES = (12, 50, 500)
 
     @staticmethod
     def first(finished):
-        """After a restart also the texts, in groups: quotes and versions 50 at a time, evidence 8 at a time, the price list."""
-        return 6 + 2 * -(-finished // 50) + -(-finished // 8) + 1
+        """After a restart also the texts, in groups: quotes and versions 50 at a time, evidence 8 at a time."""
+        return 5 + 2 * -(-finished // 50) + -(-finished // 8)
 
     def test_the_list_asks_the_same_questions_for_any_number_of_quotes(self):
         with self.saved_quotes(2) as (fixture, quotes, meter):
@@ -244,10 +242,10 @@ class ListCounts(StoredQuoteCases):
                     self.assertEqual(self.offered(first), sorted(quotes.runs))
                     again, count = self.measured(meter, lambda: self.listed(fixture))
                     self.assertEqual((again, count["statements"], count["object_reads"], meter.repeated()[1:]),
-                                     (first, self.AGAIN_WITH_OLDER_PLACE, 5 + 1, []))
+                                     (first, self.AGAIN_WITH_OLDER_PLACE, 5, []))
 
     def test_quotes_without_a_saved_profile_ask_the_same_questions_for_any_number_of_them(self):
-        """Most real finished quotes are such ones. Besides the PDFs only the layout file is read, in every list again."""
+        """Most real finished quotes are such ones. They cost what any other quote costs: no live profile, no layout file."""
         with self.saved_quotes(3) as (fixture, quotes, meter):
             counts, older = {}, 0
             for size in (6, 25):
@@ -256,11 +254,11 @@ class ListCounts(StoredQuoteCases):
                 with self.subTest(older=size):
                     s.CONTENT_FACTS.clear()
                     first, count = self.measured(meter, lambda: self.listed(fixture))
-                    self.assertEqual((self.offered(first), count["object_reads"], meter.repeated()[1:]), (sorted(quotes.runs), 3 + size + 1, []))
+                    self.assertEqual((self.offered(first), count["object_reads"], meter.repeated()), (sorted(quotes.runs), 3 + size, []))
                     again, count = self.measured(meter, lambda: self.listed(fixture))
-                    self.assertEqual((again, count["object_reads"], meter.repeated()[1:]), (first, 3 + size + 1, []))
+                    self.assertEqual((again, count["object_reads"], meter.repeated()), (first, 3 + size, []))
                     counts[size] = count["statements"]
-            self.assertEqual(counts, {6: self.AGAIN_WITH_LIVE_PROFILE, 25: self.AGAIN_WITH_LIVE_PROFILE})
+            self.assertEqual(counts, {6: self.AGAIN, 25: self.AGAIN})
 
     def test_after_a_quiet_half_hour_only_texts_with_customer_words_are_read_again(self):
         now = [1000.0]
@@ -268,7 +266,7 @@ class ListCounts(StoredQuoteCases):
             first = self.listed(fixture)
             now[0] += 31 * 60
             again, count = self.measured(meter, lambda: self.listed(fixture))
-            # The texts of the quotes and of their versions; not the evidence, the largest of all, nor the price list.
+            # The texts of the quotes and of their versions; not the evidence, the largest of all.
             self.assertEqual((again, count["statements"], sum("evidence_json, evidence" in question for question in meter.questions)),
                              (first, self.AGAIN + 2, 0))
 
@@ -277,12 +275,12 @@ class ListCounts(StoredQuoteCases):
         with self.saved_quotes(2) as (fixture, _quotes, _meter), mock.patch.object(s.CONTENT_FACTS, "_clock", lambda: now[0]):
             self.listed(fixture)
             kinds = lambda: {key[0] for key in list(s.CONTENT_FACTS._entries)}
-            self.assertEqual(kinds(), {"quote", "version", "run-profile", "price-list"})
+            self.assertEqual(kinds(), {"quote", "version", "run-profile"})
             now[0] += 31 * 60
             deadline = time.monotonic() + 10
             while "quote" in kinds() and time.monotonic() < deadline:
                 time.sleep(0.05)
-            self.assertEqual(kinds(), {"run-profile", "price-list"})
+            self.assertEqual(kinds(), {"run-profile"})
 
     def test_pdfs_are_read_ahead_within_a_number_of_bytes(self):
         with self.saved_quotes(8) as (fixture, quotes, meter):
@@ -296,7 +294,7 @@ class ListCounts(StoredQuoteCases):
 
     def test_opening_a_finished_quote_reads_each_record_once(self):
         with self.saved_quotes(3) as (fixture, quotes, meter):
-            for name, statements in {"after a restart": 9, "again": 6}.items():
+            for name, statements in {"after a restart": 7, "again": 5}.items():
                 with self.subTest(name):
                     opened, count = self.measured(meter, lambda: self.get(fixture, f"{LIST}/{fixture.session_id}"))
                     self.assertTrue(opened["quote_session"]["exports"]["pdf"]["url"])
@@ -346,13 +344,14 @@ class SameAnswers(StoredQuoteCases):
         return remembered
 
     # What changes under the list, one quote each and each on top of the last: whether that quote's PDF is still offered.
-    # With a changed version text or a run not completed the saved profile proves nothing, and the live check passes.
+    # With a changed version text or a run not completed the saved profile proves nothing, and the profile that the quote
+    # and its proof name decides. What the price list and the profile hold now takes no issued file away (#167 row 12).
     CHANGES = {
         "nothing": True, "a stored PDF changed": False, "a stored PDF is gone": False, "a file record gone": False,
         "a file record replaced": False, "a version superseded": False, "a version being deleted": False, "a version text changed": True,
         "a run not completed": True, "a finished quote edited": False, "a quote's owner changed": False, "a quote's text unreadable": False,
         "a quote's file list unreadable": False, "a quote deleted": False, "a quote without a date": True, "the profile changed": True,
-        "the price list changed": False, "the price list deleted": False,
+        "the price list changed": True, "the price list deleted": True,
     }
 
     def apply(self, name, fixture, quotes, session):
@@ -528,7 +527,7 @@ class SameAnswers(StoredQuoteCases):
 
             def recorded(job):
                 reads = storage.one_answer_reads()
-                reads._stored.read_publications([PublicationWanted(session_id=fixture.session_id, run_id=run, price_list_id="")])
+                reads._stored.read_publications([PublicationWanted(session_id=fixture.session_id, run_id=run)])
                 self.assertIsNot(reads._stored.profile_authority(run), NOT_READ)
                 self.assertEqual(reads._recorded_profile_authority(run, job), storage._recorded_profile_authority(run, job))
                 return reads._recorded_profile_authority(run, job)
@@ -537,16 +536,16 @@ class SameAnswers(StoredQuoteCases):
             quotes.change("update sqag_generation_runs set job_id = 'job-other' where workspace_id = ? and run_id = ?", storage.workspace_id, run)
             self.assertEqual(recorded("job-other"), {})
 
-    def test_evidence_that_is_no_longer_the_recorded_one_proves_nothing_and_the_live_check_decides(self):
+    def test_evidence_that_is_no_longer_the_recorded_one_proves_nothing_and_the_named_profile_decides(self):
         """Evidence rows cannot be changed in place, so the changed text is given to the reads as the database's answer."""
         with self.saved_quotes(3) as (fixture, quotes, _meter):
             self.assertEqual(len(self.offered(self.listed(fixture))), 3)
             middle = list(quotes.runs)[1]
             run, workspace = quotes.runs[middle], quotes.storage.workspace_id
-            live = []
-            real = s.DatabaseSqagStorage._live_authority_as_owner
+            named = []
+            real = s.DatabaseSqagStorage._names_the_issued_profile
             execute = ReadOnlyConnection.execute
-            asked = mock.patch.object(s.DatabaseSqagStorage, "_live_authority_as_owner", lambda storage, *args: live.append(args) or real(storage, *args))
+            asked = mock.patch.object(s.DatabaseSqagStorage, "_names_the_issued_profile", lambda storage, metadata: named.append(metadata) or real(storage, metadata))
 
             changed_part = ""
 
@@ -564,19 +563,19 @@ class SameAnswers(StoredQuoteCases):
                         else:
                             row["evidence_json"] += " "
                 return SimpleNamespace(fetchall=lambda: rows)
-            def listed_with_the_live_check():
-                live.clear()
+            def listed_by_the_named_profile():
+                named.clear()
                 with asked:
-                    self.assertEqual(len(self.offered(self.listed(fixture))), 3, "the live profile and price list still prove the quote")
-                    self.assertTrue(live, "the live check was not asked")
+                    self.assertEqual(len(self.offered(self.listed(fixture))), 3, "the quote and its proof name the same profile")
+                    self.assertTrue(named, "the profile they name was not asked")
                     self.assert_same_everywhere(fixture)
             with asked:
                 self.listed(fixture)
-                self.assertEqual(live, [], "a saved profile that proves the quote needs no live check")
+                self.assertEqual(named, [], "a saved profile that proves the quote needs nothing else")
             for changed_part in ("text", "recorded fingerprint"):
                 self.listed(fixture)  # so that the unchanged evidence's result is remembered
                 with self.subTest(evidence=changed_part), mock.patch.object(ReadOnlyConnection, "execute", answered):
-                    listed_with_the_live_check()
+                    listed_by_the_named_profile()
             for table, column, value in (("sqag_generation_runs", "completed_at", lambda old: None), ("sqag_generation_runs", "job_id", lambda old: "job-other"),
                                          ("sqag_quote_publication_versions", "metadata_json", lambda old: old.replace('"output_revision"', '"other_revision"'))):
                 with self.subTest(f"another {column}"):
@@ -585,7 +584,7 @@ class SameAnswers(StoredQuoteCases):
                     with quotes.storage.connection() as connection:
                         old = connection.execute(f"select {column} as value from {table} where workspace_id = ? and run_id = ?", (workspace, run)).fetchone()["value"]
                     quotes.change(f"update {table} set {column} = ? where workspace_id = ? and run_id = ?", value(old), workspace, run)
-                    listed_with_the_live_check()
+                    listed_by_the_named_profile()
                     quotes.change(f"update {table} set {column} = ? where workspace_id = ? and run_id = ?", old, workspace, run)
 
     def test_a_text_that_changes_between_its_fingerprint_and_its_reading_is_never_mistaken_for_the_old_one(self):
@@ -595,11 +594,6 @@ class SameAnswers(StoredQuoteCases):
             metadata["updated_at"] = "2030-01-01T00:00:00Z"
             return json.dumps(metadata)
 
-        def repriced(text):
-            reference = json.loads(text)
-            reference["items"][0]["description"] = "Synthetic changed item"
-            return json.dumps(reference)
-
         def without_pdf(text):
             version = json.loads(text)
             del version["exports"]["pdf"]
@@ -607,7 +601,7 @@ class SameAnswers(StoredQuoteCases):
         with self.saved_quotes(1) as (fixture, quotes, _meter):
             workspace, execute = quotes.storage.workspace_id, ReadOnlyConnection.execute
             before = self.listed(fixture)
-            for table, column, change in (("sqag_quote_sessions", "metadata_json", renamed), ("sqag_pricing_references", "payload_json", repriced),
+            for table, column, change in (("sqag_quote_sessions", "metadata_json", renamed),
                                           ("sqag_quote_publication_versions", "metadata_json", without_pdf)):
                 with self.subTest(table=table):
                     with quotes.storage.connection() as connection:
@@ -633,20 +627,20 @@ class SameAnswers(StoredQuoteCases):
                     self.assertEqual(during, self.listed(fixture), "the list did not use the new text")
                     quotes.change(f"update {table} set {column} = ? where workspace_id = ?", old, workspace)
 
-    def test_a_quote_without_a_saved_profile_is_judged_with_its_owners_rights(self):
-        """Two owners, one profile, seen by an admin: the profile's text is read once, who may use it is asked per quote."""
+    def test_who_may_use_the_profile_now_takes_no_issued_file_away(self):
+        """Two owners, one profile, seen by an admin, and no run that saved it: who may see the quote is all that is asked."""
         with self.saved_quotes(1) as (fixture, quotes, _meter):
             owner = quotes.storage.user_id
             quotes.add(1, saved_profile=False, owner="platform-user-other")
-            [mine] = quotes.add(1, saved_profile=False)
+            quotes.add(1, saved_profile=False)
             quotes.add(1, saved_profile=False, owner="platform-user-other")
             admin = fixture.fixture.platform_auth_session(quotes.storage.workspace_id, "admin", "platform-user-admin")
             every = sorted(quotes.runs)
-            for visibility, offered in (("shared", every), ("user", sorted([fixture.session_id, mine])), ("shared", every)):
+            for visibility in ("shared", "user", "shared"):
                 with self.subTest(visibility=visibility):
                     fixture.set_profile_access({"version": 1, "owner_user_id": owner, "visibility": visibility})
                     listed = self.assert_same_everywhere(fixture, admin)
-                    self.assertEqual((len(listed), self.offered(listed)), (4, offered))
+                    self.assertEqual((len(listed), self.offered(listed)), (4, every))
 
     def test_an_admin_on_the_staff_dashboard_gets_the_row_each_quote_is_due_now(self):
         early, basis = {"activeSidePanel": "customer", "workflowStage": "customer_review"}, {"activeSidePanel": "basis", "workflowStage": "basis_review"}
@@ -672,7 +666,7 @@ class SameAnswers(StoredQuoteCases):
 
     @staticmethod
     def kept():
-        """The records something is kept about: quotes, runs and price lists."""
+        """The records something is kept about: quotes and runs."""
         return {key[2] for key in s.CONTENT_FACTS._entries}
 
     def test_a_deleted_quotes_facts_go_with_it(self):

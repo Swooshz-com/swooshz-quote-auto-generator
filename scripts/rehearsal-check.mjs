@@ -1093,16 +1093,6 @@ export function exportFacts(readback) {
   return facts;
 }
 
-// Whether a file is no longer offered only because its company profile or pricing reference was saved again. The app then
-// still counts the quote as generated, which it does while it finds a stored file that the quote names (project_saved,
-// webapp/server.py): one of the two is enough, so this proves the record and never each stored file. With another file of
-// the quote still offered, that reason does not hold.
-function onlyWithdrawn(readback, files, kind) {
-  const record = readback?.exports?.[kind];
-  return record?.availability === "unverified" && record.stale === false && readback.status?.quote_generated === true
-    && !Object.values(files).some((file) => file.available);
-}
-
 const SAME_FILES = "same files";
 const SAME_RECORD = "same record";
 const GONE = "no longer on live";
@@ -1110,7 +1100,7 @@ const GONE = "no longer on live";
 // Pass B: the recorded hashes on live must equal what Pass A downloaded from the
 // copy. Of a file that one side does not offer only the record is compared, and
 // that is said in words, also when the quote's other file was compared as a file. A quote with no record on
-// either side is never the same.
+// either side is never the same. A file the copy offered must be offered on live: saving Settings takes none away.
 export function compareWithPassA(id, readback, files, expected) {
   const before = expected.get(id);
   if (!before) return { pass_a: "not walked" };
@@ -1121,7 +1111,7 @@ export function compareWithPassA(id, readback, files, expected) {
     const was = before.files?.[kind] ?? {};
     const now = files[kind];
     if (!was.available && !now.available && !was.sha256 && !now.sha256) continue;
-    assert(was.sha256 && was.sha256 === now.sha256 && was.size_bytes === now.size_bytes && (now.available || !was.available || onlyWithdrawn(readback, files, kind)),
+    assert(was.sha256 && was.sha256 === now.sha256 && was.size_bytes === now.size_bytes && (now.available || !was.available),
       `The ${kind} file differs from the one Pass A checked on the copy.`);
     if (was.available && now.available) same += 1;
     else byRecord += 1;
